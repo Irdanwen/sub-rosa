@@ -3294,7 +3294,8 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   `subrosa_code`, dans la première frame de l'appel qui revient, avant
   `/step/end` ; 5 s pour tout l'appel ; le résultat gagne `formatter`,
   `format` et `formatter_error` ; le `CodeEvent` `tool.completed` gagne
-  `edit.formatter_error` (optionnel, fixture régénérée).
+  `edit.formatter_error` et `approval.requested` gagne `rule` (optionnels,
+  fixture régénérée).
 - **`run_checks`** : serveur MCP `subrosa_checks`
   (`src-tauri/src/hermes/subrosa_checks_mcp.py`, outil
   `mcp__subrosa_checks__run_checks`), écrit et déclaré par l'app à côté du
@@ -3311,9 +3312,10 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
-| `src-tauri/src/hermes_bridge.rs` | Un appel renommé : `builtin_mcp::write_studio_side_scripts` (ex-`write_browser_script`), qui écrit aussi le script des checks. Aucune ligne ajoutée | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | Un appel renommé : `builtin_mcp::write_studio_side_scripts` (ex-`write_browser_script`), qui écrit aussi le script des checks ; dans `sync_hermes_config`, `lsp_config_block` remplacé par `code::checks::approvals::config_tail` (les confirmations « toujours » gardées). Aucune ligne ajoutée | Réappliquer |
+| `src/lib/agent-chat-runtime.ts` | La description d'une approbation passe par `checkApprovalDescription` (`src/lib/code/check-approval.ts`) : le code `subrosa-check-approval` du plugin devient une phrase traduite | Réappliquer |
 | `src-tauri/src/hermes_bridge/builtin_mcp.rs` | L'entrée `subrosa_checks` après les connecteurs ; `beside` ; `write_studio_side_scripts` ; le test des routines exclut `subrosa_checks` (une routine n'est jamais un run du Code mode, absent de `CRON_MCP_SERVERS`) | Réappliquer |
-| `src-tauri/src/hermes_bridge/headless.rs` | Le script des checks installé hors du home, son entrée seul serveur MCP du CLI (`render_code_config` prend l'entrée) | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | Le script des checks installé hors du home, son entrée seul serveur MCP du CLI (`render_code_config` prend l'entrée), `config_tail` au lieu de `lsp_config_block` | Réappliquer |
 | `src-tauri/src/hermes_bridge/toolchain_jail_tests.rs` | Test du serveur des checks sous le vrai profil (`cargo test --offline` d'un crate jouet, scripts npm) | Réappliquer |
 
 ### Pièges
@@ -3333,8 +3335,27 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   `subrosa_code` (fusion prévue avec le MCP structurel).
 - **rustfmt par l'entrée standard** : sur un chemin il reformaterait aussi
   les modules déclarés par le fichier.
-- **« Toujours » ne survit pas au redémarrage du runtime** : l'app réécrit le
-  `config.yaml` (donc `command_allowlist`) à chaque démarrage. P3 (règles et
-  confiance du projet) reprend ce point.
+- **« Toujours » survit au redémarrage** : l'app garde, du `config.yaml`
+  qu'elle remplace, les seules entrées `plugin_rule:subrosa_checks:<16 hex>`
+  et `plugin_rule:subrosa_format:<16 hex>` de `command_allowlist`. Le fichier
+  est dans le home, inscriptible par un run : une entrée plantée est gardée
+  aussi (elle n'ouvre rien que le terminal n'ouvre déjà). P3 déplace ces
+  confirmations dans un stockage de l'app.
+- **Formateur du dépôt = code du dépôt** : programme dans le dossier
+  (`node_modules/.bin`, `.venv/bin`) ou configuration qui est du code →
+  attend l'entrée `format:<nom>` de `run_checks` (règle `subrosa_format:`).
+  Jamais de directive `approve` sur `write_file`/`patch` (la première
+  directive gagne, elle masquerait le veto tree-sitter).
+- **Pas de reformatage hors sujet** : tous les formateurs passent par
+  l'entrée standard ; la sortie n'est écrite que si le fichier est nouveau ou
+  l'était déjà au format. Le budget de 5 s couvre la question au service et
+  les deux passes.
+- **Le CLI** : `--approvals checks` (le banc l'utilise) accepte ces deux
+  règles une fois et refuse le reste ; `code-prompt-v2` dit de lancer au
+  terminal un check refusé.
+- **Le verrou du CLI** (`cli/state.rs`) attend `timeline::lock::TRANSIENT`
+  avant de se dire tenu : un processus lancé au même instant garde une copie
+  du descripteur jusqu'à son `exec` (même cause que le verrou de la
+  timeline).
 - Hermes refuse d'écrire sous `/private/var` (son « chemin système
   sensible ») : l'essai réel crée son dossier jouet sous `/private/tmp`.

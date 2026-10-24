@@ -594,19 +594,22 @@ async fn drive<W: Write>(
                         _ => {}
                     }
                     let request = match &event {
-                        CodeEvent::ApprovalRequested { request_id, kind, .. } => {
-                            Some((request_id.clone(), *kind))
-                        }
+                        CodeEvent::ApprovalRequested {
+                            request_id,
+                            kind,
+                            rule,
+                            ..
+                        } => Some((request_id.clone(), *kind, rule.clone())),
                         _ => None,
                     };
                     ctx.out.emit(event);
-                    if let Some((request_id, kind)) = request {
+                    if let Some((request_id, kind, rule)) = request {
                         let decision = answer_request(
                             gateway,
                             &runtime_session,
                             &request_id,
                             kind,
-                            ctx.args.approvals,
+                            ctx.args.approvals.decide(rule.as_deref()),
                         )
                         .await;
                         ctx.out.emit(CodeEvent::ApprovalResolved {

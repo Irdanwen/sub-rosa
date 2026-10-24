@@ -179,6 +179,7 @@
       "description": "recursive delete",
       "kind": "command",
       "request_id": "ap-1",
+      "rule": "recursive delete",
       "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
       "schema": 1,
       "seq": 14,

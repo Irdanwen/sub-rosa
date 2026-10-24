@@ -16,6 +16,7 @@
 //! `subrosa_checks` MCP server ([`mcp`]) runs a check, both inside the
 //! runtime's jail.
 
+pub mod approvals;
 mod detect;
 mod format;
 pub mod mcp;
@@ -24,21 +25,49 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-pub use detect::{detect, Check, CheckKind, Detection, PackageManager};
-pub use format::{formatter_for, Formatter, FormatterPlan};
+pub use detect::{detect, detect_with, Check, CheckKind, Detection, PackageManager};
+pub use format::{formatter_for, Formatter, FormatterPlan, Trust};
 
 /// The largest project file detection reads (a package.json, a Makefile).
 pub(crate) const MAX_READ_BYTES: u64 = 1024 * 1024;
 /// The most files one edit asks a formatter for.
 const MAX_FORMAT_PATHS: usize = 32;
 
-/// A project file, when it exists and is small enough to read.
+/// A project file, when it is a plain file small enough to read, reached
+/// without a link: its folder must be its own resolved path (no link on the
+/// way, the folders passed in are resolved), and the file itself is opened
+/// without following a link (`O_NOFOLLOW`) or waiting on a pipe. The agent
+/// writes this folder: a `package.json` that is a link to a file of the
+/// person's is not read.
 pub(crate) fn read_small(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
+    use std::io::Read as _;
+    let parent = path.parent()?;
+    if parent.canonicalize().ok()?.as_path() != parent {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path)
+        .ok()?
+        .file_type()
+        .is_symlink()
+    {
+        return None;
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_READ_BYTES {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    let mut text = String::new();
+    file.take(MAX_READ_BYTES).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// What the plugin sends: the call's session and its parents, and for a
@@ -68,7 +97,7 @@ pub fn answer(route: &str, folder: &Path, ask: &Ask) -> serde_json::Value {
             serde_json::json!({ "tracked": true, "formatters": plans })
         }
         _ => {
-            let detection = detect(&root);
+            let detection = detect_with(&root, &inside(&root, &ask.paths));
             serde_json::json!({ "tracked": true, "detection": detection })
         }
     }

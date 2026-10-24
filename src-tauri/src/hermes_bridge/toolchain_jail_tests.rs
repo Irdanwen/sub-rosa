@@ -337,10 +337,16 @@ fn lsp_latency_under_the_jail() {
     }
 }
 
-/// The `subrosa_checks` MCP server under the real profile, spoken to over
-/// stdio the way the runtime does, with the checks the app detects (lot
-/// C1.5): a toy crate's `cargo test --offline` and a package.json script
-/// run in the jail, a failing check says so, and the listing names them.
+/// The `subrosa_checks` MCP server under the real profile, started the way
+/// the runtime starts it from the entry the app renders (its command, its
+/// arguments, and only the variables the runtime passes: `PATH`, `HOME`,
+/// `TMPDIR`... plus the entry's `env`, filled in from the runtime's
+/// environment), and spoken to over stdio, with the checks the app detects
+/// (lot C1.5): a toy crate's `cargo test` (no dependency, so offline) builds
+/// in the runtime's target outside the folder, a package.json script runs, a
+/// failing check says so, the listing names them, a command detection does
+/// not produce is refused, and a cancelled check and the checks running
+/// when the server's input ends are stopped with their process group.
 #[test]
 fn the_checks_server_runs_detected_checks_in_the_jail() {
     use std::io::{BufRead as _, Write as _};
@@ -353,50 +359,106 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
         return;
     };
     let script = crate::code::checks::mcp::install(&jail.data.path().join("mcp")).unwrap();
-    let mut child = jail
-        .command(&python, &[script.to_str().unwrap()], &jail.work)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
+    // The runtime's environment: the toolchain's, its home, its folder.
+    let mut runtime_env: std::collections::HashMap<String, OsString> = jail
+        .env
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), value.clone()))
+        .collect();
+    runtime_env.insert(
+        toolchain::FOLDER_ENV.into(),
+        jail.work.clone().into_os_string(),
+    );
+    for key in ["HOME", "USER", "LANG", "TMPDIR", "SHELL"] {
+        if let Some(value) = std::env::var_os(key) {
+            runtime_env.entry(key.into()).or_insert(value);
+        }
+    }
+    let entry = crate::code::checks::mcp::entry(&python.to_string_lossy(), &script);
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(&format!("mcp_servers:\n{entry}")).unwrap();
+    let server = &parsed["mcp_servers"]["subrosa_checks"];
+    let start = || {
+        let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
+        cmd.arg("-f")
+            .arg(&jail.profile)
+            .arg(server["command"].as_str().unwrap());
+        for arg in server["args"].as_sequence().unwrap() {
+            cmd.arg(arg.as_str().unwrap());
+        }
+        // Hermes' `_build_safe_env`: the safe variables, then the entry's,
+        // each `${VAR}` filled from the runtime's environment (an unset one
+        // stays literal).
+        cmd.env_clear();
+        for key in [
+            "PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR",
+        ] {
+            if let Some(value) = runtime_env.get(key) {
+                cmd.env(key, value);
+            }
+        }
+        for (key, value) in server["env"].as_mapping().unwrap() {
+            let key = key.as_str().unwrap();
+            let value = value.as_str().unwrap();
+            let filled = value
+                .strip_prefix("${")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .and_then(|name| runtime_env.get(name).cloned())
+                .unwrap_or_else(|| value.into());
+            cmd.env(key, filled);
+        }
+        cmd.current_dir(&jail.work)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        cmd.spawn().unwrap()
+    };
+    let mut child = start();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut next_id = 0;
-    let mut ask = |method: &str, params: serde_json::Value| -> serde_json::Value {
+    let mut send = |stdin: &mut std::process::ChildStdin,
+                    method: &str,
+                    params: serde_json::Value| {
         next_id += 1;
         let line = serde_json::json!({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params});
         writeln!(stdin, "{line}").unwrap();
         stdin.flush().unwrap();
+        next_id
+    };
+    let mut wait_for = |id: i64| -> serde_json::Value {
         loop {
             let mut reply = String::new();
             assert!(stdout.read_line(&mut reply).unwrap() > 0, "the server quit");
             let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
-            if value["id"] == next_id {
+            if value["id"] == id {
                 return value["result"].clone();
             }
         }
     };
     // What the plugin puts in the call's arguments.
-    let resolved = |root: &Path, id: &str, extra: &[&str]| -> serde_json::Value {
+    let resolved = |root: &Path, id: &str| -> serde_json::Value {
         let detection = crate::code::checks::detect(root);
         let mut value = serde_json::to_value(&detection).unwrap();
         if let Some(check) = detection.checks.iter().find(|check| check.id == id) {
-            let mut check = serde_json::to_value(check).unwrap();
-            for arg in extra {
-                check["argv"].as_array_mut().unwrap().push((*arg).into());
-            }
-            value["selected"] = check;
+            value["selected"] = serde_json::to_value(check).unwrap();
         }
         value
     };
     let text = |result: &serde_json::Value| -> serde_json::Value {
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
     };
+    let call = |id: &str, root: &Path| {
+        serde_json::json!({"name": "run_checks", "arguments": {
+            "command": id,
+            "_subrosa_checks": resolved(root, id),
+        }})
+    };
 
-    ask("initialize", serde_json::json!({}));
-    let tools = ask("tools/list", serde_json::json!({}));
-    assert_eq!(tools["tools"][0]["name"], "run_checks");
+    let id = send(&mut stdin, "initialize", serde_json::json!({}));
+    wait_for(id);
+    let id = send(&mut stdin, "tools/list", serde_json::json!({}));
+    assert_eq!(wait_for(id)["tools"][0]["name"], "run_checks");
 
     let toy = jail.work.join("toy");
     write(
@@ -407,11 +469,12 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
         &toy.join("src/lib.rs"),
         "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() { assert_eq!(2 + 2, 4); }\n}\n",
     );
-    let listing = ask(
+    let id = send(
+        &mut stdin,
         "tools/call",
-        serde_json::json!({"name": "run_checks", "arguments": {"_subrosa_checks": resolved(&toy, "", &[])}}),
+        serde_json::json!({"name": "run_checks", "arguments": {"_subrosa_checks": resolved(&toy, "")}}),
     );
-    let listing = text(&listing);
+    let listing = text(&wait_for(id));
     let ids: Vec<&str> = listing["checks"]
         .as_array()
         .unwrap()
@@ -420,25 +483,17 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
         .collect();
     assert_eq!(ids, ["cargo:test", "cargo:clippy"]);
     if toolchain::which_in("cargo", &jail.path()).is_some() {
-        // The detected `cargo test`, offline so the toy never asks the
-        // network for an index it does not need.
-        let result = ask(
-            "tools/call",
-            serde_json::json!({"name": "run_checks", "arguments": {
-                "command": "cargo:test",
-                "_subrosa_checks": resolved(&toy, "cargo:test", &["--offline"]),
-            }}),
-        );
-        let ran = text(&result);
+        let id = send(&mut stdin, "tools/call", call("cargo:test", &toy));
+        let ran = text(&wait_for(id));
         assert_eq!(ran["exit_code"], 0, "{ran}");
         assert_eq!(ran["passed"], true);
         assert!(
             ran["output"].as_str().unwrap().contains("1 passed"),
             "{ran}"
         );
-        assert!(ran["duration_s"].as_f64().unwrap() > 0.0);
         let target = toolchain::cargo_target_dir(&jail.hermes_home, Some(&jail.work));
         assert!(target.join("debug").is_dir(), "the build lands in the home");
+        assert!(!target.starts_with(&toy));
         assert!(!toy.join("target").exists());
     } else {
         eprintln!("cargo is not on the runtime PATH; the cargo check is skipped");
@@ -450,38 +505,99 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
         let web = jail.work.join("web");
         write(
             &web.join("package.json"),
-            "{\"name\": \"web\", \"private\": true, \"scripts\": {\"test\": \"node -e \\\"console.log('npm ok')\\\"\", \"lint\": \"node -e \\\"process.exit(3)\\\"\"}}\n",
+            "{\"name\": \"web\", \"private\": true, \"scripts\": {\"test\": \"node -e \\\"console.log('npm ok', process.env.CI)\\\"\", \"lint\": \"node -e \\\"process.exit(3)\\\"\"}}\n",
         );
         write(&web.join("package-lock.json"), "{}\n");
-        let result = ask(
-            "tools/call",
-            serde_json::json!({"name": "run_checks", "arguments": {
-                "command": "test",
-                "_subrosa_checks": resolved(&web, "script:test", &[]),
-            }}),
-        );
-        let ran = text(&result);
+        let id = send(&mut stdin, "tools/call", call("script:test", &web));
+        let ran = text(&wait_for(id));
         assert_eq!(ran["command"], "npm run test");
         assert_eq!(ran["exit_code"], 0, "{ran}");
-        assert!(ran["output"].as_str().unwrap().contains("npm ok"), "{ran}");
-        let failed = ask(
-            "tools/call",
-            serde_json::json!({"name": "run_checks", "arguments": {
-                "command": "lint",
-                "_subrosa_checks": resolved(&web, "script:lint", &[]),
-            }}),
+        assert!(
+            ran["output"].as_str().unwrap().contains("npm ok 1"),
+            "{ran}"
         );
-        let failed = text(&failed);
+        let id = send(&mut stdin, "tools/call", call("script:lint", &web));
+        let failed = text(&wait_for(id));
         assert_eq!(failed["exit_code"], 3, "{failed}");
         assert_eq!(failed["passed"], false);
     }
 
-    // Without the plugin's resolution, the server runs nothing.
-    let refused = ask(
+    // Without the plugin's resolution, or with a command detection does not
+    // produce, the server runs nothing.
+    let id = send(
+        &mut stdin,
         "tools/call",
         serde_json::json!({"name": "run_checks", "arguments": {"command": "cargo:test"}}),
     );
-    assert_eq!(refused["isError"], true);
+    assert_eq!(wait_for(id)["isError"], true);
+    let mut forged = resolved(&toy, "cargo:test");
+    forged["selected"]["argv"] = serde_json::json!(["sh", "-c", "touch forged"]);
+    let id = send(
+        &mut stdin,
+        "tools/call",
+        serde_json::json!({"name": "run_checks", "arguments": {"command": "cargo:test", "_subrosa_checks": forged}}),
+    );
+    assert_eq!(wait_for(id)["isError"], true);
+    assert!(!jail.work.join("forged").exists());
+
+    // A check that runs long: cancelled by the runtime, its group stops.
+    let slow = jail.work.join("slow");
+    write(
+        &slow.join("Makefile"),
+        "test:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid; exec sleep 60'\ncheck:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid2; exec sleep 60'\n",
+    );
+    let read_pid = |name: &str| -> i32 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(slow.join(name))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "{name} never started");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let alive = |pid: i32| {
+        // SAFETY: kill(2) with signal 0 only probes the process.
+        #[allow(unsafe_code)]
+        let found = unsafe { libc::kill(pid, 0) } == 0;
+        found
+    };
+    let gone_within = |pid: i32, seconds: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        while alive(pid) {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        true
+    };
+    let cancelled = send(&mut stdin, "tools/call", call("make:test", &slow));
+    let pid = read_pid("pid");
+    assert!(alive(pid));
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": cancelled}})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    assert!(gone_within(pid, 5), "a cancelled check kept running");
+    // The server still answers, and no answer came for the cancelled call.
+    let id = send(&mut stdin, "ping", serde_json::json!({}));
+    let mut reply = String::new();
+    stdout.read_line(&mut reply).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(value["id"], id, "{reply}");
+
+    // The runtime goes away while a check runs: the check goes with it.
+    send(&mut stdin, "tools/call", call("make:check", &slow));
+    let pid2 = read_pid("pid2");
+    assert!(alive(pid2));
     drop(stdin);
     let _ = child.wait();
+    assert!(gone_within(pid2, 5), "a check outlived the server");
 }

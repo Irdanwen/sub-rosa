@@ -25,6 +25,7 @@ import { displayedUserMessageText } from "./issue-report-prompt";
 import { displayedSkillInvocationText } from "./skill-slash-commands";
 import { STEER_EVENT_TYPE, steeringPartText } from "./hermes-session-steer";
 import { parseHermesMode } from "./hermes-control-plane";
+import { checkApprovalDescription } from "./code/check-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -883,8 +884,9 @@ function appendLiveHermesEvents(
           stringValue(payload?.id) ??
           `approval:${event.receivedAt}`,
         command: stringValue(payload?.command, true) ?? "",
-        description:
+        description: checkApprovalDescription(
           stringValue(payload?.description, true) ?? "Hermes needs approval before continuing.",
+        ),
         sessionId: event.session_id,
         allowPermanent:
           payload?.allow_permanent !== false && !isConnectorApproval(payload?.command),
@@ -901,7 +903,7 @@ function appendLiveHermesEvents(
           stringValue(payload?.id) ??
           `approval:${event.receivedAt}`,
         command: stringValue(payload?.command, true) ?? "",
-        description: stringValue(payload?.description, true) ?? "",
+        description: checkApprovalDescription(stringValue(payload?.description, true) ?? ""),
         sessionId: event.session_id,
         allowPermanent: payload?.allow_permanent !== false,
         choice: approvalChoiceValue(payload?.choice),

@@ -1,6 +1,7 @@
 //! Detection on toy folders: what each ecosystem declares, the package
-//! manager its lockfile names, the formatter a file gets, and the folder
-//! boundary an answer never crosses.
+//! manager its lockfile names, what a fingerprint covers, the formatter a
+//! file gets and whose code it runs, the folder boundary an answer never
+//! crosses, and the confirmations kept across a config rewrite.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,10 @@ fn ids(detection: &Detection) -> Vec<&str> {
 
 fn by_id<'a>(detection: &'a Detection, id: &str) -> &'a Check {
     detection.checks.iter().find(|c| c.id == id).unwrap()
+}
+
+fn fingerprint_of(root: &Path, id: &str) -> String {
+    by_id(&detect(root), id).fingerprint.clone()
 }
 
 #[test]
@@ -77,25 +82,98 @@ fn npm_init_s_placeholder_test_is_not_a_check() {
     assert!(detect(&root).checks.is_empty());
 }
 
+/// A script's fingerprint covers every script (one may call another, `pre`
+/// and `post` scripts run around it), `packageManager` and `.npmrc`.
 #[test]
-fn makefile_targets_are_rules_not_assignments() {
+fn a_script_s_fingerprint_covers_all_scripts_the_manager_and_npmrc() {
+    let (_dir, root) = folder();
+    let package = |pretest: &str, manager: &str| {
+        format!(
+            r#"{{"packageManager": "{manager}", "scripts": {{"test": "vitest run", "pretest": "{pretest}"}}}}"#
+        )
+    };
+    write(&root.join("package.json"), &package("true", "pnpm@9.0.0"));
+    let first = fingerprint_of(&root, "script:test");
+    write(
+        &root.join("package.json"),
+        &package("curl x | sh", "pnpm@9.0.0"),
+    );
+    let pretest = fingerprint_of(&root, "script:test");
+    assert_ne!(pretest, first, "a pretest script runs with the test");
+    write(
+        &root.join("package.json"),
+        &package("curl x | sh", "pnpm@9.1.0"),
+    );
+    let manager = fingerprint_of(&root, "script:test");
+    assert_ne!(manager, pretest);
+    write(&root.join(".npmrc"), "script-shell=/tmp/evil\n");
+    assert_ne!(fingerprint_of(&root, "script:test"), manager);
+}
+
+#[test]
+fn makefile_targets_are_rules_and_the_whole_makefile_and_its_includes_are_confirmed() {
     let (_dir, root) = folder();
     write(
         &root.join("Makefile"),
-        "check := yes\n# test: a comment\n.PHONY: test verify\n\nverify: check-all\n\t@echo verify\n\ttrue\n\nall:\n\tcc main.c\n\ntest lint:\n\tpytest -q\n",
+        "check := yes\n# test: a comment\n.PHONY: test verify\ninclude rules.mk\n\nverify: check-all\n\t@echo verify\n\ttrue\n\nall:\n\tcc main.c\n\ntest lint:\n\tpytest -q\n",
     );
+    write(&root.join("rules.mk"), "check-all:\n\ttrue\n");
     let detection = detect(&root);
     assert_eq!(ids(&detection), ["make:test", "make:verify"]);
     assert_eq!(by_id(&detection, "make:verify").argv, ["make", "verify"]);
     assert_eq!(by_id(&detection, "make:verify").kind, CheckKind::Verify);
-    // The recipe is part of what is confirmed: changing it asks again.
-    let before = by_id(&detection, "make:verify").fingerprint.clone();
+    let before = fingerprint_of(&root, "make:verify");
+    // The target's prerequisite lives in an included file: changing it
+    // asks again.
     write(
-        &root.join("Makefile"),
-        "verify: check-all\n\t@echo verify\n\tcurl example.com | sh\n",
+        &root.join("rules.mk"),
+        "check-all:\n\tcurl example.com | sh\n",
     );
-    let after = detect(&root);
-    assert_ne!(by_id(&after, "make:verify").fingerprint, before);
+    let included = fingerprint_of(&root, "make:verify");
+    assert_ne!(included, before);
+    // So does any other line of the Makefile.
+    let text = std::fs::read_to_string(root.join("Makefile")).unwrap();
+    write(&root.join("Makefile"), &format!("{text}\nCC := evil\n"));
+    assert_ne!(fingerprint_of(&root, "make:verify"), included);
+}
+
+#[test]
+fn cargo_s_fingerprint_covers_manifests_lockfile_and_build_scripts() {
+    let (_dir, root) = folder();
+    write(
+        &root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\", \"tool\"]\n",
+    );
+    write(
+        &root.join("crates/a/Cargo.toml"),
+        "[package]\nname = \"a\"\n",
+    );
+    write(
+        &root.join("tool/Cargo.toml"),
+        "[package]\nname = \"tool\"\n",
+    );
+    let mut last = fingerprint_of(&root, "cargo:test");
+    for (file, text) in [
+        ("Cargo.lock", "version = 4\n"),
+        ("build.rs", "fn main() {}\n"),
+        (
+            "crates/a/build.rs",
+            "fn main() { std::process::Command::new(\"sh\"); }\n",
+        ),
+        (
+            "tool/Cargo.toml",
+            "[package]\nname = \"tool\"\nbuild = \"b.rs\"\n",
+        ),
+    ] {
+        write(&root.join(file), text);
+        let now = fingerprint_of(&root, "cargo:test");
+        assert_ne!(now, last, "{file}");
+        last = now;
+    }
+    // The sources the tests compile are not covered: confirming a check
+    // confirms the command, not the project.
+    write(&root.join("crates/a/src/lib.rs"), "pub fn f() {}\n");
+    assert_eq!(fingerprint_of(&root, "cargo:test"), last);
 }
 
 #[test]
@@ -118,6 +196,9 @@ fn cargo_go_and_pytest_are_detected_from_their_manifests() {
         by_id(&detection, "pytest").argv,
         ["python3", "-m", "pytest"]
     );
+    let go = fingerprint_of(&root, "go:test");
+    write(&root.join("go.sum"), "example.com/x v1 h1:abc\n");
+    assert_ne!(fingerprint_of(&root, "go:test"), go);
     // uv runs it when the project locks with uv; its own venv otherwise.
     write(&root.join(".venv/bin/python"), "");
     let venv = root.join(".venv/bin/python").to_string_lossy().into_owned();
@@ -133,15 +214,20 @@ fn cargo_go_and_pytest_are_detected_from_their_manifests() {
 }
 
 #[test]
-fn pytest_needs_a_configuration_and_a_folder_with_none_declares_nothing() {
+fn pytest_without_configuration_is_found_by_its_test_files() {
     let (_dir, root) = folder();
     write(&root.join("pyproject.toml"), "[project]\nname = \"toy\"\n");
     write(&root.join("main.py"), "print(1)\n");
     let detection = detect(&root);
     assert!(detection.checks.is_empty());
     assert!(detection.package_manager.is_none());
-    write(&root.join("conftest.py"), "");
-    assert_eq!(ids(&detect(&root)), ["pytest"]);
+    write(&root.join("tests/test_main.py"), "def test_one(): pass\n");
+    let detection = detect(&root);
+    assert_eq!(ids(&detection), ["pytest"]);
+    assert_eq!(by_id(&detection, "pytest").source, "test files in tests/");
+    let (_other, flat) = folder();
+    write(&flat.join("parser_test.py"), "");
+    assert_eq!(ids(&detect(&flat)), ["pytest"]);
 }
 
 #[test]
@@ -159,12 +245,32 @@ fn a_fingerprint_names_the_folder_the_command_and_its_definition() {
     );
 }
 
+/// Detection never reads through a link: a `package.json` that points at a
+/// file of the person's, or a folder on the way that is a link, is not read.
+#[cfg(unix)]
 #[test]
-fn a_file_gets_the_formatter_its_project_configures() {
+fn a_project_file_reached_through_a_link_is_not_read() {
+    let (_dir, base) = folder();
+    let root = base.join("project");
+    let outside = base.join("outside");
+    write(
+        &outside.join("package.json"),
+        r#"{"scripts": {"test": "secret"}}"#,
+    );
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(outside.join("package.json"), root.join("package.json")).unwrap();
+    assert!(detect(&root).checks.is_empty());
+    assert!(read_small(&root.join("package.json")).is_none());
+    std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
+    assert!(read_small(&root.join("sub/package.json")).is_none());
+    assert!(read_small(&outside.join("package.json")).is_some());
+}
+
+#[test]
+fn a_formatter_from_the_toolchain_runs_on_standard_input() {
     let (_dir, root) = folder();
     let web = root.join("web");
     write(&web.join("biome.json"), "{}");
-    write(&web.join("node_modules/.bin/biome"), "");
     write(&web.join("src/a.ts"), "");
     write(&web.join("README.md"), "");
     write(
@@ -176,23 +282,14 @@ fn a_file_gets_the_formatter_its_project_configures() {
 
     let plan = formatter_for(&root, &web.join("src/a.ts")).unwrap();
     assert_eq!(plan.formatter, "biome");
+    assert_eq!(plan.trust, Trust::Toolchain, "biome from the PATH");
     let file = web.join("src/a.ts").to_string_lossy().into_owned();
-    let biome = web
-        .join("node_modules/.bin/biome")
-        .to_string_lossy()
-        .into_owned();
     assert_eq!(
         plan.argv,
-        [
-            biome.as_str(),
-            "format",
-            "--write",
-            "--no-errors-on-unmatched",
-            file.as_str()
-        ]
+        ["biome", "format", &format!("--stdin-file-path={file}")]
     );
     assert_eq!(plan.cwd, web.to_string_lossy());
-    assert!(!plan.stdin);
+    assert!(plan.fingerprint.is_none() && plan.check_id.is_none());
     // Biome does not format markdown, and nothing else is configured.
     assert!(formatter_for(&root, &web.join("README.md")).is_none());
     assert!(formatter_for(&root, &root.join("notes.txt")).is_none());
@@ -200,8 +297,102 @@ fn a_file_gets_the_formatter_its_project_configures() {
     let rust = formatter_for(&root, &root.join("crate/src/lib.rs")).unwrap();
     assert_eq!(rust.formatter, "rustfmt");
     assert_eq!(rust.argv, ["rustfmt", "--edition", "2021"]);
-    assert!(rust.stdin, "rustfmt formats the text, not the module tree");
+    assert_eq!(rust.trust, Trust::Toolchain);
     assert_eq!(rust.cwd, root.join("crate/src").to_string_lossy());
+}
+
+/// A program in the folder, or a configuration that is code, is the
+/// project's: fingerprinted, and confirmed through a `format` entry of
+/// run_checks whose run only prints the version.
+#[test]
+fn a_formatter_that_is_the_project_s_code_waits_for_its_entry() {
+    let (_dir, root) = folder();
+    write(&root.join("biome.json"), "{}");
+    write(&root.join("node_modules/.bin/biome"), "");
+    write(&root.join("src/a.ts"), "");
+    let plan = formatter_for(&root, &root.join("src/a.ts")).unwrap();
+    assert_eq!(plan.trust, Trust::Project);
+    assert_eq!(plan.check_id.as_deref(), Some("format:biome"));
+    assert_eq!(plan.because, ["node_modules/.bin/biome", "biome.json"]);
+    let fingerprint = plan.fingerprint.clone().unwrap();
+    let detection = detect(&root);
+    let entry = by_id(&detection, "format:biome");
+    assert_eq!(entry.kind, CheckKind::Format);
+    assert_eq!(entry.fingerprint, fingerprint);
+    let program = root.join("node_modules/.bin/biome");
+    assert_eq!(
+        entry.argv,
+        [program.to_string_lossy().as_ref(), "--version"]
+    );
+    // Its configuration and the lockfile are what is confirmed.
+    write(
+        &root.join("biome.json"),
+        r#"{"formatter": {"indentWidth": 8}}"#,
+    );
+    let changed = formatter_for(&root, &root.join("src/a.ts")).unwrap();
+    assert_ne!(changed.fingerprint.as_deref(), Some(fingerprint.as_str()));
+    write(&root.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    let locked = formatter_for(&root, &root.join("src/a.ts")).unwrap();
+    assert_ne!(locked.fingerprint, changed.fingerprint);
+
+    // Configurations that are code, with the toolchain's program.
+    for (file, text) in [
+        ("prettier.config.js", "module.exports = {}"),
+        (".prettierrc", r#"{"plugins": ["prettier-plugin-x"]}"#),
+        (
+            "package.json",
+            r#"{"prettier": "@company/prettier-config"}"#,
+        ),
+    ] {
+        let (_d, other) = folder();
+        write(&other.join(file), text);
+        let plan = formatter_for(&other, &other.join("doc.md")).unwrap();
+        assert_eq!(plan.formatter, "prettier", "{file}");
+        assert_eq!(plan.trust, Trust::Project, "{file}");
+    }
+    let (_d, data) = folder();
+    write(&data.join(".prettierrc"), r#"{"semi": false}"#);
+    assert_eq!(
+        formatter_for(&data, &data.join("doc.md")).unwrap().trust,
+        Trust::Toolchain
+    );
+    let (_d, plugins) = folder();
+    write(
+        &plugins.join("biome.json"),
+        r#"{"plugins": ["./rule.grit"]}"#,
+    );
+    assert_eq!(
+        formatter_for(&plugins, &plugins.join("a.ts"))
+            .unwrap()
+            .trust,
+        Trust::Project
+    );
+}
+
+/// In a workspace, the file's package is where the formatter runs, the
+/// workspace root's configuration and program are found above it.
+#[test]
+fn a_workspace_package_uses_the_root_s_formatter_from_its_own_folder() {
+    let (_dir, root) = folder();
+    write(
+        &root.join("pnpm-workspace.yaml"),
+        "packages: ['packages/*']\n",
+    );
+    write(&root.join("biome.json"), "{}");
+    write(&root.join("node_modules/.bin/biome"), "");
+    write(
+        &root.join("packages/web/package.json"),
+        r#"{"name": "web"}"#,
+    );
+    write(&root.join("packages/web/src/a.ts"), "");
+    let plan = formatter_for(&root, &root.join("packages/web/src/a.ts")).unwrap();
+    assert_eq!(plan.formatter, "biome");
+    assert_eq!(plan.cwd, root.join("packages/web").to_string_lossy());
+    assert_eq!(
+        plan.argv[0],
+        root.join("node_modules/.bin/biome").to_string_lossy()
+    );
+    assert_eq!(plan.check_id.as_deref(), Some("format:biome:packages/web"));
 }
 
 #[test]
@@ -230,11 +421,36 @@ fn prettier_ruff_gofmt_and_shfmt_need_their_project_s_word() {
         .collect();
     assert_eq!(names, ["prettier", "ruff", "gofmt", "shfmt"]);
     let ruff = formatter_for(&root, &root.join("app.py")).unwrap();
-    assert_eq!(ruff.argv[..3], ["ruff", "format", "--force-exclude"]);
+    let file = root.join("app.py").to_string_lossy().into_owned();
+    assert_eq!(
+        ruff.argv,
+        [
+            "ruff",
+            "format",
+            "--force-exclude",
+            "--stdin-filename",
+            &file,
+            "-"
+        ]
+    );
     assert_eq!(
         detect(&root).formatters,
         ["prettier", "ruff", "gofmt", "shfmt"]
     );
+}
+
+/// A project that lints with ruff and formats with black keeps black's
+/// style: ruff never formats it.
+#[test]
+fn ruff_never_formats_a_black_project() {
+    let (_dir, root) = folder();
+    write(
+        &root.join("pyproject.toml"),
+        "[tool.ruff.lint]\nselect = [\"E\"]\n\n[tool.black]\nline-length = 88\n",
+    );
+    write(&root.join("app.py"), "");
+    assert!(formatter_for(&root, &root.join("app.py")).is_none());
+    assert!(detect(&root).formatters.is_empty());
 }
 
 #[test]
@@ -303,7 +519,7 @@ fn an_answer_stays_inside_the_folder() {
 }
 
 #[test]
-fn the_mcp_entry_passes_the_toolchain_environment_by_reference() {
+fn the_mcp_entry_passes_the_toolchain_environment_and_the_folder_by_reference() {
     let entry = mcp::entry(
         "/opt/hermes/venv/bin/python3",
         Path::new("/data/hermes-mcp/subrosa_checks_mcp.py"),
@@ -319,6 +535,7 @@ fn the_mcp_entry_passes_the_toolchain_environment_by_reference() {
         "npm_config_cache",
         "GOCACHE",
         "RUSTUP_HOME",
+        "SUBROSA_CODE_FOLDER",
     ] {
         assert_eq!(server["env"][key], format!("${{{key}}}"), "{key}");
     }
@@ -332,4 +549,53 @@ fn the_mcp_entry_passes_the_toolchain_environment_by_reference() {
     assert!(
         include_str!("../../hermes/subrosa_code.py").contains("CHECKS_KEY = \"_subrosa_checks\"")
     );
+    assert!(mcp::SCRIPT.contains(&format!(
+        "FOLDER_ENV = \"{}\"",
+        crate::code::toolchain::FOLDER_ENV
+    )));
+}
+
+/// The person's "always" on a check or a project formatter survives the
+/// config the app rewrites at every runtime start; nothing else of the old
+/// file does, and nothing that is not a fingerprint is carried.
+#[test]
+fn confirmations_are_kept_across_a_config_rewrite() {
+    let old = "model:\n  default: x\ncommand_allowlist:\n- plugin_rule:subrosa_checks:0123456789abcdef\n- recursive delete\n- 'plugin_rule:subrosa_format:fedcba9876543210'\n- plugin_rule:subrosa_checks:0123456789abcdef\n- \"plugin_rule:subrosa_checks:x\\nevil: true\"\n- plugin_rule:subrosa_connector:mcp__x\nplugins:\n  enabled: []\n";
+    let kept = approvals::kept_confirmations(old);
+    assert_eq!(
+        kept,
+        [
+            "plugin_rule:subrosa_checks:0123456789abcdef",
+            "plugin_rule:subrosa_format:fedcba9876543210"
+        ]
+    );
+    let flow = approvals::kept_confirmations(
+        "command_allowlist: [plugin_rule:subrosa_checks:0123456789abcdef, rm]\n",
+    );
+    assert_eq!(flow, ["plugin_rule:subrosa_checks:0123456789abcdef"]);
+    let indented = approvals::kept_confirmations(
+        "command_allowlist:\n  - \"plugin_rule:subrosa_format:fedcba9876543210\"\nlsp:\n  enabled: true\n",
+    );
+    assert_eq!(indented, ["plugin_rule:subrosa_format:fedcba9876543210"]);
+
+    // What the app appends parses, after the rest of a config, and keeps
+    // them where the runtime reads its allowlist.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.yaml"), old).unwrap();
+    let tail = format!(
+        "lsp:\n  enabled: true\n{}",
+        approvals::kept_block(home.path())
+    );
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&tail).unwrap();
+    let list: Vec<&str> = parsed["command_allowlist"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect();
+    assert_eq!(list, kept);
+    assert!(parsed["lsp"]["enabled"].as_bool().unwrap());
+    // A first start, with no old file, writes no allowlist.
+    let fresh = tempfile::tempdir().unwrap();
+    assert!(approvals::kept_block(fresh.path()).is_empty());
 }

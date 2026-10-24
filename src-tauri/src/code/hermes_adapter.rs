@@ -384,6 +384,10 @@ impl HermesAdapter {
                         .collect()
                 })
                 .unwrap_or_default(),
+            rule: payload
+                .get("pattern_key")
+                .and_then(non_empty_str)
+                .map(str::to_string),
         }
     }
 }
@@ -917,8 +921,25 @@ mod tests {
                 command: Some("rm -rf build".into()),
                 description: Some("Delete the build directory".into()),
                 choices: Vec::new(),
+                rule: None,
             }]
         );
+        // A plugin's approval carries its rule, which a standing policy
+        // reads (the code CLI's `--approvals checks`).
+        let plugin = adapter.adapt(&json!({
+            "type": "approval.request",
+            "payload": {
+                "command": "<mcp__subrosa_checks__run_checks> (plugin approval rule)",
+                "description": "subrosa-check-approval {}",
+                "pattern_key": "plugin_rule:subrosa_checks:0123456789abcdef",
+                "choices": ["once", "session", "always", "deny"]
+            }
+        }));
+        assert!(matches!(
+            &plugin[0],
+            CodeEvent::ApprovalRequested { rule: Some(rule), .. }
+                if rule == "plugin_rule:subrosa_checks:0123456789abcdef"
+        ));
         let secret = adapt_all(&mut adapter, &fixture("secret-request-response"));
         let rendered = serde_json::to_string(&secret).unwrap();
         assert!(secret.iter().any(|e| matches!(

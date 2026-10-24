@@ -117,3 +117,12 @@ the real sidecar and the real operator metering.
   is run on purpose by a person.
 - **Scoring cost from token counts and list prices**: the operator's metering
   is what the person pays, including cache discounts; both engines read it.
+
+## Addendum 2026-10-24: a bench task's folder is trusted
+
+The bench runs `subrosa-code run --approvals checks` (lot C1.5,
+ADR-0125 addendum): a task's folder is made by the bench from a pinned
+source, so its detected checks and project formatters are trusted by
+construction and run without a person; everything else the runtime flags
+stays denied as before. Prompt `code-prompt-v2` is compared with v1 at the P1
+gate, not in this lot.

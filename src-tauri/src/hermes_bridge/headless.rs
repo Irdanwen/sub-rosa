@@ -243,7 +243,7 @@ pub(crate) async fn start_runtime(
             options.proxy_port,
             options.proxy_token,
             &checks_entry,
-        ) + &crate::code::toolchain::lsp_config_block(&hermes_home),
+        ) + &crate::code::checks::approvals::config_tail(&hermes_home),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;

@@ -152,6 +152,8 @@ export type CodeEvent =
       command?: string;
       description?: string;
       choices?: string[];
+      /** The engine's key for what is asked (Hermes' `pattern_key`). */
+      rule?: string;
     }
   | {
       type: "approval.resolved";
@@ -260,6 +262,7 @@ const SHAPES: Record<CodeEventType, Shape> = {
     command: opt("string"),
     description: opt("string"),
     choices: opt("array"),
+    rule: opt("string"),
   },
   "approval.resolved": {
     request_id: req("string"),

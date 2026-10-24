@@ -6932,8 +6932,8 @@ async fn sync_hermes_config(
         Some(june_studio_mcp),
     );
     let guard = guard::config_block(crate::protected_mode::restrictions().memory_off);
-    // ADR-0125: the language servers, named explicitly (headless does the same).
-    let lsp = crate::code::toolchain::lsp_config_block(hermes_home);
+    // ADR-0125: the language servers, and the confirmed checks kept (headless too).
+    let lsp = crate::code::checks::approvals::config_tail(hermes_home);
     std::fs::write(hermes_home.join("config.yaml"), config + &guard + &lsp)
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))
 }

@@ -41,7 +41,7 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Tolerant replacement | yes | yes | yes | hidden | C0.1, C2.1 |
 | Edit format chosen per model family | no | yes | yes | partial | C1.4 |
-| Formatter after an edit | partial | yes | no | done | C1.3, ADR-0125 |
+| Formatter after an edit | partial | yes | no | partial | C1.3, ADR-0125 (runs after an edit, untouched files left as written, project formatters confirmed first; not shown to the person before C2.1, not measured on the bench) |
 | Language server diagnostics after an edit | partial | yes | no | partial | C2.1, ADR-0125 |
 | An edit that does not parse is refused | no | no | no | partial | C1.3 |
 | Structural search and rewrite | no | no | no | todo | C1.5 |

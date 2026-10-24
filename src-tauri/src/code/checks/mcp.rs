@@ -6,12 +6,14 @@
 //! the runtime's toolchain environment through by reference (`${VAR}`, which
 //! the runtime fills in from its own environment when it spawns the server):
 //! a check builds with the caches and the Cargo target folder of the runtime
-//! (ADR-0125), never the person's.
+//! (ADR-0125), never the person's. It passes the runtime's working folder
+//! too (`SUBROSA_CODE_FOLDER`, set by `toolchain::apply_runtime_env` when a
+//! folder is granted): a runtime without one is offered no tool.
 
 use std::path::Path;
 
-/// The server's name under `mcp_servers:`; the runtime calls its tool
-/// `mcp_subrosa_checks_run_checks`.
+/// The server's name under `mcp_servers:`; the pinned runtime calls its
+/// tool `mcp__subrosa_checks__run_checks` (measured).
 pub const SERVER: &str = "subrosa_checks";
 pub const SCRIPT_NAME: &str = "subrosa_checks_mcp.py";
 pub const SCRIPT: &str = include_str!("../../hermes/subrosa_checks_mcp.py");
@@ -41,6 +43,7 @@ pub fn passed_env() -> Vec<&'static str> {
     .into_iter()
     .map(|(key, _)| key)
     .filter(|key| *key != "PATH")
+    .chain(std::iter::once(crate::code::toolchain::FOLDER_ENV))
     .collect()
 }
 

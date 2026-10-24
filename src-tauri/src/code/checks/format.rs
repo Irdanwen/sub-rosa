@@ -3,14 +3,26 @@
 //! A formatter is chosen only when the project configures it, from the
 //! file's folder up to the working folder's root: biome where a
 //! `biome.json` is, prettier where a prettier config or dependency is,
-//! rustfmt in a Cargo package, ruff where ruff is configured, gofmt in a Go
-//! module, shfmt when the project names it. Pure: the plan says what to run,
-//! the runtime's plugin runs it inside the jail.
+//! rustfmt in a Cargo package, ruff where ruff formats (not where black
+//! does), gofmt in a Go module, shfmt when the project names it. Every plan
+//! reads the file on standard input and writes the formatted text on
+//! standard output, so the runtime's plugin can format the text as it was
+//! before the edit too, and write nothing itself until it decided.
+//!
+//! A plan says whose code it runs. A formatter from the toolchain (rustfmt,
+//! gofmt, and biome, prettier, ruff or shfmt found on the runtime's `PATH`)
+//! with a configuration that is data runs freely. One whose program is in
+//! the folder (`node_modules/.bin`, `.venv/bin`) or whose configuration is
+//! code (`prettier.config.js`, a `.prettierrc` naming plugins, a shared
+//! config package, biome plugins) is the repository's own code: it carries
+//! a fingerprint and the id of the `run_checks` entry the person confirms
+//! it through, and runs only once they did (ADR-0125 addendum).
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::detect::fingerprint;
 use super::read_small;
 
 /// The formatters Sub Rosa knows.
@@ -39,40 +51,67 @@ impl Formatter {
     }
 }
 
+/// Whose code a formatter runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    /// The toolchain's program with a configuration that is data.
+    Toolchain,
+    /// A program in the folder, or a configuration that is code.
+    Project,
+}
+
 /// How to format one file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FormatterPlan {
     pub path: String,
     pub formatter: &'static str,
     /// The program first: an absolute path to the project's own copy when
-    /// it has one, else a name the runtime looks up on its `PATH`.
+    /// it has one, else a name the runtime looks up on its `PATH`. The file
+    /// goes in on standard input, its formatted text comes out on standard
+    /// output.
     pub argv: Vec<String>,
     pub cwd: String,
-    /// The file goes in on standard input and its formatted text comes out
-    /// on standard output (rustfmt, which would otherwise also rewrite every
-    /// module the file declares).
-    pub stdin: bool,
+    pub trust: Trust,
+    /// For a project formatter: what the person confirms (the program, its
+    /// configuration, the lockfile), and the `run_checks` entry they
+    /// confirm it through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
+    /// The files that make it project code, for the person.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub because: Vec<String>,
 }
 
 const BIOME_CONFIGS: &[&str] = &["biome.json", "biome.jsonc"];
 const BIOME_EXTENSIONS: &[&str] = &[
     "js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "json", "jsonc", "css", "graphql", "gql",
 ];
-const PRETTIER_CONFIGS: &[&str] = &[
+/// Prettier configurations that are data.
+const PRETTIER_DATA_CONFIGS: &[&str] = &[
     ".prettierrc",
     ".prettierrc.json",
     ".prettierrc.json5",
     ".prettierrc.yaml",
     ".prettierrc.yml",
     ".prettierrc.toml",
+];
+/// Prettier configurations that are code.
+const PRETTIER_CODE_CONFIGS: &[&str] = &[
     ".prettierrc.js",
     ".prettierrc.cjs",
     ".prettierrc.mjs",
     ".prettierrc.ts",
+    ".prettierrc.cts",
+    ".prettierrc.mts",
     "prettier.config.js",
     "prettier.config.cjs",
     "prettier.config.mjs",
     "prettier.config.ts",
+    "prettier.config.cts",
+    "prettier.config.mts",
 ];
 const PRETTIER_EXTENSIONS: &[&str] = &[
     "js",
@@ -109,8 +148,22 @@ const SHFMT_MENTIONS: &[&str] = &[
     "lefthook.yml",
     "justfile",
 ];
+/// The lockfiles whose change re-asks for a project formatter.
+const LOCKFILES: &[&str] = &[
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "uv.lock",
+    "poetry.lock",
+];
 /// Folders no edit's formatting reaches: dependencies and build output.
 const SKIPPED_DIRS: &[&str] = &["node_modules", ".git", "target", "vendor", ".venv"];
+
+/// A representative file name per formatter, for the formatters a folder
+/// configures at a level ([`project_entries`]).
+const SAMPLES: &[&str] = &["__subrosa__.ts", "__subrosa__.md", "__subrosa__.py"];
 
 /// The plan for `file` (inside `root`, both resolved), if the project
 /// formats files like it.
@@ -130,44 +183,44 @@ pub fn formatter_for(root: &Path, file: &Path) -> Option<FormatterPlan> {
     let ext = extension.as_str();
     let dirs = folders(root, file);
     let path = file.to_string_lossy().into_owned();
-    let plan = |formatter: Formatter, argv: Vec<String>, cwd: &Path, stdin: bool| FormatterPlan {
-        path: path.clone(),
-        formatter: formatter.name(),
-        argv,
-        cwd: cwd.to_string_lossy().into_owned(),
-        stdin,
-    };
+    let package_dir = nearest(&dirs, |dir| dir.join("package.json").is_file());
 
     if BIOME_EXTENSIONS.contains(&ext) {
         if let Some(config_dir) = nearest(&dirs, |dir| has_any(dir, BIOME_CONFIGS)) {
             let program = node_bin(&dirs, "biome");
-            return Some(plan(
+            let config = first_of(config_dir, BIOME_CONFIGS);
+            let code_config = config
+                .as_ref()
+                .and_then(|path| read_small(path))
+                .is_some_and(|text| text.contains("\"plugins\""));
+            return Some(project_or_toolchain(
+                root,
                 Formatter::Biome,
                 vec![
-                    program,
+                    program.clone(),
                     "format".into(),
-                    "--write".into(),
-                    "--no-errors-on-unmatched".into(),
-                    path.clone(),
+                    format!("--stdin-file-path={path}"),
                 ],
-                config_dir,
-                false,
+                package_dir.unwrap_or(config_dir),
+                path,
+                &program,
+                config.into_iter().collect(),
+                code_config,
             ));
         }
     }
     if PRETTIER_EXTENSIONS.contains(&ext) {
-        if let Some(config_dir) = nearest(&dirs, uses_prettier) {
+        if let Some((config_dir, configs, code_config)) = prettier_config(&dirs) {
             let program = node_bin(&dirs, "prettier");
-            return Some(plan(
+            return Some(project_or_toolchain(
+                root,
                 Formatter::Prettier,
-                vec![
-                    program,
-                    "--write".into(),
-                    "--ignore-unknown".into(),
-                    path.clone(),
-                ],
-                config_dir,
-                false,
+                vec![program.clone(), "--stdin-filepath".into(), path.clone()],
+                package_dir.unwrap_or(config_dir),
+                path,
+                &program,
+                configs,
+                code_config,
             ));
         }
     }
@@ -176,16 +229,16 @@ pub fn formatter_for(root: &Path, file: &Path) -> Option<FormatterPlan> {
         "rs" => {
             nearest(&dirs, |dir| dir.join("Cargo.toml").is_file())?;
             let edition = edition(&dirs);
-            Some(plan(
+            // rustfmt looks for its config from the folder it runs in.
+            Some(toolchain(
                 Formatter::Rustfmt,
                 vec!["rustfmt".into(), "--edition".into(), edition],
-                // rustfmt looks for its config from the folder it runs in.
                 parent,
-                true,
+                path,
             ))
         }
         "py" | "pyi" => {
-            let config_dir = nearest(&dirs, uses_ruff)?;
+            let config_dir = nearest(&dirs, formats_with_ruff)?;
             let program = dirs
                 .iter()
                 .map(|dir| dir.join(".venv").join("bin").join("ruff"))
@@ -194,35 +247,117 @@ pub fn formatter_for(root: &Path, file: &Path) -> Option<FormatterPlan> {
                     || "ruff".into(),
                     |found| found.to_string_lossy().into_owned(),
                 );
-            Some(plan(
+            let configs = [
+                config_dir.join("ruff.toml"),
+                config_dir.join(".ruff.toml"),
+                config_dir.join("pyproject.toml"),
+            ]
+            .into_iter()
+            .filter(|path| path.is_file())
+            .collect();
+            Some(project_or_toolchain(
+                root,
                 Formatter::Ruff,
                 vec![
-                    program,
+                    program.clone(),
                     "format".into(),
                     "--force-exclude".into(),
+                    "--stdin-filename".into(),
                     path.clone(),
+                    "-".into(),
                 ],
                 config_dir,
+                path,
+                &program,
+                configs,
                 false,
             ))
         }
         "go" => {
             let module_dir = nearest(&dirs, |dir| dir.join("go.mod").is_file())?;
-            Some(plan(
+            Some(toolchain(
                 Formatter::Gofmt,
-                vec!["gofmt".into(), "-w".into(), path.clone()],
+                vec!["gofmt".into()],
                 module_dir,
-                false,
+                path,
             ))
         }
-        "sh" | "bash" if mentions_shfmt(root) => Some(plan(
+        "sh" | "bash" if mentions_shfmt(root) => Some(toolchain(
             Formatter::Shfmt,
-            vec!["shfmt".into(), "-w".into(), path.clone()],
+            vec!["shfmt".into(), "--filename".into(), path.clone()],
             root,
-            false,
+            path,
         )),
         _ => None,
     }
+}
+
+fn toolchain(formatter: Formatter, argv: Vec<String>, cwd: &Path, path: String) -> FormatterPlan {
+    FormatterPlan {
+        path,
+        formatter: formatter.name(),
+        argv,
+        cwd: cwd.to_string_lossy().into_owned(),
+        trust: Trust::Toolchain,
+        fingerprint: None,
+        check_id: None,
+        because: Vec::new(),
+    }
+}
+
+/// A plan whose program is in the folder, or whose configuration is code,
+/// is the project's: fingerprinted over the program, its configuration and
+/// the lockfile, and confirmed through its `run_checks` entry.
+#[allow(clippy::too_many_arguments)]
+fn project_or_toolchain(
+    root: &Path,
+    formatter: Formatter,
+    argv: Vec<String>,
+    cwd: &Path,
+    path: String,
+    program: &str,
+    configs: Vec<PathBuf>,
+    code_config: bool,
+) -> FormatterPlan {
+    let program_inside = Path::new(program).is_absolute() && Path::new(program).starts_with(root);
+    let mut plan = toolchain(formatter, argv, cwd, path);
+    if !program_inside && !code_config {
+        return plan;
+    }
+    let mut because = Vec::new();
+    if program_inside {
+        because.push(relative(root, Path::new(program)));
+    }
+    let mut definition = String::new();
+    for config in &configs {
+        because.push(relative(root, config));
+        definition.push_str(&relative(root, config));
+        definition.push('\n');
+        definition.push_str(&read_small(config).unwrap_or_default());
+        definition.push('\n');
+    }
+    for lockfile in LOCKFILES {
+        let lock = cwd.join(lockfile);
+        if let Some(text) = read_small(&lock).or_else(|| read_small(&root.join(lockfile))) {
+            definition.push_str(lockfile);
+            definition.push('\n');
+            definition.push_str(&text);
+        }
+    }
+    let dir = relative(root, cwd);
+    plan.trust = Trust::Project;
+    plan.fingerprint = Some(fingerprint(
+        &root.to_string_lossy(),
+        &[formatter.name().to_string(), program.to_string()],
+        &definition,
+    ));
+    plan.check_id = Some(if dir.is_empty() {
+        format!("format:{}", formatter.name())
+    } else {
+        format!("format:{}:{dir}", formatter.name())
+    });
+    plan.because = because;
+    plan
 }
 
 /// The formatters the root itself configures, for the detection listing.
@@ -231,13 +366,13 @@ pub(super) fn configured(root: &Path) -> Vec<&'static str> {
     if has_any(root, BIOME_CONFIGS) {
         found.push(Formatter::Biome.name());
     }
-    if uses_prettier(root) {
+    if prettier_config(&[root.to_path_buf()]).is_some() {
         found.push(Formatter::Prettier.name());
     }
     if root.join("Cargo.toml").is_file() {
         found.push(Formatter::Rustfmt.name());
     }
-    if uses_ruff(root) {
+    if formats_with_ruff(root) {
         found.push(Formatter::Ruff.name());
     }
     if root.join("go.mod").is_file() {
@@ -247,6 +382,33 @@ pub(super) fn configured(root: &Path) -> Vec<&'static str> {
         found.push(Formatter::Shfmt.name());
     }
     found
+}
+
+/// The project formatters `run_checks` offers to confirm: the root's, and
+/// those of `files` (recently edited files whose formatter waits for the
+/// person), once each.
+pub(super) fn project_entries(root: &Path, files: &[PathBuf]) -> Vec<FormatterPlan> {
+    let mut plans: Vec<FormatterPlan> = Vec::new();
+    let samples = SAMPLES.iter().map(|name| root.join(name));
+    for file in samples.chain(files.iter().cloned()) {
+        let Some(plan) = formatter_for(root, &file) else {
+            continue;
+        };
+        if plan.trust == Trust::Project
+            && !plans
+                .iter()
+                .any(|known| known.fingerprint == plan.fingerprint)
+        {
+            plans.push(plan);
+        }
+    }
+    plans
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .map(|rel| rel.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
 }
 
 /// The file's folder, then each parent up to and including the root.
@@ -274,8 +436,16 @@ fn has_any(dir: &Path, names: &[&str]) -> bool {
     names.iter().any(|name| dir.join(name).is_file())
 }
 
+fn first_of(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
 /// The project's own copy of a Node formatter (the nearest
-/// `node_modules/.bin`), else its name.
+/// `node_modules/.bin` from the file up to the root: a workspace package's,
+/// or the workspace root's), else its name.
 fn node_bin(dirs: &[PathBuf], name: &str) -> String {
     dirs.iter()
         .map(|dir| dir.join("node_modules").join(".bin").join(name))
@@ -286,27 +456,52 @@ fn node_bin(dirs: &[PathBuf], name: &str) -> String {
         )
 }
 
-fn uses_prettier(dir: &Path) -> bool {
-    if has_any(dir, PRETTIER_CONFIGS) {
-        return true;
-    }
-    let Some(package) = read_small(&dir.join("package.json"))
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-    else {
-        return false;
-    };
-    package.get("prettier").is_some()
-        || ["dependencies", "devDependencies"].iter().any(|key| {
-            package
+/// The nearest prettier configuration: its folder, its files, and whether
+/// it is code (a script, plugins, a shared config package).
+fn prettier_config(dirs: &[PathBuf]) -> Option<(&Path, Vec<PathBuf>, bool)> {
+    for dir in dirs {
+        if let Some(code) = first_of(dir, PRETTIER_CODE_CONFIGS) {
+            return Some((dir.as_path(), vec![code], true));
+        }
+        if let Some(data) = first_of(dir, PRETTIER_DATA_CONFIGS) {
+            let plugins = read_small(&data).is_some_and(|text| text.contains("plugins"));
+            return Some((dir.as_path(), vec![data], plugins));
+        }
+        let package = dir.join("package.json");
+        let Some(value) = read_small(&package)
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            continue;
+        };
+        if let Some(config) = value.get("prettier") {
+            // A string names a shared config package: code.
+            let code = config.is_string() || config.get("plugins").is_some();
+            return Some((dir.as_path(), vec![package], code));
+        }
+        let depends = ["dependencies", "devDependencies"].iter().any(|key| {
+            value
                 .get(*key)
                 .and_then(serde_json::Value::as_object)
                 .is_some_and(|deps| deps.contains_key("prettier"))
-        })
+        });
+        if depends {
+            return Some((dir.as_path(), vec![package], false));
+        }
+    }
+    None
 }
 
-fn uses_ruff(dir: &Path) -> bool {
-    has_any(dir, RUFF_CONFIGS)
-        || read_small(&dir.join("pyproject.toml")).is_some_and(|text| text.contains("[tool.ruff"))
+/// Ruff formats here: ruff is configured, and black is not (a project that
+/// formats with black and lints with ruff keeps black's style).
+fn formats_with_ruff(dir: &Path) -> bool {
+    let pyproject = read_small(&dir.join("pyproject.toml"));
+    if pyproject
+        .as_deref()
+        .is_some_and(|text| text.contains("[tool.black"))
+    {
+        return false;
+    }
+    has_any(dir, RUFF_CONFIGS) || pyproject.is_some_and(|text| text.contains("[tool.ruff"))
 }
 
 fn mentions_shfmt(root: &Path) -> bool {

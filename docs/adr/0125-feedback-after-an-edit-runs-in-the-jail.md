@@ -252,3 +252,83 @@ Lots C1.3 (formatter) and C1.5 (`run_checks`).
    code CLI's `--approvals deny` refuses a check's first run. P3 (the
    project's rules and trust) makes the confirmation durable per folder and
    moves it out of the runtime's config.
+
+## Addendum 2026-10-24: whose code a formatter runs, and what a check's confirmation covers
+
+A review of the addendum above (5.5/10) found the formatter ran the
+repository's own code without asking, reformatted whole files an edit only
+touched, and that a confirmation neither covered what a check runs nor
+survived a restart. The decisions as they now stand:
+
+1. **A formatter that is the repository's code waits for the person.** A
+   plan is `toolchain` when its program comes from outside the folder
+   (rustfmt, gofmt, and biome, prettier, ruff or shfmt found on the
+   runtime's `PATH`) and its configuration is data. It is `project` when
+   its program is in the folder (`node_modules/.bin`, `.venv/bin`) or its
+   configuration is code (`prettier.config.*`, `.prettierrc.{js,cjs,mjs,ts}`,
+   a `.prettierrc` naming `plugins`, a `prettier` key in package.json that
+   names a shared config package or plugins, a biome configuration with
+   `plugins`). A project formatter does not run until the person confirmed
+   its `run_checks` entry (`format:<name>`, or `format:<name>:<folder>` in
+   a workspace package): running the entry only prints the formatter's
+   version, and its approval (`rule_key: subrosa_format:<fingerprint>`, the
+   fingerprint over the program's path, its configuration files and the
+   lockfile) lets that fingerprint format edits. Until then the edit's
+   result says, in one line, `formatter prettier (project code) not run
+   until you confirm it: run_checks("format:prettier")`. The plugin never
+   puts a directive on `write_file` or `patch`: the first directive of
+   `pre_tool_call` wins, and an approval there would hide a veto.
+2. **An edit never brings a reformatting with it.** Every plan reads the
+   file on standard input and writes the result on standard output (biome
+   `--stdin-file-path`, prettier `--stdin-filepath`, ruff `--stdin-filename`,
+   rustfmt, gofmt, shfmt `--filename`). The plugin keeps each edited file's
+   content from before the call; it writes the formatter's output only when
+   the file is new, or when the formatter left the content from before
+   unchanged (the file was already formatted with it). Otherwise the edit
+   stays as written and the result says so. Ruff never formats a project
+   that configures black. The 5 s budget covers everything: the question to
+   the service, the run on the content from before and the run on the
+   content after.
+3. **What a check's fingerprint covers.** A package.json script: the whole
+   `scripts` object, `packageManager` and `.npmrc`. A Makefile target: the
+   whole Makefile and every file it includes by a plain relative name. Cargo:
+   `Cargo.toml`, `Cargo.lock` and `build.rs` of the root and of each
+   workspace member (a trailing `/*` read one level). pytest: its
+   configuration file and the root's `conftest.py`. Go: `go.mod` and
+   `go.sum`. It does not cover the code the command then runs (the tests,
+   the sources, what a script imports): confirming a check confirms the
+   command, not the project.
+4. **Detection reads nothing through a link.** A project file is read only
+   when its folder is its own resolved path and the file itself opens with
+   `O_NOFOLLOW` (and without waiting on a pipe). pytest without a
+   configuration is detected by `test_*.py` or `*_test.py` at the root, in
+   `tests/` or `test/`. A file's formatter runs from its package (the
+   nearest folder with a package.json between the file and the root), with
+   the configuration and the program found above it in a workspace.
+5. **The server's life.** The `subrosa_checks` server runs only the shapes
+   detection produces (`<pm> run <script>`, `make <target>`, `cargo
+   test|clippy`, pytest, `go test ./...`, `<formatter> --version`), with
+   `CI=1` and no standard input; it reads a check's output as it comes and
+   keeps only its head and its tail; `notifications/cancelled`, the end of
+   its input and a signal stop every running check's process group (asked,
+   then killed, waits bounded). It offers its tool only to a runtime with a
+   working folder: `toolchain::apply_runtime_env` sets
+   `SUBROSA_CODE_FOLDER` when one is granted (the app's) and always for the
+   code CLI, and the MCP entry passes it through.
+6. **"Always" lasts.** When the app rewrites the runtime's `config.yaml`, it
+   keeps the `command_allowlist` entries `plugin_rule:subrosa_checks:<16 hex>`
+   and `plugin_rule:subrosa_format:<16 hex>` of the file it replaces
+   (`code::checks::approvals`), and nothing else of it. The file is in the
+   runtime's home, which a run can write: an entry a run planted there is
+   kept like one the person gave, and allows nothing the run cannot do with
+   its terminal. P3 (the project's rules and trust) moves these
+   confirmations to a store the app owns and makes them one trust decision
+   per folder.
+7. **What the person reads.** The plugin's approval description is a short
+   code followed by the details (`subrosa-check-approval {...}`); the app
+   turns it into a sentence of its catalogs (`src/lib/code/check-approval.ts`).
+8. **Unattended runs.** The code CLI's `--approvals checks` answers `once` to
+   the rules above and `deny` to everything else; the bench uses it
+   (ADR-0122 addendum). Under `deny`, a refused check is the one refusal the
+   code notes let the agent work around: it runs the same command with its
+   terminal.

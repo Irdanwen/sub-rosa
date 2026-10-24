@@ -213,12 +213,20 @@ pub(crate) fn toolchain_env(
     env
 }
 
+/// The runtime's granted working folder, for what serves only a runtime
+/// that has one (the `subrosa_checks` MCP server offers its tool then).
+pub(crate) const FOLDER_ENV: &str = "SUBROSA_CODE_FOLDER";
+
 /// Sets the toolchain environment on a runtime spawn, after
 /// `apply_isolated_hermes_env`.
 pub(crate) fn apply_runtime_env(cmd: &mut Command, hermes_home: &Path, working_dir: Option<&Path>) {
     for (key, value) in runtime_env(hermes_home, working_dir) {
         cmd.env(key, value);
     }
+    match working_dir {
+        Some(dir) => cmd.env(FOLDER_ENV, dir),
+        None => cmd.env_remove(FOLDER_ENV),
+    };
     if working_dir.is_some() {
         let hint = cmd
             .get_envs()
@@ -1323,6 +1331,15 @@ mod tests {
         assert!(!chat
             .get_envs()
             .any(|(key, _)| key == "HERMES_ENVIRONMENT_HINT"));
+        // The granted folder, for the checks server; none without one (and
+        // none the app itself inherited).
+        let folder = |cmd: &Command| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == FOLDER_ENV)
+                .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(folder(&with_folder), Some(Some("/work".to_string())));
+        assert_eq!(folder(&chat), Some(None));
     }
 
     #[test]

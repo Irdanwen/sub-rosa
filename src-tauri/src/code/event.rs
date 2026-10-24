@@ -152,6 +152,11 @@ pub enum CodeEvent {
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<String>,
+        /// The engine's key for what is asked (Hermes' `pattern_key`, such
+        /// as `plugin_rule:subrosa_checks:<fingerprint>`): what a standing
+        /// policy decides on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
     },
     #[serde(rename = "approval.resolved")]
     ApprovalResolved {
@@ -588,6 +593,7 @@ pub(crate) mod tests {
                     "always".into(),
                     "deny".into(),
                 ],
+                rule: Some("recursive delete".into()),
             },
             CodeEvent::ApprovalResolved {
                 request_id: "ap-1".into(),
@@ -600,6 +606,7 @@ pub(crate) mod tests {
                 command: None,
                 description: Some("Which branch?".into()),
                 choices: Vec::new(),
+                rule: None,
             },
             CodeEvent::ApprovalResolved {
                 request_id: "cl-1".into(),
