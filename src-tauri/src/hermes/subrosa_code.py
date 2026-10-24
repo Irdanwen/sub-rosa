@@ -727,6 +727,20 @@ def _veto(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any)
     return None
 
 
+# The structural rewrite's one writing tool: its step is opened for the
+# rewrite its arguments name, and the app applies that rewrite only inside
+# it (ADR-0125 addendum).
+APPLY_TOOL = "mcp__subrosa_code__structural_rewrite_apply"
+
+
+def rewrite_id_of(tool_name: str, args: Any) -> Optional[str]:
+    """The preview a `structural_rewrite_apply` call applies."""
+    if tool_name != APPLY_TOOL or not isinstance(args, dict):
+        return None
+    value = args.get("id")
+    return value if isinstance(value, str) and value else None
+
+
 def digest(args: Any) -> str:
     try:
         text = json.dumps(args, sort_keys=True, default=str, ensure_ascii=False)
@@ -794,6 +808,7 @@ def _execution(
                 "paths": paths_of(name, args),
                 "strategy": strategy,
                 "runtime_pid": os.getpid(),
+                "rewrite_id": rewrite_id_of(name, args),
             },
             BEGIN_TIMEOUT_S,
         )

@@ -126,10 +126,17 @@ fn read_failed(error: impl std::fmt::Display) -> AppError {
 /// The ignore rules of one folder level: its `.gitignore`, built from what
 /// was read through its descriptor.
 fn rules_of(dir: &Root, absolute: &Path) -> Option<Gitignore> {
-    let Ok(Read::Bytes(bytes)) = dir.read_file(".gitignore", MAX_FILE_BYTES) else {
-        return None;
-    };
-    rules_from(absolute, &bytes)
+    read_rules(dir, absolute).ok().flatten()
+}
+
+/// [`rules_of`], saying when the file could not be read (a walk that went
+/// on without its rules would list what it ignores).
+fn read_rules(dir: &Root, absolute: &Path) -> Result<Option<Gitignore>, ()> {
+    match dir.read_file(".gitignore", MAX_FILE_BYTES) {
+        Ok(Read::Bytes(bytes)) => Ok(rules_from(absolute, &bytes)),
+        Ok(_) => Ok(None),
+        Err(_) => Err(()),
+    }
 }
 
 fn rules_from(base: &Path, bytes: &[u8]) -> Option<Gitignore> {
@@ -226,17 +233,44 @@ impl Folder {
     pub fn files(&self, langs: &[Lang], glob: Option<&GlobMatcher>, deadline: Deadline) -> Listing {
         let mut files = Vec::new();
         let mut truncated = false;
-        // (the folder's descriptor, its path under the root, the rules of
-        // every level from the root down to it)
-        let mut stack: Vec<(Option<Root>, PathBuf, Vec<Option<Gitignore>>)> =
-            vec![(None, PathBuf::new(), vec![rules_of(&self.root, &self.path)])];
-        while let Some((held, relative, levels)) = stack.pop() {
+        // Folders still to list, by name, with the rules of the levels
+        // above them: each is opened again from the root's descriptor when
+        // its turn comes, so the walk holds a handful of descriptors however
+        // wide the folder is. A folder that cannot be opened or read (a
+        // link swapped in, too many files open) cuts the walk, said as
+        // `truncated`, never skipped in silence.
+        let mut stack: Vec<(PathBuf, Vec<Option<Gitignore>>)> = vec![(PathBuf::new(), Vec::new())];
+        while let Some((relative, mut levels)) = stack.pop() {
             if deadline.passed() || files.len() >= MAX_FILES {
                 truncated = true;
                 break;
             }
-            let dir = held.as_ref().unwrap_or(&self.root);
+            let opened;
+            let dir = if relative.as_os_str().is_empty() {
+                &self.root
+            } else {
+                match self.root.folder(&name_of(&relative)) {
+                    Ok(Some(dir)) => {
+                        opened = dir;
+                        &opened
+                    }
+                    // Gone since it was listed.
+                    Ok(None) => continue,
+                    Err(_) => {
+                        truncated = true;
+                        continue;
+                    }
+                }
+            };
+            match read_rules(dir, &self.path.join(&relative)) {
+                Ok(rules) => levels.push(rules),
+                Err(()) => {
+                    truncated = true;
+                    continue;
+                }
+            }
             let Ok(mut entries) = dir.entries() else {
+                truncated = true;
                 continue;
             };
             entries.sort_by(|a, b| b.0.cmp(&a.0));
@@ -253,14 +287,7 @@ impl Folder {
                         if levels.len() >= MAX_DEPTH || self.ignored_by(&levels, &child, true) {
                             continue;
                         }
-                        // Opened from its parent's descriptor: a link
-                        // swapped in since the listing is refused here.
-                        let Ok(Some(sub)) = dir.folder(&name) else {
-                            continue;
-                        };
-                        let mut below = levels.clone();
-                        below.push(rules_of(&sub, &self.path.join(&child)));
-                        stack.push((Some(sub), child, below));
+                        stack.push((child, levels.clone()));
                     }
                     Kind::File => {
                         let Some(lang) = Lang::from_path(&child) else {

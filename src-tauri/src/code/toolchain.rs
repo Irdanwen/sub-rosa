@@ -231,7 +231,7 @@ pub(crate) fn apply_runtime_env(cmd: &mut Command, hermes_home: &Path, working_d
         };
         cmd.env("HERMES_ENVIRONMENT_HINT", hint);
     }
-    // The structural MCP server's one-time ticket for this folder.
+    // The structural MCP server's ticket for this folder (code::structure).
     crate::code::structure::apply_env(cmd, working_dir);
 }
 

@@ -24,29 +24,44 @@ fn soon() -> Deadline {
     Deadline::after(REQUEST_BUDGET)
 }
 
-/// A code run of `folder`, followed for `session`, with the step of a
-/// `structural_rewrite_apply` call open when `apply_open`.
-fn run_with_apply(
-    folder: &Path,
-    store: &Path,
-    session: &str,
-    apply_open: bool,
-) -> Arc<RunTimeline> {
-    let run = followed_run(folder, store, session);
-    if apply_open {
-        assert!(run
-            .begin(CallBegin {
-                call_id: format!("apply-{session}"),
-                tool_name: mcp::APPLY_TOOL.into(),
-                session_id: session.into(),
-                runtime_pid: None,
-                args_digest: None,
-                paths: Vec::new(),
-                strategy: None,
-            })
-            .unwrap());
-    }
-    run
+/// A code run of `folder`, followed for `session`.
+fn run_with_apply(folder: &Path, store: &Path, session: &str, _unused: bool) -> Arc<RunTimeline> {
+    followed_run(folder, store, session)
+}
+
+/// Opens the step of a `structural_rewrite_apply` call for rewrite `id` in
+/// `run`, the way the service does when the plugin reports its beginning;
+/// returns the call's id.
+fn open_window(run: &Arc<RunTimeline>, id: &str) -> String {
+    let call_id = format!("apply-{id}-{}", uuid::Uuid::new_v4().simple());
+    assert!(run
+        .begin(CallBegin {
+            call_id: call_id.clone(),
+            tool_name: mcp::APPLY_TOOL.into(),
+            session_id: "s".into(),
+            runtime_pid: None,
+            args_digest: None,
+            paths: Vec::new(),
+            strategy: None,
+        })
+        .unwrap());
+    super::open_apply(id, run.clone(), &call_id);
+    call_id
+}
+
+/// An apply of `id` from inside its own step.
+fn apply_in(
+    run: &Arc<RunTimeline>,
+    root: &Path,
+    id: &str,
+) -> Result<Value, crate::domain::types::AppError> {
+    let call_id = open_window(run, id);
+    let result = search::apply(&open(root), id);
+    let _ = run.end(CallEnd {
+        call_id,
+        ..CallEnd::default()
+    });
+    result
 }
 
 fn folder() -> (tempfile::TempDir, PathBuf) {
@@ -291,24 +306,24 @@ fn a_rewrite_is_previewed_then_applied_only_inside_its_step() {
     );
     let id = preview["id"].as_str().unwrap().to_string();
     // No run: refused, nothing written, the preview kept.
-    let refused = search::apply(&open(&root), &id, None).unwrap_err();
+    let refused = search::apply(&open(&root), &id).unwrap_err();
     assert_eq!(refused.code, "code_structure_not_followed");
     // A run with no apply call open: refused too.
     let store = tempfile::tempdir().unwrap();
     let idle = run_with_apply(&root, store.path(), "session-apply-idle", false);
-    let refused = search::apply(&open(&root), &id, Some(&idle)).unwrap_err();
+    let refused = search::apply(&open(&root), &id).unwrap_err();
     assert_eq!(refused.code, "code_structure_not_followed");
     unregister("session-apply-idle");
     idle.close();
     // Another folder cannot apply it.
     let (_other, other) = folder();
     assert_eq!(
-        search::apply(&open(&other), &id, None).unwrap_err().code,
+        search::apply(&open(&other), &id).unwrap_err().code,
         "code_structure_unknown_rewrite"
     );
     let store = tempfile::tempdir().unwrap();
     let run = run_with_apply(&root, store.path(), "session-apply-open", true);
-    let applied = search::apply(&open(&root), &id, Some(&run)).unwrap();
+    let applied = apply_in(&run, &root, &id).unwrap();
     assert_eq!(applied["files"], json!(["src/a.ts", "src/b.tsx"]));
     let after = std::fs::read_to_string(root.join("src/a.ts")).unwrap();
     assert!(after.contains("logger.debug(\"a\", x);"));
@@ -318,17 +333,22 @@ fn a_rewrite_is_previewed_then_applied_only_inside_its_step() {
         .unwrap()
         .contains("console.log"));
     // The step of the apply call holds the two files.
-    let step = run
-        .end(CallEnd {
-            call_id: "apply-session-apply-open".into(),
-            ..CallEnd::default()
+    let recorded = run
+        .steps()
+        .into_iter()
+        .rev()
+        .find(|s| {
+            s.tool_call_id
+                .as_deref()
+                .is_some_and(|c| c.starts_with("apply-"))
         })
-        .unwrap()
         .unwrap();
-    let recorded = run.steps().into_iter().find(|s| s.n == step).unwrap();
     assert_eq!(recorded.files, vec!["src/a.ts", "src/b.tsx"]);
     // An id works once.
-    assert!(search::apply(&open(&root), &id, Some(&run)).is_err());
+    assert_eq!(
+        apply_in(&run, &root, &id).unwrap_err().code,
+        "code_structure_unknown_rewrite"
+    );
     unregister("session-apply-open");
     run.close();
 }
@@ -343,7 +363,7 @@ fn a_rewrite_is_refused_when_a_file_changed_or_would_stop_parsing() {
         search::rewrite(&open(&root), "foo($A)", "bar($A)", "rust", None, soon()).unwrap();
     let id = preview["id"].as_str().unwrap().to_string();
     put(&root, "m.rs", "fn main() {\n    let a = foo(2);\n}\n");
-    let stale = search::apply(&open(&root), &id, Some(&run)).unwrap_err();
+    let stale = apply_in(&run, &root, &id).unwrap_err();
     assert_eq!(stale.code, "code_structure_stale");
     assert!(std::fs::read_to_string(root.join("m.rs"))
         .unwrap()
@@ -361,9 +381,7 @@ fn a_rewrite_is_refused_when_a_file_changed_or_would_stop_parsing() {
     assert_eq!(breaking["breaks_parse"], json!(["m.rs"]));
     let id = breaking["id"].as_str().unwrap().to_string();
     assert_eq!(
-        search::apply(&open(&root), &id, Some(&run))
-            .unwrap_err()
-            .code,
+        apply_in(&run, &root, &id).unwrap_err().code,
         "code_structure_breaks_parse"
     );
     assert!(std::fs::read_to_string(root.join("m.rs"))
@@ -406,7 +424,7 @@ fn a_rewrite_that_fails_halfway_leaves_nothing_written() {
         use std::os::unix::fs::PermissionsExt as _;
         let id = preview();
         std::fs::set_permissions(root.join("b"), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let failed = search::apply(&open(&root), &id, Some(&run)).unwrap_err();
+        let failed = apply_in(&run, &root, &id).unwrap_err();
         std::fs::set_permissions(root.join("b"), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             failed.code, "code_structure_write_failed",
@@ -418,7 +436,7 @@ fn a_rewrite_that_fails_halfway_leaves_nothing_written() {
     // The second rename fails: the first file is put back.
     let id = preview();
     search::FAIL_RENAME_AT.with(|at| at.set(1));
-    let failed = search::apply(&open(&root), &id, Some(&run)).unwrap_err();
+    let failed = apply_in(&run, &root, &id).unwrap_err();
     search::FAIL_RENAME_AT.with(|at| at.set(usize::MAX));
     assert!(failed.message.contains("put back"), "{}", failed.message);
     assert_eq!(same(&root), originals);
@@ -520,7 +538,7 @@ fn a_folder_swapped_for_a_link_is_never_followed() {
         {
             assert!(!preview.to_string().contains("foo(9)"), "{preview}");
             if let Some(id) = preview["id"].as_str() {
-                let _ = search::apply(&open(&root), id, Some(&run));
+                let _ = apply_in(&run, &root, id);
             }
         }
         // Put the files back so the next round has something to rewrite.
@@ -779,86 +797,140 @@ fn a_ticket_buys_a_token_bound_to_its_folder_and_the_last_claim_wins() {
     assert_eq!(status, 401);
 }
 
-/// Two sessions of one runtime on one folder, one in Code mode (a run
-/// follows it) and one not: the second one's apply call opens no step, so
-/// its apply is refused; the first one's is written inside its step.
+/// An apply is bound to the call that asked for it. Two runtimes on one
+/// folder (two tokens), two Code mode runs on it, and a session outside
+/// Code mode: a call opens a step only for a followed session, and only
+/// for the rewrite its arguments name; another token replaying its own
+/// rewrite during that step is refused every time; each rewrite lands in
+/// the step of its own call, in its own run.
 #[test]
-fn only_a_code_mode_session_applies_a_rewrite() {
+fn an_apply_is_bound_to_the_call_that_asked_for_it() {
     let service = ensure_started().unwrap();
     let (_dir, root) = folder();
     put(&root, "a.rs", "fn in_a() {}\n");
-    let ticket = super::issue_ticket(&root);
-    let (_, claimed) = post(
-        service.port,
-        "/structure/claim",
-        None,
-        &json!({"ticket": ticket}),
+    put(&root, "b.rs", "fn in_b() {}\n");
+    let token = |ticket: String| {
+        post(
+            service.port,
+            "/structure/claim",
+            None,
+            &json!({"ticket": ticket}),
+        )
+        .1["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (first, second) = (
+        token(super::issue_ticket(&root)),
+        token(super::issue_ticket(&root)),
     );
-    let token = claimed["token"].as_str().unwrap().to_string();
-    let store = tempfile::tempdir().unwrap();
-    let run = followed_run(&root, store.path(), "session-code-mode");
-    let preview = || {
+    let (store_a, store_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let run_a = followed_run(&root, store_a.path(), "session-run-a");
+    let run_b = followed_run(&root, store_b.path(), "session-run-b");
+    let preview = |token: &str, from: &str, to: &str| {
         post(
             service.port,
             "/structure/rewrite",
-            Some(&token),
-            &json!({"pattern": "fn in_a() {}", "rewrite": "fn renamed() {}", "language": "rust"}),
+            Some(token),
+            &json!({"pattern": format!("fn {from}() {{}}"), "rewrite": format!("fn {to}() {{}}"), "language": "rust"}),
         )
         .1["id"]
             .as_str()
             .unwrap()
             .to_string()
     };
-    let id = preview();
-    let step = |what: &str, session: &str, call: &str| {
+    let x = preview(&first, "in_a", "renamed_a");
+    let y = preview(&second, "in_b", "renamed_b");
+    let step = |what: &str, session: &str, call: &str, id: &str| {
         post(
             service.port,
             &format!("/step/{what}"),
             Some(&service.token),
-            &json!({"session_id": session, "tool_call_id": call, "tool_name": mcp::APPLY_TOOL}),
+            &json!({"session_id": session, "tool_call_id": call, "tool_name": mcp::APPLY_TOOL, "rewrite_id": id}),
+        )
+        .1
+    };
+    let apply = |token: &str, id: &str| {
+        post(
+            service.port,
+            "/structure/rewrite/apply",
+            Some(token),
+            &json!({"id": id}),
         )
     };
-    // The other session: not followed, no step, refused.
-    let (_, began) = step("begin", "session-plain-chat", "call-plain");
-    assert_eq!(began["tracked"], false);
-    let (status, refused) = post(
-        service.port,
-        "/structure/rewrite/apply",
-        Some(&token),
-        &json!({"id": id}),
+    // A session outside Code mode: no step, refused.
+    assert_eq!(
+        step("begin", "session-plain", "call-plain", &x)["tracked"],
+        false
     );
-    assert_eq!(status, 400);
-    assert_eq!(refused["code"], "code_structure_not_followed");
-    let _ = step("end", "session-plain-chat", "call-plain");
+    let (status, refused) = apply(&first, &x);
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (400, Some("code_structure_not_followed"))
+    );
+    let _ = step("end", "session-plain", "call-plain", &x);
+    // Run B's call opens a step for Y: the other token's X is refused, again
+    // and again, while it is open.
+    assert_eq!(
+        step("begin", "session-run-b", "call-b", &y)["tracked"],
+        true
+    );
+    for _ in 0..20 {
+        assert_eq!(apply(&first, &x).1["code"], "code_structure_not_followed");
+    }
     assert_eq!(
         std::fs::read_to_string(root.join("a.rs")).unwrap(),
         "fn in_a() {}\n"
     );
-    // The Code mode session: its step is open, the rewrite is written in it.
-    let (_, began) = step("begin", "session-code-mode", "call-code");
-    assert_eq!(began["tracked"], true);
-    let (status, applied) = post(
-        service.port,
-        "/structure/rewrite/apply",
-        Some(&token),
-        &json!({"id": id}),
-    );
+    let (status, applied) = apply(&second, &y);
     assert_eq!(status, 200, "{applied}");
-    let (_, ended) = step("end", "session-code-mode", "call-code");
+    // The window served once.
+    let again = preview(&second, "renamed_b", "in_b");
+    assert_eq!(
+        apply(&second, &again).1["code"],
+        "code_structure_not_followed"
+    );
+    let ended = step("end", "session-run-b", "call-b", &y);
     let n = ended["step"].as_u64().unwrap();
-    let recorded = run
+    let in_b = run_b
         .steps()
         .into_iter()
         .find(|s| u64::from(s.n) == n)
         .unwrap();
-    assert_eq!(recorded.tool_call_id.as_deref(), Some("call-code"));
-    assert_eq!(recorded.files, vec!["a.rs"]);
+    assert_eq!(in_b.tool_call_id.as_deref(), Some("call-b"));
+    assert_eq!(in_b.files, vec!["b.rs"]);
+    // Run A's call, for X: written in run A's step.
+    assert_eq!(
+        step("begin", "session-run-a", "call-a", &x)["tracked"],
+        true
+    );
+    let (status, applied) = apply(&first, &x);
+    assert_eq!(status, 200, "{applied}");
+    let n = step("end", "session-run-a", "call-a", &x)["step"]
+        .as_u64()
+        .unwrap();
+    let in_a = run_a
+        .steps()
+        .into_iter()
+        .find(|s| u64::from(s.n) == n)
+        .unwrap();
+    assert_eq!(in_a.tool_call_id.as_deref(), Some("call-a"));
+    assert!(in_a.files.contains(&"a.rs".to_string()), "{:?}", in_a.files);
     assert_eq!(
         std::fs::read_to_string(root.join("a.rs")).unwrap(),
-        "fn renamed() {}\n"
+        "fn renamed_a() {}\n"
     );
-    unregister("session-code-mode");
-    run.close();
+    // Replayed after its step: gone.
+    assert_eq!(
+        apply(&first, &x).1["code"],
+        "code_structure_unknown_rewrite"
+    );
+    for session in ["session-run-a", "session-run-b"] {
+        unregister(session);
+    }
+    run_a.close();
+    run_b.close();
 }
 
 // --- the MCP server and the plugin, from a real Python -----------------------

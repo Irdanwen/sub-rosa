@@ -594,14 +594,15 @@ impl RunTimeline {
         Ok(())
     }
 
-    /// Runs `work` while a call of `tool_name` is open in this run, holding
-    /// the run's state: a rewind, a beginning or an end waits for it, and
-    /// what it writes falls in that call's step. `None`, and `work` not
-    /// run, when no such call is open (the code service's structural
-    /// rewrite is applied only this way, ADR-0125 addendum).
-    pub fn while_open<T>(&self, tool_name: &str, work: impl FnOnce() -> T) -> Option<T> {
+    /// Runs `work` while the call `call_id` is open in this run, holding the
+    /// run's state: a rewind, a beginning or an end waits for it, and what
+    /// it writes falls in that call's step. `None`, and `work` not run,
+    /// when that call is not open (the code service's structural rewrite is
+    /// applied only this way, inside the step of the call that asked for
+    /// it, ADR-0125 addendum).
+    pub fn while_call_open<T>(&self, call_id: &str, work: impl FnOnce() -> T) -> Option<T> {
         let _state = self.lock_state();
-        if self.is_closed() || !self.lock_attributor().has_open_tool(tool_name) {
+        if self.is_closed() || !self.lock_attributor().is_open(call_id) {
             return None;
         }
         Some(work())

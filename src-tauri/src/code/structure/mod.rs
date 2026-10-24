@@ -23,9 +23,10 @@
 //! with `ps eww`, by another runtime's: claiming it gives the structural
 //! tools on that runtime's folder, which reads nothing the jail does not let
 //! a runtime read already (reads are open in the jail, credential files are
-//! refused here too), and writes only inside the open step of a
-//! `structural_rewrite_apply` call of a code run of that folder
-//! (`search::apply`), which another runtime cannot open.
+//! refused here too), and writes only inside the open step of the
+//! `structural_rewrite_apply` call that asked for that very rewrite
+//! (`search::apply`, [`open_apply`]), which only a session a code run
+//! follows can open.
 //!
 //! The service reads and writes outside the runtime's jail, so every byte
 //! goes through the folder's descriptors (`walk::Folder`, `code::confined`):
@@ -176,18 +177,38 @@ pub fn apply_env(command: &mut std::process::Command, working_dir: Option<&Path>
         .env(TICKET_ENV, issue_ticket(&folder));
 }
 
-/// The live code run of this process that follows `folder`, if any.
-fn run_for(folder: &Path) -> Option<Arc<RunTimeline>> {
-    crate::code::service::live_run_ids()
-        .iter()
-        .filter_map(|id| crate::code::service::run_by_id(id))
-        .find(|run| {
-            !run.is_closed()
-                && run
-                    .folder()
-                    .canonicalize()
-                    .is_ok_and(|canonical| canonical == folder)
-        })
+/// The open step of a `structural_rewrite_apply` call: the run that
+/// follows it, and the call, by the id of the rewrite the call applies.
+pub struct ApplyWindow {
+    pub run: Arc<RunTimeline>,
+    pub call_id: String,
+}
+
+static APPLY_WINDOWS: LazyLock<Mutex<HashMap<String, ApplyWindow>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A `structural_rewrite_apply` call of a followed session began: its step
+/// is open for rewrite `id` (the plugin read it from the call's arguments).
+pub fn open_apply(id: &str, run: Arc<RunTimeline>, call_id: &str) {
+    let mut windows = lock(&APPLY_WINDOWS);
+    windows.retain(|_, window| !window.run.is_closed());
+    windows.insert(
+        id.to_string(),
+        ApplyWindow {
+            run,
+            call_id: call_id.to_string(),
+        },
+    );
+}
+
+/// A call ended: its window, if it had one, is gone.
+pub fn close_apply(call_id: &str) {
+    lock(&APPLY_WINDOWS).retain(|_, window| window.call_id != call_id);
+}
+
+/// The window opened for rewrite `id`, taken: a window serves one apply.
+pub(crate) fn take_apply(id: &str) -> Option<ApplyWindow> {
+    lock(&APPLY_WINDOWS).remove(id)
 }
 
 #[derive(Deserialize)]
@@ -350,13 +371,7 @@ pub async fn route(
             Err(answer) => answer,
         },
         "/structure/rewrite/apply" => match body::<ApplyBody>(raw) {
-            Ok(r) => {
-                blocking(move || {
-                    let run = run_for(&root);
-                    search::apply(&walk::Folder::open(&root)?, &r.id, run.as_ref())
-                })
-                .await
-            }
+            Ok(r) => blocking(move || search::apply(&walk::Folder::open(&root)?, &r.id)).await,
             Err(answer) => answer,
         },
         "/structure/symbols" => match body::<SymbolsBody>(raw) {

@@ -3286,7 +3286,7 @@ Lots C1.3 (seconde moitié : le veto) et C1.5 (les outils structurels du MCP
 Le côté arbre syntaxique du service de code vit dans
 `src-tauri/src/code/structure/` (desktop seulement) : `parse.rs` (la première
 erreur, ligne, colonne, extrait), `search.rs` (recherche et réécriture
-ast-grep, aperçu puis application, et `write_in_folder`, le seul endroit qui
+ast-grep, aperçu puis application, et `write_all`, le seul endroit qui
 écrit), `symbols.rs` (définitions par genre de nœud), `walk.rs` (le
 parcours qui respecte `.gitignore`, jamais `.git`, jamais un lien), `mcp.rs`
 (l'entrée de `config.yaml`), `mod.rs` (les routes `/structure/*`, les tickets
@@ -3302,9 +3302,10 @@ et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
 | `src-tauri/src/hermes_bridge/builtin_mcp.rs` | l'entrée `subrosa_code` à côté du serveur studio, le script écrit par `write_browser_script`, le test des routines exclut ce serveur | Réappliquer |
 | `src-tauri/src/hermes_bridge/headless.rs` | le CLI écrit le script dans `<data>/code-cli/mcp/` et ajoute l'entrée (`render_code_config` prend l'entrée), test mis à jour | Réappliquer |
 | `src-tauri/src/code/toolchain.rs` | `apply_runtime_env` donne le ticket du dossier (`code::structure::apply_env`) | Réappliquer |
-| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | `handle` lit les en-têtes, vérifie le jeton (du service, d'un runtime ou d'un dossier), puis lit le corps (4 Mio avec jeton, 4 Kio pour une réclamation de ticket) et passe les `/structure/*` à `code::structure::route` ; 16 connexions à la fois (sémaphore) | Réappliquer |
-| `src-tauri/src/code/confined.rs` | lecture confinée bornée (`read_file`), sous-dossier et liste par descripteurs (`folder`, `entries`), `mode`, écriture en deux temps (`stage`, `Staged::commit`) | Réappliquer |
-| `src-tauri/src/code/timeline.rs`, `timeline/attribution.rs` | `RunTimeline::while_open` (travail sous le verrou du run, seulement si un appel de cet outil est ouvert), `Attributor::has_open_tool` | Réappliquer |
+| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | `handle` lit les en-têtes (2 s), vérifie le jeton (du service, d'un runtime ou d'un dossier), prend alors une place (8 réservées aux plugins, 16 partagées), puis lit le corps (4 Mio avec jeton, 4 Kio pour une réclamation de ticket) et passe les `/structure/*` à `code::structure::route` ; `/step/begin` reçoit `rewrite_id` et ouvre la fenêtre d'application, `/step/end` la ferme | Réappliquer |
+| `src-tauri/src/code/confined.rs` | lecture confinée bornée (`read_file`), sous-dossier et liste par descripteurs (`folder`, `entries`), `mode`, écriture en deux temps (`Stager` qui partage un descripteur par dossier, `Staged::commit`), `raise_open_file_limit` | Réappliquer |
+| `src-tauri/src/code/timeline.rs` | `RunTimeline::while_call_open` (travail sous le verrou du run, seulement tant que cet appel est ouvert) | Réappliquer |
+| `src-tauri/src/lib.rs`, `src-tauri/src/code/cli/mod.rs` | `confined::raise_open_file_limit()` au démarrage (desktop seulement, et le CLI) | Réappliquer |
 | `src-tauri/src/hermes/subrosa_code.py` | `UNFRAMED_MCP["subrosa_code"]` : les quatre outils de lecture | Réappliquer |
 | `scripts/i18n/rust-sentences.mjs`, `src/test/i18n-rust.test.ts` | exemption des codes `code_structure_*` (messages pour l'agent) | Réappliquer |
 | `src-tauri/src/code/prompts/code.md`, `prompts/mod.rs`, `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | une ligne sur `structural_search` ; `code-prompt-v2` | Réappliquer |
@@ -3321,10 +3322,13 @@ et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
   une étape de la timeline.
 - **Le ticket se réclame autant de fois que le runtime relance son
   serveur** : la dernière réclamation gagne, le jeton d'avant est révoqué.
-  Ce qui protège l'écriture, c'est la fenêtre d'étape : l'application d'une
-  réécriture n'est acceptée que pendant l'étape ouverte de l'appel
-  `mcp__subrosa_code__structural_rewrite_apply` d'un run de code du dossier
-  (`RunTimeline::while_open`). Ne pas mettre le jeton dans un fichier.
+  Ce qui protège l'écriture, c'est la fenêtre d'étape : le plugin envoie au
+  début de l'appel `mcp__subrosa_code__structural_rewrite_apply` l'`id` de
+  l'aperçu qu'il applique (`rewrite_id` de `/step/begin`) ; la fenêtre ne
+  s'ouvre que si la session est suivie par un run, pour cet id seulement
+  (`structure::open_apply`), et sert une fois (`take_apply`) ; l'écriture se
+  fait sous le verrou de ce run tant que cet appel est ouvert
+  (`RunTimeline::while_call_open`). Ne pas mettre le jeton dans un fichier.
 - **Un fichier déjà cassé n'est jamais refusé**, un fichier nouveau l'est une
   fois (la même modification renvoyée passe). Ne pas durcir l'un ou l'autre
   sans mesurer : la grammaire Bash ne parse pas tout le Bash de ce dépôt.
@@ -3336,8 +3340,12 @@ et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
   au milieu remet les fichiers déjà renommés. Seul un arrêt brutal entre
   deux renommages laisse un état partiel.
 - **Bornes** : 20 s par requête (parcours et parses), une requête qui
-  parcourt à la fois par dossier, 64 Mio d'aperçus gardés au total,
-  16 connexions au service, jeton vérifié sur les en-têtes avant le corps.
+  parcourt à la fois par dossier, 64 Mio d'aperçus gardés au total, places
+  prises après les en-têtes (lus en 2 s), 8 réservées aux plugins et 16
+  partagées, jeton vérifié sur les en-têtes avant le corps. Le parcours
+  garde des noms et rouvre chaque dossier depuis la racine ; une ouverture
+  qui échoue marque `truncated`. L'app relève `RLIMIT_NOFILE` au démarrage
+  (jusqu'à 10 240).
 - **JSONC** : `tsconfig*.json`, `jsconfig*.json`, `.vscode/`,
   `.devcontainer/` et tout JSON qui avait des commentaires ou des virgules
   finales ne sont pas soumis au veto JSON strict. `typeof import("x")` en

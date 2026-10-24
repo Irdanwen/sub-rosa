@@ -43,46 +43,60 @@ fn masked_type_imports(source: &str) -> Option<String> {
     while let Some(found) = source[from..].find("typeof") {
         let start = from + found;
         from = start + "typeof".len();
-        let mut at = from;
-        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-            at += 1;
-        }
-        if !source[at..].starts_with("import") {
-            continue;
-        }
-        let import = at;
-        at += "import".len();
-        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-            at += 1;
-        }
-        if bytes.get(at) != Some(&b'(') {
-            continue;
-        }
-        let mut quote = None;
-        let mut end = None;
-        for (index, &byte) in bytes.iter().enumerate().skip(at + 1) {
-            match quote {
-                Some(open) if byte == open => quote = None,
-                Some(_) => {}
-                None if matches!(byte, b'"' | b'\'' | b'`') => quote = Some(byte),
-                None if byte == b')' => {
-                    end = Some(index);
-                    break;
-                }
-                None if byte == b'\n' => break,
-                None => {}
+        if let Some((import, end)) = type_import_at(bytes, from) {
+            let masked = out.get_or_insert_with(|| bytes.to_vec());
+            for byte in &mut masked[import..=end] {
+                *byte = b'_';
             }
+            from = end + 1;
         }
-        let Some(end) = end else {
-            continue;
-        };
-        let masked = out.get_or_insert_with(|| bytes.to_vec());
-        for byte in &mut masked[import..=end] {
-            *byte = b'_';
-        }
-        from = end + 1;
     }
     out.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// After a `typeof` ending at `at`: the span of `import("...")` when it is
+/// exactly that, on one line, its one argument a whole string literal (no
+/// other token, no template placeholder). Anything else is left to the
+/// grammar, so an error inside it is never hidden.
+fn type_import_at(bytes: &[u8], mut at: usize) -> Option<(usize, usize)> {
+    let blank = |byte: &u8| *byte == b' ' || *byte == b'\t';
+    if !bytes.get(at).is_some_and(blank) {
+        return None;
+    }
+    while bytes.get(at).is_some_and(blank) {
+        at += 1;
+    }
+    if !bytes[at..].starts_with(b"import") {
+        return None;
+    }
+    let import = at;
+    at += "import".len();
+    while bytes.get(at).is_some_and(blank) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&b'(') {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(blank) {
+        at += 1;
+    }
+    let quote = *bytes.get(at).filter(|b| matches!(b, b'"' | b'\'' | b'`'))?;
+    at += 1;
+    loop {
+        match *bytes.get(at)? {
+            b'\n' | b'\r' => return None,
+            b'\\' => at += 2,
+            b'$' if quote == b'`' && bytes.get(at + 1) == Some(&b'{') => return None,
+            byte if byte == quote => break,
+            _ => at += 1,
+        }
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(blank) {
+        at += 1;
+    }
+    (bytes.get(at) == Some(&b')')).then_some((import, at))
 }
 
 /// The first syntax error of `source` in `lang`, `None` when it parses.

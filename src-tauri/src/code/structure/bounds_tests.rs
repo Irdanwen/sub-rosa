@@ -297,4 +297,234 @@ fn typescript_type_queries_of_an_import_parse() {
         assert_eq!(first_error(Lang::TypeScript, source), None, "{source}");
         assert_eq!(first_error(Lang::Tsx, source), None, "{source}");
     }
+    // Only a whole string literal is read as a name: an error inside the
+    // parentheses, or across lines, is never hidden.
+    for broken in [
+        "const a = await original<typeof import(\"x\" +)>();\n",
+        "const a = await original<typeof import(x)>();\n",
+        "const a = await original<typeof import(\"x\", )>();\n",
+        "const a = await original<typeof import(\n\"x\")>(;\n",
+        "const a = await original<typeof import(`${x}`)>();\n",
+    ] {
+        assert!(first_error(Lang::TypeScript, broken).is_some(), "{broken}");
+    }
+    // And the veto refuses such an edit of a file that parsed.
+    let before = "const a = await original<typeof import(\"x\")>();\n";
+    let after = "const a = await original<typeof import(\"x\" +)>();\n";
+    let seen = super::parse::verdict("src/a.test.ts", Some(before), after);
+    assert!(seen.veto);
+    assert_eq!(seen.error.unwrap().column, 45);
+}
+
+/// Under a soft limit of 64 open files (set in a child test process, alone
+/// in it): a folder of 1,000 sub-folders is walked in full, and a rewrite
+/// of 500 files is applied, because a walk holds a few descriptors and a
+/// rewrite one per folder it goes to.
+#[cfg(unix)]
+#[test]
+fn a_wide_walk_and_rewrite_hold_few_descriptors() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "code::structure::bounds_tests::under_a_low_open_file_limit",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("SUBROSA_LOW_OPEN_FILE_LIMIT", "64")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Run by [`a_wide_walk_and_rewrite_hold_few_descriptors`] in a process of
+/// its own; does nothing elsewhere.
+#[cfg(unix)]
+#[test]
+#[ignore = "run in a child process with a low open-file limit"]
+fn under_a_low_open_file_limit() {
+    let Some(limit) = std::env::var("SUBROSA_LOW_OPEN_FILE_LIMIT")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let (_wide, wide) = folder();
+    for n in 0..1000 {
+        put(
+            &wide,
+            &format!("d{n:04}/m.rs"),
+            &format!("fn f{n}() {{}}\n"),
+        );
+    }
+    let (_many, many) = folder();
+    for n in 0..500 {
+        put(
+            &many,
+            &format!("p{}/f{n}.rs", n % 5),
+            &format!("fn g{n}() {{ foo({n}); }}\n"),
+        );
+    }
+    let store = tempfile::tempdir().unwrap();
+    let run = std::sync::Arc::new(
+        crate::code::timeline::RunTimeline::start(
+            "run_low_fd",
+            crate::code::timeline::Store::open(store.path(), &many).unwrap(),
+        )
+        .unwrap(),
+    );
+    // SAFETY: setrlimit on a buffer we own, in this process alone.
+    let mut current: libc::rlimit = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut current) },
+        0
+    );
+    current.rlim_cur = limit;
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &current) }, 0);
+
+    let listed = open(&wide).files(&[], None, soon());
+    assert!(!listed.truncated);
+    assert_eq!(listed.files.len(), 1000);
+
+    let preview =
+        search::rewrite(&open(&many), "foo($A)", "bar($A)", "rust", None, soon()).unwrap();
+    assert_eq!(preview["files"].as_array().unwrap().len(), 500);
+    let id = preview["id"].as_str().unwrap().to_string();
+    assert!(run
+        .begin(crate::code::timeline::CallBegin {
+            call_id: "low-fd".into(),
+            tool_name: super::mcp::APPLY_TOOL.into(),
+            session_id: "s".into(),
+            runtime_pid: None,
+            args_digest: None,
+            paths: Vec::new(),
+            strategy: None,
+        })
+        .unwrap());
+    super::open_apply(&id, run.clone(), "low-fd");
+    let applied = search::apply(&open(&many), &id).unwrap();
+    assert_eq!(applied["files"].as_array().unwrap().len(), 500);
+    assert!(std::fs::read_to_string(many.join("p3/f3.rs"))
+        .unwrap()
+        .contains("bar(3)"));
+
+    // Descriptors nearly exhausted: a folder that cannot be opened cuts
+    // the walk, and the answer says so; it never just leaves folders out.
+    let mut held = Vec::new();
+    while let Ok(file) = std::fs::File::open(&wide) {
+        held.push(file);
+    }
+    held.truncate(held.len().saturating_sub(3));
+    let listed = open(&wide).files(&[], None, soon());
+    drop(held);
+    assert!(
+        listed.truncated || listed.files.len() == 1000,
+        "{} files listed, not said to be cut",
+        listed.files.len()
+    );
+}
+
+/// The MCP server tries its claim three times, the wait growing: a service
+/// that is not ready for the first two still gives it its tools.
+#[test]
+fn the_mcp_server_tries_its_claim_again() {
+    use std::io::{Read as _, Write as _};
+    if !crate::test_python::python3_available("the claim retry test") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut answered = Vec::new();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while answered.len() < 3 && std::time::Instant::now() < until {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            let n = answered.len();
+            stream.set_nonblocking(false).unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            answered.push(std::time::Instant::now());
+            let (status, body) = if n < 2 {
+                ("503 Service Unavailable", "{}".to_string())
+            } else {
+                ("200 OK", json!({"token": "t", "folder": "/x"}).to_string())
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+        answered
+    });
+    let scripts = tempfile::tempdir().unwrap();
+    let script = super::mcp::write_script(scripts.path()).unwrap();
+    let mut child = Command::new("python3")
+        .arg(&script)
+        .env(super::URL_ENV, format!("http://127.0.0.1:{port}"))
+        .env(super::TICKET_ENV, "ticket")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+        .unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    child.wait().unwrap();
+    let answered = server.join().unwrap();
+    assert_eq!(
+        answered.len(),
+        3,
+        "the server claimed {} times",
+        answered.len()
+    );
+    let reply: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(
+        reply["result"]["tools"].as_array().unwrap().len(),
+        super::mcp::TOOLS.len()
+    );
+    // The waits grow: about 0.2 s, then about 0.4 s.
+    let first = answered[1] - answered[0];
+    let second = answered[2] - answered[1];
+    assert!(
+        first >= Duration::from_millis(150) && second >= Duration::from_millis(350),
+        "{first:?} {second:?}"
+    );
+}
+
+/// A folder the walk cannot open (here, one without permissions) cuts the
+/// walk, and the answer says so: never left out in silence.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_opened_cuts_the_walk_and_says_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_dir, root) = folder();
+    put(&root, "open/a.rs", "fn a() {}\n");
+    put(&root, "locked/b.rs", "fn b() {}\n");
+    std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let listed = open(&root).files(&[], None, soon());
+    std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(listed.truncated);
+    assert_eq!(listed.files.len(), 1);
 }

@@ -89,7 +89,7 @@ fn random_suffix() -> String {
 }
 
 #[cfg(unix)]
-pub use unix::{Root, Staged};
+pub use unix::{Root, Staged, Stager};
 
 #[cfg(unix)]
 mod unix {
@@ -477,7 +477,9 @@ mod unix {
     /// place (`Root::stage`): `commit` renames it over the target, `discard`
     /// removes it. Dropped uncommitted, it is removed.
     pub struct Staged {
-        parent: OwnedFd,
+        /// Shared by every replacement staged in the same folder
+        /// ([`Stager`]): one descriptor per folder, not per file.
+        parent: std::sync::Arc<OwnedFd>,
         temporary: CString,
         last: CString,
         done: bool,
@@ -597,10 +599,47 @@ mod unix {
         /// Writes `bytes` (mode `mode`) beside the existing file `name`,
         /// under a new random name made with `O_CREAT | O_EXCL | O_NOFOLLOW`
         /// in the folder that holds it, without moving it into place yet.
+        /// [`Stager::stage`] for one file.
         pub fn stage(&self, name: &str, bytes: &[u8], mode: u32) -> Result<Staged, Refusal> {
-            let Some(Walked { parent, last, .. }) = self.walk(name, false)? else {
-                return Err(Refusal::NotInside);
+            self.stager().stage(name, bytes, mode)
+        }
+
+        /// Stages several replacements, holding one descriptor per folder
+        /// they go to rather than one per file.
+        pub fn stager(&self) -> Stager<'_> {
+            Stager {
+                root: self,
+                parents: std::collections::HashMap::new(),
+            }
+        }
+    }
+
+    /// Replacements staged under one root ([`Root::stager`]).
+    pub struct Stager<'r> {
+        root: &'r Root,
+        parents: std::collections::HashMap<String, std::sync::Arc<OwnedFd>>,
+    }
+
+    impl Stager<'_> {
+        /// Writes `bytes` (mode `mode`) beside the existing file `name`,
+        /// under a new random name made with `O_CREAT | O_EXCL | O_NOFOLLOW`
+        /// in the folder that holds it, without moving it into place yet.
+        pub fn stage(&mut self, name: &str, bytes: &[u8], mode: u32) -> Result<Staged, Refusal> {
+            let parts = components(name).ok_or(Refusal::NotInside)?;
+            let (last, folders) = parts.split_last().ok_or(Refusal::NotInside)?;
+            let folder_name = folders.join("/");
+            let parent = match self.parents.get(&folder_name) {
+                Some(parent) => parent.clone(),
+                None => {
+                    let Some(Walked { parent, .. }) = self.root.walk(name, false)? else {
+                        return Err(Refusal::NotInside);
+                    };
+                    let parent = std::sync::Arc::new(parent);
+                    self.parents.insert(folder_name, parent.clone());
+                    parent
+                }
             };
+            let last = cstring(last)?;
             if kind_at(&parent, &last)? != Kind::File {
                 return Err(Refusal::LinkOnTheWay);
             }
@@ -632,7 +671,8 @@ mod unix {
                 last,
                 done: false,
             };
-            // SAFETY: fd is a fresh descriptor nobody else owns.
+            // SAFETY: fd is a fresh descriptor nobody else owns; it is
+            // closed when `file` goes, before the next file is staged.
             let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
             file.write_all(bytes)?;
             file.sync_all()?;
@@ -655,7 +695,7 @@ mod unix {
 }
 
 #[cfg(not(unix))]
-pub use portable::{Root, Staged};
+pub use portable::{Root, Staged, Stager};
 
 /// Without descriptors: the path is checked, then written (the runtime has
 /// no write jail there, so this is no weaker than what it can do itself).
@@ -694,6 +734,16 @@ mod portable {
 
     pub struct Root {
         path: PathBuf,
+    }
+
+    pub struct Stager<'r> {
+        root: &'r Root,
+    }
+
+    impl Stager<'_> {
+        pub fn stage(&mut self, name: &str, bytes: &[u8], mode: u32) -> Result<Staged, Refusal> {
+            self.root.stage(name, bytes, mode)
+        }
     }
 
     fn kind_of(path: &Path) -> Kind {
@@ -860,6 +910,10 @@ mod portable {
                 .collect())
         }
 
+        pub fn stager(&self) -> Stager<'_> {
+            Stager { root: self }
+        }
+
         pub fn stage(&self, name: &str, bytes: &[u8], _mode: u32) -> Result<Staged, Refusal> {
             let target = self.place(name, false)?.ok_or(Refusal::NotInside)?;
             if kind_of(&target) != Kind::File {
@@ -872,6 +926,28 @@ mod portable {
                 target,
                 done: false,
             })
+        }
+    }
+}
+
+/// Raises this process's soft limit on open files to its hard limit, at
+/// most 10,240 (macOS's `OPEN_MAX`): the code service walks folders and
+/// stages rewrites through descriptors, and the default soft limit of a
+/// process started from the Dock (256) is a few folders deep. Called once
+/// at start by the desktop app and the code CLI; nothing on a phone.
+pub fn raise_open_file_limit() {
+    #[cfg(unix)]
+    {
+        // SAFETY: getrlimit and setrlimit on a buffer we own.
+        let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            return;
+        }
+        let wanted = limit.rlim_max.min(10_240);
+        if limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted;
+            // SAFETY: as above; a refusal leaves the limit as it was.
+            let _ = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
         }
     }
 }

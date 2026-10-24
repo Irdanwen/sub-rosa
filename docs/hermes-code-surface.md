@@ -898,6 +898,7 @@ dependency resolves it into the runtime's Cargo home (checked by hand: a
   | --- | --- | --- | --- | --- |
   | First | 1,481 | 1 (0.07 %) | 461 | 11 (2.39 %) |
   | After the fix | 1,481 | 0 | 461 | 0 |
+  | Masking held to one line and one string literal (second audit) | 1,488 | 0 | 460 | 0 |
 
   The one cause: the pinned TypeScript grammar does not parse
   `typeof import("x")` inside type arguments (`original<typeof

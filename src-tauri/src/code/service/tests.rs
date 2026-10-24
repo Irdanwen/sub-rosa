@@ -771,11 +771,13 @@ fn a_body_is_read_only_once_the_token_is_checked() {
     assert!(claim.starts_with("HTTP/1.1 413"), "{claim:?}");
 }
 
-/// Sixteen connections are served at once; the seventeenth waits for one
-/// of them to end.
+/// Places are taken by who a request says it is, once its headers are in:
+/// thirty-two connections that say nothing and sixteen ticket claims that
+/// never send their body hold no place of the plugin's, whose beginning of
+/// a step is answered at once; a seventeenth claim waits for a place.
 #[test]
-fn at_most_sixteen_connections_are_served_at_once() {
-    use std::time::Duration;
+fn the_plugin_keeps_its_places_whatever_else_connects() {
+    use std::time::{Duration, Instant};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -786,13 +788,35 @@ fn at_most_sixteen_connections_are_served_at_once() {
             .unwrap()
             .block_on(super::serve(listener, Arc::new("bench-token".to_string())));
     });
-    let mut idle: Vec<std::net::TcpStream> = (0..super::MAX_CONNECTIONS)
-        .map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())
+    let connect = || std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let _silent: Vec<_> = (0..32).map(|_| connect()).collect();
+    let claim = "POST /structure/claim HTTP/1.1\r\ncontent-length: 100\r\n\r\n";
+    let _claims: Vec<_> = (0..super::MAX_CONNECTIONS)
+        .map(|_| {
+            let mut stream = connect();
+            stream.write_all(claim.as_bytes()).unwrap();
+            stream
+        })
         .collect();
     std::thread::sleep(Duration::from_millis(300));
-    let mut waiting = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let body = r#"{"session_id":"nobody"}"#;
+    // One claim more: no place, no answer yet.
+    let mut waiting = connect();
     waiting
+        .write_all(b"POST /structure/claim HTTP/1.1\r\ncontent-length: 2\r\n\r\n{}")
+        .unwrap();
+    waiting
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut first = [0u8; 16];
+    assert!(
+        waiting.read(&mut first).is_err(),
+        "a seventeenth claim got a place"
+    );
+    // The plugin: answered at once.
+    let started = Instant::now();
+    let mut plugin = connect();
+    let body = r#"{"session_id":"nobody"}"#;
+    plugin
         .write_all(
             format!(
                 "POST /turn/end HTTP/1.1\r\nauthorization: Bearer bench-token\r\ncontent-length: {}\r\n\r\n{body}",
@@ -801,19 +825,15 @@ fn at_most_sixteen_connections_are_served_at_once() {
             .as_bytes(),
         )
         .unwrap();
-    waiting
-        .set_read_timeout(Some(Duration::from_millis(800)))
-        .unwrap();
-    let mut first = [0u8; 16];
-    assert!(
-        waiting.read(&mut first).is_err(),
-        "the seventeenth connection was served while sixteen were held"
-    );
-    drop(idle.pop());
-    waiting
-        .set_read_timeout(Some(Duration::from_secs(5)))
+    plugin
+        .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
     let mut response = String::new();
-    waiting.read_to_string(&mut response).unwrap();
+    plugin.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
 }

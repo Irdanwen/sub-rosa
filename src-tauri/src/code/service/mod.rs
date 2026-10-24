@@ -267,28 +267,47 @@ fn start() -> std::io::Result<Coordinates> {
     Ok(coordinates)
 }
 
-/// Requests served at once; the others wait to be accepted.
+/// Requests served at once with a folder token or a ticket (the structural
+/// tools); the others wait for a place.
 pub(crate) const MAX_CONNECTIONS: usize = 16;
+/// Places only the runtime plugins' tokens take (a step's beginning and end,
+/// a turn's end, the edit veto): the structural tools and requests without
+/// a token can never hold them.
+pub(crate) const PLUGIN_PLACES: usize = 8;
+/// Connections reading their headers at once; each has `HEAD_DEADLINE`.
+const MAX_HEADS: usize = 128;
+
+/// The service's places, taken once a request's headers say who sent it.
+pub(crate) struct Places {
+    heads: tokio::sync::Semaphore,
+    plugin: tokio::sync::Semaphore,
+    shared: tokio::sync::Semaphore,
+}
+
+impl Places {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            heads: tokio::sync::Semaphore::new(MAX_HEADS),
+            plugin: tokio::sync::Semaphore::new(PLUGIN_PLACES),
+            shared: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
+        })
+    }
+}
 
 async fn serve(listener: std::net::TcpListener, token: Arc<String>) {
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
-    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let places = Places::new();
     loop {
-        // A slot first: past the limit, connections wait in the backlog.
-        let Ok(slot) = slots.clone().acquire_owned().await else {
-            return;
-        };
         match listener.accept().await {
             Ok((stream, peer)) => {
                 if !peer.ip().is_loopback() {
                     continue;
                 }
-                let token = token.clone();
+                let (token, places) = (token.clone(), places.clone());
                 tokio::spawn(async move {
-                    let _ = handle(stream, &token).await;
-                    drop(slot);
+                    let _ = handle(stream, &token, &places).await;
                 });
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
@@ -325,8 +344,14 @@ async fn refuse(stream: &mut TcpStream, error: http::ReadError) -> std::io::Resu
     }
 }
 
-async fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
-    let mut request = match http::read_head(&mut stream).await {
+async fn handle(mut stream: TcpStream, token: &str, places: &Places) -> std::io::Result<()> {
+    let head = {
+        let Ok(_reading) = places.heads.acquire().await else {
+            return Ok(());
+        };
+        http::read_head(&mut stream).await
+    };
+    let mut request = match head {
         Ok(request) => request,
         Err(error) => return refuse(&mut stream, error).await,
     };
@@ -338,14 +363,19 @@ async fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
     let plugin = authorized(&request, token);
     // The token is checked on the headers, before any body is read: a
     // request without one reads at most a ticket's worth.
-    let limit = if plugin
-        || crate::code::structure::authorized(&request.path, request.header("authorization"))
-    {
-        http::MAX_BODY_BYTES
+    // A place is taken only now, by who the headers say sent the request:
+    // the plugins' own places, or the shared ones.
+    let (limit, pool) = if plugin {
+        (http::MAX_BODY_BYTES, &places.plugin)
+    } else if crate::code::structure::authorized(&request.path, request.header("authorization")) {
+        (http::MAX_BODY_BYTES, &places.shared)
     } else if crate::code::structure::open_route(&request.path) {
-        http::MAX_UNAUTHENTICATED_BODY
+        (http::MAX_UNAUTHENTICATED_BODY, &places.shared)
     } else {
         return http::write_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
+    };
+    let Ok(_place) = pool.acquire().await else {
+        return Ok(());
     };
     if let Err(error) = http::read_body(&mut stream, &mut request, limit).await {
         return refuse(&mut stream, error).await;
@@ -384,6 +414,10 @@ struct Begin {
     strategy: Option<String>,
     #[serde(default)]
     runtime_pid: Option<u32>,
+    /// For a `structural_rewrite_apply` call, the id of the preview it
+    /// applies: its step is opened for that rewrite only.
+    #[serde(default)]
+    rewrite_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -434,6 +468,11 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
+            let apply = body
+                .rewrite_id
+                .clone()
+                .filter(|_| body.tool_name == crate::code::structure::mcp::APPLY_TOOL)
+                .map(|id| (id, body.tool_call_id.clone(), run.clone()));
             let call = CallBegin {
                 call_id: body.tool_call_id,
                 tool_name: body.tool_name,
@@ -444,7 +483,12 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
                 strategy: body.strategy,
             };
             match tokio::task::spawn_blocking(move || run.begin(call)).await {
-                Ok(Ok(tracked)) => (200, json!({"tracked": tracked})),
+                Ok(Ok(tracked)) => {
+                    if let Some((id, call_id, run)) = apply.filter(|_| tracked) {
+                        crate::code::structure::open_apply(&id, run, &call_id);
+                    }
+                    (200, json!({"tracked": tracked}))
+                }
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the step was not recorded"})),
             }
@@ -456,6 +500,7 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
                     json!({"error": "a step ends with a session and a call"}),
                 );
             };
+            crate::code::structure::close_apply(&body.tool_call_id);
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };

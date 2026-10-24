@@ -229,7 +229,11 @@ formatter and `run_checks` come with their own lot). Code in
      arguments (`original<typeof import("./m")>()`, every `vi.mock` that
      keeps the real module). Since `parse::masked_type_imports` reads that
      `import(...)` as an identifier of the same length, the replay refuses
-     **0 of 1,481 edits and 0 of 461 new files**.
+     **0 of 1,481 edits and 0 of 461 new files** (0 of 1,488 and 0 of 460
+     once the repository moved on). The masking takes only an
+     `import(...)` on one line whose one argument is a whole string
+     literal; anything else inside it is left to the grammar, so an error
+     there is never hidden (`typeof import("x" +)` is refused).
 4. **The structural tools are an MCP server of the app** (`subrosa_code`,
    standard library Python in the runtime's interpreter, like the other
    built-in servers), a thin client of the code service, registered in the
@@ -245,13 +249,14 @@ formatter and `run_checks` come with their own lot). Code in
    claims once more). The 64 most recent tickets are kept. No request names
    a folder. A runtime with no working folder (the app's default workspace,
    a routine) gets no ticket and its server offers no tool; the routines'
-   toolsets leave the server out. A ticket can be read by the agent's own
-   commands and, with `ps eww`, by another runtime's: claiming it gives the
-   tools on that runtime's folder, which read nothing the jail does not let
-   a runtime read already (reads are open in the jail, credential files are
-   refused by the service too), and write only inside the open step of that
-   folder's `structural_rewrite_apply` call (point 6), which another runtime
-   cannot open.
+   toolsets leave the server out. A claim is tried three times, the wait
+   growing (0.2 s, then 0.4 s), before the server gives up. A ticket can be
+   read by the agent's own commands and, with `ps eww`, by another
+   runtime's: claiming it gives the tools on that runtime's folder, which
+   read nothing the jail does not let a runtime read already (reads are open
+   in the jail, credential files are refused by the service too), and write
+   only inside the open step of a `structural_rewrite_apply` call that asked
+   for that very rewrite (point 6): a claim alone writes nothing.
 5. **Every byte the service reads or writes in the folder goes through
    descriptors** (`walk::Folder` over `code::confined`, since it runs
    outside the jail in a folder the agent can rewrite at any moment): the
@@ -271,28 +276,59 @@ formatter and `run_checks` come with their own lot). Code in
    checked file by file; one walking request at a time per folder (the next
    one is refused with a message to send it again); previews waiting to be
    applied keep 64 MiB of content at most, all together (beyond, refused
-   with a message to narrow `path_glob`); the service serves 16 connections
-   at once and checks a request's token on its headers before reading its
-   body (4 MiB with a token, 4 KiB for a ticket's claim, none otherwise).
+   with a message to narrow `path_glob`). The walk keeps names, not open
+   folders, and opens each folder again from the root when its turn comes,
+   so it holds a few descriptors however wide the folder is; an apply holds
+   one per folder it writes to, shared by that folder's files; a folder
+   that cannot be opened or read (a link swapped in, too many files open)
+   marks the answer `truncated`, never skipped in silence; and the app and
+   the CLI raise their soft limit on open files to 10,240 (or the hard
+   limit) at start, desktop only. **The service's places:** a connection
+   has 2 s to send its headers (128 at once); its token is checked on them,
+   before any body is read (4 MiB with a token, 4 KiB for a ticket's claim,
+   none otherwise); only then does it take a place: 8 kept for the runtime
+   plugins' tokens (a step's beginning and end, a turn's end, the veto),
+   which a folder token or a request without a token can never take, and
+   16 shared by the structural tools and the claims.
+   **Hard links:** a hard link the jail made in the folder to a file
+   outside would hand that file to the service. Under the app's real
+   Seatbelt profile the jail cannot make one, neither to a file of the
+   person's outside every grant nor to a system file (`ln` is refused,
+   `the_jail_cannot_hard_link_a_file_from_outside_into_the_folder`, run on
+   macOS); a link to a file in a write root (the runtime's home, the
+   temporary folders) only reaches what the jail can already write. In Full
+   mode there is no jail to escape. So the service does not refuse files
+   with several links: a package manager's hard-linked store stays readable.
 6. **A rewrite is proposed, then applied, never both at once.**
    `structural_rewrite` writes nothing: it returns a diff, the files and an
    id, and keeps what it would write with a digest of what it read.
    `structural_rewrite_apply(id)` is accepted only **inside the open step of
-   that call** (`RunTimeline::while_open`): the plugin frames the call, its
-   beginning opens a step only for a session a code run follows, and the
-   service writes while that step is open and holds the run's lock (a
-   rewind, a beginning or an end waits). A chat outside Code mode, a plan
-   run, or another session of the same runtime has no such step, and the
-   apply is refused (the preview stays). It is also refused when a file
-   changed since the preview, or would stop parsing where it parsed before.
-   **All or nothing, as far as a running process can promise it:** every
-   replacement is first written beside its file; then every file is read
-   again and compared with the preview; then the replacements are renamed
-   into place one by one, and a rename that fails puts back the files
-   already renamed. A failure before the first rename writes nothing. Only
-   an abrupt stop of the app between two renames can leave part of the
-   rewrite applied (the step of the call then shows exactly which files
-   changed, and a rewind undoes them).
+   the call that asked for that rewrite**: the plugin frames the call and
+   sends, with its beginning, the `id` it found in the call's arguments;
+   the service opens a window for that `id` only when the call's session is
+   followed by a code run (`structure::open_apply`), and the apply takes
+   that window (it serves once), checks the run follows this folder, and
+   writes while the call is open, under that run's lock
+   (`RunTimeline::while_call_open`: a rewind, a beginning or an end waits).
+   So a chat outside Code mode, a plan run, another session of the same
+   runtime, another runtime of the same folder, or the same rewrite replayed
+   by another token while another call is open, are all refused (the
+   preview stays), and each rewrite lands in the step of its own call, in
+   the run of that call. It is also refused when a file changed since the
+   preview, or would stop parsing where it parsed before.
+   **All or nothing, exactly:** every replacement is first written beside
+   its file (a failure there writes nothing, the replacements are removed);
+   then every file is read again and compared with the preview (a change
+   writes nothing); then the replacements are renamed into place one by
+   one, and a rename that fails puts back the files already renamed, each
+   through the same descriptors. What this does not cover, said: an abrupt
+   stop of the app between two renames leaves part of the rewrite applied
+   (the call's step shows which files, a rewind undoes them); a file that
+   cannot be put back after a failed rename is named in the error; and a
+   process the run left in the background (whose writes the plugin does not
+   frame) that writes a file between its comparison and its rename has
+   that write replaced: the window is the time of the renames, a few
+   milliseconds, and the step records the file as changed by the call.
 
 What the tools are called by the runtime: `mcp__subrosa_code__<tool>`.
 Every one of them but `structural_rewrite_apply` writes nothing: those four

@@ -6,20 +6,23 @@ the service parses, searches, rewrites and lists definitions with
 tree-sitter grammars and ast-grep's matcher; this script only relays.
 
 Access is bound to one folder, the working folder of the runtime that
-started this server. The runtime is spawned with a one-time ticket for that
+started this server. The runtime is spawned with a ticket for that
 folder (`SUBROSA_CODE_MCP_TICKET`, with the service's address in
 `SUBROSA_CODE_MCP_URL`), which Hermes hands this server through the
 `${...}` placeholders of its `config.yaml` entry. The server trades the
 ticket for a token it keeps in memory (`POST /structure/claim`); a server
 the runtime starts again claims again, the last claim wins, and a server
-whose token was revoked that way claims once more before giving up. No
+whose token was revoked that way claims once more. A claim is tried three
+times, the wait between tries growing (0.2 s, then 0.4 s), before the
+server gives up and offers no tool. No
 request names a folder. Without a ticket (a runtime with no working folder,
 a routine), or when the claim fails, the server offers no tool.
 
 A rewrite is never written when it is asked for: `structural_rewrite`
-returns a diff and an id, and `structural_rewrite_apply` writes it, only in
-a folder a code run follows, so the timeline records the step and the
-review shows it like any other edit.
+returns a diff and an id, and `structural_rewrite_apply` writes it, only
+inside the step of that very call (the runtime plugin reports the id it
+applies when the call begins, in a session a code run follows), so the
+timeline records the step and the review shows it like any other edit.
 
 Standard library only, so it runs in the runtime's own interpreter.
 """
@@ -29,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Optional
@@ -38,6 +42,8 @@ SERVER_INFO = {"name": "subrosa-code", "version": "1.0.0"}
 URL_ENV = "SUBROSA_CODE_MCP_URL"
 TICKET_ENV = "SUBROSA_CODE_MCP_TICKET"
 CLAIM_TIMEOUT_S = 10
+CLAIM_TRIES = 3
+CLAIM_BACKOFF_S = 0.2
 CALL_TIMEOUT_S = 90
 
 LANGUAGES = ["typescript", "tsx", "javascript", "rust", "python", "go", "json", "css", "html", "bash"]
@@ -178,15 +184,23 @@ def claim() -> None:
     if not url.startswith("http://127.0.0.1:") or not ticket or "${" in ticket:
         return
     _session.update(url=url, ticket=ticket)
-    try:
-        status, answer = _post(url, "/structure/claim", {"ticket": ticket}, None, CLAIM_TIMEOUT_S)
-    except Exception as error:  # noqa: BLE001 - no service, no tools
-        print(f"subrosa_code: the code service did not answer ({error}); no tools", file=sys.stderr)
-        return
-    if status == 200 and isinstance(answer.get("token"), str):
-        _session.update(token=answer["token"], folder=answer.get("folder"))
-    else:
-        print("subrosa_code: the ticket was refused; no tools", file=sys.stderr)
+    # A service still starting, or a place not yet free: a few tries, the
+    # wait growing, then no tools (bounded: about 1.4 s in all).
+    for attempt in range(CLAIM_TRIES):
+        if attempt:
+            time.sleep(CLAIM_BACKOFF_S * (2 ** (attempt - 1)))
+        try:
+            status, answer = _post(url, "/structure/claim", {"ticket": ticket}, None, CLAIM_TIMEOUT_S)
+        except Exception as error:  # noqa: BLE001 - tried again, then no tools
+            reason = f"the code service did not answer ({error})"
+            continue
+        if status == 200 and isinstance(answer.get("token"), str):
+            _session.update(token=answer["token"], folder=answer.get("folder"))
+            return
+        reason = f"the ticket was refused ({status})"
+        if status == 401:
+            break
+    print(f"subrosa_code: {reason}; no tools", file=sys.stderr)
 
 
 def call(name: str, arguments: dict) -> tuple:

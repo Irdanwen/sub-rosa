@@ -13,7 +13,9 @@ const MAX_HEAD_BYTES: usize = 16 * 1024;
 pub(super) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// The body a request without a token may send (a ticket).
 pub(super) const MAX_UNAUTHENTICATED_BODY: usize = 4 * 1024;
-const READ_DEADLINE: Duration = Duration::from_secs(10);
+/// A connection that has not said who it is within this is dropped.
+const HEAD_DEADLINE: Duration = Duration::from_secs(2);
+const BODY_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(super) struct Request {
     pub method: String,
@@ -41,7 +43,7 @@ pub(super) enum ReadError {
 /// Reads a request's line and headers, and only them: the caller decides
 /// from the headers whether the body is worth reading ([`read_body`]).
 pub(super) async fn read_head(stream: &mut TcpStream) -> Result<Request, ReadError> {
-    tokio::time::timeout(READ_DEADLINE, head_inner(stream))
+    tokio::time::timeout(HEAD_DEADLINE, head_inner(stream))
         .await
         .unwrap_or(Err(ReadError::Io))
 }
@@ -52,7 +54,7 @@ pub(super) async fn read_body(
     request: &mut Request,
     limit: usize,
 ) -> Result<(), ReadError> {
-    tokio::time::timeout(READ_DEADLINE, body_inner(stream, request, limit))
+    tokio::time::timeout(BODY_DEADLINE, body_inner(stream, request, limit))
         .await
         .unwrap_or(Err(ReadError::Io))
 }

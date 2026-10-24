@@ -137,13 +137,6 @@ impl Attributor {
         !self.windows.is_empty()
     }
 
-    /// Whether a call of `tool_name` is open.
-    pub fn has_open_tool(&self, tool_name: &str) -> bool {
-        self.windows
-            .iter()
-            .any(|window| window.tool_name == tool_name)
-    }
-
     pub fn is_open(&self, call_id: &str) -> bool {
         self.windows.iter().any(|window| window.call_id == call_id)
     }

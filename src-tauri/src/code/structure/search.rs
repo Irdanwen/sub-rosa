@@ -9,9 +9,10 @@
 //! memory under an id with what it would write and a digest of what it
 //! read (64 MiB at most across every preview kept), and shown as a diff;
 //! [`apply`] writes it later, and only from inside the step of the
-//! `structural_rewrite_apply` call of a code run (the timeline's open
-//! window for that call, under the run's lock, so a rewind waits): the
-//! step records it, and the change review shows it like any other edit.
+//! `structural_rewrite_apply` call that asked for that rewrite by its id
+//! (the timeline's open window for that call, under the run's lock, so a
+//! rewind waits): the step records it, and the change review shows it like
+//! any other edit.
 //!
 //! All or nothing, as far as a running process can promise it: every
 //! replacement is first written beside its file, then every file is read
@@ -22,7 +23,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use ast_grep_core::matcher::Pattern;
@@ -35,7 +36,6 @@ use serde_json::{json, Value};
 use super::lang::{self, Lang};
 use super::parse::first_error;
 use super::walk::{self, Deadline, Folder};
-use crate::code::timeline::RunTimeline;
 use crate::domain::types::AppError;
 
 /// Most matches a search returns, whatever was asked.
@@ -481,10 +481,12 @@ pub fn rewrite(
 
 /// `structural_rewrite_apply`: writes a rewrite computed earlier in the same
 /// folder, all its files or none, from inside the open step of the
-/// `structural_rewrite_apply` call of `run` (the code run following the
-/// folder). Without such a step (no run, a session outside Code mode, a
-/// plan run), refused, and the preview is kept.
-pub fn apply(folder: &Folder, id: &str, run: Option<&Arc<RunTimeline>>) -> Result<Value, AppError> {
+/// `structural_rewrite_apply` call that asked for this very rewrite (its
+/// window, opened by the call's beginning in a session a code run follows,
+/// and taken here: a window serves one apply). Without that window (no
+/// run, a session outside Code mode, a plan run, another call's window),
+/// refused, and the preview is kept.
+pub fn apply(folder: &Folder, id: &str) -> Result<Value, AppError> {
     let taken = {
         let mut pending = pending();
         match pending.get(id) {
@@ -509,8 +511,19 @@ pub fn apply(folder: &Folder, id: &str, run: Option<&Arc<RunTimeline>>) -> Resul
             "No rewrite with that id is waiting in this folder (they last 30 minutes). Run structural_rewrite again.",
         ));
     };
-    let outcome = run
-        .and_then(|run| run.while_open(super::mcp::APPLY_TOOL, || write_all(folder, &taken.files)));
+    let outcome = super::take_apply(id)
+        .filter(|window| {
+            window
+                .run
+                .folder()
+                .canonicalize()
+                .is_ok_and(|canonical| canonical == folder.path())
+        })
+        .and_then(|window| {
+            window
+                .run
+                .while_call_open(&window.call_id, || write_all(folder, &taken.files))
+        });
     match outcome {
         Some(result) => result,
         None => {
@@ -542,10 +555,12 @@ fn write_all(folder: &Folder, files: &[Planned]) -> Result<Value, AppError> {
         )
     };
     let mut staged = Vec::new();
+    // One descriptor per folder the rewrite goes to, shared by its files.
+    let mut stager = root.stager();
     for file in files {
         let name = Folder::name(&file.relative);
         let mode = root.mode(&name).ok().flatten().unwrap_or(0o644);
-        let replacement = root
+        let replacement = stager
             .stage(&name, file.after.as_bytes(), mode)
             .map_err(|error| failed(&name, &error))?;
         staged.push((name, mode, replacement));
