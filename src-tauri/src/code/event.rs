@@ -318,6 +318,10 @@ pub struct EditDetail {
     /// The formatter that ran on the file afterwards, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formatter: Option<String>,
+    /// Why that formatter failed, when it did: the file is as the edit
+    /// wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatter_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<Diagnostic>,
     pub added: u32,
@@ -456,6 +460,7 @@ pub(crate) mod tests {
         let edit = EditDetail {
             strategy: Some("exact".into()),
             formatter: Some("rustfmt".into()),
+            formatter_error: Some("rustfmt: error[E0425]: cannot find value `x`".into()),
             diagnostics: vec![Diagnostic {
                 severity: DiagnosticSeverity::Warning,
                 message: "unused import `TransactionBehavior`".into(),

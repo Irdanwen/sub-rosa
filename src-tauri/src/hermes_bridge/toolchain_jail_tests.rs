@@ -336,3 +336,152 @@ fn lsp_latency_under_the_jail() {
         eprintln!("kept {}", kept.display());
     }
 }
+
+/// The `subrosa_checks` MCP server under the real profile, spoken to over
+/// stdio the way the runtime does, with the checks the app detects (lot
+/// C1.5): a toy crate's `cargo test --offline` and a package.json script
+/// run in the jail, a failing check says so, and the listing names them.
+#[test]
+fn the_checks_server_runs_detected_checks_in_the_jail() {
+    use std::io::{BufRead as _, Write as _};
+
+    let Some(jail) = Jail::new(None) else {
+        return;
+    };
+    let Some(python) = toolchain::which_in("python3", &jail.path()) else {
+        eprintln!("python3 is not on the runtime PATH; skipped");
+        return;
+    };
+    let script = crate::code::checks::mcp::install(&jail.data.path().join("mcp")).unwrap();
+    let mut child = jail
+        .command(&python, &[script.to_str().unwrap()], &jail.work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut next_id = 0;
+    let mut ask = |method: &str, params: serde_json::Value| -> serde_json::Value {
+        next_id += 1;
+        let line = serde_json::json!({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params});
+        writeln!(stdin, "{line}").unwrap();
+        stdin.flush().unwrap();
+        loop {
+            let mut reply = String::new();
+            assert!(stdout.read_line(&mut reply).unwrap() > 0, "the server quit");
+            let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            if value["id"] == next_id {
+                return value["result"].clone();
+            }
+        }
+    };
+    // What the plugin puts in the call's arguments.
+    let resolved = |root: &Path, id: &str, extra: &[&str]| -> serde_json::Value {
+        let detection = crate::code::checks::detect(root);
+        let mut value = serde_json::to_value(&detection).unwrap();
+        if let Some(check) = detection.checks.iter().find(|check| check.id == id) {
+            let mut check = serde_json::to_value(check).unwrap();
+            for arg in extra {
+                check["argv"].as_array_mut().unwrap().push((*arg).into());
+            }
+            value["selected"] = check;
+        }
+        value
+    };
+    let text = |result: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    ask("initialize", serde_json::json!({}));
+    let tools = ask("tools/list", serde_json::json!({}));
+    assert_eq!(tools["tools"][0]["name"], "run_checks");
+
+    let toy = jail.work.join("toy");
+    write(
+        &toy.join("Cargo.toml"),
+        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    write(
+        &toy.join("src/lib.rs"),
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() { assert_eq!(2 + 2, 4); }\n}\n",
+    );
+    let listing = ask(
+        "tools/call",
+        serde_json::json!({"name": "run_checks", "arguments": {"_subrosa_checks": resolved(&toy, "", &[])}}),
+    );
+    let listing = text(&listing);
+    let ids: Vec<&str> = listing["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["cargo:test", "cargo:clippy"]);
+    if toolchain::which_in("cargo", &jail.path()).is_some() {
+        // The detected `cargo test`, offline so the toy never asks the
+        // network for an index it does not need.
+        let result = ask(
+            "tools/call",
+            serde_json::json!({"name": "run_checks", "arguments": {
+                "command": "cargo:test",
+                "_subrosa_checks": resolved(&toy, "cargo:test", &["--offline"]),
+            }}),
+        );
+        let ran = text(&result);
+        assert_eq!(ran["exit_code"], 0, "{ran}");
+        assert_eq!(ran["passed"], true);
+        assert!(
+            ran["output"].as_str().unwrap().contains("1 passed"),
+            "{ran}"
+        );
+        assert!(ran["duration_s"].as_f64().unwrap() > 0.0);
+        let target = toolchain::cargo_target_dir(&jail.hermes_home, Some(&jail.work));
+        assert!(target.join("debug").is_dir(), "the build lands in the home");
+        assert!(!toy.join("target").exists());
+    } else {
+        eprintln!("cargo is not on the runtime PATH; the cargo check is skipped");
+    }
+
+    if toolchain::which_in("npm", &jail.path()).is_none() {
+        eprintln!("npm is not on the runtime PATH; the script check is skipped");
+    } else {
+        let web = jail.work.join("web");
+        write(
+            &web.join("package.json"),
+            "{\"name\": \"web\", \"private\": true, \"scripts\": {\"test\": \"node -e \\\"console.log('npm ok')\\\"\", \"lint\": \"node -e \\\"process.exit(3)\\\"\"}}\n",
+        );
+        write(&web.join("package-lock.json"), "{}\n");
+        let result = ask(
+            "tools/call",
+            serde_json::json!({"name": "run_checks", "arguments": {
+                "command": "test",
+                "_subrosa_checks": resolved(&web, "script:test", &[]),
+            }}),
+        );
+        let ran = text(&result);
+        assert_eq!(ran["command"], "npm run test");
+        assert_eq!(ran["exit_code"], 0, "{ran}");
+        assert!(ran["output"].as_str().unwrap().contains("npm ok"), "{ran}");
+        let failed = ask(
+            "tools/call",
+            serde_json::json!({"name": "run_checks", "arguments": {
+                "command": "lint",
+                "_subrosa_checks": resolved(&web, "script:lint", &[]),
+            }}),
+        );
+        let failed = text(&failed);
+        assert_eq!(failed["exit_code"], 3, "{failed}");
+        assert_eq!(failed["passed"], false);
+    }
+
+    // Without the plugin's resolution, the server runs nothing.
+    let refused = ask(
+        "tools/call",
+        serde_json::json!({"name": "run_checks", "arguments": {"command": "cargo:test"}}),
+    );
+    assert_eq!(refused["isError"], true);
+    drop(stdin);
+    let _ = child.wait();
+}

@@ -442,6 +442,25 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
                 Err(_) => (500, json!({"error": "the turn was not recorded"})),
             }
         }
+        // The project's checks and formatters (`code::checks`): read from
+        // the run's folder, never run here.
+        ("POST", route @ ("/checks/detect" | "/checks/format")) => {
+            let Ok(body) = serde_json::from_slice::<crate::code::checks::Ask>(&request.body) else {
+                return (400, json!({"error": "a question names its session"}));
+            };
+            let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
+                return (200, json!({"tracked": false}));
+            };
+            let route = route.to_string();
+            match tokio::task::spawn_blocking(move || {
+                crate::code::checks::answer(&route, run.folder(), &body)
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the folder was not read"})),
+            }
+        }
         _ => (404, json!({"error": "no such route"})),
     }
 }

@@ -1668,6 +1668,17 @@ file).
 has an adapter that writes them (ADR-0123).
 _Avoid:_ "Hermes event" for it (that is the chat's `JuneHermesEvent`).
 
+**Check** (of a project) — a command the working folder itself declares to
+test, lint or type-check it (a package.json script, a Makefile target, Cargo,
+pytest, Go), detected by the app and run in the jail by the agent's
+`run_checks` tool; the person confirms each one once per folder, by its
+fingerprint (ADR-0125 addendum).
+_Avoid:_ "CI", "pipeline", "hook" for it.
+
+**Formatter** (after an edit) — the program the project configures to format
+a file (biome, prettier, rustfmt, ruff, gofmt, shfmt), run in the jail right
+after `write_file` or `patch`, inside the call's step.
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote

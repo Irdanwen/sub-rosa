@@ -227,10 +227,23 @@ pub(crate) async fn start_runtime(
     std::fs::create_dir_all(hermes_home.join("workspace"))
         .map_err(|error| AppError::new("hermes_bridge_home_failed", error.to_string()))?;
     let command = runtime_command(options.data_dir)?;
+    // The checks server (C1.5), beside the CLI's profile and outside the
+    // home, so a run cannot rewrite what its runtime spawns next time.
+    let checks_script =
+        crate::code::checks::mcp::install(&options.data_dir.join(CODE_CLI_DIR).join("mcp"))
+            .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
+    let checks_entry = crate::code::checks::mcp::entry(
+        &super::hermes_python_command(&command.to_string_lossy()),
+        &checks_script,
+    );
     std::fs::write(
         hermes_home.join(super::HERMES_CONFIG_FILE),
-        render_code_config(options.model, options.proxy_port, options.proxy_token)
-            + &crate::code::toolchain::lsp_config_block(&hermes_home),
+        render_code_config(
+            options.model,
+            options.proxy_port,
+            options.proxy_token,
+            &checks_entry,
+        ) + &crate::code::toolchain::lsp_config_block(&hermes_home),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;
@@ -428,9 +441,15 @@ fn write_sandbox_profile_for_cli(
     None
 }
 
-/// The app's config with the code run's toolsets and the coding posture.
-/// Pure so the rendered YAML can be asserted.
-fn render_code_config(model: &str, proxy_port: u16, proxy_token: &str) -> String {
+/// The app's config with the code run's toolsets and the coding posture,
+/// and the checks server's `checks_entry` as its one MCP server. Pure so
+/// the rendered YAML can be asserted.
+fn render_code_config(
+    model: &str,
+    proxy_port: u16,
+    proxy_token: &str,
+    checks_entry: &str,
+) -> String {
     let base_url = format!("http://127.0.0.1:{proxy_port}/v1");
     let config = super::render_hermes_config(
         model,
@@ -447,7 +466,12 @@ fn render_code_config(model: &str, proxy_port: u16, proxy_token: &str) -> String
         None,
     )
     .replacen(super::RUNTIME_DISABLED_TOOLSETS, CODE_DISABLED_TOOLSETS, 1)
-    .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1);
+    .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1)
+    .replacen(
+        "mcp_servers: {}\n",
+        &format!("mcp_servers:\n{checks_entry}"),
+        1,
+    );
     config + &super::guard::config_block(crate::protected_mode::restrictions().memory_off)
 }
 
@@ -576,7 +600,11 @@ mod tests {
 
     #[test]
     fn the_code_config_keeps_the_app_config_and_narrows_the_toolsets() {
-        let config = render_code_config("kimi-k2-7-code", 4321, "tok");
+        let entry = crate::code::checks::mcp::entry(
+            "/runtime/venv/bin/python3",
+            Path::new("/data/code-cli/mcp/subrosa_checks_mcp.py"),
+        );
+        let config = render_code_config("kimi-k2-7-code", 4321, "tok", &entry);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
         assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -594,8 +622,18 @@ mod tests {
         // held off so the timeline is the one record (ADR-0124).
         assert!(plugins.iter().any(|p| p == "subrosa_code"));
         assert_eq!(parsed["checkpoints"]["enabled"], false);
-        // No MCP server of the app: they read the app's database.
-        assert!(parsed["mcp_servers"].as_mapping().unwrap().is_empty());
+        // No MCP server of the app (they read the app's database): only the
+        // checks server, which passes the toolchain environment through.
+        let servers = parsed["mcp_servers"].as_mapping().unwrap();
+        assert_eq!(servers.len(), 1);
+        let checks = &parsed["mcp_servers"]["subrosa_checks"];
+        assert_eq!(checks["command"], "/runtime/venv/bin/python3");
+        assert_eq!(
+            checks["args"][0],
+            "/data/code-cli/mcp/subrosa_checks_mcp.py"
+        );
+        assert_eq!(checks["env"]["CARGO_TARGET_DIR"], "${CARGO_TARGET_DIR}");
+        assert_eq!(checks["env"]["npm_config_cache"], "${npm_config_cache}");
         assert!(!config.contains("june_context"));
     }
 

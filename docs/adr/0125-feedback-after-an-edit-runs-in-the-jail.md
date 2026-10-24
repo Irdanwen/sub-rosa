@@ -168,3 +168,87 @@ from the runtime's `PATH`, which holds folders the jail can write. Every other
 program, language servers and their installs included, runs in the jail.
 Cargo targets in the runtime's home are bounded: three folders, fourteen days
 unused.
+
+## Addendum 2026-10-24: the formatter after an edit, and the project's checks
+
+Lots C1.3 (formatter) and C1.5 (`run_checks`).
+
+1. **Detection is the app's, running is the jail's.** `code::checks`
+   (`src-tauri/src/code/checks/`) reads the run's working folder, bounded
+   files only, and never runs anything: package.json scripts `test`, `lint`,
+   `check` and `typecheck` run by the package manager the `packageManager`
+   field or the lockfile names (pnpm, bun, yarn, npm), Makefile targets
+   `test`, `check` and `verify`, `cargo test` and `cargo clippy`, pytest when
+   it is configured (through uv, the project's `.venv`, or `python3`), and
+   `go test ./...`. Formatters are chosen per file from the file's folder up
+   to the root, only when the project configures them: biome (a
+   `biome.json`), prettier (a config or a dependency), rustfmt (a Cargo
+   package, the manifest's edition), ruff (`ruff.toml` or `[tool.ruff]`),
+   gofmt (a `go.mod`), shfmt (named by the Makefile, package.json,
+   pre-commit, `.editorconfig`, lefthook or justfile). The code service
+   answers `/checks/detect` and `/checks/format` for a session a run follows,
+   and only for files inside its folder once every link is resolved.
+2. **The formatter runs in the plugin, inside the call's window.** After a
+   `write_file` or `patch` that succeeded, the `subrosa_code` plugin asks
+   `/checks/format` for the files the call changed and runs the plan in the
+   runtime process (the jail), with the environment Hermes gives a terminal
+   command, 5 s for the whole call, the process group killed past it. The
+   project's own binary (`node_modules/.bin`, `.venv/bin`) is preferred;
+   a formatter that is not installed is skipped and only logged. rustfmt
+   reads the file on standard input and its output replaces the file, so the
+   modules the file declares are not rewritten with it. The result gains
+   `formatter`, `format` (`formatted by biome`, with "read it again" when
+   the file changed) and, on failure, `formatter_error` and
+   `formatter failed: ...`; the edit is never undone by a failure. The code
+   event carries `formatter` and the new optional `formatter_error`.
+3. **Why the middleware and not `transform_tool_result`.** In the pinned
+   runtime, a call the agent loop runs one at a time is wrapped once, by
+   `handle_function_call`, and `transform_tool_result` runs after that
+   wrapper returned, so after the plugin's `/step/end`: a write there would
+   fall outside the call's step (the next step, or a change by hand). A call
+   of a parallel batch is wrapped twice (the agent loop, then the
+   dispatcher), and `transform_tool_result` runs between the two ends. The
+   formatter therefore runs in the `tool_execution` middleware, in whichever
+   frame of the call returns first (the only one, or the inner one), before
+   the call's end in both shapes; its result is the call's result, so no
+   `transform_tool_result` hook is needed. Tested both ways against the real
+   service (`checks/plugin_tests.rs`) and through the pinned runtime's own
+   `handle_function_call`.
+4. **The diagnostics come before the formatter.** Hermes computes the lint
+   and language-server diagnostics inside `write_file` and `patch`, before
+   the call returns; the formatter can only run after. The diagnostics
+   describe the text as the model wrote it, and their line numbers may move
+   when the formatter reflows the file. Changing the order would need a
+   managed patch; it is not worth one while formatters do not change what a
+   file means.
+5. **`run_checks` is an MCP tool whose command the plugin resolves.** The
+   `subrosa_checks` server (`hermes/subrosa_checks_mcp.py`, registered by the
+   app beside its built-in servers and by the code CLI as its one server; the
+   runtime names the tool `mcp__subrosa_checks__run_checks`) holds no token
+   and detects nothing. The plugin's `tool_request` middleware asks
+   `/checks/detect` and writes the answer into the call's arguments
+   (`_subrosa_checks`, replacing whatever the model sent), the command the
+   model named resolved to one detected check. Its `pre_tool_call` refuses
+   arguments that are not exactly what it resolved for that call and sends a
+   run to the runtime's approval with `rule_key: subrosa_checks:<fingerprint>`.
+   The fingerprint covers the folder, the command and its definition (the
+   script's text, the target's recipe), so a check whose definition changed
+   asks again. The server runs the resolved command in the folder's root, its
+   output cut to its head and its tail, 600 s by default and 1,500 s at most,
+   on a thread so the runtime's pings are answered meanwhile. Its entry
+   passes the runtime's toolchain variables by reference (`${CARGO_TARGET_DIR}`
+   and the others), because the runtime gives an MCP server only `PATH`,
+   `HOME` and a few more.
+6. **Why not let the server ask the service itself.** Anything the server
+   could read to authenticate (a file, its environment), the agent's own
+   commands can read too: the jail allows reading. The only thing the model
+   cannot reach is the plugin's memory, in the runtime process, and the
+   `pre_tool_call` gate every dispatch path calls. The confirmation is as
+   strong as that gate; the agent can still run the same command through
+   its terminal, which the runtime's own rules govern.
+7. **The `always` memory is the runtime's, for now.** "Allow always" lands in
+   the runtime's `command_allowlist`, in the `config.yaml` the app rewrites at
+   every runtime start: a confirmed check asks again after a restart, and the
+   code CLI's `--approvals deny` refuses a check's first run. P3 (the
+   project's rules and trust) makes the confirmation durable per folder and
+   moves it out of the runtime's config.

@@ -11,7 +11,7 @@ const OPEN = new Set(["hidden", "partial", "todo"]);
 const COMPETITOR = new Set(["yes", "partial", "no"]);
 
 // Lower this as lots ship; the plan is finished at zero.
-const OPEN_CEILING = 38;
+const OPEN_CEILING = 37;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
 

@@ -43,6 +43,15 @@ call it never followed), and the end of every turn is reported too
 (`POST /turn/end`, from the `post_llm_call` hook), so a call whose end was
 lost never holds the timeline. Each beginning names the runtime's pid: a
 call of a runtime that died is closed by the app.
+
+After a `write_file` or a `patch`, inside the call's window (so the
+timeline gives the formatter's write to the call), the plugin asks the
+service which formatter the project configures for the files it changed
+and runs it here, in the jail, within 5 s; the result says
+`formatted by <name>` or `formatter failed: ...` (ADR-0125 addendum). A
+`run_checks` call of the `subrosa_checks` MCP server gets the folder's
+detected checks in its arguments (`tool_request` middleware) and goes to
+the runtime's approval, keyed by the check's fingerprint (`pre_tool_call`).
 """
 
 from __future__ import annotations
@@ -520,7 +529,8 @@ def _execution(
         if not nested:
             _active.add(call_id)
     if nested:
-        return next_call(args)
+        # The innermost frame of a call wrapped twice: the one that formats.
+        return _after_edit(name, args, call_id, str(session_id or ""), next_call(args))
     try:
         session = str(session_id or "")
         parents = lineage(session)
@@ -546,6 +556,11 @@ def _execution(
         result = None
         try:
             result = next_call(args)
+            # Formatted inside the call's window, before its end: the
+            # formatter's write is the call's (and before the runtime's
+            # `transform_tool_result`, which runs after the end of a call
+            # wrapped once).
+            result = _after_edit(name, args, call_id, session, result)
             return result
         finally:
             # Always: a beginning that timed out here may still have been
@@ -563,6 +578,7 @@ def _execution(
     finally:
         with _active_lock:
             _active.discard(call_id)
+            _formatted.discard(call_id)
 
 
 def _turn_ended(session_id: str = "", **_: Any) -> None:
@@ -573,15 +589,351 @@ def _turn_ended(session_id: str = "", **_: Any) -> None:
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
 
 
+# ---------------------------------------------------------------------------
+# The formatter after an edit (C1.3) and the project's checks (C1.5).
+#
+# The app's code service says what the run's folder declares (it reads the
+# folder's files and runs nothing); everything that runs a project program
+# runs here, in the runtime's jail: the formatter in this process, a check
+# in the `subrosa_checks` MCP server, a child of it.
+# ---------------------------------------------------------------------------
+
+FORMATTED_TOOLS = ("write_file", "patch")
+# The whole formatting of one call, every file of it, and the question that
+# precedes it.
+FORMAT_BUDGET_S = 5.0
+FORMAT_ASK_TIMEOUT_S = 2.0
+CHECKS_ASK_TIMEOUT_S = 5.0
+# The run_checks tool, under its own server or under `subrosa_code` once the
+# two MCP servers are one. The pinned runtime names it
+# `mcp__<server>__<tool>` (measured); one underscore is accepted too.
+CHECKS_TOOL = re.compile(r"mcp_{1,2}subrosa_(?:checks|code)_{1,2}run_checks")
+CHECKS_KEY = "_subrosa_checks"
+CHECKS_RULE = "subrosa_checks:"
+MAX_RESOLVED = 64
+# A stderr line that means the program is a proxy for a missing component
+# (rustup without rustfmt): not run, rather than failed.
+NOT_INSTALLED = re.compile(r"is not installed")
+
+# The calls whose result a frame already formatted (the innermost frame of
+# a call the runtime wraps twice formats; the outer one sees it done).
+_formatted: set = set()
+# What the request middleware resolved, by call: the gate compares the
+# call's arguments with it, so a model cannot hand the server a command.
+_resolved: dict = {}
+
+
+def _ask(path: str, body: dict, timeout: float) -> Optional[dict]:
+    """A question to the code service; None when it does not answer."""
+    coordinates = _coordinates()
+    if coordinates is None:
+        return None
+    url, token = coordinates
+    request = urllib.request.Request(
+        url + path,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        with _opener.open(request, timeout=timeout) as response:
+            value = json.loads(response.read().decode("utf-8") or "{}")
+    except Exception as error:  # noqa: BLE001 - a nicety never breaks a call
+        _warn("the code service did not answer %s (%s)", path, error)
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _run_env() -> dict:
+    """The environment a terminal command of the runtime gets: the
+    runtime's, without the secrets Hermes keeps from its children."""
+    try:
+        from tools.environments.local import _sanitize_subprocess_env
+
+        return _sanitize_subprocess_env(dict(os.environ))
+    except Exception:
+        return {
+            key: value
+            for key, value in os.environ.items()
+            if not re.search(r"TOKEN|SECRET|PASSWORD|API_KEY|COORDS", key, re.I)
+        }
+
+
+def _program(name: str, env: dict) -> Optional[str]:
+    if os.path.isabs(name):
+        return name if os.access(name, os.X_OK) else None
+    import shutil
+
+    return shutil.which(name, path=env.get("PATH"))
+
+
+def _first_line(data: bytes) -> str:
+    """The line that says what went wrong: the first one marked as an error
+    (biome's `×`, an `error`), else the first one."""
+    lines = [
+        re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        for line in data.decode("utf-8", errors="replace").splitlines()
+    ]
+    lines = [line for line in lines if line]
+    for line in lines:
+        if line.startswith("×") or line.lower().startswith("error"):
+            return line.lstrip("× ").strip()[:200]
+    return lines[0][:200] if lines else ""
+
+
+def run_formatter(plan: dict, deadline: float) -> tuple:
+    """Runs one formatter plan. Returns (status, detail, changed) with
+    status `ok`, `failed` or `missing` (the program is not installed: not
+    reported)."""
+    import signal
+    import subprocess
+
+    env = _run_env()
+    argv = [str(part) for part in plan.get("argv") or []]
+    path = Path(str(plan.get("path") or ""))
+    name = str(plan.get("formatter") or (argv[0] if argv else "formatter"))
+    program = _program(argv[0], env) if argv else None
+    if program is None:
+        return "missing", f"{name} is not installed", False
+    try:
+        before = path.read_bytes()
+    except OSError as error:
+        return "failed", f"{name}: the file could not be read ({error})", False
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.05:
+        return "failed", f"{name}: no time left in the {FORMAT_BUDGET_S:g} s budget", False
+    stdin = bool(plan.get("stdin"))
+    try:
+        process = subprocess.Popen(
+            [program] + argv[1:],
+            cwd=str(plan.get("cwd") or path.parent),
+            env=env,
+            stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as error:
+        return "missing", f"{name} could not start ({error})", False
+    try:
+        out, err = process.communicate(input=before if stdin else None, timeout=remaining)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            process.kill()
+        process.communicate()
+        return "failed", f"{name} took longer than {FORMAT_BUDGET_S:g} s", False
+    if process.returncode != 0:
+        reason = _first_line(err + b"\n" + out) or f"exit code {process.returncode}"
+        if NOT_INSTALLED.search(reason):
+            return "missing", reason, False
+        return "failed", f"{name}: {reason}", False
+    if stdin:
+        if not out or out == before:
+            return "ok", name, False
+        try:
+            # The file the edit wrote, its text replaced in place (mode kept).
+            with open(path, "r+b") as handle:
+                handle.write(out)
+                handle.truncate()
+        except OSError as error:
+            return "failed", f"{name}: the file could not be written ({error})", False
+        return "ok", name, True
+    try:
+        after = path.read_bytes()
+    except OSError:
+        after = before
+    return "ok", name, after != before
+
+
+def _edited_paths(name: str, args: Any, value: dict) -> list:
+    found = list(paths_of(name, args))
+    for key in ("files_modified", "files_created"):
+        for item in value.get(key) or []:
+            if isinstance(item, str) and item:
+                found.append(str(_resolve(item)))
+    unique = []
+    for item in found:
+        if item not in unique and os.path.isfile(item):
+            unique.append(item)
+    return unique[:32]
+
+
+def format_after_edit(name: str, args: Any, session: str, result: Any) -> Any:
+    """Formats the files a successful write_file or patch changed, with the
+    formatter the project configures, and says so in the result (`format`,
+    `formatter`, `formatter_error`). Bounded to FORMAT_BUDGET_S; anything
+    that goes wrong leaves the edit as it was written."""
+    if not isinstance(result, str):
+        return result
+    try:
+        value = json.loads(result)
+    except ValueError:
+        return result
+    if not isinstance(value, dict) or value.get("error") or value.get("success") is False:
+        return result
+    paths = _edited_paths(name, args, value)
+    if not paths:
+        return result
+    answer = _ask(
+        "/checks/format",
+        {"session_id": session, "lineage": lineage(session), "paths": paths},
+        FORMAT_ASK_TIMEOUT_S,
+    )
+    plans = answer.get("formatters") if isinstance(answer, dict) else None
+    if not isinstance(plans, list) or not plans:
+        return result
+    deadline = time.monotonic() + FORMAT_BUDGET_S
+    names, errors, changed = [], [], False
+    for plan in plans:
+        if not isinstance(plan, dict):
+            continue
+        status, detail, moved = run_formatter(plan, deadline)
+        if status == "missing":
+            logger.info("subrosa_code: %s; the edit is left as written", detail)
+            continue
+        label = str(plan.get("formatter") or "")
+        if label and label not in names:
+            names.append(label)
+        if status == "failed":
+            errors.append(detail)
+        changed = changed or moved
+    if not names:
+        return result
+    value["formatter"] = ", ".join(names)
+    notes = []
+    succeeded = [n for n in names if not any(e.startswith(n) for e in errors)]
+    if succeeded:
+        note = "formatted by " + ", ".join(succeeded)
+        if changed:
+            note += "; the file changed, read it again before patching it"
+        notes.append(note)
+    if errors:
+        value["formatter_error"] = "; ".join(errors)
+        notes.append("formatter failed: " + "; ".join(errors))
+    value["format"] = "; ".join(notes)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _after_edit(name: str, args: Any, call_id: str, session: str, result: Any) -> Any:
+    """The first frame of a call to return formats its edit, once."""
+    if name not in FORMATTED_TOOLS or not call_id or not session:
+        return result
+    with _active_lock:
+        if call_id in _formatted:
+            return result
+        _formatted.add(call_id)
+    try:
+        return format_after_edit(name, args, session, result)
+    except Exception as error:  # noqa: BLE001 - never break an edit
+        logger.info("subrosa_code: the formatter did not run (%s)", error)
+        return result
+
+
+def _select(checks: list, command: str) -> Optional[dict]:
+    """A check by its id, or by the end of its id when only one matches
+    (`test` for `script:test`)."""
+    exact = [c for c in checks if isinstance(c, dict) and c.get("id") == command]
+    if exact:
+        return exact[0]
+    tail = [c for c in checks if isinstance(c, dict) and str(c.get("id") or "").split(":")[-1] == command]
+    return tail[0] if len(tail) == 1 else None
+
+
+def resolve_checks(session: str, command: Any) -> dict:
+    """What the call's arguments carry to the server: the folder's checks
+    and the one asked for."""
+    if not session or _coordinates() is None:
+        return {"error": "run_checks works in a Code mode run of Sub Rosa."}
+    answer = _ask("/checks/detect", {"session_id": session, "lineage": lineage(session)}, CHECKS_ASK_TIMEOUT_S)
+    if not isinstance(answer, dict):
+        return {"error": "Sub Rosa could not read this folder's checks right now."}
+    if answer.get("tracked") is False:
+        return {"error": "run_checks works in a Code mode run of Sub Rosa."}
+    detection = answer.get("detection")
+    if not isinstance(detection, dict):
+        return {"error": "Sub Rosa could not read this folder's checks right now."}
+    resolved = {
+        "root": detection.get("root"),
+        "package_manager": detection.get("package_manager"),
+        "checks": detection.get("checks") or [],
+        "formatters": detection.get("formatters") or [],
+    }
+    if isinstance(command, str) and command.strip():
+        selected = _select(resolved["checks"], command.strip())
+        if selected is not None:
+            resolved["selected"] = selected
+    return resolved
+
+
+def _checks_request(tool_name: str = "", args: Any = None, session_id: str = "", tool_call_id: str = "", **_: Any):
+    """`tool_request` middleware: the folder's checks go into the call's
+    arguments, replacing whatever the model put there."""
+    if not CHECKS_TOOL.fullmatch(str(tool_name or "")):
+        return None
+    new_args = dict(args) if isinstance(args, dict) else {}
+    new_args.pop(CHECKS_KEY, None)
+    resolved = resolve_checks(str(session_id or ""), new_args.get("command"))
+    new_args[CHECKS_KEY] = resolved
+    call_id = str(tool_call_id or "")
+    if call_id:
+        with _active_lock:
+            _resolved[call_id] = json.loads(json.dumps(resolved))
+            while len(_resolved) > MAX_RESOLVED:
+                _resolved.pop(next(iter(_resolved)))
+    return {"args": new_args}
+
+
+def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", **_: Any):
+    """`pre_tool_call`: a run of a check goes to the runtime's approval,
+    keyed by the check's fingerprint, so the person confirms it once per
+    folder (`always`) and again when what it runs changes."""
+    if not CHECKS_TOOL.fullmatch(str(tool_name or "")):
+        return None
+    args = args if isinstance(args, dict) else {}
+    with _active_lock:
+        resolved = _resolved.pop(str(tool_call_id or ""), None)
+    if resolved is None or args.get(CHECKS_KEY) != resolved:
+        return {
+            "action": "block",
+            "message": "run_checks runs only the checks Sub Rosa detected in the folder; call it again.",
+        }
+    command = args.get("command")
+    if not command or resolved.get("error"):
+        return None
+    selected = resolved.get("selected")
+    if not isinstance(selected, dict) or not selected.get("fingerprint"):
+        ids = ", ".join(str(c.get("id")) for c in resolved.get("checks") or [] if isinstance(c, dict))
+        return {
+            "action": "block",
+            "message": f"No detected check is called `{command}`. Detected: {ids or 'none'}.",
+        }
+    shown = " ".join(str(part) for part in selected.get("argv") or [])
+    return {
+        "action": "approve",
+        "message": (
+            f"Run this folder's `{selected.get('id')}` check: `{shown}` "
+            f"({selected.get('source')}), in {resolved.get('root')}. "
+            "Allowing it always covers this command in this folder until the agent runtime restarts."
+        ),
+        "rule_key": CHECKS_RULE + str(selected["fingerprint"]),
+    }
+
+
 def register(ctx) -> None:
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
         return
     register_middleware("tool_execution", _execution)
+    # The checks (C1.5): resolved into the call's arguments before any
+    # hook, then confirmed by the person through the runtime's approval.
+    register_middleware("tool_request", _checks_request)
     register_hook = getattr(ctx, "register_hook", None)
     if register_hook is not None:
         register_hook("post_llm_call", _turn_ended)
+        register_hook("pre_tool_call", _checks_gate)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

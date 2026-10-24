@@ -3258,3 +3258,63 @@ identifiants réels du catalogue : `family-cases.json`, relu par
   « Edit format chosen per model family » de `docs/parity/code.md` reste
   `partial` tant qu'une passe plus large ne tranche pas (et V4A n'a pas été
   mesuré : aucun modèle GPT au banc).
+
+## Le formateur après une modification et les checks du projet (2026-10-24, lots C1.3 et C1.5, addendum ADR-0125)
+
+L'app détecte, le jail exécute. `src-tauri/src/code/checks/` lit le dossier de
+travail (fichiers bornés, rien n'est lancé) : checks (`script:test`,
+`script:lint`, `script:check`, `script:typecheck` lancés par le gestionnaire
+de paquets du `packageManager` ou du lockfile, `make:test|check|verify`,
+`cargo:test`, `cargo:clippy`, `pytest`, `go:test`) avec une empreinte
+(dossier, commande, définition), et formateur par fichier (biome, prettier,
+rustfmt, ruff, gofmt, shfmt, seulement si le projet le configure). Le service
+de code répond `/checks/detect` et `/checks/format` pour une session suivie.
+
+- **Formateur** : dans le middleware `tool_execution` du plugin
+  `subrosa_code`, dans la première frame de l'appel qui revient, avant
+  `/step/end` ; 5 s pour tout l'appel ; le résultat gagne `formatter`,
+  `format` et `formatter_error` ; le `CodeEvent` `tool.completed` gagne
+  `edit.formatter_error` (optionnel, fixture régénérée).
+- **`run_checks`** : serveur MCP `subrosa_checks`
+  (`src-tauri/src/hermes/subrosa_checks_mcp.py`, outil
+  `mcp__subrosa_checks__run_checks`), écrit et déclaré par l'app à côté du
+  serveur studio, et par le CLI dans `<data>/code-cli/mcp/`. Le middleware
+  `tool_request` du plugin met la détection dans les arguments
+  (`_subrosa_checks`), son `pre_tool_call` vérifie qu'ils n'ont pas changé et
+  envoie l'exécution à l'approbation de Hermes (`rule_key:
+  subrosa_checks:<empreinte>`).
+- `CODE_PROMPT_VERSION` passe à `code-prompt-v2` (`code.md` : vérifier avec
+  `run_checks`, relire un fichier reformaté ; `done.md` : la commande du
+  projet peut être un check de `run_checks`).
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge.rs` | Un appel renommé : `builtin_mcp::write_studio_side_scripts` (ex-`write_browser_script`), qui écrit aussi le script des checks. Aucune ligne ajoutée | Réappliquer |
+| `src-tauri/src/hermes_bridge/builtin_mcp.rs` | L'entrée `subrosa_checks` après les connecteurs ; `beside` ; `write_studio_side_scripts` ; le test des routines exclut `subrosa_checks` (une routine n'est jamais un run du Code mode, absent de `CRON_MCP_SERVERS`) | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | Le script des checks installé hors du home, son entrée seul serveur MCP du CLI (`render_code_config` prend l'entrée) | Réappliquer |
+| `src-tauri/src/hermes_bridge/toolchain_jail_tests.rs` | Test du serveur des checks sous le vrai profil (`cargo test --offline` d'un crate jouet, scripts npm) | Réappliquer |
+
+### Pièges
+
+- **`transform_tool_result` tourne après la fin de l'appel** dans le chemin
+  séquentiel (un seul enrobage, dans `handle_function_call`) : un formateur
+  lancé là écrirait hors de l'étape. D'où le middleware, et le test qui lit
+  l'arbre de l'étape (`checks/plugin_tests.rs`) dans les deux formes (un et
+  deux enrobages), plus l'essai réel par le `handle_function_call` du runtime
+  épinglé (test ignoré `checks_and_formatter_in_the_pinned_runtime`).
+- **Un serveur MCP ne reçoit que `PATH`, `HOME`, `TMPDIR`…** : l'entrée passe
+  les variables de la chaîne d'outils par référence (`${CARGO_TARGET_DIR}`),
+  la liste vient de `toolchain_env` ; une variable non définie reste littérale
+  et le script la retire.
+- **Les noms d'outils MCP sont `mcp__<serveur>__<outil>`** dans la 0.19
+  (mesuré) ; le plugin accepte aussi un seul tiret bas et le serveur
+  `subrosa_code` (fusion prévue avec le MCP structurel).
+- **rustfmt par l'entrée standard** : sur un chemin il reformaterait aussi
+  les modules déclarés par le fichier.
+- **« Toujours » ne survit pas au redémarrage du runtime** : l'app réécrit le
+  `config.yaml` (donc `command_allowlist`) à chaque démarrage. P3 (règles et
+  confiance du projet) reprend ce point.
+- Hermes refuse d'écrire sous `/private/var` (son « chemin système
+  sensible ») : l'essai réel crée son dossier jouet sous `/private/tmp`.

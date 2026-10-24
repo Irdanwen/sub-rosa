@@ -87,6 +87,7 @@
           "diff": "@@ -1 +1 @@\n-a\n+b\n",
           "files": ["src/db/migrations.rs", "src/db/mod.rs"],
           "formatter": "rustfmt",
+          "formatter_error": "rustfmt: error[E0425]: cannot find value `x`",
           "removed": 3,
           "strategy": "exact"
         },

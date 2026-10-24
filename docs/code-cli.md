@@ -45,7 +45,7 @@ subrosa-code run --dir ~/src/project --model kimi-k2-7-code --budget 0.50 \
 | `--resume <run_id>` | A new turn on an earlier run's Hermes session. The folder and the model stay the run's; the mode and the budget may change. |
 | `--prompt <text>` / `--prompt-file <path>` | What to do. `--prompt-file -` reads stdin. |
 | `--data-dir <folder>` | The app's data folder, when not this build's default. |
-| `--approvals deny\|once` | What a command the runtime flags as dangerous gets, since no one is there to answer: `deny` (default) or `once`. |
+| `--approvals deny\|once` | What a command the runtime flags as dangerous gets, since no one is there to answer: `deny` (default) or `once`. A project check run through the `run_checks` tool asks the same way the first time in a folder, so `deny` refuses it and the agent falls back to its terminal. |
 
 Exit codes: `0` completed, `1` failed, `2` usage, `3` budget reached, `130`
 interrupted. A first Ctrl-C or SIGTERM interrupts the turn and gives it up to
@@ -206,7 +206,7 @@ the code notes for the run's model family from `src-tauri/src/code/prompts/`
 the edit format the family was trained on (V4A `patch` for the GPT and Codex
 models, search and replace for the others) and end on when to stop; a plan
 run gets a plan ending instead. Their first line names the version and the
-family, `<!-- Sub Rosa code-prompt-v1, family kimi, edits replace -->`, so a
+family, `<!-- Sub Rosa code-prompt-v2, family kimi, edits replace -->`, so a
 bench result can be traced to the prompt that produced it.
 
 ## What it does not do yet

@@ -6833,7 +6833,7 @@ fn sync_june_studio_mcp(
     let script_path = mcp_dir.join(JUNE_STUDIO_MCP_SCRIPT_NAME);
     fs::write(&script_path, JUNE_STUDIO_MCP_SCRIPT)
         .map_err(|error| AppError::new("june_studio_mcp_failed", error.to_string()))?;
-    builtin_mcp::write_browser_script(&mcp_dir)
+    builtin_mcp::write_studio_side_scripts(&mcp_dir)
         .map_err(|error| AppError::new("june_studio_mcp_failed", error.to_string()))?;
 
     Ok(JuneStudioMcpConfig {

@@ -66,6 +66,8 @@ export type EditDetail = {
   /** How the old text was found; Hermes v0.19 does not report it yet. */
   strategy?: string;
   formatter?: string;
+  /** Why the formatter failed; the file is as the edit wrote it. */
+  formatter_error?: string;
   diagnostics?: Diagnostic[];
   added: number;
   removed: number;
@@ -319,6 +321,7 @@ const LINES_SHAPE: Shape = { start: req("number"), end: req("number") };
 const EDIT_SHAPE: Shape = {
   strategy: opt("string"),
   formatter: opt("string"),
+  formatter_error: opt("string"),
   diagnostics: opt("array"),
   added: req("number"),
   removed: req("number"),
