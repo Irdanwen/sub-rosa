@@ -386,7 +386,7 @@ pub async fn code_timeline_turn_ended(request: CodeTimelineRequest) -> Result<()
     let Some(run) = service::run_for(&session_id) else {
         return Ok(());
     };
-    blocking(move || run.end_turn(&session_id)).await
+    blocking(move || run.end_turn(&session_id, true)).await
 }
 
 /// What the timeline's stores weigh together, and the ceiling past which

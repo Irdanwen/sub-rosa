@@ -209,8 +209,8 @@ pub fn prepare(
         // speed at all, and within which bounds.
         if let (Some(c), Some(speed)) = (published, params.get("speed").and_then(Value::as_f64)) {
             let bounded = c["supports_speed"] == true
-                && c["min_speed"].as_f64().map_or(true, |min| speed >= min)
-                && c["max_speed"].as_f64().map_or(true, |max| speed <= max);
+                && c["min_speed"].as_f64().is_none_or(|min| speed >= min)
+                && c["max_speed"].as_f64().is_none_or(|max| speed <= max);
             if !c["supports_speed"].is_null() && !bounded {
                 return Err(AppError::new(
                     "assistant_speech_settings",
@@ -235,7 +235,7 @@ pub fn prepare(
             if let Some(duration) = params["duration_seconds"].as_f64() {
                 let min = range["min"].as_f64().unwrap_or(1.0);
                 let step = range["step"].as_f64().unwrap_or(1.0);
-                let listed = range["options"].as_array().map_or(true, |options| {
+                let listed = range["options"].as_array().is_none_or(|options| {
                     options
                         .iter()
                         .filter_map(Value::as_f64)

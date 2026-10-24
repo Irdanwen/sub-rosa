@@ -153,11 +153,11 @@ middleware wraps each execution, agent-loop tools included, so it can.
   unacceptable for the chat: a tool should never wait on the app's
   bookkeeping.
 
-## Addendum 2026-10-24: what two independent audits found, and the rules since
+## Addendum 2026-10-24: what three independent audits found, and the rules since
 
-Two audits of the first implementation found nineteen defects, a security
-review four more. The decisions above stand; these rules sharpen them
-(this addendum was revised before the branch merged, after the second
+Three audits of the first implementation, and a security review, found the
+defects these rules close. The decisions above stand; these rules sharpen
+them (this addendum was revised before the branch merged, after each
 audit).
 
 1. **A rewind keeps every change it is not sure of.** Decision 3's own
@@ -182,21 +182,30 @@ audit).
 2. **The person's last version, not the current one.** A file changed by
    hand and changed again by a call afterwards goes back to the version the
    person left.
-3. **A rewind acts on a link, never through it, and never while a
-   background process lives.** A restore confines the folders on the way
-   (none may be a link) and acts on the entry itself; after each write or
-   removal it checks again that the folder it wrote in still resolves
-   inside the working folder, and stops (`stopped`) if not. A rewind, and a
-   revert of the change review, is refused while a background process of
-   the run is alive (`code_timeline_background_alive`): such a process could
-   swap a folder for a link between the check and the write. The legacy
-   review's revert uses the same confinement.
+3. **Every write the app makes in the folder is confined by descriptors**
+   (`code::confined`). The rewind, both versions of the change review's
+   revert and the code service's coordinates folder open the root folder,
+   then each folder on the way from the one before with `O_DIRECTORY |
+   O_NOFOLLOW`, make missing ones with `mkdirat`, write a temporary of a
+   random name created with `O_CREAT | O_EXCL | O_NOFOLLOW` and move it with
+   `renameat`, and remove with `unlinkat`, all relative to the parent's
+   descriptor: a link on the way is refused, never followed, even one
+   swapped in while the rewind runs (a test swaps a parent folder for a
+   link in a loop during 200 rewinds and finds nothing written outside), and
+   a link at the name itself is replaced or removed. With the race closed, a
+   background process no longer stops a rewind (an earlier version refused
+   it, which blocked every rewind while a dev server ran): what such a
+   process wrote is uncertain, the rewind reports `backgroundAlive`, and the
+   interface says so. Windows, where the runtime has no write jail, checks
+   the path and then writes.
 4. **No call holds the timeline.** The plugin always sends a call's end
    once it sent its beginning, and the end of every turn it sees
    (`POST /turn/end`, from `post_llm_call`, which the runtime sends only for
    a turn that completed with an answer); the app also ends a turn's open
    calls when the gateway tells the window that the turn ended, failed or
-   was interrupted, and the CLI at the end of each invocation. A call still
+   was interrupted, and the CLI at the end of each invocation. A delegated
+   child's turn end closes the child's calls only: it does not end the
+   run's turn. A call still
    open when its runtime process is gone (each beginning names its pid), or
    after an hour, ends then. At most 64 calls are open per run, and a
    beginning that arrives after its own end opens nothing.
@@ -210,30 +219,43 @@ audit).
    child (the child carries the descriptor from its fork to its `exec`;
    measured on macOS, about 7 % of re-acquisitions under four spawning
    threads), so taking the lock waits out two seconds before calling it
-   held. Inside one process, a rewind is refused while another run on the
-   same folder has a call open, and maintenance never unpins a run being
-   rewound. A step written under a number another process used fails
+   held. Measured: 1,422 refusals in 20,000 re-acquisitions (7 %) with four
+   threads spawning processes, none without; in the unit test's tighter
+   loop of 300, 93 (31 %). Inside one process, a rewind is refused while
+   another run on the same folder has a call open, and maintenance never
+   unpins a run being rewound. A step written under a number another process used fails
    instead of being swallowed.
 6. **The app follows a chat's run from its next message in Code mode** and
    lets it go only once a turn has ended and the runtime has said nothing
    for ten minutes (no beginning, end or turn end); a stale call is ended by
    that check. An open chat costs no watcher and holds no lock.
 7. **Git on the person's repository runs nothing it configures.** Every
-   command aimed at it (`code::repo_git`: the shadow store's few reads, the
-   legacy review, the council's evidence) overrides each setting that starts
-   a program (`core.fsmonitor`, hooks, every filter driver the
-   configuration defines, `core.sshCommand`, transports) in the command's
-   own scope, through `GIT_CONFIG_COUNT` and its numbered key and value
-   variables: a driver is named by the repository, and `-c` would read a
-   name with `=` in it as another key. A file routed to a filter driver is
-   not put back by the legacy review.
+   command aimed at it (`code::repo_git`) overrides each setting that starts
+   a program (`core.fsmonitor`, hooks, `core.sshCommand`, transports) in the
+   command's own scope, through `GIT_CONFIG_COUNT` and its numbered key and
+   value variables. Overriding filter drivers by name leaves a race (a
+   driver added after the listing) and `$GIT_DIR/info/attributes`, which
+   git reads whatever `--attr-source` or `GIT_ATTR_SOURCE` say (checked with
+   git 2.50). So the commands that can run a filter (a diff or a status
+   against the working tree, a filtered read: the legacy review, the
+   council's evidence) run in a *view*: a git folder of the app's own whose
+   configuration defines no driver and which has no `info/attributes`,
+   borrowing the repository's objects, a copy of its index and of its
+   `info/exclude`, over its working tree, with `.gitattributes` read from
+   the empty tree (`GIT_ATTR_SOURCE`, git 2.40 or later; older, the variable
+   is ignored and the working tree's attributes are read, but no driver
+   exists for them to name) and `core.attributesFile` on `/dev/null`. The
+   other commands (rev-parse, ls-files, check-attr, config) start no filter.
+   A file routed to a filter driver is not put back by the legacy review.
 8. **The person's global ignore file applies** to the store, read once.
 9. **One ceiling over the stores that may be pruned.** A maintenance pass
    runs when a run starts and ends, in the app and in the CLI alike; while
    the stores it may prune weigh more than 2 GiB together it drops the
    oldest run's steps wherever they are, never a run a process follows or
    is rewinding, and stops when nothing is left to drop. A store another
-   process follows is neither pruned nor counted. The app's
+   process follows is skipped at once, and a store this process follows is
+   only packed: neither is pruned nor counted. The pass holds one store's
+   lock at a time, for that store's own work. The app's
    `code_timeline_store_size` command says what the stores weigh.
 10. **Borrowed content is copied in.** The repository's objects are lent per
     command (`GIT_ALTERNATE_OBJECT_DIRECTORIES`), so the store can tell what
@@ -247,22 +269,26 @@ audit).
     the file's path; the plugin reads the file when the runtime loads it,
     before any tool runs, deletes it and keeps the token in memory, so
     neither a command of the agent nor a `ps eww` of the runtime sees it.
-    Hermes loads plugins lazily, in whichever of its processes needs them,
-    so a helper spawn gets no file, and a file still there when the next
-    runtime of the same home is spawned is deleted and its token revoked.
-    What stays true: until the runtime builds its first agent, the file
-    sits in its home, which the agent cannot run in yet; a `hermes`
-    subcommand the dashboard itself spawns before that would inherit the
-    path and could take the file first, and the calls would then run
-    untracked.
+    `hermes dashboard` discovers its plugins when it starts
+    (`hermes_cli/main.py`, `cmd_dashboard`), so the file lives for the few
+    seconds of that start; other Hermes processes load plugins when they
+    need them, and a helper spawn gets no file. A file still there when the
+    next runtime of the same home is spawned is deleted and its token
+    revoked. The coordinates folder is opened by descriptor (a link planted
+    there is replaced by a real folder). What the plugin read survives a
+    reload of the plugins (`discover_and_load(force=True)`): it is kept in a
+    private module outside the reloaded one.
 12. **Every tool is framed but the ones that cannot write**, an explicit
     list verified in the pinned runtime's source (`read_file`,
     `search_files`, `session_search`, `clarify`, `todo`, `memory`,
     `skills_list`, `skill_view`, `read_terminal`, `web_search`,
     `web_extract`, `vision_analyze`, `video_analyze`) plus `delegate_task`,
     whose children run in the same process through the same middleware and
-    have their own calls framed. An MCP tool, or a tool a runtime update
-    adds, is framed. A beginning waits up to 30 seconds (the turn waits on
+    have their own calls framed, and the tools of the fork's own MCP servers
+    read and found to write nothing in the folder (`june_context`,
+    `june_personal`, `june_web`, `june_media`, `june_studio`; a test holds
+    the list to the tools their scripts declare). Any other MCP tool,
+    `june_browser`'s included, or a tool a runtime update adds, is framed. A beginning waits up to 30 seconds (the turn waits on
     the tool anyway), and beginnings that waited on one snapshot share it.
     Measured on this machine: a write call costs about 100 ms (p50, p95
     105 ms) on a repository of 2,000 files and about 155 ms (p95 166 ms) on
@@ -270,12 +296,13 @@ audit).
     `node_modules` beside them); a beginning alone 33 and 59 ms; an
     unframed call nothing.
 13. **The recomputed strategy is the runtime's**, read the way the runtime
-    reads and, for a V4A patch, validated and applied in its order. A test
-    compares the two on a corpus, against the installed pinned runtime when
+    reads and, for a V4A patch, validated and applied in its order, the
+    context-hint fallback included. A test compares the two on a corpus, against the installed pinned runtime when
     there is one and always against the files of the pinned source vendored
     in `src-tauri/tests/fixtures/hermes-pinned/` (MIT, commit 3ef6bbd2,
-    sha256 of each file checked against the installed runtime), so it runs
-    in CI.
+    sha256 of each file checked against the installed runtime, the commit
+    checked against the one the app pins), so it runs in CI, on Python 3.12
+    (`actions/setup-python`; below 3.10 the test fails, it never skips).
 14. **Windows.** A process is alive while its handle's exit code is
     `STILL_ACTIVE`; a background process whose pid is unknown counts as
     alive for thirty minutes, not for the rest of the run.

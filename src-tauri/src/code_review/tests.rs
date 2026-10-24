@@ -210,6 +210,28 @@ fn a_link_inside_the_folder_is_never_written_through() {
     assert_eq!(read(&bench.folder, "real/b.rs"), "b\n");
 }
 
+/// The revert's temporary file: one of a predictable name, planted in
+/// advance as a link to a file outside, would carry the write out. The
+/// revert writes through descriptors, under a random name, and never
+/// follows it.
+#[cfg(unix)]
+#[test]
+fn a_temporary_planted_as_a_link_never_carries_the_revert_out() {
+    let bench = bench();
+    let outside = bench.folder.parent().unwrap().join("outside.txt");
+    std::fs::write(&outside, "the person's, outside\n").unwrap();
+    write(&bench.folder, "a.txt", b"a at the start\n");
+    let review = review::start(&bench.store, &bench.folder).unwrap();
+    write(&bench.folder, "a.txt", b"changed\n");
+    std::os::unix::fs::symlink(&outside, bench.folder.join(".a.txt.subrosa-revert")).unwrap();
+    review::revert(&bench.store, &review, "a.txt").unwrap();
+    assert_eq!(read(&bench.folder, "a.txt"), "a at the start\n");
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "the person's, outside\n"
+    );
+}
+
 #[test]
 fn binary_and_oversized_files_are_listed_but_not_diffed() {
     let bench = bench();

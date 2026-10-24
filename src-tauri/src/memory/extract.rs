@@ -206,7 +206,7 @@ pub(crate) async fn extract_after_turn(
 /// Whether a conversation that now counts `assistant_turns` assistant replies
 /// is due for an extraction pass by the cadence alone.
 pub fn should_extract(assistant_turns: usize) -> bool {
-    assistant_turns > 0 && assistant_turns % EXTRACTION_CADENCE == 0
+    assistant_turns > 0 && assistant_turns.is_multiple_of(EXTRACTION_CADENCE)
 }
 
 /// Whether this turn is worth an extraction pass (ADR-0065).

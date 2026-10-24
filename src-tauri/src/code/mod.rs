@@ -8,6 +8,8 @@
 //!   store and attributed to the call (or the person) that made it.
 //! - `service` (desktop): the loopback endpoint the runtime's `subrosa_code`
 //!   plugin reports each call's beginning and end to.
+//! - `confined` (desktop): writes inside a folder the agent can also write,
+//!   through descriptors, never carried out of it by a link.
 //! - `repo_git` (desktop): git on the person's repository, running nothing
 //!   it configures.
 //! - `runs` (desktop): the `code_runs` and `code_run_steps` rows.
@@ -29,6 +31,8 @@ pub mod checks;
 pub mod cli;
 #[cfg(desktop)]
 pub mod commands;
+#[cfg(desktop)]
+pub mod confined;
 #[cfg(desktop)]
 pub mod plugin;
 #[cfg(desktop)]

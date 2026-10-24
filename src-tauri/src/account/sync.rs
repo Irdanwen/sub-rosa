@@ -977,7 +977,7 @@ pub(super) fn verify(s: &Session, key: &[u8; 32], c: &Change) -> Result<Value, A
         || body["parent_revision"] != json!(c.parent_revision)
         || c.operation_id
             .as_ref()
-            .map_or(true, |id| body["operation_id"] != *id)
+            .is_none_or(|id| body["operation_id"] != *id)
     {
         return Err(error("sync_authentication_failed"));
     }
@@ -1048,7 +1048,7 @@ pub(super) async fn apply(
 ) -> Result<bool, AppError> {
     if body["table"] == "assistant_conversations"
         && !c.deleted
-        && body.get("assistant_snapshot").map_or(true, Value::is_null)
+        && body.get("assistant_snapshot").is_none_or(Value::is_null)
     {
         return Err(error("sync_format_invalid"));
     }

@@ -327,7 +327,7 @@ pub async fn semantic_passages(
     let stored = repos.passages_with_embeddings().await?;
     let mut scored: Vec<(f32, StoredPassage)> = stored
         .into_iter()
-        .filter(|passage| note_id.map_or(true, |id| passage.note_id == id))
+        .filter(|passage| note_id.is_none_or(|id| passage.note_id == id))
         .filter_map(|passage| {
             let bytes = passage.embedding.as_deref()?;
             let score = cosine_similarity(&query_vector, &decode_embedding(bytes))?;

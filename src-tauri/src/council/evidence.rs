@@ -298,7 +298,16 @@ async fn git(working_dir: &str, args: &[&str]) -> Option<String> {
         );
     }
     let output = tokio::task::spawn_blocking(move || {
-        crate::code::repo_git::command(&folder).args(&args).output()
+        // A diff or a status reads the working tree and may run a filter:
+        // in a view that defines none (`repo_git::View`).
+        let filtering = matches!(args.first().map(String::as_str), Some("diff" | "status"));
+        match filtering.then(|| crate::code::repo_git::View::open(&folder, true)) {
+            Some(Some(view)) => view.command().args(&args).output(),
+            Some(None) => Err(std::io::Error::other(
+                "this repository cannot be read safely",
+            )),
+            None => crate::code::repo_git::command(&folder).args(&args).output(),
+        }
     })
     .await
     .ok()?

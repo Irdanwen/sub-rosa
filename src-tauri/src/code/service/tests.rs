@@ -557,3 +557,185 @@ fn the_cost_of_framing_a_call() {
     );
     unregister("session-cost");
 }
+
+/// The runtime can plant a link where the coordinates folder goes: the app
+/// replaces it by a real folder and never writes, lists or deletes through
+/// it.
+#[cfg(unix)]
+#[test]
+fn a_link_planted_as_the_coordinates_folder_is_replaced_not_followed() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let elsewhere = base.join("elsewhere");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("coords-victim.json"), "the person's\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, home.join(super::COORDS_DIR)).unwrap();
+    let file = super::hand_off(&home, service).unwrap();
+    let meta = std::fs::symlink_metadata(home.join(super::COORDS_DIR)).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink());
+    assert!(file.starts_with(home.join(super::COORDS_DIR)));
+    assert!(file.exists());
+    let names: Vec<_> = std::fs::read_dir(&elsewhere)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("coords-victim.json")]);
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("coords-victim.json")).unwrap(),
+        "the person's\n"
+    );
+}
+
+/// The runtime can load its plugins again (`discover_and_load(force=True)`
+/// runs the module anew): the coordinates read at the first load survive,
+/// though the file is gone.
+#[test]
+fn the_coordinates_survive_a_reload_of_the_plugin() {
+    if !crate::test_python::python3_available("the code plugin's test") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    crate::code::plugin::install(&home).unwrap();
+    let file = coords(
+        &home.join(super::COORDS_DIR),
+        "http://127.0.0.1:9",
+        "kept-token",
+    );
+    let script = "import importlib.util, sys\n\
+         def load():\n\
+         \x20   spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
+         \x20   module = importlib.util.module_from_spec(spec)\n\
+         \x20   spec.loader.exec_module(module)\n\
+         \x20   return module\n\
+         first = load()\n\
+         assert first._coordinates() == ('http://127.0.0.1:9', 'kept-token')\n\
+         again = load()\n\
+         assert again._coordinates() == ('http://127.0.0.1:9', 'kept-token'), again._coordinates()\n\
+         print('kept')\n";
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .env(super::COORDS_ENV, &file)
+        .env("HERMES_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "kept");
+}
+
+/// The fork's MCP tools left unframed are exactly the ones their scripts
+/// declare, server by server: a tool added to one of those scripts fails
+/// this test until it is read and listed (or the server framed). Another
+/// server's tools, and `june_browser`'s, are framed.
+#[test]
+fn the_unframed_mcp_tools_are_the_ones_the_scripts_declare() {
+    if !crate::test_python::python3_available("the code plugin's test") {
+        return;
+    }
+    let script = "import importlib.util, json, sys\n\
+         spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
+         plugin = importlib.util.module_from_spec(spec)\n\
+         spec.loader.exec_module(plugin)\n\
+         framed = lambda name: name not in plugin.UNFRAMED_TOOLS\n\
+         assert not framed('mcp__june_context__search_meeting_notes')\n\
+         assert framed('mcp__june_browser__browser_open_url')\n\
+         assert framed('mcp__someone__write_files')\n\
+         print(json.dumps({k: list(v) for k, v in plugin.UNFRAMED_MCP.items()}))\n";
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg("src/hermes/subrosa_code.py")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_slice(&output.stdout).unwrap();
+    let declared = |script: &str| -> std::collections::BTreeSet<String> {
+        let source = std::fs::read_to_string(format!("src/hermes/{script}")).unwrap();
+        source
+            .split("\"name\": \"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            // The server's own name (`june-context`) is not a tool.
+            .filter(|name| !name.contains('-'))
+            .map(str::to_string)
+            .collect()
+    };
+    let scripts = [
+        ("june_context", "june_context_mcp.py"),
+        ("june_personal", "june_context_mcp.py"),
+        ("june_web", "june_web_mcp.py"),
+        ("june_media", "june_media_mcp.py"),
+        ("june_studio", "june_studio_mcp.py"),
+    ];
+    assert_eq!(listed.len(), scripts.len());
+    for (server, script) in scripts {
+        let tools: std::collections::BTreeSet<String> = listed[server].iter().cloned().collect();
+        assert_eq!(
+            tools,
+            declared(script),
+            "{server}: review the new tool, then list it"
+        );
+    }
+}
+
+/// A delegated child's turn ends before its parent's: its own calls end,
+/// but the run's turn does not, so the app keeps following it.
+#[test]
+fn a_childs_turn_end_does_not_end_the_runs_turn() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("p");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+    let run = run_in(&folder, &base.join("store"), "run_child_turn");
+    register("session-parent", run.clone());
+    let begin = r#"{"session_id":"session-child","lineage":["session-parent"],"tool_call_id":"k1","tool_name":"terminal"}"#;
+    assert_eq!(
+        post(service.port, "/step/begin", Some(&service.token), "", begin).0,
+        200
+    );
+    let child_end = r#"{"session_id":"session-child","lineage":["session-parent"]}"#;
+    assert_eq!(
+        post(
+            service.port,
+            "/turn/end",
+            Some(&service.token),
+            "",
+            child_end
+        )
+        .0,
+        200
+    );
+    // The child's call ended, but the run's turn is still going.
+    assert!(!run.is_idle(std::time::Duration::ZERO));
+    let parent_end = r#"{"session_id":"session-parent"}"#;
+    assert_eq!(
+        post(
+            service.port,
+            "/turn/end",
+            Some(&service.token),
+            "",
+            parent_end
+        )
+        .0,
+        200
+    );
+    assert!(run.is_idle(std::time::Duration::ZERO));
+    unregister("session-parent");
+}
