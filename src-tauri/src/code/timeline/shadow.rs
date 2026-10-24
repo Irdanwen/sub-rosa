@@ -133,9 +133,6 @@ pub struct Restored {
     /// Paths whose content the store no longer has (a repository that
     /// lent it dropped it before it was copied in).
     pub gone: Vec<String>,
-    /// The path the restore stopped at: its folder was no longer inside the
-    /// working folder once written (see [`Store::restore`]).
-    pub stopped: Option<String>,
 }
 
 /// The shadow store of one working folder.
@@ -663,53 +660,45 @@ impl Store {
     }
 
     /// Puts `names` back as `tree` has them: written when the tree has them,
-    /// removed when it does not. A path is the entry itself: a link there is
-    /// replaced or removed, never followed, and no folder on the way may be
-    /// a link (git records nothing beyond one). Never outside the folder,
-    /// never inside `.git`.
+    /// removed when it does not. Every write goes through descriptors held
+    /// on the working folder (`code::confined`): a link on the way is
+    /// refused, never followed, even one swapped in while the restore runs,
+    /// and a link at the name itself is replaced or removed. Never outside
+    /// the folder, never inside `.git`.
     pub fn restore(&self, tree: &str, names: &[String]) -> Result<Restored, AppError> {
         let entries = self.entries(tree, names)?;
+        let root = crate::code::confined::Root::open(&self.folder).map_err(failed)?;
         let mut done = Restored::default();
         for name in names {
-            let Some(path) = place(&self.folder, name) else {
+            if relative_name(Path::new(name)).as_deref() != Some(name.as_str()) {
                 done.refused.push(name.clone());
                 continue;
-            };
-            let outcome = match entries.get(name) {
-                Some(entry) => match self.write_entry(&path, entry) {
-                    Ok(true) => {
-                        done.written.push(name.clone());
-                        Ok(())
-                    }
-                    Ok(false) => Ok(()),
+            }
+            match entries.get(name) {
+                Some(entry) => match self.write_entry(&root, name, entry) {
+                    Ok(true) => done.written.push(name.clone()),
+                    Ok(false) => {}
                     Err(error) if error.code == "code_timeline_blob_gone" => {
                         done.gone.push(name.clone());
-                        Ok(())
                     }
-                    Err(error) => Err(error),
+                    Err(_) => done.refused.push(name.clone()),
                 },
-                None => remove_file(&self.folder, &path).map(|removed| {
-                    if removed {
-                        done.removed.push(name.clone());
-                    }
-                }),
-            };
-            match outcome {
-                Ok(()) => {}
-                Err(error) if error.code == "code_timeline_escaped" => {
-                    // A folder on the way left the working folder (a link
-                    // swapped in meanwhile): the restore stops here.
-                    done.refused.push(name.clone());
-                    done.stopped = Some(name.clone());
-                    break;
-                }
-                Err(_) => done.refused.push(name.clone()),
+                None => match root.remove(name) {
+                    Ok(true) => done.removed.push(name.clone()),
+                    Ok(false) => {}
+                    Err(_) => done.refused.push(name.clone()),
+                },
             }
         }
         Ok(done)
     }
 
-    fn write_entry(&self, path: &Path, entry: &TreeEntry) -> Result<bool, AppError> {
+    fn write_entry(
+        &self,
+        root: &crate::code::confined::Root,
+        name: &str,
+        entry: &TreeEntry,
+    ) -> Result<bool, AppError> {
         if entry.mode == "160000" {
             // A submodule's commit: nothing to write in this folder.
             return Ok(false);
@@ -724,52 +713,13 @@ impl Store {
                 )
             }
         })?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        // The folder the temporary file goes in is still the working
-        // folder's (a link swapped in after `place` would carry it out).
-        ensure_inside(&self.folder, path)?;
-        if let Ok(metadata) = std::fs::symlink_metadata(path) {
-            if metadata.is_dir() {
-                return Err(failed("a folder is in the way"));
-            }
-        }
-        let temporary = path.with_file_name(format!(
-            ".{}.subrosa-step",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-        ));
-        let _ = std::fs::remove_file(&temporary);
-        if entry.mode == "120000" {
-            #[cfg(unix)]
-            {
-                let target = String::from_utf8_lossy(&bytes).into_owned();
-                std::os::unix::fs::symlink(target, &temporary).map_err(failed)?;
-            }
-            #[cfg(not(unix))]
-            {
-                std::fs::write(&temporary, &bytes).map_err(failed)?;
-            }
+        let written = if entry.mode == "120000" {
+            root.write_link(name, &os_str_of(&bytes))
         } else {
-            std::fs::write(&temporary, &bytes).map_err(failed)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = if entry.mode == "100755" { 0o755 } else { 0o644 };
-                std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
-                    .map_err(failed)?;
-            }
-        }
-        ensure_inside(&self.folder, path).inspect_err(|_| {
-            let _ = std::fs::remove_file(&temporary);
-        })?;
-        // Replace rather than write through: a link put there since would
-        // otherwise carry the write somewhere else.
-        std::fs::rename(&temporary, path).map_err(failed)?;
-        // Checked again once written: a swap that won the race is reported
-        // and stops the restore.
-        ensure_inside(&self.folder, path)?;
-        Ok(true)
+            let mode = if entry.mode == "100755" { 0o755 } else { 0o644 };
+            root.write_file(name, &bytes, mode)
+        };
+        written.map(|()| true).map_err(failed)
     }
 
     /// Pins `tree` under `refs/subrosa/<name>` so it outlives a prune.
@@ -1062,118 +1012,14 @@ impl Store {
     }
 }
 
-/// Where `name` lands in `folder`, without following anything: a plain
-/// relative name, and every folder on the way, when it exists, a real
-/// folder rather than a link (to a folder inside or outside the working
-/// folder alike). The last component itself may be anything: the restore
-/// acts on it, never on what it points to.
-pub(crate) fn place(folder: &Path, name: &str) -> Option<PathBuf> {
-    let relative = relative_name(Path::new(name))?;
-    let mut path = folder.to_path_buf();
-    let parts: Vec<&str> = relative.split('/').collect();
-    let (last, parents) = parts.split_last()?;
-    for part in parents {
-        path.push(part);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => return None,
-            Ok(metadata) if !metadata.is_dir() => return None,
-            Ok(_) => {}
-            // Not there yet: everything below is created by the restore.
-            Err(_) => {}
-        }
-    }
-    path.push(last);
-    Some(path)
+/// A link's target as the tree stores it.
+#[cfg(unix)]
+fn os_str_of(bytes: &[u8]) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::ffi::OsStr::from_bytes(bytes).to_os_string()
 }
 
-/// The folder `path` is in, resolved, is still under the working folder
-/// (`folder` is canonical). Refused with `code_timeline_escaped` otherwise:
-/// something replaced a folder on the way by a link since `place` looked.
-fn ensure_inside(folder: &Path, path: &Path) -> Result<(), AppError> {
-    let inside = path
-        .parent()
-        .and_then(|parent| std::fs::canonicalize(parent).ok())
-        .is_some_and(|parent| parent.starts_with(folder));
-    if inside {
-        Ok(())
-    } else {
-        Err(AppError::new(
-            "code_timeline_escaped",
-            "A folder on the way left the working folder while the timeline wrote. Nothing more was written.",
-        ))
-    }
-}
-
-/// Removes a file (or a link) the target state does not have, then the
-/// folders that removal left empty, up to the working folder.
-fn remove_file(folder: &Path, path: &Path) -> Result<bool, AppError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => return Err(failed("a folder is in the way")),
-        Ok(_) => {
-            ensure_inside(folder, path)?;
-            std::fs::remove_file(path).map_err(failed)?;
-            ensure_inside(folder, path)?;
-        }
-        Err(_) => return Ok(false),
-    }
-    let mut parent = path.parent();
-    while let Some(dir) = parent {
-        if dir == folder || !dir.starts_with(folder) {
-            break;
-        }
-        if std::fs::remove_dir(dir).is_err() {
-            break;
-        }
-        parent = dir.parent();
-    }
-    Ok(true)
-}
-
-#[cfg(test)]
-mod escape_tests {
-    use super::*;
-
-    /// A folder on the way swapped for a link to outside after `place`
-    /// looked: the write is refused before anything lands outside, with the
-    /// code that stops a rewind.
-    #[cfg(unix)]
-    #[test]
-    fn a_write_whose_folder_left_the_working_folder_stops() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let folder = base.join("project");
-        let outside = base.join("outside");
-        std::fs::create_dir_all(folder.join("d")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(folder.join("d/x.txt"), "x\n").unwrap();
-        std::fs::write(outside.join("x.txt"), "the person's, outside\n").unwrap();
-        let store = Store::open(&base.join("store"), &folder).unwrap();
-        let tree = store.snapshot().unwrap();
-        let entry = store
-            .entries(&tree, &["d/x.txt".to_string()])
-            .unwrap()
-            .remove("d/x.txt")
-            .unwrap();
-        let path = place(&folder, "d/x.txt").unwrap();
-        // The swap, between `place` and the write.
-        std::fs::remove_dir_all(folder.join("d")).unwrap();
-        std::os::unix::fs::symlink(&outside, folder.join("d")).unwrap();
-        let refused = store.write_entry(&path, &entry).unwrap_err();
-        assert_eq!(refused.code, "code_timeline_escaped");
-        assert_eq!(
-            remove_file(&folder, &path).unwrap_err().code,
-            "code_timeline_escaped"
-        );
-        // Nothing landed outside, nothing was removed there.
-        let names: Vec<_> = std::fs::read_dir(&outside)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("x.txt")]);
-        assert_eq!(
-            std::fs::read_to_string(outside.join("x.txt")).unwrap(),
-            "the person's, outside\n"
-        );
-    }
+#[cfg(not(unix))]
+fn os_str_of(bytes: &[u8]) -> std::ffi::OsString {
+    String::from_utf8_lossy(bytes).into_owned().into()
 }

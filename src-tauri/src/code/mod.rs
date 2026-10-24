@@ -8,6 +8,8 @@
 //!   store and attributed to the call (or the person) that made it.
 //! - `service` (desktop): the loopback endpoint the runtime's `subrosa_code`
 //!   plugin reports each call's beginning and end to.
+//! - `confined` (desktop): writes inside a folder the agent can also write,
+//!   through descriptors, never carried out of it by a link.
 //! - `structure` (desktop): the code service's tree-sitter side, the edit
 //!   veto's parse and the `subrosa_code` MCP server's structural search,
 //!   rewrite and definitions (ADR-0125 addendum).
@@ -27,6 +29,8 @@ pub mod hermes_adapter;
 pub mod cli;
 #[cfg(desktop)]
 pub mod commands;
+#[cfg(desktop)]
+pub mod confined;
 #[cfg(desktop)]
 pub mod plugin;
 #[cfg(desktop)]

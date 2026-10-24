@@ -586,7 +586,7 @@ mod tests {
     fn gcc_phat_rejects_unrelated_signals() {
         let reference = splitmix_noise(7, 16_000);
         let mut capture = splitmix_noise(1_234, 16_000);
-        capture.extend(std::iter::repeat(0.0).take(8_000));
+        capture.extend(std::iter::repeat_n(0.0, 8_000));
 
         // Independent noise has no true delay: whatever peak wins must be
         // far less dominant than a genuine echo's.

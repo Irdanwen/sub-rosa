@@ -359,9 +359,14 @@ pub(super) fn place_in(folder: &Path, name: &str) -> Result<PathBuf, AppError> {
     if relative != name || relative.split('/').any(|part| part == ".git") {
         return Err(refused());
     }
-    // Never through a link: no folder on the way may be one, and the entry
-    // itself is acted on (the revert below refuses to write over a link).
-    crate::code::timeline::shadow::place(folder, &relative).ok_or_else(refused)
+    // A link on the way is refused here for a clear message; the writes
+    // themselves go through `code::confined`, which never follows one even
+    // if it appears afterwards.
+    let root = crate::code::confined::Root::open(folder).map_err(|_| refused())?;
+    match root.kind(&relative) {
+        Ok(_) => Ok(folder.join(&relative)),
+        Err(_) => Err(refused()),
+    }
 }
 
 /// Keeps a change: the file's current state becomes its starting state, so
@@ -398,33 +403,35 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
             "This file was too large to keep a copy of, so it cannot be reverted here.",
         ));
     }
+    let _ = path;
+    let refused = || {
+        AppError::new(
+            "code_review_path_refused",
+            "This file is not one this chat changed in its working folder.",
+        )
+    };
+    // Every write through descriptors held on the folder (`code::confined`):
+    // no temporary of a predictable name, no link followed on the way or at
+    // the file itself.
+    let root = crate::code::confined::Root::open(&review.folder).map_err(|_| refused())?;
     match start_state(store, review, name)? {
         Start::Content(bytes) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(failed)?;
+            // The person's file is put back as a file: something else there
+            // (a link, a folder) is refused rather than replaced.
+            if !matches!(
+                root.kind(name),
+                Ok(crate::code::confined::Kind::File | crate::code::confined::Kind::Missing)
+            ) {
+                return Err(refused());
             }
-            // Replace rather than write through: a link put there since would
-            // otherwise carry the write somewhere else.
-            if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
-                return Err(AppError::new(
-                    "code_review_path_refused",
-                    "This file is not one this chat changed in its working folder.",
-                ));
-            }
-            let temporary = path.with_file_name(format!(
-                ".{}.subrosa-revert",
-                path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-            ));
-            std::fs::write(&temporary, bytes).map_err(failed)?;
-            std::fs::rename(&temporary, &path).map_err(failed)
+            root.write_file(name, &bytes, 0o644).map_err(|_| refused())
         }
-        Start::Absent => match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => std::fs::remove_file(&path).map_err(failed),
-            Ok(_) => Err(AppError::new(
-                "code_review_path_refused",
-                "This file is not one this chat changed in its working folder.",
-            )),
-            Err(_) => Ok(()),
+        Start::Absent => match root.kind(name) {
+            Ok(crate::code::confined::Kind::File) => {
+                root.remove(name).map(|_| ()).map_err(|_| refused())
+            }
+            Ok(crate::code::confined::Kind::Missing) => Ok(()),
+            _ => Err(refused()),
         },
         Start::Uncopied(_) => Err(AppError::new(
             "code_review_not_revertible",

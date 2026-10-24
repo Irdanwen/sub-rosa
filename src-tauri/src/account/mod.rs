@@ -486,7 +486,7 @@ fn validate_session_bundle(bundle: &Value) -> Result<(), AppError> {
     ] {
         if bundle[field]
             .as_str()
-            .map_or(true, |s| s.is_empty() || s.len() > 8192)
+            .is_none_or(|s| s.is_empty() || s.len() > 8192)
         {
             return Err(error("account_response_invalid"));
         }

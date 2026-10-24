@@ -232,9 +232,9 @@ fn known_origin(origin: &Value) -> bool {
         Some("chat") => true,
         Some("workflow") => {
             let short = |field: &str| {
-                origin.get(field).map_or(true, |value| {
-                    value.as_str().is_some_and(|text| text.len() <= 200)
-                })
+                origin
+                    .get(field)
+                    .is_none_or(|value| value.as_str().is_some_and(|text| text.len() <= 200))
             };
             origin
                 .get("workflowId")

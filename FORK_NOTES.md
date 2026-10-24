@@ -3104,9 +3104,9 @@ version 1 continue sur ses copies.
   : la rust-version déclarée est 1.80) avec 2 s de tolérance : un enfant en
   cours de spawn garde un instant le descripteur (cause de l'échec
   intermittent du test du verrou dans la suite complète).
-- **Rewind refusé** tant qu'un processus de fond du run vit
-  (`code_timeline_background_alive`) ou qu'un autre run du même dossier a un
-  appel ouvert ; re-vérification du dossier parent après chaque écriture.
+- **Rewind refusé** tant qu'un autre run du même dossier a un appel ouvert
+  (le refus « processus de fond vivant » de cette passe a été retiré à la
+  troisième : les écritures sont confinées par descripteurs).
 - **Fin de tour côté app** : `codeTurnEnded` dans
   `src/lib/hermes-control-plane/use-session-stream.ts` (toute trame
   terminale) appelle `code_timeline_turn_ended`.
@@ -3115,6 +3115,26 @@ version 1 continue sur ses copies.
   `MANIFEST.txt`, vérifiés contre le runtime installé). À recopier à chaque
   montée de Hermes (le test `the_vendored_runtime_files_are_the_pinned_ones`
   échoue sinon).
+
+### Troisième passe (même date)
+
+- **Écritures confinées par descripteurs** (`src-tauri/src/code/confined.rs`) :
+  rewind, revert v1 et v2, dossier des coordonnées. Plus aucun
+  `create_dir_all`/`fs::write`/`rename`/`remove_file` par chemin dans ces flux.
+  Le refus « processus de fond vivant » est retiré (le rapport dit
+  `backgroundAlive`).
+- **Vue git sans pilote** (`repo_git::View`) pour les commandes qui peuvent
+  lancer un filtre (revue v1, preuves du conseil) : `info/attributes` est lu
+  par git quoi que disent `--attr-source`/`GIT_ATTR_SOURCE` (git 2.50).
+- **MSRV 1.95** (`src-tauri/Cargo.toml`, `src-tauri/clippy.toml`) :
+  `cargo clippy --fix` a simplifié des `map_or`, `repeat().take()` et
+  `% == 0` dans des fichiers hors du code (à réappliquer ou laisser au
+  prochain clippy) : `src-tauri/src/account/mod.rs`, `src-tauri/src/account/storage.rs`, `src-tauri/src/account/studio.rs`, `src-tauri/src/account/sync.rs`, `src-tauri/src/account/sync_devices_tests.rs`, `src-tauri/src/agent_lite/mod.rs`, `src-tauri/src/ask/semantic.rs`, `src-tauri/src/assistants/media_settings.rs`, `src-tauri/src/assistants/runtime.rs`, `src-tauri/src/audio/echo.rs`, `src-tauri/src/audio/live_preview.rs`, `src-tauri/src/carpe_diem/orphan.rs`, `src-tauri/src/connectors/agent.rs`, `src-tauri/src/connectors/research.rs`, `src-tauri/src/connectors/triggers.rs`, `src-tauri/src/docx.rs`, `src-tauri/src/errands/mod.rs`, `src-tauri/src/image_refine.rs`, `src-tauri/src/memory/extract.rs`, `src-tauri/tests/turn_detection.rs`.
+- **Python 3.12 dans le job `rust`** de `.github/workflows/desktop.yml`
+  (`actions/setup-python` épinglé par sha) pour les tests de porte.
+- **Outils MCP du fork non cadrés** : `UNFRAMED_MCP` du plugin, tenu par un
+  test aux noms déclarés par les scripts (un outil ajouté fait échouer le
+  test tant qu'il n'est pas relu).
 
 ## Le banc de code (2026-10-24, ADR-0122)
 

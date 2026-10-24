@@ -485,16 +485,21 @@ fn two_processes_never_record_the_same_folder() {
 /// mark, Windows line endings, multi-hunk patches). Needs the pinned
 /// runtime installed (the app's development build installs it); skipped
 /// without it.
-/// The pinned runtime, when one is installed here (the app's development
-/// build installs it), or the one `SUBROSA_HERMES_AGENT_DIR` names.
-fn pinned_runtime() -> Option<PathBuf> {
+/// The Hermes commit the app pins (`HERMES_AGENT_INSTALL_COMMIT`).
+fn pinned_commit() -> String {
     let source = std::fs::read_to_string("src/hermes_bridge.rs").unwrap();
-    let pinned = source
+    source
         .split("HERMES_AGENT_INSTALL_COMMIT: &str = \"")
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .unwrap()
-        .to_string();
+        .to_string()
+}
+
+/// The pinned runtime, when one is installed here (the app's development
+/// build installs it), or the one `SUBROSA_HERMES_AGENT_DIR` names.
+fn pinned_runtime() -> Option<PathBuf> {
+    let pinned = pinned_commit();
     let candidates: Vec<PathBuf> = std::env::var_os("SUBROSA_HERMES_AGENT_DIR")
         .map(|dir| vec![PathBuf::from(dir)])
         .unwrap_or_else(|| {
@@ -543,6 +548,19 @@ fn runtime_sources() -> Vec<(PathBuf, PathBuf, &'static str)> {
         "python3 is missing under CI: the gate cannot be skipped there"
     );
     if found {
+        // The vendored runtime is written for Python 3.10 and later; an
+        // older one fails here, never skips.
+        let recent = Command::new("python3")
+            .args([
+                "-c",
+                "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)",
+            ])
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(
+            recent,
+            "python3 is older than 3.10: the code timeline's gate needs 3.10 or later"
+        );
         sources.push((PathBuf::from(VENDORED), PathBuf::from("python3"), "minimal"));
     }
     sources
@@ -553,7 +571,12 @@ fn runtime_sources() -> Vec<(PathBuf, PathBuf, &'static str)> {
 #[test]
 fn the_vendored_runtime_files_are_the_pinned_ones() {
     let manifest = std::fs::read_to_string(format!("{VENDORED}/MANIFEST.txt")).unwrap();
-    assert!(manifest.contains("3ef6bbd201263d354fd83ec55b3c306ded2eb72a"));
+    // A Hermes bump that does not copy these files again fails here.
+    let pinned = pinned_commit();
+    assert!(
+        manifest.contains(&format!("at commit {pinned}")),
+        "the vendored files are not those of the pinned commit {pinned}: copy them again (FORK_NOTES)"
+    );
     let installed = pinned_runtime();
     let mut files = 0;
     for line in manifest.lines().filter(|line| !line.starts_with('#')) {

@@ -110,7 +110,23 @@ pub(super) struct Git<'a> {
 
 impl Git<'_> {
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
-        let output = crate::code::repo_git::command(self.folder)
+        // A diff against the working tree and a filtered read may run a
+        // filter: they run in a view that defines none (`repo_git::View`).
+        let filtering = matches!(args.first(), Some(&("diff" | "cat-file")));
+        let view = filtering
+            .then(|| crate::code::repo_git::View::open(self.folder, true))
+            .flatten();
+        let mut command = match &view {
+            Some(view) => view.command(),
+            None if filtering => {
+                return Err(AppError::new(
+                    "code_review_git_failed",
+                    "This repository cannot be read safely.",
+                ))
+            }
+            None => crate::code::repo_git::command(self.folder),
+        };
+        let output = command
             .args(args)
             .output()
             .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
@@ -169,10 +185,10 @@ impl Git<'_> {
             return Ok(None);
         }
         // A folder or a submodule at that path is not a file to restore.
-        if !listed
+        if listed
             .split(|byte| *byte == b' ')
             .nth(1)
-            .is_some_and(|kind| kind == b"blob")
+            .is_none_or(|kind| kind != b"blob")
         {
             return Ok(None);
         }

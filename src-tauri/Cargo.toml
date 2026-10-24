@@ -6,7 +6,7 @@ description = "Sub Rosa"
 authors = ["Open Software Network"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.80.0"
+rust-version = "1.95"
 # Two binaries since the headless code CLI; `cargo run` means the app.
 default-run = "os-june"
 

@@ -31,7 +31,7 @@ fn write_pattern_wav_with_period(path: &Path, pattern: &[(u32, i16)], period: u3
         for i in 0..*duration_ms {
             let sample = if *amplitude == 0 {
                 0
-            } else if (i / period) % 2 == 0 {
+            } else if (i / period).is_multiple_of(2) {
                 *amplitude
             } else {
                 -*amplitude

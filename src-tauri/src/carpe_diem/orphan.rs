@@ -62,9 +62,7 @@ pub(super) fn is_orphan(record: &Record, live: Option<&Live>, own_pid: u32) -> b
     let Some(live) = live else {
         return false;
     };
-    record.pid != own_pid
-        && live.exe == record.exe
-        && live.parent.map_or(true, |parent| parent == 1)
+    record.pid != own_pid && live.exe == record.exe && live.parent.is_none_or(|parent| parent == 1)
 }
 
 /// Note the backend just started. Best-effort: a record that cannot be

@@ -165,9 +165,7 @@ pub(crate) fn declaration(
 fn stale(fetched_at: Option<&str>) -> bool {
     fetched_at
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map_or(true, |at| {
-            chrono::Utc::now().timestamp() - at.timestamp() > TOOLS_STALE_SECS
-        })
+        .is_none_or(|at| chrono::Utc::now().timestamp() - at.timestamp() > TOOLS_STALE_SECS)
 }
 
 /// One tool a turn may offer: where it lives, its rule now, and the name it
