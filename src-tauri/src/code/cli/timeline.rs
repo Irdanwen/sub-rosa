@@ -352,9 +352,45 @@ mod tests {
 
         let attached = attach(&data, &state, &folder, 0.0).await.unwrap();
         assert!(timeline::lock::held_here(store.dir()));
+        assert!(
+            attached.run.started_under_lock(),
+            "step 0 was taken without the folder's lock"
+        );
         let row = runs::get(&pool, &state.run_id).await.unwrap().unwrap();
         assert_eq!(row.status, "running");
         attached.finish("completed", 0.0).await;
         assert!(!timeline::lock::held_here(store.dir()));
+    }
+
+    /// A start whose step 0 cannot be taken leaves its row `failed`, never
+    /// `running`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_that_cannot_snapshot_leaves_a_failed_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let store = Store::open(&timeline::store_root(&data), &folder).unwrap();
+        // An index git cannot read: every snapshot of the store fails.
+        let index = store.dir().join("index");
+        let _ = std::fs::remove_file(&index);
+        std::fs::create_dir_all(&index).unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        assert!(attach(&data, &state, &folder, 0.0).await.is_err());
+        let pool = runs::open_pool(&data).await.unwrap();
+        let row = runs::get(&pool, &state.run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, "failed");
+        assert!(
+            !timeline::lock::held_here(store.dir()),
+            "the lock went with the failed start"
+        );
     }
 }

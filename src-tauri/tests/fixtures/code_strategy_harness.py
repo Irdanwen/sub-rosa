@@ -193,6 +193,36 @@ CASES = [
     },
 ]
 
+# A hunk whose text an earlier addition-only hunk of the same patch
+# duplicates: validation (which does not insert additions) finds it once,
+# the apply phase finds it twice and falls back on the hunk's context hint,
+# searching a window around it (`_apply_update`'s `context_hint` branch).
+_FILLER = "".join(f"# filler line {i:04d} padding padding\n" for i in range(80))
+CASES += [
+    {
+        "name": "v4a context hint fallback",
+        "files": {"a.py": "TOP\ndef a():\n    return 1\n" + _FILLER + "MARK\n"},
+        "args": {
+            "mode": "patch",
+            "patch": (
+                "*** Begin Patch\n*** Update File: a.py\n@@ MARK @@\n+def a():\n+    return 1\n"
+                "@@ TOP @@\n def a():\n-    return 1\n+    return 2\n*** End Patch\n"
+            ),
+        },
+    },
+    {
+        "name": "v4a context hint fallback, tolerant",
+        "files": {"a.py": "TOP\ndef a():   \n    return 1   \n" + _FILLER + "MARK\n"},
+        "args": {
+            "mode": "patch",
+            "patch": (
+                "*** Begin Patch\n*** Update File: a.py\n@@ MARK @@\n+def a():   \n+    return 1   \n"
+                "@@ TOP @@\n def a():\n-    return 1\n+    return 2\n*** End Patch\n"
+            ),
+        },
+    },
+]
+
 recorded = []
 phase = {"name": "idle"}
 original_fuzzy = fuzzy_match.fuzzy_find_and_replace

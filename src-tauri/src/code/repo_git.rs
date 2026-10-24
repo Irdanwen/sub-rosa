@@ -163,6 +163,156 @@ pub fn isolated(folder: &Path) -> Command {
     with_drivers(folder, false)
 }
 
+/// The empty tree, in each object format.
+const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+
+/// A read-only view of the person's repository for the commands that could
+/// run a filter (a diff or a status against the working tree, a filtered
+/// read of a blob). Overriding drivers by name leaves a race (the agent can
+/// add a driver to `.git/config` between the listing and the command) and
+/// `$GIT_DIR/info/attributes`, which no option turns off (checked with git
+/// 2.50: `--attr-source` and `GIT_ATTR_SOURCE` stop `.gitattributes` only).
+/// A view closes both: a git folder of the app's own (in the temporary
+/// folder) whose configuration defines no driver and that has no
+/// `info/attributes`, borrowing the repository's objects, a copy of its
+/// index and of its `info/exclude`, over its working tree; `.gitattributes`
+/// read from the empty tree (`GIT_ATTR_SOURCE`, git 2.40 or later; older,
+/// the variable is ignored and the working tree's attributes are read, but
+/// no driver exists for them to name); `core.attributesFile` on
+/// `/dev/null`; and the person's own global drivers, which the agent cannot
+/// write, switched off by name. No filter and no textconv is ever looked
+/// up, whatever the repository's configuration says now or later.
+pub struct View {
+    dir: PathBuf,
+    toplevel: PathBuf,
+    folder: PathBuf,
+    objects: PathBuf,
+    empty_tree: &'static str,
+    global: bool,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl View {
+    /// A view of the repository around `folder`; `None` outside one (or
+    /// when its layout cannot be copied, a split index for one).
+    #[must_use]
+    pub fn open(folder: &Path, global: bool) -> Option<Self> {
+        let output = isolated(folder)
+            .args([
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-dir",
+                "--git-common-dir",
+                "--show-object-format",
+            ])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        let mut lines = text.lines();
+        let toplevel = PathBuf::from(lines.next()?);
+        let git_dir = PathBuf::from(lines.next()?);
+        let common_dir = PathBuf::from(lines.next()?);
+        let sha256 = lines.next() == Some("sha256");
+        let head = isolated(folder)
+            .args(["rev-parse", "--verify", "-q", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+        let dir = std::env::temp_dir().join(format!(
+            "subrosa-git-view-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let view = Self {
+            dir: dir.clone(),
+            toplevel,
+            folder: folder.to_path_buf(),
+            objects: common_dir.join("objects"),
+            empty_tree: if sha256 {
+                EMPTY_TREE_SHA256
+            } else {
+                EMPTY_TREE_SHA1
+            },
+            global,
+        };
+        std::fs::create_dir_all(dir.join("objects").join("info")).ok()?;
+        std::fs::create_dir_all(dir.join("refs").join("heads")).ok()?;
+        std::fs::create_dir_all(dir.join("info")).ok()?;
+        let config = if sha256 {
+            "[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tobjectFormat = sha256\n"
+        } else {
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
+        };
+        std::fs::write(dir.join("config"), config).ok()?;
+        let head = head.filter(|sha| sha.chars().all(|c| c.is_ascii_hexdigit()) && sha.len() >= 40);
+        std::fs::write(
+            dir.join("HEAD"),
+            head.map_or_else(
+                || "ref: refs/heads/none\n".to_string(),
+                |sha| format!("{sha}\n"),
+            ),
+        )
+        .ok()?;
+        if git_dir.join("index").exists() {
+            std::fs::copy(git_dir.join("index"), dir.join("index")).ok()?;
+        }
+        if let Ok(exclude) = std::fs::read(common_dir.join("info").join("exclude")) {
+            std::fs::write(dir.join("info").join("exclude"), exclude).ok()?;
+        }
+        Some(view)
+    }
+
+    /// Git in the view, run from the folder (paths relative to it as with
+    /// `git -C <folder>`).
+    #[must_use]
+    pub fn command(&self) -> Command {
+        let mut overrides = vec![("core.attributesFile".to_string(), null_device().to_string())];
+        if self.global {
+            // The person's own drivers: their global configuration is not
+            // the agent's to write, and nothing here routes a file to them,
+            // but they are switched off all the same.
+            let mut query = base(true, &[]);
+            query.env("GIT_DIR", &self.dir).args([
+                "config",
+                "-z",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\.",
+            ]);
+            if let Ok(output) = query.output() {
+                for key in output.stdout.split(|byte| *byte == 0) {
+                    let key = String::from_utf8_lossy(key);
+                    if let Some((driver, _)) = key
+                        .trim_end_matches('\n')
+                        .strip_prefix("filter.")
+                        .and_then(|rest| rest.rsplit_once('.'))
+                    {
+                        for part in ["clean", "smudge", "process"] {
+                            overrides.push((format!("filter.{driver}.{part}"), String::new()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut command = base(self.global, &overrides);
+        command
+            .env("GIT_DIR", &self.dir)
+            .env("GIT_WORK_TREE", &self.toplevel)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects)
+            .env("GIT_ATTR_SOURCE", self.empty_tree)
+            .current_dir(&self.folder);
+        command
+    }
+}
+
 fn home_dir() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)
@@ -231,6 +381,94 @@ fn excludes_from(global_config: Option<&Path>, xdg: Option<&Path>) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The race the overrides by name leave open: a driver added to the
+    /// configuration after the command was built, and a route to it from
+    /// `.git/info/attributes`, which no option turns off. Built the old way
+    /// the command runs it; in a view nothing runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_driver_added_after_the_listing_never_runs_in_a_view() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let folder = base.join("repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let plain = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(&folder)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        if !plain(&["init", "-q"]).status.success() {
+            return;
+        }
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        assert!(plain(&["add", "."]).status.success());
+        assert!(plain(&["commit", "-qm", "start"]).status.success());
+        let witness = base.join("witness");
+        let trap = base.join("trap.sh");
+        std::fs::write(
+            &trap,
+            format!("#!/bin/sh\necho ran >> '{}'\ncat\n", witness.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let trap = trap.to_string_lossy().into_owned();
+        // Built before the driver exists (its listing found none)...
+        let mut old_way = command(&folder);
+        let view = View::open(&folder, true).unwrap();
+        // ...then the agent adds one, and routes the file to it from the one
+        // attributes file git always reads.
+        for key in ["clean", "smudge"] {
+            assert!(plain(&["config", &format!("filter.late.{key}"), &trap])
+                .status
+                .success());
+        }
+        std::fs::create_dir_all(folder.join(".git/info")).unwrap();
+        std::fs::write(
+            folder.join(".git/info/attributes"),
+            "*.txt filter=late diff=late\n",
+        )
+        .unwrap();
+        std::fs::write(folder.join(".gitattributes"), "*.txt filter=late\n").unwrap();
+        assert!(plain(&["config", "diff.late.textconv", &trap])
+            .status
+            .success());
+        std::fs::write(folder.join("a.txt"), "changed\n").unwrap();
+        for args in [
+            &["diff", "--no-ext-diff", "HEAD", "--"][..],
+            &["diff", "--name-only", "HEAD", "--"],
+            &["status", "--porcelain"],
+            &["cat-file", "--filters", "HEAD:a.txt"],
+        ] {
+            let output = view.command().args(args).output().unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        }
+        assert!(
+            !witness.exists(),
+            "a program the repository configured ran in the view"
+        );
+        // The old way runs it.
+        let _ = old_way
+            .args(["diff", "--name-only", "HEAD", "--"])
+            .output()
+            .unwrap();
+        assert!(
+            witness.exists(),
+            "the late driver never runs: the test proves nothing"
+        );
+    }
 
     #[test]
     fn the_global_ignore_file_is_the_configured_one_or_gits_default() {

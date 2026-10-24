@@ -506,7 +506,7 @@ mod fake_service {
             .revisions
             .iter()
             .filter(|r| r.sequence > after && r.sequence <= watermark)
-            .filter(|r| kind.map_or(true, |k| r.kind == k))
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
             .filter(|r| !heads || r.is_head || wanted.contains(&r.revision))
             .collect();
         rows.sort_by_key(|r| r.sequence);

@@ -115,6 +115,13 @@ pub fn acquire_waiting(dir: &Path, patience: Duration) -> Result<FolderLock, App
     }
 }
 
+/// [`acquire`] without waiting: a lock held elsewhere is refused at once
+/// (maintenance skips that store; a spawning child's passing copy only
+/// makes it skip a store this time).
+pub fn try_now(dir: &Path) -> Result<FolderLock, AppError> {
+    try_acquire(dir)
+}
+
 fn try_acquire(dir: &Path) -> Result<FolderLock, AppError> {
     let mut held = guard(&HELD);
     if let Some(entry) = held.get_mut(dir) {
@@ -132,9 +139,6 @@ fn try_acquire(dir: &Path) -> Result<FolderLock, AppError> {
         .truncate(false)
         .open(dir.join(LOCK_NAME))
         .map_err(|error| AppError::new("code_timeline_failed", error.to_string()))?;
-    // `File::try_lock` is std since 1.89; the workspace builds with 1.95 or
-    // later (june-api's pin), the declared rust-version is older.
-    #[allow(clippy::incompatible_msrv)]
     match file.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Err(busy()),

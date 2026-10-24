@@ -53,7 +53,9 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 import threading
+import types
 import time
 import urllib.error
 import urllib.request
@@ -100,6 +102,46 @@ UNFRAMED_TOOLS = frozenset(
         "delegate_task",
     }
 )
+# The fork's own MCP servers whose every tool was read and writes nothing in
+# the working folder: notes and memories go to the app's database
+# (`june_context`, and `june_personal`, the same script scoped to health and
+# finances), the web is read (`june_web`), media and documents are saved in
+# the app's gallery (`june_media`), the film bible, shots and workflows are
+# the app's (`june_studio`). Their tools are named
+# `mcp__<server>__<tool>` by the runtime. `june_browser` (a browser can
+# download into a folder) and every other server stay framed. A test holds
+# this list to the tools the scripts declare.
+UNFRAMED_MCP = {
+    "june_context": (
+        "append_to_note",
+        "create_note",
+        "get_note",
+        "health_summary",
+        "search_calendar",
+        "search_dictation_history",
+        "search_meeting_notes",
+        "search_past_chats",
+        "search_project_files",
+        "search_user_memories",
+        "spending_summary",
+        "transactions_search",
+    ),
+    "june_web": ("places_search", "web_fetch", "web_search"),
+    "june_media": (
+        "check_media",
+        "estimate_image_refine",
+        "generate_image",
+        "generate_music",
+        "generate_video",
+        "list_media_models",
+        "make_document",
+    ),
+    "june_studio": ("bible", "shots", "workflows"),
+}
+UNFRAMED_MCP["june_personal"] = UNFRAMED_MCP["june_context"]
+UNFRAMED_TOOLS = UNFRAMED_TOOLS | frozenset(
+    f"mcp__{server}__{tool}" for server, tools in UNFRAMED_MCP.items() for tool in tools
+)
 # The runtime's strategy chain, from the strictest (tools/fuzzy_match.py).
 STRATEGY_ORDER = (
     "exact",
@@ -119,8 +161,17 @@ _active_lock = threading.Lock()
 _lineage_cache: dict = {}
 _last_warning = 0.0
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-# The service's coordinates, read from their file at load.
-_service: dict = {}
+# The service's coordinates, read from their file at load. They live in a
+# private module of their own, not in this one: the runtime can load its
+# plugins again (`discover_and_load(force=True)` executes this module anew),
+# and by then the file is gone; what was read must survive that.
+_STATE_MODULE = "_subrosa_code_state"
+_state = sys.modules.get(_STATE_MODULE)
+if _state is None:
+    _state = types.ModuleType(_STATE_MODULE)
+    _state.service = {}
+    sys.modules[_STATE_MODULE] = _state
+_service: dict = _state.service
 
 
 def _take_coordinates() -> None:

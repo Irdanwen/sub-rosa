@@ -54,7 +54,7 @@ fn query_field(tool: &ToolInfo) -> Option<&'static str> {
                 .get(*key)
                 .and_then(|schema| schema.get("type"))
                 .and_then(Value::as_str)
-                .map_or(true, |kind| kind == "string")
+                .is_none_or(|kind| kind == "string")
                 && properties.contains_key(*key)
         })
 }

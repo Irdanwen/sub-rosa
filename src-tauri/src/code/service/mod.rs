@@ -189,45 +189,43 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
 /// only, created new), after deleting the ones an earlier runtime of that
 /// home never took, whose tokens are revoked.
 pub fn hand_off(hermes_home: &Path, coordinates: &Coordinates) -> std::io::Result<PathBuf> {
-    let dir = hermes_home.join(COORDS_DIR);
-    std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    {
-        let mut issued = issued();
-        issued.retain(|_, file| {
-            if file.parent() == Some(dir.as_path()) && file.exists() {
-                let _ = std::fs::remove_file(file);
-                return false;
-            }
-            true
-        });
-    }
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with("coords-") {
-                let _ = std::fs::remove_file(entry.path());
-            }
+    use crate::code::confined::{Refusal, Root};
+    let io = |refusal: Refusal| match refusal {
+        Refusal::Io(error) => error,
+        other => std::io::Error::other(other.to_string()),
+    };
+    // The home is the runtime's to write: the folder is opened by
+    // descriptor, a link planted in its place is replaced by a real folder,
+    // and everything below happens relative to that descriptor.
+    let home = Root::open(hermes_home)?;
+    let dir = home.own_folder(COORDS_DIR).map_err(io)?;
+    dir.set_mode(0o700)?;
+    let path = hermes_home.join(COORDS_DIR);
+    let mut removed = std::collections::BTreeSet::new();
+    for name in dir.names()? {
+        if name.starts_with("coords-") && dir.remove_here(&name).is_ok() {
+            removed.insert(name);
         }
     }
+    // A file still there was never taken: its runtime is gone, and so is
+    // the token in it.
+    issued().retain(|_, file| {
+        let here = file.parent() == Some(path.as_path());
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        !(here && removed.contains(&name))
+    });
     let token = random_token();
-    let path = dir.join(format!("coords-{}.json", uuid::Uuid::new_v4().simple()));
+    let name = format!("coords-{}.json", uuid::Uuid::new_v4().simple());
     let body = json!({"url": coordinates.url(), "token": token}).to_string();
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path)?;
+    let mut file = dir.create_new(&name).map_err(io)?;
     std::io::Write::write_all(&mut file, body.as_bytes())?;
     file.sync_all()?;
-    issued().insert(token, path.clone());
-    Ok(path)
+    let file_path = path.join(&name);
+    issued().insert(token, file_path.clone());
+    Ok(file_path)
 }
 
 fn random_token() -> String {
@@ -435,8 +433,12 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
+            // The run's own session, registered by the app or the CLI, or a
+            // session found through its lineage (a delegated child): only
+            // the first ends the run's turn.
+            let own = run_for(&body.session_id).is_some_and(|own| Arc::ptr_eq(&own, &run));
             let session = body.session_id;
-            match tokio::task::spawn_blocking(move || run.end_turn(&session)).await {
+            match tokio::task::spawn_blocking(move || run.end_turn(&session, own)).await {
                 Ok(Ok(())) => (200, json!({"tracked": true})),
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the turn was not recorded"})),

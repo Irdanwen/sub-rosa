@@ -464,7 +464,7 @@ fn a_call_that_never_ends_does_not_hold_the_timeline() {
     // A turn that ended with a call of it still open.
     assert!(begin_call(&run, "c2", "terminal", &[]));
     assert_eq!(run.rewind(0, false).unwrap_err().code, "code_timeline_busy");
-    run.end_turn("s").unwrap();
+    run.end_turn("s", true).unwrap();
     assert!(run.rewind(0, false).is_ok());
 
     // A call open past the limit.
@@ -665,30 +665,30 @@ fn the_ceiling_is_global_and_spares_a_folder_another_process_follows() {
     assert!(super::lock::acquire(first.dir()).is_ok());
 }
 
-/// A rewind is refused while a background process of the run lives (it could
-/// swap a folder for a link while the rewind writes), and while another run
-/// of this process has a call open on the same folder.
+/// A background process alive no longer stops a rewind (the writes are
+/// confined by descriptors): the rewind goes through and says so. Another
+/// run of this process with a call open on the same folder still stops it.
 #[test]
-fn a_rewind_waits_for_background_processes_and_other_runs_calls() {
+fn a_rewind_goes_through_a_live_background_process_and_waits_for_other_runs() {
     let bench = bench();
     write(&bench.folder, "a.txt", b"a\n");
     let store = Store::open(&bench.root, &bench.folder).unwrap();
-    let run = RunTimeline::start("run_bg_refused", store.clone()).unwrap();
+    let run = RunTimeline::start("run_bg_alive", store.clone()).unwrap();
     let mut process = Command::new("sleep").arg("30").spawn().unwrap();
     begin_call(&run, "c1", "terminal", &[]);
+    write(&bench.folder, "a.txt", b"by the call\n");
     run.end(CallEnd {
         call_id: "c1".into(),
         tool_name: None,
         background: Some((None, Some(process.id()))),
     })
     .unwrap();
-    assert_eq!(
-        run.rewind(0, false).unwrap_err().code,
-        "code_timeline_background_alive"
-    );
+    let report = run.rewind(0, false).unwrap();
+    assert!(report.background_alive);
+    assert_eq!(report.restored, vec!["a.txt"]);
     process.kill().unwrap();
     process.wait().unwrap();
-    assert!(run.rewind(0, false).is_ok());
+    assert!(!run.rewind(0, false).unwrap().background_alive);
 
     // Another run on the same folder, in this process, with a call open.
     let other = RunTimeline::start("run_other", store).unwrap();
@@ -697,6 +697,59 @@ fn a_rewind_waits_for_background_processes_and_other_runs_calls() {
     end_call(&other, "o1");
     assert!(run.rewind(0, false).is_ok());
     other.close();
+}
+
+/// A process that keeps swapping a folder on the way for a link to outside
+/// while the rewinds write: 200 rewinds, and nothing is ever written,
+/// created or removed outside the working folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_during_rewinds_never_carries_a_write_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let bench = bench();
+    let folder = bench.folder.clone();
+    let outside = bench.root.parent().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    write(&outside, "x.txt", b"the person's, outside\n");
+    write(&folder, "d/x.txt", b"one\n");
+    write(&folder, "d/y.txt", b"y\n");
+    let run = RunTimeline::start("run_swap", Store::open(&bench.root, &folder).unwrap()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&folder, "d/x.txt", b"two\n");
+    std::fs::remove_file(folder.join("d/y.txt")).unwrap();
+    write(&folder, "d/z.txt", b"z\n");
+    let changed = end_call(&run, "c1").expect("a step");
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let daemon = {
+        let stop = stop.clone();
+        let folder = folder.clone();
+        let outside = outside.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if std::fs::rename(folder.join("d"), folder.join("d.real")).is_ok() {
+                    let _ = std::os::unix::fs::symlink(&outside, folder.join("d"));
+                    std::thread::yield_now();
+                    let _ = std::fs::remove_file(folder.join("d"));
+                    let _ = std::fs::rename(folder.join("d.real"), folder.join("d"));
+                }
+            }
+        })
+    };
+    for n in 0..200 {
+        let _ = run.rewind(if n % 2 == 0 { 0 } else { changed }, true);
+    }
+    stop.store(true, Ordering::Relaxed);
+    daemon.join().unwrap();
+    let names: Vec<_> = std::fs::read_dir(&outside)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["x.txt"], "something landed outside");
+    assert_eq!(
+        std::fs::read(outside.join("x.txt")).unwrap(),
+        b"the person's, outside\n"
+    );
 }
 
 /// A followed run is let go only once its turn has ended and the runtime
@@ -711,14 +764,14 @@ fn a_run_is_idle_only_after_its_turn_and_a_quiet_time() {
     end_call(&run, "c1");
     // The turn is still going (a call began, no turn end yet).
     assert!(!run.is_idle(Duration::ZERO));
-    run.end_turn("s").unwrap();
+    run.end_turn("s", true).unwrap();
     assert!(run.is_idle(Duration::ZERO));
     // Activity is recent: not for ten minutes.
     assert!(!run.is_idle(Duration::from_secs(600)));
     // A call open past the limit is ended by the check itself.
     let run = run.with_window_ttl(Duration::ZERO);
     begin_call(&run, "c2", "terminal", &[]);
-    run.end_turn("other-session").unwrap();
+    run.end_turn("other-session", true).unwrap();
     assert!(run.is_idle(Duration::ZERO));
 }
 
@@ -832,6 +885,7 @@ fn an_untouchable_store_never_makes_the_others_pay() {
     .unwrap();
     // The ceiling sits above the small store alone, below both together.
     let ceiling = super::maintain::size(&bench.root).bytes - 1024 * 1024;
+    let started = std::time::Instant::now();
     super::maintain::maintain_with(
         &bench.root,
         &Default::default(),
@@ -839,6 +893,13 @@ fn an_untouchable_store_never_makes_the_others_pay() {
         Duration::from_secs(3600),
     )
     .unwrap();
+    // The store another process holds is skipped at once, not waited for.
+    assert!(
+        started.elapsed() < super::lock::TRANSIENT,
+        "{:?}",
+        started.elapsed()
+    );
+
     assert_eq!(
         small_store.pinned_runs().unwrap(),
         vec!["run_1002", "run_1003"]
@@ -858,4 +919,82 @@ fn an_untouchable_store_never_makes_the_others_pay() {
     drop(marked);
     assert_eq!(small_store.pinned_runs().unwrap(), vec!["run_1002"]);
     assert!(big_store.pinned_runs().unwrap().is_empty());
+}
+
+/// A snapshot that failed is never shared: a beginning asked before it
+/// takes its own once the store works again.
+#[test]
+fn a_failed_snapshot_is_never_shared() {
+    use std::sync::atomic::Ordering;
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let run =
+        RunTimeline::start("run_fail", Store::open(&bench.root, &bench.folder).unwrap()).unwrap();
+    let asked = std::time::Instant::now();
+    let git = run.store().dir().join("git");
+    std::fs::rename(&git, git.with_extension("off")).unwrap();
+    assert!(run
+        .begin(CallBegin {
+            call_id: "broken".into(),
+            tool_name: "terminal".into(),
+            ..CallBegin::default()
+        })
+        .is_err());
+    std::fs::rename(git.with_extension("off"), &git).unwrap();
+    write(
+        &bench.folder,
+        "a.txt",
+        b"changed by hand before the next call\n",
+    );
+    let before = run.begin_snapshots.load(Ordering::SeqCst);
+    assert!(run
+        .begin_asked_at(
+            CallBegin {
+                call_id: "next".into(),
+                tool_name: "terminal".into(),
+                ..CallBegin::default()
+            },
+            asked,
+        )
+        .unwrap());
+    assert_eq!(run.begin_snapshots.load(Ordering::SeqCst), before + 1);
+    // The change made before the call is not the call's.
+    assert_eq!(end_call(&run, "next"), None);
+}
+
+/// A store this process follows never weighs in the ceiling either: a run
+/// followed here, larger than the ceiling, does not make another folder's
+/// old runs go.
+#[test]
+fn a_store_followed_here_never_makes_the_others_pay() {
+    let bench = bench();
+    let big = bench.folder.join("followed");
+    let small = bench.folder.join("other");
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let noise: Vec<u8> = (0..3 * 1024 * 1024)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 24) as u8
+        })
+        .collect();
+    write(&big, "blob.bin", &noise);
+    write(&small, "a.txt", b"a\n");
+    let followed = RunTimeline::start("run_2001", Store::open(&bench.root, &big).unwrap()).unwrap();
+    followed.hold(Duration::from_secs(5)).unwrap();
+    let small_store = Store::open(&bench.root, &small).unwrap();
+    RunTimeline::start("run_2002", small_store.clone()).unwrap();
+    // Above the other folder's store, far below the followed one.
+    let ceiling = 1024 * 1024;
+    super::maintain::maintain_with(
+        &bench.root,
+        &Default::default(),
+        ceiling,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    assert_eq!(small_store.pinned_runs().unwrap(), vec!["run_2002"]);
+    assert_eq!(followed.store().pinned_runs().unwrap(), vec!["run_2001"]);
+    followed.close();
 }

@@ -7,10 +7,11 @@
 //! [`MAX_STORE_BYTES`] together, the oldest run's steps go, whichever of
 //! them it was in. A store another process follows right now (its lock is
 //! held there) is left alone entirely and does not count: it never makes the
-//! others pay for its size. A run this process follows, or is rewinding, is
-//! never dropped; a store this process follows is pruned with an hour of
-//! grace, since a tree it just wrote may not be pinned yet; and the pass
-//! stops once no run is left that it may drop. The app runs a pass when a
+//! others pay for its size; nor does a store this process follows, which is
+//! packed once a day and otherwise left alone. A run this process follows,
+//! or is rewinding, is never dropped; a store's lock is held for its own
+//! work only, one store at a time; and the pass stops once no run is left
+//! that it may drop. The app runs a pass when a
 //! Code mode run starts and stops, the CLI when a run starts and ends.
 
 use std::collections::BTreeSet;
@@ -78,11 +79,9 @@ fn stores(root: &Path) -> Vec<(PathBuf, PathBuf)> {
         .collect()
 }
 
-struct Open {
+/// A store the pass may prune: no process follows it, this one included.
+struct Prunable {
     store: Store,
-    /// This process follows the folder: an hour of grace on a prune.
-    live_here: bool,
-    _lock: lock::FolderLock,
 }
 
 /// One maintenance pass over every store under `root` (see the module).
@@ -116,14 +115,20 @@ fn pass(
     ceiling: u64,
     every: Duration,
 ) -> Result<(), AppError> {
-    let mut open = Vec::new();
+    let mut prunable = Vec::new();
     for (dir, folder) in stores(root) {
+        // A store this process follows: packed once a day (it holds the
+        // lock already), never weighed, never pruned.
         let live_here = lock::held_here(&dir);
-        // Another process follows this folder: its own pass will do it.
-        let Ok(held) = lock::acquire(&dir) else {
-            continue;
+        // Another process follows it: skipped at once, it does its own.
+        let held = if live_here {
+            None
+        } else {
+            match lock::try_now(&dir) {
+                Ok(held) => Some(held),
+                Err(_) => continue,
+            }
         };
-        // A folder that is gone still has its store counted and pruned.
         let Ok(store) = Store::open_existing(&dir, &folder) else {
             continue;
         };
@@ -132,7 +137,7 @@ fn pass(
             .and_then(|m| m.modified())
             .ok()
             .and_then(|at| at.elapsed().ok())
-            .map_or(true, |age| age >= every);
+            .is_none_or(|age| age >= every);
         if due {
             match store.gc("7.days.ago") {
                 Ok(()) => {
@@ -143,41 +148,50 @@ fn pass(
                 }
             }
         }
-        open.push(Open {
-            store,
-            live_here,
-            _lock: held,
-        });
+        // The lock is held for this store's own work only.
+        drop(held);
+        if !live_here {
+            prunable.push(Prunable { store });
+        }
     }
-    let weigh = |open: &[Open]| -> u64 { open.iter().map(|entry| walk(entry.store.dir())).sum() };
-    let mut total = weigh(&open);
+    let weigh =
+        |stores: &[Prunable]| -> u64 { stores.iter().map(|entry| walk(entry.store.dir())).sum() };
+    let mut total = weigh(&prunable);
     let mut tried: BTreeSet<String> = BTreeSet::new();
     while total > ceiling {
         // The oldest run that may go, over the prunable stores (run ids
         // sort by creation).
         let mut oldest: Option<(String, usize)> = None;
-        for (index, entry) in open.iter().enumerate() {
+        for (index, entry) in prunable.iter().enumerate() {
             for run in entry.store.pinned_runs().unwrap_or_default() {
                 if live.contains(&run) || lock::rewinding(&run) || tried.contains(&run) {
                     continue;
                 }
-                if oldest.as_ref().map_or(true, |(best, _)| run < *best) {
+                if oldest.as_ref().is_none_or(|(best, _)| run < *best) {
                     oldest = Some((run, index));
                 }
             }
         }
-        // Nothing left that may go: the rest is followed or being rewound.
+        // Nothing left that may go.
         let Some((run, index)) = oldest else { break };
         tried.insert(run.clone());
-        let entry = &open[index];
+        // Taken again for this store's prune alone; a store a process
+        // started to follow meanwhile drops out.
+        let Ok(held) = lock::try_now(prunable[index].store.dir()) else {
+            prunable.remove(index);
+            total = weigh(&prunable);
+            continue;
+        };
+        let entry = &prunable[index];
         tracing::info!(%run, "timeline: the stores are over their ceiling, the oldest run's steps go");
         entry.store.unpin_prefix(&format!("runs/{run}/"))?;
-        let prune = if entry.live_here { "1.hour.ago" } else { "now" };
-        if let Err(error) = entry.store.gc(prune) {
+        let pruned = entry.store.gc("now");
+        drop(held);
+        if let Err(error) = pruned {
             tracing::warn!(code = %error.code, "timeline: a store over the ceiling was not pruned");
             break;
         }
-        total = weigh(&open);
+        total = weigh(&prunable);
     }
     Ok(())
 }

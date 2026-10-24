@@ -177,9 +177,7 @@ pub fn merge_seen(seen: &[String], current: &[Item]) -> Vec<String> {
 pub fn due(last_checked_at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
     last_checked_at
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map_or(true, |at| {
-            now.timestamp() - at.timestamp() >= CHECK_EVERY_SECS
-        })
+        .is_none_or(|at| now.timestamp() - at.timestamp() >= CHECK_EVERY_SECS)
 }
 
 /// A digest of a resource's contents, to see that it changed without

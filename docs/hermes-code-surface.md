@@ -437,15 +437,16 @@ strategy, `tool_execution` middleware for per-call snapshots, and
 
 **Checked for the timeline (2026-10-24, second audit of C1.1/C1.2):**
 
-- Plugins are discovered **lazily, in whichever process needs them**
+- `hermes dashboard`, the process the app runs the agent in (the WS
+  gateway is in-process, `tui_gateway.ws.handle_ws`), **discovers its
+  plugins when it starts** (`hermes_cli/main.py`, `cmd_dashboard`, before
+  `start_server`); other entry points load them when they need them
   (`_ensure_plugins_discovered` from `model_tools`, `cli.py`,
-  `hermes_cli/oneshot.py`, `tui_gateway/server.py`, ...). In the app the
-  agent runs inside the `hermes dashboard` process (the WS gateway is
-  in-process, `tui_gateway.ws.handle_ws`), which discovers them when it
-  builds its first agent, not at start; the dashboard can itself spawn
-  `hermes <subcommand>` children (`_spawn_hermes_action`), which inherit its
-  environment. Hence one coordinates file per runtime spawn, read and
-  deleted by the plugin at load (ADR-0124 addendum, rule 11).
+  `hermes_cli/oneshot.py`). The dashboard can spawn `hermes <subcommand>`
+  children (`_spawn_hermes_action`), which inherit its environment. Hence
+  one coordinates file per runtime spawn, read and deleted by the plugin at
+  load. `discover_and_load(force=True)` runs a plugin module again: the
+  plugin keeps what it read outside the module (ADR-0124 addendum, rule 11).
 - A delegated child is an `AIAgent` in the same process; its tool calls go
   through `agent/tool_executor.py` and `_run_agent_tool_execution_middleware`
   like the parent's, under the child's `session_id`, whose state.db row

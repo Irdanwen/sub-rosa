@@ -145,7 +145,7 @@ async fn scan(
                 .modified()
                 .ok()
                 .and_then(|t| t.elapsed().ok())
-                .map_or(true, |elapsed| elapsed < Duration::from_secs(60))
+                .is_none_or(|elapsed| elapsed < Duration::from_secs(60))
         {
             continue;
         }

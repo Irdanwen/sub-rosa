@@ -186,11 +186,10 @@ pub struct RewindReport {
     pub refused: Vec<String>,
     /// Their content at that step is no longer kept.
     pub gone: Vec<String>,
-    /// The rewind stopped at this file: a folder on its way stopped being
-    /// inside the working folder while the rewind wrote (a link put in its
-    /// place). What came after it was not written.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stopped: Option<String>,
+    /// A background process of the run was still alive: what it wrote is
+    /// uncertain (kept unless asked), and it may still be writing. The
+    /// interface says so.
+    pub background_alive: bool,
 }
 
 /// Why a rewind keeps a file instead of undoing it.
@@ -245,6 +244,8 @@ pub struct RunTimeline {
     activity: Mutex<(Instant, bool)>,
     /// How many snapshots beginnings took (the others shared one).
     begin_snapshots: std::sync::atomic::AtomicUsize,
+    /// Whether this process held the folder's lock when step 0 was taken.
+    started_held: AtomicBool,
 }
 
 /// A call that lasts longer than this may overlap the person's own edits:
@@ -254,6 +255,7 @@ pub const LONG_CALL: Duration = Duration::from_secs(30);
 impl RunTimeline {
     /// A new run: step 0 is the folder now.
     pub fn start(run_id: &str, store: Store) -> Result<Self, AppError> {
+        let held = lock::held_here(store.dir());
         let tree = store.snapshot()?;
         let step = Step {
             n: 0,
@@ -289,6 +291,7 @@ impl RunTimeline {
             }
         }
         let timeline = Self::with_steps(run_id, store, vec![step.clone()])?;
+        timeline.started_held.store(held, Ordering::SeqCst);
         timeline.lock_state().pending.push(step);
         Ok(timeline)
     }
@@ -321,6 +324,7 @@ impl RunTimeline {
             window_ttl: WINDOW_TTL,
             activity: Mutex::new((Instant::now(), true)),
             begin_snapshots: std::sync::atomic::AtomicUsize::new(0),
+            started_held: AtomicBool::new(false),
         })
     }
 
@@ -347,6 +351,14 @@ impl RunTimeline {
         let held = lock::acquire_waiting(self.store.dir(), patience)?;
         self.adopt(held);
         Ok(())
+    }
+
+    /// Whether the folder's lock was this process's when step 0 was taken
+    /// (the start of a followed run must be: no other process recorded the
+    /// folder between the two).
+    #[must_use]
+    pub fn started_under_lock(&self) -> bool {
+        self.started_held.load(Ordering::SeqCst)
     }
 
     /// Keeps `held` (the folder's lock, taken before the run's start was
@@ -586,7 +598,24 @@ impl RunTimeline {
     /// before it is not counted as its own. Returns whether the call is
     /// followed (not when it already ended, or when too many are open).
     pub fn begin(&self, call: CallBegin) -> Result<bool, AppError> {
-        let requested = Instant::now();
+        self.begin_asked_at(call, Instant::now())
+    }
+
+    /// The folder now, its snapshot's start recorded only once it has
+    /// succeeded: a beginning shares only a snapshot that exists.
+    fn snapshot(&self, state: &mut State) -> Result<String, AppError> {
+        let started = Instant::now();
+        let tree = self.store.snapshot()?;
+        state.snapshot_at = Some(started);
+        Ok(tree)
+    }
+
+    /// [`Self::begin`] for a beginning asked for at `requested`.
+    pub(crate) fn begin_asked_at(
+        &self,
+        call: CallBegin,
+        requested: Instant,
+    ) -> Result<bool, AppError> {
         *self.lock_activity() = (requested, false);
         // The state stays locked through the snapshot: two calls beginning
         // at once must not compare their trees out of order.
@@ -612,9 +641,8 @@ impl RunTimeline {
         let tree = if shared {
             state.last_tree.clone()
         } else {
-            state.snapshot_at = Some(Instant::now());
             self.begin_snapshots.fetch_add(1, Ordering::SeqCst);
-            self.store.snapshot()?
+            self.snapshot(&mut state)?
         };
         if tree != state.last_tree {
             if self.lock_attributor().has_open_windows() {
@@ -672,8 +700,7 @@ impl RunTimeline {
         if self.lock_attributor().has_open_windows() {
             return Ok(None);
         }
-        state.snapshot_at = Some(Instant::now());
-        let tree = self.store.snapshot()?;
+        let tree = self.snapshot(state)?;
         let files: Vec<String> = self
             .store
             .diff(&state.last_tree, &tree)?
@@ -708,9 +735,15 @@ impl RunTimeline {
 
     /// A session's turn ended: none of its calls still runs, so a call of it
     /// still open lost its end (a beginning that timed out, a runtime that
-    /// crashed between the two); it ends now.
-    pub fn end_turn(&self, session_id: &str) -> Result<(), AppError> {
-        *self.lock_activity() = (Instant::now(), true);
+    /// crashed between the two); it ends now. Only the run's own session
+    /// (`own`) ends the run's turn: a delegated child finishing its own turn
+    /// says nothing about the parent's, which may still be running.
+    pub fn end_turn(&self, session_id: &str, own: bool) -> Result<(), AppError> {
+        if own {
+            *self.lock_activity() = (Instant::now(), true);
+        } else {
+            self.touch();
+        }
         let mut state = self.lock_state();
         let calls = self.lock_attributor().open_in(session_id);
         for call_id in calls {
@@ -774,8 +807,7 @@ impl RunTimeline {
         if !self.lock_attributor().is_open(&call.call_id) {
             return Ok(None);
         }
-        state.snapshot_at = Some(Instant::now());
-        let tree = self.store.snapshot()?;
+        let tree = self.snapshot(state)?;
         let changes = self.store.diff(&state.last_tree, &tree)?;
         let window = {
             let mut attributor = self.lock_attributor();
@@ -846,8 +878,7 @@ impl RunTimeline {
         if self.lock_attributor().has_open_windows() {
             return Ok(());
         }
-        state.snapshot_at = Some(Instant::now());
-        let tree = self.store.snapshot()?;
+        let tree = self.snapshot(state)?;
         if tree != state.last_tree {
             self.record_between(state, &tree)?;
         }
@@ -855,9 +886,10 @@ impl RunTimeline {
     }
 
     /// Why this run may not be rewound right now, if anything forbids it:
-    /// a call of its own open, a call of another run of this process open
-    /// on the same folder, or a background process of its own alive (it
-    /// could swap a folder for a link while the rewind writes).
+    /// a call of its own open, or a call of another run of this process
+    /// open on the same folder. A background process does not forbid it:
+    /// the writes are confined by descriptors (`code::confined`), so it
+    /// cannot carry them out of the folder, and what it wrote is uncertain.
     fn rewind_refusal(&self) -> Option<AppError> {
         if self.lock_attributor().has_open_windows()
             || lock::other_run_open(self.store.dir(), &self.run_id)
@@ -865,12 +897,6 @@ impl RunTimeline {
             return Some(AppError::new(
                 "code_timeline_busy",
                 "A tool call is running. Stop the turn, or wait for the call to end, before going back to a step.",
-            ));
-        }
-        if self.background_alive() {
-            return Some(AppError::new(
-                "code_timeline_background_alive",
-                "A background process this run started is still running. Stop the background processes, then go back to a step.",
             ));
         }
         None
@@ -906,6 +932,7 @@ impl RunTimeline {
         let changes = self.store.diff(&target.tree, &state.last_tree)?;
         let mut report = RewindReport {
             to,
+            background_alive: self.background_alive(),
             ..RewindReport::default()
         };
         // Each file goes back to the target, or to the last version the
@@ -963,15 +990,8 @@ impl RunTimeline {
             }
             report.refused.extend(done.refused);
             report.gone.extend(done.gone);
-            if done.stopped.is_some() {
-                // A folder on the way left the working folder while the
-                // rewind wrote: nothing more is written.
-                report.stopped = done.stopped;
-                break;
-            }
         }
-        state.snapshot_at = Some(Instant::now());
-        let tree = self.store.snapshot()?;
+        let tree = self.snapshot(&mut state)?;
         if tree != state.last_tree {
             let files: Vec<String> = self
                 .store
