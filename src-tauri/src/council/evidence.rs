@@ -285,14 +285,24 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
 
 /// Run git in a folder. `None` on any failure, which the callers read as "this
 /// path is not available" rather than as an error worth failing a verdict over.
+/// Through `code::repo_git`: the folder is the agent's to write, its
+/// `.git/config` included, and nothing it configures may run here (a diff
+/// says `--no-ext-diff --no-textconv` too).
 async fn git(working_dir: &str, args: &[&str]) -> Option<String> {
-    let output = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(working_dir)
-        .args(args)
-        .output()
-        .await
-        .ok()?;
+    let folder = std::path::PathBuf::from(working_dir);
+    let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    if args.first().map(String::as_str) == Some("diff") {
+        args.splice(
+            1..1,
+            ["--no-ext-diff".to_string(), "--no-textconv".to_string()],
+        );
+    }
+    let output = tokio::task::spawn_blocking(move || {
+        crate::code::repo_git::command(&folder).args(&args).output()
+    })
+    .await
+    .ok()?
+    .ok()?;
     if !output.status.success() {
         return None;
     }

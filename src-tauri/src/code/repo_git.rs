@@ -11,11 +11,15 @@
 //! say `--no-ext-diff --no-textconv`). Run by the
 //! app, any of them would execute the agent's program outside the write
 //! jail. So every command aimed at the person's repository goes through
-//! [`command`], which overrides each of those on the command line (where it
-//! outranks every configuration file) and forbids every transport; the
-//! filter drivers are overridden by name, after listing the ones the
-//! configuration defines. Nothing is written to the repository: optional
-//! locks are off, and the commands used are reads.
+//! [`command`], which overrides each of those in the command's own scope
+//! (where it outranks every configuration file) and forbids every
+//! transport; the filter drivers are overridden by name, after listing the
+//! ones the configuration defines. The overrides travel in
+//! `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`, key and
+//! value apart, never as `-c key=value`: a driver is named by the repository,
+//! and a name with `=` in it (`-c filter.a=b.clean=`) would be read as the key
+//! `filter.a` set to `b.clean=`, neutralizing nothing. Nothing is written to
+//! the repository: optional locks are off, and the commands used are reads.
 //!
 //! Two flavours: [`command`] keeps the person's own global configuration
 //! (the legacy review, whose ignore rules and line endings are theirs), and
@@ -26,18 +30,18 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The settings that start a program, neutralized on the command line.
-const NEUTRAL: &[&str] = &[
-    "core.fsmonitor=false",
-    "core.useBuiltinFSMonitor=false",
-    "core.untrackedCache=false",
-    "core.sshCommand=false",
-    "core.pager=cat",
-    "core.editor=false",
-    "protocol.allow=never",
-    "credential.helper=",
-    "gpg.program=false",
-    "submodule.recurse=false",
+/// The settings that start a program, neutralized in the command's scope.
+const NEUTRAL: &[(&str, &str)] = &[
+    ("core.fsmonitor", "false"),
+    ("core.useBuiltinFSMonitor", "false"),
+    ("core.untrackedCache", "false"),
+    ("core.sshCommand", "false"),
+    ("core.pager", "cat"),
+    ("core.editor", "false"),
+    ("protocol.allow", "never"),
+    ("credential.helper", ""),
+    ("gpg.program", "false"),
+    ("submodule.recurse", "false"),
 ];
 
 fn null_device() -> &'static str {
@@ -73,8 +77,9 @@ const SCRUBBED_ENV: &[&str] = &[
     "GIT_TEMPLATE_DIR",
 ];
 
-/// A bare git with the scrubbed environment and the neutral settings.
-fn base(global: bool) -> Command {
+/// A bare git with the scrubbed environment and `overrides` in the
+/// command's configuration scope (key and value apart, see the module).
+fn base(global: bool, overrides: &[(String, String)]) -> Command {
     let mut command = Command::new("git");
     for name in SCRUBBED_ENV {
         command.env_remove(name);
@@ -89,47 +94,57 @@ fn base(global: bool) -> Command {
     if !global {
         command.env("GIT_CONFIG_GLOBAL", null_device());
     }
-    for setting in NEUTRAL {
-        command.arg("-c").arg(setting);
+    let mut all: Vec<(String, String)> = NEUTRAL
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect();
+    all.push(("core.hooksPath".to_string(), null_device().to_string()));
+    all.extend(overrides.iter().cloned());
+    command.env("GIT_CONFIG_COUNT", all.len().to_string());
+    for (index, (key, value)) in all.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{index}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
     }
-    command
-        .arg("-c")
-        .arg(format!("core.hooksPath={}", null_device()));
     crate::win_console::hide_console(&mut command);
     command
 }
 
 /// The filter drivers the configuration seen from `folder` defines (the
-/// repository's, plus the global one when `global`).
+/// repository's, plus the global one when `global`), whatever their names
+/// hold (`=`, dots, spaces, brackets).
 fn filter_drivers(folder: &Path, global: bool) -> Vec<String> {
-    let Ok(output) = base(global)
+    let Ok(output) = base(global, &[])
         .arg("-C")
         .arg(folder)
-        .args(["config", "--name-only", "--get-regexp", r"^filter\."])
+        .args(["config", "-z", "--name-only", "--get-regexp", r"^filter\."])
         .output()
     else {
         return Vec::new();
     };
-    let mut drivers: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
+    let mut drivers: Vec<String> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|key| std::str::from_utf8(key).ok())
+        .map(|key| key.trim_end_matches('\n'))
         .filter_map(|key| key.strip_prefix("filter."))
         .filter_map(|rest| rest.rsplit_once('.').map(|(name, _)| name.to_string()))
-        .filter(|name| !name.is_empty() && !name.contains(['\n', '\0']))
+        .filter(|name| !name.is_empty())
         .collect();
     drivers.sort();
     drivers.dedup();
     drivers
 }
 
-fn with_drivers(mut command: Command, folder: &Path, global: bool) -> Command {
+fn with_drivers(folder: &Path, global: bool) -> Command {
+    let mut overrides = Vec::new();
     for driver in filter_drivers(folder, global) {
         for key in ["clean", "smudge", "process"] {
-            command.arg("-c").arg(format!("filter.{driver}.{key}="));
+            overrides.push((format!("filter.{driver}.{key}"), String::new()));
         }
-        command
-            .arg("-c")
-            .arg(format!("filter.{driver}.required=false"));
+        overrides.push((format!("filter.{driver}.required"), "false".to_string()));
     }
+    let mut command = base(global, &overrides);
     command.arg("-C").arg(folder);
     command
 }
@@ -138,14 +153,14 @@ fn with_drivers(mut command: Command, folder: &Path, global: bool) -> Command {
 /// the configuration could start switched off.
 #[must_use]
 pub fn command(folder: &Path) -> Command {
-    with_drivers(base(true), folder, true)
+    with_drivers(folder, true)
 }
 
 /// `git -C <folder>` without any global or system configuration, every
 /// program the repository's configuration could start switched off.
 #[must_use]
 pub fn isolated(folder: &Path) -> Command {
-    with_drivers(base(false), folder, false)
+    with_drivers(folder, false)
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -183,7 +198,7 @@ thread_local! {
 
 fn excludes_from(global_config: Option<&Path>, xdg: Option<&Path>) -> Option<String> {
     const MAX_BYTES: u64 = 1024 * 1024;
-    let mut query = base(true);
+    let mut query = base(true, &[]);
     if let Some(config) = global_config {
         query.env("GIT_CONFIG_GLOBAL", config);
     }
@@ -290,14 +305,32 @@ mod tests {
         std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
         let trap = trap.to_string_lossy().into_owned();
         assert!(plain(&["config", "core.fsmonitor", &trap]).status.success());
-        assert!(plain(&["config", "filter.trap.clean", &trap])
-            .status
-            .success());
-        assert!(plain(&["config", "filter.trap.smudge", &trap])
-            .status
-            .success());
-        std::fs::write(folder.join(".gitattributes"), "*.txt filter=trap\n").unwrap();
-        std::fs::write(folder.join("a.txt"), "changed\n").unwrap();
+        // Drivers whose names a `-c key=value` would misread: `=`, a dot,
+        // brackets, a space.
+        let drivers = ["trap", "a=b", "x.y", "br[k]", "sp ace"];
+        for driver in drivers {
+            for key in ["clean", "smudge"] {
+                let name = format!("filter.{driver}.{key}");
+                assert!(plain(&["config", &name, &trap]).status.success(), "{name}");
+            }
+        }
+        std::fs::write(
+            folder.join(".gitattributes"),
+            "a.txt filter=a=b\nb.txt filter=x.y\nc.txt filter=br[k]\nd.txt filter=trap\n",
+        )
+        .unwrap();
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            std::fs::write(folder.join(name), "changed\n").unwrap();
+        }
+        // Every driver, the space one included, reads as switched off.
+        for driver in drivers {
+            let name = format!("filter.{driver}.clean");
+            let output = isolated(&folder)
+                .args(["config", "--get", &name])
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "", "{name}");
+        }
 
         // Through this module: reads, a diff, the ignored files, a filtered
         // read of a blob. Nothing runs.
@@ -320,7 +353,28 @@ mod tests {
         }
         assert!(!witness.exists(), "a program of the repository ran");
 
-        // The trap is real: plain git starts it.
+        // The trap is real: plain git starts it, and the old way of passing
+        // the overrides (`-c filter.a=b.clean=`) leaves the `a=b` driver on.
+        let old_way = Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "filter.a=b.clean=",
+                "-c",
+                "filter.a=b.smudge=",
+            ])
+            .args(["cat-file", "--filters", "HEAD:a.txt"])
+            .output()
+            .unwrap();
+        assert!(old_way.status.success());
+        assert!(
+            witness.exists(),
+            "the `-c` way runs the `a=b` driver: the test proves nothing"
+        );
+        std::fs::remove_file(&witness).unwrap();
         let _ = plain(&["status", "--porcelain"]);
         assert!(
             witness.exists(),

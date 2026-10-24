@@ -1,8 +1,17 @@
 """The plugin's recomputed edit strategy against the runtime's own.
 
-Run by `tests/code_timeline.rs` with the pinned runtime's Python:
+Run by `tests/code_timeline.rs`:
 
-    python code_strategy_harness.py <hermes-agent dir> <plugin __init__.py>
+    python code_strategy_harness.py <hermes-agent dir> <plugin> [local|minimal]
+
+with the pinned runtime's own Python and source (`local`: its real
+`LocalEnvironment`), or, where the runtime is not installed (CI), with any
+Python 3 and the files of the pinned source vendored in
+`fixtures/hermes-pinned/` (`minimal`: a stand-in terminal backend that runs
+the command the same way and decodes its output the same way, UTF-8 with
+errors replaced and no line ending translated). Where the runtime is
+installed the test runs both and requires the same answers, so the stand-in
+is held to the real backend.
 
 For each case of the corpus below, a fresh folder gets the case's files; the
 plugin's `strategy_of` is asked first (it reads, never writes); then the
@@ -22,6 +31,7 @@ import sys
 import tempfile
 
 hermes_dir, plugin_path = sys.argv[1], sys.argv[2]
+backend = sys.argv[3] if len(sys.argv) > 3 else "local"
 sys.path.insert(0, hermes_dir)
 os.environ.setdefault("HERMES_HOME", tempfile.mkdtemp(prefix="subrosa-harness-home-"))
 
@@ -29,10 +39,39 @@ spec = importlib.util.spec_from_file_location("subrosa_code", plugin_path)
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
 
+import subprocess  # noqa: E402
+
 import tools.fuzzy_match as fuzzy_match  # noqa: E402
 import tools.patch_parser as patch_parser  # noqa: E402
-from tools.environments.local import LocalEnvironment  # noqa: E402
 from tools.file_operations import ShellFileOperations  # noqa: E402
+
+
+class MinimalEnvironment:
+    """The terminal backend's contract as `ShellFileOperations` uses it:
+    `execute(command, cwd, timeout, stdin_data)` returning the combined
+    output, decoded as `LocalEnvironment` decodes it, and the exit code."""
+
+    def __init__(self, cwd):
+        self.cwd = cwd
+
+    def execute(self, command, cwd=None, timeout=None, stdin_data=None, **_):
+        done = subprocess.run(
+            ["bash", "-c", command],
+            cwd=cwd or self.cwd,
+            input=stdin_data.encode("utf-8") if stdin_data is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+        )
+        return {"output": done.stdout.decode("utf-8", errors="replace"), "returncode": done.returncode}
+
+
+def environment(folder):
+    if backend == "minimal":
+        return MinimalEnvironment(folder)
+    from tools.environments.local import LocalEnvironment
+
+    return LocalEnvironment(cwd=folder)
 
 BOM = "\ufeff"
 
@@ -184,8 +223,7 @@ for case in CASES:
         os.environ["TERMINAL_CWD"] = folder
         ours = plugin.strategy_of("patch", dict(case["args"]))
 
-        environment = LocalEnvironment(cwd=folder)
-        operations = ShellFileOperations(environment, cwd=folder)
+        operations = ShellFileOperations(environment(folder), cwd=folder)
         recorded.clear()
         fuzzy_match.fuzzy_find_and_replace = recording_fuzzy
         patch_parser._validate_operations = recording_validate

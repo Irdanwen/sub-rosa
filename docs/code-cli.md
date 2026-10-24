@@ -179,6 +179,9 @@ roots:
   folders (`cache/cargo-target/<folder>-<hash>`, so `./target` stays
   untouched), and `lsp/subrosa/` the language servers preinstalled in the
   background at each start (`logs/lsp-preinstall.log`). See ADR-0125.
+  Its `subrosa-code/` holds, for an instant at each start, the coordinates
+  of the code service for that runtime (owner only): the plugin reads the
+  file when it loads and deletes it (ADR-0124 addendum).
 - `code-toolchain/typescript-lsp`: the TypeScript language-server launcher
   Hermes runs (outside the jail's write roots).
 - `hermes-sandbox.sb`: the Seatbelt profile of the last run.

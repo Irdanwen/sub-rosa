@@ -359,12 +359,9 @@ pub(super) fn place_in(folder: &Path, name: &str) -> Result<PathBuf, AppError> {
     if relative != name || relative.split('/').any(|part| part == ".git") {
         return Err(refused());
     }
-    crate::path_confinement::confine_new(
-        std::slice::from_ref(&folder.to_path_buf()),
-        &folder.join(&relative),
-        "code_review_path_refused",
-        "This file is not one this chat changed in its working folder.",
-    )
+    // Never through a link: no folder on the way may be one, and the entry
+    // itself is acted on (the revert below refuses to write over a link).
+    crate::code::timeline::shadow::place(folder, &relative).ok_or_else(refused)
 }
 
 /// Keeps a change: the file's current state becomes its starting state, so

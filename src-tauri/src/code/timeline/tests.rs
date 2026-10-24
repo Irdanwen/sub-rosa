@@ -263,12 +263,14 @@ fn parallel_calls_split_their_files_by_their_arguments() {
     let first = run
         .end(CallEnd {
             call_id: "c1".into(),
+            tool_name: None,
             background: None,
         })
         .unwrap();
     let second = run
         .end(CallEnd {
             call_id: "c2".into(),
+            tool_name: None,
             background: None,
         })
         .unwrap();
@@ -295,6 +297,7 @@ fn a_call_that_changed_nothing_is_no_step_but_keeps_its_strategy() {
     assert_eq!(
         run.end(CallEnd {
             call_id: "c1".into(),
+            tool_name: None,
             background: None,
         })
         .unwrap(),
@@ -318,6 +321,7 @@ fn begin_call(run: &RunTimeline, id: &str, tool: &str, paths: &[&str]) -> bool {
 fn end_call(run: &RunTimeline, id: &str) -> Option<u32> {
     run.end(CallEnd {
         call_id: id.to_string(),
+        tool_name: None,
         background: None,
     })
     .unwrap()
@@ -659,4 +663,199 @@ fn the_ceiling_is_global_and_spares_a_folder_another_process_follows() {
     drop(holder.stdin.take());
     holder.wait().unwrap();
     assert!(super::lock::acquire(first.dir()).is_ok());
+}
+
+/// A rewind is refused while a background process of the run lives (it could
+/// swap a folder for a link while the rewind writes), and while another run
+/// of this process has a call open on the same folder.
+#[test]
+fn a_rewind_waits_for_background_processes_and_other_runs_calls() {
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let run = RunTimeline::start("run_bg_refused", store.clone()).unwrap();
+    let mut process = Command::new("sleep").arg("30").spawn().unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    run.end(CallEnd {
+        call_id: "c1".into(),
+        tool_name: None,
+        background: Some((None, Some(process.id()))),
+    })
+    .unwrap();
+    assert_eq!(
+        run.rewind(0, false).unwrap_err().code,
+        "code_timeline_background_alive"
+    );
+    process.kill().unwrap();
+    process.wait().unwrap();
+    assert!(run.rewind(0, false).is_ok());
+
+    // Another run on the same folder, in this process, with a call open.
+    let other = RunTimeline::start("run_other", store).unwrap();
+    begin_call(&other, "o1", "terminal", &[]);
+    assert_eq!(run.rewind(0, false).unwrap_err().code, "code_timeline_busy");
+    end_call(&other, "o1");
+    assert!(run.rewind(0, false).is_ok());
+    other.close();
+}
+
+/// A followed run is let go only once its turn has ended and the runtime
+/// has said nothing for the quiet time, not merely because no step came.
+#[test]
+fn a_run_is_idle_only_after_its_turn_and_a_quiet_time() {
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let run =
+        RunTimeline::start("run_idle", Store::open(&bench.root, &bench.folder).unwrap()).unwrap();
+    begin_call(&run, "c1", "read_tool", &[]);
+    end_call(&run, "c1");
+    // The turn is still going (a call began, no turn end yet).
+    assert!(!run.is_idle(Duration::ZERO));
+    run.end_turn("s").unwrap();
+    assert!(run.is_idle(Duration::ZERO));
+    // Activity is recent: not for ten minutes.
+    assert!(!run.is_idle(Duration::from_secs(600)));
+    // A call open past the limit is ended by the check itself.
+    let run = run.with_window_ttl(Duration::ZERO);
+    begin_call(&run, "c2", "terminal", &[]);
+    run.end_turn("other-session").unwrap();
+    assert!(run.is_idle(Duration::ZERO));
+}
+
+/// Beginnings that waited on one snapshot share it, and the end of a call
+/// whose beginning never arrived makes its changes uncertain, never hand.
+#[test]
+fn a_lost_beginning_leaves_uncertain_changes_never_hand_ones() {
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let run =
+        RunTimeline::start("run_lost", Store::open(&bench.root, &bench.folder).unwrap()).unwrap();
+    // The beginning never reached the timeline; the call wrote; its end came.
+    write(
+        &bench.folder,
+        "a.txt",
+        b"written by a call the timeline missed\n",
+    );
+    let step = run
+        .end(CallEnd {
+            call_id: "lost".into(),
+            tool_name: Some("terminal".into()),
+            background: None,
+        })
+        .unwrap()
+        .expect("a step");
+    let recorded = run.steps().into_iter().find(|s| s.n == step).unwrap();
+    assert_eq!(recorded.attribution, Attribution::Tool);
+    assert_eq!(recorded.uncertain, vec!["a.txt"]);
+    let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.kept_uncertain, vec!["a.txt"]);
+    assert!(report.kept_by_hand.is_empty());
+}
+
+/// Beginnings that wait on one another share a snapshot: eight calls that
+/// asked while the timeline was busy take one between them.
+#[test]
+fn concurrent_beginnings_share_a_snapshot() {
+    use std::sync::atomic::Ordering;
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let run = std::sync::Arc::new(
+        RunTimeline::start(
+            "run_share",
+            Store::open(&bench.root, &bench.folder).unwrap(),
+        )
+        .unwrap(),
+    );
+    // The timeline is busy (another call's bookkeeping) while eight calls
+    // ask to begin.
+    let busy = run.lock_state();
+    let workers: Vec<_> = (0..8)
+        .map(|n| {
+            let run = run.clone();
+            std::thread::spawn(move || begin_call(&run, &format!("c{n}"), "terminal", &[]))
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(busy);
+    for worker in workers {
+        assert!(worker.join().unwrap());
+    }
+    assert_eq!(run.begin_snapshots.load(Ordering::SeqCst), 1);
+    // A beginning asked after that snapshot takes its own.
+    assert!(begin_call(&run, "late", "terminal", &[]));
+    assert_eq!(run.begin_snapshots.load(Ordering::SeqCst), 2);
+    run.close_orphans().unwrap();
+}
+
+/// A store another process follows is not counted: however large it is, it
+/// never makes the others pay; and a run being rewound is never unpinned.
+#[test]
+fn an_untouchable_store_never_makes_the_others_pay() {
+    if !crate::test_python::python3_available("the maintenance test") {
+        return;
+    }
+    let bench = bench();
+    let big = bench.folder.join("big");
+    let small = bench.folder.join("small");
+    // Bytes that do not compress, so the store really weighs them.
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let noise: Vec<u8> = (0..3 * 1024 * 1024)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 24) as u8
+        })
+        .collect();
+    write(&big, "blob.bin", &noise);
+    write(&small, "a.txt", b"a\n");
+    let big_store = Store::open(&bench.root, &big).unwrap();
+    let small_store = Store::open(&bench.root, &small).unwrap();
+    RunTimeline::start("run_1001", big_store.clone()).unwrap();
+    RunTimeline::start("run_1002", small_store.clone()).unwrap();
+    RunTimeline::start("run_1003", small_store.clone()).unwrap();
+    let mut holder = Command::new("python3")
+        .args([
+            "-c",
+            "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
+        ])
+        .arg(big_store.dir().join("live.lock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    // The ceiling sits above the small store alone, below both together.
+    let ceiling = super::maintain::size(&bench.root).bytes - 1024 * 1024;
+    super::maintain::maintain_with(
+        &bench.root,
+        &Default::default(),
+        ceiling,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    assert_eq!(
+        small_store.pinned_runs().unwrap(),
+        vec!["run_1002", "run_1003"]
+    );
+    drop(holder.stdin.take());
+    holder.wait().unwrap();
+
+    // Under a ceiling of one byte, a run being rewound stays; the others go.
+    let marked = super::lock::begin_rewind("run_1002");
+    super::maintain::maintain_with(
+        &bench.root,
+        &Default::default(),
+        1,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    drop(marked);
+    assert_eq!(small_store.pinned_runs().unwrap(), vec!["run_1002"]);
+    assert!(big_store.pinned_runs().unwrap().is_empty());
 }

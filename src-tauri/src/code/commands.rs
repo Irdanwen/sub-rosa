@@ -39,10 +39,13 @@ async fn open_store(app: &AppHandle, folder: &Path) -> Result<Store, AppError> {
     blocking(move || Store::open(&root, &folder)).await
 }
 
-/// How long a live run with nothing happening stays followed. Past it the
+/// How long a live run stays followed once its turn has ended and the
+/// runtime says nothing more about it (no call begins or ends). Past it the
 /// app lets go (watcher, task, folder lock); the chat's next message in
 /// Code mode follows it again from its rows.
 const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How often a followed run is looked at for that.
+const IDLE_CHECK: Duration = Duration::from_secs(60);
 /// How long a run waits for its folder's lock (a maintenance pass holds it
 /// for the length of a `gc`).
 const LOCK_PATIENCE: Duration = Duration::from_secs(15);
@@ -84,8 +87,10 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
             if run.is_closed() {
                 break;
             }
-            let woke = tokio::time::timeout(IDLE_AFTER, run.changed()).await;
-            if woke.is_err() && run.is_idle() {
+            // Woken by a step, or once a minute to see whether the run has
+            // gone quiet: a turn ended and nothing said for IDLE_AFTER.
+            let woke = tokio::time::timeout(IDLE_CHECK, run.changed()).await;
+            if woke.is_err() && run.is_idle(IDLE_AFTER) {
                 // What changed meanwhile is recorded and written before the
                 // run is let go, so following it again from its rows finds
                 // every step.
@@ -126,10 +131,10 @@ pub(crate) async fn start_app_run(
 ) -> Result<(Arc<RunTimeline>, String), AppError> {
     maintain_in_background(app);
     let store = open_store(app, folder).await?;
-    // Refused before any row exists while another process follows the
-    // folder.
+    // The folder's lock is taken before step 0 is snapshotted and kept by
+    // the run: no other process records the folder between the two.
     let probe = store.dir().to_path_buf();
-    drop(blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?);
+    let held = blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?;
     let pool = crate::commands::repositories(app).await?.pool.clone();
     let run_id = crate::code::cli::state::new_run_id();
     let model = crate::providers::generation_model();
@@ -148,19 +153,34 @@ pub(crate) async fn start_app_run(
     )
     .await?;
     let id = run_id.clone();
-    let run = Arc::new(blocking(move || RunTimeline::start(&id, store)).await?);
+    let started = blocking(move || {
+        let run = RunTimeline::start(&id, store)?;
+        run.adopt(held);
+        Ok(Arc::new(run))
+    })
+    .await;
+    let live = match started {
+        Ok(run) => {
+            let app = app.clone();
+            let session_id = session_id.to_string();
+            blocking(move || go_live(&app, &session_id, run)).await
+        }
+        Err(error) => Err(error),
+    };
+    let run = match live {
+        Ok(run) => run,
+        Err(error) => {
+            // No `running` row is left behind a start that did not happen.
+            let _ = runs::set_status(&pool, &run_id, "failed", None).await;
+            return Err(error);
+        }
+    };
     let base = run
         .steps()
         .first()
         .map(|step| step.tree.clone())
         .ok_or_else(|| AppError::new("code_timeline_failed", "The run has no start."))?;
-    let live = blocking({
-        let app = app.clone();
-        let session_id = session_id.to_string();
-        move || go_live(&app, &session_id, run)
-    })
-    .await?;
-    Ok((live, base))
+    Ok((run, base))
 }
 
 /// The chat's run, followed again (after a restart, or after it was let go
@@ -352,6 +372,21 @@ pub async fn code_timeline_restore(
     }
     drop(lock);
     Ok(report)
+}
+
+/// The chat's turn ended or was interrupted (the gateway said so to the
+/// window): every call of its session still open ends now, whether or not
+/// the runtime's own end-of-turn report arrived (it is not sent for an
+/// interrupted turn, nor for one with no answer).
+#[tauri::command]
+pub async fn code_timeline_turn_ended(request: CodeTimelineRequest) -> Result<(), AppError> {
+    let Some(session_id) = request.session_id.filter(|id| !id.is_empty()) else {
+        return Ok(());
+    };
+    let Some(run) = service::run_for(&session_id) else {
+        return Ok(());
+    };
+    blocking(move || run.end_turn(&session_id)).await
 }
 
 /// What the timeline's stores weigh together, and the ceiling past which

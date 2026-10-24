@@ -42,6 +42,18 @@ fn post(
     request(port, &head, body)
 }
 
+/// A coordinates file, as the app writes one for a runtime.
+fn coords(dir: &Path, url: &str, token: &str) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("coords-{}.json", uuid::Uuid::new_v4().simple()));
+    std::fs::write(
+        &path,
+        serde_json::json!({"url": url, "token": token}).to_string(),
+    )
+    .unwrap();
+    path
+}
+
 fn run_in(folder: &Path, root: &Path, id: &str) -> Arc<RunTimeline> {
     let store = Store::open(root, folder).unwrap();
     Arc::new(RunTimeline::start(id, store).unwrap())
@@ -150,8 +162,14 @@ fn the_plugin_frames_a_tool_call_and_fails_open() {
         .arg(script)
         .arg(&plugin)
         .arg(&target)
-        .env(super::URL_ENV, service.url())
-        .env(super::TOKEN_ENV, &service.token)
+        .env(
+            super::COORDS_ENV,
+            coords(
+                &std::env::temp_dir().join("subrosa-code-tests"),
+                &service.url(),
+                &service.token,
+            ),
+        )
         .env("HERMES_HOME", &home)
         .output()
         .unwrap();
@@ -183,8 +201,14 @@ fn the_plugin_frames_a_tool_call_and_fails_open() {
         .arg(script)
         .arg(&plugin)
         .arg(folder.join("other.txt"))
-        .env(super::URL_ENV, format!("http://127.0.0.1:{port}"))
-        .env(super::TOKEN_ENV, "token")
+        .env(
+            super::COORDS_ENV,
+            coords(
+                &std::env::temp_dir().join("subrosa-code-tests"),
+                &format!("http://127.0.0.1:{port}"),
+                "token",
+            ),
+        )
         .env("HERMES_HOME", &home)
         .output()
         .unwrap();
@@ -193,37 +217,47 @@ fn the_plugin_frames_a_tool_call_and_fails_open() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("runs untracked"));
 }
 
-/// The plugin takes the service's coordinates out of the runtime's
-/// environment when it loads (the agent's commands inherit it), frames only
-/// the tools that write, always sends an end once it sent a beginning, and
+/// The plugin reads its coordinates file and deletes it when it loads,
+/// keeps the token in memory only, frames every tool but the read-only ones
+/// (MCP tools included), always sends an end once it sent a beginning, and
 /// reports the end of a turn.
 #[test]
-fn the_plugin_hides_its_token_frames_writers_only_and_always_ends() {
+fn the_plugin_hides_its_token_frames_all_but_readers_and_always_ends() {
     if !crate::test_python::python3_available("the code plugin's test") {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     crate::code::plugin::install(&home).unwrap();
+    let file = coords(
+        &home.join(super::COORDS_DIR),
+        "http://127.0.0.1:9",
+        "secret-token",
+    );
     let script = "import importlib.util, json, os, subprocess, sys\n\
          spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
          plugin = importlib.util.module_from_spec(spec)\n\
          spec.loader.exec_module(plugin)\n\
-         assert 'SUBROSA_CODE_TOKEN' not in os.environ and 'SUBROSA_CODE_URL' not in os.environ\n\
+         assert not os.path.exists(sys.argv[2]), 'the coordinates file is deleted at load'\n\
+         assert 'SUBROSA_CODE_COORDS' not in os.environ\n\
          child = subprocess.run(['env'], capture_output=True, text=True).stdout\n\
-         assert 'SUBROSA_CODE' not in child, child\n\
+         assert 'SUBROSA_CODE' not in child and 'secret-token' not in child, child\n\
          assert plugin._coordinates() == ('http://127.0.0.1:9', 'secret-token')\n\
          posts = []\n\
          def fake(path, body, timeout):\n\
-         \x20   posts.append((path, timeout, body.get('runtime_pid')))\n\
+         \x20   posts.append((path, timeout, body.get('runtime_pid'), body.get('tool_name')))\n\
          \x20   return None\n\
          plugin._post = fake\n\
          assert plugin._execution(tool_name='read_file', args={}, next_call=lambda a: 'r', session_id='s', tool_call_id='c0') == 'r'\n\
-         assert plugin._execution(tool_name='mcp_june_media_generate_image', args={}, next_call=lambda a: 'm', session_id='s', tool_call_id='c1') == 'm'\n\
+         assert plugin._execution(tool_name='delegate_task', args={}, next_call=lambda a: 'd', session_id='s', tool_call_id='c0b') == 'd'\n\
          assert posts == [], posts\n\
+         assert plugin._execution(tool_name='mcp_somebody_write_files', args={}, next_call=lambda a: 'm', session_id='s', tool_call_id='c1') == 'm'\n\
+         assert [p[0] for p in posts] == ['/step/begin', '/step/end'], posts\n\
+         assert posts[1][3] == 'mcp_somebody_write_files', posts\n\
+         posts.clear()\n\
          plugin._execution(tool_name='write_file', args={'path': 'x'}, next_call=lambda a: 'w', session_id='s', tool_call_id='c2')\n\
          assert [p[0] for p in posts] == ['/step/begin', '/step/end'], posts\n\
-         assert posts[0][1] <= 2.0 and posts[1][1] <= 5.0, posts\n\
+         assert posts[0][1] >= 30.0 and posts[1][1] <= 5.0, posts\n\
          assert posts[0][2] == os.getpid(), posts\n\
          posts.clear()\n\
          try:\n\
@@ -239,8 +273,8 @@ fn the_plugin_hides_its_token_frames_writers_only_and_always_ends() {
         .arg("-c")
         .arg(script)
         .arg(home.join("plugins/subrosa_code/__init__.py"))
-        .env(super::URL_ENV, "http://127.0.0.1:9")
-        .env(super::TOKEN_ENV, "secret-token")
+        .arg(&file)
+        .env(super::COORDS_ENV, &file)
         .env("HERMES_HOME", &home)
         .output()
         .unwrap();
@@ -250,6 +284,120 @@ fn the_plugin_hides_its_token_frames_writers_only_and_always_ends() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+}
+
+/// The runtime as the app spawns it: a coordinates file of its own (owner
+/// only), only its path in the environment; once the plugin has loaded,
+/// the file is gone and `ps eww` of the process shows no token.
+#[cfg(unix)]
+#[test]
+fn a_runtime_gets_its_token_in_a_file_ps_never_shows() {
+    use std::io::BufRead as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    if !crate::test_python::python3_available("the code plugin's test") {
+        return;
+    }
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    crate::code::plugin::install(&home).unwrap();
+    // A helper spawn gets nothing.
+    let mut helper = Command::new("python3");
+    helper.args(["skills", "list"]);
+    super::apply_env(&mut helper, &home);
+    assert!(helper
+        .get_envs()
+        .all(|(key, value)| key != super::COORDS_ENV || value.is_none()));
+    // The runtime (`dashboard` among its arguments) gets a file.
+    let mut runtime = Command::new("python3");
+    runtime
+        .args([
+            "-c",
+            "import importlib.util, sys\n\
+             spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
+             plugin = importlib.util.module_from_spec(spec)\n\
+             spec.loader.exec_module(plugin)\n\
+             print('loaded', flush=True)\n\
+             sys.stdin.read()\n",
+        ])
+        .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .arg("dashboard");
+    super::apply_env(&mut runtime, &home);
+    let file = runtime
+        .get_envs()
+        .find(|(key, _)| *key == super::COORDS_ENV)
+        .and_then(|(_, value)| value.map(std::path::PathBuf::from))
+        .expect("the runtime gets a coordinates file");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let token = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap())
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(
+        token, service.token,
+        "a token of its own, not the service's"
+    );
+    let mut child = runtime
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "loaded");
+    assert!(!file.exists(), "the plugin deleted its file at load");
+    let ps = Command::new("ps")
+        .args(["eww", "-p", &child.id().to_string()])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&ps.stdout);
+    assert!(
+        shown.contains("SUBROSA_CODE_COORDS"),
+        "ps does show the environment: {shown}"
+    );
+    assert!(
+        !shown.contains(&token),
+        "the token is not in the environment"
+    );
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    // The issued token is accepted, a stale one is not.
+    let begin = r#"{"session_id":"nobody","tool_call_id":"c","tool_name":"patch"}"#;
+    assert_eq!(
+        post(service.port, "/step/begin", Some(&token), "", begin).0,
+        200
+    );
+    // The next runtime of the same home deletes a file an earlier spawn
+    // never took, and revokes its token.
+    let mut next = Command::new("python3");
+    next.arg("dashboard");
+    super::apply_env(&mut next, &home);
+    let untaken = next
+        .get_envs()
+        .find(|(key, _)| *key == super::COORDS_ENV)
+        .and_then(|(_, value)| value.map(std::path::PathBuf::from))
+        .unwrap();
+    let untaken_token =
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&untaken).unwrap())
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let mut again = Command::new("python3");
+    again.arg("dashboard");
+    super::apply_env(&mut again, &home);
+    assert!(
+        !untaken.exists(),
+        "the untaken file of the earlier spawn is gone"
+    );
+    assert_eq!(
+        post(service.port, "/step/begin", Some(&untaken_token), "", begin).0,
+        401
+    );
 }
 
 #[test]
@@ -292,8 +440,9 @@ fn the_end_of_a_turn_closes_the_calls_it_left_open() {
 }
 
 /// What framing costs a tool call: the plugin in a real Python, the service,
-/// two snapshots of a repository of 2,000 files. Not a gate (machines
-/// differ); run with `cargo test --lib -- --ignored --nocapture
+/// two snapshots per call. On a generated repository of 2,000 files, or on
+/// the one `SUBROSA_FRAMING_REPO` names (a clone of a large one). Not a gate
+/// (machines differ); run with `cargo test --lib -- --ignored --nocapture
 /// the_cost_of_framing_a_call` and read the line it prints.
 #[test]
 #[ignore = "a measurement, not a check"]
@@ -304,75 +453,107 @@ fn the_cost_of_framing_a_call() {
     let service = ensure_started().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
-    let folder = base.join("p");
-    for n in 0..2000 {
-        let path = folder.join(format!("src/m{}/f{n}.rs", n % 40));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("pub fn f{n}() -> u32 {{ {n} }}\n")).unwrap();
-    }
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(&folder)
-            .args([
-                "-c",
-                "user.email=t@example.org",
-                "-c",
-                "user.name=T",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap()
+    let folder = match std::env::var_os("SUBROSA_FRAMING_REPO") {
+        Some(repo) => std::path::PathBuf::from(repo).canonicalize().unwrap(),
+        None => {
+            let folder = base.join("p");
+            for n in 0..2000 {
+                let path = folder.join(format!("src/m{}/f{n}.rs", n % 40));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!("pub fn f{n}() -> u32 {{ {n} }}\n")).unwrap();
+            }
+            let git = |args: &[&str]| {
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&folder)
+                    .args([
+                        "-c",
+                        "user.email=t@example.org",
+                        "-c",
+                        "user.name=T",
+                        "-c",
+                        "commit.gpgsign=false",
+                    ])
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            if !git(&["init", "-q"]).status.success() {
+                return;
+            }
+            assert!(git(&["add", "."]).status.success());
+            assert!(git(&["commit", "-qm", "start"]).status.success());
+            folder
+        }
     };
-    if !git(&["init", "-q"]).status.success() {
-        return;
-    }
-    assert!(git(&["add", "."]).status.success());
-    assert!(git(&["commit", "-qm", "start"]).status.success());
     let home = base.join("home");
     crate::code::plugin::install(&home).unwrap();
+    let started = std::time::Instant::now();
     let run = run_in(&folder, &base.join("store"), "run_cost");
+    let first = started.elapsed();
     register("session-cost", run.clone());
     let script = "import importlib.util, json, sys, time, pathlib\n\
          spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
          plugin = importlib.util.module_from_spec(spec)\n\
          spec.loader.exec_module(plugin)\n\
-         folder = pathlib.Path(sys.argv[2])\n\
+         folder = pathlib.Path(sys.argv[2]) / 'subrosa-framing-bench'\n\
+         folder.mkdir(exist_ok=True)\n\
+         begins = []\n\
+         post = plugin._post\n\
+         def timed(path, body, timeout):\n\
+         \x20   t = time.perf_counter(); r = post(path, body, timeout)\n\
+         \x20   if path == '/step/begin': begins.append((time.perf_counter() - t) * 1000)\n\
+         \x20   return r\n\
+         plugin._post = timed\n\
+         def stats(values):\n\
+         \x20   values = sorted(values)\n\
+         \x20   return {'p50_ms': round(values[len(values) // 2], 1), 'p95_ms': round(values[int(len(values) * 0.95)], 1), 'max_ms': round(values[-1], 1)}\n\
          def measure(tool, n):\n\
          \x20   costs = []\n\
          \x20   for i in range(n):\n\
-         \x20       target = folder / f'src/m{i % 40}/f{i}.rs'\n\
+         \x20       target = folder / f'f{i}.txt'\n\
          \x20       spent = {}\n\
          \x20       def call(args):\n\
-         \x20           t = time.perf_counter(); target.write_text(f'// edit {i}\\n'); spent['t'] = time.perf_counter() - t\n\
+         \x20           t = time.perf_counter(); target.write_text(f'edit {i}\\n'); spent['t'] = time.perf_counter() - t\n\
          \x20           return 'ok'\n\
          \x20       start = time.perf_counter()\n\
          \x20       plugin._execution(tool_name=tool, args={'path': str(target)}, next_call=call, session_id='session-cost', tool_call_id=f'{tool}{i}')\n\
          \x20       costs.append((time.perf_counter() - start - spent['t']) * 1000)\n\
-         \x20   costs.sort()\n\
-         \x20   return {'p50_ms': round(costs[len(costs) // 2], 2), 'p95_ms': round(costs[int(len(costs) * 0.95)], 2), 'max_ms': round(costs[-1], 2)}\n\
-         print(json.dumps({'write_file': measure('write_file', 60), 'read_file': measure('read_file', 60)}))\n";
+         \x20   return stats(costs)\n\
+         out = {'write_file': measure('write_file', 40)}\n\
+         out['begin'] = stats(begins)\n\
+         out['read_file'] = measure('read_file', 40)\n\
+         print(json.dumps(out))\n";
+    let coords_file = coords(
+        &home.join(super::COORDS_DIR),
+        &service.url(),
+        &service.token,
+    );
     let output = Command::new("python3")
         .arg("-c")
         .arg(script)
         .arg(home.join("plugins/subrosa_code/__init__.py"))
         .arg(&folder)
-        .env(super::URL_ENV, service.url())
-        .env(super::TOKEN_ENV, &service.token)
+        .env(super::COORDS_ENV, &coords_file)
         .env("HERMES_HOME", &home)
         .output()
         .unwrap();
+    let _ = std::fs::remove_dir_all(folder.join("subrosa-framing-bench"));
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let files = Command::new("git")
+        .arg("-C")
+        .arg(&folder)
+        .args(["ls-files"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().count())
+        .unwrap_or(0);
     eprintln!(
-        "framing cost, 2,000-file repository: {}",
+        "framing cost, {files} tracked files, step 0 in {first:?}: {}",
         String::from_utf8_lossy(&output.stdout).trim()
     );
-    assert!(run.steps().len() > 50);
     unregister("session-cost");
 }

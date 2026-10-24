@@ -1650,7 +1650,9 @@ when a call changed the file after them.
 **Uncertain change** — a change the timeline cannot pin on one call for
 sure: written while a background process of the run lived (the person's
 editor or the process), a file a `patch` or `write_file` changed without
-naming it, or a guess between parallel calls. A rewind keeps it like a
+naming it, a file a call that lasted more than 30 seconds changed without
+naming it, a guess between parallel calls, or a change reported by the end
+of a call whose beginning never reached the app. A rewind keeps it like a
 change by hand unless the person confirms it should be undone too.
 _Avoid:_ "background change" for all of them (only the first is).
 

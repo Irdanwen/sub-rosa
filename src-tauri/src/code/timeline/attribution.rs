@@ -13,12 +13,16 @@
 //!   when there is exactly one);
 //! - otherwise it was made by hand, and a rewind never undoes it.
 //!
-//! A file given to a call is *certain* when nothing else could have written
-//! it in that window, and *uncertain* otherwise: a `patch` or `write_file`
-//! names the files it writes, so another file changing during it was not
-//! its doing; a guess between parallel calls is a guess; a write during a
-//! call while a background process lives may be the process's. A rewind
-//! undoes only certain changes unless asked (ADR-0124 addendum).
+//! A file given to a call is *certain* unless one of these says otherwise,
+//! and *uncertain* then: a `patch` or `write_file` names the files it
+//! writes, so another file changing during it was not its doing; a guess
+//! between parallel calls is a guess; a write during a call while a
+//! background process lives may be the process's; and a file the call did
+//! not name, changed during a call that lasted more than
+//! [`super::LONG_CALL`] (30 s), may be the person's, who had time to save
+//! it meanwhile. Under 30 s, a file a shell or a script changed is the
+//! call's. A rewind undoes only certain changes unless asked (ADR-0124
+//! addendum).
 //!
 //! Nothing here touches the disk: the watcher, the clock and the process
 //! table are fed in, so the rules are tested on their own.
@@ -200,7 +204,11 @@ impl Attributor {
         let background = !self.live_owners().is_empty();
         if let Some(window) = self.windows.iter_mut().find(|w| w.call_id == owner) {
             let named = window.hints.contains(path);
-            let uncertain = guessed || (window.precise() && !named) || (background && !named);
+            let long = window.opened.elapsed() >= super::LONG_CALL;
+            let uncertain = guessed
+                || (window.precise() && !named)
+                || (background && !named)
+                || (long && !named);
             window.files.insert(path.to_string());
             if uncertain {
                 window.uncertain.insert(path.to_string());
@@ -367,6 +375,25 @@ mod tests {
         let mut att = Attributor::new(never);
         att.open(Window::new("t2", "terminal", "t"));
         att.assign("out.log", Some("t2"));
+        assert!(att.close("t2").unwrap().uncertain.is_empty());
+    }
+
+    #[test]
+    fn a_file_a_long_call_did_not_name_is_uncertain() {
+        let mut att = Attributor::new(never);
+        let mut long = Window::new("t1", "terminal", "t");
+        long.opened = Instant::now()
+            .checked_sub(super::super::LONG_CALL + Duration::from_secs(1))
+            .expect("the machine has been up for more than half a minute");
+        att.open(long);
+        att.assign("notes.md", Some("t1"));
+        assert_eq!(
+            att.close("t1").unwrap().uncertain,
+            ["notes.md"].map(String::from).into()
+        );
+        // A short call keeps what it changed.
+        att.open(Window::new("t2", "terminal", "t"));
+        att.assign("out.txt", Some("t2"));
         assert!(att.close("t2").unwrap().uncertain.is_empty());
     }
 

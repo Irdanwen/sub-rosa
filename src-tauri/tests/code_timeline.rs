@@ -81,6 +81,7 @@ fn begin(run: &RunTimeline, id: &str, tool: &str) {
 fn end(run: &RunTimeline, id: &str) -> Option<u32> {
     run.end(CallEnd {
         call_id: id.to_string(),
+        tool_name: None,
         background: None,
     })
     .unwrap()
@@ -151,6 +152,7 @@ fn simulate_and_rewind(bench: &Bench) {
     assert_eq!(
         run.end(CallEnd {
             call_id: "c4".into(),
+            tool_name: None,
             background: Some((Some("proc_1".into()), Some(process.id()))),
         })
         .unwrap(),
@@ -401,6 +403,7 @@ fn an_edit_by_hand_while_a_background_process_lives_is_kept() {
     run.begin(call("c1", "terminal")).unwrap();
     run.end(CallEnd {
         call_id: "c1".into(),
+        tool_name: None,
         background: Some((Some("proc_1".into()), Some(process.id()))),
     })
     .unwrap();
@@ -512,83 +515,159 @@ fn pinned_runtime() -> Option<PathBuf> {
                 })
                 .unwrap_or_default()
         });
-    let found = candidates
+    candidates
         .into_iter()
-        .find(|dir| dir.join("venv/bin/python").exists());
-    if found.is_none() {
-        eprintln!("no runtime at the pinned commit is installed here: this test is skipped");
+        .find(|dir| dir.join("venv/bin/python").exists())
+}
+
+const VENDORED: &str = "tests/fixtures/hermes-pinned";
+
+/// Where the runtime's Python files come from for a gate test: the
+/// installed pinned runtime with its own Python, or (CI) the vendored files
+/// with any Python 3, which must then be there.
+fn runtime_sources() -> Vec<(PathBuf, PathBuf, &'static str)> {
+    let mut sources = Vec::new();
+    if let Some(installed) = pinned_runtime() {
+        let python = installed.join("venv/bin/python");
+        sources.push((installed.clone(), python.clone(), "local"));
+        sources.push((PathBuf::from(VENDORED), python, "minimal"));
+        return sources;
     }
-    found
+    let found = Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    let ci = std::env::var("CI").is_ok_and(|value| value == "true" || value == "1");
+    assert!(
+        found || !ci,
+        "python3 is missing under CI: the gate cannot be skipped there"
+    );
+    if found {
+        sources.push((PathBuf::from(VENDORED), PathBuf::from("python3"), "minimal"));
+    }
+    sources
+}
+
+/// The vendored files are the pinned runtime's, byte for byte: their
+/// manifest says so, and an installed runtime agrees.
+#[test]
+fn the_vendored_runtime_files_are_the_pinned_ones() {
+    let manifest = std::fs::read_to_string(format!("{VENDORED}/MANIFEST.txt")).unwrap();
+    assert!(manifest.contains("3ef6bbd201263d354fd83ec55b3c306ded2eb72a"));
+    let installed = pinned_runtime();
+    let mut files = 0;
+    for line in manifest.lines().filter(|line| !line.starts_with('#')) {
+        let (sha, path) = line.split_once("  ").unwrap();
+        let vendored = std::fs::read(format!("{VENDORED}/{path}")).unwrap();
+        assert_eq!(
+            sha256_hex(&vendored),
+            sha,
+            "{path} differs from its manifest"
+        );
+        if let Some(installed) = &installed {
+            let real = std::fs::read(installed.join(path)).unwrap();
+            assert_eq!(
+                sha256_hex(&real),
+                sha,
+                "{path} differs from the installed runtime"
+            );
+        }
+        files += 1;
+    }
+    assert!(files >= 10);
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The strategy the plugin recomputes for an edit is the one the pinned
 /// runtime uses, on a corpus that covers what used to differ (a byte order
-/// mark, Windows line endings, multi-hunk patches). Skipped without the
-/// pinned runtime.
+/// mark, Windows line endings, multi-hunk patches). Runs on the installed
+/// runtime and on the vendored files, or on the vendored files alone.
 #[test]
 fn the_plugins_edit_strategy_is_the_runtimes() {
-    let Some(hermes) = pinned_runtime() else {
-        return;
-    };
-    let output = Command::new(hermes.join("venv/bin/python"))
-        .arg("tests/fixtures/code_strategy_harness.py")
-        .arg(&hermes)
-        .arg("src/hermes/subrosa_code.py")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert!(lines.len() >= 15, "{lines:?}");
-    let different: Vec<&serde_json::Value> = lines.iter().filter(|l| l["same"] != true).collect();
-    assert!(
-        different.is_empty(),
-        "the plugin and the runtime disagree: {different:#?}"
-    );
+    let mut runs = 0;
+    for (hermes, python, backend) in runtime_sources() {
+        let output = Command::new(&python)
+            .arg("-I")
+            .arg("tests/fixtures/code_strategy_harness.py")
+            .arg(std::fs::canonicalize(&hermes).unwrap())
+            .arg(std::fs::canonicalize("src/hermes/subrosa_code.py").unwrap())
+            .arg(backend)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(lines.len() >= 15, "{lines:?}");
+        let different: Vec<&serde_json::Value> =
+            lines.iter().filter(|l| l["same"] != true).collect();
+        assert!(
+            different.is_empty(),
+            "{backend}: the plugin and the runtime disagree: {different:#?}"
+        );
+        runs += 1;
+    }
+    if runs == 0 {
+        eprintln!("no python3 here: the strategy corpus is skipped");
+    }
 }
 
-/// The runtime builds each command's environment from its own at the time
-/// the command starts (`tools/environments/local.py`, `_make_run_env`): once
-/// the plugin is loaded, the code service's token is in neither. Skipped
-/// without the pinned runtime.
+/// The token never reaches the agent's commands: the runtime builds each
+/// command's environment from its own when the command starts
+/// (`tools/environments/local.py`, `_make_run_env`), and once the plugin
+/// has loaded, that environment has neither the token nor the path of the
+/// file it came in, and the file is gone.
 #[test]
 fn the_agents_commands_never_see_the_code_services_token() {
-    let Some(hermes) = pinned_runtime() else {
-        return;
-    };
-    let home = tempfile::tempdir().unwrap();
-    let script = "import importlib.util, os, sys\n\
-         sys.path.insert(0, sys.argv[1])\n\
-         spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[2])\n\
-         plugin = importlib.util.module_from_spec(spec)\n\
-         spec.loader.exec_module(plugin)\n\
-         from tools.environments.local import LocalEnvironment, _make_run_env\n\
-         assert 'SUBROSA_CODE_TOKEN' not in _make_run_env({})\n\
-         result = LocalEnvironment(cwd=os.getcwd()).execute('env')\n\
-         output = result.get('output', '') if isinstance(result, dict) else str(result)\n\
-         assert 'tok-should-stay-hidden' not in output, output\n\
-         assert plugin._coordinates()[1] == 'tok-should-stay-hidden'\n\
-         print('hidden')\n";
-    let output = Command::new(hermes.join("venv/bin/python"))
-        .arg("-c")
-        .arg(script)
-        .arg(&hermes)
-        .arg("src/hermes/subrosa_code.py")
-        .env("SUBROSA_CODE_URL", "http://127.0.0.1:9")
-        .env("SUBROSA_CODE_TOKEN", "tok-should-stay-hidden")
-        .env("HERMES_HOME", home.path())
-        .output()
+    for (hermes, python, _) in runtime_sources() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("subrosa-code/coords-test.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"url":"http://127.0.0.1:9","token":"tok-should-stay-hidden"}"#,
+        )
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hidden");
+        let script = "import importlib.util, os, sys\n\
+             sys.path.insert(0, sys.argv[1])\n\
+             spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[2])\n\
+             plugin = importlib.util.module_from_spec(spec)\n\
+             spec.loader.exec_module(plugin)\n\
+             from tools.environments.local import _make_run_env\n\
+             env = _make_run_env({})\n\
+             assert 'tok-should-stay-hidden' not in repr(env), env\n\
+             assert 'SUBROSA_CODE_COORDS' not in env, env\n\
+             assert not os.path.exists(sys.argv[3])\n\
+             assert plugin._coordinates()[1] == 'tok-should-stay-hidden'\n\
+             print('hidden')\n";
+        let output = Command::new(&python)
+            .arg("-I")
+            .arg("-c")
+            .arg(script)
+            .arg(std::fs::canonicalize(&hermes).unwrap())
+            .arg(std::fs::canonicalize("src/hermes/subrosa_code.py").unwrap())
+            .arg(&file)
+            .env("SUBROSA_CODE_COORDS", &file)
+            .env("HERMES_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hidden");
+    }
 }

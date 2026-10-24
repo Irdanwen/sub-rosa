@@ -69,6 +69,16 @@ export function codeModeStatus(
   return invoke<CodeReviewStatus>("code_review_status", { request });
 }
 
+/** A chat's turn ended, completed, failed or interrupted: the app ends any
+ * call of it the step timeline still holds open (the runtime reports only a
+ * turn that completed with an answer). Fire and forget: it never fails a
+ * turn. */
+export function codeTurnEnded(sessionId: string): void {
+  void invoke<void>("code_timeline_turn_ended", { request: { sessionId } }).catch(() => {
+    // No run follows the chat, or the app is closing: nothing to end.
+  });
+}
+
 export function codeReviewChanges(sessionId: string): Promise<CodeReviewChanges> {
   return invoke<CodeReviewChanges>("code_review_changes", { request: { sessionId } });
 }

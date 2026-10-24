@@ -347,6 +347,14 @@ async fn with_review(
             .await
         }
         Record::Timeline(mut review) => {
+            // A background process of the run could swap a folder for a
+            // link while the revert writes: no revert while one lives.
+            if matches!(act, Act::Revert)
+                && crate::code::service::run_by_id(&review.run_id)
+                    .is_some_and(|run| run.background_alive())
+            {
+                return Err(background_alive());
+            }
             let timeline = timeline_store(app, &review.folder).await?;
             blocking(move || match act {
                 Act::Keep => timeline_review::keep(&store, &timeline, &mut review, &path),
@@ -355,6 +363,13 @@ async fn with_review(
             .await
         }
     }
+}
+
+fn background_alive() -> AppError {
+    AppError::new(
+        "code_timeline_background_alive",
+        "A background process this run started is still running. Stop the background processes, then go back to a step.",
+    )
 }
 
 #[tauri::command]

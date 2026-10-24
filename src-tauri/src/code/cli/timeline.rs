@@ -84,19 +84,26 @@ pub(super) async fn attach(
     runs::set_status(&pool, &state.run_id, "running", None).await?;
     let steps = runs::steps(&pool, &state.run_id).await?;
     let run_id = state.run_id.clone();
-    let run = Arc::new(
-        blocking(move || {
-            if steps.is_empty() {
-                RunTimeline::start(&run_id, store)
-            } else {
-                RunTimeline::with_steps(&run_id, store, steps)
-            }
-        })
-        .await?,
-    );
-    let holding = run.clone();
-    blocking(move || holding.hold(LOCK_PATIENCE)).await?;
-    drop(held);
+    // The lock taken before the snapshot of step 0 is the run's: no other
+    // process records the folder between the two.
+    let opened = blocking(move || {
+        let run = if steps.is_empty() {
+            RunTimeline::start(&run_id, store)?
+        } else {
+            RunTimeline::with_steps(&run_id, store, steps)?
+        };
+        run.adopt(held);
+        Ok(Arc::new(run))
+    })
+    .await;
+    let run = match opened {
+        Ok(run) => run,
+        Err(error) => {
+            // No `running` row is left behind a start that did not happen.
+            let _ = runs::set_status(&pool, &state.run_id, "failed", None).await;
+            return Err(error);
+        }
+    };
     run.watch();
     let session_id = state.hermes_session_id.clone();
     if let Some(session) = &session_id {
@@ -283,4 +290,71 @@ pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), S
     let _ = serde_json::to_writer(&mut out, &report);
     let _ = out.write_all(b"\n");
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::code::cli::state::new_run_id;
+
+    /// A run starts only with its folder's lock in hand, taken before step
+    /// 0 is snapshotted and kept by the run: while another process follows
+    /// the folder, the start is refused and leaves no `running` row behind;
+    /// once it has gone, the start holds the lock until the run finishes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_starts_with_its_folders_lock_or_not_at_all() {
+        if !crate::test_python::python3_available("the CLI timeline's lock test") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let store = Store::open(&timeline::store_root(&data), &folder).unwrap();
+        let mut holder = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
+            ])
+            .arg(store.dir().join("live.lock"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let refused = match attach(&data, &state, &folder, 0.0).await {
+            Ok(_) => panic!("the start went through while another process held the folder"),
+            Err(error) => error,
+        };
+        assert_eq!(refused.code, "code_timeline_folder_busy");
+        let pool = runs::open_pool(&data).await.unwrap();
+        assert!(
+            runs::get(&pool, &state.run_id).await.unwrap().is_none(),
+            "no orphan row"
+        );
+        drop(holder.stdin.take());
+        holder.wait().unwrap();
+
+        let attached = attach(&data, &state, &folder, 0.0).await.unwrap();
+        assert!(timeline::lock::held_here(store.dir()));
+        let row = runs::get(&pool, &state.run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, "running");
+        attached.finish("completed", 0.0).await;
+        assert!(!timeline::lock::held_here(store.dir()));
+    }
 }

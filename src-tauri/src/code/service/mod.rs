@@ -2,10 +2,9 @@
 //! plugin calls from inside the agent runtime.
 //!
 //! One per process, started the first time a runtime is spawned (by the app
-//! or by the headless CLI), on `127.0.0.1` and a free port, behind a random
-//! bearer token. Both reach the runtime through its environment
-//! ([`apply_env`], called where every other runtime variable is set), and
-//! nothing else knows them.
+//! or by the headless CLI), on `127.0.0.1` and a free port, behind random
+//! bearer tokens: one per runtime spawned, handed over in a file
+//! ([`apply_env`], called where every other runtime variable is set).
 //!
 //! It only observes: a route records what happened (a step began, a step
 //! ended, a turn ended) against the run registered for the session, and
@@ -14,19 +13,29 @@
 //! runtime. A request without the token, or one a browser sent (it carries an
 //! `Origin`), is refused.
 //!
-//! The token reaches the runtime in its environment, and the plugin takes
-//! both variables out of the runtime's own environment when it loads, so
-//! the commands the agent runs (which inherit that environment at the time
-//! they start) never see them (ADR-0124 addendum). A forged observation
-//! could only mis-attribute; with at most [`MAX_OPEN_WINDOWS`] calls open
-//! and every call closed within the window limit, it cannot hold the
-//! timeline either.
+//! The token never travels in an environment (a same-user `ps eww` reads a
+//! process's initial environment). For each agent runtime it spawns (the
+//! `hermes dashboard` process, which is the one that runs tools), the app
+//! writes a file of its own, owner-only, under the runtime's home
+//! (`subrosa-code/coords-<uuid>.json`: the address and a token issued for
+//! that spawn), and the runtime's environment carries only the file's path
+//! (`SUBROSA_CODE_COORDS`). The plugin reads the file when the runtime loads
+//! it, before any tool runs, deletes it, and keeps the token in memory; the
+//! agent's commands find neither the file nor the token. Hermes loads its
+//! plugins in whichever of its processes needs them, so every spawn gets its
+//! own file and its own token, and a spawn that does not run tools gets
+//! none. A file still there when the next runtime of the same home is
+//! spawned belonged to a runtime that is gone: it is deleted and its token
+//! revoked (ADR-0124 addendum). A forged observation could only
+//! mis-attribute; with at most [`MAX_OPEN_WINDOWS`] calls open and every
+//! call closed within the window limit, it cannot hold the timeline either.
 //!
 //! Later lots add their routes here; there is one service, not one per lot.
 
 mod http;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use serde::Deserialize;
@@ -36,9 +45,23 @@ use tokio::net::TcpStream;
 pub use crate::code::timeline::MAX_OPEN_WINDOWS;
 use crate::code::timeline::{CallBegin, CallEnd, RunTimeline};
 
-/// The variables the runtime receives.
-pub const URL_ENV: &str = "SUBROSA_CODE_URL";
-pub const TOKEN_ENV: &str = "SUBROSA_CODE_TOKEN";
+/// The variable the runtime receives: the path of its coordinates file.
+pub const COORDS_ENV: &str = "SUBROSA_CODE_COORDS";
+/// The variables an earlier version handed the token in, never set any more
+/// and removed from every spawn.
+const OLD_ENV: &[&str] = &["SUBROSA_CODE_URL", "SUBROSA_CODE_TOKEN"];
+/// Where a runtime's coordinates file is written, under its home.
+pub const COORDS_DIR: &str = "subrosa-code";
+
+/// The tokens handed to runtimes, with the file each was handed in.
+static ISSUED: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn issued() -> std::sync::MutexGuard<'static, HashMap<String, PathBuf>> {
+    ISSUED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Where the service listens, and its token.
 #[derive(Clone, Debug)]
@@ -134,18 +157,77 @@ pub fn ensure_started() -> Option<&'static Coordinates> {
         .as_ref()
 }
 
-/// Hands the service's coordinates to a runtime about to be spawned.
-pub fn apply_env(command: &mut std::process::Command) {
-    match ensure_started() {
-        Some(coordinates) => {
-            command
-                .env(URL_ENV, coordinates.url())
-                .env(TOKEN_ENV, &coordinates.token);
+/// Whether a spawn is the agent runtime, the one process that runs tools
+/// (`hermes dashboard`, sandboxed or not), rather than a helper command.
+fn runs_tools(command: &std::process::Command) -> bool {
+    command.get_args().any(|arg| arg == "dashboard")
+}
+
+/// Hands the service's coordinates to a runtime about to be spawned: a file
+/// of its own under `hermes_home`, its path in the environment. A helper
+/// spawn gets nothing.
+pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
+    command.env_remove(COORDS_ENV);
+    for name in OLD_ENV {
+        command.env_remove(name);
+    }
+    if !runs_tools(command) {
+        return;
+    }
+    let Some(coordinates) = ensure_started() else {
+        return;
+    };
+    match hand_off(hermes_home, coordinates) {
+        Ok(path) => {
+            command.env(COORDS_ENV, path);
         }
-        None => {
-            command.env_remove(URL_ENV).env_remove(TOKEN_ENV);
+        Err(error) => tracing::warn!(%error, "code service: the runtime gets no coordinates"),
+    }
+}
+
+/// Writes a new coordinates file for one runtime of `hermes_home` (owner
+/// only, created new), after deleting the ones an earlier runtime of that
+/// home never took, whose tokens are revoked.
+pub fn hand_off(hermes_home: &Path, coordinates: &Coordinates) -> std::io::Result<PathBuf> {
+    let dir = hermes_home.join(COORDS_DIR);
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    {
+        let mut issued = issued();
+        issued.retain(|_, file| {
+            if file.parent() == Some(dir.as_path()) && file.exists() {
+                let _ = std::fs::remove_file(file);
+                return false;
+            }
+            true
+        });
+    }
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("coords-") {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
+    let token = random_token();
+    let path = dir.join(format!("coords-{}.json", uuid::Uuid::new_v4().simple()));
+    let body = json!({"url": coordinates.url(), "token": token}).to_string();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    std::io::Write::write_all(&mut file, body.as_bytes())?;
+    file.sync_all()?;
+    issued().insert(token, path.clone());
+    Ok(path)
 }
 
 fn random_token() -> String {
@@ -205,6 +287,7 @@ async fn serve(listener: std::net::TcpListener, token: Arc<String>) {
     }
 }
 
+/// The service's own token (never handed out) or one issued to a runtime.
 fn authorized(request: &http::Request, token: &str) -> bool {
     use subtle::ConstantTimeEq as _;
     let Some(given) = request
@@ -213,7 +296,12 @@ fn authorized(request: &http::Request, token: &str) -> bool {
     else {
         return false;
     };
-    given.as_bytes().ct_eq(token.as_bytes()).into()
+    let given = given.as_bytes();
+    let mut ok: bool = given.ct_eq(token.as_bytes()).into();
+    for issued in issued().keys() {
+        ok |= bool::from(given.ct_eq(issued.as_bytes()));
+    }
+    ok
 }
 
 async fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
@@ -278,6 +366,8 @@ struct End {
     lineage: Vec<String>,
     tool_call_id: String,
     #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default)]
     background: Option<Background>,
 }
 
@@ -329,6 +419,7 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
             };
             let call = CallEnd {
                 call_id: body.tool_call_id,
+                tool_name: body.tool_name.filter(|name| !name.is_empty()),
                 background: body.background.map(|b| (b.process_id, b.pid)),
             };
             match tokio::task::spawn_blocking(move || run.end(call)).await {

@@ -3,17 +3,19 @@
 //!
 //! One pass looks at every store under the timeline's folder of the data
 //! folder: a store is packed and its unpinned objects pruned after seven
-//! days, once a day; then, while all the stores together weigh more than
-//! [`MAX_STORE_BYTES`], the oldest run's steps go, whichever folder it was
-//! in. A store another process follows right now (its lock is held there)
-//! is left alone entirely; a run this process follows is never dropped; and
-//! a store this process follows is pruned with an hour of grace, since a
-//! tree it just wrote may not be pinned yet. The app runs a pass when a
+//! days, once a day; then, while the stores it may prune weigh more than
+//! [`MAX_STORE_BYTES`] together, the oldest run's steps go, whichever of
+//! them it was in. A store another process follows right now (its lock is
+//! held there) is left alone entirely and does not count: it never makes the
+//! others pay for its size. A run this process follows, or is rewinding, is
+//! never dropped; a store this process follows is pruned with an hour of
+//! grace, since a tree it just wrote may not be pinned yet; and the pass
+//! stops once no run is left that it may drop. The app runs a pass when a
 //! Code mode run starts and stops, the CLI when a run starts and ends.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -25,8 +27,9 @@ use crate::domain::types::AppError;
 /// How often a store is packed and its unreferenced objects pruned.
 const GC_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// One pass at a time in a process.
-static RUNNING: AtomicBool = AtomicBool::new(false);
+/// One pass at a time per data folder in a process (a second one asked
+/// meanwhile has nothing left to do).
+static RUNNING: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 /// What the stores weigh, for Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -94,11 +97,16 @@ pub(crate) fn maintain_with(
     ceiling: u64,
     every: Duration,
 ) -> Result<(), AppError> {
-    if RUNNING.swap(true, Ordering::SeqCst) {
+    let running = || {
+        RUNNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if !running().insert(root.to_path_buf()) {
         return Ok(());
     }
     let result = pass(root, live, ceiling, every);
-    RUNNING.store(false, Ordering::SeqCst);
+    running().remove(root);
     result
 }
 
@@ -141,14 +149,16 @@ fn pass(
             _lock: held,
         });
     }
-    let mut total = walk(root);
+    let weigh = |open: &[Open]| -> u64 { open.iter().map(|entry| walk(entry.store.dir())).sum() };
+    let mut total = weigh(&open);
+    let mut tried: BTreeSet<String> = BTreeSet::new();
     while total > ceiling {
-        // The oldest run that may go, over every store (run ids sort by
-        // creation).
+        // The oldest run that may go, over the prunable stores (run ids
+        // sort by creation).
         let mut oldest: Option<(String, usize)> = None;
         for (index, entry) in open.iter().enumerate() {
             for run in entry.store.pinned_runs().unwrap_or_default() {
-                if live.contains(&run) {
+                if live.contains(&run) || lock::rewinding(&run) || tried.contains(&run) {
                     continue;
                 }
                 if oldest.as_ref().map_or(true, |(best, _)| run < *best) {
@@ -156,7 +166,9 @@ fn pass(
                 }
             }
         }
+        // Nothing left that may go: the rest is followed or being rewound.
         let Some((run, index)) = oldest else { break };
+        tried.insert(run.clone());
         let entry = &open[index];
         tracing::info!(%run, "timeline: the stores are over their ceiling, the oldest run's steps go");
         entry.store.unpin_prefix(&format!("runs/{run}/"))?;
@@ -165,13 +177,7 @@ fn pass(
             tracing::warn!(code = %error.code, "timeline: a store over the ceiling was not pruned");
             break;
         }
-        let after = walk(root);
-        if after >= total && entry.live_here {
-            // What it held is younger than the grace: nothing more to win
-            // here now.
-            break;
-        }
-        total = after;
+        total = weigh(&open);
     }
     Ok(())
 }

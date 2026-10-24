@@ -20,15 +20,23 @@ runtime's `fuzzy_find_and_replace` will use (a pure function, called on the
 file as it is before the edit) and sends it with the beginning: the runtime
 computes it and drops it, and the bench and the tool row want it.
 
-Fail open: the service's address and token come from the environment
-(`SUBROSA_CODE_URL`, `SUBROSA_CODE_TOKEN`); without them, or when the service
-does not answer within a short delay (2 s to begin, 5 s to end), the call runs
-untracked and the runtime's log says so. A timeline that is unavailable never
-blocks a tool, and only the tools that write files are framed at all.
+Fail open: without coordinates, or when the service does not answer within
+its delay (30 s to begin, the turn waits on the tool anyway; 5 s to end), the
+call runs untracked and the runtime's log says so. A timeline that is
+unavailable never blocks a tool for longer than that.
 
-The two variables are taken out of the runtime's environment when the plugin
-loads: the commands the agent runs inherit that environment when they start,
-and the token is not theirs to read.
+The coordinates (the service's address and a token issued for this runtime)
+come in a file the app writes for each runtime it spawns; the environment
+carries only its path (`SUBROSA_CODE_COORDS`). The plugin reads the file
+when it loads, deletes it, and keeps the token in memory: neither the
+commands the agent runs nor a `ps eww` of the runtime ever see it.
+
+Every tool is framed except an explicit list of tools verified, in the
+pinned runtime's source, to write nothing in the working folder
+(`UNFRAMED_TOOLS`); an MCP tool or a tool a runtime update adds is framed,
+so a new writer is never missed. `delegate_task` is not framed either: its
+children run in this process, through the same middleware, and each of
+their calls is framed with the child's session.
 
 An end is always sent once a beginning was (the service ignores the end of a
 call it never followed), and the end of every turn is reported too
@@ -54,31 +62,41 @@ from typing import Any, Callable, Optional
 
 logger = logging.getLogger("subrosa_code")
 
-URL_ENV = "SUBROSA_CODE_URL"
-TOKEN_ENV = "SUBROSA_CODE_TOKEN"
+COORDS_ENV = "SUBROSA_CODE_COORDS"
+# Variables an earlier app handed the token in; removed if present.
+OLD_ENV = ("SUBROSA_CODE_URL", "SUBROSA_CODE_TOKEN")
 STATE_DB_NAME = "state.db"
 MAX_LINEAGE = 16
 # A snapshot is quick once the store exists (the first one of a large folder
 # hashes it, which the app does when the run starts, not here). Past these
 # delays the call runs untracked rather than waiting on the app.
-BEGIN_TIMEOUT_S = 2.0
+BEGIN_TIMEOUT_S = 30.0
 END_TIMEOUT_S = 5.0
 TURN_TIMEOUT_S = 2.0
 # How often a failing service is said again in the log.
 WARN_EVERY_S = 60.0
 # The largest file the strategy is recomputed on.
 MAX_STRATEGY_BYTES = 4 * 1024 * 1024
-# The tools that write files in the working folder, the only ones framed:
-# every other tool (a read, a search, a web call, the fork's MCP tools, which
-# save what they make in the app's gallery, never in the folder) runs as if
-# the plugin were not there. A background process a `terminal` call leaves
-# running is followed by the app, not by framing `process`.
-WRITE_TOOLS = frozenset(
+# The tools NOT framed: verified in the pinned runtime's source (commit
+# 3ef6bbd2) to write nothing in the working folder. Every other tool is
+# framed, MCP tools included, so a writer this list does not know is never
+# missed. `delegate_task`'s children run in this process through the same
+# middleware: their own calls are framed, under the child's session.
+UNFRAMED_TOOLS = frozenset(
     {
-        "terminal",
-        "patch",
-        "write_file",
-        "execute_code",
+        "read_file",
+        "search_files",
+        "session_search",
+        "clarify",
+        "todo",
+        "memory",
+        "skills_list",
+        "skill_view",
+        "read_terminal",
+        "web_search",
+        "web_extract",
+        "vision_analyze",
+        "video_analyze",
         "delegate_task",
     }
 )
@@ -101,17 +119,30 @@ _active_lock = threading.Lock()
 _lineage_cache: dict = {}
 _last_warning = 0.0
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-# The service's coordinates, taken out of the environment at load.
+# The service's coordinates, read from their file at load.
 _service: dict = {}
 
 
 def _take_coordinates() -> None:
-    """Moves the coordinates from the environment into the plugin."""
-    url = os.environ.pop(URL_ENV, None)
-    token = os.environ.pop(TOKEN_ENV, None)
-    if url is not None or token is not None:
-        _service["url"] = (url or "").strip().rstrip("/")
-        _service["token"] = (token or "").strip()
+    """Reads this runtime's coordinates file, deletes it, and drops its path
+    from the environment; the token stays in memory only."""
+    for name in OLD_ENV:
+        os.environ.pop(name, None)
+    path = os.environ.pop(COORDS_ENV, None)
+    if not path:
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        value = None
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    if isinstance(value, dict):
+        _service["url"] = str(value.get("url") or "").strip().rstrip("/")
+        _service["token"] = str(value.get("token") or "").strip()
 
 
 _take_coordinates()
@@ -480,7 +511,7 @@ def _execution(
         return None
     name = str(tool_name or "")
     call_id = str(tool_call_id or "")
-    if name not in WRITE_TOOLS or not call_id or _coordinates() is None:
+    if name in UNFRAMED_TOOLS or not call_id or _coordinates() is None:
         return next_call(args)
     # The runtime wraps some calls twice (the agent loop, then the
     # dispatcher): only the outer frame is a step.
@@ -519,7 +550,12 @@ def _execution(
         finally:
             # Always: a beginning that timed out here may still have been
             # recorded there, and an end the app never followed is ignored.
-            body = {"session_id": session, "lineage": parents, "tool_call_id": call_id}
+            body = {
+                "session_id": session,
+                "lineage": parents,
+                "tool_call_id": call_id,
+                "tool_name": name,
+            }
             background = background_of(name, args, result)
             if background is not None:
                 body["background"] = background

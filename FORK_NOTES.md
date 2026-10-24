@@ -3026,10 +3026,10 @@ version 1 continue sur ses copies.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
-| `src-tauri/src/hermes_bridge.rs` | `apply_isolated_hermes_env` appelle `crate::code::service::apply_env(cmd)` (le commentaire voisin raccourci d'une ligne : le fichier est au plafond de son cliquet) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | `apply_isolated_hermes_env` appelle `crate::code::service::apply_env(cmd, hermes_home)` (le commentaire voisin raccourci d'une ligne : le fichier est au plafond de son cliquet) | Réappliquer |
 | `src-tauri/src/hermes_bridge/guard.rs` | `config_block` active aussi `subrosa_code` et écrit `checkpoints.enabled: false` ; `install_plugin` installe le plugin de code | Réappliquer |
 | `src-tauri/src/hermes_bridge/headless.rs` | Test du rendu : `subrosa_code` activé, checkpoints éteints | Réappliquer |
-| `src-tauri/src/lib.rs` | `code::commands::code_timeline_list`, `code_timeline_restore` et `code_timeline_store_size` dans la liste desktop | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::commands::code_timeline_list`, `code_timeline_restore`, `code_timeline_store_size` et `code_timeline_turn_ended` dans la liste desktop | Réappliquer |
 | `src-tauri/src/db/migrations.rs` | `082_code_runs.sql`, `083_code_run_steps.sql` | Réappliquer |
 | `src-tauri/Cargo.toml`, `Cargo.lock` | `notify` 8 (desktop, `macos_fsevent`), CC0-1.0 | Réappliquer |
 | `src-tauri/src/egress.rs`, `src-tauri/tests/egress.rs` | Commentaire sur la ligne `127.0.0.1` ; test `the_code_service_listens_on_loopback_only` | Réappliquer |
@@ -3084,7 +3084,37 @@ version 1 continue sur ses copies.
   que `WRITE_TOOLS`, envoie toujours la fin, et `/turn/end` au
   `post_llm_call`.
 - **Maintenance commune** (`timeline/maintain.rs`) au début et à la fin d'un
-  run, app et CLI : plafond global 2 Gio, jamais un run suivi.
+  run, app et CLI : plafond 2 Gio sur les magasins élaguables seulement,
+  jamais un run suivi ni en cours de rewind, arrêt quand plus rien n'est
+  élagable.
+
+### Seconde passe (même date)
+
+- **Surcharges git par `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n`**, jamais `-c` sur
+  un nom venu du dépôt (`-c filter.a=b.clean=` ne neutralisait rien). Le git
+  du conseil (`council/evidence.rs`) passe aussi par `code::repo_git`.
+- **Jeton dans un fichier par lancement du runtime**
+  (`<home>/subrosa-code/coords-<uuid>.json`, 0600), chemin seul dans
+  `SUBROSA_CODE_COORDS` ; le plugin le lit et le supprime au chargement. Seul
+  un lancement `hermes dashboard` en reçoit un (`service::apply_env`, qui
+  prend désormais le home : une ligne changée dans `hermes_bridge.rs`).
+- **Le plugin cadre tout sauf `UNFRAMED_TOOLS`** (lecture seule vérifiée dans
+  la source épinglée, plus `delegate_task` dont les enfants sont cadrés).
+- **Verrou `File::try_lock`** (std 1.89, `#[allow(clippy::incompatible_msrv)]`
+  : la rust-version déclarée est 1.80) avec 2 s de tolérance : un enfant en
+  cours de spawn garde un instant le descripteur (cause de l'échec
+  intermittent du test du verrou dans la suite complète).
+- **Rewind refusé** tant qu'un processus de fond du run vit
+  (`code_timeline_background_alive`) ou qu'un autre run du même dossier a un
+  appel ouvert ; re-vérification du dossier parent après chaque écriture.
+- **Fin de tour côté app** : `codeTurnEnded` dans
+  `src/lib/hermes-control-plane/use-session-stream.ts` (toute trame
+  terminale) appelle `code_timeline_turn_ended`.
+- **Source Hermes épinglée vendorisée** pour la CI :
+  `src-tauri/tests/fixtures/hermes-pinned/` (MIT, commit 3ef6bbd2, sha256 dans
+  `MANIFEST.txt`, vérifiés contre le runtime installé). À recopier à chaque
+  montée de Hermes (le test `the_vendored_runtime_files_are_the_pinned_ones`
+  échoue sinon).
 
 ## Le banc de code (2026-10-24, ADR-0122)
 

@@ -46,7 +46,6 @@ mod tests {
         assert!(source.contains("def register(ctx)"));
         assert!(source.contains("register_middleware(\"tool_execution\""));
         // The coordinates come from the environment the app renders.
-        assert!(source.contains(crate::code::service::URL_ENV));
-        assert!(source.contains(crate::code::service::TOKEN_ENV));
+        assert!(source.contains(crate::code::service::COORDS_ENV));
     }
 }

@@ -32,6 +32,8 @@ import {
 } from "../lib/hermes-control-plane/use-session-stream";
 
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(), listen: vi.fn() }));
+const tauri = vi.hoisted(() => ({ invoke: vi.fn(async () => undefined) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
 
 type RequestHandler = (method: string, params: Record<string, unknown>) => unknown;
 
@@ -309,6 +311,24 @@ describe("useSessionStream", () => {
     act(() => fake.emit({ type: "error", session_id: "rt-1", payload: { message: "boom" } }));
     expect(onUnconsumedSteers).not.toHaveBeenCalled();
     expect(result.current.stream.pendingSteerBySessionIdRef.current.s1).toBeUndefined();
+  });
+
+  it("tells Code mode's timeline that a failed turn ended too", () => {
+    tauri.invoke.mockClear();
+    const fake = fakeGateway();
+    const { result } = renderHook(() => useHarness(fake.client));
+    act(() => {
+      result.current.stream.attachSessionEventListener({
+        gateway: fake.client,
+        runtimeSessionId: "rt-1",
+        sessionDisplayTitle: "Session",
+        storedSessionId: "s1",
+      });
+    });
+    act(() => fake.emit({ type: "error", session_id: "rt-1", payload: { message: "boom" } }));
+    expect(tauri.invoke).toHaveBeenCalledWith("code_timeline_turn_ended", {
+      request: { sessionId: "s1" },
+    });
   });
 });
 

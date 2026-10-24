@@ -715,6 +715,7 @@ pub fn run() {
             code::commands::code_timeline_list,
             code::commands::code_timeline_restore,
             code::commands::code_timeline_store_size,
+            code::commands::code_timeline_turn_ended,
             code::prompts::code_prompt_block,
             browser_extension::browser_extension_status,
             browser_extension::browser_extension_connect,

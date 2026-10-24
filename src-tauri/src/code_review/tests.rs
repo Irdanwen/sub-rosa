@@ -186,6 +186,30 @@ fn a_link_out_of_the_folder_is_never_written_through() {
     assert_eq!(read(&outside, "secret.txt"), "untouched\n");
 }
 
+/// A link the agent made inside the folder, to the person's own file: the
+/// revert never writes or deletes through it (the old confinement resolved
+/// the link itself and wrote the start into the person's file).
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_folder_is_never_written_through() {
+    let bench = bench();
+    write(&bench.folder, "notes.md", b"the person's\n");
+    write(&bench.folder, "a.txt", b"a at the start\n");
+    let review = review::start(&bench.store, &bench.folder).unwrap();
+    std::fs::remove_file(bench.folder.join("a.txt")).unwrap();
+    std::os::unix::fs::symlink("notes.md", bench.folder.join("a.txt")).unwrap();
+    let refused = review::revert(&bench.store, &review, "a.txt").unwrap_err();
+    assert_eq!(refused.code, "code_review_path_refused");
+    assert_eq!(read(&bench.folder, "notes.md"), "the person's\n");
+    // A folder on the way that became a link is refused too.
+    write(&bench.folder, "src/b.rs", b"b\n");
+    let review = review::start(&bench.store, &bench.folder).unwrap();
+    std::fs::rename(bench.folder.join("src"), bench.folder.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", bench.folder.join("src")).unwrap();
+    assert!(review::revert(&bench.store, &review, "src/b.rs").is_err());
+    assert_eq!(read(&bench.folder, "real/b.rs"), "b\n");
+}
+
 #[test]
 fn binary_and_oversized_files_are_listed_but_not_diffed() {
     let bench = bench();
