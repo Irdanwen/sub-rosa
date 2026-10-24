@@ -8,7 +8,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
-pub(super) const MAX_BODY_BYTES: usize = 256 * 1024;
+// The edit veto sends a file before and after its edit (`/structure/parse`).
+pub(super) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const READ_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(super) struct Request {

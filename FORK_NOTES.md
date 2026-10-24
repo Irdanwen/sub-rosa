@@ -3258,3 +3258,54 @@ identifiants réels du catalogue : `family-cases.json`, relu par
   « Edit format chosen per model family » de `docs/parity/code.md` reste
   `partial` tant qu'une passe plus large ne tranche pas (et V4A n'a pas été
   mesuré : aucun modèle GPT au banc).
+
+## Le veto tree-sitter et les outils structurels (2026-10-24, addendum d'ADR-0125)
+
+Lots C1.3 (seconde moitié : le veto) et C1.5 (les outils structurels du MCP
+`subrosa_code` ; `run_checks` et le formateur viennent avec leur propre lot).
+Le côté arbre syntaxique du service de code vit dans
+`src-tauri/src/code/structure/` (desktop seulement) : `parse.rs` (la première
+erreur, ligne, colonne, extrait), `search.rs` (recherche et réécriture
+ast-grep, aperçu puis application, et `write_in_folder`, le seul endroit qui
+écrit), `symbols.rs` (définitions par genre de nœud), `walk.rs` (le
+parcours qui respecte `.gitignore`, jamais `.git`, jamais un lien), `mcp.rs`
+(l'entrée de `config.yaml`), `mod.rs` (les routes `/structure/*`, les tickets
+et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
+`pre_tool_call` (`_veto`, `edits_of`) ; le serveur MCP est
+`src-tauri/src/hermes/subrosa_code_mcp.py`.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/Cargo.toml`, `Cargo.lock` | `ast-grep-core` et `ast-grep-language` 0.51 (MIT, neuf grammaires par features, le reste éteint), `ignore` et `globset` 0.4, cible non mobile | Réappliquer |
+| `src-tauri/src/hermes_bridge/builtin_mcp.rs` | l'entrée `subrosa_code` à côté du serveur studio, le script écrit par `write_browser_script`, le test des routines exclut ce serveur | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | le CLI écrit le script dans `<data>/code-cli/mcp/` et ajoute l'entrée (`render_code_config` prend l'entrée), test mis à jour | Réappliquer |
+| `src-tauri/src/code/toolchain.rs` | `apply_runtime_env` donne le ticket du dossier (`code::structure::apply_env`) | Réappliquer |
+| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | `handle` passe les `/structure/*` à `code::structure::route` avant le contrôle du jeton ; corps de requête jusqu'à 4 Mio | Réappliquer |
+| `src-tauri/src/code/prompts/code.md`, `prompts/mod.rs`, `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | une ligne sur `structural_search` ; `code-prompt-v2` | Réappliquer |
+
+### Pièges
+
+- **`ast-grep-language` panique sur une langue dont la feature est éteinte**
+  (`unimplemented!`) : rien hors de `structure/lang.rs` ne construit un
+  `SupportLang`, et ajouter une langue veut dire ajouter sa feature.
+- **Les outils MCP s'appellent `mcp__subrosa_code__<outil>`** (deux
+  soulignés) dans le runtime, donc dans le `tool_name` du plugin. Tous sauf
+  `structural_rewrite_apply` n'écrivent rien et peuvent rejoindre
+  `UNFRAMED_TOOLS` ; l'application doit rester encadrée, c'est ce qui en fait
+  une étape de la timeline.
+- **Le ticket ne sert qu'une fois** : le serveur MCP l'échange contre son
+  jeton au démarrage. Un serveur relancé par le runtime n'a plus d'outils
+  jusqu'au prochain démarrage du runtime. Ne pas mettre le jeton dans un
+  fichier : un fichier lisible par l'agent est un jeton utilisable par lui.
+- **Un fichier déjà cassé n'est jamais refusé**, un fichier nouveau l'est une
+  fois (la même modification renvoyée passe). Ne pas durcir l'un ou l'autre
+  sans mesurer : la grammaire Bash ne parse pas tout le Bash de ce dépôt.
+- **`write_in_folder` écrit par chemin** (fichier voisin puis `rename`,
+  `O_NOFOLLOW` sur le temporaire) : à rebrancher sur l'écrivain confiné par
+  descripteurs de la timeline à la fusion des deux lots.
+- **Mesures gratuites** : `the_cost_of_the_edit_veto` (coût du veto sur 200
+  fichiers du dépôt) et `a_real_runtime_offers_the_structural_tools` (le
+  runtime installé, sous son jail, offre les cinq outils), tous deux ignorés
+  par défaut ; chiffres dans `docs/hermes-code-surface.md`.

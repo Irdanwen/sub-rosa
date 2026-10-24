@@ -31,6 +31,8 @@
 //! call closed within the window limit, it cannot hold the timeline either.
 //!
 //! Later lots add their routes here; there is one service, not one per lot.
+//! The structural routes (`/structure/*`, lots C1.3 and C1.5) live in
+//! `code::structure`, with tokens of their own bound to one folder.
 
 mod http;
 
@@ -320,7 +322,20 @@ async fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
     if request.header("origin").is_some() {
         return http::write_json(&mut stream, 403, &json!({"error": "forbidden"})).await;
     }
-    if !authorized(&request, token) {
+    let plugin = authorized(&request, token);
+    // The structural routes have their own tokens too (`code::structure`).
+    if let Some((status, body)) = crate::code::structure::route(
+        &request.method,
+        &request.path,
+        &request.body,
+        request.header("authorization"),
+        plugin,
+    )
+    .await
+    {
+        return http::write_json(&mut stream, status, &body).await;
+    }
+    if !plugin {
         return http::write_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
     }
     let (status, body) = route(&request).await;
