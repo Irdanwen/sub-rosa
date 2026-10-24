@@ -10,6 +10,10 @@
 //!   plugin reports each call's beginning and end to.
 //! - `runs` (desktop): the `code_runs` and `code_run_steps` rows.
 //! - `commands` (desktop): the timeline's Tauri commands.
+//! - `toolchain` (desktop): language servers and build toolchains under the
+//!   write jail, for the app's runtime and the CLI's (ADR-0125).
+//! - `prompts` (desktop): what the agent is told about a code task, by model
+//!   family, for the app's Code mode and the CLI alike.
 
 pub mod event;
 pub mod hermes_adapter;
@@ -26,3 +30,7 @@ pub mod runs;
 pub mod service;
 #[cfg(desktop)]
 pub mod timeline;
+#[cfg(desktop)]
+pub mod toolchain;
+#[cfg(desktop)]
+pub mod prompts;

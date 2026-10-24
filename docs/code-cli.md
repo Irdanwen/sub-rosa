@@ -162,7 +162,13 @@ roots:
   Hermes session, last line number). `--resume` reads it.
 - `hermes/` (writable by the agent): the CLI's own Hermes home, apart from the
   app's (the app rewrites its home's `config.yaml` with its own proxy port at
-  every start). Its `logs/dashboard.log` holds the runtime's output.
+  every start). Its `logs/dashboard.log` holds the runtime's output. Its
+  `cache/` holds the run's package caches, Cargo home and Cargo target
+  folders (`cache/cargo-target/<folder>-<hash>`, so `./target` stays
+  untouched), and `lsp/subrosa/` the language servers preinstalled in the
+  background at each start (`logs/lsp-preinstall.log`). See ADR-0125.
+- `code-toolchain/typescript-lsp`: the TypeScript language-server launcher
+  Hermes runs (outside the jail's write roots).
 - `hermes-sandbox.sb`: the Seatbelt profile of the last run.
 - `june-api.log`: the backend's log.
 - `june-api.pid`, `hermes.pid`: the processes the current run started, for
@@ -175,6 +181,18 @@ The app's runtime folder (`<data>/hermes-runtime`, the venv the app itself
 runs) is read and executed by a code run but never writable from it, in
 either mode: an injected instruction must not change code the app will run
 later.
+
+## What the agent is told
+
+`hermes/SOUL.md` is rewritten at every start: the app's identity paragraph,
+what an unattended code run is, the sandbox section when the jail is on, then
+the code notes for the run's model family from `src-tauri/src/code/prompts/`
+(the same source the app's Code mode adds to each message). The notes pick
+the edit format the family was trained on (V4A `patch` for the GPT and Codex
+models, search and replace for the others) and end on when to stop; a plan
+run gets a plan ending instead. Their first line names the version and the
+family, `<!-- Sub Rosa code-prompt-v1, family kimi, edits replace -->`, so a
+bench result can be traced to the prompt that produced it.
 
 ## What it does not do yet
 

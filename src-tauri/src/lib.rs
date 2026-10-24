@@ -714,6 +714,7 @@ pub fn run() {
             code_review::code_review_stop,
             code::commands::code_timeline_list,
             code::commands::code_timeline_restore,
+            code::prompts::code_prompt_block,
             browser_extension::browser_extension_status,
             browser_extension::browser_extension_connect,
             browser_extension::browser_extension_cancel_pairing,
