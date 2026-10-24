@@ -11,9 +11,43 @@ use serde_json::{json, Value};
 
 use super::lang::Lang;
 use super::parse::{first_error, verdict};
-use super::{mcp, search, symbols, walk};
+use super::walk::{Deadline, Folder, REQUEST_BUDGET};
+use super::{mcp, search, symbols};
 use crate::code::service::{ensure_started, register, unregister};
-use crate::code::timeline::{RunTimeline, Store};
+use crate::code::timeline::{CallBegin, CallEnd, RunTimeline, Store};
+
+fn open(root: &Path) -> Folder {
+    Folder::open(root).unwrap()
+}
+
+fn soon() -> Deadline {
+    Deadline::after(REQUEST_BUDGET)
+}
+
+/// A code run of `folder`, followed for `session`, with the step of a
+/// `structural_rewrite_apply` call open when `apply_open`.
+fn run_with_apply(
+    folder: &Path,
+    store: &Path,
+    session: &str,
+    apply_open: bool,
+) -> Arc<RunTimeline> {
+    let run = followed_run(folder, store, session);
+    if apply_open {
+        assert!(run
+            .begin(CallBegin {
+                call_id: format!("apply-{session}"),
+                tool_name: mcp::APPLY_TOOL.into(),
+                session_id: session.into(),
+                runtime_pid: None,
+                args_digest: None,
+                paths: Vec::new(),
+                strategy: None,
+            })
+            .unwrap());
+    }
+    run
+}
 
 fn folder() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -193,7 +227,15 @@ fn a_search_matches_syntax_in_the_files_git_would_see() {
     put(outside.path(), "e.ts", "console.log(\"outside\");\n");
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
-    let found = search::search(&root, "console.log($$$ARGS)", "typescript", None, None).unwrap();
+    let found = search::search(
+        &open(&root),
+        "console.log($$$ARGS)",
+        "typescript",
+        None,
+        None,
+        soon(),
+    )
+    .unwrap();
     let matches = found["matches"].as_array().unwrap();
     let files: Vec<&str> = matches
         .iter()
@@ -205,25 +247,34 @@ fn a_search_matches_syntax_in_the_files_git_would_see() {
     assert_eq!(matches[0]["start_line"], 2);
     assert_eq!(matches[0]["variables"]["$$$ARGS"], "\"a\", x");
     // A glob narrows it.
-    let narrowed = search::search(&root, "console.log($A)", "ts", Some("*.tsx"), None).unwrap();
+    let narrowed = search::search(
+        &open(&root),
+        "console.log($A)",
+        "ts",
+        Some("*.tsx"),
+        None,
+        soon(),
+    )
+    .unwrap();
     assert_eq!(narrowed["matches"].as_array().unwrap().len(), 1);
     assert_eq!(narrowed["matches"][0]["variables"]["$A"], "1");
     // An invalid language or pattern says what is expected.
-    let error = search::search(&root, "x", "cobol", None, None).unwrap_err();
+    let error = search::search(&open(&root), "x", "cobol", None, None, soon()).unwrap_err();
     assert!(error.message.contains("typescript"), "{}", error.message);
 }
 
 #[test]
-fn a_rewrite_is_previewed_then_applied_only_where_a_run_follows() {
+fn a_rewrite_is_previewed_then_applied_only_inside_its_step() {
     let (_dir, root) = folder();
     sample(&root);
     let before = std::fs::read_to_string(root.join("src/a.ts")).unwrap();
     let preview = search::rewrite(
-        &root,
+        &open(&root),
         "console.log($$$ARGS)",
         "logger.debug($$$ARGS)",
         "typescript",
         None,
+        soon(),
     )
     .unwrap();
     // Nothing written yet.
@@ -239,16 +290,25 @@ fn a_rewrite_is_previewed_then_applied_only_where_a_run_follows() {
         "{diff}"
     );
     let id = preview["id"].as_str().unwrap().to_string();
-    // Outside a code run: refused, nothing written, and the preview kept.
-    let refused = search::apply(&root, &id, false).unwrap_err();
+    // No run: refused, nothing written, the preview kept.
+    let refused = search::apply(&open(&root), &id, None).unwrap_err();
     assert_eq!(refused.code, "code_structure_not_followed");
+    // A run with no apply call open: refused too.
+    let store = tempfile::tempdir().unwrap();
+    let idle = run_with_apply(&root, store.path(), "session-apply-idle", false);
+    let refused = search::apply(&open(&root), &id, Some(&idle)).unwrap_err();
+    assert_eq!(refused.code, "code_structure_not_followed");
+    unregister("session-apply-idle");
+    idle.close();
     // Another folder cannot apply it.
     let (_other, other) = folder();
     assert_eq!(
-        search::apply(&other, &id, true).unwrap_err().code,
+        search::apply(&open(&other), &id, None).unwrap_err().code,
         "code_structure_unknown_rewrite"
     );
-    let applied = search::apply(&root, &id, true).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let run = run_with_apply(&root, store.path(), "session-apply-open", true);
+    let applied = search::apply(&open(&root), &id, Some(&run)).unwrap();
     assert_eq!(applied["files"], json!(["src/a.ts", "src/b.tsx"]));
     let after = std::fs::read_to_string(root.join("src/a.ts")).unwrap();
     assert!(after.contains("logger.debug(\"a\", x);"));
@@ -257,77 +317,234 @@ fn a_rewrite_is_previewed_then_applied_only_where_a_run_follows() {
     assert!(std::fs::read_to_string(root.join("dist/c.ts"))
         .unwrap()
         .contains("console.log"));
+    // The step of the apply call holds the two files.
+    let step = run
+        .end(CallEnd {
+            call_id: "apply-session-apply-open".into(),
+            ..CallEnd::default()
+        })
+        .unwrap()
+        .unwrap();
+    let recorded = run.steps().into_iter().find(|s| s.n == step).unwrap();
+    assert_eq!(recorded.files, vec!["src/a.ts", "src/b.tsx"]);
     // An id works once.
-    assert!(search::apply(&root, &id, true).is_err());
+    assert!(search::apply(&open(&root), &id, Some(&run)).is_err());
+    unregister("session-apply-open");
+    run.close();
 }
 
 #[test]
 fn a_rewrite_is_refused_when_a_file_changed_or_would_stop_parsing() {
     let (_dir, root) = folder();
+    let store = tempfile::tempdir().unwrap();
+    let run = run_with_apply(&root, store.path(), "session-apply-stale", true);
     put(&root, "m.rs", "fn main() {\n    let a = foo(1);\n}\n");
-    let preview = search::rewrite(&root, "foo($A)", "bar($A)", "rust", None).unwrap();
+    let preview =
+        search::rewrite(&open(&root), "foo($A)", "bar($A)", "rust", None, soon()).unwrap();
     let id = preview["id"].as_str().unwrap().to_string();
     put(&root, "m.rs", "fn main() {\n    let a = foo(2);\n}\n");
-    let stale = search::apply(&root, &id, true).unwrap_err();
+    let stale = search::apply(&open(&root), &id, Some(&run)).unwrap_err();
     assert_eq!(stale.code, "code_structure_stale");
     assert!(std::fs::read_to_string(root.join("m.rs"))
         .unwrap()
         .contains("foo(2)"));
+    // No replacement left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".subrosa-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 
-    let breaking = search::rewrite(&root, "foo($A)", "bar($A", "rust", None).unwrap();
+    let breaking =
+        search::rewrite(&open(&root), "foo($A)", "bar($A", "rust", None, soon()).unwrap();
     assert_eq!(breaking["breaks_parse"], json!(["m.rs"]));
     let id = breaking["id"].as_str().unwrap().to_string();
     assert_eq!(
-        search::apply(&root, &id, true).unwrap_err().code,
+        search::apply(&open(&root), &id, Some(&run))
+            .unwrap_err()
+            .code,
         "code_structure_breaks_parse"
     );
     assert!(std::fs::read_to_string(root.join("m.rs"))
         .unwrap()
         .contains("foo(2)"));
+    unregister("session-apply-stale");
+    run.close();
+}
+
+/// All or nothing: a replacement that cannot be written leaves every file
+/// as it was, and a rename that fails puts back the ones already renamed.
+#[test]
+fn a_rewrite_that_fails_halfway_leaves_nothing_written() {
+    let (_dir, root) = folder();
+    let store = tempfile::tempdir().unwrap();
+    let run = run_with_apply(&root, store.path(), "session-apply-half", true);
+    put(&root, "a/one.rs", "fn one() { foo(1); }\n");
+    put(&root, "b/two.rs", "fn two() { foo(2); }\n");
+    put(&root, "c/three.rs", "fn three() { foo(3); }\n");
+    let originals: Vec<String> = ["a/one.rs", "b/two.rs", "c/three.rs"]
+        .iter()
+        .map(|name| std::fs::read_to_string(root.join(name)).unwrap())
+        .collect();
+    let same = |root: &Path| {
+        ["a/one.rs", "b/two.rs", "c/three.rs"]
+            .iter()
+            .map(|name| std::fs::read_to_string(root.join(name)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let preview = || {
+        search::rewrite(&open(&root), "foo($A)", "bar($A)", "rust", None, soon()).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // The second file's folder refuses new files: its replacement cannot
+    // be written, so none is renamed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let id = preview();
+        std::fs::set_permissions(root.join("b"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let failed = search::apply(&open(&root), &id, Some(&run)).unwrap_err();
+        std::fs::set_permissions(root.join("b"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            failed.code, "code_structure_write_failed",
+            "{}",
+            failed.message
+        );
+        assert_eq!(same(&root), originals);
+    }
+    // The second rename fails: the first file is put back.
+    let id = preview();
+    search::FAIL_RENAME_AT.with(|at| at.set(1));
+    let failed = search::apply(&open(&root), &id, Some(&run)).unwrap_err();
+    search::FAIL_RENAME_AT.with(|at| at.set(usize::MAX));
+    assert!(failed.message.contains("put back"), "{}", failed.message);
+    assert_eq!(same(&root), originals);
+    for dir in ["a", "b", "c"] {
+        for entry in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
+            assert!(!entry.file_name().to_string_lossy().contains(".subrosa-"));
+        }
+    }
+    unregister("session-apply-half");
+    run.close();
 }
 
 #[test]
-fn the_writer_keeps_to_plain_files_of_the_folder() {
+fn reads_keep_to_plain_files_of_the_folder() {
     let (_dir, root) = folder();
-    put(&root, "ok.sh", "echo a\n");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(root.join("ok.sh"), std::fs::Permissions::from_mode(0o750))
-            .unwrap();
-    }
-    search::write_in_folder(&root, Path::new("ok.sh"), b"echo b\n").unwrap();
+    put(&root, "ok.rs", "fn ok() {}\n");
+    let folder = open(&root);
     assert_eq!(
-        std::fs::read_to_string(root.join("ok.sh")).unwrap(),
-        "echo b\n"
+        folder.read(Path::new("ok.rs")).unwrap().as_deref(),
+        Some("fn ok() {}\n")
     );
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(root.join("ok.sh"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o750);
         let outside = tempfile::tempdir().unwrap();
-        put(outside.path(), "victim.rs", "keep\n");
+        put(outside.path(), "victim.rs", "fn secret() {}\n");
         std::os::unix::fs::symlink(outside.path().join("victim.rs"), root.join("link.rs")).unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("dir")).unwrap();
-        assert!(search::write_in_folder(&root, Path::new("link.rs"), b"x").is_err());
-        assert!(search::write_in_folder(&root, Path::new("dir/victim.rs"), b"x").is_err());
-        assert_eq!(
-            std::fs::read_to_string(outside.path().join("victim.rs")).unwrap(),
-            "keep\n"
-        );
+        assert!(folder.read(Path::new("link.rs")).is_err());
+        assert!(folder.read(Path::new("dir/victim.rs")).is_err());
+        // Links are not listed either.
+        let listed = folder.files(&[], None, soon());
+        let names: Vec<_> = listed.files.iter().map(|e| e.relative.clone()).collect();
+        assert_eq!(names, vec![PathBuf::from("ok.rs")]);
     }
     put(&root, ".git/config", "[core]\n");
-    for refused in [".git/config", "../x.rs", "/etc/hosts", "a/../ok.sh"] {
-        assert!(
-            search::write_in_folder(&root, Path::new(refused), b"x").is_err(),
-            "{refused}"
-        );
+    for refused in [
+        ".git/config",
+        "../x.rs",
+        "/etc/hosts",
+        "a/../ok.rs",
+        "keys/server.pem",
+    ] {
+        assert!(folder.read(Path::new(refused)).is_err(), "{refused}");
     }
-    assert!(!walk::allowed(Path::new("keys/server.pem")));
+}
+
+/// The race the descriptors close: a process swaps a folder of the working
+/// folder for a link to another folder, again and again, while searches,
+/// previews and applies run. Nothing outside is ever read or written.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_is_never_followed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (_dir, root) = folder();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    // The same names as inside, so a read or a write that followed the
+    // link would find a file there.
+    put(&outside, "sub/inside.rs", "fn leaked() { foo(9); }\n");
+    let secret = std::fs::read(outside.join("sub/inside.rs")).unwrap();
+    put(&root, "sub/inside.rs", "fn inside() { foo(1); }\n");
+    put(&root, "top.rs", "fn top() { foo(2); }\n");
+    let store = tempfile::tempdir().unwrap();
+    let run = run_with_apply(&root, store.path(), "session-apply-race", true);
+    let stop = Arc::new(AtomicBool::new(false));
+    let swapper = {
+        let (root, outside, stop) = (root.clone(), outside.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let real = root.join("sub");
+            let parked = root.join(".parked");
+            let mut swaps = 0u32;
+            while !stop.load(Ordering::SeqCst) {
+                if std::fs::rename(&real, &parked).is_ok() {
+                    let _ = std::os::unix::fs::symlink(outside.join("sub"), &real);
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                    let _ = std::fs::remove_file(&real);
+                    let _ = std::fs::rename(&parked, &real);
+                    swaps += 1;
+                }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            swaps
+        })
+    };
+    for _ in 0..200 {
+        // Direct reads, many of them, so some fall while the link is there.
+        let held = open(&root);
+        for _ in 0..20 {
+            if let Ok(Some(text)) = held.read(Path::new("sub/inside.rs")) {
+                assert!(!text.contains("foo(9)"), "read through the link: {text}");
+            }
+        }
+        let found = search::search(&open(&root), "foo($A)", "rust", None, None, soon()).unwrap();
+        assert!(!found.to_string().contains("foo(9)"), "{found}");
+        let found = symbols::find_symbol(&open(&root), "leaked", None, None, soon()).unwrap();
+        assert_eq!(found["definitions"], json!([]));
+        if let Ok(preview) =
+            search::rewrite(&open(&root), "foo($A)", "bar($A)", "rust", None, soon())
+        {
+            assert!(!preview.to_string().contains("foo(9)"), "{preview}");
+            if let Some(id) = preview["id"].as_str() {
+                let _ = search::apply(&open(&root), id, Some(&run));
+            }
+        }
+        // Put the files back so the next round has something to rewrite.
+        let _ = std::fs::write(root.join("top.rs"), "fn top() { foo(2); }\n");
+        // (through descriptors: the test must not write through the link).
+        let _ = crate::code::confined::Root::open(&root)
+            .unwrap()
+            .write_file("sub/inside.rs", b"fn inside() { foo(1); }\n", 0o644);
+    }
+    stop.store(true, Ordering::SeqCst);
+    let swaps = swapper.join().unwrap();
+    assert!(swaps > 0);
+    assert_eq!(
+        std::fs::read(outside.join("sub/inside.rs")).unwrap(),
+        secret
+    );
+    let outside_names: Vec<_> = std::fs::read_dir(outside.join("sub"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(outside_names.len(), 1, "{outside_names:?}");
+    unregister("session-apply-race");
+    run.close();
 }
 
 // --- definitions ------------------------------------------------------------
@@ -400,7 +617,7 @@ fn a_symbol_is_found_across_the_folder() {
     );
     put(&root, "web/store.ts", "export class UserStore {}\n");
     put(&root, "web/use.ts", "const s = new UserStore();\n");
-    let found = symbols::find_symbol(&root, "UserStore", None, None).unwrap();
+    let found = symbols::find_symbol(&open(&root), "UserStore", None, None, soon()).unwrap();
     let defs: Vec<(String, String)> = found["definitions"]
         .as_array()
         .unwrap()
@@ -420,12 +637,15 @@ fn a_symbol_is_found_across_the_folder() {
             ("web/store.ts".into(), "class".into()),
         ]
     );
-    let only_ts = symbols::find_symbol(&root, "UserStore", Some("typescript"), None).unwrap();
+    let only_ts =
+        symbols::find_symbol(&open(&root), "UserStore", Some("typescript"), None, soon()).unwrap();
     assert_eq!(only_ts["definitions"].as_array().unwrap().len(), 1);
-    let listed = symbols::symbols(&root, "src/store.rs").unwrap();
+    let listed = symbols::symbols(&open(&root), "src/store.rs").unwrap();
     assert_eq!(listed["symbols"][2]["name"], "get");
     assert_eq!(
-        symbols::symbols(&root, "../etc/passwd").unwrap_err().code,
+        symbols::symbols(&open(&root), "../etc/passwd")
+            .unwrap_err()
+            .code,
         "code_structure_outside"
     );
 }
@@ -485,51 +705,53 @@ fn only_the_agent_runtime_gets_a_ticket_and_only_with_a_folder() {
 // --- the service: tickets, tokens, routes -----------------------------------
 
 #[test]
-fn a_ticket_buys_one_token_bound_to_its_folder() {
+fn a_ticket_buys_a_token_bound_to_its_folder_and_the_last_claim_wins() {
     let service = ensure_started().unwrap();
     let (_a, folder_a) = folder();
     let (_b, folder_b) = folder();
     put(&folder_a, "a.rs", "fn in_a() {}\n");
     put(&folder_b, "b.rs", "fn in_b() {}\n");
     let ticket = super::issue_ticket(&folder_a);
-    let (status, claimed) = post(
-        service.port,
-        "/structure/claim",
-        None,
-        &json!({"ticket": ticket}),
-    );
+    let claim = || {
+        post(
+            service.port,
+            "/structure/claim",
+            None,
+            &json!({"ticket": ticket}),
+        )
+    };
+    let (status, claimed) = claim();
     assert_eq!(status, 200, "{claimed}");
-    let token = claimed["token"].as_str().unwrap().to_string();
-    assert_ne!(token, ticket);
-    // Once only.
-    let (again, _) = post(
-        service.port,
-        "/structure/claim",
-        None,
-        &json!({"ticket": ticket}),
-    );
-    assert_eq!(again, 401);
+    let first = claimed["token"].as_str().unwrap().to_string();
+    assert_ne!(first, ticket);
+    let find = |token: &str, name: &str| {
+        post(
+            service.port,
+            "/structure/find_symbol",
+            Some(token),
+            &json!({"name": name}),
+        )
+    };
+    assert_eq!(find(&first, "in_a").0, 200);
+    // A server started again claims again: the new token works, the old
+    // one no longer does.
+    let (status, again) = claim();
+    assert_eq!(status, 200);
+    let second = again["token"].as_str().unwrap().to_string();
+    assert_ne!(second, first);
+    assert_eq!(find(&first, "in_a").0, 401);
     // The token reads its folder and nothing else; the ticket is no token.
-    let (status, found) = post(
-        service.port,
-        "/structure/find_symbol",
-        Some(&token),
-        &json!({"name": "in_a"}),
-    );
+    let (status, found) = find(&second, "in_a");
     assert_eq!(status, 200);
     assert_eq!(found["definitions"][0]["file"], "a.rs");
-    let (_, none) = post(
-        service.port,
-        "/structure/find_symbol",
-        Some(&token),
-        &json!({"name": "in_b"}),
-    );
-    assert_eq!(none["definitions"], json!([]));
+    assert_eq!(find(&second, "in_b").1["definitions"], json!([]));
+    assert_eq!(find(&ticket, "in_a").0, 401);
+    // An unknown ticket buys nothing.
     let (status, _) = post(
         service.port,
-        "/structure/symbols",
-        Some(&ticket),
-        &json!({"path": "a.rs"}),
+        "/structure/claim",
+        None,
+        &json!({"ticket": "nope"}),
     );
     assert_eq!(status, 401);
     // The plugin's token parses, and only parses.
@@ -555,14 +777,50 @@ fn a_ticket_buys_one_token_bound_to_its_folder() {
         &json!({"files": []}),
     );
     assert_eq!(status, 401);
-    // A rewrite through the service is applied only once a run follows.
-    let (_, preview) = post(
+}
+
+/// Two sessions of one runtime on one folder, one in Code mode (a run
+/// follows it) and one not: the second one's apply call opens no step, so
+/// its apply is refused; the first one's is written inside its step.
+#[test]
+fn only_a_code_mode_session_applies_a_rewrite() {
+    let service = ensure_started().unwrap();
+    let (_dir, root) = folder();
+    put(&root, "a.rs", "fn in_a() {}\n");
+    let ticket = super::issue_ticket(&root);
+    let (_, claimed) = post(
         service.port,
-        "/structure/rewrite",
-        Some(&token),
-        &json!({"pattern": "fn in_a() {}", "rewrite": "fn renamed() {}", "language": "rust"}),
+        "/structure/claim",
+        None,
+        &json!({"ticket": ticket}),
     );
-    let id = preview["id"].as_str().unwrap().to_string();
+    let token = claimed["token"].as_str().unwrap().to_string();
+    let store = tempfile::tempdir().unwrap();
+    let run = followed_run(&root, store.path(), "session-code-mode");
+    let preview = || {
+        post(
+            service.port,
+            "/structure/rewrite",
+            Some(&token),
+            &json!({"pattern": "fn in_a() {}", "rewrite": "fn renamed() {}", "language": "rust"}),
+        )
+        .1["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let id = preview();
+    let step = |what: &str, session: &str, call: &str| {
+        post(
+            service.port,
+            &format!("/step/{what}"),
+            Some(&service.token),
+            &json!({"session_id": session, "tool_call_id": call, "tool_name": mcp::APPLY_TOOL}),
+        )
+    };
+    // The other session: not followed, no step, refused.
+    let (_, began) = step("begin", "session-plain-chat", "call-plain");
+    assert_eq!(began["tracked"], false);
     let (status, refused) = post(
         service.port,
         "/structure/rewrite/apply",
@@ -571,8 +829,14 @@ fn a_ticket_buys_one_token_bound_to_its_folder() {
     );
     assert_eq!(status, 400);
     assert_eq!(refused["code"], "code_structure_not_followed");
-    let store = tempfile::tempdir().unwrap();
-    let run = followed_run(&folder_a, store.path(), "session-structure-apply");
+    let _ = step("end", "session-plain-chat", "call-plain");
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.rs")).unwrap(),
+        "fn in_a() {}\n"
+    );
+    // The Code mode session: its step is open, the rewrite is written in it.
+    let (_, began) = step("begin", "session-code-mode", "call-code");
+    assert_eq!(began["tracked"], true);
     let (status, applied) = post(
         service.port,
         "/structure/rewrite/apply",
@@ -580,11 +844,20 @@ fn a_ticket_buys_one_token_bound_to_its_folder() {
         &json!({"id": id}),
     );
     assert_eq!(status, 200, "{applied}");
+    let (_, ended) = step("end", "session-code-mode", "call-code");
+    let n = ended["step"].as_u64().unwrap();
+    let recorded = run
+        .steps()
+        .into_iter()
+        .find(|s| u64::from(s.n) == n)
+        .unwrap();
+    assert_eq!(recorded.tool_call_id.as_deref(), Some("call-code"));
+    assert_eq!(recorded.files, vec!["a.rs"]);
     assert_eq!(
-        std::fs::read_to_string(folder_a.join("a.rs")).unwrap(),
+        std::fs::read_to_string(root.join("a.rs")).unwrap(),
         "fn renamed() {}\n"
     );
-    unregister("session-structure-apply");
+    unregister("session-code-mode");
     run.close();
 }
 
@@ -695,14 +968,24 @@ fn the_mcp_server_claims_its_folder_and_relays_every_tool() {
         .unwrap()
         .contains("print("));
 
-    // The same ticket again (a second server, or a command of the agent
-    // that read it): no tools.
+    // The runtime starts its server again: the same ticket claims again,
+    // and the new server has its tools and answers.
     let mut second = mcp_server(&script, &service.url(), &ticket, &root);
     let replies = rpc(
         &mut second,
-        &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})],
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "symbols", "arguments": {"path": "src/a.py"}}}),
+        ],
     );
-    assert_eq!(replies[0]["result"]["tools"], json!([]));
+    assert_eq!(
+        replies[0]["result"]["tools"].as_array().unwrap().len(),
+        mcp::TOOLS.len()
+    );
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["symbols"][0]["name"],
+        "greet"
+    );
     // A runtime without a folder: Hermes leaves the placeholder as it is.
     let mut bare = mcp_server(
         &script,

@@ -594,6 +594,19 @@ impl RunTimeline {
         Ok(())
     }
 
+    /// Runs `work` while a call of `tool_name` is open in this run, holding
+    /// the run's state: a rewind, a beginning or an end waits for it, and
+    /// what it writes falls in that call's step. `None`, and `work` not
+    /// run, when no such call is open (the code service's structural
+    /// rewrite is applied only this way, ADR-0125 addendum).
+    pub fn while_open<T>(&self, tool_name: &str, work: impl FnOnce() -> T) -> Option<T> {
+        let _state = self.lock_state();
+        if self.is_closed() || !self.lock_attributor().has_open_tool(tool_name) {
+            return None;
+        }
+        Some(work())
+    }
+
     /// A call begins: the folder is snapshotted first, so what changed
     /// before it is not counted as its own. Returns whether the call is
     /// followed (not when it already ended, or when too many are open).

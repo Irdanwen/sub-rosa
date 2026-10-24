@@ -144,6 +144,10 @@ UNFRAMED_MCP = {
         "make_document",
     ),
     "june_studio": ("bible", "shots", "workflows"),
+    # The structural tools (ADR-0125 addendum) read the folder; only
+    # `structural_rewrite_apply` writes it, and it stays framed: the app
+    # applies a rewrite only inside that call's step.
+    "subrosa_code": ("find_symbol", "structural_rewrite", "structural_search", "symbols"),
 }
 UNFRAMED_MCP["june_personal"] = UNFRAMED_MCP["june_context"]
 UNFRAMED_TOOLS = UNFRAMED_TOOLS | frozenset(
@@ -560,6 +564,22 @@ _refused_lock = threading.Lock()
 MAX_REFUSED = 256
 
 
+def _ending(before: Optional[str], after: str, always: bool) -> str:
+    """`after` with the line endings the runtime writes: the file's own
+    after a replacement (`patch_replace`), Windows ones kept on a file that
+    had them (`write_file`, which a V4A patch goes through too)."""
+    if before is None:
+        return after
+    try:
+        from tools.file_operations import _detect_line_ending, _normalize_line_endings
+    except Exception:
+        return after
+    ending = _detect_line_ending(before)
+    if ending and (always or ending == "\r\n"):
+        return _normalize_line_endings(after, ending)
+    return after
+
+
 def edits_of(tool_name: str, args: Any) -> Optional[list]:
     """The files a `write_file` or `patch` call would leave, as
     `(path, before, after)`: `before` is None for a file that does not exist
@@ -575,7 +595,7 @@ def edits_of(tool_name: str, args: Any) -> Optional[list]:
         if not target.exists():
             return [(str(target), None, content)]
         before = _read(target)
-        return None if before is None else [(str(target), before, content)]
+        return None if before is None else [(str(target), before, _ending(before, content, False))]
     if tool_name != "patch":
         return None
     try:
@@ -594,7 +614,7 @@ def edits_of(tool_name: str, args: Any) -> Optional[list]:
         after, count, _, error = fuzzy_find_and_replace(
             before, old, str(args.get("new_string") or ""), bool(args.get("replace_all"))
         )
-        return None if error or not count else [(str(target), before, after)]
+        return None if error or not count else [(str(target), before, _ending(before, after, True))]
     if mode != "patch" or not isinstance(args.get("patch"), str):
         return None
     simulated = _v4a_simulate(args["patch"], fuzzy_find_and_replace)
@@ -606,8 +626,14 @@ def edits_of(tool_name: str, args: Any) -> Optional[list]:
         if after is None:
             continue
         source = Path(origins.get(key, key))
-        before = _read(source, raw=True) if source.exists() else None
-        edits.append((key, before, after))
+        before = None
+        if source.exists():
+            before = _read(source, raw=True)
+            if before is None:
+                # An existing file the runtime does not read as text (binary,
+                # too large): not checked, and never taken for a new file.
+                return None
+        edits.append((key, before, _ending(before, after, False)))
     return edits
 
 

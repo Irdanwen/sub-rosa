@@ -195,73 +195,108 @@ formatter and `run_checks` come with their own lot). Code in
    `write_file` and `patch` only. The plugin computes what the call would
    leave with the runtime's own functions (the file as the runtime reads it,
    `fuzzy_find_and_replace` for a replacement, the strategy simulation of a
-   V4A patch, its added, moved and deleted files included) and sends the
-   before and after of each file to `POST /structure/parse`. An edit is
-   refused when the language is known, the result does not parse, and the
-   file parsed before: a file already broken is never refused, so a gap in a
-   grammar that the file already hits cannot block work on it. The message
-   gives the file, the line and column of the first `ERROR` or `MISSING`
-   node, the expected token for a missing one, and the numbered lines around
-   it with a caret. A **new** file gives no such proof that the grammar knows
-   its code, so it is refused once and the identical edit sent again is
-   written (the message says so); a file that parsed before has no such
-   escape. Unknown language, an unreadable or oversized file (over 1 MB),
-   a call the runtime will refuse anyway, or a service that does not answer
-   in 5 s: the edit passes, and the runtime's log says so once a minute
-   (fail open, like the timeline). `tests/code_structure.rs` holds the
-   plugin's prediction to the runtime's real write on a corpus (both
-   backends, installed runtime and vendored source).
-3. **The veto's cost is a few milliseconds**: on 200 real files of this
-   repository (`scripts/code-eval/veto_latency.py`, through the plugin's
-   hook exactly as the runtime calls it, release build), an edit that
-   parses costs p50 1.0 to 1.7 ms and p95 4.5 to 8.1 ms, an edit that breaks
-   its file (two parses) p50 1.6 to 3.0 ms and p95 8.1 to 14.4 ms, depending
-   on the load of the machine (two runs). 186 of the 200 breaking edits
-   were refused; the 14 others hit a file that did not parse before (one
-   Bash script) or added text the grammar accepts there (a text node of JSX
-   or HTML).
+   V4A patch, its added, moved and deleted files included, and the line
+   endings the runtime writes) and sends the before and after of each file
+   to `POST /structure/parse`. An edit is refused when the language is
+   known, the result does not parse, and the file parsed before: a file
+   already broken is never refused, so a gap in a grammar that the file
+   already hits cannot block work on it. The message gives the file, the
+   line and column of the first `ERROR` or `MISSING` node, the expected
+   token for a missing one, and the numbered lines around it with a caret.
+   A **new** file gives no such proof that the grammar knows its code, so
+   it is refused once and the identical edit sent again is written (the
+   message says so); a file that parsed before has no such escape. Unknown
+   language, an existing file the runtime does not read as text (binary,
+   over 1 MB), a call the runtime will refuse anyway, or a service that does
+   not answer in 5 s: the edit passes, and the runtime's log says so once a
+   minute (fail open, like the timeline). **JSONC is not held to JSON**:
+   `tsconfig*.json`, `jsconfig*.json`, anything under `.vscode/` or
+   `.devcontainer/`, and a JSON file that used comments or trailing commas
+   before the edit are not vetoed (`.jsonc` has no grammar here and always
+   passes). `tests/code_structure.rs` holds the plugin's prediction to the
+   runtime's real write on a corpus (both backends, installed runtime and
+   vendored source).
+3. **Measured: few milliseconds, no false refusal on this repository.**
+   - Cost, on 200 real files (`scripts/code-eval/veto_latency.py`, through
+     the plugin's hook as the runtime calls it, release build): an edit
+     that parses p50 1.0 to 1.7 ms, p95 4.5 to 8.1 ms; one that breaks its
+     file (two parses) p50 1.6 to 3.0 ms, p95 8.1 to 14.4 ms.
+   - Precision (`the_veto_precision_on_committed_edits`): every file
+     changed by the last 200 non-merge commits, replayed as an edit from
+     before to after. The first run refused 1 of 1,481 edits of existing
+     files and 11 of 461 new files, all for one cause: the pinned
+     TypeScript grammar does not parse `typeof import("x")` inside type
+     arguments (`original<typeof import("./m")>()`, every `vi.mock` that
+     keeps the real module). Since `parse::masked_type_imports` reads that
+     `import(...)` as an identifier of the same length, the replay refuses
+     **0 of 1,481 edits and 0 of 461 new files**.
 4. **The structural tools are an MCP server of the app** (`subrosa_code`,
    standard library Python in the runtime's interpreter, like the other
    built-in servers), a thin client of the code service, registered in the
    app's `config.yaml` beside the studio server and in the CLI's. Its access
-   is **bound to one folder by a one-time ticket**: the app hands each agent
-   runtime it spawns with a working folder a ticket for that folder
+   is **bound to one folder by a ticket**: the app hands each agent runtime
+   it spawns with a working folder a ticket for that folder
    (`SUBROSA_CODE_MCP_TICKET`, with `SUBROSA_CODE_MCP_URL`), Hermes passes it
-   to the server through the `${...}` placeholders of its entry (the runtime's
-   `_interpolate_env_vars`), and the server trades it at start
-   (`POST /structure/claim`, within 5 minutes) for a token it keeps in
-   memory. A ticket works once, so a command of the agent that reads it from
-   its environment, or from another runtime's with `ps eww`, gets nothing;
-   no request names a folder, so a runtime jailed to one folder cannot reach
-   another's through the service. A runtime with no working folder (the
-   app's default workspace, a routine) gets no ticket and its server offers
-   no tool; the routines' toolsets leave the server out. If the runtime
-   restarts the server, the ticket is spent and the tools are gone until the
-   runtime is spawned again: accepted, it does not happen in normal use.
-5. **The service confines what it reads and writes**, since it runs outside
-   the jail: paths are plain components under the token's folder, never
-   `.git`, never a credential file (`path_confinement::is_sensitive_path`),
-   never through a link at any level; the walk honours `.gitignore`,
-   `.git/info/exclude` and the global ignore file (the `ignore` crate, even
-   outside a repository), skips files over 1 MB, and stops at 20,000 files
-   or 20 s, saying so.
+   to the server through the `${...}` placeholders of its entry (the
+   runtime's `_interpolate_env_vars`), and the server trades it
+   (`POST /structure/claim`) for a token it keeps in memory. A server the
+   runtime starts again claims again; **the last claim wins** and the token
+   the earlier claim bought is revoked (a server whose token was revoked
+   claims once more). The 64 most recent tickets are kept. No request names
+   a folder. A runtime with no working folder (the app's default workspace,
+   a routine) gets no ticket and its server offers no tool; the routines'
+   toolsets leave the server out. A ticket can be read by the agent's own
+   commands and, with `ps eww`, by another runtime's: claiming it gives the
+   tools on that runtime's folder, which read nothing the jail does not let
+   a runtime read already (reads are open in the jail, credential files are
+   refused by the service too), and write only inside the open step of that
+   folder's `structural_rewrite_apply` call (point 6), which another runtime
+   cannot open.
+5. **Every byte the service reads or writes in the folder goes through
+   descriptors** (`walk::Folder` over `code::confined`, since it runs
+   outside the jail in a folder the agent can rewrite at any moment): the
+   folder is opened once, every folder below it from its parent with
+   `O_DIRECTORY | O_NOFOLLOW`, every file read with `O_NOFOLLOW` and a size
+   bound, every replacement created with `O_CREAT | O_EXCL | O_NOFOLLOW`
+   beside its file and moved with `renameat`, all relative to the parent's
+   descriptor. Nothing is reached again by a path: a link swapped in at any
+   moment is skipped when listing and refused when reading or writing
+   (tested by a process that swaps a folder for a link in a loop during
+   searches, previews and applies). Never `.git`, never a credential file
+   (`path_confinement::is_sensitive_path`). The walk reads the folder's
+   `.gitignore` files through the same descriptors, plus
+   `.git/info/exclude` and the person's global ignore file, even outside a
+   repository; `symbols` refuses an ignored file. **Bounds:** files over
+   1 MB skipped; one request's walk and parses share a 20 s deadline,
+   checked file by file; one walking request at a time per folder (the next
+   one is refused with a message to send it again); previews waiting to be
+   applied keep 64 MiB of content at most, all together (beyond, refused
+   with a message to narrow `path_glob`); the service serves 16 connections
+   at once and checks a request's token on its headers before reading its
+   body (4 MiB with a token, 4 KiB for a ticket's claim, none otherwise).
 6. **A rewrite is proposed, then applied, never both at once.**
    `structural_rewrite` writes nothing: it returns a diff, the files and an
-   id, and keeps the content it read. `structural_rewrite_apply(id)` writes
-   all the files or none, and only when (a) no file changed since the
-   preview, (b) every rewritten file still parses where it parsed before
-   (the veto's rule; a rewrite that breaks a file cannot be applied at all),
-   and (c) a code run of this process follows the folder. The write is the
-   app's, inside the call the plugin frames, so the timeline records it as
-   that call's step and the change review shows it like any other edit; a
-   plan run and a chat outside Code mode have no run, and the apply is
-   refused there. The writer (`search::write_in_folder`) writes a new file
-   beside the old one and renames it, after checking the path; the
-   descriptor-confined writer of the timeline replaces it when both lots are
-   merged.
+   id, and keeps what it would write with a digest of what it read.
+   `structural_rewrite_apply(id)` is accepted only **inside the open step of
+   that call** (`RunTimeline::while_open`): the plugin frames the call, its
+   beginning opens a step only for a session a code run follows, and the
+   service writes while that step is open and holds the run's lock (a
+   rewind, a beginning or an end waits). A chat outside Code mode, a plan
+   run, or another session of the same runtime has no such step, and the
+   apply is refused (the preview stays). It is also refused when a file
+   changed since the preview, or would stop parsing where it parsed before.
+   **All or nothing, as far as a running process can promise it:** every
+   replacement is first written beside its file; then every file is read
+   again and compared with the preview; then the replacements are renamed
+   into place one by one, and a rename that fails puts back the files
+   already renamed. A failure before the first rename writes nothing. Only
+   an abrupt stop of the app between two renames can leave part of the
+   rewrite applied (the step of the call then shows exactly which files
+   changed, and a rewind undoes them).
 
 What the tools are called by the runtime: `mcp__subrosa_code__<tool>`.
-Every one of them but `structural_rewrite_apply` writes nothing.
+Every one of them but `structural_rewrite_apply` writes nothing: those four
+are in the plugin's `UNFRAMED_TOOLS`, the apply stays framed.
 
 **Rejected:**
 
@@ -276,7 +311,11 @@ Every one of them but `structural_rewrite_apply` writes nothing.
   wrong.
 - **A token in a file for the MCP server**, like the provider proxy's
   coordinates: a file the agent can read is a token the agent can use, in
-  any folder the file names. A ticket that dies on first use is not.
+  any folder the file names.
+- **A ticket that works once.** A server the runtime restarts would lose
+  its tools for the runtime's life; with writes bound to an open step of a
+  code run of the folder, a second claim buys nothing a jailed runtime
+  could not do already.
 - **Refusing a new file forever.** A grammar gap would then block a file
   the agent cannot write any other way but the shell, which the code notes
   forbid; once is enough to make the model look at its code.

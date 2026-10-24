@@ -3302,7 +3302,11 @@ et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
 | `src-tauri/src/hermes_bridge/builtin_mcp.rs` | l'entrée `subrosa_code` à côté du serveur studio, le script écrit par `write_browser_script`, le test des routines exclut ce serveur | Réappliquer |
 | `src-tauri/src/hermes_bridge/headless.rs` | le CLI écrit le script dans `<data>/code-cli/mcp/` et ajoute l'entrée (`render_code_config` prend l'entrée), test mis à jour | Réappliquer |
 | `src-tauri/src/code/toolchain.rs` | `apply_runtime_env` donne le ticket du dossier (`code::structure::apply_env`) | Réappliquer |
-| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | `handle` passe les `/structure/*` à `code::structure::route` avant le contrôle du jeton ; corps de requête jusqu'à 4 Mio | Réappliquer |
+| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | `handle` lit les en-têtes, vérifie le jeton (du service, d'un runtime ou d'un dossier), puis lit le corps (4 Mio avec jeton, 4 Kio pour une réclamation de ticket) et passe les `/structure/*` à `code::structure::route` ; 16 connexions à la fois (sémaphore) | Réappliquer |
+| `src-tauri/src/code/confined.rs` | lecture confinée bornée (`read_file`), sous-dossier et liste par descripteurs (`folder`, `entries`), `mode`, écriture en deux temps (`stage`, `Staged::commit`) | Réappliquer |
+| `src-tauri/src/code/timeline.rs`, `timeline/attribution.rs` | `RunTimeline::while_open` (travail sous le verrou du run, seulement si un appel de cet outil est ouvert), `Attributor::has_open_tool` | Réappliquer |
+| `src-tauri/src/hermes/subrosa_code.py` | `UNFRAMED_MCP["subrosa_code"]` : les quatre outils de lecture | Réappliquer |
+| `scripts/i18n/rust-sentences.mjs`, `src/test/i18n-rust.test.ts` | exemption des codes `code_structure_*` (messages pour l'agent) | Réappliquer |
 | `src-tauri/src/code/prompts/code.md`, `prompts/mod.rs`, `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | une ligne sur `structural_search` ; `code-prompt-v2` | Réappliquer |
 
 ### Pièges
@@ -3315,16 +3319,32 @@ et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
   `structural_rewrite_apply` n'écrivent rien et peuvent rejoindre
   `UNFRAMED_TOOLS` ; l'application doit rester encadrée, c'est ce qui en fait
   une étape de la timeline.
-- **Le ticket ne sert qu'une fois** : le serveur MCP l'échange contre son
-  jeton au démarrage. Un serveur relancé par le runtime n'a plus d'outils
-  jusqu'au prochain démarrage du runtime. Ne pas mettre le jeton dans un
-  fichier : un fichier lisible par l'agent est un jeton utilisable par lui.
+- **Le ticket se réclame autant de fois que le runtime relance son
+  serveur** : la dernière réclamation gagne, le jeton d'avant est révoqué.
+  Ce qui protège l'écriture, c'est la fenêtre d'étape : l'application d'une
+  réécriture n'est acceptée que pendant l'étape ouverte de l'appel
+  `mcp__subrosa_code__structural_rewrite_apply` d'un run de code du dossier
+  (`RunTimeline::while_open`). Ne pas mettre le jeton dans un fichier.
 - **Un fichier déjà cassé n'est jamais refusé**, un fichier nouveau l'est une
   fois (la même modification renvoyée passe). Ne pas durcir l'un ou l'autre
   sans mesurer : la grammaire Bash ne parse pas tout le Bash de ce dépôt.
-- **`write_in_folder` écrit par chemin** (fichier voisin puis `rename`,
-  `O_NOFOLLOW` sur le temporaire) : à rebrancher sur l'écrivain confiné par
-  descripteurs de la timeline à la fusion des deux lots.
+- **Tout passe par les descripteurs** (`walk::Folder` sur `code::confined`,
+  enrichi de `read_file`, `folder`, `entries`, `mode` et `stage`/`commit`) :
+  ne jamais rouvrir un fichier du dossier par son chemin dans ce module.
+- **Application tout ou rien** : tous les remplaçants écrits à côté, puis
+  chaque fichier relu et comparé à l'aperçu, puis les `renameat` ; un échec
+  au milieu remet les fichiers déjà renommés. Seul un arrêt brutal entre
+  deux renommages laisse un état partiel.
+- **Bornes** : 20 s par requête (parcours et parses), une requête qui
+  parcourt à la fois par dossier, 64 Mio d'aperçus gardés au total,
+  16 connexions au service, jeton vérifié sur les en-têtes avant le corps.
+- **JSONC** : `tsconfig*.json`, `jsconfig*.json`, `.vscode/`,
+  `.devcontainer/` et tout JSON qui avait des commentaires ou des virgules
+  finales ne sont pas soumis au veto JSON strict. `typeof import("x")` en
+  argument de type est masqué avant le parse (trou de la grammaire
+  TypeScript épinglée, seule cause de faux refus sur 200 commits).
+- **Collecteur i18n** : les messages `code_structure_*` sont pour l'agent
+  seul, exemptés explicitement dans `scripts/i18n/rust-sentences.mjs`.
 - **Mesures gratuites** : `the_cost_of_the_edit_veto` (coût du veto sur 200
   fichiers du dépôt) et `a_real_runtime_offers_the_structural_tools` (le
   runtime installé, sous son jail, offre les cinq outils), tous deux ignorés

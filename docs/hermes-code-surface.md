@@ -702,8 +702,9 @@ ADR-0125 addendum) depends on:
   `mcp__subrosa_code__*` tools there.
 
 **Verdict:** **Adapter.** A built-in server of the app, like `june_web`,
-whose access is bound to the runtime's working folder by a one-time ticket
-the app hands the runtime and the server trades for a token.
+whose access is bound to the runtime's working folder by a ticket the app
+hands the runtime and the server trades for a token (a server started again
+claims again; the last claim wins).
 
 ## Other things in 0.19 that the plan should know
 
@@ -887,4 +888,22 @@ dependency resolves it into the runtime's Cargo home (checked by hand: a
   186 of the 200 breaking edits were refused: the others hit a Bash script
   the grammar did not parse before (so never refused) or added a bracket
   inside JSX or HTML text, which is valid there.
+- **The veto's precision** (`the_veto_precision_on_committed_edits`,
+  ignored test, release build): every file in a known language changed by
+  the last 200 non-merge commits of this repository, replayed as an edit
+  from its version before to its version after; a refusal there is a false
+  refusal, since the person committed it.
+
+  | Run | Edits of existing files | Refused | New files | Refused once |
+  | --- | --- | --- | --- | --- |
+  | First | 1,481 | 1 (0.07 %) | 461 | 11 (2.39 %) |
+  | After the fix | 1,481 | 0 | 461 | 0 |
+
+  The one cause: the pinned TypeScript grammar does not parse
+  `typeof import("x")` inside type arguments (`original<typeof
+  import("./m")>()`, in every `vi.mock` that keeps the real module). The
+  veto now reads that `import(...)` as an identifier of the same length
+  (`parse::masked_type_imports`), so positions stay right. JSONC (project
+  and editor settings, or JSON that used comments or trailing commas) is
+  not held to JSON at all.
 

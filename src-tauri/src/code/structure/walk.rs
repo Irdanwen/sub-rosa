@@ -1,23 +1,59 @@
-//! The files of a working folder the structural tools may read: what git
-//! would track or could (`.gitignore`, `.git/info/exclude` and the global
-//! ignore file are honoured, even outside a repository), never `.git`,
-//! never a link, never a credential store, never a file too large to be
-//! source. Bounded in files and in time, and said when it was cut.
+//! The files of a working folder the structural tools may read, reached
+//! only through descriptors (`code::confined`).
+//!
+//! The service runs outside the runtime's jail, in a folder the agent (and
+//! whatever it left running) can rewrite while the service works: a folder
+//! on the way can become a link to anywhere between two system calls. So
+//! the folder is opened once ([`Folder::open`]), every folder below it is
+//! opened from its parent with `O_DIRECTORY | O_NOFOLLOW`, every file with
+//! `O_NOFOLLOW` and a size bound, and nothing is ever reached again by a
+//! path. A link met anywhere is skipped when listing and refused when
+//! reading or writing.
+//!
+//! What git would track or could is listed: the folder's `.gitignore` files
+//! (read through the same descriptors), `.git/info/exclude` and the person's
+//! global ignore file are honoured, even outside a repository; never `.git`,
+//! never a credential file, never a file larger than source is. A walk is
+//! bounded in files and by the request's [`Deadline`], and says when it was
+//! cut.
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use globset::{Glob, GlobMatcher};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::Match;
 
 use super::lang::Lang;
+use super::search::bad;
+use crate::code::confined::{Kind, Read, Root};
 use crate::domain::types::AppError;
 
 /// Largest file read, in bytes: past this it is data, not source.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Most files a walk returns.
 pub const MAX_FILES: usize = 20_000;
-/// Longest a walk runs.
-const WALK_BUDGET: Duration = Duration::from_secs(20);
+/// Longest a request's walk and parsing run together.
+pub const REQUEST_BUDGET: Duration = Duration::from_secs(20);
+/// Deepest folder a walk enters.
+const MAX_DEPTH: usize = 64;
+
+/// When a request must stop: shared by its walk and its parsing, checked
+/// file by file.
+#[derive(Clone, Copy, Debug)]
+pub struct Deadline(Instant);
+
+impl Deadline {
+    #[must_use]
+    pub fn after(budget: Duration) -> Self {
+        Self(Instant::now() + budget)
+    }
+
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        Instant::now() >= self.0
+    }
+}
 
 /// A file the walk found: its path under the folder, and its language.
 #[derive(Clone, Debug)]
@@ -47,7 +83,7 @@ pub fn glob(pattern: Option<&str>) -> Result<Option<GlobMatcher>, AppError> {
     Glob::new(&full)
         .map(|glob| Some(glob.compile_matcher()))
         .map_err(|error| {
-            AppError::new(
+            bad(
                 "code_structure_bad_glob",
                 format!("path_glob is not a valid glob: {error}"),
             )
@@ -66,97 +102,215 @@ pub fn allowed(relative: &Path) -> bool {
         && !crate::path_confinement::is_sensitive_path(relative)
 }
 
-/// The source files under `root` in one of `langs` (every known language
-/// when empty) that `glob` matches.
-#[must_use]
-pub fn files(root: &Path, langs: &[Lang], glob: Option<&GlobMatcher>) -> Listing {
-    let started = Instant::now();
-    let mut files = Vec::new();
-    let mut truncated = false;
-    let walker = ignore::WalkBuilder::new(root)
-        .hidden(false)
-        .git_ignore(true)
-        .git_exclude(true)
-        .git_global(true)
-        .require_git(false)
-        .follow_links(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build();
-    for entry in walker.flatten() {
-        if started.elapsed() > WALK_BUDGET || files.len() >= MAX_FILES {
-            truncated = true;
-            break;
-        }
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let Ok(relative) = entry.path().strip_prefix(root) else {
-            continue;
-        };
-        let Some(lang) = Lang::from_path(relative) else {
-            continue;
-        };
-        if !(langs.is_empty() || langs.contains(&lang)) || !allowed(relative) {
-            continue;
-        }
-        if glob.is_some_and(|glob| !glob.is_match(relative)) {
-            continue;
-        }
-        if entry
-            .metadata()
-            .map_or(true, |meta| meta.len() > MAX_FILE_BYTES)
-        {
-            continue;
-        }
-        files.push(Entry {
-            relative: relative.to_path_buf(),
-            lang,
-        });
-    }
-    files.sort_by(|a, b| a.relative.cmp(&b.relative));
-    Listing { files, truncated }
+/// A relative path as `confined` names it (`a/b/c`).
+fn name_of(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
-/// The refusal of a path the tools may not touch. The tools' messages are
-/// for the agent, never shown on screen, so they stay out of the catalog
-/// (`search::bad`, not a literal `AppError::new`).
+/// The refusal of a path the tools may not touch.
 fn outside() -> AppError {
-    super::search::bad(
+    AppError::new(
         "code_structure_outside",
         "That path is outside the working folder, inside .git, or a credential file.",
     )
 }
 
-/// Reads a file of the folder as text, refusing a link at any level and a
-/// path that leaves the folder once resolved. `None` for a file that is not
-/// UTF-8 or is too large.
-pub fn read(root: &Path, relative: &Path) -> Result<Option<String>, AppError> {
-    let path = resolve(root, relative)?;
-    let meta = std::fs::metadata(&path)
-        .map_err(|error| AppError::new("code_structure_read_failed", error.to_string()))?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-        return Ok(None);
-    }
-    let bytes = std::fs::read(&path)
-        .map_err(|error| AppError::new("code_structure_read_failed", error.to_string()))?;
-    Ok(String::from_utf8(bytes).ok())
+fn read_failed(error: impl std::fmt::Display) -> AppError {
+    bad("code_structure_read_failed", error.to_string())
 }
 
-/// `root/relative`, once proven to be a plain file path inside `root` with
-/// no link on the way. `root` is canonical.
-pub fn resolve(root: &Path, relative: &Path) -> Result<PathBuf, AppError> {
-    let deny = outside;
-    if relative.is_absolute() || !allowed(relative) {
-        return Err(deny());
+/// The ignore rules of one folder level: its `.gitignore`, built from what
+/// was read through its descriptor.
+fn rules_of(dir: &Root, absolute: &Path) -> Option<Gitignore> {
+    let Ok(Read::Bytes(bytes)) = dir.read_file(".gitignore", MAX_FILE_BYTES) else {
+        return None;
+    };
+    rules_from(absolute, &bytes)
+}
+
+fn rules_from(base: &Path, bytes: &[u8]) -> Option<Gitignore> {
+    let mut builder = GitignoreBuilder::new(base);
+    for line in String::from_utf8_lossy(bytes).lines() {
+        let _ = builder.add_line(None, line);
     }
-    let path = root.join(relative);
-    let canonical = path
-        .canonicalize()
-        .map_err(|error| AppError::new("code_structure_read_failed", error.to_string()))?;
-    if canonical != path || !crate::path_confinement::is_confined(root, &canonical) {
-        return Err(deny());
+    builder.build().ok().filter(|rules| !rules.is_empty())
+}
+
+/// The working folder, held open by its descriptor.
+pub struct Folder {
+    root: Root,
+    path: PathBuf,
+    exclude: Option<Gitignore>,
+    global: Gitignore,
+}
+
+impl Folder {
+    /// Opens `path` (canonical) itself, never through a link.
+    pub fn open(path: &Path) -> Result<Self, AppError> {
+        let root = Root::open(path).map_err(read_failed)?;
+        let exclude = root.folder(".git/info").ok().flatten().and_then(|info| {
+            match info.read_file("exclude", MAX_FILE_BYTES) {
+                Ok(Read::Bytes(bytes)) => rules_from(path, &bytes),
+                _ => None,
+            }
+        });
+        Ok(Self {
+            root,
+            path: path.to_path_buf(),
+            exclude,
+            global: Gitignore::global().0,
+        })
     }
-    Ok(path)
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn root(&self) -> &Root {
+        &self.root
+    }
+
+    /// Whether `relative` is ignored, given the levels' rules from the
+    /// folder down to its parent (the deepest that matches decides).
+    fn ignored_by(&self, levels: &[Option<Gitignore>], relative: &Path, is_dir: bool) -> bool {
+        let absolute = self.path.join(relative);
+        for rules in levels.iter().rev().flatten() {
+            match rules.matched(&absolute, is_dir) {
+                Match::Ignore(_) => return true,
+                Match::Whitelist(_) => return false,
+                Match::None => {}
+            }
+        }
+        for rules in self.exclude.iter() {
+            match rules.matched(&absolute, is_dir) {
+                Match::Ignore(_) => return true,
+                Match::Whitelist(_) => return false,
+                Match::None => {}
+            }
+        }
+        self.global.matched(relative, is_dir).is_ignore()
+    }
+
+    /// Whether a file of the folder is ignored (its folders included), the
+    /// rules read through descriptors.
+    pub fn ignored(&self, relative: &Path) -> Result<bool, AppError> {
+        let mut levels = vec![rules_of(&self.root, &self.path)];
+        let mut current = PathBuf::new();
+        let parts: Vec<_> = relative.components().collect();
+        for (index, part) in parts.iter().enumerate() {
+            current.push(part.as_os_str());
+            let is_dir = index + 1 < parts.len();
+            if self.ignored_by(&levels, &current, is_dir) {
+                return Ok(true);
+            }
+            if is_dir {
+                let dir = self
+                    .root
+                    .folder(&name_of(&current))
+                    .map_err(|_| outside())?
+                    .ok_or_else(|| read_failed("no such folder"))?;
+                levels.push(rules_of(&dir, &self.path.join(&current)));
+            }
+        }
+        Ok(false)
+    }
+
+    /// The source files in one of `langs` (every known language when
+    /// empty) that `glob` matches.
+    #[must_use]
+    pub fn files(&self, langs: &[Lang], glob: Option<&GlobMatcher>, deadline: Deadline) -> Listing {
+        let mut files = Vec::new();
+        let mut truncated = false;
+        // (the folder's descriptor, its path under the root, the rules of
+        // every level from the root down to it)
+        let mut stack: Vec<(Option<Root>, PathBuf, Vec<Option<Gitignore>>)> =
+            vec![(None, PathBuf::new(), vec![rules_of(&self.root, &self.path)])];
+        while let Some((held, relative, levels)) = stack.pop() {
+            if deadline.passed() || files.len() >= MAX_FILES {
+                truncated = true;
+                break;
+            }
+            let dir = held.as_ref().unwrap_or(&self.root);
+            let Ok(mut entries) = dir.entries() else {
+                continue;
+            };
+            entries.sort_by(|a, b| b.0.cmp(&a.0));
+            for (name, kind) in entries {
+                if name == ".git" {
+                    continue;
+                }
+                let child = relative.join(&name);
+                if !allowed(&child) {
+                    continue;
+                }
+                match kind {
+                    Kind::Folder => {
+                        if levels.len() >= MAX_DEPTH || self.ignored_by(&levels, &child, true) {
+                            continue;
+                        }
+                        // Opened from its parent's descriptor: a link
+                        // swapped in since the listing is refused here.
+                        let Ok(Some(sub)) = dir.folder(&name) else {
+                            continue;
+                        };
+                        let mut below = levels.clone();
+                        below.push(rules_of(&sub, &self.path.join(&child)));
+                        stack.push((Some(sub), child, below));
+                    }
+                    Kind::File => {
+                        let Some(lang) = Lang::from_path(&child) else {
+                            continue;
+                        };
+                        if !(langs.is_empty() || langs.contains(&lang))
+                            || glob.is_some_and(|glob| !glob.is_match(&child))
+                            || self.ignored_by(&levels, &child, false)
+                        {
+                            continue;
+                        }
+                        files.push(Entry {
+                            relative: child,
+                            lang,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        files.sort_by(|a, b| a.relative.cmp(&b.relative));
+        Listing { files, truncated }
+    }
+
+    /// The bytes of a file of the folder, through descriptors. `None` for a
+    /// file that is missing, too large or not a file.
+    pub fn read_bytes(&self, relative: &Path) -> Result<Option<Vec<u8>>, AppError> {
+        if !allowed(relative) {
+            return Err(outside());
+        }
+        match self.root.read_file(&name_of(relative), MAX_FILE_BYTES) {
+            Ok(Read::Bytes(bytes)) => Ok(Some(bytes)),
+            Ok(_) => Ok(None),
+            Err(crate::code::confined::Refusal::Io(error)) => Err(read_failed(error)),
+            Err(_) => Err(outside()),
+        }
+    }
+
+    /// [`Self::read_bytes`] as text; `None` too for a file that is not UTF-8.
+    pub fn read(&self, relative: &Path) -> Result<Option<String>, AppError> {
+        Ok(self
+            .read_bytes(relative)?
+            .and_then(|bytes| String::from_utf8(bytes).ok()))
+    }
+
+    /// `confined`'s name of a path under the folder.
+    #[must_use]
+    pub fn name(relative: &Path) -> String {
+        name_of(relative)
+    }
 }
 
 /// A path the agent gave, absolute or relative to the folder, as a path

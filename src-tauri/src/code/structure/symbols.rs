@@ -3,15 +3,13 @@
 //! so it is instant and works in a folder that does not build. What counts
 //! as a definition is a table of node kinds per language, below.
 
-use std::path::Path;
-
 use ast_grep_core::tree_sitter::LanguageExt as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::lang::{self, Lang};
 use super::search::bad;
-use super::walk;
+use super::walk::{self, Deadline, Folder};
 use crate::domain::types::AppError;
 
 const MAX_SYMBOLS: usize = 500;
@@ -172,8 +170,14 @@ pub fn definitions(lang: Lang, source: &str) -> Vec<Symbol> {
 }
 
 /// `symbols(path)`: the definitions of one file of the folder.
-pub fn symbols(root: &Path, path: &str) -> Result<Value, AppError> {
-    let relative = walk::relative_to(root, path)?;
+pub fn symbols(folder: &Folder, path: &str) -> Result<Value, AppError> {
+    let relative = walk::relative_to(folder.path(), path)?;
+    if folder.ignored(&relative)? {
+        return Err(bad(
+            "code_structure_ignored",
+            "That file is ignored by the folder's .gitignore; the structural tools leave it out.",
+        ));
+    }
     let Some(lang) = Lang::from_path(&relative) else {
         return Err(bad(
             "code_structure_language",
@@ -184,7 +188,7 @@ pub fn symbols(root: &Path, path: &str) -> Result<Value, AppError> {
             ),
         ));
     };
-    let Some(source) = walk::read(root, &relative)? else {
+    let Some(source) = folder.read(&relative)? else {
         return Err(bad(
             "code_structure_unreadable",
             "That file is too large or not UTF-8 text.",
@@ -208,10 +212,11 @@ struct Found {
 
 /// `find_symbol(name)`: where `name` is defined in the folder.
 pub fn find_symbol(
-    root: &Path,
+    folder: &Folder,
     name: &str,
     language: Option<&str>,
     path_glob: Option<&str>,
+    deadline: Deadline,
 ) -> Result<Value, AppError> {
     let name = name.trim();
     if name.is_empty() {
@@ -237,11 +242,17 @@ pub fn find_symbol(
             .collect(),
     };
     let glob = walk::glob(path_glob)?;
-    let listing = walk::files(root, &langs, glob.as_ref());
+    let _one = super::search::one_at_a_time(folder.path())?;
+    let listing = folder.files(&langs, glob.as_ref(), deadline);
     let mut found = Vec::new();
     let mut capped = false;
+    let mut timed_out = listing.truncated;
     'files: for entry in &listing.files {
-        let Ok(Some(source)) = walk::read(root, &entry.relative) else {
+        if deadline.passed() {
+            timed_out = true;
+            break;
+        }
+        let Ok(Some(source)) = folder.read(&entry.relative) else {
             continue;
         };
         if !source.contains(name) {
@@ -267,6 +278,6 @@ pub fn find_symbol(
         "definitions": found,
         "files_searched": listing.files.len(),
         "capped": capped,
-        "truncated_walk": listing.truncated,
+        "truncated_walk": timed_out,
     }))
 }

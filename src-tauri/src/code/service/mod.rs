@@ -267,11 +267,19 @@ fn start() -> std::io::Result<Coordinates> {
     Ok(coordinates)
 }
 
+/// Requests served at once; the others wait to be accepted.
+pub(crate) const MAX_CONNECTIONS: usize = 16;
+
 async fn serve(listener: std::net::TcpListener, token: Arc<String>) {
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
+        // A slot first: past the limit, connections wait in the backlog.
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
         match listener.accept().await {
             Ok((stream, peer)) => {
                 if !peer.ip().is_loopback() {
@@ -280,6 +288,7 @@ async fn serve(listener: std::net::TcpListener, token: Arc<String>) {
                 let token = token.clone();
                 tokio::spawn(async move {
                     let _ = handle(stream, &token).await;
+                    drop(slot);
                 });
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
@@ -304,16 +313,22 @@ fn authorized(request: &http::Request, token: &str) -> bool {
     ok
 }
 
+async fn refuse(stream: &mut TcpStream, error: http::ReadError) -> std::io::Result<()> {
+    match error {
+        http::ReadError::TooLarge => {
+            http::write_json(stream, 413, &json!({"error": "too large"})).await
+        }
+        http::ReadError::Malformed(reason) => {
+            http::write_json(stream, 400, &json!({"error": reason})).await
+        }
+        http::ReadError::Io => Ok(()),
+    }
+}
+
 async fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
-    let request = match http::read_request(&mut stream).await {
+    let mut request = match http::read_head(&mut stream).await {
         Ok(request) => request,
-        Err(http::ReadError::TooLarge) => {
-            return http::write_json(&mut stream, 413, &json!({"error": "too large"})).await;
-        }
-        Err(http::ReadError::Malformed(reason)) => {
-            return http::write_json(&mut stream, 400, &json!({"error": reason})).await;
-        }
-        Err(http::ReadError::Io) => return Ok(()),
+        Err(error) => return refuse(&mut stream, error).await,
     };
     // A page in a browser can reach a loopback port; it always says where
     // it comes from. The runtime's plugin never does.
@@ -321,6 +336,20 @@ async fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
         return http::write_json(&mut stream, 403, &json!({"error": "forbidden"})).await;
     }
     let plugin = authorized(&request, token);
+    // The token is checked on the headers, before any body is read: a
+    // request without one reads at most a ticket's worth.
+    let limit = if plugin
+        || crate::code::structure::authorized(&request.path, request.header("authorization"))
+    {
+        http::MAX_BODY_BYTES
+    } else if crate::code::structure::open_route(&request.path) {
+        http::MAX_UNAUTHENTICATED_BODY
+    } else {
+        return http::write_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
+    };
+    if let Err(error) = http::read_body(&mut stream, &mut request, limit).await {
+        return refuse(&mut stream, error).await;
+    }
     // The structural routes have their own tokens too (`code::structure`).
     if let Some((status, body)) = crate::code::structure::route(
         &request.method,

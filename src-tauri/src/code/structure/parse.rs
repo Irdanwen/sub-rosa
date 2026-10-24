@@ -29,9 +29,79 @@ pub struct SyntaxError {
     pub excerpt: String,
 }
 
+/// The type of a dynamic import, `typeof import("./x")`, which the pinned
+/// TypeScript grammar does not parse inside type arguments
+/// (`original<typeof import("./x")>()`, the shape of every `vi.mock` that
+/// keeps the real module): the `import(...)` is read as an identifier of the
+/// same length, so positions do not move. Found by replaying this
+/// repository's commits (ADR-0125 addendum): it was the cause of every
+/// false refusal there.
+fn masked_type_imports(source: &str) -> Option<String> {
+    let bytes = source.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    let mut from = 0;
+    while let Some(found) = source[from..].find("typeof") {
+        let start = from + found;
+        from = start + "typeof".len();
+        let mut at = from;
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        if !source[at..].starts_with("import") {
+            continue;
+        }
+        let import = at;
+        at += "import".len();
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        if bytes.get(at) != Some(&b'(') {
+            continue;
+        }
+        let mut quote = None;
+        let mut end = None;
+        for (index, &byte) in bytes.iter().enumerate().skip(at + 1) {
+            match quote {
+                Some(open) if byte == open => quote = None,
+                Some(_) => {}
+                None if matches!(byte, b'"' | b'\'' | b'`') => quote = Some(byte),
+                None if byte == b')' => {
+                    end = Some(index);
+                    break;
+                }
+                None if byte == b'\n' => break,
+                None => {}
+            }
+        }
+        let Some(end) = end else {
+            continue;
+        };
+        let masked = out.get_or_insert_with(|| bytes.to_vec());
+        for byte in &mut masked[import..=end] {
+            *byte = b'_';
+        }
+        from = end + 1;
+    }
+    out.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The first syntax error of `source` in `lang`, `None` when it parses.
 #[must_use]
 pub fn first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
+    if matches!(lang, Lang::TypeScript | Lang::Tsx) {
+        if let Some(masked) = masked_type_imports(source) {
+            let error = raw_first_error(lang, &masked)?;
+            // Positions are the same; the excerpt shows the real text.
+            return Some(SyntaxError {
+                excerpt: excerpt(source, error.line, error.column),
+                ..error
+            });
+        }
+    }
+    raw_first_error(lang, source)
+}
+
+fn raw_first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
     let grep = lang.support().ast_grep(source);
     let root = grep.root();
     if !root.get_inner_node().has_error() {
@@ -44,7 +114,7 @@ pub fn first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
             continue;
         }
         let start = node.range().start;
-        if first.as_ref().map_or(true, |(at, _, _)| start < *at) {
+        if first.as_ref().is_none_or(|(at, _, _)| start < *at) {
             first = Some((start, missing, node.kind().into_owned()));
         }
     }
@@ -117,9 +187,32 @@ pub struct Verdict {
     pub error: Option<SyntaxError>,
 }
 
+/// Whether `path` names a JSON file that tools read as JSON with comments
+/// and trailing commas (JSONC): TypeScript's and JavaScript's project
+/// files, the editor's and the dev container's settings.
+fn jsonc_by_name(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    (name.starts_with("tsconfig") || name.starts_with("jsconfig")) && name.ends_with(".json")
+        || path
+            .components()
+            .any(|part| matches!(part.as_os_str().to_str(), Some(".vscode" | ".devcontainer")))
+}
+
+/// Whether a JSON text uses JSONC: a comment (which the grammar accepts) or
+/// a trailing comma (which it does not, so the text did not parse).
+fn jsonc_content(source: &str) -> bool {
+    let grep = Lang::Json.support().ast_grep(source);
+    let commented = grep.root().dfs().any(|node| node.kind() == "comment");
+    commented || first_error(Lang::Json, source).is_some()
+}
+
 /// The verdict on an edit of `path` that turns `before` (`None` for a new
 /// file) into `after`. A file that was already broken is never refused: the
-/// veto is about breaking it, not about where it stands.
+/// veto is about breaking it, not about where it stands. `.jsonc` files are
+/// not JSON to the tools at all (no grammar, they pass).
 #[must_use]
 pub fn verdict(path: &str, before: Option<&str>, after: &str) -> Verdict {
     let Some(lang) = Lang::from_path(std::path::Path::new(path)) else {
@@ -131,6 +224,19 @@ pub fn verdict(path: &str, before: Option<&str>, after: &str) -> Verdict {
             error: None,
         };
     };
+    // JSONC is not JSON: no strict veto on it (its project files by name,
+    // or a file that used comments or trailing commas before the edit).
+    if lang == Lang::Json
+        && (jsonc_by_name(std::path::Path::new(path)) || before.is_some_and(jsonc_content))
+    {
+        return Verdict {
+            language: Some("jsonc"),
+            parses: true,
+            parsed_before: None,
+            veto: false,
+            error: None,
+        };
+    }
     let Some(error) = first_error(lang, after) else {
         return Verdict {
             language: Some(lang.name()),

@@ -9,11 +9,12 @@ Access is bound to one folder, the working folder of the runtime that
 started this server. The runtime is spawned with a one-time ticket for that
 folder (`SUBROSA_CODE_MCP_TICKET`, with the service's address in
 `SUBROSA_CODE_MCP_URL`), which Hermes hands this server through the
-`${...}` placeholders of its `config.yaml` entry. At start the server trades
-the ticket for a token it keeps in memory (`POST /structure/claim`): the
-ticket then works for nobody, and no request names a folder. Without a
-ticket (a runtime with no working folder, a routine), or when the claim
-fails, the server offers no tool.
+`${...}` placeholders of its `config.yaml` entry. The server trades the
+ticket for a token it keeps in memory (`POST /structure/claim`); a server
+the runtime starts again claims again, the last claim wins, and a server
+whose token was revoked that way claims once more before giving up. No
+request names a folder. Without a ticket (a runtime with no working folder,
+a routine), or when the claim fails, the server offers no tool.
 
 A rewrite is never written when it is asked for: `structural_rewrite`
 returns a diff and an id, and `structural_rewrite_apply` writes it, only in
@@ -95,9 +96,11 @@ TOOLS: list = [
     {
         "name": "structural_rewrite_apply",
         "description": (
-            "Write a rewrite prepared by structural_rewrite, by its id: all its files or "
-            "none. Refused when a file changed since the preview (prepare it again), and "
-            "outside a code run. The change is then reviewed like any other edit."
+            "Write a rewrite prepared by structural_rewrite, by its id. Every file is "
+            "written or none is: refused when a file changed since the preview (prepare "
+            "it again), and outside Code mode; a write that fails halfway puts back the "
+            "files already written (only a crash of the app at that moment could leave "
+            "part of it). The change is then reviewed like any other edit."
         ),
         "inputSchema": {
             "type": "object",
@@ -168,18 +171,20 @@ def _post(url: str, path: str, body: dict, token: Optional[str], timeout: float)
 
 
 def claim() -> None:
-    """Trades the runtime's ticket for this server's token, once."""
-    url = (os.environ.pop(URL_ENV, "") or "").strip().rstrip("/")
-    ticket = (os.environ.pop(TICKET_ENV, "") or "").strip()
+    """Trades the runtime's ticket for this server's token."""
+    url = (os.environ.pop(URL_ENV, "") or _session.get("url") or "").strip().rstrip("/")
+    ticket = (os.environ.pop(TICKET_ENV, "") or _session.get("ticket") or "").strip()
+    _session.pop("token", None)
     if not url.startswith("http://127.0.0.1:") or not ticket or "${" in ticket:
         return
+    _session.update(url=url, ticket=ticket)
     try:
         status, answer = _post(url, "/structure/claim", {"ticket": ticket}, None, CLAIM_TIMEOUT_S)
     except Exception as error:  # noqa: BLE001 - no service, no tools
         print(f"subrosa_code: the code service did not answer ({error}); no tools", file=sys.stderr)
         return
     if status == 200 and isinstance(answer.get("token"), str):
-        _session.update(url=url, token=answer["token"], folder=answer.get("folder"))
+        _session.update(token=answer["token"], folder=answer.get("folder"))
     else:
         print("subrosa_code: the ticket was refused; no tools", file=sys.stderr)
 
@@ -193,6 +198,12 @@ def call(name: str, arguments: dict) -> tuple:
         return {"error": "The structural tools are not available in this session."}, True
     try:
         status, answer = _post(_session["url"], route, arguments, _session["token"], CALL_TIMEOUT_S)
+        if status == 401:
+            # Another claim of the ticket revoked this token: claim again.
+            claim()
+            if "token" not in _session:
+                return {"error": "The structural tools are not available in this session."}, True
+            status, answer = _post(_session["url"], route, arguments, _session["token"], CALL_TIMEOUT_S)
     except Exception as error:  # noqa: BLE001
         return {"error": f"The code service did not answer: {error}"}, True
     if status == 200:

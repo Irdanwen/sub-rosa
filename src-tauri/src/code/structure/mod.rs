@@ -10,22 +10,27 @@
 //! - **The `subrosa_code` MCP server** (`hermes/subrosa_code_mcp.py`) reads
 //!   and rewrites files, so its access is bound to one folder: the working
 //!   folder of the runtime it was started by. That runtime is spawned with a
-//!   one-time ticket for that folder in its environment ([`apply_env`]);
-//!   Hermes interpolates it into the server's environment
+//!   ticket for that folder in its environment ([`apply_env`]); Hermes
+//!   interpolates it into the server's environment
 //!   (`${SUBROSA_CODE_MCP_TICKET}` in `config.yaml`), and the server trades it
-//!   at its start (`POST /structure/claim`) for a token it keeps in memory.
-//!   A ticket works once and only for a few minutes, so a command of the
-//!   agent that reads it from its environment (or another runtime's, with
-//!   `ps eww`) gets nothing it can use, and a token is never in a file, an
-//!   environment or a command line. The folder of every request is the
-//!   token's, never one the request names, so a runtime jailed to one folder
-//!   cannot reach another's through the service. A runtime spawned without a
+//!   (`POST /structure/claim`) for a token it keeps in memory. A server the
+//!   runtime starts again claims again: the last claim wins, and the token
+//!   the ticket bought before is revoked. The folder of every request is the
+//!   token's, never one the request names. A runtime spawned without a
 //!   working folder gets no ticket, and its server offers no tool.
 //!
-//! The service reads and writes outside the runtime's jail, so it confines
-//! itself: plain paths under the folder, no link at any level, never `.git`,
-//! never a credential file, `.gitignore` honoured (`walk`), and a rewrite is
-//! applied only where a code run follows the folder (`search::apply`).
+//! A ticket can be read by the agent's own commands (its environment) and,
+//! with `ps eww`, by another runtime's: claiming it gives the structural
+//! tools on that runtime's folder, which reads nothing the jail does not let
+//! a runtime read already (reads are open in the jail, credential files are
+//! refused here too), and writes only inside the open step of a
+//! `structural_rewrite_apply` call of a code run of that folder
+//! (`search::apply`), which another runtime cannot open.
+//!
+//! The service reads and writes outside the runtime's jail, so every byte
+//! goes through the folder's descriptors (`walk::Folder`, `code::confined`):
+//! never through a link, never `.git`, never a credential file, `.gitignore`
+//! honoured.
 
 pub mod lang;
 pub mod mcp;
@@ -36,36 +41,33 @@ pub mod walk;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::code::timeline::RunTimeline;
 use crate::domain::types::AppError;
 
 /// The runtime's variables: the service's address and the ticket.
 pub const URL_ENV: &str = "SUBROSA_CODE_MCP_URL";
 pub const TICKET_ENV: &str = "SUBROSA_CODE_MCP_TICKET";
-/// How long a ticket waits for its server. Hermes starts its MCP servers in
-/// the background as the dashboard starts (`start_background_mcp_discovery`).
-const TICKET_TTL: Duration = Duration::from_secs(5 * 60);
-/// Most folder tokens kept: one per runtime spawned with a folder.
-const MAX_TOKENS: usize = 64;
+/// Most tickets kept: one per runtime spawned with a folder. The oldest
+/// goes first, with its token.
+const MAX_TICKETS: usize = 64;
 
 struct Ticket {
     root: PathBuf,
-    at: Instant,
-}
-
-struct Grant {
-    root: PathBuf,
+    /// The token its last claim bought.
+    token: Option<String>,
     at: Instant,
 }
 
 static TICKETS: LazyLock<Mutex<HashMap<String, Ticket>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static TOKENS: LazyLock<Mutex<HashMap<String, Grant>>> =
+/// Live tokens and their folder.
+static TOKENS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
@@ -81,48 +83,45 @@ fn random() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A one-time ticket for `folder` (canonical).
+/// A ticket for `folder` (canonical), for one runtime.
 pub fn issue_ticket(folder: &Path) -> String {
     let ticket = random();
     let mut tickets = lock(&TICKETS);
-    tickets.retain(|_, kept| kept.at.elapsed() < TICKET_TTL);
+    while tickets.len() >= MAX_TICKETS {
+        let Some(oldest) = tickets
+            .iter()
+            .min_by_key(|(_, kept)| kept.at)
+            .map(|(ticket, _)| ticket.clone())
+        else {
+            break;
+        };
+        if let Some(token) = tickets.remove(&oldest).and_then(|kept| kept.token) {
+            lock(&TOKENS).remove(&token);
+        }
+    }
     tickets.insert(
         ticket.clone(),
         Ticket {
             root: folder.to_path_buf(),
+            token: None,
             at: Instant::now(),
         },
     );
     ticket
 }
 
-/// Trades a ticket for a token, once.
+/// Trades a ticket for a token; the token an earlier claim of the same
+/// ticket bought is revoked (the last claim wins).
 fn claim(ticket: &str) -> Option<(String, PathBuf)> {
-    let root = {
-        let mut tickets = lock(&TICKETS);
-        let kept = tickets.remove(ticket)?;
-        (kept.at.elapsed() < TICKET_TTL).then_some(kept.root)?
-    };
+    let mut tickets = lock(&TICKETS);
+    let kept = tickets.get_mut(ticket)?;
     let token = random();
     let mut tokens = lock(&TOKENS);
-    while tokens.len() >= MAX_TOKENS {
-        let Some(oldest) = tokens
-            .iter()
-            .min_by_key(|(_, grant)| grant.at)
-            .map(|(token, _)| token.clone())
-        else {
-            break;
-        };
-        tokens.remove(&oldest);
+    if let Some(previous) = kept.token.replace(token.clone()) {
+        tokens.remove(&previous);
     }
-    tokens.insert(
-        token.clone(),
-        Grant {
-            root: root.clone(),
-            at: Instant::now(),
-        },
-    );
-    Some((token, root))
+    tokens.insert(token.clone(), kept.root.clone());
+    Some((token, kept.root.clone()))
 }
 
 /// The folder a bearer token was granted.
@@ -131,12 +130,26 @@ fn folder_of(authorization: Option<&str>) -> Option<PathBuf> {
     let given = authorization?.strip_prefix("Bearer ")?.as_bytes();
     let tokens = lock(&TOKENS);
     let mut found = None;
-    for (token, grant) in tokens.iter() {
+    for (token, root) in tokens.iter() {
         if bool::from(given.ct_eq(token.as_bytes())) {
-            found = Some(grant.root.clone());
+            found = Some(root.clone());
         }
     }
     found
+}
+
+/// Whether a request to `path` carries a folder token: checked on the
+/// headers, before the body is read.
+#[must_use]
+pub fn authorized(path: &str, authorization: Option<&str>) -> bool {
+    path.starts_with("/structure/") && folder_of(authorization).is_some()
+}
+
+/// The one route a request without a token may reach (its body is a
+/// ticket, read with a small bound).
+#[must_use]
+pub fn open_route(path: &str) -> bool {
+    path == "/structure/claim"
 }
 
 /// Whether the runtime spawned by `command` runs tools (the dashboard).
@@ -163,12 +176,12 @@ pub fn apply_env(command: &mut std::process::Command, working_dir: Option<&Path>
         .env(TICKET_ENV, issue_ticket(&folder));
 }
 
-/// Whether a code run of this process follows `folder`.
-fn followed(folder: &Path) -> bool {
+/// The live code run of this process that follows `folder`, if any.
+fn run_for(folder: &Path) -> Option<Arc<RunTimeline>> {
     crate::code::service::live_run_ids()
         .iter()
         .filter_map(|id| crate::code::service::run_by_id(id))
-        .any(|run| {
+        .find(|run| {
             !run.is_closed()
                 && run
                     .folder()
@@ -272,10 +285,7 @@ pub async fn route(
                     200,
                     json!({"token": token, "folder": root.to_string_lossy()}),
                 ),
-                None => (
-                    401,
-                    json!({"error": "this ticket is unknown, used or expired"}),
-                ),
+                None => (401, json!({"error": "this ticket is unknown"})),
             },
             Err(answer) => answer,
         });
@@ -305,16 +315,18 @@ pub async fn route(
     let Some(root) = folder else {
         return Some((401, json!({"error": "unauthorized"})));
     };
+    let deadline = walk::Deadline::after(walk::REQUEST_BUDGET);
     Some(match path {
         "/structure/search" => match body::<SearchBody>(raw) {
             Ok(r) => {
                 blocking(move || {
                     search::search(
-                        &root,
+                        &walk::Folder::open(&root)?,
                         &r.pattern,
                         &r.language,
                         r.path_glob.as_deref(),
                         r.max_results,
+                        deadline,
                     )
                 })
                 .await
@@ -325,11 +337,12 @@ pub async fn route(
             Ok(r) => {
                 blocking(move || {
                     search::rewrite(
-                        &root,
+                        &walk::Folder::open(&root)?,
                         &r.pattern,
                         &r.rewrite,
                         &r.language,
                         r.path_glob.as_deref(),
+                        deadline,
                     )
                 })
                 .await
@@ -337,21 +350,28 @@ pub async fn route(
             Err(answer) => answer,
         },
         "/structure/rewrite/apply" => match body::<ApplyBody>(raw) {
-            Ok(r) => blocking(move || search::apply(&root, &r.id, followed(&root))).await,
+            Ok(r) => {
+                blocking(move || {
+                    let run = run_for(&root);
+                    search::apply(&walk::Folder::open(&root)?, &r.id, run.as_ref())
+                })
+                .await
+            }
             Err(answer) => answer,
         },
         "/structure/symbols" => match body::<SymbolsBody>(raw) {
-            Ok(r) => blocking(move || symbols::symbols(&root, &r.path)).await,
+            Ok(r) => blocking(move || symbols::symbols(&walk::Folder::open(&root)?, &r.path)).await,
             Err(answer) => answer,
         },
         "/structure/find_symbol" => match body::<FindBody>(raw) {
             Ok(r) => {
                 blocking(move || {
                     symbols::find_symbol(
-                        &root,
+                        &walk::Folder::open(&root)?,
                         &r.name,
                         r.language.as_deref(),
                         r.path_glob.as_deref(),
+                        deadline,
                     )
                 })
                 .await
@@ -362,5 +382,7 @@ pub async fn route(
     })
 }
 
+#[cfg(test)]
+mod bounds_tests;
 #[cfg(test)]
 mod tests;

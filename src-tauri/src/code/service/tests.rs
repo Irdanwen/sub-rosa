@@ -650,6 +650,8 @@ fn the_unframed_mcp_tools_are_the_ones_the_scripts_declare() {
          assert not framed('mcp__june_context__search_meeting_notes')\n\
          assert framed('mcp__june_browser__browser_open_url')\n\
          assert framed('mcp__someone__write_files')\n\
+         assert not framed('mcp__subrosa_code__structural_search')\n\
+         assert framed('mcp__subrosa_code__structural_rewrite_apply')\n\
          print(json.dumps({k: list(v) for k, v in plugin.UNFRAMED_MCP.items()}))\n";
     let output = Command::new("python3")
         .arg("-c")
@@ -681,13 +683,18 @@ fn the_unframed_mcp_tools_are_the_ones_the_scripts_declare() {
         ("june_web", "june_web_mcp.py"),
         ("june_media", "june_media_mcp.py"),
         ("june_studio", "june_studio_mcp.py"),
+        ("subrosa_code", "subrosa_code_mcp.py"),
     ];
     assert_eq!(listed.len(), scripts.len());
     for (server, script) in scripts {
         let tools: std::collections::BTreeSet<String> = listed[server].iter().cloned().collect();
+        let mut expected = declared(script);
+        // The one structural tool that writes the folder stays framed.
+        if server == "subrosa_code" {
+            assert!(expected.remove("structural_rewrite_apply"));
+        }
         assert_eq!(
-            tools,
-            declared(script),
+            tools, expected,
             "{server}: review the new tool, then list it"
         );
     }
@@ -738,4 +745,75 @@ fn a_childs_turn_end_does_not_end_the_runs_turn() {
     );
     assert!(run.is_idle(std::time::Duration::ZERO));
     unregister("session-parent");
+}
+
+/// The token is checked on the headers, before any body is read: a request
+/// without one that announces a large body is answered at once, and the
+/// one route open without a token reads no more than a ticket.
+#[test]
+fn a_body_is_read_only_once_the_token_is_checked() {
+    let service = ensure_started().unwrap();
+    let answer = |head: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", service.port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        response
+    };
+    let unauthorized = answer("POST /step/begin HTTP/1.1\r\ncontent-length: 4000000\r\n\r\n");
+    assert!(unauthorized.starts_with("HTTP/1.1 401"), "{unauthorized:?}");
+    let structural = answer("POST /structure/search HTTP/1.1\r\nauthorization: Bearer nope\r\ncontent-length: 4000000\r\n\r\n");
+    assert!(structural.starts_with("HTTP/1.1 401"), "{structural:?}");
+    let claim = answer("POST /structure/claim HTTP/1.1\r\ncontent-length: 100000\r\n\r\n");
+    assert!(claim.starts_with("HTTP/1.1 413"), "{claim:?}");
+}
+
+/// Sixteen connections are served at once; the seventeenth waits for one
+/// of them to end.
+#[test]
+fn at_most_sixteen_connections_are_served_at_once() {
+    use std::time::Duration;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(super::serve(listener, Arc::new("bench-token".to_string())));
+    });
+    let mut idle: Vec<std::net::TcpStream> = (0..super::MAX_CONNECTIONS)
+        .map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut waiting = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let body = r#"{"session_id":"nobody"}"#;
+    waiting
+        .write_all(
+            format!(
+                "POST /turn/end HTTP/1.1\r\nauthorization: Bearer bench-token\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    waiting
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .unwrap();
+    let mut first = [0u8; 16];
+    assert!(
+        waiting.read(&mut first).is_err(),
+        "the seventeenth connection was served while sixteen were held"
+    );
+    drop(idle.pop());
+    waiting
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut response = String::new();
+    waiting.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
 }

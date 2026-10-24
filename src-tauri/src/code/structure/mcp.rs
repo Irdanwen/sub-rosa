@@ -7,6 +7,10 @@ pub const SERVER_NAME: &str = "subrosa_code";
 pub const SCRIPT_NAME: &str = "subrosa_code_mcp.py";
 pub const SCRIPT: &str = include_str!("../../hermes/subrosa_code_mcp.py");
 
+/// The one tool that writes, as the runtime names it: its call is framed by
+/// the plugin, and the service applies a rewrite only inside its step.
+pub const APPLY_TOOL: &str = "mcp__subrosa_code__structural_rewrite_apply";
+
 /// The tools the server offers, as the runtime names them
 /// (`mcp__<server>__<tool>`). Only `structural_rewrite_apply` writes.
 pub const TOOLS: &[&str] = &[
