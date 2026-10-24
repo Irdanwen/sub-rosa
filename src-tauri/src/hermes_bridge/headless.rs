@@ -570,11 +570,12 @@ mod tests {
         assert!(disabled.iter().any(|t| t == "browser"));
         assert_eq!(parsed["approvals"]["mode"], "manual");
         assert_eq!(parsed["display"]["busy_input_mode"], "queue");
-        assert!(parsed["plugins"]["enabled"]
-            .as_sequence()
-            .unwrap()
-            .iter()
-            .any(|p| p == "subrosa_guard"));
+        let plugins = parsed["plugins"]["enabled"].as_sequence().unwrap();
+        assert!(plugins.iter().any(|p| p == "subrosa_guard"));
+        // The code timeline's plugin, and the runtime's own checkpoints
+        // held off so the timeline is the one record (ADR-0124).
+        assert!(plugins.iter().any(|p| p == "subrosa_code"));
+        assert_eq!(parsed["checkpoints"]["enabled"], false);
         // No MCP server of the app: they read the app's database.
         assert!(parsed["mcp_servers"].as_mapping().unwrap().is_empty());
         assert!(!config.contains("june_context"));

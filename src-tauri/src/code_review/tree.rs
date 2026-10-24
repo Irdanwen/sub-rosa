@@ -125,6 +125,7 @@ impl Git<'_> {
     }
 
     /// The commit the folder is on, when it is in a repository that has one.
+    #[cfg(test)]
     pub fn head(&self) -> Option<String> {
         let inside = self.run(&["rev-parse", "--is-inside-work-tree"]).ok()?;
         if String::from_utf8_lossy(&inside).trim() != "true" {

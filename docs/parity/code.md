@@ -53,8 +53,8 @@ Competitor cells: `yes`, `partial`, `no`.
 | Diff in the conversation | yes | yes | yes | todo | C2.1 |
 | Keep or revert a file | partial | no | no | done | ADR-0090 |
 | Keep or revert a hunk | partial | no | no | todo | C2.2 |
-| Checkpoints per step and rewind | yes | yes | no | hidden | C1.1, C2.3 |
-| Undo what the shell wrote | no | yes | no | todo | C1.1, C1.2 |
+| Checkpoints per step and rewind | yes | yes | no | partial | ADR-0124 (steps and rewind recorded; the rail is C2.3) |
+| Undo what the shell wrote | no | yes | no | done | ADR-0124 |
 
 ## Safety
 

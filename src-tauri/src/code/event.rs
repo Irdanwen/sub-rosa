@@ -162,14 +162,19 @@ pub enum CodeEvent {
     /// The run's task list, whole, each time it changes.
     #[serde(rename = "todo.updated")]
     TodoUpdated { items: Vec<TodoItem> },
-    /// Reserved for the step timeline (P1): what one modifying call changed.
-    /// No adapter emits it yet.
+    /// A step of the timeline (ADR-0124): what one call changed, or what
+    /// changed between calls (by hand, or by a background process), or a
+    /// return to an earlier step.
     #[serde(rename = "step.recorded")]
     StepRecorded {
         step_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,
         files: Vec<String>,
+        /// `tool`, `background`, `hand` or `rewind`. Added within schema 1:
+        /// a consumer that does not know it ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attribution: Option<String>,
     },
     /// Cumulative metering of the run, as the operator reported it.
     #[serde(rename = "usage")]
@@ -624,6 +629,7 @@ pub(crate) mod tests {
                 step_id: "step-3".into(),
                 call_id: Some("call-2".into()),
                 files: vec!["src/db/migrations.rs".into()],
+                attribution: Some("tool".into()),
             },
             CodeEvent::Usage {
                 input_tokens: 48_210,

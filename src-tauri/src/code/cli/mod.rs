@@ -11,6 +11,7 @@ pub mod budget;
 pub mod gateway;
 mod run;
 pub mod state;
+mod timeline;
 
 use std::io::Write as _;
 
@@ -38,6 +39,12 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
             eprintln!("{message}");
             run::EXIT_USAGE
         }
+        Ok(args::Invocation::Steps(timeline_args)) => run_timeline(&timeline_args, |args, dir| {
+            Box::pin(timeline::list(args, dir))
+        }),
+        Ok(args::Invocation::Rewind(timeline_args)) => run_timeline(&timeline_args, |args, dir| {
+            Box::pin(timeline::rewind(args, dir))
+        }),
         Ok(args::Invocation::Run(run_args)) => {
             // Before the async runtime starts any thread (see `take_env_key`).
             let env_key = run::take_env_key();
@@ -52,6 +59,37 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                 }
             };
             runtime.block_on(run::run(run_args, env_key))
+        }
+    }
+}
+
+type TimelineFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + 'a>>;
+
+/// Runs `steps` or `rewind` on a small runtime of its own.
+fn run_timeline(
+    args: &args::TimelineArgs,
+    work: for<'a> fn(&'a args::TimelineArgs, &'a std::path::Path) -> TimelineFuture<'a>,
+) -> i32 {
+    let Some(data_dir) = args.data_dir.clone().or_else(default_data_dir) else {
+        eprintln!("The app's data folder cannot be found here; pass --data-dir.");
+        return run::EXIT_USAGE;
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("The async runtime could not start: {error}");
+            return run::EXIT_FAILED;
+        }
+    };
+    match runtime.block_on(work(args, &data_dir)) {
+        Ok(()) => run::EXIT_COMPLETED,
+        Err(message) => {
+            eprintln!("{message}");
+            run::EXIT_FAILED
         }
     }
 }

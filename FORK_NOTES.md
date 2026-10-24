@@ -3002,6 +3002,61 @@ privées ; l'app appelle désormais `headless::runtime_current` et
   `pnpm biome format --write src/lib/code/fixtures` : la comparaison porte sur
   le JSON, pas le texte), jamais à la main.
 
+## La timeline des étapes de code (2026-10-24, ADR-0124)
+
+Lots C1.1 et C1.2 du plan Code. Chaque appel d'outil qui peut modifier le
+dossier d'un run est une étape : le plugin `subrosa_code`
+(`src-tauri/src/hermes/subrosa_code.py`, installé et activé comme
+`subrosa_guard`) encadre l'exécution dans le middleware `tool_execution` de
+Hermes et prévient le **service de code** loopback
+(`src-tauri/src/code/service/`, `POST /step/begin` et `/step/end`, jeton dans
+l'environnement du runtime) ; l'app prend un `write-tree` dans un dépôt git
+fantôme par dossier (`src-tauri/src/code/timeline.rs` et `timeline/`, sous
+`<data>/code-timeline/`, alternates vers le dépôt de la personne) et un
+watcher `notify` attribue ce qui change entre deux appels (processus de fond
+vivant, ou fait à la main). Lignes `code_runs` et `code_run_steps`
+(migrations 082 et 083, `src-tauri/src/code/runs.rs`), commandes desktop
+`code_timeline_list` et `code_timeline_restore` (`src-tauri/src/code/commands.rs`),
+sous-commandes `subrosa-code steps` et `rewind`, événement `step.recorded`
+émis par le CLI. Le point de départ de Code mode devient l'étape 0
+(`code_review/timeline_review.rs`, addendum d'ADR-0090) ; un `review.json`
+version 1 continue sur ses copies.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge.rs` | `apply_isolated_hermes_env` appelle `crate::code::service::apply_env(cmd)` (le commentaire voisin raccourci d'une ligne : le fichier est au plafond de son cliquet) | Réappliquer |
+| `src-tauri/src/hermes_bridge/guard.rs` | `config_block` active aussi `subrosa_code` et écrit `checkpoints.enabled: false` ; `install_plugin` installe le plugin de code | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | Test du rendu : `subrosa_code` activé, checkpoints éteints | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::commands::code_timeline_list` et `code_timeline_restore` dans la liste desktop | Réappliquer |
+| `src-tauri/src/db/migrations.rs` | `082_code_runs.sql`, `083_code_run_steps.sql` | Réappliquer |
+| `src-tauri/Cargo.toml`, `Cargo.lock` | `notify` 8 (desktop, `macos_fsevent`), CC0-1.0 | Réappliquer |
+| `src-tauri/src/egress.rs`, `src-tauri/tests/egress.rs` | Commentaire sur la ligne `127.0.0.1` ; test `the_code_service_listens_on_loopback_only` | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::commands::` | Réappliquer |
+
+### Pièges
+
+- **Le middleware `tool_execution` peut envelopper un appel deux fois** (la
+  boucle de l'agent, puis `handle_function_call`) : le plugin ne compte que le
+  cadre extérieur, par `tool_call_id`.
+- **`pre_tool_call` ne borne pas une étape** : un lot parallèle passe tous ses
+  hooks avant d'exécuter, un `terminal(background=true)` et un sous-agent
+  écrivent après leur appel. D'où le middleware et le watcher.
+- **Le dépôt fantôme tourne sans la configuration de la personne**
+  (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) : pas de hook, pas
+  de filtre LFS, pas de fsmonitor. Ne pas retirer ces variables.
+- **L'index de départ est une copie de celui du dépôt** quand le dossier en est
+  la racine (le cache stat évite de tout rehacher) ; un index que git ne relit
+  pas (split, sparse) est jeté.
+- **La timeline échoue ouvert** : un service muet laisse passer l'outil et
+  le journal de Hermes le dit (« runs untracked »). Ne pas la faire échouer
+  fermé.
+- **Un fichier non suivi de plus de 10 Mio et les fichiers ignorés sont hors
+  de la timeline** : un rewind ne les touche jamais.
+- Le service est un par processus (app et CLI) : les lots suivants y ajoutent
+  leurs routes, sans en créer un second.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

@@ -6543,9 +6543,9 @@ fn apply_isolated_hermes_env(
     if let Some(hint) = environment_hint {
         cmd.env("HERMES_ENVIRONMENT_HINT", hint);
     }
-    // Every Hermes spawn goes through here (dashboard, CLI runs, gateway
-    // install) — the one chokepoint to keep Windows consoles invisible.
+    // The one chokepoint of every spawn: hidden consoles, the code service.
     crate::win_console::hide_console(cmd);
+    crate::code::service::apply_env(cmd);
 }
 
 /// Builds the Seatbelt profile, writes it to disk, and returns the path to hand

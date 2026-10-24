@@ -48,6 +48,8 @@ export type ApprovalDecision = "once" | "session" | "always" | "deny" | "answere
 export type Resolver = "user" | "policy";
 export type DiagnosticSeverity = "error" | "warning" | "info";
 export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+/** Who made a timeline step (ADR-0124). */
+export type StepAttribution = "tool" | "background" | "hand" | "rewind";
 
 /** Lines of a file, 1-based and inclusive. */
 export type LineRange = { start: number; end: number };
@@ -156,8 +158,14 @@ export type CodeEvent =
       by: Resolver;
     }
   | { type: "todo.updated"; items: TodoItem[] }
-  /** Reserved for the step timeline (P1); no adapter emits it yet. */
-  | { type: "step.recorded"; step_id: string; call_id?: string; files: string[] }
+  /** A step of the timeline (ADR-0124): one call's changes, or what changed between calls. */
+  | {
+      type: "step.recorded";
+      step_id: string;
+      call_id?: string;
+      files: string[];
+      attribution?: StepAttribution;
+    }
   | {
       type: "usage";
       input_tokens: number;
@@ -257,7 +265,12 @@ const SHAPES: Record<CodeEventType, Shape> = {
     by: req("string", ["user", "policy"]),
   },
   "todo.updated": { items: req("array") },
-  "step.recorded": { step_id: req("string"), call_id: opt("string"), files: req("array") },
+  "step.recorded": {
+    step_id: req("string"),
+    call_id: opt("string"),
+    files: req("array"),
+    attribution: opt("string"),
+  },
   usage: {
     input_tokens: req("number"),
     output_tokens: req("number"),

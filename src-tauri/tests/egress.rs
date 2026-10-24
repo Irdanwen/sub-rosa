@@ -381,3 +381,27 @@ fn the_scanner_can_see_a_host_when_there_is_one() {
     assert!(!is_declared("telemetry.example.net"));
     assert!(!not_a_destination("telemetry.example.net"));
 }
+
+/// The code service (ADR-0124) is a destination of its own runtime only: it
+/// binds loopback, drops a peer that is not loopback, and is reached at the
+/// declared `127.0.0.1` row. A listener on another address would be a new
+/// way in, so it fails here.
+#[test]
+fn the_code_service_listens_on_loopback_only() {
+    let source = std::fs::read_to_string("src/code/service/mod.rs").unwrap();
+    let source = shipping_code(&source);
+    let binds: Vec<&str> = source
+        .lines()
+        .filter(|line| line.contains("TcpListener::bind"))
+        .collect();
+    assert!(!binds.is_empty(), "the scan is looking in the wrong place");
+    assert!(
+        binds
+            .iter()
+            .all(|line| line.contains("Ipv4Addr::LOCALHOST") || line.contains("\"127.0.0.1")),
+        "{binds:?}"
+    );
+    assert!(source.contains("is_loopback()"));
+    assert!(hosts_in(&source).iter().all(|host| host == "127.0.0.1"));
+    assert!(is_declared("127.0.0.1"));
+}

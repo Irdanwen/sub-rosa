@@ -197,6 +197,8 @@ struct Ctx<'a, W: Write> {
     args: &'a RunArgs,
     data_dir: &'a Path,
     turn_running: Arc<AtomicBool>,
+    /// The step timeline of a build run (ADR-0124).
+    timeline: Option<super::timeline::CliTimeline>,
 }
 
 pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32 {
@@ -241,6 +243,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         args: &args,
         data_dir: &data_dir,
         turn_running: turn_running.clone(),
+        timeline: None,
     };
 
     let finish = tokio::select! {
@@ -259,6 +262,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         mut state,
         mut session,
         mut budget,
+        timeline,
         ..
     } = ctx;
 
@@ -284,6 +288,17 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
     }
 
+    if let Some(timeline) = timeline {
+        // After the runtime stopped: what its background processes wrote
+        // last is a step too.
+        let status = serde_json::to_value(finish.status)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "failed".to_string());
+        for event in timeline.finish(&status, round_usd(state.spent_usd)).await {
+            out.emit(event);
+        }
+    }
     if let Some(reason) = finish.reason.as_deref() {
         eprintln!("{reason}");
     }
@@ -472,6 +487,14 @@ async fn drive<W: Write>(
     if let Err(error) = state::save(data_dir, &mut ctx.state) {
         return Finish::failed(format!("The run's state could not be saved: {error}"));
     }
+    let mut timeline_error = None;
+    if ctx.state.mode == RunMode::Build {
+        let spent = ctx.budget.spent_usd(cache_stats::snapshot());
+        match super::timeline::attach(data_dir, &ctx.state, &dir, spent).await {
+            Ok(timeline) => ctx.timeline = Some(timeline),
+            Err(error) => timeline_error = Some(error),
+        }
+    }
     ctx.out.emit(CodeEvent::RunStarted {
         engine: Engine::Hermes,
         model: ctx.state.model.clone(),
@@ -483,6 +506,14 @@ async fn drive<W: Write>(
         sandboxed,
         session_id: ctx.state.hermes_session_id.clone(),
     });
+    if let Some(error) = timeline_error {
+        // The timeline fails open: the run goes on without its steps.
+        ctx.out.emit(CodeEvent::Error {
+            message: format!("The step timeline is not available: {}", error.message),
+            code: Some(error.code),
+            recoverable: true,
+        });
+    }
 
     ctx.adapter.watch_session(runtime_session.clone());
     ctx.state.turns += 1;
@@ -551,6 +582,10 @@ async fn drive<W: Write>(
                     }
                 }
                 for event in ctx.adapter.adapt(&frame) {
+                    let event = match &ctx.timeline {
+                        Some(timeline) => timeline.decorate(event),
+                        None => event,
+                    };
                     match &event {
                         CodeEvent::TurnFinished { status, .. } => last_turn_status = *status,
                         CodeEvent::Error { message, recoverable: false, .. } => {
@@ -579,6 +614,12 @@ async fn drive<W: Write>(
                             decision,
                             by: Resolver::Policy,
                         });
+                    }
+                }
+                if let Some(timeline) = ctx.timeline.as_mut() {
+                    let spent = ctx.budget.spent_usd(cache_stats::snapshot());
+                    for event in timeline.flush(spent).await {
+                        ctx.out.emit(event);
                     }
                 }
             }

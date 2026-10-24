@@ -22,7 +22,7 @@ const MAX_COPY_BYTES: u64 = 2 * 1024 * 1024;
 /// All copies of one review together.
 const MAX_STORE_BYTES: u64 = 256 * 1024 * 1024;
 /// Files listed in one review. Past this the list says it was cut.
-const MAX_CHANGES: usize = 300;
+pub(super) const MAX_CHANGES: usize = 300;
 /// A diff longer than this is cut, and says so.
 const MAX_DIFF_CHARS: usize = 200_000;
 
@@ -146,7 +146,10 @@ fn entry_for(store: &Path, review: &mut Review, current: Option<&[u8]>) -> Resul
 }
 
 /// Starts following `folder` (already validated by the caller). Starting
-/// again on the same folder keeps the review as it is.
+/// again on the same folder keeps the review as it is. Since the timeline
+/// (ADR-0124) a new review starts there instead; this one stays to make the
+/// version 1 records the tests read.
+#[cfg(test)]
 pub(super) fn start(store: &Path, folder: &Path) -> Result<Review, AppError> {
     if let Some(review) = load(store)? {
         if review.folder == folder {
@@ -258,13 +261,26 @@ fn change_of(store: &Path, review: &Review, name: &str) -> Result<Option<FileCha
         (_, None) => ChangeStatus::Deleted,
         _ => ChangeStatus::Modified,
     };
-    let revertible = !matches!(start, Start::Uncopied(_));
+    let uncopied = matches!(start, Start::Uncopied(_));
     let old: &[u8] = match &start {
         Start::Content(bytes) => bytes,
         _ => &[],
     };
     let new: &[u8] = current.as_deref().unwrap_or_default();
-    let binary = matches!(start, Start::Uncopied(_)) || !is_text(old) || !is_text(new);
+    Ok(Some(describe(name, status, old, new, !uncopied)))
+}
+
+/// A change as the review lists it: its unified diff (unless one side is
+/// binary or was not kept) and its counts. Shared with the timeline's review
+/// (`timeline_review.rs`).
+pub(super) fn describe(
+    name: &str,
+    status: ChangeStatus,
+    old: &[u8],
+    new: &[u8],
+    revertible: bool,
+) -> FileChange {
+    let binary = !revertible || !is_text(old) || !is_text(new);
     let mut change = FileChange {
         path: name.to_string(),
         status,
@@ -307,7 +323,7 @@ fn change_of(store: &Path, review: &Review, name: &str) -> Result<Option<FileCha
             text
         });
     }
-    Ok(Some(change))
+    change
 }
 
 /// What changed since the start, file by file, and whether the list was cut.
@@ -329,6 +345,10 @@ pub(super) fn changes(store: &Path, review: &Review) -> Result<(Vec<FileChange>,
 /// The file's place in the folder, proven to stay inside it: a plain
 /// relative name, no `.git`, and no link on the way that leads out.
 fn place(review: &Review, name: &str) -> Result<PathBuf, AppError> {
+    place_in(&review.folder, name)
+}
+
+pub(super) fn place_in(folder: &Path, name: &str) -> Result<PathBuf, AppError> {
     let refused = || {
         AppError::new(
             "code_review_path_refused",
@@ -340,8 +360,8 @@ fn place(review: &Review, name: &str) -> Result<PathBuf, AppError> {
         return Err(refused());
     }
     crate::path_confinement::confine_new(
-        std::slice::from_ref(&review.folder),
-        &review.folder.join(&relative),
+        std::slice::from_ref(&folder.to_path_buf()),
+        &folder.join(&relative),
         "code_review_path_refused",
         "This file is not one this chat changed in its working folder.",
     )
@@ -360,7 +380,7 @@ pub(super) fn keep(store: &Path, review: &mut Review, name: &str) -> Result<(), 
     save(store, review)
 }
 
-fn not_changed() -> AppError {
+pub(super) fn not_changed() -> AppError {
     AppError::new(
         "code_review_not_changed",
         "This file has not changed since Code mode started.",

@@ -154,3 +154,36 @@ The consequences above left three gaps; they are closed here.
   the message reaches the agent, and the first message carries the Code mode
   block. A start the app refuses leaves the session bar's Code button off,
   with the reason.
+
+## Addendum 2026-10-24: the start is step 0 of the code timeline
+
+Code mode's start is now the first step of a code run on the step timeline
+([ADR-0124](0124-the-code-timeline-observes-and-attributes-every-write-it-never-intercepts.md)).
+Turning the mode on creates a run (a `code_runs` row), snapshots the folder
+into the run's shadow git store under the app's data folder, and records that
+tree as step 0 and as the review's start. The commands (`code_review_start`,
+`_status`, `_changes`, `_keep`, `_revert`, `_stop`) and their meaning are
+unchanged:
+
+- **What is compared.** The start tree against a snapshot of the folder now.
+  In a repository the start holds the uncommitted work and the untracked
+  files, ignored files left out, exactly what the start recorded before; a
+  commit the agent makes still hides nothing. Outside a repository the store
+  leaves out the same rebuilt folders as before.
+- **No copy, no limit.** Nothing is copied file by file, so the 20,000-file
+  limit of a folder without git is gone, and a large tracked file is
+  revertible like any other. The one thing not followed is an untracked file
+  over the timeline's 10 MiB threshold: it is neither listed nor reverted.
+- **Keep** writes the file's current entry into the start (a new tree, pinned
+  in the store); **revert** puts the start's entry back on disk, still only
+  for a file listed as changed, by a plain relative name, confined to the
+  folder.
+- **The person's repository is not written.** The store borrows its objects
+  through alternates and runs git without the person's configuration; the
+  rejected "temporary git index" alternative above is not what this is: no
+  object, index or clean filter of theirs is touched.
+- **Records from before** (`review.json` version 1) keep working on their
+  copies until the mode is turned off; the next start is a timeline one.
+- While the chat is open the app follows its run (the code service of
+  ADR-0124), so the steps of every tool call are recorded under the same run;
+  turning the mode off marks the run stopped and keeps its steps.

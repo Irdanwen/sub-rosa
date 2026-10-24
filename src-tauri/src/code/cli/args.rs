@@ -12,9 +12,13 @@ pub const MAX_BUDGET_USD: f64 = 100.0;
 pub const USAGE: &str = "\
 Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
+       subrosa-code steps <run_id> [--data-dir <folder>]
+       subrosa-code rewind <run_id> --step <n> [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
-JSON lines on stdout (docs/code-cli.md).
+JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
+JSON line per step; `rewind` returns the folder to a step, except the files
+changed by hand since.
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -36,8 +40,69 @@ Options:
 #[derive(Clone, Debug, PartialEq)]
 pub enum Invocation {
     Run(RunArgs),
+    Steps(TimelineArgs),
+    Rewind(TimelineArgs),
     Help,
     Version,
+}
+
+/// `steps` and `rewind`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelineArgs {
+    pub run_id: String,
+    pub step: Option<u32>,
+    pub data_dir: Option<PathBuf>,
+}
+
+fn parse_timeline<I: Iterator<Item = String>>(
+    mut args: I,
+    command: &str,
+) -> Result<TimelineArgs, String> {
+    let run_id = parse_run_id(
+        &args
+            .next()
+            .ok_or_else(|| format!("`{command}` needs a run id."))?,
+    )?;
+    let mut step = None;
+    let mut data_dir = None;
+    while let Some(flag) = args.next() {
+        let (name, inline) = match flag.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => {
+                (name.to_string(), Some(value.to_string()))
+            }
+            _ => (flag.clone(), None),
+        };
+        let mut value = || -> Result<String, String> {
+            inline
+                .clone()
+                .or_else(|| args.next())
+                .ok_or_else(|| format!("`{name}` needs a value."))
+        };
+        match name.as_str() {
+            "--step" if command == "rewind" => {
+                let raw = value()?;
+                let n = raw
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("`--step` is a step number, not `{raw}`."))?;
+                set_once(&mut step, n, &name)?;
+            }
+            "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            other => {
+                return Err(format!(
+                    "Unknown option `{other}`. Try `subrosa-code --help`."
+                ))
+            }
+        }
+    }
+    if command == "rewind" && step.is_none() {
+        return Err("`rewind` needs `--step <n>`.".into());
+    }
+    Ok(TimelineArgs {
+        run_id,
+        step,
+        data_dir,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +136,8 @@ where
         None | Some("-h" | "--help" | "help") => return Ok(Invocation::Help),
         Some("-V" | "--version") => return Ok(Invocation::Version),
         Some("run") => {}
+        Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
+        Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
         Some(other) => {
             return Err(format!(
                 "Unknown command `{other}`. Try `subrosa-code --help`."
@@ -230,6 +297,30 @@ pub fn parse_run_id(raw: &str) -> Result<String, String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_timeline_subcommands_take_a_run_and_a_step() {
+        assert_eq!(
+            parse(["steps", "run_1"]).unwrap(),
+            Invocation::Steps(TimelineArgs {
+                run_id: "run_1".into(),
+                step: None,
+                data_dir: None,
+            })
+        );
+        assert_eq!(
+            parse(["rewind", "run_1", "--step", "2", "--data-dir=/d"]).unwrap(),
+            Invocation::Rewind(TimelineArgs {
+                run_id: "run_1".into(),
+                step: Some(2),
+                data_dir: Some(PathBuf::from("/d")),
+            })
+        );
+        assert!(parse(["rewind", "run_1"]).is_err());
+        assert!(parse(["rewind", "../x", "--step", "1"]).is_err());
+        assert!(parse(["steps", "run_1", "--step", "1"]).is_err());
+        assert!(parse(["rewind", "run_1", "--step", "-1"]).is_err());
+    }
 
     fn run(args: &[&str]) -> Result<RunArgs, String> {
         match parse(std::iter::once("run").chain(args.iter().copied()))? {

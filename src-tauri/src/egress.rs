@@ -51,6 +51,8 @@ const fn host(host: &'static str, reach: Reach, reason: &'static str) -> EgressH
 /// The whole list. Ordered as the screen reads it: what happens without you,
 /// then what happens because of you.
 pub const DECLARED_EGRESS: &[EgressHost] = &[
+    // Also where the code service listens for the agent runtime's plugin
+    // (ADR-0124, `code::service`), bound to loopback only.
     host(
         "127.0.0.1",
         Reach::Always,
