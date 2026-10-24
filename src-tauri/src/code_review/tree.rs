@@ -106,6 +106,8 @@ pub(super) fn walk(folder: &Path, limit: usize) -> Result<BTreeSet<String>, AppE
 /// configuration names ever runs (the agent can write `.git/config`).
 pub(super) struct Git<'a> {
     pub folder: &'a Path,
+    /// The app's data folder, where a view is made (outside the jail).
+    pub data: &'a Path,
 }
 
 impl Git<'_> {
@@ -114,8 +116,16 @@ impl Git<'_> {
         // filter: they run in a view that defines none (`repo_git::View`).
         let filtering = matches!(args.first(), Some(&("diff" | "cat-file")));
         let view = filtering
-            .then(|| crate::code::repo_git::View::open(self.folder, true))
+            .then(|| crate::code::repo_git::View::open(self.folder, true, self.data))
             .flatten();
+        // Never into a submodule: its own configuration would be read.
+        let args: Vec<&str> = if args.first() == Some(&"diff") {
+            let mut with = vec!["diff", "--ignore-submodules=all"];
+            with.extend(&args[1..]);
+            with
+        } else {
+            args.to_vec()
+        };
         let mut command = match &view {
             Some(view) => view.command(),
             None if filtering => {
@@ -127,7 +137,7 @@ impl Git<'_> {
             None => crate::code::repo_git::command(self.folder),
         };
         let output = command
-            .args(args)
+            .args(&args)
             .output()
             .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
         if !output.status.success() {

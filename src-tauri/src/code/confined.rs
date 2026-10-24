@@ -49,6 +49,54 @@ impl From<std::io::Error> for Refusal {
     }
 }
 
+/// The mode a written file takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Whatever the file in place has, exactly (a `.env` at 0600 stays so);
+    /// a new file is 0666 less the umask.
+    Keep,
+    /// The file in place's mode with its execute bits set (where it can be
+    /// read) or cleared; a new file is 0777, or 0666, less the umask. Only
+    /// the execute bit comes from a tree, as git records nothing else.
+    Executable(bool),
+}
+
+impl Mode {
+    /// The mode for a file whose current mode is `current` (`None`: new).
+    #[must_use]
+    pub fn resolve(self, current: Option<u32>) -> Option<u32> {
+        let current = current?;
+        Some(match self {
+            Self::Keep => current,
+            Self::Executable(true) if current & 0o111 == 0 => current | ((current & 0o444) >> 2),
+            Self::Executable(true) => current,
+            Self::Executable(false) => current & !0o111,
+        })
+    }
+
+    /// The mode a new file is created with, before the umask.
+    #[must_use]
+    pub fn create(self) -> u32 {
+        match self {
+            Self::Executable(true) => 0o777,
+            _ => 0o666,
+        }
+    }
+}
+
+/// A temporary name beside `last`, at most 255 bytes: the original name is
+/// cut (on a character boundary) to make room for the random part.
+fn temporary_name(last: &str) -> String {
+    const MAX: usize = 255;
+    let suffix = format!(".subrosa-{}", random_suffix());
+    let room = MAX - 1 - suffix.len();
+    let mut cut = last.len().min(room);
+    while !last.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!(".{}{suffix}", &last[..cut])
+}
+
 /// What a name inside the root is, without following it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -89,7 +137,7 @@ mod unix {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
-    use super::{components, random_suffix, Kind, Refusal};
+    use super::{components, temporary_name, Kind, Mode, Refusal};
 
     fn last_error() -> std::io::Error {
         std::io::Error::last_os_error()
@@ -115,6 +163,25 @@ mod unix {
         }
         // SAFETY: fd is a fresh descriptor nobody else owns.
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// The permission bits of a regular file at `name` (not followed), if
+    /// that is what is there.
+    fn file_mode_at(dir: &OwnedFd, name: &CStr) -> Option<u32> {
+        // SAFETY: fstatat into a zeroed stat buffer we own, not following
+        // a link.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        let result = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        (result == 0 && stat.st_mode & libc::S_IFMT == libc::S_IFREG)
+            .then(|| u32::from(stat.st_mode) & 0o7777)
     }
 
     fn kind_at(dir: &OwnedFd, name: &CStr) -> std::io::Result<Kind> {
@@ -255,12 +322,15 @@ mod unix {
             }
         }
 
-        /// Puts `bytes` at `name` (mode `mode`), replacing whatever entry is
-        /// there that is not a folder (a link is replaced, not followed).
-        pub fn write_file(&self, name: &str, bytes: &[u8], mode: u32) -> Result<(), Refusal> {
-            self.put(name, |parent, temporary| {
+        /// Puts `bytes` at `name`, replacing whatever entry is there that is
+        /// not a folder (a link is replaced, not followed), with the mode
+        /// `mode` resolves from the file in place.
+        pub fn write_file(&self, name: &str, bytes: &[u8], mode: Mode) -> Result<(), Refusal> {
+            self.put(name, |parent, last, temporary| {
+                let current = file_mode_at(parent, last);
                 // SAFETY: openat creating a new file under a name nobody
-                // else has (O_EXCL), never through a link (O_NOFOLLOW).
+                // else has (O_EXCL), never through a link (O_NOFOLLOW); the
+                // kernel applies the umask to the mode.
                 let fd = unsafe {
                     libc::openat(
                         parent.as_raw_fd(),
@@ -270,7 +340,7 @@ mod unix {
                             | libc::O_EXCL
                             | libc::O_NOFOLLOW
                             | libc::O_CLOEXEC,
-                        libc::c_uint::from(0o600u16),
+                        libc::c_uint::from(u16::try_from(mode.create()).unwrap_or(0o666)),
                     )
                 };
                 if fd < 0 {
@@ -279,11 +349,12 @@ mod unix {
                 // SAFETY: fd is a fresh descriptor nobody else owns.
                 let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
                 file.write_all(bytes)?;
-                // SAFETY: fchmod on the descriptor of the file just made.
-                #[allow(clippy::cast_possible_truncation)]
-                let mode = mode as libc::mode_t;
-                if unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0 {
-                    return Err(last_error());
+                if let Some(exact) = mode.resolve(current) {
+                    let exact = libc::mode_t::try_from(exact).unwrap_or(0o644);
+                    // SAFETY: fchmod on the descriptor of the file just made.
+                    if unsafe { libc::fchmod(file.as_raw_fd(), exact) } != 0 {
+                        return Err(last_error());
+                    }
                 }
                 Ok(())
             })
@@ -292,7 +363,7 @@ mod unix {
         /// Puts a symbolic link to `target` at `name`.
         pub fn write_link(&self, name: &str, target: &OsStr) -> Result<(), Refusal> {
             let target = CString::new(target.as_bytes()).map_err(|_| Refusal::NotInside)?;
-            self.put(name, |parent, temporary| {
+            self.put(name, |parent, _, temporary| {
                 // SAFETY: symlinkat into a descriptor we own.
                 if unsafe {
                     libc::symlinkat(target.as_ptr(), parent.as_raw_fd(), temporary.as_ptr())
@@ -307,7 +378,7 @@ mod unix {
         fn put(
             &self,
             name: &str,
-            make: impl FnOnce(&OwnedFd, &CStr) -> std::io::Result<()>,
+            make: impl FnOnce(&OwnedFd, &CStr, &CStr) -> std::io::Result<()>,
         ) -> Result<(), Refusal> {
             let Some(Walked { parent, last, .. }) = self.walk(name, true)? else {
                 return Err(Refusal::NotInside);
@@ -315,12 +386,8 @@ mod unix {
             if kind_at(&parent, &last)? == Kind::Folder {
                 return Err(Refusal::FolderInTheWay);
             }
-            let temporary = cstring(&format!(
-                ".{}.subrosa-{}",
-                last.to_string_lossy(),
-                random_suffix()
-            ))?;
-            if let Err(error) = make(&parent, &temporary) {
+            let temporary = cstring(&temporary_name(&last.to_string_lossy()))?;
+            if let Err(error) = make(&parent, &last, &temporary) {
                 let _ = unlink_at(&parent, &temporary, false);
                 return Err(error.into());
             }
@@ -481,7 +548,7 @@ mod portable {
     use std::fs::File;
     use std::path::{Path, PathBuf};
 
-    use super::{components, random_suffix, Kind, Refusal};
+    use super::{components, temporary_name, Kind, Mode, Refusal};
 
     pub struct Root {
         path: PathBuf,
@@ -534,12 +601,16 @@ mod portable {
                 .map_or(Kind::Missing, |path| kind_of(&path)))
         }
 
-        pub fn write_file(&self, name: &str, bytes: &[u8], _mode: u32) -> Result<(), Refusal> {
+        pub fn write_file(&self, name: &str, bytes: &[u8], _mode: Mode) -> Result<(), Refusal> {
             let path = self.place(name, true)?.ok_or(Refusal::NotInside)?;
             if kind_of(&path) == Kind::Folder {
                 return Err(Refusal::FolderInTheWay);
             }
-            let temporary = path.with_file_name(format!(".subrosa-{}", random_suffix()));
+            let last = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let temporary = path.with_file_name(temporary_name(&last));
             std::fs::write(&temporary, bytes)?;
             let _ = std::fs::remove_file(&path);
             std::fs::rename(&temporary, &path)?;
@@ -549,7 +620,7 @@ mod portable {
         pub fn write_link(&self, name: &str, target: &OsStr) -> Result<(), Refusal> {
             // No links to make here: the target's text is written instead,
             // as git does without symlink support.
-            self.write_file(name, target.to_string_lossy().as_bytes(), 0o644)
+            self.write_file(name, target.to_string_lossy().as_bytes(), Mode::Keep)
         }
 
         pub fn remove(&self, name: &str) -> Result<bool, Refusal> {
@@ -621,6 +692,52 @@ pub fn path_of(root: &Path, name: &str) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// A file's mode is the one in place (a `.env` at 0600 stays 0600); a
+    /// tree only says whether it is executable.
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_keeps_the_mode_in_place_and_only_the_execute_bit_moves() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let mode = |name: &str| {
+            std::fs::metadata(folder.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        std::fs::write(folder.join(".env"), "A=1\n").unwrap();
+        std::fs::set_permissions(folder.join(".env"), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        std::fs::write(folder.join("run.sh"), "x\n").unwrap();
+        std::fs::set_permissions(
+            folder.join("run.sh"),
+            std::fs::Permissions::from_mode(0o750),
+        )
+        .unwrap();
+        let root = Root::open(&folder).unwrap();
+        root.write_file(".env", b"A=2\n", Mode::Executable(false))
+            .unwrap();
+        assert_eq!(mode(".env"), 0o600);
+        root.write_file(".env", b"A=3\n", Mode::Keep).unwrap();
+        assert_eq!(mode(".env"), 0o600);
+        root.write_file("run.sh", b"y\n", Mode::Keep).unwrap();
+        assert_eq!(mode("run.sh"), 0o750);
+        root.write_file("run.sh", b"z\n", Mode::Executable(false))
+            .unwrap();
+        assert_eq!(mode("run.sh"), 0o640);
+        root.write_file("run.sh", b"w\n", Mode::Executable(true))
+            .unwrap();
+        assert_eq!(mode("run.sh"), 0o750);
+        // New files follow the umask, never a fixed mode.
+        root.write_file("new.txt", b"n\n", Mode::Keep).unwrap();
+        root.write_file("new.sh", b"n\n", Mode::Executable(true))
+            .unwrap();
+        assert_eq!(mode("new.txt") & 0o111, 0);
+        assert_eq!(mode("new.sh") & 0o100, 0o100);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_on_the_way_or_at_the_name_is_never_followed() {
@@ -636,7 +753,7 @@ mod tests {
         symlink(outside.join("secret"), folder.join("link")).unwrap();
         let root = Root::open(&folder).unwrap();
         assert!(matches!(
-            root.write_file("out/secret", b"x", 0o644),
+            root.write_file("out/secret", b"x", Mode::Keep),
             Err(Refusal::LinkOnTheWay)
         ));
         assert!(matches!(
@@ -644,7 +761,7 @@ mod tests {
             Err(Refusal::LinkOnTheWay)
         ));
         // At the name itself, the link is replaced, not written through.
-        root.write_file("link", b"inside\n", 0o644).unwrap();
+        root.write_file("link", b"inside\n", Mode::Keep).unwrap();
         assert_eq!(
             std::fs::read_to_string(outside.join("secret")).unwrap(),
             "outside\n"
@@ -656,13 +773,14 @@ mod tests {
         assert_eq!(root.kind("link").unwrap(), Kind::File);
         // A predictable temporary planted as a link is not used.
         symlink(outside.join("secret"), folder.join("real/.a.subrosa-step")).unwrap();
-        root.write_file("real/a", b"a\n", 0o644).unwrap();
+        root.write_file("real/a", b"a\n", Mode::Keep).unwrap();
         assert_eq!(
             std::fs::read_to_string(outside.join("secret")).unwrap(),
             "outside\n"
         );
         // Missing folders are made; emptied ones go with the removal.
-        root.write_file("new/deep/b", b"b\n", 0o755).unwrap();
+        root.write_file("new/deep/b", b"b\n", Mode::Executable(true))
+            .unwrap();
         assert!(root.remove("new/deep/b").unwrap());
         assert!(!folder.join("new").exists());
         assert!(root.remove("link").unwrap());
@@ -671,8 +789,15 @@ mod tests {
             "outside\n"
         );
         assert!(!root.remove("missing/x").unwrap());
+        // A name as long as a name can be still gets its temporary.
+        let long = "n".repeat(250);
+        root.write_file(&long, b"long\n", Mode::Keep).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join(&long)).unwrap(),
+            "long\n"
+        );
         assert!(matches!(
-            root.write_file("../x", b"x", 0o644),
+            root.write_file("../x", b"x", Mode::Keep),
             Err(Refusal::NotInside)
         ));
     }

@@ -716,8 +716,13 @@ impl Store {
         let written = if entry.mode == "120000" {
             root.write_link(name, &os_str_of(&bytes))
         } else {
-            let mode = if entry.mode == "100755" { 0o755 } else { 0o644 };
-            root.write_file(name, &bytes, mode)
+            // Only the execute bit is git's to say; the rest of the mode
+            // (a `.env` at 0600) is the file's in place.
+            root.write_file(
+                name,
+                &bytes,
+                crate::code::confined::Mode::Executable(entry.mode == "100755"),
+            )
         };
         written.map(|()| true).map_err(failed)
     }

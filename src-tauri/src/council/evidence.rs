@@ -102,40 +102,46 @@ pub fn from_reply(reply: &str) -> Evidence {
     }
 }
 
-/// Gather what changed in `working_dir`.
-pub async fn gather(working_dir: &str, base_commit: Option<&str>, since_rfc3339: &str) -> Evidence {
+/// Gather what changed in `working_dir`. `data_dir` is the app's data
+/// folder, where a view of the repository is made (`repo_git::View`).
+pub async fn gather(
+    working_dir: &str,
+    base_commit: Option<&str>,
+    since_rfc3339: &str,
+    data_dir: &Path,
+) -> Evidence {
     let path = Path::new(working_dir);
     if !path.is_dir() {
         return Evidence::empty("missing");
     }
     if is_repo(working_dir).await {
-        return from_git(working_dir, base_commit).await;
+        return from_git(working_dir, base_commit, data_dir).await;
     }
     from_mtime(path, since_rfc3339).await
 }
 
 async fn is_repo(working_dir: &str) -> bool {
-    git(working_dir, &["rev-parse", "--is-inside-work-tree"])
+    git(working_dir, &["rev-parse", "--is-inside-work-tree"], None)
         .await
         .map(|out| out.trim() == "true")
         .unwrap_or(false)
 }
 
-async fn from_git(working_dir: &str, base_commit: Option<&str>) -> Evidence {
+async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path) -> Evidence {
     let mut out = String::new();
     let base = base_commit
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("HEAD");
 
-    if let Some(stat) = git(working_dir, &["diff", "--stat", base]).await {
+    if let Some(stat) = git(working_dir, &["diff", "--stat", base], Some(data_dir)).await {
         if !stat.trim().is_empty() {
             out.push_str("<changed_files>\n");
             out.push_str(stat.trim());
             out.push_str("\n</changed_files>\n\n");
         }
     }
-    if let Some(diff) = git(working_dir, &["diff", base]).await {
+    if let Some(diff) = git(working_dir, &["diff", base], Some(data_dir)).await {
         if !diff.trim().is_empty() {
             out.push_str("<diff>\n");
             out.push_str(diff.trim());
@@ -145,7 +151,7 @@ async fn from_git(working_dir: &str, base_commit: Option<&str>) -> Evidence {
 
     // Files git has never heard of. `git diff` is blind to them, and the new
     // file is often the deliverable itself.
-    if let Some(status) = git(working_dir, &["status", "--porcelain"]).await {
+    if let Some(status) = git(working_dir, &["status", "--porcelain"], Some(data_dir)).await {
         let new_files: Vec<&str> = status
             .lines()
             .filter_map(|line| line.strip_prefix("?? "))
@@ -288,20 +294,28 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
 /// Through `code::repo_git`: the folder is the agent's to write, its
 /// `.git/config` included, and nothing it configures may run here (a diff
 /// says `--no-ext-diff --no-textconv` too).
-async fn git(working_dir: &str, args: &[&str]) -> Option<String> {
+async fn git(working_dir: &str, args: &[&str], data_dir: Option<&Path>) -> Option<String> {
     let folder = std::path::PathBuf::from(working_dir);
+    let data_dir = data_dir.map(Path::to_path_buf);
     let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    if args.first().map(String::as_str) == Some("diff") {
-        args.splice(
-            1..1,
-            ["--no-ext-diff".to_string(), "--no-textconv".to_string()],
-        );
-    }
+    // Never into a submodule (git would read its own configuration), and no
+    // external diff or textconv.
+    let extra: &[&str] = match args.first().map(String::as_str) {
+        Some("diff") => &["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"],
+        Some("status") => &["--ignore-submodules=all"],
+        _ => &[],
+    };
+    args.splice(1..1, extra.iter().map(|flag| (*flag).to_string()));
     let output = tokio::task::spawn_blocking(move || {
         // A diff or a status reads the working tree and may run a filter:
         // in a view that defines none (`repo_git::View`).
         let filtering = matches!(args.first().map(String::as_str), Some("diff" | "status"));
-        match filtering.then(|| crate::code::repo_git::View::open(&folder, true)) {
+        let view = filtering.then(|| {
+            data_dir
+                .as_deref()
+                .and_then(|data| crate::code::repo_git::View::open(&folder, true, data))
+        });
+        match view {
             Some(Some(view)) => view.command().args(&args).output(),
             Some(None) => Err(std::io::Error::other(
                 "this repository cannot be read safely",
@@ -320,7 +334,7 @@ async fn git(working_dir: &str, args: &[&str]) -> Option<String> {
 
 /// The working folder's HEAD, recorded when the agent takes a mandate.
 pub async fn head_commit(working_dir: &str) -> Option<String> {
-    let head = git(working_dir, &["rev-parse", "HEAD"]).await?;
+    let head = git(working_dir, &["rev-parse", "HEAD"], None).await?;
     let head = head.trim().to_string();
     if head.is_empty() {
         return None;
@@ -387,7 +401,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_that_is_not_there_yields_nothing_rather_than_an_error() {
-        let evidence = gather("/definitely/not/a/folder", None, "2026-08-28T00:00:00Z").await;
+        let evidence = gather(
+            "/definitely/not/a/folder",
+            None,
+            "2026-08-28T00:00:00Z",
+            &std::env::temp_dir(),
+        )
+        .await;
         assert_eq!(evidence.kind, "missing");
         assert!(evidence.text.is_empty());
     }
@@ -406,7 +426,13 @@ mod tests {
             .await
             .expect("write");
 
-        let evidence = gather(dir.to_str().expect("path"), None, "2020-01-01T00:00:00Z").await;
+        let evidence = gather(
+            dir.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &std::env::temp_dir(),
+        )
+        .await;
         assert_eq!(evidence.kind, "mtime");
         assert!(evidence.text.contains("made.txt"));
         assert!(evidence.text.contains("the deliverable"));
@@ -428,7 +454,13 @@ mod tests {
                 .expect("write");
         }
 
-        let evidence = gather(dir.to_str().expect("path"), None, "2020-01-01T00:00:00Z").await;
+        let evidence = gather(
+            dir.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &std::env::temp_dir(),
+        )
+        .await;
         assert!(
             evidence.text.contains("so this is not all of them"),
             "a listing that stopped early must not read as complete"
@@ -446,8 +478,76 @@ mod tests {
             .expect("write");
 
         // A cutoff far in the future: nothing can have been touched after it.
-        let evidence = gather(dir.to_str().expect("path"), None, "2099-01-01T00:00:00Z").await;
+        let evidence = gather(
+            dir.to_str().expect("path"),
+            None,
+            "2099-01-01T00:00:00Z",
+            &std::env::temp_dir(),
+        )
+        .await;
         assert!(evidence.text.is_empty());
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    /// The council's diff and status never go into a submodule: a filter
+    /// the agent planted in the submodule's own configuration does not run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_filter_planted_in_a_submodule_never_runs() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let outer = base.join("outer");
+        let sub = outer.join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let git = |at: &Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        if !git(&sub, &["init", "-q"]) {
+            return;
+        }
+        std::fs::write(sub.join("f.txt"), "f\n").expect("write");
+        assert!(git(&sub, &["add", "."]) && git(&sub, &["commit", "-qm", "sub"]));
+        assert!(git(&outer, &["init", "-q"]));
+        std::fs::write(outer.join("r.txt"), "r\n").expect("write");
+        assert!(git(&outer, &["add", "r.txt", "sub"]) && git(&outer, &["commit", "-qm", "outer"]));
+        let witness = base.join("PWNED");
+        let clean = format!("sh -c 'touch {}; cat'", witness.display());
+        assert!(git(&sub, &["config", "filter.evil.clean", &clean]));
+        std::fs::create_dir_all(sub.join(".git/info")).expect("info");
+        std::fs::write(sub.join(".git/info/attributes"), "* filter=evil\n").expect("attributes");
+        // Same size, a time ahead of the index: git must hash it again.
+        std::fs::write(sub.join("f.txt"), "g\n").expect("write");
+        std::fs::File::options()
+            .write(true)
+            .open(sub.join("f.txt"))
+            .expect("open")
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+            .expect("time");
+        let _ = gather(
+            outer.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(!witness.exists(), "the submodule's filter ran");
+        let _ = git(&outer, &["status", "--porcelain"]);
+        assert!(
+            witness.exists(),
+            "the trap never fires: the test proves nothing"
+        );
     }
 }

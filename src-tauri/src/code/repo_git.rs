@@ -27,8 +27,10 @@
 //! store, which takes only the person's global ignore file, read here once,
 //! [`global_excludes`]).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 
 /// The settings that start a program, neutralized in the command's scope.
 const NEUTRAL: &[(&str, &str)] = &[
@@ -42,6 +44,8 @@ const NEUTRAL: &[(&str, &str)] = &[
     ("credential.helper", ""),
     ("gpg.program", "false"),
     ("submodule.recurse", "false"),
+    ("diff.ignoreSubmodules", "all"),
+    ("status.submoduleSummary", "false"),
 ];
 
 fn null_device() -> &'static str {
@@ -163,6 +167,66 @@ pub fn isolated(folder: &Path) -> Command {
     with_drivers(folder, false)
 }
 
+/// Where views are made: `<data>/code-git-views`, owner only. Views left by
+/// a process that died are removed once per process (those older than ten
+/// minutes: a view lives for one command).
+fn views_root(data_dir: &Path) -> std::io::Result<PathBuf> {
+    static SWEPT: LazyLock<Mutex<BTreeSet<PathBuf>>> =
+        LazyLock::new(|| Mutex::new(BTreeSet::new()));
+    let root = data_dir.join("code-git-views");
+    make_private_dir(&root)?;
+    let first = SWEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(root.clone());
+    if first {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let old = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() > 600);
+                if old {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+    }
+    Ok(root)
+}
+
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// A regular file's bytes, read without following a link and without
+/// blocking (a FIFO planted there is not waited on): `None` otherwise.
+fn read_regular(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 /// The empty tree, in each object format.
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
@@ -202,7 +266,7 @@ impl View {
     /// A view of the repository around `folder`; `None` outside one (or
     /// when its layout cannot be copied, a split index for one).
     #[must_use]
-    pub fn open(folder: &Path, global: bool) -> Option<Self> {
+    pub fn open(folder: &Path, global: bool, data_dir: &Path) -> Option<Self> {
         let output = isolated(folder)
             .args([
                 "rev-parse",
@@ -227,10 +291,12 @@ impl View {
             .ok()
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
-        let dir = std::env::temp_dir().join(format!(
-            "subrosa-git-view-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        // Under the app's data folder, which no write root of the jail spans
+        // (unlike the temporary folders, which the agent writes): the agent
+        // cannot plant a configuration or an attributes file in the view.
+        let root = views_root(data_dir).ok()?;
+        let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
+        make_private_dir(&dir).ok()?;
         let view = Self {
             dir: dir.clone(),
             toplevel,
@@ -261,10 +327,12 @@ impl View {
             ),
         )
         .ok()?;
-        if git_dir.join("index").exists() {
-            std::fs::copy(git_dir.join("index"), dir.join("index")).ok()?;
+        // Read without following a link and without blocking on a FIFO:
+        // only a regular file is copied.
+        if let Some(index) = read_regular(&git_dir.join("index")) {
+            std::fs::write(dir.join("index"), index).ok()?;
         }
-        if let Ok(exclude) = std::fs::read(common_dir.join("info").join("exclude")) {
+        if let Some(exclude) = read_regular(&common_dir.join("info").join("exclude")) {
             std::fs::write(dir.join("info").join("exclude"), exclude).ok()?;
         }
         Some(view)
@@ -274,7 +342,14 @@ impl View {
     /// `git -C <folder>`).
     #[must_use]
     pub fn command(&self) -> Command {
-        let mut overrides = vec![("core.attributesFile".to_string(), null_device().to_string())];
+        let mut overrides = vec![
+            ("core.attributesFile".to_string(), null_device().to_string()),
+            // A diff or a status never goes into a submodule: git would run
+            // a child git there, with the submodule's own configuration and
+            // `info/attributes`, which the view does not replace.
+            ("diff.ignoreSubmodules".to_string(), "all".to_string()),
+            ("status.submoduleSummary".to_string(), "false".to_string()),
+        ];
         if self.global {
             // The person's own drivers: their global configuration is not
             // the agent's to write, and nothing here routes a file to them,
@@ -427,7 +502,7 @@ mod tests {
         let trap = trap.to_string_lossy().into_owned();
         // Built before the driver exists (its listing found none)...
         let mut old_way = command(&folder);
-        let view = View::open(&folder, true).unwrap();
+        let view = View::open(&folder, true, &base.join("data")).unwrap();
         // ...then the agent adds one, and routes the file to it from the one
         // attributes file git always reads.
         for key in ["clean", "smudge"] {
@@ -468,6 +543,76 @@ mod tests {
             witness.exists(),
             "the late driver never runs: the test proves nothing"
         );
+    }
+
+    /// The view is made where the jail cannot write: under the app's data
+    /// folder, beside (not inside) the runtime's home and its runtime, owner
+    /// only, and gone after use. A FIFO planted as `info/exclude` is not
+    /// waited on.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_view_lives_outside_every_write_root_of_the_jail() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let folder = base.join("repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args(["init", "-q"])
+            .status();
+        if !ok.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let fifo = std::ffi::CString::new(
+            folder
+                .join(".git/info/exclude")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(folder.join(".git/info/exclude"));
+        // SAFETY: mkfifo on a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        // A data folder like the app's: not under any temporary folder.
+        let data = tempfile::Builder::new()
+            .prefix("view-data-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let data = data.path().canonicalize().unwrap();
+        let opened = {
+            let (folder, data) = (folder.clone(), data.clone());
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let view = View::open(&folder, false, &data);
+                let _ = send.send(view.map(|view| view.dir.clone()));
+            });
+            receive
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("opening a view waited on a FIFO")
+        };
+        let view_dir = opened.expect("a view");
+        let roots = crate::hermes_bridge::sandbox_write_roots(
+            &data.join("hermes"),
+            &data.join("hermes-runtime"),
+        );
+        for root in &roots {
+            assert!(
+                !view_dir.starts_with(root),
+                "{} is under {}",
+                view_dir.display(),
+                root.display()
+            );
+        }
+        assert!(view_dir.starts_with(data.join("code-git-views")));
+        let mode = std::fs::metadata(data.join("code-git-views"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        assert!(!view_dir.exists(), "the view is removed after use");
     }
 
     #[test]

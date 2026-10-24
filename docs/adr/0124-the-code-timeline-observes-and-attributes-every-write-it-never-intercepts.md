@@ -196,8 +196,14 @@ audit).
    background process no longer stops a rewind (an earlier version refused
    it, which blocked every rewind while a dev server ran): what such a
    process wrote is uncertain, the rewind reports `backgroundAlive`, and the
-   interface says so. Windows, where the runtime has no write jail, checks
-   the path and then writes.
+   interface says so (from C2.3; `null` for a rewind of a run no process
+   follows, whose processes are not known there). Windows, where the
+   runtime has no write jail, checks the path and then writes.
+   **Modes:** a rewritten file keeps the mode it has in place (a `.env` at
+   0600 stays 0600); a rewind takes only the execute bit from the tree, set
+   or cleared from the mode in place; a new file is 0666, or 0777 when the
+   tree says executable, less the umask; the legacy revert keeps the mode in
+   place. A temporary's name is cut to stay within 255 bytes.
 4. **No call holds the timeline.** The plugin always sends a call's end
    once it sent its beginning, and the end of every turn it sees
    (`POST /turn/end`, from `post_llm_call`, which the runtime sends only for
@@ -246,7 +252,17 @@ audit).
    is ignored and the working tree's attributes are read, but no driver
    exists for them to name) and `core.attributesFile` on `/dev/null`. The
    other commands (rev-parse, ls-files, check-attr, config) start no filter.
-   A file routed to a filter driver is not put back by the legacy review.
+   No command ever goes into a submodule (`diff.ignoreSubmodules=all` and
+   `status.submoduleSummary=false` on every one, `--ignore-submodules=all`
+   on each diff and status, `submodule.recurse=false`): git would run a
+   child git there with the submodule's own configuration and attributes,
+   which the agent can write. The view is made under the app's data folder
+   (`code-git-views/`, owner only), which no write root of the jail spans,
+   never in a temporary folder; it is removed after its command, and views
+   a dead process left are removed later. Its index and `info/exclude` are
+   copied only when they are regular files, read without following a link
+   or waiting on a FIFO. A file routed to a filter driver is not put back by
+   the legacy review.
 8. **The person's global ignore file applies** to the store, read once.
 9. **One ceiling over the stores that may be pruned.** A maintenance pass
    runs when a run starts and ends, in the app and in the CLI alike; while

@@ -3136,6 +3136,19 @@ version 1 continue sur ses copies.
   test aux noms déclarés par les scripts (un outil ajouté fait échouer le
   test tant qu'il n'est pas relu).
 
+### Quatrième passe (même date)
+
+- **Sous-modules jamais parcourus** : `diff.ignoreSubmodules=all` dans les
+  surcharges de `repo_git` et `--ignore-submodules=all` sur chaque diff/status
+  (revue v1, conseil). Le conseil reçoit le dossier de données
+  (`evidence::gather(.., data_dir)`).
+- **Vue sous `<data>/code-git-views/`** (0700, hors des racines d'écriture du
+  jail ; `sandbox_write_roots` passe en `pub(crate)` dans `hermes_bridge.rs`,
+  même ligne), index et exclude copiés seulement s'ils sont des fichiers
+  réguliers (O_NOFOLLOW|O_NONBLOCK).
+- **Modes conservés** (`confined::Mode`) ; nom temporaire tronqué à 255 octets ;
+  `backgroundAlive` `null` hors run suivi.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

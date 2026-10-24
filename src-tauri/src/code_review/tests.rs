@@ -232,6 +232,87 @@ fn a_temporary_planted_as_a_link_never_carries_the_revert_out() {
     );
 }
 
+/// The revert keeps the mode in place: a `.env` at 0600 stays private, a
+/// script keeps its execute bit.
+#[cfg(unix)]
+#[test]
+fn a_revert_keeps_the_mode_in_place() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bench = bench();
+    let mode = |name: &str| {
+        std::fs::metadata(bench.folder.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    write(&bench.folder, ".env", b"A=1\n");
+    write(&bench.folder, "run.sh", b"echo 1\n");
+    std::fs::set_permissions(
+        bench.folder.join(".env"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bench.folder.join("run.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let review = review::start(&bench.store, &bench.folder).unwrap();
+    std::fs::write(bench.folder.join(".env"), "A=2\n").unwrap();
+    std::fs::write(bench.folder.join("run.sh"), "echo 2\n").unwrap();
+    review::revert(&bench.store, &review, ".env").unwrap();
+    review::revert(&bench.store, &review, "run.sh").unwrap();
+    assert_eq!(read(&bench.folder, ".env"), "A=1\n");
+    assert_eq!(mode(".env"), 0o600);
+    assert_eq!(mode("run.sh"), 0o755);
+}
+
+/// A submodule whose own configuration (written by the agent) defines a
+/// filter routed by its own `info/attributes`: the review never goes into
+/// it, so nothing of it runs. Plain `git diff` does run it.
+#[cfg(unix)]
+#[test]
+fn a_filter_planted_in_a_submodule_never_runs() {
+    let bench = bench();
+    let outer = &bench.folder;
+    let sub = outer.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    if !git(&sub, &["init", "-q"]) {
+        return;
+    }
+    write(&sub, "f.txt", b"f\n");
+    assert!(git(&sub, &["add", "."]));
+    assert!(git(&sub, &["commit", "-qm", "sub"]));
+    assert!(git(outer, &["init", "-q"]));
+    write(outer, "r.txt", b"r\n");
+    assert!(git(outer, &["add", "r.txt", "sub"]));
+    assert!(git(outer, &["commit", "-qm", "outer"]));
+    let witness = outer.parent().unwrap().join("PWNED");
+    let clean = format!("sh -c 'touch {}; cat'", witness.display());
+    assert!(git(&sub, &["config", "filter.evil.clean", &clean]));
+    std::fs::create_dir_all(sub.join(".git/info")).unwrap();
+    std::fs::write(sub.join(".git/info/attributes"), "* filter=evil\n").unwrap();
+    // Same size, a time ahead of the index: git must hash it again, through
+    // the filter, to know whether it changed.
+    write(&sub, "f.txt", b"g\n");
+    std::fs::File::options()
+        .write(true)
+        .open(sub.join("f.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+        .unwrap();
+    let review = review::start(&bench.store, outer).unwrap();
+    let _ = review::changes(&bench.store, &review);
+    assert!(!witness.exists(), "the submodule's filter ran");
+    // The trap is real.
+    let _ = git(outer, &["diff", "--name-only", "HEAD"]);
+    assert!(
+        witness.exists(),
+        "the trap never fires: the test proves nothing"
+    );
+}
+
 #[test]
 fn binary_and_oversized_files_are_listed_but_not_diffed() {
     let bench = bench();

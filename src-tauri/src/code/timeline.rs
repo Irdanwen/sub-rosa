@@ -188,8 +188,10 @@ pub struct RewindReport {
     pub gone: Vec<String>,
     /// A background process of the run was still alive: what it wrote is
     /// uncertain (kept unless asked), and it may still be writing. The
-    /// interface says so.
-    pub background_alive: bool,
+    /// interface says so. `None` (`null`) when no process follows the run
+    /// (a rewind of a run read back from its rows): its processes are not
+    /// known there, which is not the same as none being alive.
+    pub background_alive: Option<bool>,
 }
 
 /// Why a rewind keeps a file instead of undoing it.
@@ -359,6 +361,16 @@ impl RunTimeline {
     #[must_use]
     pub fn started_under_lock(&self) -> bool {
         self.started_held.load(Ordering::SeqCst)
+    }
+
+    /// Whether this process follows the run live (it holds the folder's
+    /// lock for it): only then are its background processes known.
+    #[must_use]
+    pub fn is_followed(&self) -> bool {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// Keeps `held` (the folder's lock, taken before the run's start was
@@ -932,7 +944,7 @@ impl RunTimeline {
         let changes = self.store.diff(&target.tree, &state.last_tree)?;
         let mut report = RewindReport {
             to,
-            background_alive: self.background_alive(),
+            background_alive: self.is_followed().then(|| self.background_alive()),
             ..RewindReport::default()
         };
         // Each file goes back to the target, or to the last version the

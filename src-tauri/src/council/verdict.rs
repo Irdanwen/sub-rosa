@@ -138,7 +138,11 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
     // what the agent says about itself. The reply is the fallback, not the
     // preference.
     let mut gathered = match cycle.working_dir.as_deref() {
-        Some(dir) => evidence::gather(dir, cycle.base_commit.as_deref(), &cycle.created_at).await,
+        Some(dir) => {
+            let data = crate::app_paths::app_data_dir(app)
+                .map_err(|error| AppError::new("council_failed", error.to_string()))?;
+            evidence::gather(dir, cycle.base_commit.as_deref(), &cycle.created_at, &data).await
+        }
         None => evidence::Evidence {
             text: String::new(),
             kind: "missing",

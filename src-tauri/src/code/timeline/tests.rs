@@ -674,6 +674,7 @@ fn a_rewind_goes_through_a_live_background_process_and_waits_for_other_runs() {
     write(&bench.folder, "a.txt", b"a\n");
     let store = Store::open(&bench.root, &bench.folder).unwrap();
     let run = RunTimeline::start("run_bg_alive", store.clone()).unwrap();
+    run.hold(Duration::from_secs(5)).unwrap();
     let mut process = Command::new("sleep").arg("30").spawn().unwrap();
     begin_call(&run, "c1", "terminal", &[]);
     write(&bench.folder, "a.txt", b"by the call\n");
@@ -684,11 +685,11 @@ fn a_rewind_goes_through_a_live_background_process_and_waits_for_other_runs() {
     })
     .unwrap();
     let report = run.rewind(0, false).unwrap();
-    assert!(report.background_alive);
+    assert_eq!(report.background_alive, Some(true));
     assert_eq!(report.restored, vec!["a.txt"]);
     process.kill().unwrap();
     process.wait().unwrap();
-    assert!(!run.rewind(0, false).unwrap().background_alive);
+    assert_eq!(run.rewind(0, false).unwrap().background_alive, Some(false));
 
     // Another run on the same folder, in this process, with a call open.
     let other = RunTimeline::start("run_other", store).unwrap();
@@ -697,6 +698,16 @@ fn a_rewind_goes_through_a_live_background_process_and_waits_for_other_runs() {
     end_call(&other, "o1");
     assert!(run.rewind(0, false).is_ok());
     other.close();
+    run.close();
+
+    // Read back from its rows, as a rewind with no live run does: its
+    // background processes are unknown, said `null`, never `false`.
+    let offline =
+        RunTimeline::with_steps("run_bg_alive", run.store().clone(), run.steps()).unwrap();
+    let report = offline.rewind(0, false).unwrap();
+    assert_eq!(report.background_alive, None);
+    let json = serde_json::to_value(&report).unwrap();
+    assert!(json["backgroundAlive"].is_null(), "{json}");
 }
 
 /// A process that keeps swapping a folder on the way for a link to outside
@@ -997,4 +1008,35 @@ fn a_store_followed_here_never_makes_the_others_pay() {
     assert_eq!(small_store.pinned_runs().unwrap(), vec!["run_2002"]);
     assert_eq!(followed.store().pinned_runs().unwrap(), vec!["run_2001"]);
     followed.close();
+}
+
+/// A rewind keeps the mode of the file in place: a `.env` at 0600 stays
+/// 0600, whatever the tree says beyond the execute bit.
+#[cfg(unix)]
+#[test]
+fn a_rewind_keeps_a_private_files_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bench = bench();
+    write(&bench.folder, ".env", b"SECRET=1\n");
+    std::fs::set_permissions(
+        bench.folder.join(".env"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let run =
+        RunTimeline::start("run_mode", Store::open(&bench.root, &bench.folder).unwrap()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    std::fs::write(bench.folder.join(".env"), "SECRET=2\n").unwrap();
+    end_call(&run, "c1").expect("a step");
+    run.rewind(0, false).unwrap();
+    assert_eq!(
+        std::fs::read(bench.folder.join(".env")).unwrap(),
+        b"SECRET=1\n"
+    );
+    let mode = std::fs::metadata(bench.folder.join(".env"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o600);
 }

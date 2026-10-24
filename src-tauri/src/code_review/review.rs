@@ -157,7 +157,10 @@ pub(super) fn start(store: &Path, folder: &Path) -> Result<Review, AppError> {
         }
         stop(store)?;
     }
-    let git = Git { folder };
+    let git = Git {
+        folder,
+        data: data_of(store),
+    };
     let (base, names) = match git.head() {
         Some(head) => {
             let names = git.changed_since(&head)?;
@@ -214,6 +217,7 @@ fn start_state(store: &Path, review: &Review, name: &str) -> Result<Start, AppEr
         Base::Git { head } => Ok(
             match (Git {
                 folder: &review.folder,
+                data: data_of(store),
             })
             .file_at(head, name)?
             {
@@ -226,13 +230,14 @@ fn start_state(store: &Path, review: &Review, name: &str) -> Result<Start, AppEr
 
 /// The files that might have changed: everything recorded, plus what is
 /// new (git's answer, or a walk).
-fn candidates(review: &Review) -> Result<(BTreeSet<String>, bool), AppError> {
+fn candidates(store: &Path, review: &Review) -> Result<(BTreeSet<String>, bool), AppError> {
     let mut names: BTreeSet<String> = review.entries.keys().cloned().collect();
     let mut cut = false;
     match &review.base {
         Base::Git { head } => names.extend(
             (Git {
                 folder: &review.folder,
+                data: data_of(store),
             })
             .changed_since(head)?,
         ),
@@ -328,7 +333,7 @@ pub(super) fn describe(
 
 /// What changed since the start, file by file, and whether the list was cut.
 pub(super) fn changes(store: &Path, review: &Review) -> Result<(Vec<FileChange>, bool), AppError> {
-    let (names, mut cut) = candidates(review)?;
+    let (names, mut cut) = candidates(store, review)?;
     let mut out = Vec::new();
     for name in names {
         if let Some(change) = change_of(store, review, &name)? {
@@ -340,6 +345,12 @@ pub(super) fn changes(store: &Path, review: &Review) -> Result<(Vec<FileChange>,
         }
     }
     Ok((out, cut))
+}
+
+/// The app's data folder a review's store is in (`<data>/code-review/<id>`),
+/// where git's views of the repository are made (`repo_git::View`).
+fn data_of(store: &Path) -> &Path {
+    store.parent().and_then(Path::parent).unwrap_or(store)
 }
 
 /// The file's place in the folder, proven to stay inside it: a plain
@@ -424,7 +435,8 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
             ) {
                 return Err(refused());
             }
-            root.write_file(name, &bytes, 0o644).map_err(|_| refused())
+            root.write_file(name, &bytes, crate::code::confined::Mode::Keep)
+                .map_err(|_| refused())
         }
         Start::Absent => match root.kind(name) {
             Ok(crate::code::confined::Kind::File) => {
