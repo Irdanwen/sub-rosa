@@ -101,6 +101,11 @@ describe("the agent's context", () => {
       "Fix the bug\n\n--- Attached Context ---\n\nCode mode is on for this chat.",
     );
     expect(text).toContain(FOLDER);
+    // A message about to be sent has the app follow the chat's run.
+    expect(calls).toContainEqual([
+      "code_review_status",
+      { request: { sessionId: "s1", follow: true } },
+    ]);
     // Asked for the chat's own model: Rust reads it from the session.
     expect(calls).toContainEqual([
       "code_prompt_block",

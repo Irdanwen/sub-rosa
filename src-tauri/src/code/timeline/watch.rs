@@ -51,8 +51,9 @@ pub(super) fn start(
     Some(watcher)
 }
 
-/// Whether a process still runs (signal 0). Unknown platforms say yes: a
-/// process that cannot be shown dead keeps its writes.
+/// Whether a process still runs: signal 0 on unix, the exit code of a
+/// handle on Windows. A process that cannot be looked at is taken as gone on
+/// Windows (the agent's own processes always can be), alive elsewhere.
 pub(super) fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -67,9 +68,51 @@ pub(super) fn pid_alive(pid: u32) -> bool {
         let result = unsafe { libc::kill(pid, 0) };
         result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        /// `STILL_ACTIVE`: the exit code of a process that has not exited.
+        const STILL_ACTIVE: u32 = 259;
+        if pid == 0 {
+            return false;
+        }
+        // SAFETY: plain Win32 calls on a handle this function opens and
+        // closes; the exit code is written into a local.
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut code = 0u32;
+            let read = GetExitCodeProcess(handle, &mut code).is_ok();
+            let _ = CloseHandle(handle);
+            read && code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn this_process_is_alive_and_a_finished_one_is_not() {
+        assert!(super::pid_alive(std::process::id()));
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                &["/C", "exit"][..]
+            } else {
+                &[][..]
+            })
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!super::pid_alive(pid));
     }
 }

@@ -13,12 +13,14 @@ pub const USAGE: &str = "\
 Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
        subrosa-code steps <run_id> [--data-dir <folder>]
-       subrosa-code rewind <run_id> --step <n> [--data-dir <folder>]
+       subrosa-code rewind <run_id> --step <n> [--include-uncertain]
+                           [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
 JSON line per step; `rewind` returns the folder to a step, except the files
-changed by hand since.
+changed by hand since, and the files a background process or an uncertain
+call changed since (unless --include-uncertain).
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -52,6 +54,8 @@ pub struct TimelineArgs {
     pub run_id: String,
     pub step: Option<u32>,
     pub data_dir: Option<PathBuf>,
+    /// `rewind --include-uncertain`.
+    pub include_uncertain: bool,
 }
 
 fn parse_timeline<I: Iterator<Item = String>>(
@@ -65,7 +69,12 @@ fn parse_timeline<I: Iterator<Item = String>>(
     )?;
     let mut step = None;
     let mut data_dir = None;
+    let mut include_uncertain = false;
     while let Some(flag) = args.next() {
+        if command == "rewind" && flag == "--include-uncertain" {
+            include_uncertain = true;
+            continue;
+        }
         let (name, inline) = match flag.split_once('=') {
             Some((name, value)) if name.starts_with("--") => {
                 (name.to_string(), Some(value.to_string()))
@@ -102,6 +111,7 @@ fn parse_timeline<I: Iterator<Item = String>>(
         run_id,
         step,
         data_dir,
+        include_uncertain,
     })
 }
 
@@ -306,6 +316,7 @@ mod tests {
                 run_id: "run_1".into(),
                 step: None,
                 data_dir: None,
+                include_uncertain: false,
             })
         );
         assert_eq!(
@@ -314,8 +325,17 @@ mod tests {
                 run_id: "run_1".into(),
                 step: Some(2),
                 data_dir: Some(PathBuf::from("/d")),
+                include_uncertain: false,
             })
         );
+        assert!(matches!(
+            parse(["rewind", "run_1", "--step", "2", "--include-uncertain"]).unwrap(),
+            Invocation::Rewind(TimelineArgs {
+                include_uncertain: true,
+                ..
+            })
+        ));
+        assert!(parse(["steps", "run_1", "--include-uncertain"]).is_err());
         assert!(parse(["rewind", "run_1"]).is_err());
         assert!(parse(["rewind", "../x", "--step", "1"]).is_err());
         assert!(parse(["steps", "run_1", "--step", "1"]).is_err());

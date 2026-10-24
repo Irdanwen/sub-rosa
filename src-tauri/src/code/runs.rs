@@ -160,15 +160,20 @@ pub async fn latest_for_session(
     Ok(row.as_ref().map(run_from))
 }
 
-/// Writes a step (again, if it was already written: the same step).
+/// Writes a step. Writing the same step again only adds its cost; a
+/// different step under the same number (another process recorded one) is
+/// refused, never swallowed.
 pub async fn put_step(pool: &SqlitePool, run_id: &str, step: &Step) -> Result<(), AppError> {
     let files = serde_json::to_string(&step.files).unwrap_or_else(|_| "[]".to_string());
-    query(
+    let uncertain = (!step.uncertain.is_empty())
+        .then(|| serde_json::to_string(&step.uncertain).unwrap_or_else(|_| "[]".to_string()));
+    let written = query(
         "INSERT INTO code_run_steps (run_id, n, attribution, tool_call_id, tool_name, args_digest,
-                                     strategy, tree, before_tree, files, rewound_to, cost_usd,
-                                     created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-         ON CONFLICT(run_id, n) DO UPDATE SET cost_usd = COALESCE(excluded.cost_usd, cost_usd)",
+                                     strategy, tree, before_tree, files, uncertain, rewound_to,
+                                     cost_usd, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(run_id, n) DO UPDATE SET cost_usd = COALESCE(excluded.cost_usd, cost_usd)
+         WHERE tree = excluded.tree AND attribution = excluded.attribution",
     )
     .bind(run_id)
     .bind(i64::from(step.n))
@@ -180,12 +185,19 @@ pub async fn put_step(pool: &SqlitePool, run_id: &str, step: &Step) -> Result<()
     .bind(&step.tree)
     .bind(&step.before_tree)
     .bind(files)
+    .bind(uncertain)
     .bind(step.rewound_to.map(i64::from))
     .bind(step.cost_usd)
     .bind(&step.at)
     .execute(pool)
     .await
     .map_err(failed)?;
+    if written.rows_affected() == 0 {
+        return Err(AppError::new(
+            "code_timeline_conflict",
+            "Another process recorded a different step under this number. Close the other run, then try again.",
+        ));
+    }
     query("UPDATE code_runs SET updated_at = ?2 WHERE id = ?1")
         .bind(run_id)
         .bind(now())
@@ -217,6 +229,12 @@ pub async fn steps(pool: &SqlitePool, run_id: &str) -> Result<Vec<Step>, AppErro
                 tree: row.get("tree"),
                 before_tree: row.get("before_tree"),
                 files: serde_json::from_str(&row.get::<String, _>("files")).unwrap_or_default(),
+                uncertain: row
+                    .try_get::<Option<String>, _>("uncertain")
+                    .ok()
+                    .flatten()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
                 rewound_to: row
                     .get::<Option<i64>, _>("rewound_to")
                     .and_then(|n| u32::try_from(n).ok()),
@@ -284,13 +302,24 @@ mod tests {
             strategy: Some("line_trimmed".into()),
             tree: "t1".into(),
             before_tree: Some("t0".into()),
-            files: vec!["a.rs".into()],
+            files: vec!["a.rs".into(), "gen.txt".into()],
+            uncertain: vec!["gen.txt".into()],
             rewound_to: None,
             cost_usd: Some(0.01),
             at: "2026-10-24T00:00:00.000Z".into(),
         };
         put_step(&pool, "run_1", &step).await.unwrap();
         put_step(&pool, "run_1", &step).await.unwrap();
+        assert_eq!(steps(&pool, "run_1").await.unwrap(), vec![step.clone()]);
+        // Another process's step under the same number is refused.
+        let other = Step {
+            tree: "t9".into(),
+            ..step.clone()
+        };
+        assert_eq!(
+            put_step(&pool, "run_1", &other).await.unwrap_err().code,
+            "code_timeline_conflict"
+        );
         assert_eq!(steps(&pool, "run_1").await.unwrap(), vec![step]);
         set_status(&pool, "run_1", "completed", Some(0.02))
             .await

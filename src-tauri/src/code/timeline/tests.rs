@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::shadow::{ChangeKind, Store, MAX_UNTRACKED_BYTES};
-use super::{CallBegin, CallEnd, RunTimeline};
+use super::{Attribution, CallBegin, CallEnd, RunTimeline};
 
 struct Bench {
     _dir: tempfile::TempDir,
@@ -126,8 +126,8 @@ fn a_repository_lends_its_objects_and_is_never_written() {
         .path()
         .join("git/objects");
     assert!(!shadow_objects.join(&blob[..2]).join(&blob[2..]).exists());
-    let alternates = std::fs::read_to_string(shadow_objects.join("info/alternates")).unwrap();
-    assert!(alternates.trim().ends_with(".git/objects"), "{alternates}");
+    // Lent per command, never through a file.
+    assert!(!shadow_objects.join("info/alternates").exists());
 
     write(folder, "lib.rs", b"pub fn a() {}\npub fn b() {}\n");
     write(folder, "out/build.o", b"rebuilt\n");
@@ -214,9 +214,13 @@ fn a_store_over_its_ceiling_drops_its_oldest_run() {
     let new = RunTimeline::start("run_0002", store.clone()).unwrap();
     assert!(store.has_tree(&old.steps()[0].tree));
     // A ceiling of one byte: every run but the one kept goes.
-    store
-        .maintain_with(Some("run_0002"), 1, Duration::from_secs(3600))
-        .unwrap();
+    super::maintain::maintain_with(
+        &bench.root,
+        &["run_0002".to_string()].into(),
+        1,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
     let refs = Command::new("git")
         .env(
             "GIT_DIR",
@@ -298,4 +302,361 @@ fn a_call_that_changed_nothing_is_no_step_but_keeps_its_strategy() {
     );
     assert_eq!(run.strategy_for("c1").as_deref(), Some("line_trimmed"));
     assert_eq!(run.steps().len(), 1);
+}
+
+fn begin_call(run: &RunTimeline, id: &str, tool: &str, paths: &[&str]) -> bool {
+    run.begin(CallBegin {
+        call_id: id.to_string(),
+        tool_name: tool.to_string(),
+        session_id: "s".to_string(),
+        paths: paths.iter().map(|p| (*p).to_string()).collect(),
+        ..CallBegin::default()
+    })
+    .unwrap()
+}
+
+fn end_call(run: &RunTimeline, id: &str) -> Option<u32> {
+    run.end(CallEnd {
+        call_id: id.to_string(),
+        background: None,
+    })
+    .unwrap()
+}
+
+/// A link the agent made is acted on itself: a rewind removes the link or
+/// replaces it, and never touches the file it points to (the person's).
+#[cfg(unix)]
+#[test]
+fn a_rewind_acts_on_a_link_never_on_what_it_points_to() {
+    use std::os::unix::fs::symlink;
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "notes.md", b"the person's notes\n");
+    write(folder, "a.txt", b"a, as it was\n");
+    write(folder, "src/lib.rs", b"lib\n");
+    let run = RunTimeline::start("run_links", Store::open(&bench.root, folder).unwrap()).unwrap();
+    // A shell makes `latest` a link to the notes, turns a.txt into a link to
+    // them, and makes a folder link.
+    begin_call(&run, "c1", "terminal", &[]);
+    symlink("notes.md", folder.join("latest")).unwrap();
+    std::fs::remove_file(folder.join("a.txt")).unwrap();
+    symlink("notes.md", folder.join("a.txt")).unwrap();
+    symlink("src", folder.join("lib")).unwrap();
+    end_call(&run, "c1").expect("a step");
+    let report = run.rewind(0, false).unwrap();
+    assert!(report.refused.is_empty(), "{report:?}");
+    assert!(
+        std::fs::symlink_metadata(folder.join("latest")).is_err(),
+        "the link goes"
+    );
+    assert!(std::fs::symlink_metadata(folder.join("lib")).is_err());
+    let a = std::fs::symlink_metadata(folder.join("a.txt")).unwrap();
+    assert!(
+        a.is_file(),
+        "a.txt is a file again, not a write through the link"
+    );
+    assert_eq!(
+        std::fs::read(folder.join("a.txt")).unwrap(),
+        b"a, as it was\n"
+    );
+    assert_eq!(
+        std::fs::read(folder.join("notes.md")).unwrap(),
+        b"the person's notes\n",
+        "the file the links pointed to is untouched"
+    );
+    assert_eq!(std::fs::read(folder.join("src/lib.rs")).unwrap(), b"lib\n");
+
+    // A folder on the way that became a link is refused, not followed.
+    let store = run.store().clone();
+    let before = store.snapshot().unwrap();
+    std::fs::rename(folder.join("src"), folder.join("real")).unwrap();
+    symlink("real", folder.join("src")).unwrap();
+    let done = store.restore(&before, &["src/lib.rs".to_string()]).unwrap();
+    assert_eq!(done.refused, vec!["src/lib.rs"]);
+}
+
+/// What a patch changes beside the file it names, and what a background
+/// process changes, is uncertain: kept unless the rewind includes it.
+#[test]
+fn an_uncertain_change_is_kept_unless_the_rewind_includes_it() {
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "a.rs", b"a\n");
+    let run = RunTimeline::start("run_unsure", Store::open(&bench.root, folder).unwrap()).unwrap();
+    let named = folder.join("a.rs").to_string_lossy().into_owned();
+    begin_call(&run, "c1", "patch", &[&named]);
+    write(folder, "a.rs", b"a2\n");
+    // The person saves another file while the patch runs.
+    write(folder, "mine.txt", b"typed meanwhile\n");
+    let step = end_call(&run, "c1").unwrap();
+    let recorded = run.steps().into_iter().find(|s| s.n == step).unwrap();
+    assert_eq!(recorded.files, vec!["a.rs", "mine.txt"]);
+    assert_eq!(recorded.uncertain, vec!["mine.txt"]);
+    let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.restored, vec!["a.rs"]);
+    assert_eq!(report.kept_uncertain, vec!["mine.txt"]);
+    assert!(folder.join("mine.txt").exists());
+    let report = run.rewind(0, true).unwrap();
+    assert_eq!(report.removed, vec!["mine.txt"]);
+}
+
+/// A file the person edited, then a call deleted: the rewind puts the
+/// person's version back rather than leaving it deleted.
+#[test]
+fn a_file_edited_by_hand_then_deleted_by_a_call_comes_back_as_the_person_left_it() {
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "plan.md", b"draft\n");
+    let run = RunTimeline::start("run_hand", Store::open(&bench.root, folder).unwrap()).unwrap();
+    write(folder, "plan.md", b"draft, edited by hand\n");
+    begin_call(&run, "c1", "terminal", &[]);
+    std::fs::remove_file(folder.join("plan.md")).unwrap();
+    end_call(&run, "c1").expect("a step");
+    let attributions: Vec<Attribution> = run.steps().iter().map(|s| s.attribution).collect();
+    assert_eq!(
+        attributions,
+        vec![Attribution::Start, Attribution::Hand, Attribution::Tool]
+    );
+    let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.kept_by_hand, vec!["plan.md"]);
+    assert_eq!(
+        std::fs::read(folder.join("plan.md")).unwrap(),
+        b"draft, edited by hand\n"
+    );
+}
+
+/// A beginning without its end (a runtime killed mid-call, an end that never
+/// arrived) does not hold the timeline: the call ends with its runtime, with
+/// its turn, or after the limit, and a beginning after its own end opens
+/// nothing.
+#[test]
+fn a_call_that_never_ends_does_not_hold_the_timeline() {
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "a.txt", b"a\n");
+    let run = RunTimeline::start("run_orphan", Store::open(&bench.root, folder).unwrap()).unwrap();
+
+    // A runtime that died mid-call.
+    let mut dead = Command::new("true").spawn().unwrap();
+    let pid = dead.id();
+    dead.wait().unwrap();
+    assert!(run
+        .begin(CallBegin {
+            call_id: "c1".into(),
+            tool_name: "terminal".into(),
+            session_id: "s".into(),
+            runtime_pid: Some(pid),
+            ..CallBegin::default()
+        })
+        .unwrap());
+    write(folder, "a.txt", b"written by the dead call\n");
+    let report = run.rewind(0, false).unwrap();
+    assert_eq!(
+        report.restored,
+        vec!["a.txt"],
+        "the call ended, its write undone"
+    );
+
+    // A turn that ended with a call of it still open.
+    assert!(begin_call(&run, "c2", "terminal", &[]));
+    assert_eq!(run.rewind(0, false).unwrap_err().code, "code_timeline_busy");
+    run.end_turn("s").unwrap();
+    assert!(run.rewind(0, false).is_ok());
+
+    // A call open past the limit.
+    let run = RunTimeline::with_steps("run_orphan", run.store().clone(), run.steps())
+        .unwrap()
+        .with_window_ttl(Duration::ZERO);
+    assert!(begin_call(&run, "c3", "terminal", &[]));
+    assert!(run.rewind(0, false).is_ok());
+
+    // An end that arrived first: the late beginning is not followed.
+    let run = RunTimeline::with_steps("run_orphan", run.store().clone(), run.steps()).unwrap();
+    assert_eq!(end_call(&run, "c4"), None);
+    assert!(!begin_call(&run, "c4", "terminal", &[]));
+    assert!(run.rewind(0, false).is_ok());
+
+    // No flood of beginnings holds it either.
+    for n in 0..super::MAX_OPEN_WINDOWS {
+        assert!(begin_call(&run, &format!("f{n}"), "terminal", &[]));
+    }
+    assert!(!begin_call(&run, "one-too-many", "terminal", &[]));
+    run.close_orphans().unwrap();
+    assert!(run.rewind(0, false).is_ok());
+}
+
+/// A blob the store only borrowed from the person's repository (their staged
+/// work) is copied in at the start, so their `gc` cannot take it away.
+#[test]
+fn a_blob_the_repository_drops_is_still_in_the_store() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "a.txt", b"committed\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "start"]).is_some());
+    write(folder, "staged.txt", b"staged, never committed\n");
+    assert!(git(folder, &["add", "staged.txt"]).is_some());
+    let blob = git(folder, &["rev-parse", ":staged.txt"]).unwrap();
+    let run = RunTimeline::start("run_borrow", Store::open(&bench.root, folder).unwrap()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    std::fs::remove_file(folder.join("staged.txt")).unwrap();
+    end_call(&run, "c1").expect("a step");
+    // The person unstages it and prunes everything unreachable.
+    assert!(git(folder, &["rm", "-q", "--cached", "staged.txt"]).is_some());
+    assert!(git(folder, &["reflog", "expire", "--expire=now", "--all"]).is_some());
+    assert!(git(folder, &["gc", "-q", "--prune=now"]).is_some());
+    assert!(
+        git(folder, &["cat-file", "-e", &blob]).is_none(),
+        "the repository really dropped it"
+    );
+    let report = run.rewind(0, false).unwrap();
+    assert!(report.gone.is_empty(), "{report:?}");
+    assert_eq!(
+        std::fs::read(folder.join("staged.txt")).unwrap(),
+        b"staged, never committed\n"
+    );
+}
+
+/// The person's global ignore file keeps what it names out of every step.
+#[test]
+fn the_persons_global_ignore_file_keeps_files_out() {
+    let bench = bench();
+    let folder = &bench.folder;
+    let ignore = bench.root.parent().unwrap().join("global.ignore");
+    std::fs::create_dir_all(ignore.parent().unwrap()).unwrap();
+    std::fs::write(&ignore, ".env\n.idea/\n").unwrap();
+    let config = bench.root.parent().unwrap().join("global.gitconfig");
+    std::fs::write(
+        &config,
+        format!("[core]\n\texcludesFile = {}\n", ignore.display()),
+    )
+    .unwrap();
+    let xdg = bench.root.parent().unwrap().join("xdg");
+    crate::code::repo_git::TEST_GLOBAL_CONFIG
+        .with(|slot| *slot.borrow_mut() = Some((config.clone(), xdg.clone())));
+    for in_repo in [false, true] {
+        let folder = folder.join(if in_repo { "repo" } else { "plain" });
+        std::fs::create_dir_all(&folder).unwrap();
+        if in_repo && git(&folder, &["init", "-q"]).is_none() {
+            continue;
+        }
+        write(&folder, "app.py", b"app\n");
+        write(&folder, ".env", b"SECRET=1\n");
+        write(&folder, ".idea/workspace.xml", b"<x/>\n");
+        let store = Store::open(&bench.root, &folder).unwrap();
+        let tree = store.snapshot().unwrap();
+        let names = [
+            "app.py".to_string(),
+            ".env".to_string(),
+            ".idea/workspace.xml".to_string(),
+        ];
+        let kept = store.entries(&tree, &names).unwrap();
+        assert_eq!(
+            kept.keys().collect::<Vec<_>>(),
+            vec!["app.py"],
+            "in a repository: {in_repo}"
+        );
+    }
+    crate::code::repo_git::TEST_GLOBAL_CONFIG.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// A repository whose configuration names programs (an fsmonitor, a clean
+/// filter) is followed without any of them running.
+#[cfg(unix)]
+#[test]
+fn a_repository_that_configures_programs_runs_none_of_them() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bench = bench();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "a.txt", b"a\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "start"]).is_some());
+    let witness = bench.root.parent().unwrap().join("witness");
+    let trap = bench.root.parent().unwrap().join("trap.sh");
+    std::fs::create_dir_all(trap.parent().unwrap()).unwrap();
+    std::fs::write(
+        &trap,
+        format!("#!/bin/sh\necho ran >> '{}'\ncat\n", witness.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let trap = trap.to_string_lossy().into_owned();
+    assert!(git(folder, &["config", "core.fsmonitor", &trap]).is_some());
+    assert!(git(folder, &["config", "filter.trap.clean", &trap]).is_some());
+    write(folder, ".gitattributes", b"* filter=trap\n");
+    write(folder, "staged.txt", b"staged\n");
+    // Staging runs the trap once, by the person's own git: start afresh.
+    let _ = git(folder, &["-c", "filter.trap.clean=", "add", "staged.txt"]);
+    let _ = std::fs::remove_file(&witness);
+    let run = RunTimeline::start("run_trap", Store::open(&bench.root, folder).unwrap()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(folder, "a.txt", b"changed\n");
+    end_call(&run, "c1").expect("a step");
+    run.rewind(0, false).unwrap();
+    assert!(!witness.exists(), "a program of the repository ran");
+}
+
+/// The ceiling counts every store together, drops the oldest run wherever
+/// it is, and leaves alone a folder another process follows.
+#[test]
+fn the_ceiling_is_global_and_spares_a_folder_another_process_follows() {
+    if !crate::test_python::python3_available("the timeline's lock test") {
+        return;
+    }
+    let bench = bench();
+    let one = bench.folder.join("one");
+    let two = bench.folder.join("two");
+    write(&one, "a.txt", b"one\n");
+    write(&two, "b.txt", b"two\n");
+    let first = Store::open(&bench.root, &one).unwrap();
+    let second = Store::open(&bench.root, &two).unwrap();
+    RunTimeline::start("run_0001", first.clone()).unwrap();
+    RunTimeline::start("run_0002", second.clone()).unwrap();
+    RunTimeline::start("run_0003", second.clone()).unwrap();
+    // Another process follows the first folder.
+    let mut holder = Command::new("python3")
+        .args([
+            "-c",
+            "import fcntl, sys\n\
+             f = open(sys.argv[1], 'a')\n\
+             fcntl.flock(f, fcntl.LOCK_EX)\n\
+             print('held', flush=True)\n\
+             sys.stdin.read()\n",
+        ])
+        .arg(first.dir().join("live.lock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "held");
+    assert_eq!(
+        super::lock::acquire(first.dir()).unwrap_err().code,
+        "code_timeline_folder_busy"
+    );
+    super::maintain::maintain_with(
+        &bench.root,
+        &["run_0003".to_string()].into(),
+        1,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    // The other process's folder keeps its run; the oldest run elsewhere
+    // goes; the live one stays.
+    assert_eq!(first.pinned_runs().unwrap(), vec!["run_0001"]);
+    assert_eq!(second.pinned_runs().unwrap(), vec!["run_0003"]);
+    drop(holder.stdin.take());
+    holder.wait().unwrap();
+    assert!(super::lock::acquire(first.dir()).is_ok());
 }

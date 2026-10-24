@@ -22,8 +22,19 @@ computes it and drops it, and the bench and the tool row want it.
 
 Fail open: the service's address and token come from the environment
 (`SUBROSA_CODE_URL`, `SUBROSA_CODE_TOKEN`); without them, or when the service
-does not answer, the call runs untracked and the runtime's log says so. A
-timeline that is unavailable never blocks a tool.
+does not answer within a short delay (2 s to begin, 5 s to end), the call runs
+untracked and the runtime's log says so. A timeline that is unavailable never
+blocks a tool, and only the tools that write files are framed at all.
+
+The two variables are taken out of the runtime's environment when the plugin
+loads: the commands the agent runs inherit that environment when they start,
+and the token is not theirs to read.
+
+An end is always sent once a beginning was (the service ignores the end of a
+call it never followed), and the end of every turn is reported too
+(`POST /turn/end`, from the `post_llm_call` hook), so a call whose end was
+lost never holds the timeline. Each beginning names the runtime's pid: a
+call of a runtime that died is closed by the app.
 """
 
 from __future__ import annotations
@@ -47,30 +58,28 @@ URL_ENV = "SUBROSA_CODE_URL"
 TOKEN_ENV = "SUBROSA_CODE_TOKEN"
 STATE_DB_NAME = "state.db"
 MAX_LINEAGE = 16
-# A snapshot is quick once the store exists; the first one of a large folder
-# hashes it, which the app does when the run starts, not here.
-BEGIN_TIMEOUT_S = 30.0
-END_TIMEOUT_S = 30.0
+# A snapshot is quick once the store exists (the first one of a large folder
+# hashes it, which the app does when the run starts, not here). Past these
+# delays the call runs untracked rather than waiting on the app.
+BEGIN_TIMEOUT_S = 2.0
+END_TIMEOUT_S = 5.0
+TURN_TIMEOUT_S = 2.0
 # How often a failing service is said again in the log.
 WARN_EVERY_S = 60.0
 # The largest file the strategy is recomputed on.
 MAX_STRATEGY_BYTES = 4 * 1024 * 1024
-# Tools that cannot change the working folder: no step around them.
-READ_ONLY_TOOLS = frozenset(
+# The tools that write files in the working folder, the only ones framed:
+# every other tool (a read, a search, a web call, the fork's MCP tools, which
+# save what they make in the app's gallery, never in the folder) runs as if
+# the plugin were not there. A background process a `terminal` call leaves
+# running is followed by the app, not by framing `process`.
+WRITE_TOOLS = frozenset(
     {
-        "read_file",
-        "search_files",
-        "todo",
-        "memory",
-        "session_search",
-        "clarify",
-        "web_search",
-        "web_extract",
-        "vision_analyze",
-        "skills_list",
-        "skill_view",
-        "read_terminal",
-        "process",
+        "terminal",
+        "patch",
+        "write_file",
+        "execute_code",
+        "delegate_task",
     }
 )
 # The runtime's strategy chain, from the strictest (tools/fuzzy_match.py).
@@ -92,6 +101,20 @@ _active_lock = threading.Lock()
 _lineage_cache: dict = {}
 _last_warning = 0.0
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# The service's coordinates, taken out of the environment at load.
+_service: dict = {}
+
+
+def _take_coordinates() -> None:
+    """Moves the coordinates from the environment into the plugin."""
+    url = os.environ.pop(URL_ENV, None)
+    token = os.environ.pop(TOKEN_ENV, None)
+    if url is not None or token is not None:
+        _service["url"] = (url or "").strip().rstrip("/")
+        _service["token"] = (token or "").strip()
+
+
+_take_coordinates()
 
 
 def _home() -> Path:
@@ -112,8 +135,9 @@ def _warn(message: str, *args: Any) -> None:
 
 
 def _coordinates() -> Optional[tuple]:
-    url = (os.environ.get(URL_ENV) or "").strip().rstrip("/")
-    token = (os.environ.get(TOKEN_ENV) or "").strip()
+    _take_coordinates()
+    url = _service.get("url") or ""
+    token = _service.get("token") or ""
     if not url.startswith("http://127.0.0.1:") or not token:
         return None
     return url, token
@@ -205,13 +229,61 @@ def paths_of(tool_name: str, args: Any) -> list:
     return [str(_resolve(name)) for name in found[:64]]
 
 
-def _read(path: Path) -> Optional[str]:
+_UTF8_BOM = "\ufeff"
+
+
+def _strip_bom(text: str) -> str:
+    try:
+        from tools.file_operations import _strip_bom as hermes_strip_bom
+
+        return hermes_strip_bom(text)[0]
+    except Exception:
+        return text[len(_UTF8_BOM):] if text.startswith(_UTF8_BOM) else text
+
+
+def _strip_fence_leaks(text: str) -> str:
+    try:
+        from tools.file_operations import _strip_terminal_fence_leaks
+
+        return _strip_terminal_fence_leaks(text)
+    except Exception:
+        return text
+
+
+def _read(path: Path, raw: bool = False) -> Optional[str]:
+    """The file as the runtime reads it before an edit: its bytes decoded the
+    way its terminal backend decodes `cat` (UTF-8, errors replaced, no line
+    ending translated), one leading BOM stripped. `raw` is the V4A reader
+    (`read_file_raw`), which also drops terminal fence leaks and refuses a
+    binary file."""
     try:
         if path.stat().st_size > MAX_STRATEGY_BYTES:
             return None
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        data = path.read_bytes()
+    except OSError:
         return None
+    text = data.decode("utf-8", errors="replace")
+    if raw:
+        if _unreadable(path, text[:1000]):
+            return None
+        text = _strip_fence_leaks(text)
+    return _strip_bom(text)
+
+
+def _unreadable(path: Path, sample: str) -> bool:
+    """An image or a binary file, which `read_file_raw` does not read."""
+    try:
+        from tools.file_operations import ShellFileOperations
+
+        return bool(
+            ShellFileOperations._is_image(None, str(path))
+            or ShellFileOperations._is_likely_binary(None, str(path), sample)
+        )
+    except Exception:
+        if not sample:
+            return False
+        non_printable = sum(1 for c in sample if ord(c) < 32 and c not in "\n\r\t")
+        return non_printable / len(sample) > 0.30
 
 
 def _weakest(strategies: list) -> Optional[str]:
@@ -221,10 +293,141 @@ def _weakest(strategies: list) -> Optional[str]:
     return max(ranked, key=lambda s: STRATEGY_ORDER.index(s) if s in STRATEGY_ORDER else len(STRATEGY_ORDER))
 
 
+def _replace_strategy(args: dict, fuzzy: Callable) -> Optional[str]:
+    """`patch` in replace mode (`file_operations.patch_replace`)."""
+    path, old = args.get("path"), args.get("old_string")
+    if not isinstance(path, str) or not isinstance(old, str):
+        return None
+    content = _read(_resolve(path))
+    if content is None:
+        return None
+    _, count, strategy, error = fuzzy(
+        content, old, str(args.get("new_string") or ""), bool(args.get("replace_all"))
+    )
+    return None if error or not count else strategy
+
+
+def _lines(hunk, prefixes: tuple) -> list:
+    return [line.content for line in hunk.lines if line.prefix in prefixes]
+
+
+def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
+    """`patch` in patch mode: the runtime validates every operation first,
+    then applies them in order (`patch_parser.apply_v4a_operations`); the
+    strategies are those of the apply phase, the weakest one reported."""
+    try:
+        from tools.patch_parser import OperationType, _count_occurrences, parse_v4a_patch
+    except Exception:
+        return None
+    operations, error = parse_v4a_patch(patch)
+    if error:
+        return None
+    # What the earlier operations of the patch left, by path.
+    overlay: dict = {}
+
+    def current(path: str) -> Optional[str]:
+        key = str(_resolve(path))
+        if key in overlay:
+            return overlay[key]
+        return _read(_resolve(path), raw=True)
+
+    # Validation (`_validate_operations`): a hunk that does not match
+    # rejects the whole patch, which then has no strategy.
+    changes = 0
+    for operation in operations:
+        if operation.operation != OperationType.UPDATE:
+            changes += 1
+            if operation.operation == OperationType.DELETE and current(operation.file_path) is None:
+                return None
+            if operation.operation == OperationType.MOVE and (
+                not operation.new_path
+                or current(operation.file_path) is None
+                or current(operation.new_path) is not None
+            ):
+                return None
+            continue
+        simulated = current(operation.file_path)
+        if simulated is None:
+            return None
+        for hunk in operation.hunks:
+            search = _lines(hunk, (" ", "-"))
+            if not _lines(hunk, ("-",)) and not _lines(hunk, ("+",)):
+                continue
+            changes += 1
+            if not search:
+                if hunk.context_hint and _count_occurrences(simulated, hunk.context_hint) != 1:
+                    return None
+                continue
+            new, count, _, _ = fuzzy(simulated, "\n".join(search), "\n".join(_lines(hunk, (" ", "+"))), False)
+            if not count:
+                return None
+            simulated = new
+    if changes == 0:
+        return None
+    # Apply (`_apply_update` and friends), in order.
+    used = []
+    for operation in operations:
+        key = str(_resolve(operation.file_path))
+        if operation.operation == OperationType.ADD:
+            overlay[key] = "\n".join(line.content for h in operation.hunks for line in h.lines if line.prefix == "+")
+            continue
+        if operation.operation == OperationType.DELETE:
+            overlay[key] = None
+            continue
+        if operation.operation == OperationType.MOVE:
+            if operation.new_path:
+                overlay[str(_resolve(operation.new_path))] = current(operation.file_path)
+            overlay[key] = None
+            continue
+        content = current(operation.file_path)
+        if content is None:
+            return None
+        for hunk in operation.hunks:
+            search = _lines(hunk, (" ", "-"))
+            replace = _lines(hunk, (" ", "+"))
+            if search and search == replace:
+                continue
+            if search:
+                pattern, replacement = "\n".join(search), "\n".join(replace)
+                new, count, strategy, error = fuzzy(content, pattern, replacement, False)
+                if error and count == 0 and hunk.context_hint:
+                    position = new.find(hunk.context_hint)
+                    if position != -1:
+                        start, end = max(0, position - 500), min(len(new), position + 2000)
+                        window, count, strategy, error = fuzzy(new[start:end], pattern, replacement, False)
+                        if count > 0:
+                            new = new[:start] + window + new[end:]
+                            error = None
+                if error:
+                    return None
+                content = new
+                used.append(strategy)
+            else:
+                insert = "\n".join(replace)
+                if hunk.context_hint:
+                    occurrences = _count_occurrences(content, hunk.context_hint)
+                    if occurrences == 0:
+                        content = content.rstrip("\n") + "\n" + insert + "\n"
+                    elif occurrences > 1:
+                        return None
+                    else:
+                        position = content.find(hunk.context_hint)
+                        eol = content.find("\n", position)
+                        if eol != -1:
+                            content = content[: eol + 1] + insert + "\n" + content[eol + 1 :]
+                        else:
+                            content = content + "\n" + insert
+                else:
+                    content = content.rstrip("\n") + "\n" + insert + "\n"
+        overlay[key] = content
+    return _weakest(used)
+
+
 def strategy_of(tool_name: str, args: Any) -> Optional[str]:
     """The strategy the runtime's tolerant replacement will use for this
-    patch, on the file as it is now; the weakest one of a multi-hunk patch.
-    None when it does not apply or would not match."""
+    patch, on the files as they are now; the weakest one of a multi-hunk
+    patch. None when it does not apply or would not match. It follows the
+    runtime's own reading and order (tested against it on a corpus)."""
     if tool_name != "patch" or not isinstance(args, dict):
         return None
     try:
@@ -233,43 +436,9 @@ def strategy_of(tool_name: str, args: Any) -> Optional[str]:
         return None
     mode = args.get("mode") or "replace"
     if mode == "replace":
-        path, old = args.get("path"), args.get("old_string")
-        if not isinstance(path, str) or not isinstance(old, str):
-            return None
-        content = _read(_resolve(path))
-        if content is None:
-            return None
-        _, count, strategy, _ = fuzzy_find_and_replace(
-            content, old, str(args.get("new_string") or ""), bool(args.get("replace_all"))
-        )
-        return strategy if count else None
+        return _replace_strategy(args, fuzzy_find_and_replace)
     if mode == "patch" and isinstance(args.get("patch"), str):
-        try:
-            from tools.patch_parser import OperationType, parse_v4a_patch
-        except Exception:
-            return None
-        operations, error = parse_v4a_patch(args["patch"])
-        if error:
-            return None
-        used = []
-        for operation in operations:
-            if operation.operation != OperationType.UPDATE:
-                continue
-            content = _read(_resolve(operation.file_path))
-            if content is None:
-                return None
-            for hunk in operation.hunks:
-                search = [line.content for line in hunk.lines if line.prefix in (" ", "-")]
-                replace = [line.content for line in hunk.lines if line.prefix in (" ", "+")]
-                if not search or search == replace:
-                    continue
-                content, count, strategy, _ = fuzzy_find_and_replace(
-                    content, "\n".join(search), "\n".join(replace), False
-                )
-                if not count:
-                    return None
-                used.append(strategy)
-        return _weakest(used)
+        return _v4a_strategy(args["patch"], fuzzy_find_and_replace)
     return None
 
 
@@ -311,7 +480,7 @@ def _execution(
         return None
     name = str(tool_name or "")
     call_id = str(tool_call_id or "")
-    if name in READ_ONLY_TOOLS or not call_id or _coordinates() is None:
+    if name not in WRITE_TOOLS or not call_id or _coordinates() is None:
         return next_call(args)
     # The runtime wraps some calls twice (the agent loop, then the
     # dispatcher): only the outer frame is a step.
@@ -329,7 +498,7 @@ def _execution(
             strategy = strategy_of(name, args)
         except Exception:  # noqa: BLE001 - a strategy is a nicety
             strategy = None
-        begun = _post(
+        _post(
             "/step/begin",
             {
                 "session_id": session,
@@ -339,24 +508,33 @@ def _execution(
                 "args_digest": digest(args),
                 "paths": paths_of(name, args),
                 "strategy": strategy,
+                "runtime_pid": os.getpid(),
             },
             BEGIN_TIMEOUT_S,
         )
-        tracked = bool(begun and begun.get("tracked"))
         result = None
         try:
             result = next_call(args)
             return result
         finally:
-            if tracked:
-                body = {"session_id": session, "lineage": parents, "tool_call_id": call_id}
-                background = background_of(name, args, result)
-                if background is not None:
-                    body["background"] = background
-                _post("/step/end", body, END_TIMEOUT_S)
+            # Always: a beginning that timed out here may still have been
+            # recorded there, and an end the app never followed is ignored.
+            body = {"session_id": session, "lineage": parents, "tool_call_id": call_id}
+            background = background_of(name, args, result)
+            if background is not None:
+                body["background"] = background
+            _post("/step/end", body, END_TIMEOUT_S)
     finally:
         with _active_lock:
             _active.discard(call_id)
+
+
+def _turn_ended(session_id: str = "", **_: Any) -> None:
+    """A turn's tool loop is over: none of its calls still runs."""
+    session = str(session_id or "")
+    if not session or _coordinates() is None:
+        return
+    _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
 
 
 def register(ctx) -> None:
@@ -365,6 +543,9 @@ def register(ctx) -> None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
         return
     register_middleware("tool_execution", _execution)
+    register_hook = getattr(ctx, "register_hook", None)
+    if register_hook is not None:
+        register_hook("post_llm_call", _turn_ended)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

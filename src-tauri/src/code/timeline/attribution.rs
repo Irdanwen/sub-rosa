@@ -13,27 +13,68 @@
 //!   when there is exactly one);
 //! - otherwise it was made by hand, and a rewind never undoes it.
 //!
-//! Nothing here touches the disk: the watcher and the clock are fed in, so
-//! the rules are tested on their own.
+//! A file given to a call is *certain* when nothing else could have written
+//! it in that window, and *uncertain* otherwise: a `patch` or `write_file`
+//! names the files it writes, so another file changing during it was not
+//! its doing; a guess between parallel calls is a guess; a write during a
+//! call while a background process lives may be the process's. A rewind
+//! undoes only certain changes unless asked (ADR-0124 addendum).
+//!
+//! Nothing here touches the disk: the watcher, the clock and the process
+//! table are fed in, so the rules are tested on their own.
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 /// A cap on the paths remembered between two snapshots. Past it the record
 /// is dropped and the next changes are judged without it (see
 /// [`Attributor::between`]).
 const MAX_SEEN: usize = 50_000;
+/// How long a background process whose pid is unknown is taken as alive
+/// after its call returned.
+pub const OWNER_TTL: Duration = Duration::from_secs(30 * 60);
+/// The tools that name every file they write in their arguments.
+const PRECISE_TOOLS: &[&str] = &["patch", "write_file"];
 
 /// An open tool call.
 #[derive(Clone, Debug)]
 pub struct Window {
     pub call_id: String,
     pub tool_name: String,
+    /// The session the call runs in (a delegated child has its own).
+    pub session_id: String,
+    /// The runtime process that reported it, when it said.
+    pub runtime_pid: Option<u32>,
+    pub opened: Instant,
     /// Files the call's arguments name (relative to the folder).
     pub hints: BTreeSet<String>,
     /// The folder's tree when the call began.
     pub before_tree: String,
     /// Files assigned to this call so far.
     pub files: BTreeSet<String>,
+    /// Of `files`, those the call may not have written (see the module).
+    pub uncertain: BTreeSet<String>,
+}
+
+impl Window {
+    #[must_use]
+    pub fn new(call_id: &str, tool_name: &str, before_tree: &str) -> Self {
+        Self {
+            call_id: call_id.to_string(),
+            tool_name: tool_name.to_string(),
+            session_id: String::new(),
+            runtime_pid: None,
+            opened: Instant::now(),
+            hints: BTreeSet::new(),
+            before_tree: before_tree.to_string(),
+            files: BTreeSet::new(),
+            uncertain: BTreeSet::new(),
+        }
+    }
+
+    fn precise(&self) -> bool {
+        PRECISE_TOOLS.contains(&self.tool_name.as_str()) && !self.hints.is_empty()
+    }
 }
 
 /// A process a call started that keeps running after the call returned.
@@ -41,6 +82,8 @@ pub struct Window {
 pub struct Owner {
     pub call_id: String,
     pub pid: Option<u32>,
+    /// When its call returned.
+    pub since: Instant,
 }
 
 /// What the watcher thought of the last write it saw to a path.
@@ -67,6 +110,7 @@ pub struct Attributor {
     owners: Vec<Owner>,
     seen: HashMap<String, Seen>,
     alive: fn(u32) -> bool,
+    owner_ttl: Duration,
 }
 
 impl Attributor {
@@ -76,7 +120,13 @@ impl Attributor {
             owners: Vec::new(),
             seen: HashMap::new(),
             alive,
+            owner_ttl: OWNER_TTL,
         }
+    }
+
+    /// How long a process without a pid is taken as alive.
+    pub fn set_owner_ttl(&mut self, ttl: Duration) {
+        self.owner_ttl = ttl;
     }
 
     pub fn has_open_windows(&self) -> bool {
@@ -104,11 +154,14 @@ impl Attributor {
         self.owners.push(owner);
     }
 
-    /// Owners whose process still runs. One whose pid is unknown is taken
-    /// as alive until the run ends: it cannot be shown dead.
+    /// Owners whose process still runs. One whose pid is unknown cannot be
+    /// shown dead: it is taken as alive for [`OWNER_TTL`] after its call.
     fn live_owners(&mut self) -> Vec<String> {
-        let alive = self.alive;
-        self.owners.retain(|owner| owner.pid.map_or(true, alive));
+        let (alive, ttl) = (self.alive, self.owner_ttl);
+        self.owners.retain(|owner| match owner.pid {
+            Some(pid) => alive(pid),
+            None => owner.since.elapsed() < ttl,
+        });
         let mut calls: Vec<String> = self.owners.iter().map(|o| o.call_id.clone()).collect();
         calls.dedup();
         calls
@@ -132,22 +185,34 @@ impl Attributor {
         self.seen.insert(path, verdict);
     }
 
+    /// Whether a background process is alive or may be.
+    pub fn has_live_owners(&mut self) -> bool {
+        !self.live_owners().is_empty()
+    }
+
     /// Assigns a path that changed while calls were open to one of them.
     /// `ending` is the call whose end found the change, the default when
     /// nothing else decides.
     pub fn assign(&mut self, path: &str, ending: Option<&str>) {
-        let Some(owner) = self.owner_of(path, ending) else {
+        let Some((owner, guessed)) = self.owner_of(path, ending) else {
             return;
         };
+        let background = !self.live_owners().is_empty();
         if let Some(window) = self.windows.iter_mut().find(|w| w.call_id == owner) {
+            let named = window.hints.contains(path);
+            let uncertain = guessed || (window.precise() && !named) || (background && !named);
             window.files.insert(path.to_string());
+            if uncertain {
+                window.uncertain.insert(path.to_string());
+            }
         }
     }
 
-    fn owner_of(&self, path: &str, ending: Option<&str>) -> Option<String> {
+    /// The call a path goes to, and whether that was a guess.
+    fn owner_of(&self, path: &str, ending: Option<&str>) -> Option<(String, bool)> {
         match self.windows.as_slice() {
             [] => return None,
-            [only] => return Some(only.call_id.clone()),
+            [only] => return Some((only.call_id.clone(), false)),
             _ => {}
         }
         let named: Vec<&Window> = self
@@ -156,18 +221,51 @@ impl Attributor {
             .filter(|window| window.hints.contains(path))
             .collect();
         if let [only] = named.as_slice() {
-            return Some(only.call_id.clone());
+            return Some((only.call_id.clone(), false));
         }
         if let Some(Seen::During(calls)) = self.seen.get(path) {
             let open: Vec<&String> = calls.iter().filter(|call| self.is_open(call)).collect();
             if let [only] = open.as_slice() {
-                return Some((*only).clone());
+                return Some(((*only).clone(), false));
             }
         }
         ending
             .filter(|call| self.is_open(call))
             .map(str::to_string)
             .or_else(|| self.windows.last().map(|w| w.call_id.clone()))
+            .map(|call| (call, true))
+    }
+
+    /// Open calls that should have ended: open longer than `ttl`, or
+    /// reported by a runtime process that no longer runs.
+    pub fn stale(&self, ttl: Duration) -> Vec<String> {
+        self.windows
+            .iter()
+            .filter(|window| {
+                window.opened.elapsed() >= ttl
+                    || window.runtime_pid.is_some_and(|pid| !(self.alive)(pid))
+            })
+            .map(|window| window.call_id.clone())
+            .collect()
+    }
+
+    /// The open calls of `session_id` (none of them is still running once
+    /// that session's turn has ended).
+    pub fn open_in(&self, session_id: &str) -> Vec<String> {
+        self.windows
+            .iter()
+            .filter(|window| window.session_id == session_id)
+            .map(|window| window.call_id.clone())
+            .collect()
+    }
+
+    /// Every open call.
+    pub fn open_calls(&self) -> Vec<String> {
+        self.windows.iter().map(|w| w.call_id.clone()).collect()
+    }
+
+    pub fn open_count(&self) -> usize {
+        self.windows.len()
     }
 
     /// Who changed a path that changed while no call was open. The watcher's
@@ -207,12 +305,16 @@ mod tests {
     use super::*;
 
     fn window(call: &str, hints: &[&str]) -> Window {
-        Window {
+        let mut window = Window::new(call, "patch", "t");
+        window.hints = hints.iter().map(|h| (*h).to_string()).collect();
+        window
+    }
+
+    fn owner(call: &str, pid: Option<u32>) -> Owner {
+        Owner {
             call_id: call.to_string(),
-            tool_name: "patch".to_string(),
-            hints: hints.iter().map(|h| (*h).to_string()).collect(),
-            before_tree: "t".to_string(),
-            files: BTreeSet::new(),
+            pid,
+            since: Instant::now(),
         }
     }
 
@@ -243,8 +345,53 @@ mod tests {
         att.assign("gen.txt", Some("a"));
         let a = att.close("a").unwrap();
         assert_eq!(a.files, ["a.rs", "gen.txt"].map(String::from).into());
+        // A patch named a.rs: the generated file was not its doing for sure.
+        assert_eq!(a.uncertain, ["gen.txt"].map(String::from).into());
         let b = att.close("b").unwrap();
         assert_eq!(b.files, ["b.rs"].map(String::from).into());
+        assert!(b.uncertain.is_empty());
+    }
+
+    #[test]
+    fn a_write_during_a_call_while_a_process_lives_is_uncertain() {
+        let mut att = Attributor::new(always);
+        att.add_owner(owner("t0", Some(42)));
+        let mut shell = Window::new("t1", "terminal", "t");
+        shell.hints = BTreeSet::new();
+        att.open(shell);
+        att.assign("out.log", Some("t1"));
+        let shell = att.close("t1").unwrap();
+        assert_eq!(shell.uncertain, ["out.log"].map(String::from).into());
+
+        // Alone, a shell's writes are its own.
+        let mut att = Attributor::new(never);
+        att.open(Window::new("t2", "terminal", "t"));
+        att.assign("out.log", Some("t2"));
+        assert!(att.close("t2").unwrap().uncertain.is_empty());
+    }
+
+    #[test]
+    fn a_call_left_open_goes_stale_with_its_runtime_or_its_age() {
+        let mut att = Attributor::new(never);
+        let mut call = Window::new("c1", "terminal", "t");
+        call.runtime_pid = Some(4242);
+        att.open(call);
+        att.open(Window::new("c2", "terminal", "t"));
+        // c1's runtime is gone; c2 said no pid and is young.
+        assert_eq!(att.stale(Duration::from_secs(3600)), vec!["c1"]);
+        assert_eq!(att.stale(Duration::ZERO), vec!["c1", "c2"]);
+    }
+
+    #[test]
+    fn a_process_without_a_pid_is_alive_for_a_while_only() {
+        let mut att = Attributor::new(never);
+        att.add_owner(owner("t1", None));
+        assert_eq!(
+            att.between("late.txt"),
+            Between::Background(Some("t1".into()))
+        );
+        att.set_owner_ttl(Duration::ZERO);
+        assert_eq!(att.between("late.txt"), Between::Hand);
     }
 
     #[test]
@@ -255,10 +402,7 @@ mod tests {
         assert_eq!(att.between("unseen.md"), Between::Hand);
 
         let mut att = Attributor::new(always);
-        att.add_owner(Owner {
-            call_id: "t1".into(),
-            pid: Some(42),
-        });
+        att.add_owner(owner("t1", Some(42)));
         att.saw("out.log".into());
         assert_eq!(
             att.between("out.log"),
@@ -276,10 +420,7 @@ mod tests {
         let mut att = Attributor::new(never);
         // The process is dead: writes seen now are the person's, even though
         // an owner was recorded.
-        att.add_owner(Owner {
-            call_id: "t1".into(),
-            pid: Some(42),
-        });
+        att.add_owner(owner("t1", Some(42)));
         att.saw("late.txt".into());
         assert_eq!(att.between("late.txt"), Between::Hand);
     }

@@ -3029,7 +3029,7 @@ version 1 continue sur ses copies.
 | `src-tauri/src/hermes_bridge.rs` | `apply_isolated_hermes_env` appelle `crate::code::service::apply_env(cmd)` (le commentaire voisin raccourci d'une ligne : le fichier est au plafond de son cliquet) | Réappliquer |
 | `src-tauri/src/hermes_bridge/guard.rs` | `config_block` active aussi `subrosa_code` et écrit `checkpoints.enabled: false` ; `install_plugin` installe le plugin de code | Réappliquer |
 | `src-tauri/src/hermes_bridge/headless.rs` | Test du rendu : `subrosa_code` activé, checkpoints éteints | Réappliquer |
-| `src-tauri/src/lib.rs` | `code::commands::code_timeline_list` et `code_timeline_restore` dans la liste desktop | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::commands::code_timeline_list`, `code_timeline_restore` et `code_timeline_store_size` dans la liste desktop | Réappliquer |
 | `src-tauri/src/db/migrations.rs` | `082_code_runs.sql`, `083_code_run_steps.sql` | Réappliquer |
 | `src-tauri/Cargo.toml`, `Cargo.lock` | `notify` 8 (desktop, `macos_fsevent`), CC0-1.0 | Réappliquer |
 | `src-tauri/src/egress.rs`, `src-tauri/tests/egress.rs` | Commentaire sur la ligne `127.0.0.1` ; test `the_code_service_listens_on_loopback_only` | Réappliquer |
@@ -3056,6 +3056,35 @@ version 1 continue sur ses copies.
   de la timeline** : un rewind ne les touche jamais.
 - Le service est un par processus (app et CLI) : les lots suivants y ajoutent
   leurs routes, sans en créer un second.
+
+### Après l'audit (addendum d'ADR-0124, même date)
+
+- **Un rewind ne défait que le certain.** Fait à la main, processus de fond
+  et fichier « incertain » (non nommé par un `patch`/`write_file`, deviné
+  entre appels parallèles, écrit pendant qu'un processus de fond vit) sont
+  gardés (`keptByHand`, `keptUncertain`) ; `includeUncertain` /
+  `--include-uncertain` seulement après confirmation. Colonne `uncertain` de
+  `code_run_steps` dans la 083 (jamais livrée : une base de dev qui aurait
+  appliqué l'ancienne 083 doit être recréée).
+- **Jamais à travers un lien** : `Store::restore` confine les dossiers du
+  chemin (aucun lien) et agit sur l'entrée elle-même. Ne pas revenir à
+  `path_confinement::confine_new`, qui canonicalise le dernier composant.
+- **Verrou de dossier** (`timeline/lock.rs`, `flock` sur
+  `<store>/live.lock`) tenu par tout run suivi, app ou CLI ; rewind, run et
+  élagage d'un autre processus refusés. `put_step` refuse un numéro déjà
+  pris par une autre étape.
+- **Aucun `git -C <dépôt de la personne>` hors de `code::repo_git`** : il
+  neutralise fsmonitor, hooks, chaque pilote de filtre, transports. Le test
+  `no_program_the_repository_configures_ever_runs` pose un vrai piège.
+- **Alternates par variable** (`GIT_ALTERNATE_OBJECT_DIRECTORIES` à chaque
+  commande), pas par fichier : `Store::secure` voit ce que le magasin a en
+  propre et copie dans un pack `.keep` ce qu'il ne fait qu'emprunter.
+- **Le plugin retire `SUBROSA_CODE_URL`/`TOKEN` de `os.environ` au
+  chargement** (testé contre `_make_run_env` du runtime épinglé), n'encadre
+  que `WRITE_TOOLS`, envoie toujours la fin, et `/turn/end` au
+  `post_llm_call`.
+- **Maintenance commune** (`timeline/maintain.rs`) au début et à la fin d'un
+  run, app et CLI : plafond global 2 Gio, jamais un run suivi.
 
 ## Le banc de code (2026-10-24, ADR-0122)
 

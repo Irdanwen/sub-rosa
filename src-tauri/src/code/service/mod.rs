@@ -8,11 +8,19 @@
 //! nothing else knows them.
 //!
 //! It only observes: a route records what happened (a step began, a step
-//! ended) against the run registered for the session, and answers whether
-//! the session is tracked. No route restores, deletes or reads a file; a
+//! ended, a turn ended) against the run registered for the session, and
+//! answers whether the session is tracked. No route restores, deletes or reads a file; a
 //! rewind is a desktop command or a CLI subcommand, never a request from the
 //! runtime. A request without the token, or one a browser sent (it carries an
 //! `Origin`), is refused.
+//!
+//! The token reaches the runtime in its environment, and the plugin takes
+//! both variables out of the runtime's own environment when it loads, so
+//! the commands the agent runs (which inherit that environment at the time
+//! they start) never see them (ADR-0124 addendum). A forged observation
+//! could only mis-attribute; with at most [`MAX_OPEN_WINDOWS`] calls open
+//! and every call closed within the window limit, it cannot hold the
+//! timeline either.
 //!
 //! Later lots add their routes here; there is one service, not one per lot.
 
@@ -25,6 +33,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::net::TcpStream;
 
+pub use crate::code::timeline::MAX_OPEN_WINDOWS;
 use crate::code::timeline::{CallBegin, CallEnd, RunTimeline};
 
 /// The variables the runtime receives.
@@ -68,6 +77,26 @@ pub fn register(session_id: &str, run: Arc<RunTimeline>) {
 /// Stops following `session_id`; returns the run that followed it.
 pub fn unregister(session_id: &str) -> Option<Arc<RunTimeline>> {
     runs().remove(session_id)
+}
+
+/// Stops following `session_id` when `run` is still the run that follows
+/// it (an idle run let go, not its successor).
+pub fn unregister_if(session_id: &str, run: &Arc<RunTimeline>) -> bool {
+    let mut runs = runs();
+    if runs
+        .get(session_id)
+        .is_some_and(|live| Arc::ptr_eq(live, run))
+    {
+        runs.remove(session_id);
+        true
+    } else {
+        false
+    }
+}
+
+/// The ids of the runs followed in this process.
+pub fn live_run_ids() -> std::collections::BTreeSet<String> {
+    runs().values().map(|run| run.run_id.clone()).collect()
 }
 
 /// The run following `session_id`, if any.
@@ -223,6 +252,15 @@ struct Begin {
     paths: Vec<String>,
     #[serde(default)]
     strategy: Option<String>,
+    #[serde(default)]
+    runtime_pid: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct TurnEnd {
+    session_id: String,
+    #[serde(default)]
+    lineage: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -267,12 +305,14 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
             let call = CallBegin {
                 call_id: body.tool_call_id,
                 tool_name: body.tool_name,
+                session_id: body.session_id,
+                runtime_pid: body.runtime_pid,
                 args_digest: body.args_digest,
                 paths: body.paths.into_iter().take(64).collect(),
                 strategy: body.strategy,
             };
             match tokio::task::spawn_blocking(move || run.begin(call)).await {
-                Ok(Ok(())) => (200, json!({"tracked": true})),
+                Ok(Ok(tracked)) => (200, json!({"tracked": tracked})),
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the step was not recorded"})),
             }
@@ -295,6 +335,20 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
                 Ok(Ok(step)) => (200, json!({"tracked": true, "step": step})),
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the step was not recorded"})),
+            }
+        }
+        ("POST", "/turn/end") => {
+            let Ok(body) = serde_json::from_slice::<TurnEnd>(&request.body) else {
+                return (400, json!({"error": "a turn ends with a session"}));
+            };
+            let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
+                return (200, json!({"tracked": false}));
+            };
+            let session = body.session_id;
+            match tokio::task::spawn_blocking(move || run.end_turn(&session)).await {
+                Ok(Ok(())) => (200, json!({"tracked": true})),
+                Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
+                Err(_) => (500, json!({"error": "the turn was not recorded"})),
             }
         }
         _ => (404, json!({"error": "no such route"})),

@@ -1,17 +1,23 @@
-//! The timeline in the app (ADR-0124): Code mode's run in a chat, kept live
-//! in the code service while the chat is open, its steps written to the
-//! database as they are recorded, and the two desktop commands that list
-//! them and return the folder to one of them.
+//! The timeline in the app (ADR-0124): Code mode's run in a chat, followed
+//! live in the code service from the chat's first message in Code mode
+//! until it has been idle a while (or Code mode stops), its steps written to
+//! the database as they are recorded, and the desktop commands that list
+//! them, return the folder to one of them and say what the timeline weighs.
+//!
+//! A live run holds its folder's lock (`timeline::lock`), so the code CLI
+//! cannot record or rewind the same folder meanwhile, and a rewind of a run
+//! no process follows takes the lock for its length.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::code::runs::{self, CodeRun, NewRun, Source};
 use crate::code::service;
-use crate::code::timeline::{self, Attribution, RewindReport, RunTimeline, Step, Store};
+use crate::code::timeline::{self, Attribution, RewindReport, RunTimeline, Step, Store, StoreSize};
 use crate::domain::types::AppError;
 
 fn data_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
@@ -33,14 +39,39 @@ async fn open_store(app: &AppHandle, folder: &Path) -> Result<Store, AppError> {
     blocking(move || Store::open(&root, &folder)).await
 }
 
-/// Writes the run's steps as they come, until the run closes.
-fn persist_in_background(app: &AppHandle, run: Arc<RunTimeline>) {
+/// How long a live run with nothing happening stays followed. Past it the
+/// app lets go (watcher, task, folder lock); the chat's next message in
+/// Code mode follows it again from its rows.
+const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long a run waits for its folder's lock (a maintenance pass holds it
+/// for the length of a `gc`).
+const LOCK_PATIENCE: Duration = Duration::from_secs(15);
+
+/// A maintenance pass over every store (`timeline::maintain`), in the
+/// background: the runs this process follows are never dropped.
+fn maintain_in_background(app: &AppHandle) {
+    let Ok(root) = data_dir(app).map(|dir| timeline::store_root(&dir)) else {
+        return;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = timeline::maintain(&root, &service::live_run_ids()) {
+            tracing::warn!(code = %error.code, "timeline: maintenance did not finish");
+        }
+    });
+}
+
+/// Writes the run's steps as they come, until the run closes, or until it
+/// has been idle for [`IDLE_AFTER`], when the app stops following it.
+fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline>) {
     let app = app.clone();
+    let session_id = session_id.to_string();
     tauri::async_runtime::spawn(async move {
         let pool = match crate::commands::repositories(&app).await {
             Ok(repos) => repos.pool.clone(),
             Err(error) => {
                 tracing::warn!(code = %error.code, "timeline steps not persisted");
+                run.close();
+                service::unregister_if(&session_id, &run);
                 return;
             }
         };
@@ -53,16 +84,36 @@ fn persist_in_background(app: &AppHandle, run: Arc<RunTimeline>) {
             if run.is_closed() {
                 break;
             }
-            run.changed().await;
+            let woke = tokio::time::timeout(IDLE_AFTER, run.changed()).await;
+            if woke.is_err() && run.is_idle() {
+                // What changed meanwhile is recorded and written before the
+                // run is let go, so following it again from its rows finds
+                // every step.
+                let observed = run.clone();
+                let _ = blocking(move || observed.observe()).await;
+                for step in run.drain() {
+                    if let Err(error) = runs::put_step(&pool, &run.run_id, &step).await {
+                        tracing::warn!(code = %error.code, "a timeline step was not saved");
+                    }
+                }
+                if service::unregister_if(&session_id, &run) {
+                    run.close();
+                }
+            }
         }
     });
 }
 
-fn go_live(app: &AppHandle, session_id: &str, run: Arc<RunTimeline>) -> Arc<RunTimeline> {
+fn go_live(
+    app: &AppHandle,
+    session_id: &str,
+    run: Arc<RunTimeline>,
+) -> Result<Arc<RunTimeline>, AppError> {
+    run.hold(LOCK_PATIENCE)?;
     run.watch();
     service::register(session_id, run.clone());
-    persist_in_background(app, run.clone());
-    run
+    persist_in_background(app, session_id, run.clone());
+    Ok(run)
 }
 
 /// A new Code mode run in a chat: its row, its step 0 (the folder now), and
@@ -73,7 +124,12 @@ pub(crate) async fn start_app_run(
     session_id: &str,
     folder: &Path,
 ) -> Result<(Arc<RunTimeline>, String), AppError> {
+    maintain_in_background(app);
     let store = open_store(app, folder).await?;
+    // Refused before any row exists while another process follows the
+    // folder.
+    let probe = store.dir().to_path_buf();
+    drop(blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?);
     let pool = crate::commands::repositories(app).await?.pool.clone();
     let run_id = crate::code::cli::state::new_run_id();
     let model = crate::providers::generation_model();
@@ -98,10 +154,18 @@ pub(crate) async fn start_app_run(
         .first()
         .map(|step| step.tree.clone())
         .ok_or_else(|| AppError::new("code_timeline_failed", "The run has no start."))?;
-    Ok((go_live(app, session_id, run), base))
+    let live = blocking({
+        let app = app.clone();
+        let session_id = session_id.to_string();
+        move || go_live(&app, &session_id, run)
+    })
+    .await?;
+    Ok((live, base))
 }
 
-/// The chat's run, live again after the app restarted (or found live).
+/// The chat's run, followed again (after a restart, or after it was let go
+/// for being idle), or found followed. A run that is no longer running (Code
+/// mode stopped it) is not followed.
 pub(crate) async fn ensure_live(
     app: &AppHandle,
     session_id: &str,
@@ -112,8 +176,17 @@ pub(crate) async fn ensure_live(
     if let Some(run) = service::run_for(session_id).filter(|run| run.run_id == run_id) {
         return Ok(run);
     }
-    let store = open_store(app, folder).await?;
     let pool = crate::commands::repositories(app).await?.pool.clone();
+    match runs::get(&pool, run_id).await? {
+        Some(row) if row.status == "running" => {}
+        _ => {
+            return Err(AppError::new(
+                "code_timeline_not_running",
+                "This run is over: Code mode stopped it.",
+            ))
+        }
+    }
+    let store = open_store(app, folder).await?;
     let mut steps = runs::steps(&pool, run_id).await?;
     if steps.is_empty() {
         steps.push(Step {
@@ -126,6 +199,7 @@ pub(crate) async fn ensure_live(
             tree: base_tree.to_string(),
             before_tree: None,
             files: Vec::new(),
+            uncertain: Vec::new(),
             rewound_to: None,
             cost_usd: None,
             at: chrono::Utc::now().to_rfc3339(),
@@ -133,7 +207,9 @@ pub(crate) async fn ensure_live(
     }
     let id = run_id.to_string();
     let run = Arc::new(blocking(move || RunTimeline::with_steps(&id, store, steps)).await?);
-    Ok(go_live(app, session_id, run))
+    let app = app.clone();
+    let session_id = session_id.to_string();
+    blocking(move || go_live(&app, &session_id, run)).await
 }
 
 /// Code mode is off: the service stops following the chat, the run is
@@ -141,7 +217,11 @@ pub(crate) async fn ensure_live(
 pub(crate) async fn stop_app_run(app: &AppHandle, session_id: &str, run_id: Option<&str>) {
     if let Some(run) = service::unregister(session_id) {
         let observed = run.clone();
-        let _ = blocking(move || observed.observe()).await;
+        let _ = blocking(move || {
+            observed.close_orphans()?;
+            observed.observe()
+        })
+        .await;
         run.close();
     }
     if let Some(run_id) = run_id {
@@ -149,6 +229,7 @@ pub(crate) async fn stop_app_run(app: &AppHandle, session_id: &str, run_id: Opti
             let _ = runs::set_status(&repos.pool, run_id, "stopped", None).await;
         }
     }
+    maintain_in_background(app);
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,6 +241,10 @@ pub struct CodeTimelineRequest {
     pub run_id: Option<String>,
     #[serde(default)]
     pub step: Option<u32>,
+    /// Also undo what a background process changed, and what a call may not
+    /// have changed: asked only after the person confirmed it.
+    #[serde(default)]
+    pub include_uncertain: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,7 +302,9 @@ pub async fn code_timeline_list(
 }
 
 /// Returns the run's folder to a step (its files as that step left them,
-/// except what the person changed by hand since). The return is a step too.
+/// except what the person changed by hand since, and, unless asked, what a
+/// background process or an uncertain call changed). The return is a step
+/// too. Refused while another process follows the folder.
 #[tauri::command]
 pub async fn code_timeline_restore(
     app: AppHandle,
@@ -244,18 +331,33 @@ pub async fn code_timeline_restore(
                 "The working folder has moved since this run started.",
             ));
         }
-        return blocking(move || live.rewind(to)).await;
+        let include = request.include_uncertain;
+        return blocking(move || live.rewind(to, include)).await;
     }
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    let steps = runs::steps(&pool, &run.id).await?;
     let store = open_store(&app, &validated.path).await?;
+    // No process of the app follows the run: another may (the code CLI),
+    // and then the folder is its to change.
+    let lock_dir = store.dir().to_path_buf();
+    let lock = blocking(move || timeline::lock::acquire_waiting(&lock_dir, LOCK_PATIENCE)).await?;
+    let steps = runs::steps(&pool, &run.id).await?;
     let run_id = run.id.clone();
     let timeline =
         Arc::new(blocking(move || RunTimeline::with_steps(&run_id, store, steps)).await?);
     let rewinding = timeline.clone();
-    let report = blocking(move || rewinding.rewind(to)).await?;
+    let include = request.include_uncertain;
+    let report = blocking(move || rewinding.rewind(to, include)).await?;
     for step in timeline.drain() {
         runs::put_step(&pool, &run.id, &step).await?;
     }
+    drop(lock);
     Ok(report)
+}
+
+/// What the timeline's stores weigh together, and the ceiling past which
+/// the oldest runs' steps go (for Settings).
+#[tauri::command]
+pub async fn code_timeline_store_size(app: AppHandle) -> Result<StoreSize, AppError> {
+    let root = timeline::store_root(&data_dir(&app)?);
+    blocking(move || Ok(timeline::store_size(&root))).await
 }

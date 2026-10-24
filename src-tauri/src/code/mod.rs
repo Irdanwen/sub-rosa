@@ -8,6 +8,8 @@
 //!   store and attributed to the call (or the person) that made it.
 //! - `service` (desktop): the loopback endpoint the runtime's `subrosa_code`
 //!   plugin reports each call's beginning and end to.
+//! - `repo_git` (desktop): git on the person's repository, running nothing
+//!   it configures.
 //! - `runs` (desktop): the `code_runs` and `code_run_steps` rows.
 //! - `commands` (desktop): the timeline's Tauri commands.
 //! - `toolchain` (desktop): language servers and build toolchains under the
@@ -25,6 +27,10 @@ pub mod commands;
 #[cfg(desktop)]
 pub mod plugin;
 #[cfg(desktop)]
+pub mod prompts;
+#[cfg(desktop)]
+pub mod repo_git;
+#[cfg(desktop)]
 pub mod runs;
 #[cfg(desktop)]
 pub mod service;
@@ -32,5 +38,3 @@ pub mod service;
 pub mod timeline;
 #[cfg(desktop)]
 pub mod toolchain;
-#[cfg(desktop)]
-pub mod prompts;

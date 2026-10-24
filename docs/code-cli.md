@@ -139,18 +139,30 @@ started (`"attribution":"background"`) or to the person (`"hand"`). A
 ```sh
 subrosa-code steps <run_id>               # one JSON line per step, step 0 first
 subrosa-code rewind <run_id> --step 0     # the folder as the run found it
+subrosa-code rewind <run_id> --step 0 --include-uncertain
 ```
 
 `rewind` puts back every file the timeline followed as that step had it
-(removing what was created since, a shell's output included) and leaves the
-files changed by hand since the step as they are; it prints what it did
-(`restored`, `removed`, `keptByHand`) and records the return as a step of its
-own, so `rewind --step <that step>` undoes it. It refuses to run while a run
-holds the data folder. The steps live in the app's database under the data
-folder (`code_runs`, `code_run_steps`) and their trees in
+(removing what was created since, a shell's output included). A file changed
+by hand since the step keeps the person's last version (put back if a call
+changed it after them); so does an uncertain change (one made while a
+background process of the run lived, or one a call may not have made), unless
+`--include-uncertain` is given. It prints what it did (`restored`, `removed`,
+`keptByHand`, `keptUncertain`, `refused`, `gone`) and records the return as a
+step of its own, so `rewind --step <that step>` undoes it. A link is removed
+or replaced, never followed. It refuses to run while a run holds the data
+folder, and while another process (the app's Code mode) follows the run's
+folder: each followed folder is locked (`<data>/code-timeline/<hash>/live.lock`)
+for as long as a run records it. The steps live in the app's database under
+the data folder (`code_runs`, `code_run_steps`) and their trees in
 `<data>/code-timeline/` (a shadow git store per folder: the person's
-repository is only read, through alternates). Ignored files and untracked
-files over 10 MiB are outside the timeline.
+repository is only read, lent per command and running none of the programs
+its configuration names; a blob it lent that a step needs is copied in).
+Ignored files (the repository's rules and the person's global ignore file)
+and untracked files over 10 MiB are outside the timeline. All the stores
+together stay under 2 GiB: the app and the CLI each run a maintenance pass
+when a run starts and ends, which drops the oldest runs' steps first and
+never those of a run a process follows.
 
 ## Where things are
 

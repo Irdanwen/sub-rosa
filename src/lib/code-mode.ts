@@ -58,8 +58,15 @@ export async function stopCodeMode(sessionId: string): Promise<void> {
   changed(sessionId);
 }
 
-export function codeModeStatus(sessionId: string): Promise<CodeReviewStatus> {
-  return invoke<CodeReviewStatus>("code_review_status", { request: { sessionId } });
+/** The chat's Code mode. With `follow`, the app also follows the chat's run
+ * (its watcher and its steps): asked only before a message is sent, so a
+ * chat merely shown costs nothing. */
+export function codeModeStatus(
+  sessionId: string,
+  options: { follow?: boolean } = {},
+): Promise<CodeReviewStatus> {
+  const request = options.follow ? { sessionId, follow: true } : { sessionId };
+  return invoke<CodeReviewStatus>("code_review_status", { request });
 }
 
 export function codeReviewChanges(sessionId: string): Promise<CodeReviewChanges> {
@@ -134,7 +141,7 @@ export async function withCodeContext(
 ): Promise<string> {
   if (!sessionId || !workingDir) return text;
   try {
-    const status = await codeModeStatus(sessionId);
+    const status = await codeModeStatus(sessionId, { follow: true });
     if (!status.active || status.folder !== workingDir) return text;
     const prompt = await codeModeBlock(workingDir, sessionId);
     return withBlock(text, prompt.block);

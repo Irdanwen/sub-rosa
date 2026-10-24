@@ -7,13 +7,20 @@
 //! touching the person's repository:
 //!
 //! - when the folder is in a repository, the store borrows its objects
-//!   through `objects/info/alternates` (read only), and the first index is a
-//!   copy of the repository's, so a snapshot rehashes only what changed;
+//!   (read only, through `GIT_ALTERNATE_OBJECT_DIRECTORIES` on each command,
+//!   so a command can also look at the store's own objects alone), and the
+//!   first index is a copy of the repository's, so a snapshot rehashes only
+//!   what changed; the blobs of what a step changed are copied in when they
+//!   exist only in the repository ([`Store::secure`]), so a `gc` of the
+//!   person's never takes a step's content away;
 //! - what the repository ignores stays out (its ignore files, its
-//!   `info/exclude`, and the parent rules, listed once at open), and so do
-//!   untracked files over [`MAX_UNTRACKED_BYTES`];
+//!   `info/exclude`, the parent rules, listed once at open, and the person's
+//!   global ignore file), and so do untracked files over
+//!   [`MAX_UNTRACKED_BYTES`];
 //! - git runs without the person's global or system configuration: no hook,
-//!   no clean filter (an LFS upload), no fsmonitor daemon of theirs runs;
+//!   no clean filter (an LFS upload), no fsmonitor daemon of theirs runs; the
+//!   few commands aimed at the person's repository go through
+//!   [`crate::code::repo_git`], which runs none of what it configures;
 //! - `index.version 4` and the untracked cache keep a snapshot of a large
 //!   folder cheap; `gc --prune=7.days` and a size ceiling keep the store
 //!   bounded.
@@ -32,10 +39,14 @@ use crate::domain::types::AppError;
 /// An untracked file larger than this is left out of every step: a model
 /// download or a build artifact is not something to keep a copy of.
 pub const MAX_UNTRACKED_BYTES: u64 = 10 * 1024 * 1024;
-/// A store larger than this drops the steps of its oldest runs.
+/// Every store together larger than this drops the steps of the oldest
+/// runs (`timeline::maintain`).
 pub const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// How often the store is packed and its unreferenced objects pruned.
-const GC_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The `.keep` message of the packs that hold blobs copied in from the
+/// person's repository.
+const RESCUE_KEEP: &str = "subrosa: blobs copied from the repository";
+/// Past this many copied-in packs, maintenance merges them into one.
+const MAX_RESCUE_PACKS: usize = 16;
 /// What a store without a repository leaves out: what tools rebuild.
 const REBUILT_DIRS: &[&str] = &[
     "node_modules",
@@ -117,8 +128,11 @@ pub struct TreeEntry {
 pub struct Restored {
     pub written: Vec<String>,
     pub removed: Vec<String>,
-    /// Paths a restore refused (a link leading out, a folder in the way).
+    /// Paths a restore refused (a link on the way, a folder in the way).
     pub refused: Vec<String>,
+    /// Paths whose content the store no longer has (a repository that
+    /// lent it dropped it before it was copied in).
+    pub gone: Vec<String>,
 }
 
 /// The shadow store of one working folder.
@@ -154,6 +168,9 @@ fn git_command() -> Command {
         "GIT_CONFIG",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_COUNT",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR",
     ] {
         command.env_remove(name);
     }
@@ -197,10 +214,10 @@ fn stdout_of(output: Output) -> Result<Vec<u8>, AppError> {
     }
 }
 
-/// The person's repository around `folder`, read with their own git
-/// (read-only, `GIT_OPTIONAL_LOCKS=0`).
+/// The person's repository around `folder`, read without running anything
+/// it configures (`repo_git`).
 fn find_repo(folder: &Path) -> Option<Repo> {
-    let output = run(git_command().arg("-C").arg(folder).args([
+    let output = run(crate::code::repo_git::isolated(folder).args([
         "rev-parse",
         "--path-format=absolute",
         "--show-toplevel",
@@ -269,6 +286,23 @@ impl Store {
         Ok(store)
     }
 
+    /// A store already on disk at `dir`, for maintenance: nothing is
+    /// rewritten, and a folder that is gone (or no longer a repository)
+    /// lends nothing.
+    pub(super) fn open_existing(dir: &Path, folder: &Path) -> Result<Self, AppError> {
+        let git_dir = dir.join("git");
+        if !git_dir.join("HEAD").exists() {
+            return Err(failed("no store there"));
+        }
+        Ok(Self {
+            lock: lock_for(&git_dir),
+            dir: dir.to_path_buf(),
+            git_dir,
+            folder: folder.to_path_buf(),
+            repo: folder.is_dir().then(|| find_repo(folder)).flatten(),
+        })
+    }
+
     fn guard(&self) -> MutexGuard<'_, ()> {
         self.lock
             .lock()
@@ -296,6 +330,19 @@ impl Store {
             .env("GIT_INDEX_FILE", self.index_path())
             .env("GIT_LITERAL_PATHSPECS", "1")
             .current_dir(&self.folder);
+        if let Some(repo) = &self.repo {
+            command.env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                repo.common_dir.join("objects"),
+            );
+        }
+        command
+    }
+
+    /// Shadow git that sees the store's own objects only, nothing borrowed.
+    fn shadow_local(&self) -> Command {
+        let mut command = self.shadow();
+        command.env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
         command
     }
 
@@ -362,19 +409,9 @@ impl Store {
                 .args(["config", key, value]))?;
             stdout_of(output)?;
         }
-        let info = self.git_dir.join("objects").join("info");
-        std::fs::create_dir_all(&info).map_err(failed)?;
-        let alternates = info.join("alternates");
-        match &self.repo {
-            Some(repo) => std::fs::write(
-                &alternates,
-                format!("{}\n", repo.common_dir.join("objects").display()),
-            )
-            .map_err(failed)?,
-            None => {
-                let _ = std::fs::remove_file(&alternates);
-            }
-        }
+        // The repository's objects are lent per command (`shadow`), never
+        // through a file a command could not leave out.
+        let _ = std::fs::remove_file(self.git_dir.join("objects/info/alternates"));
         self.write_excludes()?;
         if !self.index_path().exists() {
             self.seed_index();
@@ -396,7 +433,7 @@ impl Store {
                 }
                 // What the repository ignores here, whatever rule says so
                 // (a parent folder's .gitignore included), listed once.
-                if let Ok(output) = run(git_command().arg("-C").arg(&self.folder).args([
+                if let Ok(output) = run(crate::code::repo_git::isolated(&self.folder).args([
                     "ls-files",
                     "-z",
                     "--others",
@@ -424,6 +461,14 @@ impl Store {
                 }
                 text.push_str(".DS_Store\n");
             }
+        }
+        // What the person ignores everywhere (`.env`, `.idea/`, `.venv/`):
+        // the store runs without their global configuration, so their
+        // global ignore file is read here and applies as it does in git.
+        if let Some(global) = crate::code::repo_git::global_excludes() {
+            text.push_str("# The person's global ignore file.\n");
+            text.push_str(&global);
+            text.push('\n');
         }
         for name in self.large_files() {
             text.push_str(&exclude_pattern(&name, false));
@@ -615,31 +660,31 @@ impl Store {
     }
 
     /// Puts `names` back as `tree` has them: written when the tree has them,
-    /// removed when it does not. Never writes through a link, never outside
-    /// the folder, never inside `.git`.
+    /// removed when it does not. A path is the entry itself: a link there is
+    /// replaced or removed, never followed, and no folder on the way may be
+    /// a link (git records nothing beyond one). Never outside the folder,
+    /// never inside `.git`.
     pub fn restore(&self, tree: &str, names: &[String]) -> Result<Restored, AppError> {
         let entries = self.entries(tree, names)?;
         let mut done = Restored::default();
         for name in names {
-            let Some(relative) = relative_name(Path::new(name)) else {
-                done.refused.push(name.clone());
-                continue;
-            };
-            let Ok(path) = crate::path_confinement::confine_new(
-                std::slice::from_ref(&self.folder),
-                &self.folder.join(&relative),
-                "code_timeline_path_refused",
-                "This file is outside the working folder.",
-            ) else {
+            let Some(path) = place(&self.folder, name) else {
                 done.refused.push(name.clone());
                 continue;
             };
             let outcome = match entries.get(name) {
-                Some(entry) => self.write_entry(&path, entry).map(|wrote| {
-                    if wrote {
+                Some(entry) => match self.write_entry(&path, entry) {
+                    Ok(true) => {
                         done.written.push(name.clone());
+                        Ok(())
                     }
-                }),
+                    Ok(false) => Ok(()),
+                    Err(error) if error.code == "code_timeline_blob_gone" => {
+                        done.gone.push(name.clone());
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                },
                 None => remove_file(&self.folder, &path).map(|removed| {
                     if removed {
                         done.removed.push(name.clone());
@@ -658,7 +703,16 @@ impl Store {
             // A submodule's commit: nothing to write in this folder.
             return Ok(false);
         }
-        let bytes = self.blob(&entry.sha)?;
+        let bytes = self.blob(&entry.sha).map_err(|error| {
+            if self.has_object(&entry.sha) {
+                error
+            } else {
+                AppError::new(
+                    "code_timeline_blob_gone",
+                    "This file's content at that step is no longer kept: the repository that lent it dropped it.",
+                )
+            }
+        })?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failed)?;
         }
@@ -751,45 +805,25 @@ impl Store {
         walk(&self.dir)
     }
 
-    /// Packs the store once a day, prunes what no step pins any more after
-    /// seven days, and, over [`MAX_STORE_BYTES`], drops the steps of the
-    /// oldest runs (never `keep_run`'s) until it fits.
-    pub fn maintain(&self, keep_run: Option<&str>) -> Result<(), AppError> {
-        self.maintain_with(keep_run, MAX_STORE_BYTES, GC_EVERY)
+    /// The store's own folder (`<root>/<hash>`), where its lock lives.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
-    pub(super) fn maintain_with(
-        &self,
-        keep_run: Option<&str>,
-        ceiling: u64,
-        every: Duration,
-    ) -> Result<(), AppError> {
-        let stamp = self.dir.join("gc-at");
-        let due = std::fs::metadata(&stamp)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|at| at.elapsed().ok())
-            .map_or(true, |age| age >= every);
-        if due {
-            let _guard = self.guard();
-            self.git(&["gc", "--quiet", "--prune=7.days"])?;
-            std::fs::write(&stamp, b"").map_err(failed)?;
+    /// Packs the store and prunes the unpinned objects older than `prune`
+    /// (git's `--prune=` value), merging the copied-in packs first when
+    /// there are many.
+    pub(super) fn gc(&self, prune: &str) -> Result<(), AppError> {
+        let _guard = self.guard();
+        if let Err(error) = self.merge_rescue_packs() {
+            tracing::debug!(code = %error.code, "timeline: copied-in packs not merged");
         }
-        while self.size() > ceiling {
-            let runs = self.pinned_runs()?;
-            let Some(oldest) = runs.into_iter().find(|run| Some(run.as_str()) != keep_run) else {
-                break;
-            };
-            tracing::info!(run = %oldest, "timeline: store over its ceiling, the oldest run's steps go");
-            self.unpin_prefix(&format!("runs/{oldest}/"))?;
-            let _guard = self.guard();
-            self.git(&["gc", "--quiet", "--prune=now"])?;
-        }
-        Ok(())
+        self.git(&["gc", "--quiet", &format!("--prune={prune}")])
+            .map(|_| ())
     }
 
     /// The runs with pinned steps, oldest first (run ids are UUIDv7).
-    fn pinned_runs(&self) -> Result<Vec<String>, AppError> {
+    pub(super) fn pinned_runs(&self) -> Result<Vec<String>, AppError> {
         let refs = self.git(&[
             "for-each-ref",
             "--format=%(refname)",
@@ -804,11 +838,232 @@ impl Store {
         Ok(runs.into_iter().collect())
     }
 
+    /// The names of a step-0 tree whose content may be only borrowed: what
+    /// differs from the repository's HEAD in the folder (staged work), or
+    /// every file when the repository has no commit yet. Empty outside a
+    /// repository.
+    pub fn borrowed_names(&self, tree: &str) -> Result<Vec<String>, AppError> {
+        if self.repo.is_none() {
+            return Ok(Vec::new());
+        }
+        let head = run(crate::code::repo_git::isolated(&self.folder).args([
+            "rev-parse",
+            "--verify",
+            "-q",
+            "HEAD:./",
+        ]))
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|sha| sha.len() >= 40);
+        match head {
+            Some(head) => Ok(self.diff(&head, tree)?.into_keys().collect()),
+            None => {
+                let out = self.git(&["ls-tree", "-r", "-z", "--name-only", tree])?;
+                Ok(split_nul(&out).map(str::to_string).collect())
+            }
+        }
+    }
+
+    /// Whether `sha` can be read, borrowed or not.
+    fn has_object(&self, sha: &str) -> bool {
+        self.git(&["cat-file", "-e", sha]).is_ok()
+    }
+
+    /// Which of `shas` the store does not hold itself (`local`) or cannot
+    /// read at all (not `local`).
+    fn missing(&self, shas: &[String], local: bool) -> Result<BTreeSet<String>, AppError> {
+        let mut command = if local {
+            self.shadow_local()
+        } else {
+            self.shadow()
+        };
+        command
+            .args(["cat-file", "--batch-check=%(objectname)"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn().map_err(failed)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut input = String::new();
+            for sha in shas {
+                input.push_str(sha);
+                input.push('\n');
+            }
+            stdin.write_all(input.as_bytes()).map_err(failed)?;
+        }
+        let output = child.wait_with_output().map_err(failed)?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.strip_suffix(" missing"))
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Makes sure the store holds, itself, the content `tree` has at
+    /// `names`: a blob the snapshot found in the person's repository was not
+    /// copied (git reads it from there), and a `gc` of theirs could drop it
+    /// later. Such blobs are copied into a pack of the store, marked kept.
+    /// Returns the names whose content can no longer be read anywhere.
+    pub fn secure(&self, tree: &str, names: &[String]) -> Result<Vec<String>, AppError> {
+        if self.repo.is_none() || names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries = self.entries(tree, names)?;
+        let mut by_sha: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, entry) in entries {
+            if entry.mode.starts_with("100") || entry.mode == "120000" {
+                by_sha.entry(entry.sha).or_default().push(name);
+            }
+        }
+        let shas: Vec<String> = by_sha.keys().cloned().collect();
+        let not_local = self.missing(&shas, true)?;
+        if not_local.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: Vec<String> = not_local.into_iter().collect();
+        let gone = self.missing(&wanted, false)?;
+        let copy: Vec<String> = wanted
+            .iter()
+            .filter(|sha| !gone.contains(*sha))
+            .cloned()
+            .collect();
+        if !copy.is_empty() {
+            let _guard = self.guard();
+            self.copy_in(&copy)?;
+        }
+        Ok(gone
+            .iter()
+            .flat_map(|sha| by_sha.get(sha).cloned().unwrap_or_default())
+            .collect())
+    }
+
+    /// Packs `shas` from wherever they are readable into a kept pack of the
+    /// store's own. Returns the new pack's name (`pack-<hash>`).
+    fn copy_in(&self, shas: &[String]) -> Result<String, AppError> {
+        let mut pack = self.shadow();
+        pack.args(["pack-objects", "--stdout", "-q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = pack.spawn().map_err(failed)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut input = String::new();
+            for sha in shas {
+                input.push_str(sha);
+                input.push('\n');
+            }
+            stdin.write_all(input.as_bytes()).map_err(failed)?;
+        }
+        let packed = stdout_of(child.wait_with_output().map_err(failed)?)?;
+        let mut index = self.shadow_local();
+        index
+            .args(["index-pack", "--stdin", &format!("--keep={RESCUE_KEEP}")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = index.spawn().map_err(failed)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&packed).map_err(failed)?;
+        }
+        let out = stdout_of(child.wait_with_output().map_err(failed)?)?;
+        // `keep\t<hash>` (or `pack\t<hash>` when it was there already).
+        let hash = String::from_utf8_lossy(&out)
+            .split_whitespace()
+            .last()
+            .unwrap_or_default()
+            .to_string();
+        Ok(format!("pack-{hash}"))
+    }
+
+    /// The copied-in packs (`.keep` files naming [`RESCUE_KEEP`]).
+    fn rescue_packs(&self) -> Vec<PathBuf> {
+        let dir = self.git_dir.join("objects").join("pack");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "keep"))
+            .filter(|path| {
+                std::fs::read_to_string(path).is_ok_and(|text| text.trim() == RESCUE_KEEP)
+            })
+            .collect()
+    }
+
+    /// Past [`MAX_RESCUE_PACKS`], the copied-in packs become one, holding
+    /// only what a pinned tree still names.
+    fn merge_rescue_packs(&self) -> Result<(), AppError> {
+        let keeps = self.rescue_packs();
+        if keeps.len() <= MAX_RESCUE_PACKS {
+            return Ok(());
+        }
+        let mut kept = BTreeSet::new();
+        for keep in &keeps {
+            let mut show = self.shadow_local();
+            show.args(["show-index"])
+                .stdin(std::fs::File::open(keep.with_extension("idx")).map_err(failed)?);
+            let out = stdout_of(run(&mut show)?)?;
+            for line in String::from_utf8_lossy(&out).lines() {
+                if let Some(sha) = line.split_whitespace().nth(1) {
+                    kept.insert(sha.to_string());
+                }
+            }
+        }
+        let reachable = self.git(&["rev-list", "--objects", "--all"])?;
+        let still: Vec<String> = String::from_utf8_lossy(&reachable)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|sha| kept.contains(*sha))
+            .map(str::to_string)
+            .collect();
+        let merged = if still.is_empty() {
+            None
+        } else {
+            Some(self.copy_in(&still)?)
+        };
+        for keep in &keeps {
+            let stem = keep.file_stem().and_then(|stem| stem.to_str());
+            if stem.is_some() && stem == merged.as_deref() {
+                continue;
+            }
+            for ext in ["pack", "idx", "rev", "keep"] {
+                let _ = std::fs::remove_file(keep.with_extension(ext));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `tree` is still in the store (a pruned step is not).
     pub fn has_tree(&self, tree: &str) -> bool {
         self.git(&["cat-file", "-e", &format!("{tree}^{{tree}}")])
             .is_ok()
     }
+}
+
+/// Where `name` lands in `folder`, without following anything: a plain
+/// relative name, and every folder on the way, when it exists, a real
+/// folder rather than a link (to a folder inside or outside the working
+/// folder alike). The last component itself may be anything: the restore
+/// acts on it, never on what it points to.
+fn place(folder: &Path, name: &str) -> Option<PathBuf> {
+    let relative = relative_name(Path::new(name))?;
+    let mut path = folder.to_path_buf();
+    let parts: Vec<&str> = relative.split('/').collect();
+    let (last, parents) = parts.split_last()?;
+    for part in parents {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return None,
+            Ok(metadata) if !metadata.is_dir() => return None,
+            Ok(_) => {}
+            // Not there yet: everything below is created by the restore.
+            Err(_) => {}
+        }
+    }
+    path.push(last);
+    Some(path)
 }
 
 /// Removes a file (or a link) the target state does not have, then the

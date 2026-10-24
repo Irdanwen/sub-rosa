@@ -8,6 +8,11 @@
 //! one leaves a background process that writes after the call returned, and
 //! the person edits files between calls. Then the folder goes back to the
 //! start, and forward to the middle, and every byte is checked.
+//!
+//! The cases an audit found broken have a test each here too: a link the
+//! agent made, a call that began and never ended, the person editing while a
+//! background process lives, two processes on one folder, and the edit
+//! strategy the plugin recomputes measured against the runtime's own.
 // Integration tests fail by panicking; the production rules on unwrap and
 // expect (Cargo.toml [lints]) stop at this crate boundary.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
@@ -17,7 +22,21 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use os_june_lib::code::timeline::{Attribution, CallBegin, CallEnd, RunTimeline, Store};
+use os_june_lib::code::timeline::{self, Attribution, CallBegin, CallEnd, RunTimeline, Store};
+
+/// The tests run without the developer's global git configuration: their
+/// global ignore file would change what a step holds.
+fn isolate_global_git() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("subrosa-timeline-git-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("gitconfig");
+        std::fs::write(&config, "").unwrap();
+        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+    });
+}
 
 /// Every regular file under `folder`, `.git` aside, with its content.
 fn contents(folder: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -84,6 +103,7 @@ struct Bench {
 }
 
 fn bench() -> Bench {
+    isolate_global_git();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let folder = base.join("project");
@@ -172,16 +192,28 @@ fn simulate_and_rewind(bench: &Bench) {
     assert_eq!(hand.len(), 1, "{steps:#?}");
     assert_eq!(hand[0].files, vec!["notes.md"]);
 
-    // Back to the start: everything the run did goes, the shell's output and
-    // the background log included; what the person wrote stays.
-    let report = run.rewind(0).unwrap();
+    // Back to the start: everything the calls did goes, the shell's output
+    // included; what the person wrote stays, and so does what the background
+    // process wrote, an uncertain change, until the rewind is asked to
+    // include it.
+    let report = run.rewind(0, false).unwrap();
     assert_eq!(report.kept_by_hand, vec!["notes.md", "src/lib.rs"]);
+    assert_eq!(report.kept_uncertain, vec!["bg.log"]);
     let mut expected = start.clone();
     expected.insert("notes.md".into(), b"my own notes, by hand\n".to_vec());
     expected.insert(
         "src/lib.rs".into(),
         b"pub fn a() {}\npub fn b() {}\n// mine\n".to_vec(),
     );
+    let mut with_log = expected.clone();
+    with_log.insert(
+        "bg.log".into(),
+        b"the background process wrote this\n".to_vec(),
+    );
+    assert_eq!(contents(folder), with_log);
+    let report = run.rewind(0, true).unwrap();
+    assert_eq!(report.removed, vec!["bg.log"]);
+    assert_eq!(report.kept_by_hand, vec!["notes.md", "src/lib.rs"]);
     assert_eq!(contents(folder), expected);
     assert!(!folder.join("gen").exists(), "the shell's folder is gone");
     #[cfg(unix)]
@@ -197,7 +229,7 @@ fn simulate_and_rewind(bench: &Bench) {
 
     // Forward again to the state after the shell, from the rewind: still
     // nothing of the person's is touched.
-    let report = run.rewind(s3).unwrap();
+    let report = run.rewind(s3, false).unwrap();
     let mut expected = after_three.clone();
     expected.insert("notes.md".into(), b"my own notes, by hand\n".to_vec());
     expected.insert(
@@ -208,7 +240,7 @@ fn simulate_and_rewind(bench: &Bench) {
     assert!(report.kept_by_hand.contains(&"src/lib.rs".to_string()));
 
     // And the rewind itself can be undone, back to where it led.
-    run.rewind(rewind_step).unwrap();
+    run.rewind(rewind_step, false).unwrap();
     let mut expected = start;
     expected.insert("notes.md".into(), b"my own notes, by hand\n".to_vec());
     expected.insert(
@@ -224,7 +256,7 @@ fn simulate_and_rewind(bench: &Bench) {
         run.steps(),
     )
     .unwrap();
-    reopened.rewind(s1).unwrap();
+    reopened.rewind(s1, false).unwrap();
     assert_eq!(
         std::fs::read_to_string(folder.join("a.txt")).unwrap(),
         "written by the agent\n"
@@ -279,4 +311,284 @@ fn every_step_of_a_run_is_reversible_in_a_repository() {
     simulate_and_rewind(&bench);
     // The person's history is untouched: no commit, no ref.
     assert_eq!(git(&["rev-parse", "HEAD"]).stdout, head);
+}
+
+fn call(id: &str, tool: &str) -> CallBegin {
+    CallBegin {
+        call_id: id.to_string(),
+        tool_name: tool.to_string(),
+        session_id: "session".to_string(),
+        ..CallBegin::default()
+    }
+}
+
+/// A link the agent made: the rewind removes or replaces the link itself and
+/// never writes or deletes the person's file it points to.
+#[cfg(unix)]
+#[test]
+fn a_rewind_never_follows_a_link_the_agent_made() {
+    use std::os::unix::fs::symlink;
+    if !git_available() {
+        return;
+    }
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "notes.md", "made by hand\n");
+    write(folder, "a.txt", "a before the run\n");
+    let run = RunTimeline::start("run_link", Store::open(&bench.root, folder).unwrap()).unwrap();
+    run.begin(call("c1", "terminal")).unwrap();
+    symlink("notes.md", folder.join("latest")).unwrap();
+    std::fs::remove_file(folder.join("a.txt")).unwrap();
+    symlink("notes.md", folder.join("a.txt")).unwrap();
+    end(&run, "c1").expect("a step");
+    let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.removed, vec!["latest"]);
+    assert_eq!(report.restored, vec!["a.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "made by hand\n"
+    );
+    assert!(std::fs::symlink_metadata(folder.join("a.txt"))
+        .unwrap()
+        .is_file());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("a.txt")).unwrap(),
+        "a before the run\n"
+    );
+    assert!(std::fs::symlink_metadata(folder.join("latest")).is_err());
+}
+
+/// A call that began and never ended (its runtime killed mid-call) does not
+/// hold the timeline: once its runtime is gone, a rewind goes through.
+#[test]
+fn a_call_that_began_and_never_ended_never_blocks_a_rewind() {
+    if !git_available() {
+        return;
+    }
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "a.txt", "a\n");
+    let run = RunTimeline::start("run_orphan", Store::open(&bench.root, folder).unwrap()).unwrap();
+    let mut runtime = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut begin = call("c1", "terminal");
+    begin.runtime_pid = Some(runtime.id());
+    assert!(run.begin(begin).unwrap());
+    write(folder, "a.txt", "half written when the runtime died\n");
+    assert_eq!(run.rewind(0, false).unwrap_err().code, "code_timeline_busy");
+    runtime.kill().unwrap();
+    runtime.wait().unwrap();
+    let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.restored, vec!["a.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("a.txt")).unwrap(),
+        "a\n"
+    );
+}
+
+/// The person edits a file while a background process an earlier call left
+/// runs: the change is uncertain, and a rewind keeps it unless asked.
+#[test]
+fn an_edit_by_hand_while_a_background_process_lives_is_kept() {
+    if !git_available() {
+        return;
+    }
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "notes.md", "notes\n");
+    let run = RunTimeline::start("run_bg", Store::open(&bench.root, folder).unwrap()).unwrap();
+    run.watch();
+    let mut process = Command::new("sleep").arg("30").spawn().unwrap();
+    run.begin(call("c1", "terminal")).unwrap();
+    run.end(CallEnd {
+        call_id: "c1".into(),
+        background: Some((Some("proc_1".into()), Some(process.id()))),
+    })
+    .unwrap();
+    write(folder, "notes.md", "notes, and what I typed meanwhile\n");
+    run.observe().unwrap();
+    process.kill().unwrap();
+    process.wait().unwrap();
+    let steps = run.steps();
+    assert_eq!(steps.last().unwrap().attribution, Attribution::Background);
+    let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.kept_uncertain, vec!["notes.md"]);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "notes, and what I typed meanwhile\n"
+    );
+    // Asked for, after the person confirmed it.
+    run.rewind(0, true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "notes\n"
+    );
+    run.close();
+}
+
+/// Two processes on one folder: while one follows it (the app, a CLI run),
+/// the other can neither follow it nor rewind it, and gets it back once the
+/// first is gone.
+#[test]
+fn two_processes_never_record_the_same_folder() {
+    if !git_available() || Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "a.txt", "a\n");
+    let store = Store::open(&bench.root, folder).unwrap();
+    let mut other = Command::new("python3")
+        .args([
+            "-c",
+            "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
+        ])
+        .arg(store.dir().join("live.lock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(other.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "held");
+    let run = RunTimeline::start("run_two", store.clone()).unwrap();
+    let refused = run.hold(std::time::Duration::from_millis(300)).unwrap_err();
+    assert_eq!(refused.code, "code_timeline_folder_busy");
+    assert_eq!(
+        timeline::lock::acquire(store.dir()).unwrap_err().code,
+        "code_timeline_folder_busy"
+    );
+    drop(other.stdin.take());
+    other.wait().unwrap();
+    run.hold(std::time::Duration::from_secs(5)).unwrap();
+    // Now this process holds it, and another one is refused.
+    let probe = Command::new("python3")
+        .args([
+            "-c",
+            "import fcntl, sys\nf = open(sys.argv[1], 'a')\ntry:\n    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    print('took it')\nexcept OSError:\n    print('refused')\n",
+        ])
+        .arg(store.dir().join("live.lock"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "refused");
+    run.close();
+}
+
+/// The strategy the plugin recomputes for an edit is the one the pinned
+/// runtime uses, on a corpus that covers what used to differ (a byte order
+/// mark, Windows line endings, multi-hunk patches). Needs the pinned
+/// runtime installed (the app's development build installs it); skipped
+/// without it.
+/// The pinned runtime, when one is installed here (the app's development
+/// build installs it), or the one `SUBROSA_HERMES_AGENT_DIR` names.
+fn pinned_runtime() -> Option<PathBuf> {
+    let source = std::fs::read_to_string("src/hermes_bridge.rs").unwrap();
+    let pinned = source
+        .split("HERMES_AGENT_INSTALL_COMMIT: &str = \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_string();
+    let candidates: Vec<PathBuf> = std::env::var_os("SUBROSA_HERMES_AGENT_DIR")
+        .map(|dir| vec![PathBuf::from(dir)])
+        .unwrap_or_else(|| {
+            let support = std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join("Library/Application Support"))
+                .unwrap_or_default();
+            std::fs::read_dir(&support)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path().join("hermes-runtime"))
+                        .filter(|runtime| {
+                            std::fs::read_to_string(runtime.join("runtime.json"))
+                                .is_ok_and(|text| text.contains(&pinned))
+                        })
+                        .map(|runtime| runtime.join("hermes-agent"))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    let found = candidates
+        .into_iter()
+        .find(|dir| dir.join("venv/bin/python").exists());
+    if found.is_none() {
+        eprintln!("no runtime at the pinned commit is installed here: this test is skipped");
+    }
+    found
+}
+
+/// The strategy the plugin recomputes for an edit is the one the pinned
+/// runtime uses, on a corpus that covers what used to differ (a byte order
+/// mark, Windows line endings, multi-hunk patches). Skipped without the
+/// pinned runtime.
+#[test]
+fn the_plugins_edit_strategy_is_the_runtimes() {
+    let Some(hermes) = pinned_runtime() else {
+        return;
+    };
+    let output = Command::new(hermes.join("venv/bin/python"))
+        .arg("tests/fixtures/code_strategy_harness.py")
+        .arg(&hermes)
+        .arg("src/hermes/subrosa_code.py")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(lines.len() >= 15, "{lines:?}");
+    let different: Vec<&serde_json::Value> = lines.iter().filter(|l| l["same"] != true).collect();
+    assert!(
+        different.is_empty(),
+        "the plugin and the runtime disagree: {different:#?}"
+    );
+}
+
+/// The runtime builds each command's environment from its own at the time
+/// the command starts (`tools/environments/local.py`, `_make_run_env`): once
+/// the plugin is loaded, the code service's token is in neither. Skipped
+/// without the pinned runtime.
+#[test]
+fn the_agents_commands_never_see_the_code_services_token() {
+    let Some(hermes) = pinned_runtime() else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let script = "import importlib.util, os, sys\n\
+         sys.path.insert(0, sys.argv[1])\n\
+         spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[2])\n\
+         plugin = importlib.util.module_from_spec(spec)\n\
+         spec.loader.exec_module(plugin)\n\
+         from tools.environments.local import LocalEnvironment, _make_run_env\n\
+         assert 'SUBROSA_CODE_TOKEN' not in _make_run_env({})\n\
+         result = LocalEnvironment(cwd=os.getcwd()).execute('env')\n\
+         output = result.get('output', '') if isinstance(result, dict) else str(result)\n\
+         assert 'tok-should-stay-hidden' not in output, output\n\
+         assert plugin._coordinates()[1] == 'tok-should-stay-hidden'\n\
+         print('hidden')\n";
+    let output = Command::new(hermes.join("venv/bin/python"))
+        .arg("-c")
+        .arg(script)
+        .arg(&hermes)
+        .arg("src/hermes/subrosa_code.py")
+        .env("SUBROSA_CODE_URL", "http://127.0.0.1:9")
+        .env("SUBROSA_CODE_TOKEN", "tok-should-stay-hidden")
+        .env("HERMES_HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hidden");
 }

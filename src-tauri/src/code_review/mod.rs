@@ -57,6 +57,11 @@ pub struct CodeReviewRequest {
     pub folder: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// The chat is about to send a message in Code mode: follow its run
+    /// (a status read for display never does, so a chat merely opened costs
+    /// no watcher).
+    #[serde(default)]
+    pub follow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -156,8 +161,9 @@ async fn timeline_store(
     blocking(move || crate::code::timeline::Store::open(&root, &folder)).await
 }
 
-/// A timeline review's run, followed by the code service again (after a
-/// restart the chat's first command brings it back).
+/// A timeline review's run, followed by the code service again: after a
+/// restart, or after the app let it go for being idle, the chat's next
+/// message in Code mode brings it back.
 async fn follow(app: &AppHandle, review: &timeline_review::Review) {
     if let Err(error) = crate::code::commands::ensure_live(
         app,
@@ -270,7 +276,7 @@ pub async fn code_review_status(
 ) -> Result<CodeReviewStatus, AppError> {
     let store = store(&app, &request.session_id)?;
     let record = blocking(move || load_record(&store)).await?;
-    if let Some(Record::Timeline(review)) = &record {
+    if let (true, Some(Record::Timeline(review))) = (request.follow, &record) {
         follow(&app, review).await;
     }
     Ok(record.as_ref().map_or(INACTIVE, status_of))
@@ -297,7 +303,6 @@ pub async fn code_review_changes(
     let (changes, truncated) = match record {
         Record::Legacy(review) => blocking(move || review::changes(&store, &review)).await?,
         Record::Timeline(review) => {
-            follow(&app, &review).await;
             let timeline = timeline_store(&app, &review.folder).await?;
             blocking(move || timeline_review::changes(&timeline, &review)).await?
         }

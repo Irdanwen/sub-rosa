@@ -1644,11 +1644,20 @@ person's repository (ADR-0124). Not Hermes' own checkpoints, which stay off.
 
 **By hand** — a change made outside every tool call while no background
 process of the run was alive, typically in the person's own editor. A rewind
-never undoes it.
+never undoes it: the person's last version of the file stays, or comes back
+when a call changed the file after them.
+
+**Uncertain change** — a change the timeline cannot pin on one call for
+sure: written while a background process of the run lived (the person's
+editor or the process), a file a `patch` or `write_file` changed without
+naming it, or a guess between parallel calls. A rewind keeps it like a
+change by hand unless the person confirms it should be undone too.
+_Avoid:_ "background change" for all of them (only the first is).
 
 **Rewind** — returning the folder to a step: every file the timeline followed
 goes back to that step's content, or away if the step did not have it,
-except the files changed by hand since. A rewind is a step too.
+except the files changed by hand since and, unless asked, the uncertain
+changes. A rewind is a step too.
 _Avoid:_ "restore" in copy for the whole folder (the review's "revert" is one
 file).
 

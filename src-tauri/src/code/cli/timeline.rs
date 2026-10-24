@@ -6,6 +6,7 @@
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use sqlx_sqlite::SqlitePool;
 
@@ -29,19 +30,38 @@ async fn blocking<T: Send + 'static>(
 pub(super) struct CliTimeline {
     pool: SqlitePool,
     run: Arc<RunTimeline>,
+    data_dir: Option<std::path::PathBuf>,
     session_id: Option<String>,
     /// What the run had spent when a step last took its cost.
     costed_at: f64,
 }
 
+/// How long a run waits for its folder's lock (another process's
+/// maintenance holds it for the length of a `gc`).
+const LOCK_PATIENCE: Duration = Duration::from_secs(15);
+
+/// A maintenance pass over every store of the data folder; the runs this
+/// process follows are never dropped.
+async fn maintain(data_dir: &Path) {
+    let root = timeline::store_root(data_dir);
+    let _ = blocking(move || timeline::maintain(&root, &service::live_run_ids())).await;
+}
+
 /// Opens the run's row and timeline (step 0 the first time) and has the
-/// code service follow the run's session.
+/// code service follow the run's session. Refused while another process
+/// (the app) follows the folder: the run then goes on untracked.
 pub(super) async fn attach(
     data_dir: &Path,
     state: &RunState,
     dir: &Path,
     spent_usd: f64,
 ) -> Result<CliTimeline, AppError> {
+    maintain(data_dir).await;
+    let root = timeline::store_root(data_dir);
+    let folder = dir.to_path_buf();
+    let store = blocking(move || Store::open(&root, &folder)).await?;
+    let probe = store.dir().to_path_buf();
+    let held = blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?;
     let pool = runs::open_pool(data_dir).await?;
     let mode = match state.mode {
         RunMode::Build => "build",
@@ -62,9 +82,6 @@ pub(super) async fn attach(
     )
     .await?;
     runs::set_status(&pool, &state.run_id, "running", None).await?;
-    let root = timeline::store_root(data_dir);
-    let folder = dir.to_path_buf();
-    let store = blocking(move || Store::open(&root, &folder)).await?;
     let steps = runs::steps(&pool, &state.run_id).await?;
     let run_id = state.run_id.clone();
     let run = Arc::new(
@@ -77,6 +94,9 @@ pub(super) async fn attach(
         })
         .await?,
     );
+    let holding = run.clone();
+    blocking(move || holding.hold(LOCK_PATIENCE)).await?;
+    drop(held);
     run.watch();
     let session_id = state.hermes_session_id.clone();
     if let Some(session) = &session_id {
@@ -86,6 +106,7 @@ pub(super) async fn attach(
     let mut timeline = CliTimeline {
         pool,
         run,
+        data_dir: Some(data_dir.to_path_buf()),
         session_id,
         costed_at: spent_usd,
     };
@@ -164,7 +185,14 @@ impl CliTimeline {
     /// run's row says how it ended.
     pub(super) async fn finish(mut self, status: &str, spent_usd: f64) -> Vec<CodeEvent> {
         let run = self.run.clone();
-        if let Err(error) = blocking(move || run.observe()).await {
+        // The runtime that ran this invocation's calls is going: a call it
+        // left open lost its end.
+        if let Err(error) = blocking(move || {
+            run.close_orphans()?;
+            run.observe()
+        })
+        .await
+        {
             eprintln!(
                 "The timeline's last step was not recorded: {}",
                 error.message
@@ -176,8 +204,9 @@ impl CliTimeline {
         self.run.close();
         let events = self.flush(spent_usd).await;
         let _ = runs::set_status(&self.pool, &self.run.run_id, status, Some(spent_usd)).await;
-        let run = self.run.clone();
-        let _ = blocking(move || run.store().maintain(Some(&run.run_id))).await;
+        if let Some(data_dir) = self.data_dir.take() {
+            maintain(&data_dir).await;
+        }
         events
     }
 }
@@ -203,8 +232,9 @@ pub(super) async fn list(args: &TimelineArgs, data_dir: &Path) -> Result<(), Str
 }
 
 /// `subrosa-code rewind <run_id> --step <n>`: the folder back to step `n`,
-/// except what was changed by hand since. Refused while a run holds the
-/// data folder.
+/// except what was changed by hand since (and what is uncertain, unless
+/// `--include-uncertain`). Refused while a run holds the data folder, or
+/// while another process (the app) follows the run's folder.
 pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
     let _lock = RunLock::acquire(data_dir)?;
     let to = args
@@ -220,21 +250,27 @@ pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), S
     let folder = crate::hermes_working_dir::validate_working_dir_at(&run.folder, Some(data_dir))
         .map_err(|error| error.message)?
         .path;
+    let root = timeline::store_root(data_dir);
+    let (store, held) = blocking(move || {
+        let store = Store::open(&root, &folder)?;
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        Ok((store, held))
+    })
+    .await
+    .map_err(|error| error.message)?;
+    // Read once the folder is this process's: no other can add a step now.
     let steps = runs::steps(&pool, &run.id)
         .await
         .map_err(|error| error.message)?;
-    let root = timeline::store_root(data_dir);
     let run_id = run.id.clone();
     let timeline = Arc::new(
-        blocking(move || {
-            let store = Store::open(&root, &folder)?;
-            RunTimeline::with_steps(&run_id, store, steps)
-        })
-        .await
-        .map_err(|error| error.message)?,
+        blocking(move || RunTimeline::with_steps(&run_id, store, steps))
+            .await
+            .map_err(|error| error.message)?,
     );
     let rewinding = timeline.clone();
-    let report = blocking(move || rewinding.rewind(to))
+    let include = args.include_uncertain;
+    let report = blocking(move || rewinding.rewind(to, include))
         .await
         .map_err(|error| error.message)?;
     for step in timeline.drain() {
@@ -242,6 +278,7 @@ pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), S
             .await
             .map_err(|error| error.message)?;
     }
+    drop(held);
     let mut out = std::io::stdout().lock();
     let _ = serde_json::to_writer(&mut out, &report);
     let _ = out.write_all(b"\n");

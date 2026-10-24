@@ -4,7 +4,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use sha2::Digest as _;
 
@@ -102,16 +101,16 @@ pub(super) fn walk(folder: &Path, limit: usize) -> Result<BTreeSet<String>, AppE
 }
 
 /// Git, run in the working folder so paths are relative to it and limited
-/// to it.
+/// to it, through `code::repo_git`: the person's own configuration (their
+/// ignore rules, their line endings), but no program the repository's
+/// configuration names ever runs (the agent can write `.git/config`).
 pub(super) struct Git<'a> {
     pub folder: &'a Path,
 }
 
 impl Git<'_> {
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(self.folder)
+        let output = crate::code::repo_git::command(self.folder)
             .args(args)
             .output()
             .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
@@ -149,7 +148,16 @@ impl Git<'_> {
     /// Files that differ from `head` in the working tree (tracked ones), and
     /// files git has never heard of that are not ignored.
     pub fn changed_since(&self, head: &str) -> Result<BTreeSet<String>, AppError> {
-        let mut names = self.names(&["diff", "--name-only", "-z", "--relative", head, "--"])?;
+        let mut names = self.names(&[
+            "diff",
+            "--name-only",
+            "-z",
+            "--relative",
+            "--no-ext-diff",
+            "--no-textconv",
+            head,
+            "--",
+        ])?;
         names.extend(self.names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
         Ok(names)
     }
@@ -167,6 +175,21 @@ impl Git<'_> {
             .is_some_and(|kind| kind == b"blob")
         {
             return Ok(None);
+        }
+        // A filter driver (Git LFS, for one) is never run here, so a file
+        // routed to one cannot be put back as the person sees it: refused
+        // rather than written as what the repository stores.
+        let attribute = self.run(&["check-attr", "-z", "filter", "--", name])?;
+        let value = attribute
+            .split(|byte| *byte == 0)
+            .nth(2)
+            .map(|value| String::from_utf8_lossy(value).into_owned())
+            .unwrap_or_default();
+        if !matches!(value.as_str(), "" | "unspecified" | "unset") {
+            return Err(AppError::new(
+                "code_review_filtered",
+                "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
+            ));
         }
         let spec = format!("{head}:./{name}");
         self.run(&["cat-file", "--filters", &spec]).map(Some)

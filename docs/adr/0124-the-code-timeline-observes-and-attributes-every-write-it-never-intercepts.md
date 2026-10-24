@@ -152,3 +152,88 @@ middleware wraps each execution, agent-loop tools included, so it can.
 - **Failing closed when the service is down.** Safer for the timeline,
   unacceptable for the chat: a tool should never wait on the app's
   bookkeeping.
+
+## Addendum 2026-10-24: what an independent audit found, and the rules since
+
+An audit of the first implementation found fifteen defects. The decisions
+above stand; these rules sharpen them.
+
+1. **A rewind keeps every change it is not sure of.** Decision 3's own
+   consequence (a write the person makes while a background process lives is
+   attributed to the process) made decision 4 false in practice: the
+   person's edit was undone. A rewind now undoes only what a tool call
+   certainly changed. A file a call was given is *uncertain* when the call
+   names the files it writes (`patch`, `write_file`) and did not name it,
+   when it went to one of several parallel calls by a guess, or when a
+   background process was alive at the time; every background step is
+   uncertain. Uncertain files are recorded per step (`code_run_steps.uncertain`,
+   in migration 083, which no release has applied) and kept by a rewind
+   like the person's own (`keptUncertain`), unless the rewind is asked to
+   include them (`includeUncertain`, `--include-uncertain`), which the change
+   review will offer only after the person confirms. The plan's invariant,
+   "a change by hand is never undone", is true by default again.
+2. **The person's last version, not the current one.** A file changed by
+   hand and changed again by a call afterwards (deleted, say) goes back to
+   the version the person left, rather than staying as the call left it.
+3. **A rewind acts on a link, never through it.** A restore confines the
+   folders on the way (none may be a link) and acts on the entry itself:
+   a link is removed or replaced, the file it points to is never written or
+   deleted.
+4. **No call holds the timeline.** The plugin always sends a call's end once
+   it sent its beginning, and reports the end of every turn
+   (`POST /turn/end`, from `post_llm_call`); a call still open when its
+   session's turn ends, when the runtime process that began it is gone
+   (each beginning names its pid), or after an hour, ends then. At most 64
+   calls are open per run, and a beginning that arrives after its own end
+   opens nothing.
+5. **One process per folder.** A process that follows a folder (a live run
+   of the app or of the CLI) holds that folder's lock
+   (`<store>/live.lock`, a `flock`) until the run closes; another process's
+   rewind, live run or prune of that store is refused meanwhile. A step
+   written under a number another process used fails instead of being
+   swallowed. The app follows a chat's run from its next message in Code
+   mode and lets it go after ten idle minutes, so an open chat costs no
+   watcher and holds no lock.
+6. **Git on the person's repository runs nothing it configures.** Every
+   command aimed at it (`code::repo_git`, the legacy review included)
+   overrides on the command line each setting that starts a program
+   (`core.fsmonitor`, hooks, every filter driver the configuration defines,
+   `core.sshCommand`, transports), so an agent that writes `.git/config`
+   cannot run anything outside the jail through the app. A file routed to a
+   filter driver is not put back by the legacy review.
+7. **The person's global ignore file applies.** The store runs without the
+   person's global configuration, so their `core.excludesFile` (or git's
+   default `~/.config/git/ignore`) is read once and joins the store's
+   exclusions.
+8. **One ceiling for every store.** The 2 GiB ceiling of decision 2 is over
+   all the stores together; a maintenance pass runs when a run starts and
+   ends, in the app and in the CLI alike, drops the oldest run's steps
+   wherever they are, never a run a process follows, and leaves alone a
+   store another process follows. The app's `code_timeline_store_size`
+   command says what the stores weigh, for Settings.
+9. **Borrowed content is copied in.** The repository's objects are lent per
+   command (`GIT_ALTERNATE_OBJECT_DIRECTORIES`), not through a file, so the
+   store can tell what it holds itself; at step 0 and at every step, a blob
+   of a changed file that the store only borrows is copied into a kept pack
+   of its own, so the person's `gc` cannot take a step's content away. A
+   file whose content is gone anyway is reported (`gone`).
+10. **The token is not the agent's.** The plugin takes the two variables out
+    of the runtime's environment when it loads; the runtime builds each
+    command's environment from its own at the time the command starts
+    (`_make_run_env`), so no command the agent runs inherits them (tested
+    against the pinned runtime). A same-user process can still read the
+    runtime's initial environment (`ps eww`); a forged observation could
+    only mis-attribute, and decisions 1 and 4 bound what that costs.
+11. **Only the tools that write are framed**, from an explicit list
+    (`terminal`, `patch`, `write_file`, `execute_code`, `delegate_task`; the
+    fork's MCP tools save into the gallery, never the folder), with 2 s to
+    begin and 5 s to end. Framing costs about 110 ms per write call on a
+    repository of 2,000 files (two snapshots and their bookkeeping); every
+    other call costs nothing.
+12. **The recomputed strategy is the runtime's**, read the way the runtime
+    reads (no line ending translated, one byte order mark stripped) and, for
+    a V4A patch, validated and applied in its order; a test compares the
+    two on a corpus against the pinned runtime.
+13. **Windows.** A process is alive while its handle's exit code is
+    `STILL_ACTIVE`; a background process whose pid is unknown counts as
+    alive for thirty minutes, not for the rest of the run.
