@@ -134,14 +134,21 @@ async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path)
         .filter(|value| !value.is_empty())
         .unwrap_or("HEAD");
 
-    if let Some(stat) = git(working_dir, &["diff", "--stat", base], Some(data_dir)).await {
+    // Every listing is limited to the granted folder (`-- .`, run from it).
+    if let Some(stat) = git(
+        working_dir,
+        &["diff", "--stat", base, "--", "."],
+        Some(data_dir),
+    )
+    .await
+    {
         if !stat.trim().is_empty() {
             out.push_str("<changed_files>\n");
             out.push_str(stat.trim());
             out.push_str("\n</changed_files>\n\n");
         }
     }
-    if let Some(diff) = git(working_dir, &["diff", base], Some(data_dir)).await {
+    if let Some(diff) = git(working_dir, &["diff", base, "--", "."], Some(data_dir)).await {
         if !diff.trim().is_empty() {
             out.push_str("<diff>\n");
             out.push_str(diff.trim());
@@ -150,13 +157,21 @@ async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path)
     }
 
     // Files git has never heard of. `git diff` is blind to them, and the new
-    // file is often the deliverable itself.
-    if let Some(status) = git(working_dir, &["status", "--porcelain"], Some(data_dir)).await {
-        let new_files: Vec<&str> = status
-            .lines()
-            .filter_map(|line| line.strip_prefix("?? "))
-            .map(str::trim)
+    // file is often the deliverable itself. Listed relative to the granted
+    // folder, which they are read from.
+    let others = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ".",
+    ];
+    if let Some(listing) = git(working_dir, &others, Some(data_dir)).await {
+        let new_files: Vec<&str> = listing
+            .split('\0')
             .filter(|path| !path.is_empty())
+            .filter(|path| crate::code::timeline::shadow::relative_name(Path::new(path)).is_some())
             .collect();
         if !new_files.is_empty() {
             out.push_str("<new_files>\n");
@@ -183,51 +198,42 @@ async fn from_mtime(root: &Path, since_rfc3339: &str) -> Evidence {
     };
     let since: std::time::SystemTime = since.into();
 
-    let mut touched: Vec<(std::path::PathBuf, String)> = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    // A walk that gives up partway must say so. A reviewer who does not know
-    // the listing is incomplete reads it as complete, and reports on a fraction
-    // of the work as though it were the whole of it.
-    let mut walk_cut_short = false;
-    while let Some(dir) = stack.pop() {
-        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-            continue;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
-                continue;
-            }
-            let path = entry.path();
-            let Ok(kind) = entry.file_type().await else {
-                continue;
-            };
-            if kind.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            let touched_after = entry
-                .metadata()
-                .await
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .map(|modified| modified > since)
-                .unwrap_or(false);
-            if !touched_after {
-                continue;
-            }
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .to_string();
-            touched.push((path, relative));
+    // Listed through descriptors (`confined::Root::visit`): a folder the
+    // agent swaps for a link during the walk is never entered, so no name
+    // reported stands for a file outside the folder.
+    let folder = root.to_path_buf();
+    let walked = tokio::task::spawn_blocking(move || {
+        use crate::code::confined::{Kind, Root, Visit};
+        let mut touched: Vec<(std::path::PathBuf, String)> = Vec::new();
+        // A walk that gives up partway must say so. A reviewer who does not
+        // know the listing is incomplete reads it as complete, and reports on
+        // a fraction of the work as though it were the whole of it.
+        let mut walk_cut_short = false;
+        if let Ok(walker) = Root::open(&folder) {
+            let _ = walker.visit(|found| {
+                let leaf = found.leaf();
+                if leaf.starts_with('.') || SKIP_DIRS.contains(&leaf) {
+                    return Visit::Skip;
+                }
+                if found.kind == Kind::Folder {
+                    return Visit::Descend;
+                }
+                if found.modified.is_some_and(|modified| modified > since) {
+                    touched.push((folder.join(&found.name), found.name.clone()));
+                    if touched.len() > MAX_NEW_FILES * 4 {
+                        walk_cut_short = true;
+                        return Visit::Stop;
+                    }
+                }
+                Visit::Descend
+            });
         }
-        if touched.len() > MAX_NEW_FILES * 4 {
-            walk_cut_short = true;
-            break;
-        }
-    }
+        (touched, walk_cut_short)
+    })
+    .await;
+    let Ok((mut touched, walk_cut_short)) = walked else {
+        return Evidence::empty("mtime");
+    };
     // Deterministic, so a verdict re-driven after a crash reads the same files
     // in the same order.
     touched.sort_by(|left, right| left.1.cmp(&right.1));
@@ -322,7 +328,10 @@ async fn git(working_dir: &str, args: &[&str], data_dir: Option<&Path>) -> Optio
     let output = tokio::task::spawn_blocking(move || {
         // A diff or a status reads the working tree and may run a filter:
         // in a view that defines none (`repo_git::View`).
-        let filtering = matches!(args.first().map(String::as_str), Some("diff" | "status"));
+        let filtering = matches!(
+            args.first().map(String::as_str),
+            Some("diff" | "status" | "ls-files")
+        );
         let view = filtering.then(|| {
             data_dir
                 .as_deref()
@@ -609,5 +618,79 @@ mod tests {
         .await;
         assert!(evidence.text.contains("leak"), "{}", evidence.text);
         assert!(!evidence.text.contains("hunter2"), "{}", evidence.text);
+    }
+
+    /// T3: the agent pointed `core.worktree` at the home folder and indexed
+    /// `.ssh/id_ed25519`. The evidence the reviewing models read is the
+    /// granted folder's, and the key is in none of it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_core_worktree_the_agent_wrote_never_reaches_the_evidence() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let Some(folder) = crate::code::repo_git::plant_worktree_trap(&base) else {
+            return;
+        };
+        std::fs::write(folder.join("a.txt"), "changed\n").expect("write");
+        let evidence = gather(
+            folder.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(evidence.text.contains("changed"), "{}", evidence.text);
+        assert!(!evidence.text.contains("hunter2"), "{}", evidence.text);
+    }
+
+    /// A granted subfolder of a repository: what changed beside it, in the
+    /// rest of the repository, is not its evidence (`-- .` from the folder).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_evidence_of_a_subfolder_stops_at_the_subfolder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let repo = base.join("repo");
+        let folder = repo.join("granted");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        std::fs::write(folder.join("in.txt"), "in\n").expect("write");
+        std::fs::write(repo.join("beside.txt"), "beside\n").expect("write");
+        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
+        std::fs::write(folder.join("in.txt"), "inside-change\n").expect("write");
+        std::fs::write(repo.join("beside.txt"), "outside-change\n").expect("write");
+        std::fs::write(repo.join("new-beside.txt"), "outside-new\n").expect("write");
+        let evidence = gather(
+            folder.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(evidence.text.contains("inside-change"), "{}", evidence.text);
+        assert!(
+            !evidence.text.contains("outside-change"),
+            "{}",
+            evidence.text
+        );
+        assert!(!evidence.text.contains("new-beside"), "{}", evidence.text);
     }
 }

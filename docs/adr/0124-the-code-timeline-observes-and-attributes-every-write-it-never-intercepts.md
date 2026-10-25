@@ -243,24 +243,50 @@ each audit).
    repository configures.** This holds for every such command, the shadow
    store's included (decision 2's "git runs without the person's global or
    system configuration" is enforced by the same factory). There is one
-   factory (`code::repo_git`: `command`, `isolated`, `bare` for the store's
-   own folder): system and global configuration ignored (the person's
+   factory (`code::repo_git`: `command`, `isolated`, `bare` and `bare_in`
+   for the store's own folder, the latter switching off every filter
+   driver the store's configuration or the global one defines, as `command`
+   does): system and global configuration ignored (the person's
    global ignore file is read apart, rule 8), and every command killed,
    with its whole process group, past its limit (30 seconds; ten minutes for
    a store's `gc`), so a FIFO planted where git reads (a `.gitignore`, a
    `.gitattributes`) fails a snapshot instead of holding it and the store's
    lock for ever; what such a failed beginning was followed by is
-   uncertain, never by hand. A repository nested in the folder is opaque:
+   uncertain, never by hand. **The working tree of every git the app runs
+   comes from the granted folder, never from the repository's
+   configuration** (sixth pass): the agent can write `core.worktree ~` into
+   `.git/config` and index `.ssh/id_ed25519`, and a diff over that working
+   tree copied the key into the council's evidence. The app finds the
+   repository itself (`repo_git::locate`: the nearest folder upward with a
+   `.git` entry, a folder or a `gitdir:` file, its `commondir` read without
+   following a link) and sets `GIT_DIR` and `GIT_WORK_TREE` explicitly on
+   `command`, `isolated` and every view, which overrides `core.worktree`;
+   and every diff, status or listing of the person's repository passes
+   `-- .` run from the granted folder, so a granted subfolder's evidence
+   stops at the subfolder. A repository nested in the folder is opaque:
    `add` would go into one whose gitlink sits in the index and run what its
-   own configuration names, and no configuration stops it, so the store
-   drops every gitlink from its index before and after each `add`; a nested
-   repository is in no tree, never restored into, and named in the rewind's
-   report (`nestedRepositories`). Files of the person's repository the app
+   own configuration names, and record file by file one that was a tracked
+   folder before the agent ran `git init` in it; no configuration stops
+   either. So before each `add` the store finds every nested repository
+   from its `.git` entry (on the way to any name its index holds, read
+   through descriptors), takes its entries and any gitlink out of the index
+   and excludes it, and drops any gitlink `add` made after it. The list is
+   kept in the store (`nested.txt`), so a store reopened knows it before its
+   first snapshot. A nested repository is in no tree written from the
+   snapshot that finds it on (a tree written before it became one keeps
+   the files it had then), never restored into (nor is any name under a
+   folder that holds a `.git` entry at the rewind), and named in the
+   rewind's report (`nestedRepositories`). Files of the person's repository the app
    reads (an index, an `info/exclude`), and files of the folder it reads for
    the review or for the council's evidence, are read without following a
    link (on the way or at the name) and without waiting on a FIFO: a link to
    a key outside never brings the key into a store the jail can read, nor
-   to the reviewing models. Every command aimed at the person's repository overrides each setting that starts
+   to the reviewing models. A walk of the folder (the legacy review without
+   git, the council's evidence without git) lists it through descriptors,
+   each folder opened from its parent without following a link
+   (`confined::Root::visit`), so a folder swapped for a link during the
+   walk is never entered and no name reported stands for a file outside.
+   Every command aimed at the person's repository overrides each setting that starts
    a program (`core.fsmonitor`, hooks, `core.sshCommand`, transports) in the
    command's own scope, through `GIT_CONFIG_COUNT` and its numbered key and
    value variables. Overriding filter drivers by name leaves a race (a
@@ -288,8 +314,12 @@ each audit).
    or waiting on a FIFO. A file routed to a filter driver is not put back by
    the legacy review.
 8. **The person's global ignore file applies** to the store, read once.
-9. **The stores are never the agent's to write.** The CLI refuses a
-   `--data-dir` under a write root of the jail (`/tmp`, `$TMPDIR`), and its
+9. **The stores are never the agent's to write.** The CLI resolves its
+   `--data-dir` before making anything in it (made absolute, its deepest
+   existing ancestor canonicalized and the rest added back, so `/tmp/new`
+   is `/private/tmp/new`; refused when nothing resolves) and refuses one
+   under a write root of the jail (`/tmp`, `$TMPDIR`) or in the working
+   folder or equal to it, and its
    profile denies writing `code-timeline/` and `code-git-views/` by name,
    after every grant, as it does the app's runtime.
 10. **One ceiling over the stores that may be pruned.** A maintenance pass

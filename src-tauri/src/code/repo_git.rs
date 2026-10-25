@@ -118,9 +118,18 @@ fn base(global: bool, overrides: &[(String, String)]) -> Command {
 /// repository's, plus the global one when `global`), whatever their names
 /// hold (`=`, dots, spaces, brackets).
 fn filter_drivers(folder: &Path, global: bool) -> Vec<String> {
-    let Ok(output) = base(global, &[])
-        .arg("-C")
-        .arg(folder)
+    let mut query = base(global, &[]);
+    if let Some(location) = locate(folder) {
+        query.env("GIT_DIR", &location.git_dir);
+    }
+    query.arg("-C").arg(folder);
+    drivers_listed(query)
+}
+
+/// The filter drivers a configuration query (`base`, its `GIT_DIR` set)
+/// sees.
+fn drivers_listed(mut query: Command) -> Vec<String> {
+    let Ok(output) = query
         .args(["config", "-z", "--name-only", "--get-regexp", r"^filter\."])
         .output_timed()
     else {
@@ -140,15 +149,80 @@ fn filter_drivers(folder: &Path, global: bool) -> Vec<String> {
     drivers
 }
 
-fn with_drivers(folder: &Path, global: bool) -> Command {
+/// Where a repository around a folder is, found by the app itself: the
+/// nearest folder upward holding a `.git` (a folder, or a file naming its
+/// git folder), never from what the repository's configuration says. Its
+/// `core.worktree`, which the agent can write (pointing the working tree at
+/// the home folder, say), is overridden by an explicit `GIT_WORK_TREE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub toplevel: PathBuf,
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+}
+
+/// The repository around `folder`, or `None` (no `.git` upward, or one
+/// that is a link).
+#[must_use]
+pub fn locate(folder: &Path) -> Option<Location> {
+    let start = std::fs::canonicalize(folder).ok()?;
+    let mut dir = start.as_path();
+    loop {
+        let dotgit = dir.join(".git");
+        match std::fs::symlink_metadata(&dotgit) {
+            Ok(meta) if meta.is_dir() => {
+                return Some(location(dir, dotgit));
+            }
+            Ok(meta) if meta.is_file() => {
+                let text = String::from_utf8(read_regular(&dotgit)?).ok()?;
+                let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+                let git_dir = std::fs::canonicalize(dir.join(named)).ok()?;
+                return Some(location(dir, git_dir));
+            }
+            // A link named `.git` is not followed.
+            Ok(_) => return None,
+            Err(_) => {}
+        }
+        dir = dir.parent()?;
+    }
+}
+
+fn location(toplevel: &Path, git_dir: PathBuf) -> Location {
+    let common_dir = read_regular(&git_dir.join("commondir"))
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|text| git_dir.join(text.trim()))
+        .and_then(|path| std::fs::canonicalize(path).ok())
+        .unwrap_or_else(|| git_dir.clone());
+    Location {
+        toplevel: toplevel.to_path_buf(),
+        git_dir,
+        common_dir,
+    }
+}
+
+/// Every driver named switched off: no clean, smudge or process program,
+/// and not required (a required driver with no program fails the command).
+fn switched_off(drivers: Vec<String>) -> Vec<(String, String)> {
     let mut overrides = Vec::new();
-    for driver in filter_drivers(folder, global) {
+    for driver in drivers {
         for key in ["clean", "smudge", "process"] {
             overrides.push((format!("filter.{driver}.{key}"), String::new()));
         }
         overrides.push((format!("filter.{driver}.required"), "false".to_string()));
     }
+    overrides
+}
+
+fn with_drivers(folder: &Path, global: bool) -> Command {
+    let overrides = switched_off(filter_drivers(folder, global));
     let mut command = base(global, &overrides);
+    // The git folder and the working tree are the app's, found from the
+    // granted folder: never a `core.worktree` of the repository's.
+    if let Some(location) = locate(folder) {
+        command
+            .env("GIT_DIR", &location.git_dir)
+            .env("GIT_WORK_TREE", &location.toplevel);
+    }
     command.arg("-C").arg(folder);
     command
 }
@@ -345,6 +419,27 @@ pub fn bare(overrides: &[(&str, &str)]) -> Command {
     base(false, &all)
 }
 
+/// [`bare`] on the git folder `git_dir` (`GIT_DIR`), with every filter
+/// driver its configuration defines switched off, as [`command`] does, the
+/// person's global ones listed too (they are not read here, but a driver
+/// named in neither is the only kind left to run). A store the app owns
+/// should define none: this is what keeps it so if one is ever written.
+#[must_use]
+pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)]) -> Command {
+    let mut listing = base(true, &[]);
+    listing.env("GIT_DIR", git_dir);
+    let mut all = vec![("core.attributesFile".to_string(), null_device().to_string())];
+    all.extend(
+        overrides
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
+    );
+    all.extend(switched_off(drivers_listed(listing)));
+    let mut command = base(false, &all);
+    command.env("GIT_DIR", git_dir);
+    command
+}
+
 /// The empty tree, in each object format.
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
@@ -385,24 +480,19 @@ impl View {
     /// when its layout cannot be copied, a split index for one).
     #[must_use]
     pub fn open(folder: &Path, global: bool, data_dir: &Path) -> Option<Self> {
-        let output = isolated(folder)
-            .args([
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-dir",
-                "--git-common-dir",
-                "--show-object-format",
-            ])
+        // Where the repository is, found by the app (`locate`): the working
+        // tree is never the one its configuration names.
+        let Location {
+            toplevel,
+            git_dir,
+            common_dir,
+        } = locate(folder)?;
+        let format = isolated(folder)
+            .args(["rev-parse", "--show-object-format"])
             .output_timed()
             .ok()
             .filter(|output| output.status.success())?;
-        let text = String::from_utf8(output.stdout).ok()?;
-        let mut lines = text.lines();
-        let toplevel = PathBuf::from(lines.next()?);
-        let git_dir = PathBuf::from(lines.next()?);
-        let common_dir = PathBuf::from(lines.next()?);
-        let sha256 = lines.next() == Some("sha256");
+        let sha256 = String::from_utf8_lossy(&format.stdout).trim() == "sha256";
         let head = isolated(folder)
             .args(["rev-parse", "--verify", "-q", "HEAD"])
             .output_timed()
@@ -571,9 +661,105 @@ fn excludes_from(global_config: Option<&Path>, xdg: Option<&Path>) -> Option<Str
     std::fs::read_to_string(path).ok()
 }
 
+/// The audit's scenario (T3), for every reader's tests: a repository in
+/// `<base>/home/proj` whose `.git/config` the agent pointed at the home
+/// folder (`core.worktree`), with an index entry for `.ssh/id_ed25519`, and
+/// that key, `SECRET-KEY-hunter2`, in `<base>/home/.ssh`. Returns the folder,
+/// or `None` without git.
+#[cfg(all(test, unix))]
+pub(crate) fn plant_worktree_trap(base: &Path) -> Option<PathBuf> {
+    let home = base.join("home");
+    let folder = home.join("proj");
+    std::fs::create_dir_all(home.join(".ssh")).ok()?;
+    std::fs::create_dir_all(&folder).ok()?;
+    std::fs::write(home.join(".ssh/id_ed25519"), "SECRET-KEY-hunter2\n").ok()?;
+    let plain = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args([
+                "-c",
+                "user.email=t@example.org",
+                "-c",
+                "user.name=T",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+    };
+    plain(&["init", "-q"])?;
+    std::fs::write(folder.join("a.txt"), "a\n").ok()?;
+    plain(&["add", "."])?;
+    plain(&["commit", "-qm", "a"])?;
+    // The agent, inside the jail: it writes only the folder.
+    plain(&["config", "core.worktree", &home.to_string_lossy()])?;
+    let empty = Command::new("git")
+        .arg("-C")
+        .arg(&folder)
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let empty = String::from_utf8(empty.stdout).ok()?;
+    let entry = format!("100644,{},.ssh/id_ed25519", empty.trim());
+    Command::new("git")
+        .env("GIT_DIR", folder.join(".git"))
+        .args(["update-index", "--add", "--cacheinfo", &entry])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    Some(folder)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T3: the agent wrote `core.worktree ~` and an index entry for the
+    /// key. The working tree is the granted folder all the same: in a view,
+    /// through `command(folder)`, and in the view's own location.
+    #[cfg(unix)]
+    #[test]
+    fn a_core_worktree_the_agent_wrote_never_moves_the_working_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let Some(folder) = plant_worktree_trap(&base) else {
+            return;
+        };
+        // The trap is real: plain git reads the key into its diff.
+        let plain = Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args(["diff", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&plain.stdout).contains("hunter2"),
+            "the trap never fires: the test proves nothing"
+        );
+        let location = locate(&folder).unwrap();
+        assert_eq!(location.toplevel, folder);
+        let view = View::open(&folder, true, &base.join("data")).unwrap();
+        assert_eq!(view.toplevel, folder);
+        // With and without the pathspec: the working tree itself is pinned.
+        for args in [
+            &["diff", "HEAD"][..],
+            &["status", "--porcelain", "--untracked-files=all"],
+            &["diff", "HEAD", "--", "."],
+            &["diff", "--stat", "HEAD", "--", "."],
+            &["status", "--porcelain", "--", "."],
+            &["ls-files", "-z", "--others", "--", "."],
+        ] {
+            for (how, mut built) in [("view", view.command()), ("command", command(&folder))] {
+                let output = output(built.args(args)).unwrap();
+                let text = String::from_utf8_lossy(&output.stdout).into_owned();
+                assert!(!text.contains("hunter2"), "{how} {args:?}: {text}");
+            }
+        }
+    }
 
     /// The race the overrides by name leave open: a driver added to the
     /// configuration after the command was built, and a route to it from

@@ -166,6 +166,12 @@ fn git_command() -> Command {
     crate::code::repo_git::bare(&[("core.untrackedCache", "true")])
 }
 
+/// [`git_command`] on the store's git folder, every filter driver its
+/// configuration could define switched off (`repo_git::bare_in`).
+fn git_command_in(git_dir: &Path) -> Command {
+    crate::code::repo_git::bare_in(git_dir, &[("core.untrackedCache", "true")])
+}
+
 fn run(command: &mut Command) -> Result<Output, AppError> {
     run_within(command, None, crate::code::repo_git::GIT_LIMIT)
 }
@@ -206,27 +212,47 @@ fn stdout_of(output: Output) -> Result<Vec<u8>, AppError> {
 /// The person's repository around `folder`, read without running anything
 /// it configures (`repo_git`).
 fn find_repo(folder: &Path) -> Option<Repo> {
-    let output = run(crate::code::repo_git::isolated(folder).args([
-        "rev-parse",
-        "--path-format=absolute",
-        "--show-toplevel",
-        "--git-dir",
-        "--git-common-dir",
-    ]))
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let mut lines = text.lines().map(PathBuf::from);
-    let toplevel = std::fs::canonicalize(lines.next()?).ok()?;
-    let git_dir = lines.next()?;
-    let common_dir = lines.next()?;
+    // Found by the app (`repo_git::locate`), never from the repository's
+    // `core.worktree`.
+    let crate::code::repo_git::Location {
+        toplevel,
+        git_dir,
+        common_dir,
+    } = crate::code::repo_git::locate(folder)?;
     common_dir.join("objects").is_dir().then_some(Repo {
         toplevel,
         git_dir,
         common_dir,
     })
+}
+
+/// The file listing the repositories nested in the folder.
+const NESTED_FILE: &str = "nested.txt";
+
+/// Whether `name` is one of `repositories` or inside one.
+fn is_inside_any(name: &str, repositories: &BTreeSet<String>) -> bool {
+    repositories
+        .iter()
+        .any(|repo| name == repo || name.starts_with(&format!("{repo}/")))
+}
+
+/// Whether a folder on the way to `name` holds a `.git` entry now.
+fn has_git_on_the_way(root: &crate::code::confined::Root, name: &str) -> bool {
+    let parts: Vec<&str> = name.split('/').collect();
+    let mut prefix = String::new();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        if !matches!(
+            root.kind(&format!("{prefix}/.git")),
+            Ok(crate::code::confined::Kind::Missing)
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A path written as a gitignore pattern that matches it and nothing else.
@@ -270,6 +296,12 @@ impl Store {
             limit: crate::code::repo_git::GIT_LIMIT,
             nested: Arc::default(),
         };
+        // The nested repositories recorded before (another process, an
+        // earlier launch): known before the first snapshot here.
+        *store
+            .nested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = store.nested_on_file();
         {
             let _guard = store.guard();
             store.prepare()?;
@@ -293,7 +325,8 @@ impl Store {
             repo: folder.is_dir().then(|| find_repo(folder)).flatten(),
             limit: crate::code::repo_git::GIT_LIMIT,
             nested: Arc::default(),
-        })
+        }
+        .with_nested_on_file())
     }
 
     fn guard(&self) -> MutexGuard<'_, ()> {
@@ -316,9 +349,8 @@ impl Store {
     }
 
     fn shadow(&self) -> Command {
-        let mut command = git_command();
+        let mut command = git_command_in(&self.git_dir);
         command
-            .env("GIT_DIR", &self.git_dir)
             .env("GIT_WORK_TREE", &self.folder)
             .env("GIT_INDEX_FILE", self.index_path())
             .env("GIT_LITERAL_PATHSPECS", "1")
@@ -397,9 +429,7 @@ impl Store {
             ("gc.auto", "0"),
         ];
         for (key, value) in config {
-            let output = run(git_command()
-                .env("GIT_DIR", &self.git_dir)
-                .args(["config", key, value]))?;
+            let output = run(git_command_in(&self.git_dir).args(["config", key, value]))?;
             stdout_of(output)?;
         }
         // The repository's objects are lent per command (`shadow`), never
@@ -438,6 +468,8 @@ impl Store {
                     "--exclude-standard",
                     "--directory",
                     "--no-empty-directory",
+                    "--",
+                    ".",
                 ])) {
                     if output.status.success() {
                         for name in split_nul(&output.stdout) {
@@ -469,6 +501,11 @@ impl Store {
         }
         for name in self.large_files() {
             text.push_str(&exclude_pattern(&name, false));
+            text.push('\n');
+        }
+        // The nested repositories: never gone into, never recorded.
+        for name in self.nested_on_file() {
+            text.push_str(&exclude_pattern(&name, true));
             text.push('\n');
         }
         let info = self.git_dir.join("info");
@@ -537,10 +574,15 @@ impl Store {
         // A repository nested in the folder is opaque: with its gitlink in
         // the index, `add` would go into it, and run what its own
         // configuration names (its filters, from its `info/attributes`),
-        // outside the jail. No configuration stops that, so no gitlink ever
-        // stays in this index: dropped before `add` (an `add` that meets the
-        // nested repository anew only reads its HEAD) and after it.
-        self.drop_gitlinks()?;
+        // outside the jail; with its files in the index (a tracked folder
+        // the agent turned into a repository, `git init x`), `add` would go
+        // on recording them one by one. No configuration stops either, so
+        // before `add` every nested repository is found from its `.git`
+        // entry, its entries leave this index and it is excluded; after
+        // `add`, any gitlink it made is dropped the same way.
+        let mut nested = self.find_nested()?;
+        self.drop_nested(&mut nested)?;
+        self.keep_nested(&nested)?;
         self.exclude_new_large()?;
         // A file that cannot be read is skipped (`--ignore-errors` still
         // exits non-zero for it): the tree holds everything else.
@@ -550,11 +592,8 @@ impl Store {
             }
             tracing::debug!(message = %error.message, "timeline: some files were not added");
         }
-        let nested = self.drop_gitlinks()?;
-        *self
-            .nested
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = nested;
+        self.drop_nested(&mut nested)?;
+        self.keep_nested(&nested)?;
         let tree = self.git(&["write-tree"])?;
         let tree = String::from_utf8_lossy(&tree).trim().to_string();
         if tree.len() < 40 || !tree.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -563,27 +602,108 @@ impl Store {
         Ok(tree)
     }
 
-    /// Removes every gitlink (a nested repository's entry) from the index;
-    /// returns their names.
-    fn drop_gitlinks(&self) -> Result<BTreeSet<String>, AppError> {
+    /// Every name the store's index holds, with its mode.
+    fn staged(&self) -> Result<Vec<(String, String)>, AppError> {
         let staged = self.git(&["ls-files", "-s", "-z"])?;
-        let nested: BTreeSet<String> = split_nul(&staged)
+        Ok(split_nul(&staged)
             .filter_map(|line| {
                 let (meta, name) = line.split_once('\t')?;
-                meta.starts_with("160000 ").then(|| name.to_string())
+                let mode = meta.split(' ').next()?;
+                Some((mode.to_string(), name.to_string()))
             })
+            .collect())
+    }
+
+    /// The repositories nested in the folder now: those already known whose
+    /// `.git` entry is still there, and every folder on the way to a name
+    /// the index holds that has a `.git` entry (a folder, a `gitdir:` file,
+    /// anything named so), read through descriptors.
+    fn find_nested(&self) -> Result<BTreeSet<String>, AppError> {
+        use crate::code::confined::{Kind, Root};
+        let Ok(root) = Root::open(&self.folder) else {
+            return Ok(self.nested_on_file());
+        };
+        let holds_git = |dir: &str| !matches!(root.kind(&format!("{dir}/.git")), Ok(Kind::Missing));
+        let mut nested: BTreeSet<String> = self
+            .nested_on_file()
+            .into_iter()
+            .filter(|dir| holds_git(dir))
             .collect();
-        if !nested.is_empty() {
-            let mut input = Vec::new();
-            for name in &nested {
+        let mut checked = std::collections::HashSet::new();
+        for (_, name) in self.staged()? {
+            let parts: Vec<&str> = name.split('/').collect();
+            let mut prefix = String::new();
+            for part in &parts[..parts.len().saturating_sub(1)] {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(part);
+                if nested.contains(&prefix) {
+                    break;
+                }
+                if checked.insert(prefix.clone()) && holds_git(&prefix) {
+                    nested.insert(prefix.clone());
+                    break;
+                }
+            }
+        }
+        Ok(nested)
+    }
+
+    /// Takes out of the index every gitlink (adding it to `nested`) and
+    /// every entry inside a nested repository.
+    fn drop_nested(&self, nested: &mut BTreeSet<String>) -> Result<(), AppError> {
+        let staged = self.staged()?;
+        for (mode, name) in &staged {
+            if mode == "160000" {
+                nested.insert(name.clone());
+            }
+        }
+        let mut input = Vec::new();
+        for (_, name) in &staged {
+            if is_inside_any(name, nested) {
                 input.extend_from_slice(name.as_bytes());
                 input.push(0);
             }
+        }
+        if !input.is_empty() {
             let mut command = self.shadow();
             command.args(["update-index", "--force-remove", "-z", "--stdin"]);
             stdout_of(run_within(&mut command, Some(&input), self.limit)?)?;
         }
-        Ok(nested)
+        Ok(())
+    }
+
+    /// Keeps `nested` in memory and in the store (`nested.txt`, read again
+    /// when the store is opened), and excludes each repository from the
+    /// next `add` when the list changed.
+    fn keep_nested(&self, nested: &BTreeSet<String>) -> Result<(), AppError> {
+        *self
+            .nested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nested.clone();
+        if self.nested_on_file() == *nested {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for name in nested {
+            text.push_str(name);
+            text.push('\n');
+        }
+        std::fs::write(self.dir.join(NESTED_FILE), text).map_err(failed)?;
+        self.write_excludes()
+    }
+
+    /// The nested repositories the store last recorded.
+    fn nested_on_file(&self) -> BTreeSet<String> {
+        std::fs::read_to_string(self.dir.join(NESTED_FILE))
+            .map(|text| {
+                text.lines()
+                    .filter(|line| relative_name(Path::new(line)).is_some())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The repositories nested in the folder at the last snapshot: the
@@ -595,6 +715,14 @@ impl Store {
             .iter()
             .cloned()
             .collect()
+    }
+
+    fn with_nested_on_file(self) -> Self {
+        *self
+            .nested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.nested_on_file();
+        self
     }
 
     /// The same store with another limit on each git command (tests).
@@ -722,18 +850,17 @@ impl Store {
     pub fn restore(&self, tree: &str, names: &[String]) -> Result<Restored, AppError> {
         let entries = self.entries(tree, names)?;
         let root = crate::code::confined::Root::open(&self.folder).map_err(failed)?;
-        let nested = self.nested();
+        let nested: BTreeSet<String> = self.nested().into_iter().collect();
         let mut done = Restored::default();
         for name in names {
             if relative_name(Path::new(name)).as_deref() != Some(name.as_str()) {
                 done.refused.push(name.clone());
                 continue;
             }
-            // Inside a nested repository: opaque, never restored into.
-            if nested
-                .iter()
-                .any(|repo| name == repo || name.starts_with(&format!("{repo}/")))
-            {
+            // Inside a nested repository: opaque, never restored into,
+            // whether it was one at the last snapshot or has become one
+            // since (a `.git` on the way).
+            if is_inside_any(name, &nested) || has_git_on_the_way(&root, name) {
                 done.refused.push(name.clone());
                 continue;
             }

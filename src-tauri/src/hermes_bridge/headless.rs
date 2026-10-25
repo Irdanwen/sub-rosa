@@ -434,12 +434,82 @@ fn cli_sandbox_profile(
     profile
 }
 
+/// A path made absolute (against the current folder) and resolved as far
+/// as it exists: its deepest existing ancestor canonicalized, the rest added
+/// back. `/tmp/new` is `/private/tmp/new` before it is made, `data` is
+/// `<current folder>/data`. `None` when nothing resolves (a `..` past what
+/// exists, a current folder that is gone): the caller refuses.
+#[must_use]
+pub(crate) fn resolve_as_far_as_it_exists(path: &Path) -> Option<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut rest = Vec::new();
+    let mut existing = absolute.as_path();
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(existing) {
+            let mut resolved = canonical;
+            for part in rest.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
+        }
+        match existing.components().next_back()? {
+            std::path::Component::Normal(name) => rest.push(name.to_os_string()),
+            std::path::Component::CurDir => {}
+            // A `..` over a folder that does not exist yet means nothing
+            // that can be checked.
+            _ => return None,
+        }
+        existing = existing.parent()?;
+    }
+}
+
+/// The data folder a run may keep its step timeline in, resolved, or why
+/// not: under a write root of the jail (`/tmp`, `$TMPDIR`), in the working
+/// folder or equal to it (both the agent's to write, so the timeline's
+/// stores would be the agent's to rewrite), or not resolvable at all.
+pub(crate) fn checked_data_dir(
+    data_dir: &Path,
+    working_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let Some(data) = resolve_as_far_as_it_exists(data_dir) else {
+        return Err(format!(
+            "The data folder {} cannot be resolved. Pass an absolute --data-dir.",
+            data_dir.display()
+        ));
+    };
+    if let Some(root) = data_dir_jail_root(&data) {
+        return Err(format!(
+            "The data folder {} is inside {}, a folder the agent's jail can write: the step timeline kept there would be the agent's to rewrite. Pass a --data-dir outside it.",
+            data.display(),
+            root.display()
+        ));
+    }
+    if let Some(working) = working_dir.and_then(resolve_as_far_as_it_exists) {
+        if data.starts_with(&working) {
+            return Err(format!(
+                "The data folder {} is inside the working folder {}, which the agent writes: the step timeline kept there would be the agent's to rewrite. Pass a --data-dir outside it.",
+                data.display(),
+                working.display()
+            ));
+        }
+    }
+    Ok(data)
+}
+
 /// The write root of the jail a data folder lies under, if any (a
 /// `--data-dir` under `/tmp` or `$TMPDIR`): the CLI refuses it, since the
-/// timeline's stores would then be the agent's to rewrite.
+/// timeline's stores would then be the agent's to rewrite. `data_dir` is
+/// resolved first (`resolve_as_far_as_it_exists`); one that does not
+/// resolve is named under the root folder, so it is refused.
 #[cfg(target_os = "macos")]
 pub(crate) fn data_dir_jail_root(data_dir: &Path) -> Option<PathBuf> {
-    let data = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let Some(data) = resolve_as_far_as_it_exists(data_dir) else {
+        return Some(PathBuf::from("/"));
+    };
     super::sandbox_write_roots(
         &data.join(CODE_CLI_DIR).join("hermes"),
         &data.join("hermes-runtime"),
@@ -815,11 +885,70 @@ mod tests {
     fn a_data_folder_under_a_jail_root_is_named() {
         let under = tempfile::tempdir().unwrap();
         assert!(data_dir_jail_root(under.path()).is_some());
+        // Not made yet, and named through the `/tmp` link: still under the
+        // jail's `/private/tmp`.
+        assert!(data_dir_jail_root(Path::new("/tmp/subrosa-not-made-yet/data")).is_some());
+        let not_made = under.path().join("not").join("made");
+        assert!(data_dir_jail_root(&not_made).is_some());
         let elsewhere = tempfile::Builder::new()
             .prefix("data-")
             .tempdir_in(env!("CARGO_MANIFEST_DIR"))
             .unwrap();
         assert_eq!(data_dir_jail_root(elsewhere.path()), None);
+    }
+
+    #[test]
+    fn a_path_is_resolved_as_far_as_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        assert_eq!(
+            resolve_as_far_as_it_exists(&dir.path().join("a/b")),
+            Some(base.join("a/b"))
+        );
+        assert_eq!(
+            resolve_as_far_as_it_exists(Path::new("relative-data")),
+            Some(
+                std::env::current_dir()
+                    .unwrap()
+                    .canonicalize()
+                    .unwrap()
+                    .join("relative-data")
+            )
+        );
+        assert_eq!(
+            resolve_as_far_as_it_exists(&dir.path().join("gone/../x")),
+            None
+        );
+    }
+
+    /// The working folder is the agent's to write: a data folder in it, or
+    /// equal to it, is refused, made yet or not, named relatively or not.
+    #[test]
+    fn a_data_folder_in_the_working_folder_is_refused() {
+        let outside = tempfile::Builder::new()
+            .prefix("data-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let working = outside.path().join("work");
+        std::fs::create_dir_all(&working).unwrap();
+        for data in [
+            working.clone(),
+            working.join("data"),
+            working.join("not/made/yet"),
+            working.join("./data"),
+        ] {
+            assert!(
+                checked_data_dir(&data, Some(&working)).is_err(),
+                "{} was accepted",
+                data.display()
+            );
+        }
+        let beside = outside.path().join("data");
+        assert_eq!(
+            checked_data_dir(&beside, Some(&working)).unwrap(),
+            outside.path().canonicalize().unwrap().join("data")
+        );
+        assert!(checked_data_dir(&outside.path().join("gone/../x"), Some(&working)).is_err());
     }
 
     #[test]

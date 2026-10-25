@@ -420,3 +420,78 @@ fn a_subfolder_of_a_repository_is_reviewed_alone() {
     review::revert(&bench.store, &review, "main.rs").unwrap();
     assert_eq!(read(&app, "main.rs"), "main\n");
 }
+
+/// T3: a `core.worktree` the agent wrote does not widen what the review
+/// lists or reads: the key it indexed is no change of the folder's.
+#[cfg(unix)]
+#[test]
+fn a_core_worktree_the_agent_wrote_never_reaches_the_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let Some(folder) = crate::code::repo_git::plant_worktree_trap(&base) else {
+        return;
+    };
+    let data = base.join("data");
+    let git = super::tree::Git {
+        folder: &folder,
+        data: &data,
+    };
+    let names = git.changed_since("HEAD").unwrap();
+    assert!(
+        names.iter().all(|name| !name.contains("id_ed25519")),
+        "{names:?}"
+    );
+    assert!(git.file_at("HEAD", ".ssh/id_ed25519").unwrap().is_none());
+}
+
+/// The review's walk of a folder without git, raced by a process swapping
+/// a folder for a link to somewhere else: no name it lists is ever a file
+/// outside the folder.
+#[cfg(unix)]
+#[test]
+fn a_walk_raced_by_a_swapped_folder_lists_nothing_outside() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("work");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    for index in 0..20 {
+        std::fs::write(folder.join(format!("sub/in-{index}.txt")), "in").unwrap();
+        std::fs::write(outside.join(format!("SECRET_NAME-{index}")), "key").unwrap();
+    }
+    // Many names beside it: the walk lists them all between meeting the
+    // folder and going into it, which is the window the swap races.
+    for index in 0..2000 {
+        std::fs::write(folder.join(format!("beside-{index}.txt")), "b").unwrap();
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let stop = stop.clone();
+        let folder = folder.clone();
+        let outside = outside.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = std::fs::rename(folder.join("sub"), folder.join("sub.real"));
+                let _ = std::os::unix::fs::symlink(&outside, folder.join("sub"));
+                std::thread::sleep(std::time::Duration::from_micros(50));
+                let _ = std::fs::remove_file(folder.join("sub"));
+                let _ = std::fs::rename(folder.join("sub.real"), folder.join("sub"));
+                std::thread::sleep(std::time::Duration::from_micros(50));
+            }
+        })
+    };
+    let mut leaked = Vec::new();
+    for _ in 0..300 {
+        if let Ok(files) = super::tree::walk(&folder, 10_000) {
+            leaked.extend(
+                files
+                    .into_iter()
+                    .filter(|name| name.contains("SECRET_NAME")),
+            );
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    swapper.join().unwrap();
+    assert!(leaked.is_empty(), "{leaked:?}");
+}

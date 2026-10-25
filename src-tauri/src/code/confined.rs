@@ -109,6 +109,34 @@ pub enum Kind {
     Other,
 }
 
+/// One entry a confined walk ([`Root::visit`]) met: its name relative to the
+/// root (`/`-separated), what it is (never followed) and when it changed.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub name: String,
+    pub kind: Kind,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl Found {
+    /// The entry's own name, its last component.
+    #[must_use]
+    pub fn leaf(&self) -> &str {
+        self.name.rsplit('/').next().unwrap_or(&self.name)
+    }
+}
+
+/// What a walk does after an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    /// Goes on (into the entry, when it is a folder).
+    Descend,
+    /// Goes on, but not into this folder.
+    Skip,
+    /// Stops the whole walk.
+    Stop,
+}
+
 /// The plain components of a relative name (no `.`, `..`, root or empty
 /// part), or `None`.
 fn components(name: &str) -> Option<Vec<&str>> {
@@ -139,7 +167,7 @@ mod unix {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
-    use super::{components, temporary_name, Kind, Mode, Refusal};
+    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Visit};
 
     fn last_error() -> std::io::Error {
         std::io::Error::last_os_error()
@@ -497,34 +525,117 @@ mod unix {
 
         /// The names directly inside the root.
         pub fn names(&self) -> std::io::Result<Vec<String>> {
-            let fd = self.fd.try_clone()?;
-            // SAFETY: fdopendir takes over a descriptor we duplicated; the
-            // stream is closed below, which closes it.
-            let raw = std::os::fd::IntoRawFd::into_raw_fd(fd);
-            let dir = unsafe { libc::fdopendir(raw) };
-            if dir.is_null() {
-                // SAFETY: fdopendir failed, so the descriptor is still ours.
-                unsafe { libc::close(raw) };
-                return Err(last_error());
+            names_of(&self.fd)
+        }
+    }
+
+    /// What `name` is in `dir` (not followed) and when it changed.
+    fn stat_at(dir: &OwnedFd, name: &CStr) -> (Kind, Option<std::time::SystemTime>) {
+        // SAFETY: fstatat into a zeroed stat buffer we own, not following
+        // a link.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        let result = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result != 0 {
+            return (Kind::Missing, None);
+        }
+        let kind = match stat.st_mode & libc::S_IFMT {
+            libc::S_IFREG => Kind::File,
+            libc::S_IFLNK => Kind::Link,
+            libc::S_IFDIR => Kind::Folder,
+            _ => Kind::Other,
+        };
+        let modified = u64::try_from(stat.st_mtime).ok().map(|seconds| {
+            std::time::UNIX_EPOCH
+                + std::time::Duration::new(
+                    seconds,
+                    u32::try_from(stat.st_mtime_nsec)
+                        .unwrap_or(0)
+                        .min(999_999_999),
+                )
+        });
+        (kind, modified)
+    }
+
+    /// The names directly inside the folder `dir` holds open.
+    fn names_of(dir: &OwnedFd) -> std::io::Result<Vec<String>> {
+        let fd = dir.try_clone()?;
+        // SAFETY: fdopendir takes over a descriptor we duplicated; the
+        // stream is closed below, which closes it.
+        let raw = std::os::fd::IntoRawFd::into_raw_fd(fd);
+        let dir = unsafe { libc::fdopendir(raw) };
+        if dir.is_null() {
+            // SAFETY: fdopendir failed, so the descriptor is still ours.
+            unsafe { libc::close(raw) };
+            return Err(last_error());
+        }
+        // The duplicate shares the offset of the descriptor it copies,
+        // which an earlier listing left at the end.
+        // SAFETY: rewinddir on the stream just opened.
+        unsafe { libc::rewinddir(dir) };
+        let mut names = Vec::new();
+        loop {
+            // SAFETY: readdir on an open stream; the entry is read
+            // before the next call.
+            let entry = unsafe { libc::readdir(dir) };
+            if entry.is_null() {
+                break;
             }
-            let mut names = Vec::new();
-            loop {
-                // SAFETY: readdir on an open stream; the entry is read
-                // before the next call.
-                let entry = unsafe { libc::readdir(dir) };
-                if entry.is_null() {
-                    break;
-                }
-                // SAFETY: d_name is NUL-terminated within the entry.
-                let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-                let name = name.to_string_lossy().into_owned();
-                if name != "." && name != ".." {
-                    names.push(name);
+            // SAFETY: d_name is NUL-terminated within the entry.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let name = name.to_string_lossy().into_owned();
+            if name != "." && name != ".." {
+                names.push(name);
+            }
+        }
+        // SAFETY: closes the stream fdopendir opened.
+        unsafe { libc::closedir(dir) };
+        Ok(names)
+    }
+
+    impl Root {
+        /// Every entry under the root, each folder listed from a descriptor
+        /// opened from its parent without following a link: a folder the
+        /// agent swaps for a link between the listing and the descent is not
+        /// entered, so nothing reported is ever outside the root. `each`
+        /// says whether to go into a folder, skip it, or stop.
+        pub fn visit(&self, mut each: impl FnMut(&Found) -> Visit) -> std::io::Result<()> {
+            let mut pending: Vec<(OwnedFd, String)> = vec![(self.fd.try_clone()?, String::new())];
+            while let Some((dir, prefix)) = pending.pop() {
+                for leaf in names_of(&dir)? {
+                    let Ok(part) = CString::new(leaf.as_bytes()) else {
+                        continue;
+                    };
+                    let (kind, modified) = stat_at(&dir, &part);
+                    let found = Found {
+                        name: if prefix.is_empty() {
+                            leaf.clone()
+                        } else {
+                            format!("{prefix}/{leaf}")
+                        },
+                        kind,
+                        modified,
+                    };
+                    match each(&found) {
+                        Visit::Stop => return Ok(()),
+                        Visit::Skip => {}
+                        Visit::Descend if kind == Kind::Folder => {
+                            if let Ok(child) = open_dir_at(&dir, &part) {
+                                pending.push((child, found.name));
+                            }
+                        }
+                        Visit::Descend => {}
+                    }
                 }
             }
-            // SAFETY: closes the stream fdopendir opened.
-            unsafe { libc::closedir(dir) };
-            Ok(names)
+            Ok(())
         }
 
         /// Creates a new file directly inside the root (owner only), under a
@@ -585,7 +696,7 @@ mod portable {
     use std::fs::File;
     use std::path::{Path, PathBuf};
 
-    use super::{components, temporary_name, Kind, Mode, Refusal};
+    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Visit};
 
     pub struct Root {
         path: PathBuf,
@@ -715,6 +826,35 @@ mod portable {
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .collect())
+        }
+
+        pub fn visit(&self, mut each: impl FnMut(&Found) -> Visit) -> std::io::Result<()> {
+            let mut pending = vec![(self.path.clone(), String::new())];
+            while let Some((dir, prefix)) = pending.pop() {
+                for entry in std::fs::read_dir(&dir)?.flatten() {
+                    let leaf = entry.file_name().to_string_lossy().into_owned();
+                    let path = entry.path();
+                    let kind = kind_of(&path);
+                    let modified = std::fs::symlink_metadata(&path)
+                        .ok()
+                        .and_then(|meta| meta.modified().ok());
+                    let found = Found {
+                        name: if prefix.is_empty() {
+                            leaf.clone()
+                        } else {
+                            format!("{prefix}/{leaf}")
+                        },
+                        kind,
+                        modified,
+                    };
+                    match each(&found) {
+                        Visit::Stop => return Ok(()),
+                        Visit::Descend if kind == Kind::Folder => pending.push((path, found.name)),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
         }
 
         pub fn create_new(&self, name: &str) -> Result<File, Refusal> {
@@ -862,5 +1002,50 @@ mod tests {
             root.write_file("../x", b"x", Mode::Keep),
             Err(Refusal::NotInside)
         ));
+    }
+
+    /// A folder swapped for a link to somewhere else after the walk met it
+    /// (the agent racing the listing): the walk does not go into the link,
+    /// so no name it reports stands for a file outside the root.
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_never_follows_a_folder_swapped_for_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let folder = base.join("work");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(folder.join("sub/inside.txt"), "in").unwrap();
+        std::fs::write(outside.join("SECRET_NAME"), "key").unwrap();
+        let root = Root::open(&folder).unwrap();
+        let mut seen = Vec::new();
+        root.visit(|found| {
+            if found.name == "sub" && found.kind == Kind::Folder {
+                // Swapped between the listing and the descent.
+                std::fs::rename(folder.join("sub"), folder.join("sub.real")).unwrap();
+                std::os::unix::fs::symlink(&outside, folder.join("sub")).unwrap();
+            }
+            seen.push(found.name.clone());
+            Visit::Descend
+        })
+        .unwrap();
+        assert!(
+            seen.iter().all(|name| !name.contains("SECRET_NAME")),
+            "{seen:?}"
+        );
+        // A second walk sees the link as a link, and the real folder.
+        let mut again = Vec::new();
+        root.visit(|found| {
+            again.push((found.name.clone(), found.kind));
+            Visit::Descend
+        })
+        .unwrap();
+        assert!(
+            again.contains(&("sub".to_string(), Kind::Link)),
+            "{again:?}"
+        );
+        assert!(again.contains(&("sub.real/inside.txt".to_string(), Kind::File)));
+        assert!(again.iter().all(|(name, _)| !name.contains("SECRET_NAME")));
     }
 }

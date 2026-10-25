@@ -206,14 +206,15 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         eprintln!("The app's data folder cannot be found here; pass --data-dir.");
         return EXIT_USAGE;
     };
-    if let Some(root) = headless::data_dir_jail_root(&data_dir) {
-        eprintln!(
-            "The data folder {} is inside {}, a folder the agent's jail can write: the step timeline kept there would be the agent's to rewrite. Pass a --data-dir outside it.",
-            data_dir.display(),
-            root.display()
-        );
-        return EXIT_USAGE;
-    }
+    // Resolved before anything is made in it, and refused where the agent
+    // can write (the jail's roots, the working folder).
+    let data_dir = match headless::checked_data_dir(&data_dir, args.dir.as_deref()) {
+        Ok(data_dir) => data_dir,
+        Err(message) => {
+            eprintln!("{message}");
+            return EXIT_USAGE;
+        }
+    };
     let prompt = match read_prompt(&args.prompt) {
         Ok(prompt) => prompt,
         Err(message) => {
@@ -237,6 +238,11 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
             return EXIT_USAGE;
         }
     };
+    // A resumed run names its folder in its state, not on the command line.
+    if let Err(message) = headless::checked_data_dir(&data_dir, Some(&state.dir)) {
+        eprintln!("{message}");
+        return EXIT_USAGE;
+    }
     let turn_running = Arc::new(AtomicBool::new(false));
     let mut ctx = Ctx {
         out: Emitter {

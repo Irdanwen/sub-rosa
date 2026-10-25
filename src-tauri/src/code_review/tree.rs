@@ -3,7 +3,7 @@
 //! folder's files otherwise. Both feed the same review (`review.rs`).
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use sha2::Digest as _;
 
@@ -64,38 +64,37 @@ pub(super) fn read_current(folder: &Path, name: &str) -> Option<Vec<u8>> {
 }
 
 /// Every regular file under `folder`, skipping links and rebuilt folders.
-/// Errors when the folder holds more than `limit` files.
+/// Errors when the folder holds more than `limit` files. Listed through
+/// descriptors (`confined::Root::visit`): a folder swapped for a link to
+/// somewhere else during the walk is never entered, so no name reported
+/// stands for a file outside the folder.
 pub(super) fn walk(folder: &Path, limit: usize) -> Result<BTreeSet<String>, AppError> {
+    use crate::code::confined::{Kind, Root, Visit};
     let mut files = BTreeSet::new();
-    let mut pending: Vec<PathBuf> = vec![PathBuf::new()];
-    while let Some(relative) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(folder.join(&relative)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(text) = name.to_str() else { continue };
-            if SKIP_DIRS.contains(&text) {
-                continue;
+    let mut too_many = false;
+    let Ok(root) = Root::open(folder) else {
+        return Ok(files);
+    };
+    let _ = root.visit(|found| {
+        if SKIP_DIRS.contains(&found.leaf()) {
+            return Visit::Skip;
+        }
+        if found.kind == Kind::File {
+            if let Some(name) = relative_name(Path::new(&found.name)) {
+                files.insert(name);
             }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let child = relative.join(&name);
-            if kind.is_dir() {
-                pending.push(child);
-            } else if kind.is_file() {
-                if let Some(name) = relative_name(&child) {
-                    files.insert(name);
-                }
-                if files.len() > limit {
-                    return Err(AppError::new(
-                        "code_review_too_large",
-                        "This folder has too many files to follow without git. Pick a smaller folder or make it a git repository.",
-                    ));
-                }
+            if files.len() > limit {
+                too_many = true;
+                return Visit::Stop;
             }
         }
+        Visit::Descend
+    });
+    if too_many {
+        return Err(AppError::new(
+            "code_review_too_large",
+            "This folder has too many files to follow without git. Pick a smaller folder or make it a git repository.",
+        ));
     }
     Ok(files)
 }
@@ -181,8 +180,16 @@ impl Git<'_> {
             "--no-textconv",
             head,
             "--",
+            ".",
         ])?;
-        names.extend(self.names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
+        names.extend(self.names(&[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+        ])?);
         Ok(names)
     }
 

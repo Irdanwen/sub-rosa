@@ -3165,6 +3165,28 @@ version 1 continue sur ses copies.
   (`headless::data_dir_jail_root`) ; profil qui refuse l'écriture de
   `code-timeline/` et `code-git-views/`.
 
+### Sixième passe (2026-10-25)
+
+- **Le dossier de travail git vient du dossier accordé**, jamais de la
+  configuration du dépôt : `repo_git::locate` remonte jusqu'au `.git` (dossier
+  ou fichier `gitdir:`) sans lire `core.worktree`, et `command`, `isolated`,
+  les vues et le magasin fantôme règlent `GIT_DIR`/`GIT_WORK_TREE`
+  explicitement. Chaque diff, status ou ls-files du dépôt de la personne
+  passe `-- .` depuis le dossier accordé (preuves du conseil, revue v1,
+  exclusions du magasin) ; les nouveaux fichiers du conseil viennent de
+  `ls-files --others -- .`.
+- **`repo_git::bare_in`** : le git du magasin neutralise tout pilote
+  `filter.*` que sa configuration (ou la globale) définit.
+- **Dépôts imbriqués trouvés par leur entrée `.git`** avant chaque `add`
+  (dossier suivi devenu dépôt compris), retirés de l'index et exclus ; liste
+  gardée dans `<magasin>/nested.txt`, relue à l'ouverture ; jamais restauré
+  sous un dossier qui porte un `.git` au moment du retour arrière.
+- **Parcours par descripteurs** (`confined::Root::visit`) pour la revue v1
+  sans git et les preuves du conseil sans git.
+- **CLI** : `--data-dir` résolu avant usage (ancêtre existant le plus profond
+  canonicalisé, échec fermé) et refusé dans le dossier de travail ou égal à
+  lui (`headless::checked_data_dir`).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

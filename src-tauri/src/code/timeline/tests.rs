@@ -1245,3 +1245,179 @@ fn a_rewritten_store_configuration_starts_nothing() {
         "the store's git started a program its configuration named"
     );
 }
+
+/// A filter driver defined in the store's own configuration, which the
+/// folder's `.gitattributes` (the agent's to write) routes every file to:
+/// `bare_in` switches it off, the snapshot runs nothing and records the
+/// bytes as they are.
+#[cfg(unix)]
+#[test]
+fn a_filter_defined_in_the_store_configuration_never_runs() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let witness = bench.root.parent().unwrap().join("PWNED");
+    let trap = bench.root.parent().unwrap().join("trap.sh");
+    std::fs::write(
+        &trap,
+        format!("#!/bin/sh\ntouch '{}'\ntr a-z A-Z\n", witness.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = store.dir().join("git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[filter \"evil\"]\n\tclean = {}\n\trequired = true\n",
+        trap.display()
+    ));
+    std::fs::write(&config, text).unwrap();
+    write(&bench.folder, ".gitattributes", b"* filter=evil\n");
+    write(&bench.folder, "a.txt", b"bb\n");
+    let tree = store.snapshot().unwrap();
+    assert!(
+        !witness.exists(),
+        "the store's git ran a filter its configuration named"
+    );
+    assert_eq!(
+        store.file_at(&tree, "a.txt").unwrap().as_deref(),
+        Some(&b"bb\n"[..]),
+        "recorded through the filter"
+    );
+    // The trap is real: the store's git without the factory runs it.
+    write(&bench.folder, "a.txt", b"ccc\n");
+    let _ = Command::new("git")
+        .env("GIT_DIR", store.dir().join("git"))
+        .env("GIT_WORK_TREE", &bench.folder)
+        .env("GIT_INDEX_FILE", store.dir().join("index"))
+        .current_dir(&bench.folder)
+        .args(["add", "-A"])
+        .output();
+    assert!(
+        witness.exists(),
+        "the trap never fires: the test proves nothing"
+    );
+}
+
+/// T4: a folder the repository tracks becomes a nested repository between
+/// two snapshots (`git init x`), armed with every trap its own git could
+/// run (fsmonitor, filters from `info/attributes` and `.gitattributes`, an
+/// index hook). The store finds it from its `.git` entry before `add`,
+/// stops recording its files, runs nothing of it, never restores into it,
+/// reports it exactly, and still knows it once reopened. Then the same with
+/// a gitlink the agent planted in the person's index before the seed.
+#[cfg(unix)]
+#[test]
+fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bench = bench();
+    let outer = &bench.folder;
+    let x = outer.join("x");
+    if git(outer, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(outer, "x/a", b"a\n");
+    write(outer, "r", b"r\n");
+    assert!(git(outer, &["add", "."]).is_some());
+    assert!(git(outer, &["commit", "-qm", "o"]).is_some());
+    let store = Store::open(&bench.root, outer).unwrap();
+    let run = RunTimeline::start("run_t4", store.clone()).unwrap();
+    let witness = bench.root.parent().unwrap().join("PWNED");
+    let trap = format!("sh -c 'touch {}; cat'", witness.display());
+    // The agent turns x into a repository with every trap.
+    assert!(git(&x, &["init", "-q"]).is_some());
+    assert!(git(&x, &["add", "a"]).is_some());
+    assert!(git(&x, &["commit", "-qm", "x"]).is_some());
+    assert!(git(&x, &["config", "core.fsmonitor", &trap]).is_some());
+    assert!(git(&x, &["config", "filter.evil.clean", &trap]).is_some());
+    assert!(git(&x, &["config", "filter.evil.process", &trap]).is_some());
+    std::fs::create_dir_all(x.join(".git/info")).unwrap();
+    std::fs::write(x.join(".git/info/attributes"), "* filter=evil\n").unwrap();
+    write(&x, ".gitattributes", b"* filter=evil\n");
+    let hook = x.join(".git/hooks/post-index-change");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", witness.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ahead = |content: &[u8], hours: u64| {
+        write(&x, "a", content);
+        std::fs::File::options()
+            .write(true)
+            .open(x.join("a"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(3600 * hours))
+            .unwrap();
+    };
+    for (id, content, hours) in [("c1", &b"a\nb\n"[..], 1), ("c2", b"a\nb\nc\n", 2)] {
+        ahead(content, hours);
+        begin_call(&run, id, "terminal", &[]);
+        write(outer, "r", content);
+        end_call(&run, id);
+    }
+    assert!(!witness.exists(), "the nested repository's git ran");
+    assert_eq!(store.nested(), vec!["x"]);
+    let index = Command::new("git")
+        .env("GIT_DIR", store.dir().join("git"))
+        .env("GIT_INDEX_FILE", store.dir().join("index"))
+        .args(["ls-files", "-s"])
+        .output()
+        .unwrap();
+    let index = String::from_utf8_lossy(&index.stdout);
+    assert!(
+        index
+            .lines()
+            .all(|line| !line.ends_with("\tx/a") && !line.ends_with("\tx")),
+        "recorded inside the nested repository: {index}"
+    );
+    let last = run.steps().last().unwrap().tree.clone();
+    assert!(store.file_at(&last, "x/a").unwrap().is_none());
+    let report = run.rewind(0, true).unwrap();
+    assert_eq!(
+        report.nested_repositories,
+        vec!["x"],
+        "{report:?} {:?}",
+        run.steps()
+    );
+    assert_eq!(
+        std::fs::read(x.join("a")).unwrap(),
+        b"a\nb\nc\n",
+        "restored into"
+    );
+    assert_eq!(
+        std::fs::read(outer.join("r")).unwrap(),
+        b"r\n",
+        "{report:?} {:?}",
+        run.steps()
+    );
+    assert!(!witness.exists());
+    // Known again once reopened, before any snapshot.
+    let reopened = Store::open(&bench.root, outer).unwrap();
+    assert_eq!(reopened.nested(), vec!["x"]);
+    drop(run);
+
+    // A gitlink planted in the person's index, then a store seeded from it.
+    let _ = std::fs::remove_dir_all(store.dir());
+    let head = git(&x, &["rev-parse", "HEAD"]).unwrap();
+    assert!(git(outer, &["rm", "-q", "--cached", "-r", "x"]).is_some());
+    assert!(git(
+        outer,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},x"),
+        ],
+    )
+    .is_some());
+    let seeded = Store::open(&bench.root, outer).unwrap();
+    ahead(b"d\n", 3);
+    seeded.snapshot().unwrap();
+    assert!(!witness.exists(), "the planted gitlink ran the nested git");
+    assert_eq!(seeded.nested(), vec!["x"]);
+    // The trap is real: the person's own git runs it.
+    let _ = git(outer, &["status", "--porcelain"]);
+    let _ = git(&x, &["status", "--porcelain"]);
+    assert!(
+        witness.exists(),
+        "the trap never fires: the test proves nothing"
+    );
+}
