@@ -4279,7 +4279,7 @@ describe("AgentWorkspace", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Approve once allows only this request/)).toBeInTheDocument();
     expect(
-      screen.getByText(/Always allows matching requests in future sessions/),
+      screen.getByText(/Always allows matching requests until the agent restarts/),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide explanation" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve once" })).toBeEnabled();
@@ -4499,7 +4499,7 @@ describe("AgentWorkspace", () => {
 
     expect(screen.getByText(/Approve once allows only this request/)).toBeInTheDocument();
     expect(
-      screen.queryByText(/Always allows matching requests in future sessions/),
+      screen.queryByText(/Always allows matching requests until the agent restarts/),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Always" })).toBeNull();
   });

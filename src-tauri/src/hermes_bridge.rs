@@ -6932,8 +6932,8 @@ async fn sync_hermes_config(
         Some(june_studio_mcp),
     );
     let guard = guard::config_block(crate::protected_mode::restrictions().memory_off);
-    // ADR-0125: the language servers, and the confirmed checks kept (headless too).
-    let lsp = crate::code::checks::approvals::config_tail(hermes_home);
+    // ADR-0125: the language servers, named explicitly (headless does the same).
+    let lsp = crate::code::toolchain::lsp_config_block(hermes_home);
     std::fs::write(hermes_home.join("config.yaml"), config + &guard + &lsp)
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))
 }
@@ -10231,13 +10231,13 @@ mod tests {
         assert!(
             profile.contains("(subpath \"/Users/test/Library/Application Support/june/hermes\")")
         );
-        // The sandboxed runtime owns config.yaml: it must be able to persist
-        // admin mutations through save_config's atomic temp + os.replace.
+        // config.yaml is the app's (ADR-0125 addendum, F2): denied to the
+        // jail by name, after every grant, its atomic temp included.
         assert!(profile.contains(
             "(literal \"/Users/test/Library/Application Support/june/hermes/config.yaml\")"
         ));
-        // The atomic temp is granted via a prefix regex (random suffix), with
-        // the path's dots escaped so the grant can't widen.
+        // The atomic temp is denied via a prefix regex (random suffix), with
+        // the path's dots escaped so the rule matches only it.
         assert!(profile.contains(
             "(regex #\"^/Users/test/Library/Application Support/june/hermes/\\.config_.*$\")"
         ));
@@ -10248,8 +10248,8 @@ mod tests {
             .expect("grant present");
         assert!(deny_at < grant_at);
         let config_grant_at = profile
-            .find(";; Hermes' own config.yaml: the jailed runtime persists admin changes")
-            .expect("config grant present");
+            .find(";; The runtime's sources of authorizations: written by the app, never")
+            .expect("config deny present");
         assert!(deny_at < config_grant_at);
 
         // Credential stores stay unreadable even though reads are otherwise open.
@@ -10369,21 +10369,21 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        // Allowed: the sandboxed runtime persists its own config.yaml through
-        // save_config — a directly written file must succeed.
+        // Denied (ADR-0125 addendum, F2): config.yaml is the app's. A run that
+        // rewrote it could switch the runtime's approvals off.
         let config = workspace.join("config.yaml");
         let out = run(&format!("echo cfg > {}", sbpl_shell_quote(&config)));
         assert!(
-            out.status.success() && config.exists(),
-            "direct config write should be allowed: {}",
+            !out.status.success() && !config.exists(),
+            "a direct config write must be denied: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        std::fs::remove_file(&config).expect("reset config");
+        std::fs::write(&config, "app\n").expect("the app writes it");
 
-        // Allowed: the real save_config path — stream a random-suffixed
-        // `.config_<random>.tmp` then os.replace (mv) it onto config.yaml. This
-        // is the exact operation the jail denied before, breaking every admin
-        // mutation with an HTTP 500.
+        // Denied: the save_config path too, a random-suffixed
+        // `.config_<random>.tmp` then os.replace (mv) onto config.yaml. An
+        // in-session admin mutation now fails in a sandboxed runtime: the
+        // app owns the file (ADR-0125 addendum).
         let config_tmp = workspace.join(".config_vsc99h39.tmp");
         let out = run(&format!(
             "echo cfg > {tmp} && mv {tmp} {config}",
@@ -10391,8 +10391,8 @@ mod tests {
             config = sbpl_shell_quote(&config),
         ));
         assert!(
-            out.status.success() && config.exists(),
-            "atomic config replacement should be allowed: {}",
+            !out.status.success() && std::fs::read_to_string(&config).unwrap() == "app\n",
+            "atomic config replacement must be denied: {}",
             String::from_utf8_lossy(&out.stderr)
         );
 

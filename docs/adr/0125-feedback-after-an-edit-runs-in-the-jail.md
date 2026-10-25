@@ -332,3 +332,74 @@ survived a restart. The decisions as they now stand:
    (ADR-0122 addendum). Under `deny`, a refused check is the one refusal the
    code notes let the agent work around: it runs the same command with its
    terminal.
+
+## Addendum 2026-10-24: the runtime's authorizations are the app's to write
+
+A second review (7.5/10) asked whether a run could grant itself what the
+person never granted. It could, and it is now closed.
+
+1. **The trial (F2), free, on the pinned runtime and the real profile**
+   (`hermes_bridge/toolchain_jail_tests.rs`,
+   `a_run_cannot_plant_an_authorization_for_the_next_session`, ignored by
+   default because it needs the installed runtime). A process under the
+   app's profile wrote, before this change: an allowlist entry `"*"` in
+   `config.yaml`, a `config.yaml` with `approvals.mode: off`, `HERMES_YOLO_MODE=1`
+   in `.env`, the guard's ledger and a plugin. Each write succeeded. The
+   runtime's own approval code, loaded the way a new session loads it (the
+   `.env` read at start, `load_permanent_allowlist`, a gateway context), was
+   then asked about `rm -rf ./build`, which it classifies as dangerous. Each
+   of the three planted sources alone made it answer "approved" without
+   asking (`"*"` matches every command without a shell operator in
+   `_command_matches_permanent_allowlist`; `approvals.mode` is read live, by
+   mtime, so within the same session too; `HERMES_YOLO_MODE` is frozen at
+   import, so at the next start). Answer: yes.
+2. **The fix.** The profile ends on a deny of the runtime's sources of
+   authorizations, after every grant (the last matching rule wins):
+   `config.yaml` and its atomic temps (`.config_*`), `.env` and its temps
+   (`.env_*`), the guard's ledger (`subrosa-guard.json`, which decides
+   connector rules) and the `plugins` folder (code the runtime loads). The
+   app writes all of them itself, from outside the jail, before each spawn.
+   With the deny, the same trial shows every write refused and the command
+   still asking.
+3. **What it costs, measured** (`the_runtime_lives_with_its_authorizations_read_only`,
+   ignored): the dashboard starts and answers under the profile. An
+   in-session `save_config` is refused with a `PermissionError`: an admin
+   mutation sent to a sandboxed runtime (`config.set` for skill setup, skill
+   taps and bundles, `mcp.add`, `config.delete`) now fails instead of being
+   kept until the app's next config rewrite, and a secret captured for a
+   skill cannot be saved to `.env`. A person's "always" on a command the
+   runtime classifies as dangerous still holds for the runtime's life: the
+   runtime swallows the failed save (`save_permanent_allowlist` logs a
+   warning) and keeps it in memory. The approval card now says so ("until
+   the agent restarts"); it no longer promises future sessions. Routing
+   admin mutations and secret capture through the app, which can write
+   these files, is a follow-up (they work in Full mode, unjailed).
+4. **The person's "always" on a check lives in the app's registry**
+   (`code::checks::trust`, `code-trust.json` in the app's data folder, beside
+   the runtime's home and outside the jail). The app's window relays the
+   person's answer to the runtime itself; on "always" for a
+   `plugin_rule:subrosa_checks:` or `plugin_rule:subrosa_format:` rule (16
+   hex digits), it calls `code_trust_confirm`. The code service marks each
+   detected check and project formatter `confirmed` from that file; the
+   plugin then asks nothing and the formatter runs. The plugin never reads
+   the runtime's allowlist (`is_approved`), and the app no longer carries
+   anything of the old `config.yaml` over (the first addendum's
+   `approvals.rs` is gone): an entry planted in the runtime's config grants
+   nothing. The code CLI's `--approvals checks` answers once per call and
+   writes nothing.
+5. **A refusal is the person's, a policy's refusal is not offered.** Under
+   the code CLI's `--approvals deny`, the run is not offered `run_checks` (its
+   server gets no working folder). Elsewhere, a check the person refuses is
+   an answer: the code notes and the tool say not to run that command
+   another way and to ask the person instead.
+6. **Smaller rules.** A prettier configuration is data only as plain JSON
+   without plugins (`.prettierrc` that parses as JSON, `.prettierrc.json`,
+   an object under package.json `prettier`); YAML, TOML, JSON5 and strings
+   are counted as the project's code. A Rust toolchain pinned by `path`
+   runs the folder's own binaries: rustfmt is not run. Prettier gets the
+   nearest `.prettierignore` and `.gitignore` by `--ignore-path`, so a
+   workspace root's apply to its packages. The 5 s budget is strict: a
+   reserve stops a formatter that outlives it. The checks server stops a
+   check's whole group even when its leader exits first, and a cancellation
+   that arrives before the check starts means it never does. The person
+   reads where a check comes from in their language (`origin`).

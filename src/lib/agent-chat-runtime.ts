@@ -25,7 +25,7 @@ import { displayedUserMessageText } from "./issue-report-prompt";
 import { displayedSkillInvocationText } from "./skill-slash-commands";
 import { STEER_EVENT_TYPE, steeringPartText } from "./hermes-session-steer";
 import { parseHermesMode } from "./hermes-control-plane";
-import { checkApprovalDescription } from "./code/check-approval";
+import { checkApprovalDescription, rememberCheckRule } from "./code/check-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -878,11 +878,14 @@ function appendLiveHermesEvents(
       currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
       currentAssistant.status = "running";
       const payload = event.payload as Record<string, unknown> | undefined;
+      const approvalId =
+        stringValue(payload?.request_id) ??
+        stringValue(payload?.id) ??
+        `approval:${event.receivedAt}`;
+      // A check's rule, so the person's "always" can be kept by the app.
+      rememberCheckRule(approvalId, payload?.pattern_key);
       upsertApprovalPart(currentAssistant.parts, {
-        id:
-          stringValue(payload?.request_id) ??
-          stringValue(payload?.id) ??
-          `approval:${event.receivedAt}`,
+        id: approvalId,
         command: stringValue(payload?.command, true) ?? "",
         description: checkApprovalDescription(
           stringValue(payload?.description, true) ?? "Hermes needs approval before continuing.",

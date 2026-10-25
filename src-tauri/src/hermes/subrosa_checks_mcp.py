@@ -70,9 +70,9 @@ TOOL = {
         "setup. Call it without `command` to list them with their ids; call it with "
         "a `command` id to run that check in the folder and get its exit code, its "
         "duration and its output. The person confirms each command once per folder "
-        "before its first run; if they refuse, run the same command with the "
-        "terminal. A `format` entry confirms a formatter that is the project's own "
-        "code, so it formats your edits."
+        "before its first run. If the person refuses a check, do not run that command "
+        "another way: ask them what they want instead. A `format` entry confirms a "
+        "formatter that is the project's own code, so it formats your edits."
     ),
     "inputSchema": {
         "type": "object",
@@ -93,6 +93,8 @@ TOOL = {
 _write_lock = threading.Lock()
 # The checks running, by request id: their process and their cancel signal.
 _running: dict = {}
+# Requests cancelled before their check was registered: never started.
+_cancelled: set = set()
 _running_lock = threading.Lock()
 
 
@@ -163,24 +165,40 @@ def _environment() -> dict:
     return env
 
 
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _stop(process: subprocess.Popen) -> None:
-    """Stops the check's whole process group: asked first, then killed, and
-    waited for a bounded time."""
+    """Stops the check's whole process group (its pgid is its leader's pid,
+    kept even once the leader is gone: a child it left running is stopped
+    too): asked first, then killed, each waited for a bounded time."""
+    pgid = process.pid
     for sig, grace in ((signal.SIGTERM, TERM_GRACE_S), (signal.SIGKILL, KILL_WAIT_S)):
+        process.poll()
+        if not _group_alive(pgid):
+            return
         try:
-            os.killpg(process.pid, sig)
+            os.killpg(pgid, sig)
         except OSError:
             pass
-        try:
-            process.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            process.poll()
+            if not _group_alive(pgid):
+                return
+            time.sleep(0.05)
 
 
 def stop_all() -> None:
     with _running_lock:
-        running = [entry["process"] for entry in _running.values()]
+        running = [entry["process"] for entry in _running.values() if entry["process"] is not None]
     for process in running:
         _stop(process)
 
@@ -190,6 +208,14 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
     when the runtime cancelled it (no answer is due then)."""
     argv = [str(part) for part in check.get("argv") or []]
     started = time.monotonic()
+    cancel = threading.Event()
+    key = json.dumps(request_id)
+    with _running_lock:
+        if key in _cancelled:
+            # Cancelled before it started: it never does.
+            _cancelled.discard(key)
+            return None
+        _running[key] = {"process": None, "cancel": cancel}
     try:
         process = subprocess.Popen(
             argv,
@@ -201,11 +227,11 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
             start_new_session=True,
         )
     except OSError as error:
+        with _running_lock:
+            _running.pop(key, None)
         return {"command": " ".join(argv), "exit_code": None, "error": f"could not start: {error}"}
-    cancel = threading.Event()
-    key = json.dumps(request_id)
     with _running_lock:
-        _running[key] = {"process": process, "cancel": cancel}
+        _running[key]["process"] = process
     output = Output()
 
     def read() -> None:
@@ -229,8 +255,9 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
             if time.monotonic() - started > timeout_s:
                 timed_out = True
                 break
-        if process.poll() is None:
-            _stop(process)
+        # Always: the leader may be gone while a child it started still
+        # runs in its group, holding the output open.
+        _stop(process)
         reader.join(timeout=KILL_WAIT_S)
     finally:
         with _running_lock:
@@ -257,12 +284,17 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
 
 
 def cancel(request_id: Any) -> None:
+    key = json.dumps(request_id)
     with _running_lock:
-        entry = _running.get(json.dumps(request_id))
-    if entry is not None:
-        # The check's own thread stops the group: the reading loop is never
-        # held while it does.
-        entry["cancel"].set()
+        entry = _running.get(key)
+        if entry is None:
+            # Not registered yet (the call's thread has not started it): it
+            # never will.
+            _cancelled.add(key)
+            return
+    # The check's own thread stops the group: the reading loop is never
+    # held while it does.
+    entry["cancel"].set()
 
 
 def _listing(resolved: dict) -> dict:

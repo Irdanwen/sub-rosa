@@ -47,6 +47,8 @@ fn platform_specific(name: &str) -> bool {
         "code::commands::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",
+        // The person's lasting confirmations of a folder's checks (C1.5).
+        "code::checks::",
         // A browser extension reaches the desktop app through native
         // messaging; no phone browser loads one that way (ADR-0100).
         "browser_extension::",

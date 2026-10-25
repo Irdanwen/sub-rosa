@@ -3312,10 +3312,10 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
-| `src-tauri/src/hermes_bridge.rs` | Un appel renommé : `builtin_mcp::write_studio_side_scripts` (ex-`write_browser_script`), qui écrit aussi le script des checks ; dans `sync_hermes_config`, `lsp_config_block` remplacé par `code::checks::approvals::config_tail` (les confirmations « toujours » gardées). Aucune ligne ajoutée | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | Un appel renommé : `builtin_mcp::write_studio_side_scripts` (ex-`write_browser_script`), qui écrit aussi le script des checks. Aucune ligne ajoutée | Réappliquer |
 | `src/lib/agent-chat-runtime.ts` | La description d'une approbation passe par `checkApprovalDescription` (`src/lib/code/check-approval.ts`) : le code `subrosa-check-approval` du plugin devient une phrase traduite | Réappliquer |
 | `src-tauri/src/hermes_bridge/builtin_mcp.rs` | L'entrée `subrosa_checks` après les connecteurs ; `beside` ; `write_studio_side_scripts` ; le test des routines exclut `subrosa_checks` (une routine n'est jamais un run du Code mode, absent de `CRON_MCP_SERVERS`) | Réappliquer |
-| `src-tauri/src/hermes_bridge/headless.rs` | Le script des checks installé hors du home, son entrée seul serveur MCP du CLI (`render_code_config` prend l'entrée), `config_tail` au lieu de `lsp_config_block` | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | Le script des checks installé hors du home, son entrée seul serveur MCP du CLI (`render_code_config` prend l'entrée), `offer_checks` | Réappliquer |
 | `src-tauri/src/hermes_bridge/toolchain_jail_tests.rs` | Test du serveur des checks sous le vrai profil (`cargo test --offline` d'un crate jouet, scripts npm) | Réappliquer |
 
 ### Pièges
@@ -3335,12 +3335,8 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   `subrosa_code` (fusion prévue avec le MCP structurel).
 - **rustfmt par l'entrée standard** : sur un chemin il reformaterait aussi
   les modules déclarés par le fichier.
-- **« Toujours » survit au redémarrage** : l'app garde, du `config.yaml`
-  qu'elle remplace, les seules entrées `plugin_rule:subrosa_checks:<16 hex>`
-  et `plugin_rule:subrosa_format:<16 hex>` de `command_allowlist`. Le fichier
-  est dans le home, inscriptible par un run : une entrée plantée est gardée
-  aussi (elle n'ouvre rien que le terminal n'ouvre déjà). P3 déplace ces
-  confirmations dans un stockage de l'app.
+- **« Toujours » survit au redémarrage** par le registre de l'app (voir la
+  deuxième passe ci-dessous), jamais par le `config.yaml` du runtime.
 - **Formateur du dépôt = code du dépôt** : programme dans le dossier
   (`node_modules/.bin`, `.venv/bin`) ou configuration qui est du code →
   attend l'entrée `format:<nom>` de `run_checks` (règle `subrosa_format:`).
@@ -3351,11 +3347,39 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   l'était déjà au format. Le budget de 5 s couvre la question au service et
   les deux passes.
 - **Le CLI** : `--approvals checks` (le banc l'utilise) accepte ces deux
-  règles une fois et refuse le reste ; `code-prompt-v2` dit de lancer au
-  terminal un check refusé.
+  règles une fois et refuse le reste ; sous `deny`, `run_checks` n'est pas
+  offert. Un check refusé par la personne ne se contourne jamais.
 - **Le verrou du CLI** (`cli/state.rs`) attend `timeline::lock::TRANSIENT`
   avant de se dire tenu : un processus lancé au même instant garde une copie
   du descripteur jusqu'à son `exec` (même cause que le verrou de la
   timeline).
 - Hermes refuse d'écrire sous `/private/var` (son « chemin système
   sensible ») : l'essai réel crée son dossier jouet sous `/private/tmp`.
+
+### Deuxième passe (2026-10-24) : les autorisations du runtime sont à l'app
+
+- **Essai F2 (gratuit)** : sous le vrai profil, le jail écrivait `config.yaml`
+  (`command_allowlist: ["*"]`, `approvals.mode: off`), `.env`
+  (`HERMES_YOLO_MODE=1`), le registre du garde et les plugins ; chacune des
+  trois sources suffisait à faire passer `rm -rf ./build` sans question à la
+  session suivante (`approvals.mode` est même lu en direct). Le profil se
+  termine maintenant par un refus de ces fichiers (`sandbox_profile.rs`,
+  `AUTHORIZATION_*`). Coût mesuré : les mutations d'administration envoyées
+  au runtime jailé (`config.set`, `mcp.add`, `config.delete`) et la capture
+  de secret dans `.env` échouent (suite à faire : les faire écrire par
+  l'app) ; « toujours » sur une commande dangereuse tient jusqu'au
+  redémarrage du runtime, ce que dit la carte.
+- **Registre de confiance** : `code/checks/trust.rs` (`code-trust.json`
+  dans le dossier de données de l'app, hors jail), alimenté par
+  `code_trust_confirm` quand la fenêtre relaie un « toujours » ;
+  `approvals.rs` supprimé, rien n'est repris de l'ancien `config.yaml`.
+- **CLI** : sous `--approvals deny`, `run_checks` n'est pas offert
+  (`HeadlessOptions::offer_checks`).
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge/sandbox_profile.rs` | Le bloc qui accordait `config.yaml` au jail devient un refus final : `config.yaml`, `.config_*`, `.env`, `.env_*`, `subrosa-guard.json`, `plugins/` | Réappliquer (décision de sécurité, ne pas reprendre l'ancien droit) |
+| `src-tauri/src/hermes_bridge.rs` | Test du noyau inversé (écriture de `config.yaml` refusée), commentaires du test du profil ; l'appel `config_tail` revient à `lsp_config_block`. Aucune ligne ajoutée | Réappliquer |
+| `src/lib/hermes-control-plane/use-session-approvals.ts` | `keepCheckAnswer` après la réponse | Réappliquer |
+| `src/components/agent/AgentWorkspace.tsx` | La note « toujours » vient de `approvalAlwaysNote` (honnête : jusqu'au redémarrage, ou pour de bon pour un check) | Réappliquer |
+| `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::checks::trust::code_trust_confirm` (desktop seulement) | Réappliquer |

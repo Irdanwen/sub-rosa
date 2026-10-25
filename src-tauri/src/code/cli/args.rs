@@ -155,6 +155,14 @@ pub const CHECK_RULE_PREFIXES: &[&str] =
     &["plugin_rule:subrosa_checks:", "plugin_rule:subrosa_format:"];
 
 impl ApprovalPolicy {
+    /// Whether the run is offered the folder's checks (`run_checks`). Under
+    /// `Deny` it is not: a check refused by policy would read to the model
+    /// as refused by the person, whose refusal it must never work around.
+    #[must_use]
+    pub fn offers_checks(self) -> bool {
+        self != Self::Deny
+    }
+
     /// The decision for a command request whose rule is `rule`.
     #[must_use]
     pub fn decide(self, rule: Option<&str>) -> ApprovalDecision {
@@ -521,5 +529,9 @@ mod tests {
         );
         assert_eq!(ApprovalPolicy::Once.decide(None), ApprovalDecision::Once);
         assert!(parse(["run", "--approvals", "always"]).is_err());
+        // A run that refuses everything is not offered the checks at all.
+        assert!(!ApprovalPolicy::Deny.offers_checks());
+        assert!(ApprovalPolicy::Checks.offers_checks());
+        assert!(ApprovalPolicy::Once.offers_checks());
     }
 }

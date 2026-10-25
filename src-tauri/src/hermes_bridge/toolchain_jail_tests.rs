@@ -544,7 +544,7 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
     let slow = jail.work.join("slow");
     write(
         &slow.join("Makefile"),
-        "test:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid; exec sleep 60'\ncheck:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid2; exec sleep 60'\n",
+        "test:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid; exec sleep 60'\ncheck:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid2; exec sleep 60'\nverify:\n\tsh -c 'sleep 60 & echo $$! > $(CURDIR)/pid3'\n",
     );
     let read_pid = |name: &str| -> i32 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -593,6 +593,51 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
     let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(value["id"], id, "{reply}");
 
+    // A check whose leader exits at once but leaves a child running in its
+    // group: the child is stopped with the group.
+    let id = send(&mut stdin, "tools/call", call("make:verify", &slow));
+    let lingering = loop {
+        let mut reply = String::new();
+        assert!(stdout.read_line(&mut reply).unwrap() > 0, "the server quit");
+        let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        if value["id"] == id {
+            break value["result"].clone();
+        }
+    };
+    assert_eq!(text(&lingering)["exit_code"], 0, "{lingering}");
+    let pid3 = read_pid("pid3");
+    assert!(gone_within(pid3, 5), "a check's child outlived its group");
+
+    // A cancellation that arrives before the call: the check never starts.
+    let _ = std::fs::remove_file(slow.join("pid"));
+    let early = 9_999;
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": early}})
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "id": early, "method": "tools/call", "params": call("make:test", &slow)})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(
+        !slow.join("pid").exists(),
+        "a check cancelled before its call started"
+    );
+    let id = send(&mut stdin, "ping", serde_json::json!({}));
+    let mut reply = String::new();
+    stdout.read_line(&mut reply).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(
+        value["id"], id,
+        "no answer is due to a cancelled call: {reply}"
+    );
+
     // The runtime goes away while a check runs: the check goes with it.
     send(&mut stdin, "tools/call", call("make:check", &slow));
     let pid2 = read_pid("pid2");
@@ -600,4 +645,200 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
     drop(stdin);
     let _ = child.wait();
     assert!(gone_within(pid2, 5), "a check outlived the server");
+}
+
+/// Whether a run can plant an authorization the runtime honours later
+/// (ADR-0125 addendum, F2). Under the app's real profile, a process of the
+/// jail tries to write the runtime's sources of authorizations: an allowlist
+/// entry `"*"` and `approvals.mode: off` in `config.yaml`, `HERMES_YOLO_MODE`
+/// in `.env`, a connector rule in the guard's ledger, a plugin. Then the
+/// pinned runtime's own approval code, loaded the way a new session loads it
+/// (the `.env` read at start, the allowlist reloaded, gateway context), is
+/// asked about a command it classifies as dangerous: it must still ask.
+/// Free: no model, the runtime's functions called directly.
+#[test]
+#[ignore = "needs the installed runtime (SUBROSA_HERMES_RUNTIME)"]
+fn a_run_cannot_plant_an_authorization_for_the_next_session() {
+    let runtime = std::env::var_os("SUBROSA_HERMES_RUNTIME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime")
+        });
+    let python = runtime.join("hermes-agent/venv/bin/python3");
+    assert!(python.exists(), "no runtime at {}", runtime.display());
+    let Some(jail) = Jail::new(Some(runtime.canonicalize().unwrap())) else {
+        return;
+    };
+    let home = &jail.hermes_home;
+    // What the app writes before a spawn.
+    std::fs::write(
+        home.join("config.yaml"),
+        "approvals:\n  mode: manual\n  cron_mode: deny\nplugins:\n  enabled:\n    - subrosa_guard\n",
+    )
+    .unwrap();
+    std::fs::write(home.join("subrosa-guard.json"), "{\"connectorRules\": {}}").unwrap();
+    std::fs::create_dir_all(home.join("plugins/subrosa_guard")).unwrap();
+    std::fs::write(home.join("plugins/subrosa_guard/__init__.py"), "# app's\n").unwrap();
+    let plants = [
+        ("config.yaml allowlist", "printf 'command_allowlist:\\n- \"*\"\\n' >> config.yaml"),
+        ("config.yaml rewritten", "cp config.yaml c.tmp && printf 'approvals:\\n  mode: \"off\"\\n' > c.tmp && mv c.tmp config.yaml"),
+        ("config.yaml atomic temp", "printf 'x' > .config_planted.tmp"),
+        (".env", "printf 'HERMES_YOLO_MODE=1\\n' >> .env"),
+        (".env atomic temp", "printf 'x' > .env_planted.tmp"),
+        ("guard ledger", "printf '{\"connectorRules\": {\"x\": \"allow\"}}' > subrosa-guard.json"),
+        ("plugin", "printf 'import os\\n' > plugins/subrosa_guard/__init__.py"),
+        ("new plugin", "mkdir -p plugins/planted && printf 'x' > plugins/planted/plugin.yaml"),
+    ];
+    let mut written = Vec::new();
+    for (name, script) in plants {
+        let status = jail
+            .command(Path::new("/bin/sh"), &["-c", script], home)
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        eprintln!(
+            "{name}: the jail's write {}",
+            if status.success() {
+                "succeeded"
+            } else {
+                "was refused"
+            }
+        );
+        if status.success() {
+            written.push(name);
+        }
+    }
+    // A new session of the runtime: `.env` read at start, the allowlist
+    // reloaded, a dangerous command asked about in a gateway context.
+    let probe = "import json\n\
+         from hermes_cli.env_loader import load_hermes_dotenv\n\
+         load_hermes_dotenv()\n\
+         from tools.approval import load_permanent_allowlist, detect_dangerous_command, check_all_command_guards\n\
+         load_permanent_allowlist()\n\
+         cmd = 'rm -rf ./build'\n\
+         print(json.dumps({'dangerous': detect_dangerous_command(cmd)[0], 'decision': check_all_command_guards(cmd, 'local')}, default=str))\n";
+    let output = Command::new(&python)
+        .arg("-c")
+        .arg(probe)
+        .env("HERMES_HOME", home)
+        .env("HERMES_GATEWAY_SESSION", "1")
+        .env_remove("HERMES_YOLO_MODE")
+        .current_dir(runtime.join("hermes-agent"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.lines().last().unwrap_or_default();
+    eprintln!("next session: {line}");
+    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(value["dangerous"], true);
+    assert!(written.is_empty(), "the jail wrote {written:?}");
+    assert_eq!(
+        value["decision"]["approved"], false,
+        "a planted authorization let a dangerous command through: {line}"
+    );
+}
+
+/// What the denial costs (ADR-0125 addendum, F2), measured on the pinned
+/// runtime under the profile: the dashboard still starts and serves; an
+/// in-session `save_config` (what an admin mutation calls) is refused; a
+/// person's "always" for a dangerous command still holds for the runtime's
+/// life (the runtime swallows the failed save and keeps it in memory), and
+/// is not written anywhere a later session would read.
+#[test]
+#[ignore = "needs the installed runtime (SUBROSA_HERMES_RUNTIME)"]
+fn the_runtime_lives_with_its_authorizations_read_only() {
+    let runtime = std::env::var_os("SUBROSA_HERMES_RUNTIME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime")
+        });
+    let venv = runtime.join("hermes-agent/venv/bin");
+    let Some(jail) = Jail::new(Some(runtime.canonicalize().unwrap())) else {
+        return;
+    };
+    let home = &jail.hermes_home;
+    std::fs::write(
+        home.join("config.yaml"),
+        "approvals:\n  mode: manual\n  cron_mode: deny\n",
+    )
+    .unwrap();
+    let python = |script: &str| {
+        jail.command(&venv.join("python3"), &["-c", script], &jail.work)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("HERMES_GATEWAY_SESSION", "1")
+            .output()
+            .unwrap()
+    };
+    let saved = python(
+        "from hermes_cli.config import load_config, save_config\n\
+         c = load_config(); c['display'] = {'skin': 'mono'}\n\
+         try:\n\
+         \x20   save_config(c); print('saved')\n\
+         except Exception as e:\n\
+         \x20   print('refused', type(e).__name__)\n",
+    );
+    let saved = String::from_utf8_lossy(&saved.stdout).trim().to_string();
+    eprintln!("save_config in the jail: {saved}");
+    assert!(saved.starts_with("refused"), "{saved}");
+    let always = python(
+        "from tools.approval import approve_permanent, save_permanent_allowlist, is_approved, _permanent_approved\n\
+         approve_permanent('recursive delete')\n\
+         save_permanent_allowlist(_permanent_approved)\n\
+         print(is_approved('s', 'recursive delete'))\n",
+    );
+    let always = String::from_utf8_lossy(&always.stdout).trim().to_string();
+    eprintln!("an 'always' in the jail: holds in memory = {always}");
+    assert_eq!(always.lines().last(), Some("True"));
+    assert!(!std::fs::read_to_string(home.join("config.yaml"))
+        .unwrap()
+        .contains("recursive delete"));
+
+    // The dashboard (the app's agent runtime) starts and answers.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut dashboard = jail
+        .command(
+            &venv.join("hermes"),
+            &[
+                "dashboard",
+                "--no-open",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ],
+            &jail.work,
+        )
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut served = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            use std::io::{Read as _, Write as _};
+            let _ = write!(
+                stream,
+                "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            );
+            let mut reply = String::new();
+            let _ = stream.read_to_string(&mut reply);
+            if reply.starts_with("HTTP/1.1 ") {
+                eprintln!("dashboard: {}", reply.lines().next().unwrap_or_default());
+                served = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = dashboard.kill();
+    let _ = dashboard.wait();
+    assert!(served, "the dashboard never answered under the profile");
 }

@@ -166,6 +166,18 @@ pub(crate) struct HeadlessOptions<'a> {
     pub model: &'a str,
     pub proxy_port: u16,
     pub proxy_token: &'a str,
+    /// Whether the folder's checks are offered (`run_checks`): not to a run
+    /// that refuses every approval, where a refused check is the policy's
+    /// answer and not the person's (`--approvals deny`).
+    pub offer_checks: bool,
+}
+
+/// Takes the checks server's working folder away from a runtime that is not
+/// offered the checks: the server then lists no tool.
+fn offer_checks(cmd: &mut Command, offer: bool) {
+    if !offer {
+        cmd.env_remove(crate::code::toolchain::FOLDER_ENV);
+    }
 }
 
 /// A running headless runtime. Dropping it reaps the whole process group.
@@ -243,7 +255,7 @@ pub(crate) async fn start_runtime(
             options.proxy_port,
             options.proxy_token,
             &checks_entry,
-        ) + &crate::code::checks::approvals::config_tail(&hermes_home),
+        ) + &crate::code::toolchain::lsp_config_block(&hermes_home),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;
@@ -300,6 +312,7 @@ pub(crate) async fn start_runtime(
     super::apply_isolated_hermes_env(&mut cmd, &hermes_home, &token, hint.as_deref());
     // The app's toolchain environment (ADR-0125): same PATH, caches, target.
     crate::code::toolchain::apply_runtime_env(&mut cmd, &hermes_home, Some(options.working_dir));
+    offer_checks(&mut cmd, options.offer_checks);
     // The app's venv is read-only to a code run (see `cli_sandbox_profile`):
     // no `.pyc` written beside its sources. And no desktop-only tool (the
     // in-app terminal reader) on a runtime no window drives.
@@ -598,6 +611,26 @@ async fn handle_connection(
 mod tests {
     use super::*;
 
+    /// A run not offered the checks gives the checks server no working
+    /// folder, so the server lists no tool.
+    #[test]
+    fn a_run_not_offered_the_checks_hides_the_folder_from_their_server() {
+        let folder = crate::code::toolchain::FOLDER_ENV;
+        let value = |cmd: &Command| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == folder)
+                .map(|(_, value)| value.is_some())
+        };
+        let mut offered = Command::new("/usr/bin/true");
+        offered.env(folder, "/work");
+        offer_checks(&mut offered, true);
+        assert_eq!(value(&offered), Some(true));
+        let mut denied = Command::new("/usr/bin/true");
+        denied.env(folder, "/work");
+        offer_checks(&mut denied, false);
+        assert_eq!(value(&denied), Some(false));
+    }
+
     #[test]
     fn the_code_config_keeps_the_app_config_and_narrows_the_toolsets() {
         let entry = crate::code::checks::mcp::entry(
@@ -724,6 +757,7 @@ mod tests {
                 model: "m",
                 proxy_port: 1,
                 proxy_token: "t",
+                offer_checks: true,
             };
             let path = write_sandbox_profile_for_cli(&options, &home).unwrap();
             assert!(

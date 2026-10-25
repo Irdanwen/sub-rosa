@@ -167,6 +167,9 @@ fn runs_tools(command: &std::process::Command) -> bool {
 /// of its own under `hermes_home`, its path in the environment. A helper
 /// spawn gets nothing.
 pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
+    // The person's lasting confirmations of checks, beside the home and
+    // outside the jail (`code::checks::trust`).
+    crate::code::checks::trust::use_home(hermes_home);
     command.env_remove(COORDS_ENV);
     for name in OLD_ENV {
         command.env_remove(name);

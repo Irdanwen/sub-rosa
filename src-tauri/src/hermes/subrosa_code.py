@@ -663,8 +663,10 @@ FORMATTED_TOOLS = ("write_file", "patch")
 FORMAT_BUDGET_S = 5.0
 FORMAT_ASK_TIMEOUT_S = 2.0
 CHECKS_ASK_TIMEOUT_S = 5.0
-# How long a formatter killed at the deadline is waited for.
-KILL_WAIT_S = 1.0
+# Kept back from the budget to stop a formatter that outlives it, and how
+# long a killed one is waited for: the call never passes FORMAT_BUDGET_S.
+KILL_RESERVE_S = 0.3
+KILL_WAIT_S = 0.2
 # The run_checks tool, under its own server or under `subrosa_code` once the
 # two MCP servers are one. The pinned runtime names it
 # `mcp__<server>__<tool>` (measured); one underscore is accepted too.
@@ -787,7 +789,7 @@ def _format_bytes(argv: list, cwd: str, env: dict, data: bytes, deadline: float)
     import signal
     import subprocess
 
-    remaining = deadline - time.monotonic()
+    remaining = deadline - time.monotonic() - KILL_RESERVE_S
     if remaining <= 0.05:
         return "timeout", ""
     try:
@@ -889,21 +891,16 @@ def _edited_paths(name: str, args: Any, value: dict) -> list:
     return unique[:32]
 
 
-def _format_confirmed(fingerprint: str) -> bool:
-    """The person confirmed this project formatter: through its run_checks
-    entry in this runtime, or `always` (the runtime's allowlist, which the
-    app keeps across restarts) or `session`."""
-    if not fingerprint:
-        return False
+def _format_confirmed(plan: dict) -> bool:
+    """The person confirmed this project formatter: for good, in the app's
+    own registry (the service marks the plan `confirmed`), or through its
+    run_checks entry in this runtime. Never from the runtime's allowlist,
+    which a run could write."""
+    if plan.get("confirmed") is True:
+        return True
+    fingerprint = str(plan.get("fingerprint") or "")
     with _active_lock:
-        if fingerprint in _confirmed_formats:
-            return True
-    try:
-        from tools.approval import get_current_session_key, is_approved
-
-        return bool(is_approved(get_current_session_key(), "plugin_rule:" + FORMAT_RULE + fingerprint))
-    except Exception:
-        return False
+        return bool(fingerprint) and fingerprint in _confirmed_formats
 
 
 def _remember_pending(session: str, path: str) -> None:
@@ -952,7 +949,7 @@ def format_after_edit(name: str, args: Any, session: str, call_id: str, result: 
             continue
         label = str(plan.get("formatter") or "")
         path = _real(str(plan.get("path") or ""))
-        if plan.get("trust") == "project" and not _format_confirmed(str(plan.get("fingerprint") or "")):
+        if plan.get("trust") == "project" and not _format_confirmed(plan):
             _remember_pending(session, path)
             note = f'formatter {label} (project code) not run until you confirm it: run_checks("{plan.get("check_id")}")'
             if note not in waiting:
@@ -1114,6 +1111,9 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
             "action": "block",
             "message": f"No detected check is called `{command}`. Detected: {ids or 'none'}.",
         }
+    if selected.get("confirmed") is True:
+        # Confirmed for good in the app's registry: nothing to ask.
+        return None
     is_format = selected.get("kind") == "format"
     fingerprint = str(selected["fingerprint"])
     if is_format:
@@ -1124,6 +1124,7 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
         "id": selected.get("id"),
         "command": " ".join(str(part) for part in selected.get("argv") or []),
         "source": selected.get("source"),
+        "origin": selected.get("origin"),
         "folder": resolved.get("root"),
     }
     return {

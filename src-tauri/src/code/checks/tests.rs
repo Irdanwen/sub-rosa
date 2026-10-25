@@ -59,6 +59,11 @@ fn package_scripts_run_through_the_package_manager_the_lockfile_names() {
         assert_eq!(test.kind, CheckKind::Test);
         assert_eq!(test.argv, [manager.program(), "run", "test"]);
         assert_eq!(test.source, "package.json script `test`: vitest run");
+        assert_eq!(test.origin.code, "package_script");
+        assert_eq!(
+            (test.origin.name.as_str(), test.origin.detail.as_str()),
+            ("test", "vitest run")
+        );
         assert_eq!(
             by_id(&detection, "script:typecheck").kind,
             CheckKind::Typecheck
@@ -225,6 +230,8 @@ fn pytest_without_configuration_is_found_by_its_test_files() {
     let detection = detect(&root);
     assert_eq!(ids(&detection), ["pytest"]);
     assert_eq!(by_id(&detection, "pytest").source, "test files in tests/");
+    assert_eq!(by_id(&detection, "pytest").origin.code, "pytest_files");
+    assert_eq!(by_id(&detection, "pytest").origin.detail, "tests/");
     let (_other, flat) = folder();
     write(&flat.join("parser_test.py"), "");
     assert_eq!(ids(&detect(&flat)), ["pytest"]);
@@ -555,47 +562,155 @@ fn the_mcp_entry_passes_the_toolchain_environment_and_the_folder_by_reference() 
     )));
 }
 
-/// The person's "always" on a check or a project formatter survives the
-/// config the app rewrites at every runtime start; nothing else of the old
-/// file does, and nothing that is not a fingerprint is carried.
+/// The person's "always" lives in the app's registry, outside the jail: the
+/// service marks a confirmed check and project formatter `confirmed`;
+/// anything else in the registry, or any rule that is not a fingerprint, is
+/// not read; and the runtime's own config is never consulted.
 #[test]
-fn confirmations_are_kept_across_a_config_rewrite() {
-    let old = "model:\n  default: x\ncommand_allowlist:\n- plugin_rule:subrosa_checks:0123456789abcdef\n- recursive delete\n- 'plugin_rule:subrosa_format:fedcba9876543210'\n- plugin_rule:subrosa_checks:0123456789abcdef\n- \"plugin_rule:subrosa_checks:x\\nevil: true\"\n- plugin_rule:subrosa_connector:mcp__x\nplugins:\n  enabled: []\n";
-    let kept = approvals::kept_confirmations(old);
-    assert_eq!(
-        kept,
-        [
-            "plugin_rule:subrosa_checks:0123456789abcdef",
-            "plugin_rule:subrosa_format:fedcba9876543210"
-        ]
+fn the_app_s_registry_confirms_and_nothing_else_does() {
+    let (_dir, root) = folder();
+    write(
+        &root.join("package.json"),
+        r#"{"scripts": {"test": "vitest run"}}"#,
     );
-    let flow = approvals::kept_confirmations(
-        "command_allowlist: [plugin_rule:subrosa_checks:0123456789abcdef, rm]\n",
-    );
-    assert_eq!(flow, ["plugin_rule:subrosa_checks:0123456789abcdef"]);
-    let indented = approvals::kept_confirmations(
-        "command_allowlist:\n  - \"plugin_rule:subrosa_format:fedcba9876543210\"\nlsp:\n  enabled: true\n",
-    );
-    assert_eq!(indented, ["plugin_rule:subrosa_format:fedcba9876543210"]);
+    write(&root.join("biome.json"), "{}");
+    write(&root.join("node_modules/.bin/biome"), "");
+    write(&root.join("a.ts"), "");
+    let detection = detect(&root);
+    let test = by_id(&detection, "script:test").fingerprint.clone();
+    let format = by_id(&detection, "format:biome").fingerprint.clone();
 
-    // What the app appends parses, after the rest of a config, and keeps
-    // them where the runtime reads its allowlist.
-    let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("config.yaml"), old).unwrap();
-    let tail = format!(
-        "lsp:\n  enabled: true\n{}",
-        approvals::kept_block(home.path())
+    let store = tempfile::tempdir().unwrap();
+    let file = store.path().join(trust::FILE_NAME);
+    assert!(trust::confirm(&file, "recursive delete").is_err());
+    assert!(trust::confirm(&file, "plugin_rule:subrosa_checks:*").is_err());
+    trust::confirm(&file, &trust::rule_for(false, &test)).unwrap();
+    trust::confirm(&file, &trust::rule_for(true, &format)).unwrap();
+    // A hand-edited entry that is not a fingerprint is dropped on read.
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("]", ",\"*\"]")).unwrap();
+    let trusted = trust::read(&file);
+    assert_eq!(trusted.len(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    let ask = Ask {
+        session_id: "s".into(),
+        lineage: vec![],
+        paths: vec![root.join("a.ts").to_string_lossy().into_owned()],
+    };
+    let detected = answer_with("/checks/detect", &root, &ask, &trusted);
+    let checks = detected["detection"]["checks"].as_array().unwrap();
+    for check in checks {
+        assert_eq!(check["confirmed"], true, "{check}");
+    }
+    let plans = answer_with("/checks/format", &root, &ask, &trusted);
+    assert_eq!(plans["formatters"][0]["confirmed"], true);
+    // Nothing confirmed: nothing marked.
+    let none = answer_with("/checks/format", &root, &ask, &Default::default());
+    assert_eq!(none["formatters"][0]["confirmed"], false);
+    // A check's confirmation does not confirm the formatter of the same
+    // fingerprint, nor the other way round.
+    let swapped: std::collections::BTreeSet<String> = [
+        trust::rule_for(true, &test),
+        trust::rule_for(false, &format),
+    ]
+    .into();
+    let detected = answer_with("/checks/detect", &root, &ask, &swapped);
+    for check in detected["detection"]["checks"].as_array().unwrap() {
+        assert_eq!(check["confirmed"], false, "{check}");
+    }
+}
+
+/// Prettier's configuration is data only as plain JSON without plugins; a
+/// string (a shared config package or a file), YAML, TOML or JSON5 is
+/// counted as the project's code.
+#[test]
+fn prettier_configuration_other_than_plain_json_is_the_project_s_code() {
+    for (file, text, project) in [
+        (".prettierrc", r#"{"semi": false}"#, false),
+        (".prettierrc.json", r#"{"semi": false}"#, false),
+        (".prettierrc", "semi: false\n", true),
+        (".prettierrc.yaml", "semi: false\n", true),
+        (".prettierrc.toml", "semi = false\n", true),
+        (".prettierrc.json5", "{semi: false}", true),
+        (
+            "package.json",
+            r#"{"prettier": "./prettier.config.cjs"}"#,
+            true,
+        ),
+        ("package.json", r#"{"prettier": {"semi": false}}"#, false),
+    ] {
+        let (_dir, root) = folder();
+        write(&root.join(file), text);
+        let plan = formatter_for(&root, &root.join("doc.md")).unwrap();
+        let expected = if project {
+            Trust::Project
+        } else {
+            Trust::Toolchain
+        };
+        assert_eq!(plan.trust, expected, "{file}: {text}");
+    }
+}
+
+/// A Rust toolchain pinned by `path` runs the folder's own binaries:
+/// rustfmt is not run at all.
+#[test]
+fn rustfmt_is_not_run_on_a_toolchain_the_project_ships() {
+    let (_dir, root) = folder();
+    write(&root.join("Cargo.toml"), "[package]\nname = \"t\"\n");
+    write(&root.join("src/lib.rs"), "");
+    write(
+        &root.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"stable\"\n",
     );
-    let parsed: serde_yaml::Value = serde_yaml::from_str(&tail).unwrap();
-    let list: Vec<&str> = parsed["command_allowlist"]
-        .as_sequence()
-        .unwrap()
+    assert!(formatter_for(&root, &root.join("src/lib.rs")).is_some());
+    write(
+        &root.join("rust-toolchain.toml"),
+        "[toolchain]\npath = \"./tools/rust\"\n",
+    );
+    assert!(formatter_for(&root, &root.join("src/lib.rs")).is_none());
+}
+
+/// A workspace root's `.prettierignore` (and `.gitignore`) apply to its
+/// packages: prettier gets them by `--ignore-path`, since it runs from the
+/// package.
+#[test]
+fn a_workspace_root_s_prettier_ignore_applies_to_its_packages() {
+    let (_dir, root) = folder();
+    write(&root.join(".prettierrc.json"), "{}");
+    write(&root.join(".prettierignore"), "generated/\n");
+    write(
+        &root.join("packages/web/package.json"),
+        r#"{"name": "web"}"#,
+    );
+    write(&root.join("packages/web/doc.md"), "");
+    let plan = formatter_for(&root, &root.join("packages/web/doc.md")).unwrap();
+    let ignore = root.join(".prettierignore").to_string_lossy().into_owned();
+    let at = plan
+        .argv
         .iter()
-        .map(|item| item.as_str().unwrap())
-        .collect();
-    assert_eq!(list, kept);
-    assert!(parsed["lsp"]["enabled"].as_bool().unwrap());
-    // A first start, with no old file, writes no allowlist.
-    let fresh = tempfile::tempdir().unwrap();
-    assert!(approvals::kept_block(fresh.path()).is_empty());
+        .position(|arg| arg == &ignore)
+        .expect("--ignore-path");
+    assert_eq!(plan.argv[at - 1], "--ignore-path");
+    assert_eq!(plan.cwd, root.join("packages/web").to_string_lossy());
+}
+
+/// A check the person refuses is never run another way: the code notes and
+/// the tool say to ask them.
+#[test]
+fn a_refused_check_is_never_worked_around() {
+    let notes = include_str!("../prompts/code.md");
+    assert!(notes
+        .contains("If the person refuses a check, do not run that command another way: ask them"));
+    assert!(!notes.contains("run the same command with `terminal`"));
+    assert!(!include_str!("../prompts/done.md").contains("when the check is refused"));
+    assert!(mcp::SCRIPT.contains("If the person refuses a check, do not run that command"));
+    assert!(!mcp::SCRIPT.contains("run the same command with the"));
 }

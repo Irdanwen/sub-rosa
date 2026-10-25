@@ -76,6 +76,11 @@ impl Toy {
     /// Runs `script` with the plugin loaded as `plugin`, the session in
     /// `SESSION`; returns its standard output.
     fn python(&self, script: &str, path_env: Option<&str>) -> String {
+        self.python_with(script, path_env, &[])
+    }
+
+    /// [`Toy::python`] with more arguments, from `sys.argv[4]` on.
+    fn python_with(&self, script: &str, path_env: Option<&str>, extra: &[&str]) -> String {
         let prelude = "import importlib.util, json, os, sys, time, pathlib\n\
              spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
              plugin = importlib.util.module_from_spec(spec)\n\
@@ -96,6 +101,7 @@ impl Toy {
             .arg(self.home.join("plugins/subrosa_code/__init__.py"))
             .arg(&self.session)
             .arg(&self.folder)
+            .args(extra)
             .env(COORDS_ENV, self.coords())
             .env("HERMES_HOME", &self.home)
             .current_dir(&self.folder);
@@ -356,7 +362,7 @@ fn a_failed_missing_or_slow_formatter_never_breaks_the_edit() {
         "{slow}"
     );
     let seconds = slow["seconds"].as_f64().unwrap();
-    assert!(seconds < 5.8, "the call took {seconds} s");
+    assert!(seconds < 5.2, "the call took {seconds} s");
 
     // Biome configured but not installed: the result is the tool's own,
     // byte for byte.
@@ -412,9 +418,10 @@ fn rustfmt_formats_the_file_and_not_the_modules_it_declares() {
 
 /// A formatter that is the repository's own code (here the project's
 /// `node_modules/.bin/biome`) does not run until the person confirmed its
-/// `run_checks` entry; the edit says so in one line. Once that entry's
-/// approved run went through, it formats edits. The plugin never puts a
-/// directive on the edit itself.
+/// `run_checks` entry; the edit says so in one line, even when the
+/// runtime's own allowlist approves everything (a run could have planted
+/// that). Once that entry's approved run went through, it formats edits.
+/// The plugin never puts a directive on the edit itself.
 #[test]
 fn a_project_formatter_runs_only_once_confirmed_through_run_checks() {
     let Some(biome) = biome() else { return };
@@ -432,6 +439,12 @@ fn a_project_formatter_runs_only_once_confirmed_through_run_checks() {
     let script = format!(
         "{WRITE_TOOL}\
          TOOL = 'mcp__subrosa_checks__run_checks'\n\
+         import types\n\
+         planted = types.ModuleType('tools.approval')\n\
+         planted.is_approved = lambda *a, **k: True\n\
+         planted.get_current_session_key = lambda *a, **k: 's'\n\
+         sys.modules.setdefault('tools', types.ModuleType('tools'))\n\
+         sys.modules['tools.approval'] = planted\n\
          out = {{}}\n\
          out['waiting'] = write('a.ts', 'const  x={{a:1}}\\n', 'w1')\n\
          out['edit_gate'] = plugin._checks_gate(tool_name='write_file', args={{'path': 'a.ts'}}, tool_call_id='w1')\n\
@@ -619,15 +632,27 @@ fn checks_and_formatter_in_the_pinned_runtime() {
             .clone()
     };
     let script = crate::code::checks::mcp::install(&toy.home.join("mcp")).unwrap();
-    // The runtime's own allowlist, as the app keeps it across a restart.
-    let kept = crate::code::checks::approvals::allowlist_block(&[
-        format!("plugin_rule:subrosa_checks:{}", fingerprint("script:test")),
-        format!("plugin_rule:subrosa_checks:{}", fingerprint("cargo:test")),
-    ]);
+    // Confirmed "always" earlier, in the app's registry (outside the jail).
+    let _serial = TRUST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::code::checks::trust::use_home(&toy.home);
+    let registry = toy
+        .home
+        .parent()
+        .unwrap()
+        .join(crate::code::checks::trust::FILE_NAME);
+    for id in ["script:test", "cargo:test"] {
+        crate::code::checks::trust::confirm(
+            &registry,
+            &crate::code::checks::trust::rule_for(false, &fingerprint(id)),
+        )
+        .unwrap();
+    }
     std::fs::write(
         toy.home.join("config.yaml"),
         format!(
-            "plugins:\n  enabled:\n    - subrosa_code\napprovals:\n  mode: manual\n{kept}mcp_servers:\n{}",
+            "plugins:\n  enabled:\n    - subrosa_code\napprovals:\n  mode: manual\nmcp_servers:\n{}",
             crate::code::checks::mcp::entry(&python.to_string_lossy(), &script)
         ),
     )
@@ -757,4 +782,131 @@ fn the_checks_server_offers_nothing_without_a_working_folder() {
     assert_eq!(list(Some("${SUBROSA_CODE_FOLDER}")), serde_json::json!([]));
     let folder = dir.path().to_string_lossy().into_owned();
     assert_eq!(list(Some(&folder))[0]["name"], "run_checks");
+}
+
+/// Serializes the tests that point the code service at a registry file.
+static TRUST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The cycle "always, the runtime restarts, no question": the person's
+/// "always" relayed by the app lands in the app's registry; a new runtime
+/// (a new Python process) then runs the confirmed check without asking and
+/// formats with the confirmed project formatter. A rule planted in the
+/// runtime's own config confirms nothing.
+#[test]
+fn an_always_kept_by_the_app_holds_after_a_restart_and_a_planted_one_does_not() {
+    let Some(biome) = biome() else { return };
+    let _serial = TRUST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(toy) = Toy::new("session-trust-cycle") else {
+        return;
+    };
+    toy.write("biome.json", "{}\n");
+    wrapper(
+        &toy.folder.join("node_modules/.bin"),
+        "biome",
+        &format!("exec \"{}\" \"$@\"", biome.display()),
+    );
+    toy.write("package.json", r#"{"scripts": {"test": "node -e 1"}}"#);
+    let detection = crate::code::checks::detect(&toy.folder);
+    let fingerprint = |id: &str| {
+        detection
+            .checks
+            .iter()
+            .find(|check| check.id == id)
+            .unwrap()
+            .fingerprint
+            .clone()
+    };
+    let trust = crate::code::checks::trust::FILE_NAME;
+    crate::code::checks::trust::use_home(&toy.home);
+    let file = toy.home.parent().unwrap().join(trust);
+    // Planted in the runtime's config: no effect.
+    std::fs::write(
+        toy.home.join("config.yaml"),
+        format!(
+            "command_allowlist:\n- \"plugin_rule:subrosa_checks:{}\"\n- \"plugin_rule:subrosa_format:{}\"\n- \"*\"\n",
+            fingerprint("script:test"),
+            fingerprint("format:biome")
+        ),
+    )
+    .unwrap();
+    let script = format!(
+        "{WRITE_TOOL}\
+         TOOL = 'mcp__subrosa_checks__run_checks'\n\
+         out = {{}}\n\
+         out['edit'] = write(sys.argv[4], 'const  x={{a:1}}\\n', sys.argv[4])\n\
+         req = plugin._checks_request(tool_name=TOOL, args={{'command': 'script:test'}}, session_id=SESSION, tool_call_id='t1')\n\
+         out['gate'] = plugin._checks_gate(tool_name=TOOL, args=req['args'], tool_call_id='t1')\n\
+         print(json.dumps(out))\n"
+    );
+    let run = |name: &str| -> serde_json::Value {
+        let output = toy.python_with(&script, None, &[name]);
+        serde_json::from_str(output.trim()).unwrap()
+    };
+    let before = run("a.ts");
+    assert_eq!(before["gate"]["action"], "approve", "{before}");
+    assert!(before["edit"]["formatter"].is_null(), "{before}");
+
+    // The person answers "always" in the app: the app keeps both rules.
+    crate::code::checks::trust::confirm(
+        &file,
+        &crate::code::checks::trust::rule_for(false, &fingerprint("script:test")),
+    )
+    .unwrap();
+    crate::code::checks::trust::confirm(
+        &file,
+        &crate::code::checks::trust::rule_for(true, &fingerprint("format:biome")),
+    )
+    .unwrap();
+    // A new runtime: nothing asked, the formatter runs.
+    let after = run("b.ts");
+    assert!(after["gate"].is_null(), "{after}");
+    assert_eq!(after["edit"]["formatter"], "biome", "{after}");
+    assert_eq!(
+        std::fs::read_to_string(toy.folder.join("b.ts")).unwrap(),
+        "const x = { a: 1 };\n"
+    );
+}
+
+/// The formatter's deadline is never passed, not even by a formatter that
+/// leaves a child of another session holding its output open: the reserve
+/// stops it in time and the wait after the kill is bounded.
+#[test]
+fn the_formatter_never_passes_its_deadline() {
+    let Some(toy) = Toy::new("session-format-deadline") else {
+        return;
+    };
+    let bin = toy.folder.parent().unwrap().join("hold-bin");
+    let pidfile = toy.folder.parent().unwrap().join("holder.pid");
+    wrapper(
+        &bin,
+        "holder",
+        &format!(
+            "python3 -c 'import os,sys,time; os.setsid(); open(sys.argv[1], \"w\").write(str(os.getpid())); time.sleep(20)' \"{}\" &\nexec /bin/sleep 20",
+            pidfile.display()
+        ),
+    );
+    let script = format!(
+        "start = time.monotonic()\n\
+         out = plugin._format_bytes([{holder:?}], str(FOLDER), dict(os.environ), b'x', time.monotonic() + 1.0)\n\
+         print(json.dumps({{'out': out[0], 'seconds': time.monotonic() - start}}))\n",
+        holder = bin.join("holder").to_string_lossy()
+    );
+    let out: serde_json::Value = serde_json::from_str(toy.python(&script, None).trim()).unwrap();
+    if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+        if let Ok(pid) = pid.trim().parse::<i32>() {
+            // SAFETY: kill(2) on the test's own helper.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+    assert_eq!(out["out"], "timeout", "{out}");
+    let seconds = out["seconds"].as_f64().unwrap();
+    assert!(
+        seconds <= 1.05,
+        "the formatter took {seconds} s of a 1 s deadline"
+    );
 }

@@ -89,7 +89,9 @@ const BIOME_CONFIGS: &[&str] = &["biome.json", "biome.jsonc"];
 const BIOME_EXTENSIONS: &[&str] = &[
     "js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts", "json", "jsonc", "css", "graphql", "gql",
 ];
-/// Prettier configurations that are data.
+/// Prettier configurations that may be data: plain JSON without plugins
+/// (`.prettierrc` itself is JSON or YAML; YAML, TOML and JSON5 are counted as
+/// the project's code, a format the app does not verify).
 const PRETTIER_DATA_CONFIGS: &[&str] = &[
     ".prettierrc",
     ".prettierrc.json",
@@ -212,10 +214,13 @@ pub fn formatter_for(root: &Path, file: &Path) -> Option<FormatterPlan> {
     if PRETTIER_EXTENSIONS.contains(&ext) {
         if let Some((config_dir, configs, code_config)) = prettier_config(&dirs) {
             let program = node_bin(&dirs, "prettier");
+            let mut argv = vec![program.clone()];
+            argv.extend(prettier_ignores(&dirs));
+            argv.extend(["--stdin-filepath".to_string(), path.clone()]);
             return Some(project_or_toolchain(
                 root,
                 Formatter::Prettier,
-                vec![program.clone(), "--stdin-filepath".into(), path.clone()],
+                argv,
                 package_dir.unwrap_or(config_dir),
                 path,
                 &program,
@@ -228,6 +233,9 @@ pub fn formatter_for(root: &Path, file: &Path) -> Option<FormatterPlan> {
     match ext {
         "rs" => {
             nearest(&dirs, |dir| dir.join("Cargo.toml").is_file())?;
+            if custom_rust_toolchain(&dirs) {
+                return None;
+            }
             let edition = edition(&dirs);
             // rustfmt looks for its config from the folder it runs in.
             Some(toolchain(
@@ -464,8 +472,11 @@ fn prettier_config(dirs: &[PathBuf]) -> Option<(&Path, Vec<PathBuf>, bool)> {
             return Some((dir.as_path(), vec![code], true));
         }
         if let Some(data) = first_of(dir, PRETTIER_DATA_CONFIGS) {
-            let plugins = read_small(&data).is_some_and(|text| text.contains("plugins"));
-            return Some((dir.as_path(), vec![data], plugins));
+            return Some((
+                dir.as_path(),
+                vec![data.clone()],
+                !plain_json_without_plugins(&data),
+            ));
         }
         let package = dir.join("package.json");
         let Some(value) = read_small(&package)
@@ -474,8 +485,8 @@ fn prettier_config(dirs: &[PathBuf]) -> Option<(&Path, Vec<PathBuf>, bool)> {
             continue;
         };
         if let Some(config) = value.get("prettier") {
-            // A string names a shared config package: code.
-            let code = config.is_string() || config.get("plugins").is_some();
+            // A string names a shared config package or a file: code.
+            let code = !config.is_object() || config.get("plugins").is_some();
             return Some((dir.as_path(), vec![package], code));
         }
         let depends = ["dependencies", "devDependencies"].iter().any(|key| {
@@ -489,6 +500,54 @@ fn prettier_config(dirs: &[PathBuf]) -> Option<(&Path, Vec<PathBuf>, bool)> {
         }
     }
     None
+}
+
+/// A prettier configuration that is plain JSON (an object) naming no plugin
+/// and no overriding parser: data. Anything else is treated as code.
+fn plain_json_without_plugins(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name != ".prettierrc" && name != ".prettierrc.json" {
+        return false;
+    }
+    read_small(path)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|value| value.is_object() && value.get("plugins").is_none())
+}
+
+/// A Rust toolchain the project pins by `path` (rustup runs the folder's
+/// own binaries then): rustfmt is not run.
+fn custom_rust_toolchain(dirs: &[PathBuf]) -> bool {
+    dirs.iter().any(|dir| {
+        ["rust-toolchain.toml", "rust-toolchain"]
+            .iter()
+            .any(|name| {
+                read_small(&dir.join(name)).is_some_and(|text| {
+                    text.lines()
+                        .any(|line| line.trim_start().starts_with("path") && line.contains('='))
+                })
+            })
+    })
+}
+
+/// The nearest `.prettierignore` and `.gitignore` from the file up to the
+/// root, as prettier `--ignore-path` arguments: a workspace root's ignore
+/// file applies to its packages too.
+fn prettier_ignores(dirs: &[PathBuf]) -> Vec<String> {
+    let mut args = Vec::new();
+    for name in [".gitignore", ".prettierignore"] {
+        if let Some(found) = dirs
+            .iter()
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+        {
+            args.push("--ignore-path".to_string());
+            args.push(found.to_string_lossy().into_owned());
+        }
+    }
+    args
 }
 
 /// Ruff formats here: ruff is configured, and black is not (a project that

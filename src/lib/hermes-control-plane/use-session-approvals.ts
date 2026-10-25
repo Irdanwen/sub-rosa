@@ -8,6 +8,7 @@
  */
 import { useState } from "react";
 import type { AgentApprovalChoice } from "../agent-chat-runtime";
+import { keepCheckAnswer } from "../code/check-approval";
 import { messageFromError } from "../errors";
 import { pendingActionStore } from "../hermes-pending-actions";
 import type { HermesMode } from "./events";
@@ -84,6 +85,8 @@ export function useSessionApprovals({
         session_id: sessionId,
         payload: { request_id: requestId, choice },
       });
+      // A check's "always" is kept by the app, outside the runtime's jail.
+      void keepCheckAnswer(requestId, choice).catch(() => undefined);
       // Feature 04: the user just answered this approval — clear its global
       // "Needs you" row immediately (the response itself is the resolution).
       pendingActionStore.resolveRequest(sessionId, requestId);

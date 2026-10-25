@@ -456,6 +456,7 @@ async fn drive<W: Write>(
         model: &ctx.state.model,
         proxy_port: proxy.port,
         proxy_token: &proxy.token,
+        offer_checks: ctx.args.approvals.offers_checks(),
     })
     .await
     {
@@ -1382,6 +1383,7 @@ mod tests {
                 model: "kimi-k2-7-code",
                 proxy_port: proxy.port,
                 proxy_token: &proxy.token,
+                offer_checks: false,
             })
             .await
             .unwrap();

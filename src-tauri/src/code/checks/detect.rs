@@ -86,11 +86,34 @@ pub struct Check {
     pub kind: CheckKind,
     /// What runs, in the folder's root.
     pub argv: Vec<String>,
-    /// Where it comes from, for the person confirming it.
+    /// Where it comes from, in English, for the model.
     pub source: String,
+    /// The same, for the person: a code the app turns into a sentence of
+    /// its catalogs (`src/lib/code/check-approval.ts`).
+    pub origin: Origin,
     /// What the person confirms once per folder: the folder, the command and
     /// what defines it.
     pub fingerprint: String,
+}
+
+/// Where a check comes from, as the app words it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Origin {
+    /// `package_script`, `make_target`, `cargo`, `pytest_config`,
+    /// `pytest_files`, `go` or `project_formatter`.
+    pub code: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
+    Origin {
+        code,
+        name: name.to_string(),
+        detail: detail.to_string(),
+    }
 }
 
 /// Everything detection found at a folder's root.
@@ -175,7 +198,10 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
                 format!("script:{name}"),
                 *kind,
                 argv,
-                format!("package.json script `{name}`: {body}"),
+                (
+                    format!("package.json script `{name}`: {body}"),
+                    origin("package_script", name, body),
+                ),
                 &definition,
             ));
         }
@@ -192,7 +218,10 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
                     format!("make:{target}"),
                     *kind,
                     vec!["make".into(), (*target).into()],
-                    format!("{name} target `{target}`"),
+                    (
+                        format!("{name} target `{target}`"),
+                        origin("make_target", target, name),
+                    ),
                     &definition,
                 ));
             }
@@ -205,7 +234,7 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
             "cargo:test".into(),
             CheckKind::Test,
             vec!["cargo".into(), "test".into()],
-            "Cargo.toml".into(),
+            ("Cargo.toml".into(), origin("cargo", "", "")),
             &definition,
         ));
         checks.push(check(
@@ -213,7 +242,7 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
             "cargo:clippy".into(),
             CheckKind::Lint,
             vec!["cargo".into(), "clippy".into()],
-            "Cargo.toml".into(),
+            ("Cargo.toml".into(), origin("cargo", "", "")),
             &definition,
         ));
     }
@@ -241,7 +270,7 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
             "go:test".into(),
             CheckKind::Test,
             vec!["go".into(), "test".into(), "./...".into()],
-            "go.mod".into(),
+            ("go.mod".into(), origin("go", "", "")),
             &definition,
         ));
     }
@@ -270,6 +299,11 @@ fn format_entry(plan: &FormatterPlan) -> Option<Check> {
             plan.formatter,
             plan.because.join(", ")
         ),
+        origin: origin(
+            "project_formatter",
+            plan.formatter,
+            &plan.because.join(", "),
+        ),
         fingerprint: plan.fingerprint.clone()?,
     })
 }
@@ -279,7 +313,7 @@ fn check(
     id: String,
     kind: CheckKind,
     argv: Vec<String>,
-    source: String,
+    (source, origin): (String, Origin),
     definition: &str,
 ) -> Check {
     let fingerprint = fingerprint(root, &argv, definition);
@@ -288,6 +322,7 @@ fn check(
         kind,
         argv,
         source,
+        origin,
         fingerprint,
     }
 }
@@ -461,29 +496,46 @@ fn has_make_target(makefile: &str, target: &str) -> bool {
 
 /// Where pytest is configured (the source shown, and the file to hash), or
 /// the test files that show it is used.
-fn pytest_source(root: &Path) -> Option<(String, Option<&'static str>)> {
+fn pytest_source(root: &Path) -> Option<((String, Origin), Option<&'static str>)> {
+    let config = |label: &str, file: &'static str| {
+        Some((
+            (label.to_string(), origin("pytest_config", "", file)),
+            Some(file),
+        ))
+    };
     if root.join("pytest.ini").is_file() {
-        return Some(("pytest.ini".into(), Some("pytest.ini")));
+        return config("pytest.ini", "pytest.ini");
     }
     let section = |file: &str, marker: &str| {
         read_small(&root.join(file)).is_some_and(|text| text.contains(marker))
     };
     if section("pyproject.toml", "[tool.pytest") {
-        return Some((
-            "pyproject.toml [tool.pytest]".into(),
-            Some("pyproject.toml"),
-        ));
+        return config("pyproject.toml [tool.pytest]", "pyproject.toml");
     }
     if section("setup.cfg", "[tool:pytest]") {
-        return Some(("setup.cfg [tool:pytest]".into(), Some("setup.cfg")));
+        return config("setup.cfg [tool:pytest]", "setup.cfg");
     }
     if section("tox.ini", "[pytest]") {
-        return Some(("tox.ini [pytest]".into(), Some("tox.ini")));
+        return config("tox.ini [pytest]", "tox.ini");
     }
     if root.join("conftest.py").is_file() {
-        return Some(("conftest.py".into(), None));
+        return Some((
+            (
+                "conftest.py".into(),
+                origin("pytest_config", "", "conftest.py"),
+            ),
+            None,
+        ));
     }
-    test_files(root).map(|dir| (format!("test files in {dir}"), None))
+    test_files(root).map(|dir| {
+        (
+            (
+                format!("test files in {dir}"),
+                origin("pytest_files", "", &dir),
+            ),
+            None,
+        )
+    })
 }
 
 /// The first folder (the root, `tests`, `test`) holding `test_*.py` or
