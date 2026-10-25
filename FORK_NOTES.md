@@ -3149,6 +3149,22 @@ version 1 continue sur ses copies.
 - **Modes conservés** (`confined::Mode`) ; nom temporaire tronqué à 255 octets ;
   `backgroundAlive` `null` hors run suivi.
 
+### Cinquième passe (même date)
+
+- **Une seule fabrique git** (`repo_git::bare`/`command`/`isolated`) pour tout
+  git lancé hors jail, magasin fantôme compris, et **un délai** sur chaque
+  commande (`repo_git::output_within`, groupe de processus tué : 30 s, 10 min
+  pour un `gc`).
+- **Gitlinks retirés de l'index fantôme** avant et après chaque `add` : un
+  dépôt imbriqué est opaque (absent des arbres, jamais restauré dedans,
+  `nestedRepositories` dans le rapport).
+- **Lectures sans suivre de lien** (`repo_git::read_regular`,
+  `confined::Root::read`) : `info/exclude` et index du dépôt, fichiers lus par
+  la revue v1 et par les preuves du conseil.
+- **CLI** : `--data-dir` refusé sous une racine d'écriture du jail
+  (`headless::data_dir_jail_root`) ; profil qui refuse l'écriture de
+  `code-timeline/` et `code-git-views/`.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

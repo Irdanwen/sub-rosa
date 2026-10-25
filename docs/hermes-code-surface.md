@@ -446,7 +446,7 @@ strategy, `tool_execution` middleware for per-call snapshots, and
   children (`_spawn_hermes_action`), which inherit its environment. Hence
   one coordinates file per runtime spawn, read and deleted by the plugin at
   load. `discover_and_load(force=True)` runs a plugin module again: the
-  plugin keeps what it read outside the module (ADR-0124 addendum, rule 11).
+  plugin keeps what it read outside the module (ADR-0124 addendum, rule 12).
 - A delegated child is an `AIAgent` in the same process; its tool calls go
   through `agent/tool_executor.py` and `_run_agent_tool_execution_middleware`
   like the parent's, under the child's `session_id`, whose state.db row

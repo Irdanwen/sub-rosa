@@ -55,12 +55,12 @@ pub(super) fn relative_name(path: &Path) -> Option<String> {
 /// What a regular file holds now, or `None` when there is no regular file
 /// there (missing, a folder, a link, or too large to read).
 pub(super) fn read_current(folder: &Path, name: &str) -> Option<Vec<u8>> {
-    let path = folder.join(name);
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
-        return None;
-    }
-    std::fs::read(path).ok()
+    // Through descriptors: a link on the way or at the name (to a key
+    // outside the folder) is never followed, a FIFO never waited on.
+    let bytes = crate::code::confined::Root::open(folder)
+        .ok()?
+        .read(name, MAX_FILE_BYTES + 1)?;
+    (bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes)
 }
 
 /// Every regular file under `folder`, skipping links and rebuilt folders.
@@ -136,9 +136,7 @@ impl Git<'_> {
             }
             None => crate::code::repo_git::command(self.folder),
         };
-        let output = command
-            .args(&args)
-            .output()
+        let output = crate::code::repo_git::output(command.args(&args))
             .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
         if !output.status.success() {
             return Err(AppError::new(

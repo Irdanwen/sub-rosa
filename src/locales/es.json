@@ -2338,6 +2338,7 @@
   "Getting Sub Rosa ready…": "Preparando Sub Rosa…",
   "Getting the price": "Calculando el precio",
   "Gimbal": "Estabilizador",
+  "Git did not answer in time in this folder (a special file, a FIFO for one, may be in the way). The step was not recorded.": "Git no respondió a tiempo en esta carpeta (quizá estorba un archivo especial, una FIFO por ejemplo). El paso no se registró.",
   "GitHub could not be reached.": "No se pudo conectar con GitHub.",
   "GitHub token": "Token de GitHub",
   "Give each bible entry a different name.": "Da un nombre distinto a cada ficha de la biblia.",

@@ -150,6 +150,7 @@
   "Folder name is required.",
   "Folder was not found or has already been deleted.",
   "Full Gmail access needs a security review Google has not completed for Sub Rosa yet.",
+  "Git did not answer in time in this folder (a special file, a FIFO for one, may be in the way). The step was not recorded.",
   "Give the voice a name of up to 60 characters.",
   "Give this one a name.",
   "Grant access.",

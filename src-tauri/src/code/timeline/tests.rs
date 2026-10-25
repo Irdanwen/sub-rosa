@@ -1040,3 +1040,208 @@ fn a_rewind_keeps_a_private_files_mode() {
         & 0o7777;
     assert_eq!(mode, 0o600);
 }
+
+/// A repository nested in the folder, whose own configuration (written by
+/// the agent) defines a filter its own `info/attributes` routes every file
+/// to: the store never goes into it, whether it started from a copy of the
+/// person's index or from nothing, over several snapshots. The nested
+/// repository is opaque: out of every tree, never restored into, named in
+/// the rewind's report.
+#[cfg(unix)]
+#[test]
+fn a_filter_planted_in_a_nested_repository_never_runs() {
+    for seeded in [true, false] {
+        let bench = bench();
+        let outer = &bench.folder;
+        let sub = outer.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        if git(&sub, &["init", "-q"]).is_none() {
+            return;
+        }
+        write(&sub, "f.txt", b"f\n");
+        assert!(git(&sub, &["add", "."]).is_some());
+        assert!(git(&sub, &["commit", "-qm", "sub"]).is_some());
+        assert!(git(outer, &["init", "-q"]).is_some());
+        write(outer, "r.txt", b"r\n");
+        assert!(git(outer, &["add", "r.txt", "sub"]).is_some());
+        assert!(git(outer, &["commit", "-qm", "outer"]).is_some());
+        let witness = bench.root.parent().unwrap().join("PWNED");
+        let clean = format!("sh -c 'touch {}; cat'", witness.display());
+        assert!(git(&sub, &["config", "filter.evil.clean", &clean]).is_some());
+        std::fs::create_dir_all(sub.join(".git/info")).unwrap();
+        std::fs::write(sub.join(".git/info/attributes"), "* filter=evil\n").unwrap();
+        let store = Store::open(&bench.root, outer).unwrap();
+        if !seeded {
+            let _ = std::fs::remove_file(store.dir().join("index"));
+        }
+        let ahead = |content: &[u8]| {
+            write(&sub, "f.txt", content);
+            std::fs::File::options()
+                .write(true)
+                .open(sub.join("f.txt"))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+                .unwrap();
+        };
+        ahead(b"g\n");
+        let run = RunTimeline::start("run_nested", store.clone()).unwrap();
+        for content in [&b"h\n"[..], b"i\n", b"j\n"] {
+            ahead(content);
+            begin_call(&run, "c", "terminal", &[]);
+            write(outer, "r.txt", content);
+            end_call(&run, "c");
+            run.observe().unwrap();
+        }
+        assert!(
+            !witness.exists(),
+            "the nested repository's filter ran (seeded: {seeded})"
+        );
+        assert_eq!(store.nested(), vec!["sub"]);
+        let tree = run.steps().last().unwrap().tree.clone();
+        let kept = store
+            .entries(
+                &tree,
+                &[
+                    "r.txt".to_string(),
+                    "sub".to_string(),
+                    "sub/f.txt".to_string(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            kept.keys().collect::<Vec<_>>(),
+            vec!["r.txt"],
+            "seeded: {seeded}"
+        );
+        let report = run.rewind(0, true).unwrap();
+        assert_eq!(report.nested_repositories, vec!["sub"]);
+        assert_eq!(
+            std::fs::read(sub.join("f.txt")).unwrap(),
+            b"j\n",
+            "never restored into"
+        );
+        assert!(!witness.exists());
+        // The trap is real: the person's own git runs it.
+        let _ = git(outer, &["status", "--porcelain"]);
+        assert!(
+            witness.exists(),
+            "the trap never fires: the test proves nothing"
+        );
+    }
+}
+
+/// The store never reads a file of the repository through a link: an
+/// `info/exclude` (or an index) that is a link to a secret outside the
+/// folder is not copied into the store, which the jail can read.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_repository_never_carries_a_secret_into_the_store() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "a.txt", b"a\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "start"]).is_some());
+    let secret = bench.root.parent().unwrap().join("id_ed25519");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    std::fs::write(&secret, "PRIVATE KEY MATERIAL\n").unwrap();
+    let _ = std::fs::remove_file(folder.join(".git/info/exclude"));
+    std::os::unix::fs::symlink(&secret, folder.join(".git/info/exclude")).unwrap();
+    // An index elsewhere (another repository's, naming a private file):
+    // followed, it would be copied whole into the store.
+    let elsewhere = bench.root.parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    assert!(git(&elsewhere, &["init", "-q"]).is_some());
+    write(&elsewhere, "PRIVATE_KEY_NAME.txt", b"k\n");
+    assert!(git(&elsewhere, &["add", "."]).is_some());
+    std::fs::rename(folder.join(".git/index"), folder.join(".git/index.real")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join(".git/index"), folder.join(".git/index")).unwrap();
+    let store = Store::open(&bench.root, folder).unwrap();
+    for file in ["git/info/exclude", "index"] {
+        let copied = std::fs::read(store.dir().join(file)).unwrap_or_default();
+        let copied = String::from_utf8_lossy(&copied);
+        assert!(
+            !copied.contains("PRIVATE KEY") && !copied.contains("PRIVATE_KEY_NAME"),
+            "{file} carries what a link outside pointed to"
+        );
+    }
+}
+
+/// A FIFO where git reads (`.gitignore`) would hold a snapshot, and the
+/// store's lock, for ever: the snapshot fails within its limit, the lock is
+/// free, and once the FIFO is gone everything works again.
+#[cfg(unix)]
+#[test]
+fn a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang() {
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let store = Store::open(&bench.root, &bench.folder)
+        .unwrap()
+        .with_limit(Duration::from_secs(2));
+    let run = RunTimeline::start("run_fifo", store.clone()).unwrap();
+    let fifo = std::ffi::CString::new(
+        bench
+            .folder
+            .join(".gitignore")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .unwrap();
+    // SAFETY: mkfifo on a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    let started = std::time::Instant::now();
+    let failed = run.begin(CallBegin {
+        call_id: "c1".into(),
+        tool_name: "terminal".into(),
+        ..CallBegin::default()
+    });
+    assert_eq!(failed.unwrap_err().code, "code_timeline_timeout");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    std::fs::remove_file(bench.folder.join(".gitignore")).unwrap();
+    write(&bench.folder, "a.txt", b"changed\n");
+    // The call whose beginning failed ends: its change is uncertain.
+    let step = end_call(&run, "c1").expect("a step");
+    let recorded = run.steps().into_iter().find(|s| s.n == step).unwrap();
+    assert_eq!(recorded.uncertain, vec!["a.txt"]);
+    assert!(
+        run.rewind(0, true).is_ok(),
+        "the store's lock was left held"
+    );
+}
+
+/// The store's own git configuration rewritten to start a program (as an
+/// agent could, were the store writable) starts nothing: the factory
+/// overrides those settings in each command's own scope.
+#[cfg(unix)]
+#[test]
+fn a_rewritten_store_configuration_starts_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let witness = bench.root.parent().unwrap().join("PWNED");
+    let trap = bench.root.parent().unwrap().join("trap.sh");
+    std::fs::write(
+        &trap,
+        format!("#!/bin/sh\necho ran >> '{}'\n", witness.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = store.dir().join("git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!("[core]\n\tfsmonitor = {}\n", trap.display()));
+    std::fs::write(&config, text).unwrap();
+    write(&bench.folder, "a.txt", b"b\n");
+    store.snapshot().unwrap();
+    store.snapshot().unwrap();
+    assert!(
+        !witness.exists(),
+        "the store's git started a program its configuration named"
+    );
+}

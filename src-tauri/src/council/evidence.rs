@@ -168,7 +168,7 @@ async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path)
                     ));
                     break;
                 }
-                out.push_str(&render_file(Path::new(working_dir).join(relative), relative).await);
+                out.push_str(&render_file(Path::new(working_dir).to_path_buf(), relative).await);
             }
             out.push_str("</new_files>\n\n");
         }
@@ -247,7 +247,7 @@ async fn from_mtime(root: &Path, since_rfc3339: &str) -> Evidence {
         );
     }
     out.push_str("</touched_files>\n\n");
-    for (index, (path, relative)) in touched.iter().enumerate() {
+    for (index, (_, relative)) in touched.iter().enumerate() {
         if index >= MAX_NEW_FILES {
             out.push_str(&format!(
                 "... and {} more touched paths, not read\n",
@@ -255,13 +255,26 @@ async fn from_mtime(root: &Path, since_rfc3339: &str) -> Evidence {
             ));
             break;
         }
-        out.push_str(&render_file(path.clone(), relative).await);
+        out.push_str(&render_file(root.to_path_buf(), relative).await);
     }
     finish(out, "mtime")
 }
 
-async fn render_file(path: std::path::PathBuf, relative: &str) -> String {
-    match tokio::fs::read_to_string(&path).await {
+/// One file of the folder, as evidence. Read through descriptors held on
+/// the folder: a link (to `~/.netrc`, say) is never followed, so nothing
+/// outside the folder reaches the reviewing models; a FIFO is not waited on.
+async fn render_file(folder: std::path::PathBuf, relative: &str) -> String {
+    let name = relative.to_string();
+    let read = tokio::task::spawn_blocking(move || {
+        crate::code::confined::Root::open(&folder)
+            .ok()
+            .and_then(|root| root.read(&name, 4 * 1024 * 1024))
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or(())
+    })
+    .await
+    .unwrap_or(Err(()));
+    match read {
         Ok(contents) => {
             let capped: String = contents.chars().take(FILE_MAX_CHARS).collect();
             let elided = contents.chars().count() > FILE_MAX_CHARS;
@@ -316,11 +329,13 @@ async fn git(working_dir: &str, args: &[&str], data_dir: Option<&Path>) -> Optio
                 .and_then(|data| crate::code::repo_git::View::open(&folder, true, data))
         });
         match view {
-            Some(Some(view)) => view.command().args(&args).output(),
+            Some(Some(view)) => crate::code::repo_git::output(view.command().args(&args)),
             Some(None) => Err(std::io::Error::other(
                 "this repository cannot be read safely",
             )),
-            None => crate::code::repo_git::command(&folder).args(&args).output(),
+            None => {
+                crate::code::repo_git::output(crate::code::repo_git::command(&folder).args(&args))
+            }
         }
     })
     .await
@@ -549,5 +564,50 @@ mod tests {
             witness.exists(),
             "the trap never fires: the test proves nothing"
         );
+    }
+
+    /// An untracked file that is a link to a secret outside the folder is
+    /// named in the evidence, never read into it: the reviewing models never
+    /// see `~/.netrc`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_a_secret_outside_never_reaches_the_evidence() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let folder = base.join("work");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let secret = base.join(".netrc");
+        std::fs::write(&secret, "machine x password hunter2\n").expect("secret");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&folder)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        std::fs::write(folder.join("a.txt"), "a\n").expect("write");
+        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
+        std::os::unix::fs::symlink(&secret, folder.join("leak")).expect("link");
+        let evidence = gather(
+            folder.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(evidence.text.contains("leak"), "{}", evidence.text);
+        assert!(!evidence.text.contains("hunter2"), "{}", evidence.text);
     }
 }

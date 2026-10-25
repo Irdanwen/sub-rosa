@@ -122,7 +122,7 @@ fn filter_drivers(folder: &Path, global: bool) -> Vec<String> {
         .arg("-C")
         .arg(folder)
         .args(["config", "-z", "--name-only", "--get-regexp", r"^filter\."])
-        .output()
+        .output_timed()
     else {
         return Vec::new();
     };
@@ -207,9 +207,14 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The most a file of the person's repository is read for (an index, an
+/// `info/exclude`).
+const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
+
 /// A regular file's bytes, read without following a link and without
-/// blocking (a FIFO planted there is not waited on): `None` otherwise.
-fn read_regular(path: &Path) -> Option<Vec<u8>> {
+/// blocking (a FIFO planted there is not waited on), at most
+/// [`MAX_READ_BYTES`]: `None` otherwise.
+pub(crate) fn read_regular(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -218,13 +223,126 @@ fn read_regular(path: &Path) -> Option<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_READ_BYTES {
         return None;
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    file.take(MAX_READ_BYTES).read_to_end(&mut bytes).ok()?;
     Some(bytes)
+}
+
+/// The usual limit on a git command the app runs outside the jail.
+pub const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs `command` (stdin fed from `input`, outputs captured) and kills it,
+/// with every process it started (its own process group), past `limit`: a
+/// FIFO planted where git reads (a `.gitignore`, a `.gitattributes`) would
+/// otherwise hold the app, and a lock with it, for ever. A command killed so
+/// fails with `TimedOut`.
+pub fn output_within(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::{Read as _, Write as _};
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+        let bytes = bytes.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+    }
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let reading_out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(out) = out.as_mut() {
+            let _ = out.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let reading_err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(err) = err.as_mut() {
+            let _ = err.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let mut pause = std::time::Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            #[cfg(unix)]
+            if let Ok(group) = libc::pid_t::try_from(child.id()) {
+                // SAFETY: kill(2) on the process group this function made.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "git did not answer in time",
+            ));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_millis(20));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: reading_out.join().unwrap_or_default(),
+        stderr: reading_err.join().unwrap_or_default(),
+    })
+}
+
+/// [`output_within`] at [`GIT_LIMIT`].
+pub fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    output_within(command, None, GIT_LIMIT)
+}
+
+/// `.output()` with the limit, for a git command of this module's.
+pub trait Timed {
+    fn output_timed(&mut self) -> std::io::Result<std::process::Output>;
+}
+
+impl Timed for Command {
+    fn output_timed(&mut self) -> std::io::Result<std::process::Output> {
+        output(self)
+    }
+}
+
+/// Git for a folder of the app's own (the shadow store): no system or global
+/// configuration, every program neutralized as in [`command`], `overrides`
+/// last (they win). The one factory with [`command`] and [`isolated`]: no git
+/// the app runs outside the jail is built any other way.
+#[must_use]
+pub fn bare(overrides: &[(&str, &str)]) -> Command {
+    let mut all = vec![("core.attributesFile".to_string(), null_device().to_string())];
+    all.extend(
+        overrides
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
+    );
+    base(false, &all)
 }
 
 /// The empty tree, in each object format.
@@ -276,7 +394,7 @@ impl View {
                 "--git-common-dir",
                 "--show-object-format",
             ])
-            .output()
+            .output_timed()
             .ok()
             .filter(|output| output.status.success())?;
         let text = String::from_utf8(output.stdout).ok()?;
@@ -287,7 +405,7 @@ impl View {
         let sha256 = lines.next() == Some("sha256");
         let head = isolated(folder)
             .args(["rev-parse", "--verify", "-q", "HEAD"])
-            .output()
+            .output_timed()
             .ok()
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
@@ -362,7 +480,7 @@ impl View {
                 "--get-regexp",
                 r"^filter\.",
             ]);
-            if let Ok(output) = query.output() {
+            if let Ok(output) = query.output_timed() {
                 for key in output.stdout.split(|byte| *byte == 0) {
                     let key = String::from_utf8_lossy(key);
                     if let Some((driver, _)) = key
@@ -429,7 +547,7 @@ fn excludes_from(global_config: Option<&Path>, xdg: Option<&Path>) -> Option<Str
     }
     let configured = query
         .args(["config", "--global", "--path", "--get", "core.excludesFile"])
-        .output()
+        .output_timed()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())

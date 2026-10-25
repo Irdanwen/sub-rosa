@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -144,6 +144,12 @@ pub struct Store {
     /// The person's repository, when the folder is in one.
     repo: Option<Repo>,
     lock: Arc<Mutex<()>>,
+    /// How long one git command may take (a FIFO where git reads would hold
+    /// it for ever).
+    limit: Duration,
+    /// The repositories nested in the folder, seen at the last snapshot:
+    /// never descended into, never in a tree, never restored into.
+    nested: Arc<Mutex<BTreeSet<String>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -153,49 +159,32 @@ struct Repo {
     common_dir: PathBuf,
 }
 
-/// Git with nothing of the person's configuration and nothing interactive.
+/// Git with nothing of the person's configuration and nothing interactive:
+/// the one hardened factory (`code::repo_git::bare`), with the untracked
+/// cache this store relies on.
 fn git_command() -> Command {
-    let mut command = Command::new("git");
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_EXTERNAL_DIFF",
-        "GIT_EXEC_PATH",
-        "GIT_TEMPLATE_DIR",
-    ] {
-        command.env_remove(name);
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", null_device())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null());
-    crate::win_console::hide_console(&mut command);
-    command
-}
-
-fn null_device() -> &'static str {
-    if cfg!(windows) {
-        "NUL"
-    } else {
-        "/dev/null"
-    }
+    crate::code::repo_git::bare(&[("core.untrackedCache", "true")])
 }
 
 fn run(command: &mut Command) -> Result<Output, AppError> {
-    command.output().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
+    run_within(command, None, crate::code::repo_git::GIT_LIMIT)
+}
+
+/// Runs git with `input` on its stdin, killed past `limit` (its whole
+/// process group): a snapshot held by a FIFO fails instead of waiting for
+/// ever with the store's lock held.
+fn run_within(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    limit: Duration,
+) -> Result<Output, AppError> {
+    crate::code::repo_git::output_within(command, input, limit).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            AppError::new(
+                "code_timeline_timeout",
+                "Git did not answer in time in this folder (a special file, a FIFO for one, may be in the way). The step was not recorded.",
+            )
+        } else if error.kind() == std::io::ErrorKind::NotFound {
             AppError::new(
                 "code_timeline_git_missing",
                 "The step timeline needs git, and git was not found on this computer.",
@@ -278,6 +267,8 @@ impl Store {
             git_dir,
             folder: folder.to_path_buf(),
             repo: find_repo(folder),
+            limit: crate::code::repo_git::GIT_LIMIT,
+            nested: Arc::default(),
         };
         {
             let _guard = store.guard();
@@ -300,6 +291,8 @@ impl Store {
             git_dir,
             folder: folder.to_path_buf(),
             repo: folder.is_dir().then(|| find_repo(folder)).flatten(),
+            limit: crate::code::repo_git::GIT_LIMIT,
+            nested: Arc::default(),
         })
     }
 
@@ -360,7 +353,7 @@ impl Store {
             let mut command = self.shadow();
             command.args(args);
             configure(&mut command);
-            let output = run(&mut command)?;
+            let output = run_within(&mut command, None, self.limit)?;
             if !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains("index.lock")
             {
@@ -426,7 +419,11 @@ impl Store {
         let mut text = String::from("# Written by Sub Rosa for the step timeline.\n");
         match &self.repo {
             Some(repo) => {
-                if let Ok(own) = std::fs::read_to_string(repo.git_dir.join("info").join("exclude"))
+                // Read without following a link (a link to a key would copy
+                // the key into this store) or waiting on a FIFO.
+                if let Some(own) =
+                    crate::code::repo_git::read_regular(&repo.git_dir.join("info").join("exclude"))
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 {
                     text.push_str(&own);
                     text.push('\n');
@@ -495,7 +492,11 @@ impl Store {
             return;
         }
         let source = repo.git_dir.join("index");
-        if std::fs::copy(&source, self.index_path()).is_err() {
+        // The person's index, only if it is a regular file (not followed).
+        let Some(index) = crate::code::repo_git::read_regular(&source) else {
+            return;
+        };
+        if std::fs::write(self.index_path(), index).is_err() {
             return;
         }
         if self.git(&["update-index", "--index-version", "4"]).is_err() {
@@ -533,6 +534,13 @@ impl Store {
     /// The folder's current state, as a tree.
     pub fn snapshot(&self) -> Result<String, AppError> {
         let _guard = self.guard();
+        // A repository nested in the folder is opaque: with its gitlink in
+        // the index, `add` would go into it, and run what its own
+        // configuration names (its filters, from its `info/attributes`),
+        // outside the jail. No configuration stops that, so no gitlink ever
+        // stays in this index: dropped before `add` (an `add` that meets the
+        // nested repository anew only reads its HEAD) and after it.
+        self.drop_gitlinks()?;
         self.exclude_new_large()?;
         // A file that cannot be read is skipped (`--ignore-errors` still
         // exits non-zero for it): the tree holds everything else.
@@ -542,12 +550,58 @@ impl Store {
             }
             tracing::debug!(message = %error.message, "timeline: some files were not added");
         }
+        let nested = self.drop_gitlinks()?;
+        *self
+            .nested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nested;
         let tree = self.git(&["write-tree"])?;
         let tree = String::from_utf8_lossy(&tree).trim().to_string();
         if tree.len() < 40 || !tree.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(failed("git wrote no tree"));
         }
         Ok(tree)
+    }
+
+    /// Removes every gitlink (a nested repository's entry) from the index;
+    /// returns their names.
+    fn drop_gitlinks(&self) -> Result<BTreeSet<String>, AppError> {
+        let staged = self.git(&["ls-files", "-s", "-z"])?;
+        let nested: BTreeSet<String> = split_nul(&staged)
+            .filter_map(|line| {
+                let (meta, name) = line.split_once('\t')?;
+                meta.starts_with("160000 ").then(|| name.to_string())
+            })
+            .collect();
+        if !nested.is_empty() {
+            let mut input = Vec::new();
+            for name in &nested {
+                input.extend_from_slice(name.as_bytes());
+                input.push(0);
+            }
+            let mut command = self.shadow();
+            command.args(["update-index", "--force-remove", "-z", "--stdin"]);
+            stdout_of(run_within(&mut command, Some(&input), self.limit)?)?;
+        }
+        Ok(nested)
+    }
+
+    /// The repositories nested in the folder at the last snapshot: the
+    /// timeline never holds or restores what is inside them.
+    pub fn nested(&self) -> Vec<String> {
+        self.nested
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The same store with another limit on each git command (tests).
+    #[must_use]
+    pub fn with_limit(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self
     }
 
     /// What differs between two trees, path by path (no rename detection: a
@@ -668,9 +722,18 @@ impl Store {
     pub fn restore(&self, tree: &str, names: &[String]) -> Result<Restored, AppError> {
         let entries = self.entries(tree, names)?;
         let root = crate::code::confined::Root::open(&self.folder).map_err(failed)?;
+        let nested = self.nested();
         let mut done = Restored::default();
         for name in names {
             if relative_name(Path::new(name)).as_deref() != Some(name.as_str()) {
+                done.refused.push(name.clone());
+                continue;
+            }
+            // Inside a nested repository: opaque, never restored into.
+            if nested
+                .iter()
+                .any(|repo| name == repo || name.starts_with(&format!("{repo}/")))
+            {
                 done.refused.push(name.clone());
                 continue;
             }
@@ -749,16 +812,8 @@ impl Store {
             return Ok(());
         }
         let mut command = self.shadow();
-        command
-            .args(["update-ref", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(failed)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).map_err(failed)?;
-        }
-        let output = child.wait_with_output().map_err(failed)?;
+        command.args(["update-ref", "--stdin"]);
+        let output = run_within(&mut command, Some(input.as_bytes()), self.limit)?;
         stdout_of(output).map(|_| ())
     }
 
@@ -793,8 +848,10 @@ impl Store {
         if let Err(error) = self.merge_rescue_packs() {
             tracing::debug!(code = %error.code, "timeline: copied-in packs not merged");
         }
-        self.git(&["gc", "--quiet", &format!("--prune={prune}")])
-            .map(|_| ())
+        // Packing a large store takes longer than a snapshot.
+        let mut command = self.shadow();
+        command.args(["gc", "--quiet", &format!("--prune={prune}")]);
+        stdout_of(run_within(&mut command, None, Duration::from_secs(600))?).map(|_| ())
     }
 
     /// The runs with pinned steps, oldest first (run ids are UUIDv7).
@@ -853,21 +910,13 @@ impl Store {
         } else {
             self.shadow()
         };
-        command
-            .args(["cat-file", "--batch-check=%(objectname)"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = command.spawn().map_err(failed)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let mut input = String::new();
-            for sha in shas {
-                input.push_str(sha);
-                input.push('\n');
-            }
-            stdin.write_all(input.as_bytes()).map_err(failed)?;
+        command.args(["cat-file", "--batch-check=%(objectname)"]);
+        let mut input = String::new();
+        for sha in shas {
+            input.push_str(sha);
+            input.push('\n');
         }
-        let output = child.wait_with_output().map_err(failed)?;
+        let output = run_within(&mut command, Some(input.as_bytes()), self.limit)?;
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| line.strip_suffix(" missing"))
@@ -917,31 +966,16 @@ impl Store {
     /// store's own. Returns the new pack's name (`pack-<hash>`).
     fn copy_in(&self, shas: &[String]) -> Result<String, AppError> {
         let mut pack = self.shadow();
-        pack.args(["pack-objects", "--stdout", "-q"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = pack.spawn().map_err(failed)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let mut input = String::new();
-            for sha in shas {
-                input.push_str(sha);
-                input.push('\n');
-            }
-            stdin.write_all(input.as_bytes()).map_err(failed)?;
+        pack.args(["pack-objects", "--stdout", "-q"]);
+        let mut input = String::new();
+        for sha in shas {
+            input.push_str(sha);
+            input.push('\n');
         }
-        let packed = stdout_of(child.wait_with_output().map_err(failed)?)?;
+        let packed = stdout_of(run_within(&mut pack, Some(input.as_bytes()), self.limit)?)?;
         let mut index = self.shadow_local();
-        index
-            .args(["index-pack", "--stdin", &format!("--keep={RESCUE_KEEP}")])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = index.spawn().map_err(failed)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(&packed).map_err(failed)?;
-        }
-        let out = stdout_of(child.wait_with_output().map_err(failed)?)?;
+        index.args(["index-pack", "--stdin", &format!("--keep={RESCUE_KEEP}")]);
+        let out = stdout_of(run_within(&mut index, Some(&packed), self.limit)?)?;
         // `keep\t<hash>` (or `pack\t<hash>` when it was there already).
         let hash = String::from_utf8_lossy(&out)
             .split_whitespace()
@@ -977,9 +1011,9 @@ impl Store {
         let mut kept = BTreeSet::new();
         for keep in &keeps {
             let mut show = self.shadow_local();
-            show.args(["show-index"])
-                .stdin(std::fs::File::open(keep.with_extension("idx")).map_err(failed)?);
-            let out = stdout_of(run(&mut show)?)?;
+            show.args(["show-index"]);
+            let idx = std::fs::read(keep.with_extension("idx")).map_err(failed)?;
+            let out = stdout_of(run_within(&mut show, Some(&idx), self.limit)?)?;
             for line in String::from_utf8_lossy(&out).lines() {
                 if let Some(sha) = line.split_whitespace().nth(1) {
                     kept.insert(sha.to_string());

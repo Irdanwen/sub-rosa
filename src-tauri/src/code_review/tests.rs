@@ -313,6 +313,18 @@ fn a_filter_planted_in_a_submodule_never_runs() {
     );
 }
 
+/// A file of the folder that is a link to a secret outside it is never
+/// read for the review.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_secret_outside_is_never_read() {
+    let bench = bench();
+    let secret = bench.folder.parent().unwrap().join(".netrc");
+    std::fs::write(&secret, "machine x password hunter2\n").unwrap();
+    std::os::unix::fs::symlink(&secret, bench.folder.join("leak")).unwrap();
+    assert_eq!(super::tree::read_current(&bench.folder, "leak"), None);
+}
+
 #[test]
 fn binary_and_oversized_files_are_listed_but_not_diffed() {
     let bench = bench();

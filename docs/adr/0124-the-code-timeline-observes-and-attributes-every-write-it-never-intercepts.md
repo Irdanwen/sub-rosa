@@ -153,12 +153,12 @@ middleware wraps each execution, agent-loop tools included, so it can.
   unacceptable for the chat: a tool should never wait on the app's
   bookkeeping.
 
-## Addendum 2026-10-24: what three independent audits found, and the rules since
+## Addendum 2026-10-24: what independent audits found, and the rules since
 
-Three audits of the first implementation, and a security review, found the
-defects these rules close. The decisions above stand; these rules sharpen
-them (this addendum was revised before the branch merged, after each
-audit).
+Independent audits of the first implementation, and a security review,
+found the defects these rules close. The decisions above stand; these rules
+sharpen them (this addendum was revised before the branch merged, after
+each audit).
 
 1. **A rewind keeps every change it is not sure of.** Decision 3's own
    consequence (a write the person makes while a background process lives is
@@ -203,7 +203,11 @@ audit).
    0600 stays 0600); a rewind takes only the execute bit from the tree, set
    or cleared from the mode in place; a new file is 0666, or 0777 when the
    tree says executable, less the umask; the legacy revert keeps the mode in
-   place. A temporary's name is cut to stay within 255 bytes.
+   place. A temporary's name is cut to stay within 255 bytes; it is created
+   at its final mode before a byte is written; setuid, setgid and sticky
+   bits are never carried over. git records only the execute bit, so a file
+   deleted and then restored by a rewind is born again at the default mode
+   (0666 or 0777 less the umask), not at the mode it had.
 4. **No call holds the timeline.** The plugin always sends a call's end
    once it sent its beginning, and the end of every turn it sees
    (`POST /turn/end`, from `post_llm_call`, which the runtime sends only for
@@ -235,8 +239,28 @@ audit).
    lets it go only once a turn has ended and the runtime has said nothing
    for ten minutes (no beginning, end or turn end); a stale call is ended by
    that check. An open chat costs no watcher and holds no lock.
-7. **Git on the person's repository runs nothing it configures.** Every
-   command aimed at it (`code::repo_git`) overrides each setting that starts
+7. **No git the app or the CLI runs outside the jail runs anything a
+   repository configures.** This holds for every such command, the shadow
+   store's included (decision 2's "git runs without the person's global or
+   system configuration" is enforced by the same factory). There is one
+   factory (`code::repo_git`: `command`, `isolated`, `bare` for the store's
+   own folder): system and global configuration ignored (the person's
+   global ignore file is read apart, rule 8), and every command killed,
+   with its whole process group, past its limit (30 seconds; ten minutes for
+   a store's `gc`), so a FIFO planted where git reads (a `.gitignore`, a
+   `.gitattributes`) fails a snapshot instead of holding it and the store's
+   lock for ever; what such a failed beginning was followed by is
+   uncertain, never by hand. A repository nested in the folder is opaque:
+   `add` would go into one whose gitlink sits in the index and run what its
+   own configuration names, and no configuration stops it, so the store
+   drops every gitlink from its index before and after each `add`; a nested
+   repository is in no tree, never restored into, and named in the rewind's
+   report (`nestedRepositories`). Files of the person's repository the app
+   reads (an index, an `info/exclude`), and files of the folder it reads for
+   the review or for the council's evidence, are read without following a
+   link (on the way or at the name) and without waiting on a FIFO: a link to
+   a key outside never brings the key into a store the jail can read, nor
+   to the reviewing models. Every command aimed at the person's repository overrides each setting that starts
    a program (`core.fsmonitor`, hooks, `core.sshCommand`, transports) in the
    command's own scope, through `GIT_CONFIG_COUNT` and its numbered key and
    value variables. Overriding filter drivers by name leaves a race (a
@@ -264,7 +288,11 @@ audit).
    or waiting on a FIFO. A file routed to a filter driver is not put back by
    the legacy review.
 8. **The person's global ignore file applies** to the store, read once.
-9. **One ceiling over the stores that may be pruned.** A maintenance pass
+9. **The stores are never the agent's to write.** The CLI refuses a
+   `--data-dir` under a write root of the jail (`/tmp`, `$TMPDIR`), and its
+   profile denies writing `code-timeline/` and `code-git-views/` by name,
+   after every grant, as it does the app's runtime.
+10. **One ceiling over the stores that may be pruned.** A maintenance pass
    runs when a run starts and ends, in the app and in the CLI alike; while
    the stores it may prune weigh more than 2 GiB together it drops the
    oldest run's steps wherever they are, never a run a process follows or
@@ -273,12 +301,12 @@ audit).
    only packed: neither is pruned nor counted. The pass holds one store's
    lock at a time, for that store's own work. The app's
    `code_timeline_store_size` command says what the stores weigh.
-10. **Borrowed content is copied in.** The repository's objects are lent per
+11. **Borrowed content is copied in.** The repository's objects are lent per
     command (`GIT_ALTERNATE_OBJECT_DIRECTORIES`), so the store can tell what
     it holds itself; at step 0 and at every step, a blob of a changed file
     the store only borrows is copied into a kept pack of its own. A file
     whose content is gone anyway is reported (`gone`).
-11. **The token never travels in an environment.** For each agent runtime
+12. **The token never travels in an environment.** For each agent runtime
     it spawns (`hermes dashboard`, the process that runs tools), the app
     writes a file of its own, owner only, under the runtime's home: the
     address and a token issued for that spawn. The environment carries only
@@ -294,7 +322,7 @@ audit).
     there is replaced by a real folder). What the plugin read survives a
     reload of the plugins (`discover_and_load(force=True)`): it is kept in a
     private module outside the reloaded one.
-12. **Every tool is framed but the ones that cannot write**, an explicit
+13. **Every tool is framed but the ones that cannot write**, an explicit
     list verified in the pinned runtime's source (`read_file`,
     `search_files`, `session_search`, `clarify`, `todo`, `memory`,
     `skills_list`, `skill_view`, `read_terminal`, `web_search`,
@@ -311,7 +339,7 @@ audit).
     this repository's own working tree (3,871 tracked files, its ignored
     `node_modules` beside them); a beginning alone 33 and 59 ms; an
     unframed call nothing.
-13. **The recomputed strategy is the runtime's**, read the way the runtime
+14. **The recomputed strategy is the runtime's**, read the way the runtime
     reads and, for a V4A patch, validated and applied in its order, the
     context-hint fallback included. A test compares the two on a corpus, against the installed pinned runtime when
     there is one and always against the files of the pinned source vendored
@@ -319,6 +347,6 @@ audit).
     sha256 of each file checked against the installed runtime, the commit
     checked against the one the app pins), so it runs in CI, on Python 3.12
     (`actions/setup-python`; below 3.10 the test fails, it never skips).
-14. **Windows.** A process is alive while its handle's exit code is
+15. **Windows.** A process is alive while its handle's exit code is
     `STILL_ACTIVE`; a background process whose pid is unknown counts as
     alive for thirty minutes, not for the rest of the run.

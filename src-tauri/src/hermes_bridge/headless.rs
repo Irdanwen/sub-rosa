@@ -417,7 +417,41 @@ fn cli_sandbox_profile(
         "(deny file-write* (subpath {}))\n",
         super::sbpl_quote(&runtime.to_string_lossy())
     ));
+    // The step timeline's stores and git's views of the repository run git
+    // outside the jail with the configuration they hold: never written by
+    // the agent, even when a temporary root spans the data folder.
+    if let Some(data) = runtime.parent() {
+        profile.push_str(";; The code timeline's stores and git views: never written.\n");
+        profile.push_str("(deny file-write*\n");
+        for name in ["code-timeline", "code-git-views"] {
+            profile.push_str(&format!(
+                "  (subpath {})\n",
+                super::sbpl_quote(&data.join(name).to_string_lossy())
+            ));
+        }
+        profile.push_str(")\n");
+    }
     profile
+}
+
+/// The write root of the jail a data folder lies under, if any (a
+/// `--data-dir` under `/tmp` or `$TMPDIR`): the CLI refuses it, since the
+/// timeline's stores would then be the agent's to rewrite.
+#[cfg(target_os = "macos")]
+pub(crate) fn data_dir_jail_root(data_dir: &Path) -> Option<PathBuf> {
+    let data = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    super::sandbox_write_roots(
+        &data.join(CODE_CLI_DIR).join("hermes"),
+        &data.join("hermes-runtime"),
+    )
+    .into_iter()
+    .filter(|root| !root.starts_with(&data))
+    .find(|root| data.starts_with(root))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn data_dir_jail_root(_data_dir: &Path) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -763,6 +797,29 @@ mod tests {
             try_write(false, &scratch),
             "plan run could not write its home"
         );
+        // The timeline's stores and git's views, even under $TMPDIR, never.
+        for name in ["code-timeline", "code-git-views"] {
+            let dir = data.path().canonicalize().unwrap().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(
+                !try_write(true, &dir.join("config")),
+                "a code run wrote {name}"
+            );
+        }
+    }
+
+    /// A data folder under a write root of the jail (`/tmp`, `$TMPDIR`) is
+    /// refused by the CLI; one elsewhere is not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_data_folder_under_a_jail_root_is_named() {
+        let under = tempfile::tempdir().unwrap();
+        assert!(data_dir_jail_root(under.path()).is_some());
+        let elsewhere = tempfile::Builder::new()
+            .prefix("data-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        assert_eq!(data_dir_jail_root(elsewhere.path()), None);
     }
 
     #[test]

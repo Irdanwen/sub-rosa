@@ -192,6 +192,10 @@ pub struct RewindReport {
     /// (a rewind of a run read back from its rows): its processes are not
     /// known there, which is not the same as none being alive.
     pub background_alive: Option<bool>,
+    /// Repositories nested in the folder: opaque to the timeline, nothing
+    /// inside them is recorded or restored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_repositories: Vec<String>,
 }
 
 /// Why a rewind keeps a file instead of undoing it.
@@ -945,6 +949,7 @@ impl RunTimeline {
         let mut report = RewindReport {
             to,
             background_alive: self.is_followed().then(|| self.background_alive()),
+            nested_repositories: self.store.nested(),
             ..RewindReport::default()
         };
         // Each file goes back to the target, or to the last version the

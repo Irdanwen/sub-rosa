@@ -65,7 +65,9 @@ impl Mode {
     /// The mode for a file whose current mode is `current` (`None`: new).
     #[must_use]
     pub fn resolve(self, current: Option<u32>) -> Option<u32> {
-        let current = current?;
+        // Permission bits only: setuid, setgid and sticky are never carried
+        // over to a file the app writes.
+        let current = current? & 0o777;
         Some(match self {
             Self::Keep => current,
             Self::Executable(true) if current & 0o111 == 0 => current | ((current & 0o444) >> 2),
@@ -328,6 +330,11 @@ mod unix {
         pub fn write_file(&self, name: &str, bytes: &[u8], mode: Mode) -> Result<(), Refusal> {
             self.put(name, |parent, last, temporary| {
                 let current = file_mode_at(parent, last);
+                let target = mode.resolve(current);
+                // Created at its final mode before a byte is written (a
+                // `.env` at 0600 is never readable by others, even for an
+                // instant); a new file's mode is left to the umask.
+                let create = target.unwrap_or_else(|| mode.create());
                 // SAFETY: openat creating a new file under a name nobody
                 // else has (O_EXCL), never through a link (O_NOFOLLOW); the
                 // kernel applies the umask to the mode.
@@ -340,7 +347,7 @@ mod unix {
                             | libc::O_EXCL
                             | libc::O_NOFOLLOW
                             | libc::O_CLOEXEC,
-                        libc::c_uint::from(u16::try_from(mode.create()).unwrap_or(0o666)),
+                        libc::c_uint::from(u16::try_from(create).unwrap_or(0o600)),
                     )
                 };
                 if fd < 0 {
@@ -348,16 +355,46 @@ mod unix {
                 }
                 // SAFETY: fd is a fresh descriptor nobody else owns.
                 let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-                file.write_all(bytes)?;
-                if let Some(exact) = mode.resolve(current) {
+                // The umask may have taken bits the file had: put them back
+                // before writing.
+                if let Some(exact) = target {
                     let exact = libc::mode_t::try_from(exact).unwrap_or(0o644);
                     // SAFETY: fchmod on the descriptor of the file just made.
                     if unsafe { libc::fchmod(file.as_raw_fd(), exact) } != 0 {
                         return Err(last_error());
                     }
                 }
+                file.write_all(bytes)?;
                 Ok(())
             })
+        }
+
+        /// The bytes of the regular file at `name` (at most `max`), read
+        /// without following a link on the way or at it, and without
+        /// waiting on a FIFO: `None` for anything else.
+        pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {
+            use std::io::Read as _;
+            let walked = self.walk(name, false).ok()??;
+            // SAFETY: openat on a descriptor we own, never through a link,
+            // never blocking on a FIFO.
+            let fd = unsafe {
+                libc::openat(
+                    walked.parent.as_raw_fd(),
+                    walked.last.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return None;
+            }
+            // SAFETY: fd is a fresh descriptor nobody else owns.
+            let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            file.take(max).read_to_end(&mut bytes).ok()?;
+            Some(bytes)
         }
 
         /// Puts a symbolic link to `target` at `name`.
@@ -617,6 +654,21 @@ mod portable {
             Ok(())
         }
 
+        pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {
+            use std::io::Read as _;
+            let path = self.place(name, false).ok()??;
+            if kind_of(&path) != Kind::File {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            File::open(path)
+                .ok()?
+                .take(max)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            Some(bytes)
+        }
+
         pub fn write_link(&self, name: &str, target: &OsStr) -> Result<(), Refusal> {
             // No links to make here: the target's text is written instead,
             // as git does without symlink support.
@@ -730,6 +782,16 @@ mod tests {
         root.write_file("run.sh", b"w\n", Mode::Executable(true))
             .unwrap();
         assert_eq!(mode("run.sh"), 0o750);
+        // setuid, setgid and sticky never carry over.
+        // (the sticky bit, which a person may set and a write does not clear)
+        std::fs::set_permissions(
+            folder.join("run.sh"),
+            std::fs::Permissions::from_mode(0o1755),
+        )
+        .unwrap();
+        assert_eq!(mode("run.sh"), 0o1755);
+        root.write_file("run.sh", b"s\n", Mode::Keep).unwrap();
+        assert_eq!(mode("run.sh"), 0o755);
         // New files follow the umask, never a fixed mode.
         root.write_file("new.txt", b"n\n", Mode::Keep).unwrap();
         root.write_file("new.sh", b"n\n", Mode::Executable(true))
