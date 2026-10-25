@@ -25,7 +25,7 @@ fn soon() -> Deadline {
 }
 
 /// A code run of `folder`, followed for `session`.
-fn run_with_apply(folder: &Path, store: &Path, session: &str, _unused: bool) -> Arc<RunTimeline> {
+fn run_with_apply(folder: &Path, store: &Path, session: &str) -> Arc<RunTimeline> {
     followed_run(folder, store, session)
 }
 
@@ -310,7 +310,7 @@ fn a_rewrite_is_previewed_then_applied_only_inside_its_step() {
     assert_eq!(refused.code, "code_structure_not_followed");
     // A run with no apply call open: refused too.
     let store = tempfile::tempdir().unwrap();
-    let idle = run_with_apply(&root, store.path(), "session-apply-idle", false);
+    let idle = run_with_apply(&root, store.path(), "session-apply-idle");
     let refused = search::apply(&open(&root), &id).unwrap_err();
     assert_eq!(refused.code, "code_structure_not_followed");
     unregister("session-apply-idle");
@@ -322,7 +322,7 @@ fn a_rewrite_is_previewed_then_applied_only_inside_its_step() {
         "code_structure_unknown_rewrite"
     );
     let store = tempfile::tempdir().unwrap();
-    let run = run_with_apply(&root, store.path(), "session-apply-open", true);
+    let run = run_with_apply(&root, store.path(), "session-apply-open");
     let applied = apply_in(&run, &root, &id).unwrap();
     assert_eq!(applied["files"], json!(["src/a.ts", "src/b.tsx"]));
     let after = std::fs::read_to_string(root.join("src/a.ts")).unwrap();
@@ -357,7 +357,7 @@ fn a_rewrite_is_previewed_then_applied_only_inside_its_step() {
 fn a_rewrite_is_refused_when_a_file_changed_or_would_stop_parsing() {
     let (_dir, root) = folder();
     let store = tempfile::tempdir().unwrap();
-    let run = run_with_apply(&root, store.path(), "session-apply-stale", true);
+    let run = run_with_apply(&root, store.path(), "session-apply-stale");
     put(&root, "m.rs", "fn main() {\n    let a = foo(1);\n}\n");
     let preview =
         search::rewrite(&open(&root), "foo($A)", "bar($A)", "rust", None, soon()).unwrap();
@@ -397,7 +397,7 @@ fn a_rewrite_is_refused_when_a_file_changed_or_would_stop_parsing() {
 fn a_rewrite_that_fails_halfway_leaves_nothing_written() {
     let (_dir, root) = folder();
     let store = tempfile::tempdir().unwrap();
-    let run = run_with_apply(&root, store.path(), "session-apply-half", true);
+    let run = run_with_apply(&root, store.path(), "session-apply-half");
     put(&root, "a/one.rs", "fn one() { foo(1); }\n");
     put(&root, "b/two.rs", "fn two() { foo(2); }\n");
     put(&root, "c/three.rs", "fn three() { foo(3); }\n");
@@ -500,7 +500,7 @@ fn a_folder_swapped_for_a_link_is_never_followed() {
     put(&root, "sub/inside.rs", "fn inside() { foo(1); }\n");
     put(&root, "top.rs", "fn top() { foo(2); }\n");
     let store = tempfile::tempdir().unwrap();
-    let run = run_with_apply(&root, store.path(), "session-apply-race", true);
+    let run = run_with_apply(&root, store.path(), "session-apply-race");
     let stop = Arc::new(AtomicBool::new(false));
     let swapper = {
         let (root, outside, stop) = (root.clone(), outside.clone(), stop.clone());
@@ -732,7 +732,7 @@ fn a_ticket_buys_a_token_bound_to_its_folder_and_the_last_claim_wins() {
     let ticket = super::issue_ticket(&folder_a);
     let claim = || {
         post(
-            service.port,
+            service.tools_port,
             "/structure/claim",
             None,
             &json!({"ticket": ticket}),
@@ -744,7 +744,7 @@ fn a_ticket_buys_a_token_bound_to_its_folder_and_the_last_claim_wins() {
     assert_ne!(first, ticket);
     let find = |token: &str, name: &str| {
         post(
-            service.port,
+            service.tools_port,
             "/structure/find_symbol",
             Some(token),
             &json!({"name": name}),
@@ -766,7 +766,7 @@ fn a_ticket_buys_a_token_bound_to_its_folder_and_the_last_claim_wins() {
     assert_eq!(find(&ticket, "in_a").0, 401);
     // An unknown ticket buys nothing.
     let (status, _) = post(
-        service.port,
+        service.tools_port,
         "/structure/claim",
         None,
         &json!({"ticket": "nope"}),
@@ -811,7 +811,7 @@ fn an_apply_is_bound_to_the_call_that_asked_for_it() {
     put(&root, "b.rs", "fn in_b() {}\n");
     let token = |ticket: String| {
         post(
-            service.port,
+            service.tools_port,
             "/structure/claim",
             None,
             &json!({"ticket": ticket}),
@@ -830,7 +830,7 @@ fn an_apply_is_bound_to_the_call_that_asked_for_it() {
     let run_b = followed_run(&root, store_b.path(), "session-run-b");
     let preview = |token: &str, from: &str, to: &str| {
         post(
-            service.port,
+            service.tools_port,
             "/structure/rewrite",
             Some(token),
             &json!({"pattern": format!("fn {from}() {{}}"), "rewrite": format!("fn {to}() {{}}"), "language": "rust"}),
@@ -853,7 +853,7 @@ fn an_apply_is_bound_to_the_call_that_asked_for_it() {
     };
     let apply = |token: &str, id: &str| {
         post(
-            service.port,
+            service.tools_port,
             "/structure/rewrite/apply",
             Some(token),
             &json!({"id": id}),
@@ -983,7 +983,7 @@ fn the_mcp_server_claims_its_folder_and_relays_every_tool() {
     let scripts = tempfile::tempdir().unwrap();
     let script = mcp::write_script(scripts.path()).unwrap();
     let ticket = super::issue_ticket(&root);
-    let mut server = mcp_server(&script, &service.url(), &ticket, &root);
+    let mut server = mcp_server(&script, &service.tools_url(), &ticket, &root);
     let call = |id: u32, name: &str, arguments: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
     let replies = rpc(
         &mut server,
@@ -1042,7 +1042,7 @@ fn the_mcp_server_claims_its_folder_and_relays_every_tool() {
 
     // The runtime starts its server again: the same ticket claims again,
     // and the new server has its tools and answers.
-    let mut second = mcp_server(&script, &service.url(), &ticket, &root);
+    let mut second = mcp_server(&script, &service.tools_url(), &ticket, &root);
     let replies = rpc(
         &mut second,
         &[

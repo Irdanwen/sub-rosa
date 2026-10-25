@@ -167,7 +167,11 @@ crlf = plugin.edits_of('patch', {'path': 'crlf.rs', 'old_string': '    1\n}', 'n
 blob = plugin.edits_of('patch', {'mode': 'patch', 'patch': '*** Begin Patch\n*** Add File: blob.rs\n+fn x( {}\n*** End Patch\n'})
 started = time.monotonic()
 answer = plugin._veto(tool_name='write_file', args={'path': 'crlf.rs', 'content': 'fn a( {'}, session_id='s')
-print(json.dumps({'crlf': crlf[0][2], 'blob': blob, 'answer': answer, 'waited': time.monotonic() - started}))
+waited = time.monotonic() - started
+plugin.BEGIN_TIMEOUT_S = 0.5
+plugin.END_TIMEOUT_S = 0.5
+apply = plugin._execution(tool_name=plugin.APPLY_TOOL, args={'id': 'rw_x'}, next_call=lambda a: 'ran', session_id='s', tool_call_id='c-apply')
+print(json.dumps({'crlf': crlf[0][2], 'blob': blob, 'answer': answer, 'waited': waited, 'apply': apply}))
 "#;
     let output = Command::new("python3")
         .arg("-c")
@@ -194,6 +198,12 @@ print(json.dumps({'crlf': crlf[0][2], 'blob': blob, 'answer': answer, 'waited': 
     // A service that does not answer lets the edit through, in time.
     assert_eq!(out["answer"], Value::Null);
     assert!(out["waited"].as_f64().unwrap() < 3.0, "{out}");
+    // An apply whose step could not be opened is not run, and says why.
+    let apply = out["apply"].as_str().unwrap();
+    assert!(
+        apply.contains("did not answer the start of this step"),
+        "{apply}"
+    );
     assert!(String::from_utf8_lossy(&output.stderr).contains("the edit is not checked"));
 }
 
@@ -308,6 +318,23 @@ fn typescript_type_queries_of_an_import_parse() {
     ] {
         assert!(first_error(Lang::TypeScript, broken).is_some(), "{broken}");
     }
+    // A `typeof import("x")` that is text, not code, masks nothing.
+    let in_a_string = "const s = \"typeof import(\"x\")\";\n";
+    assert!(first_error(Lang::TypeScript, in_a_string).is_some());
+    assert!(super::parse::verdict("src/s.ts", Some("const s = 1;\n"), in_a_string).veto);
+    // An error elsewhere in a file that also has the grammar's gap is the
+    // error reported, positioned on the real text (a path that is not
+    // ASCII before it on the line).
+    let both = "const a = await original<typeof import(\"./é€\")>(); const b = ;\n";
+    let ascii = "const a = await original<typeof import(\"./ab\")>(); const b = ;\n";
+    let error = first_error(Lang::TypeScript, both).unwrap();
+    let same = first_error(Lang::TypeScript, ascii).unwrap();
+    assert_eq!(
+        (error.line, error.column),
+        (same.line, same.column),
+        "{error:?}"
+    );
+    assert!(error.excerpt.contains("é€"), "{}", error.excerpt);
     // And the veto refuses such an edit of a file that parsed.
     let before = "const a = await original<typeof import(\"x\")>();\n";
     let after = "const a = await original<typeof import(\"x\" +)>();\n";

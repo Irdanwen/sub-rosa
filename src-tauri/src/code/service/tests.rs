@@ -753,8 +753,8 @@ fn a_childs_turn_end_does_not_end_the_runs_turn() {
 #[test]
 fn a_body_is_read_only_once_the_token_is_checked() {
     let service = ensure_started().unwrap();
-    let answer = |head: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", service.port)).unwrap();
+    let answer_at = |port: u16, head: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(3)))
             .unwrap();
@@ -763,21 +763,20 @@ fn a_body_is_read_only_once_the_token_is_checked() {
         let _ = stream.read_to_string(&mut response);
         response
     };
+    let answer = |head: &str| answer_at(service.port, head);
     let unauthorized = answer("POST /step/begin HTTP/1.1\r\ncontent-length: 4000000\r\n\r\n");
     assert!(unauthorized.starts_with("HTTP/1.1 401"), "{unauthorized:?}");
     let structural = answer("POST /structure/search HTTP/1.1\r\nauthorization: Bearer nope\r\ncontent-length: 4000000\r\n\r\n");
     assert!(structural.starts_with("HTTP/1.1 401"), "{structural:?}");
-    let claim = answer("POST /structure/claim HTTP/1.1\r\ncontent-length: 100000\r\n\r\n");
+    let claim = answer_at(
+        service.tools_port,
+        "POST /structure/claim HTTP/1.1\r\ncontent-length: 100000\r\n\r\n",
+    );
     assert!(claim.starts_with("HTTP/1.1 413"), "{claim:?}");
 }
 
-/// Places are taken by who a request says it is, once its headers are in:
-/// thirty-two connections that say nothing and sixteen ticket claims that
-/// never send their body hold no place of the plugin's, whose beginning of
-/// a step is answered at once; a seventeenth claim waits for a place.
-#[test]
-fn the_plugin_keeps_its_places_whatever_else_connects() {
-    use std::time::{Duration, Instant};
+/// One of the service's two doors, on a listener of its own, in a thread.
+fn door(door: super::Door) -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -786,35 +785,19 @@ fn the_plugin_keeps_its_places_whatever_else_connects() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(super::serve(listener, Arc::new("bench-token".to_string())));
+            .block_on(super::serve(
+                listener,
+                Arc::new("bench-token".to_string()),
+                door,
+            ));
     });
-    let connect = || std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let _silent: Vec<_> = (0..32).map(|_| connect()).collect();
-    let claim = "POST /structure/claim HTTP/1.1\r\ncontent-length: 100\r\n\r\n";
-    let _claims: Vec<_> = (0..super::MAX_CONNECTIONS)
-        .map(|_| {
-            let mut stream = connect();
-            stream.write_all(claim.as_bytes()).unwrap();
-            stream
-        })
-        .collect();
-    std::thread::sleep(Duration::from_millis(300));
-    // One claim more: no place, no answer yet.
-    let mut waiting = connect();
-    waiting
-        .write_all(b"POST /structure/claim HTTP/1.1\r\ncontent-length: 2\r\n\r\n{}")
-        .unwrap();
-    waiting
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .unwrap();
-    let mut first = [0u8; 16];
-    assert!(
-        waiting.read(&mut first).is_err(),
-        "a seventeenth claim got a place"
-    );
-    // The plugin: answered at once.
-    let started = Instant::now();
-    let mut plugin = connect();
+    port
+}
+
+/// A plugin's request: the end of a turn, with the service's token.
+fn plugin_request(port: u16) -> (String, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let mut plugin = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     let body = r#"{"session_id":"nobody"}"#;
     plugin
         .write_all(
@@ -826,14 +809,234 @@ fn the_plugin_keeps_its_places_whatever_else_connects() {
         )
         .unwrap();
     plugin
-        .set_read_timeout(Some(Duration::from_secs(1)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .unwrap();
     let mut response = String::new();
-    plugin.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+    let _ = plugin.read_to_string(&mut response);
+    (response, started.elapsed())
+}
+
+/// The descriptors this process holds.
+fn open_descriptors() -> usize {
+    std::fs::read_dir("/dev/fd")
+        .map(|dir| dir.count())
+        .unwrap_or(0)
+}
+
+/// Two thousand connections that say nothing, on the structural tools'
+/// port: the plugins' port answers within a second, and the process holds
+/// no more than the tools' bound of them (the rest wait in the kernel).
+/// Run alone in a child process, so other tests' descriptors do not count.
+#[cfg(unix)]
+#[test]
+fn a_flood_of_the_tools_port_never_delays_a_plugin() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "code::service::tests::under_a_flood_of_the_tools_port",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("SUBROSA_FLOOD_CHILD", "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
     assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
+        output.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Run by [`a_flood_of_the_tools_port_never_delays_a_plugin`].
+#[cfg(unix)]
+#[test]
+#[ignore = "run in a child process"]
+fn under_a_flood_of_the_tools_port() {
+    if std::env::var_os("SUBROSA_FLOOD_CHILD").is_none()
+        || !crate::test_python::python3_available("the flood test")
+    {
+        return;
+    }
+    let plugins = door(super::Door::Plugins);
+    let tools = door(super::Door::Tools);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let before = open_descriptors();
+    let flood = r#"import resource, socket, sys, time
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
+held = []
+for _ in range(2000):
+    s = socket.socket()
+    s.setblocking(False)
+    try:
+        s.connect(("127.0.0.1", int(sys.argv[1])))
+    except (BlockingIOError, OSError):
+        pass
+    held.append(s)
+print("flooding", flush=True)
+time.sleep(4)
+"#;
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg(flood)
+        .arg(tools.to_string())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = [0u8; 9];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut line)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (response, took) = plugin_request(plugins);
+    let during = open_descriptors();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    assert!(
+        during <= before + super::MAX_CONNECTIONS + 8,
+        "{before} descriptors before the flood, {during} during it"
+    );
+}
+
+/// Claims that never send their body take the claims' own places, never
+/// the structural tools': a folder token's request is answered at once.
+#[test]
+fn silent_claims_never_block_the_structural_tools() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    std::fs::write(folder.join("a.rs"), "fn a() {}\n").unwrap();
+    let ticket = crate::code::structure::issue_ticket(&folder);
+    let (_, claimed) = request(
+        service.tools_port,
+        "POST /structure/claim HTTP/1.1",
+        &format!(r#"{{"ticket":"{ticket}"}}"#),
+    );
+    let token = claimed["token"].as_str().unwrap().to_string();
+    let tools = door(super::Door::Tools);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // As many claims as the port holds connections: without a pool of
+    // their own, they would hold every place.
+    let _silent: Vec<_> = (0..super::MAX_CONNECTIONS)
+        .map(|_| {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", tools)).unwrap();
+            stream
+                .write_all(b"POST /structure/claim HTTP/1.1\r\ncontent-length: 100\r\n\r\n")
+                .unwrap();
+            stream
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", tools)).unwrap();
+    let body = r#"{"name":"a"}"#;
+    stream
+        .write_all(
+            format!(
+                "POST /structure/find_symbol HTTP/1.1\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+/// Each plugin token is tied to its spawn's folder: runtime B's plugin
+/// cannot open a step in the run runtime A serves.
+#[test]
+fn a_plugin_opens_steps_only_in_the_run_of_its_own_runtime() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (folder_a, folder_b) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&folder_a).unwrap();
+    std::fs::create_dir_all(&folder_b).unwrap();
+    let spawn = |folder: &Path, home: &str| {
+        std::fs::create_dir_all(base.join(home)).unwrap();
+        let coords = super::hand_off(&base.join(home), service).unwrap();
+        super::bind_spawn_folder(&coords, folder);
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
+        value["token"].as_str().unwrap().to_string()
+    };
+    let token_a = spawn(&folder_a, "home-a");
+    let token_b = spawn(&folder_b, "home-b");
+    let run = run_in(&folder_a, &base.join("store"), "run_spawn_a");
+    register("session-spawn-a", run.clone());
+    let begin = |token: &str, call: &str| {
+        post(
+            service.port,
+            "/step/begin",
+            Some(token),
+            "",
+            &format!(r#"{{"session_id":"session-spawn-a","tool_call_id":"{call}","tool_name":"terminal"}}"#),
+        )
+        .1["tracked"]
+            .clone()
+    };
+    assert_eq!(begin(&token_b, "forged"), serde_json::json!(false));
+    assert_eq!(begin(&token_a, "real"), serde_json::json!(true));
+    // Nor end its calls.
+    let end = |token: &str| {
+        post(
+            service.port,
+            "/step/end",
+            Some(token),
+            "",
+            r#"{"session_id":"session-spawn-a","tool_call_id":"real"}"#,
+        )
+        .1["tracked"]
+            .clone()
+    };
+    assert_eq!(end(&token_b), serde_json::json!(false));
+    assert_eq!(end(&token_a), serde_json::json!(true));
+    unregister("session-spawn-a");
+    run.close();
+}
+
+/// A beginning that never reached the app (a flood of the plugins' port by
+/// the agent itself, a timeout): the end still does, and what the call
+/// wrote is a step of that call where every file is uncertain, never a
+/// change by hand.
+#[test]
+fn a_lost_beginning_leaves_the_calls_writes_uncertain_never_by_hand() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("p");
+    std::fs::create_dir_all(&folder).unwrap();
+    let run = run_in(&folder, &base.join("store"), "run_lost_begin");
+    register("session-lost-begin", run.clone());
+    std::fs::write(folder.join("written.txt"), "by the call\n").unwrap();
+    let (_, ended) = post(
+        service.port,
+        "/step/end",
+        Some(&service.token),
+        "",
+        r#"{"session_id":"session-lost-begin","tool_call_id":"never-begun","tool_name":"write_file"}"#,
+    );
+    let n = ended["step"].as_u64().unwrap();
+    let step = run
+        .steps()
+        .into_iter()
+        .find(|s| u64::from(s.n) == n)
+        .unwrap();
+    assert_eq!(step.attribution, Attribution::Tool);
+    assert_eq!(step.uncertain, vec!["written.txt"]);
+    unregister("session-lost-begin");
+    run.close();
 }

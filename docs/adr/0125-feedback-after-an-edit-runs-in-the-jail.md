@@ -256,7 +256,8 @@ formatter and `run_checks` come with their own lot). Code in
    read nothing the jail does not let a runtime read already (reads are open
    in the jail, credential files are refused by the service too), and write
    only inside the open step of a `structural_rewrite_apply` call that asked
-   for that very rewrite (point 6): a claim alone writes nothing.
+   for that very rewrite, opened by the plugin of the run's own runtime
+   (point 6): a claim alone writes nothing.
 5. **Every byte the service reads or writes in the folder goes through
    descriptors** (`walk::Folder` over `code::confined`, since it runs
    outside the jail in a folder the agent can rewrite at any moment): the
@@ -283,13 +284,25 @@ formatter and `run_checks` come with their own lot). Code in
    that cannot be opened or read (a link swapped in, too many files open)
    marks the answer `truncated`, never skipped in silence; and the app and
    the CLI raise their soft limit on open files to 10,240 (or the hard
-   limit) at start, desktop only. **The service's places:** a connection
-   has 2 s to send its headers (128 at once); its token is checked on them,
-   before any body is read (4 MiB with a token, 4 KiB for a ticket's claim,
-   none otherwise); only then does it take a place: 8 kept for the runtime
-   plugins' tokens (a step's beginning and end, a turn's end, the veto),
-   which a folder token or a request without a token can never take, and
-   16 shared by the structural tools and the claims.
+   limit) at start, desktop only. **Two ports, each bounded from `accept`
+   on:** the runtime plugins' port (their tokens only: a step's beginning
+   and end, a turn's end, the veto; 16 connections) and the structural
+   tools' port (folder tokens and ticket claims; 24 connections, of which 4
+   at most for claims, a claim beyond them answered 503 at once and tried
+   again by the MCP server). A place is taken before `accept`, so a
+   connection past the bound waits in the kernel's backlog and the process
+   holds no descriptor for it; a connection has 2 s from `accept` to send
+   its headers; its token is checked on them, before any body is read
+   (4 MiB with a token, 4 KiB for a claim). A flood of the tools' port
+   (measured: 2,000 silent connections) never delays a plugin, which keeps
+   its own port. **A limit, said:** the agent can flood the plugins' port
+   itself, from a command it runs; a beginning that then does not reach the
+   app makes its call's writes a step of that call where every file is
+   uncertain (the end still arrives: tested), and if the end is lost too,
+   the next snapshot attributes the writes to a live background process or,
+   with none, to the person. Either way a rewind keeps them (a change by
+   hand is never undone, an uncertain one only on request); they are never
+   undone wrongly, only described less well.
    **Hard links:** a hard link the jail made in the folder to a file
    outside would hand that file to the service. Under the app's real
    Seatbelt profile the jail cannot make one, neither to a file of the
@@ -306,7 +319,11 @@ formatter and `run_checks` come with their own lot). Code in
    the call that asked for that rewrite**: the plugin frames the call and
    sends, with its beginning, the `id` it found in the call's arguments;
    the service opens a window for that `id` only when the call's session is
-   followed by a code run (`structure::open_apply`), and the apply takes
+   followed by a code run and the beginning carries the token of the
+   runtime spawn that serves the run's folder (each plugin token is tied to
+   its spawn's working folder, `service::bind_spawn_folder`: the window
+   opens only from the plugin of the run's own runtime;
+   `structure::open_apply`), and the apply takes
    that window (it serves once), checks the run follows this folder, and
    writes while the call is open, under that run's lock
    (`RunTimeline::while_call_open`: a rewind, a beginning or an end waits).
@@ -316,12 +333,13 @@ formatter and `run_checks` come with their own lot). Code in
    preview stays), and each rewrite lands in the step of its own call, in
    the run of that call. It is also refused when a file changed since the
    preview, or would stop parsing where it parsed before.
-   **All or nothing, exactly:** every replacement is first written beside
+   **All or nothing, except where said below:** every replacement is first
+   written beside
    its file (a failure there writes nothing, the replacements are removed);
    then every file is read again and compared with the preview (a change
    writes nothing); then the replacements are renamed into place one by
    one, and a rename that fails puts back the files already renamed, each
-   through the same descriptors. What this does not cover, said: an abrupt
+   through the same descriptors. The exceptions: an abrupt
    stop of the app between two renames leaves part of the rewrite applied
    (the call's step shows which files, a rewind undoes them); a file that
    cannot be put back after a failed rename is named in the error; and a

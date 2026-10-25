@@ -3302,7 +3302,7 @@ et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
 | `src-tauri/src/hermes_bridge/builtin_mcp.rs` | l'entrée `subrosa_code` à côté du serveur studio, le script écrit par `write_browser_script`, le test des routines exclut ce serveur | Réappliquer |
 | `src-tauri/src/hermes_bridge/headless.rs` | le CLI écrit le script dans `<data>/code-cli/mcp/` et ajoute l'entrée (`render_code_config` prend l'entrée), test mis à jour | Réappliquer |
 | `src-tauri/src/code/toolchain.rs` | `apply_runtime_env` donne le ticket du dossier (`code::structure::apply_env`) | Réappliquer |
-| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | `handle` lit les en-têtes (2 s), vérifie le jeton (du service, d'un runtime ou d'un dossier), prend alors une place (8 réservées aux plugins, 16 partagées), puis lit le corps (4 Mio avec jeton, 4 Kio pour une réclamation de ticket) et passe les `/structure/*` à `code::structure::route` ; `/step/begin` reçoit `rewrite_id` et ouvre la fenêtre d'application, `/step/end` la ferme | Réappliquer |
+| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | deux ports bornés avant `accept` : celui des plugins (16 connexions, leurs jetons seulement) et celui des outils structurels (24 connexions, dont 4 pour les réclamations, 503 au-delà) ; en-têtes en 2 s depuis `accept`, jeton vérifié avant le corps (4 Mio avec jeton, 4 Kio pour une réclamation) ; chaque jeton de plugin lié au dossier de son lancement (`bind_spawn_folder`) : début, fin et fin de tour acceptés seulement pour un run de ce dossier ; `/step/begin` reçoit `rewrite_id` et ouvre la fenêtre d'application, `/step/end` la ferme | Réappliquer |
 | `src-tauri/src/code/confined.rs` | lecture confinée bornée (`read_file`), sous-dossier et liste par descripteurs (`folder`, `entries`), `mode`, écriture en deux temps (`Stager` qui partage un descripteur par dossier, `Staged::commit`), `raise_open_file_limit` | Réappliquer |
 | `src-tauri/src/code/timeline.rs` | `RunTimeline::while_call_open` (travail sous le verrou du run, seulement tant que cet appel est ouvert) | Réappliquer |
 | `src-tauri/src/lib.rs`, `src-tauri/src/code/cli/mod.rs` | `confined::raise_open_file_limit()` au démarrage (desktop seulement, et le CLI) | Réappliquer |
@@ -3340,9 +3340,12 @@ et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
   au milieu remet les fichiers déjà renommés. Seul un arrêt brutal entre
   deux renommages laisse un état partiel.
 - **Bornes** : 20 s par requête (parcours et parses), une requête qui
-  parcourt à la fois par dossier, 64 Mio d'aperçus gardés au total, places
-  prises après les en-têtes (lus en 2 s), 8 réservées aux plugins et 16
-  partagées, jeton vérifié sur les en-têtes avant le corps. Le parcours
+  parcourt à la fois par dossier, 64 Mio d'aperçus gardés au total ; deux
+  ports, chacun borné avant `accept` (plugins 16, outils 24 dont 4
+  réclamations), en-têtes en 2 s, jeton vérifié avant le corps. Une
+  inondation du port des plugins par l'agent lui-même rend ses écritures
+  incertaines (début perdu), ou « à la main » si la fin se perd aussi :
+  jamais annulées à tort. Le parcours
   garde des noms et rouvre chaque dossier depuis la racine ; une ouverture
   qui échoue marque `truncated`. L'app relève `RLIMIT_NOFILE` au démarrage
   (jusqu'à 10 240).

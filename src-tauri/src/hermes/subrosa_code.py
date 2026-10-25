@@ -741,6 +741,26 @@ def rewrite_id_of(tool_name: str, args: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
+def apply_refusal(tool_name: str, began: Optional[dict]) -> Optional[str]:
+    """Why a `structural_rewrite_apply` call is not run, when its step could
+    not be opened: the app did not answer its beginning in time, or the
+    session is not one a code run follows."""
+    if tool_name != APPLY_TOOL:
+        return None
+    if not isinstance(began, dict):
+        return (
+            "The app did not answer the start of this step in time, so the rewrite "
+            "was not applied (it would not have been recorded or reviewed). Send "
+            "structural_rewrite_apply again with the same id."
+        )
+    if began.get("tracked") is not True:
+        return (
+            "A rewrite is applied only in Code mode, where the step is recorded and "
+            "reviewed. Make the change with patch instead."
+        )
+    return None
+
+
 def digest(args: Any) -> str:
     try:
         text = json.dumps(args, sort_keys=True, default=str, ensure_ascii=False)
@@ -797,7 +817,7 @@ def _execution(
             strategy = strategy_of(name, args)
         except Exception:  # noqa: BLE001 - a strategy is a nicety
             strategy = None
-        _post(
+        began = _post(
             "/step/begin",
             {
                 "session_id": session,
@@ -814,6 +834,12 @@ def _execution(
         )
         result = None
         try:
+            refusal = apply_refusal(name, began)
+            if refusal is not None:
+                # Said here, with its real cause: the service would only
+                # find no open step for this rewrite.
+                result = json.dumps({"error": refusal})
+                return result
             result = next_call(args)
             return result
         finally:

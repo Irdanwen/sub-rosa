@@ -26,9 +26,17 @@
 //! own file and its own token, and a spawn that does not run tools gets
 //! none. A file still there when the next runtime of the same home is
 //! spawned belonged to a runtime that is gone: it is deleted and its token
-//! revoked (ADR-0124 addendum). A forged observation could only
-//! mis-attribute; with at most [`MAX_OPEN_WINDOWS`] calls open and every
-//! call closed within the window limit, it cannot hold the timeline either.
+//! revoked (ADR-0124 addendum). Each token is tied to its spawn's working
+//! folder ([`bind_spawn_folder`]): a beginning is accepted only for a run of
+//! that folder, so a step, and the apply window of a structural rewrite,
+//! open only from the plugin of the runtime that serves the run. A forged
+//! observation from that runtime could only mis-attribute; with at most
+//! [`MAX_OPEN_WINDOWS`] calls open and every call closed within the window
+//! limit, it cannot hold the timeline either.
+//!
+//! Two ports: the plugins' (their tokens only) and the structural tools'
+//! (folder tokens and ticket claims), each holding a bounded number of
+//! connections from `accept` on, so a flood of one never delays the other.
 //!
 //! Later lots add their routes here; there is one service, not one per lot.
 //! The structural routes (`/structure/*`, lots C1.3 and C1.5) live in
@@ -68,14 +76,25 @@ fn issued() -> std::sync::MutexGuard<'static, HashMap<String, PathBuf>> {
 /// Where the service listens, and its token.
 #[derive(Clone, Debug)]
 pub struct Coordinates {
+    /// The runtime plugins' port (steps, turns, the edit veto).
     pub port: u16,
+    /// The structural tools' port (the MCP server's requests and claims):
+    /// a flood there never delays a plugin.
+    pub tools_port: u16,
     pub token: String,
 }
 
 impl Coordinates {
+    /// The plugins' address, the one their coordinates file names.
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The structural tools' address, handed to the MCP server.
+    #[must_use]
+    pub fn tools_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.tools_port)
     }
 }
 
@@ -165,6 +184,53 @@ fn runs_tools(command: &std::process::Command) -> bool {
     command.get_args().any(|arg| arg == "dashboard")
 }
 
+/// The working folder of each runtime spawn, by the token handed to it: a
+/// plugin's beginning is accepted only for a run of that folder, so the
+/// plugin of one runtime cannot open a step (or an apply window) in a run
+/// another runtime serves.
+static SPAWN_FOLDERS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Ties the token handed in `coords` (the file `apply_env` just wrote for a
+/// spawn) to the folder that spawn runs in.
+pub fn bind_spawn_folder(coords: &Path, folder: &Path) {
+    let token = issued()
+        .iter()
+        .find(|(_, file)| file.as_path() == coords)
+        .map(|(token, _)| token.clone());
+    if let Some(token) = token {
+        let mut folders = SPAWN_FOLDERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        folders.retain(|kept, _| issued().contains_key(kept));
+        folders.insert(token, folder.to_path_buf());
+    }
+}
+
+/// Whether a beginning carrying `request`'s token may open a step in `run`:
+/// the service's own token, or the token of the spawn that runs in the
+/// run's folder.
+fn may_begin(request: &http::Request, own: &str, run: &RunTimeline) -> bool {
+    use subtle::ConstantTimeEq as _;
+    let Some(given) = request
+        .header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return false;
+    };
+    if bool::from(given.as_bytes().ct_eq(own.as_bytes())) {
+        return true;
+    }
+    let Ok(folder) = run.folder().canonicalize() else {
+        return false;
+    };
+    SPAWN_FOLDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(given)
+        .is_some_and(|bound| *bound == folder)
+}
+
 /// Hands the service's coordinates to a runtime about to be spawned: a file
 /// of its own under `hermes_home`, its path in the environment. A helper
 /// spawn gets nothing.
@@ -241,11 +307,17 @@ fn random_token() -> String {
 /// small runtime, so neither the app's nor the CLI's runtime has to exist
 /// first or outlive it.
 fn start() -> std::io::Result<Coordinates> {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
+    let bind = || -> std::io::Result<(std::net::TcpListener, u16)> {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        Ok((listener, port))
+    };
+    let (plugins, port) = bind()?;
+    let (tools, tools_port) = bind()?;
     let coordinates = Coordinates {
         port,
+        tools_port,
         token: random_token(),
     };
     let token = Arc::new(coordinates.token.clone());
@@ -262,52 +334,60 @@ fn start() -> std::io::Result<Coordinates> {
                     return;
                 }
             };
-            runtime.block_on(serve(listener, token));
+            runtime.block_on(async move {
+                tokio::join!(
+                    serve(plugins, token.clone(), Door::Plugins),
+                    serve(tools, token, Door::Tools)
+                );
+            });
         })?;
     Ok(coordinates)
 }
 
-/// Requests served at once with a folder token or a ticket (the structural
-/// tools); the others wait for a place.
-pub(crate) const MAX_CONNECTIONS: usize = 16;
-/// Places only the runtime plugins' tokens take (a step's beginning and end,
-/// a turn's end, the edit veto): the structural tools and requests without
-/// a token can never hold them.
-pub(crate) const PLUGIN_PLACES: usize = 8;
-/// Connections reading their headers at once; each has `HEAD_DEADLINE`.
-const MAX_HEADS: usize = 128;
-
-/// The service's places, taken once a request's headers say who sent it.
-pub(crate) struct Places {
-    heads: tokio::sync::Semaphore,
-    plugin: tokio::sync::Semaphore,
-    shared: tokio::sync::Semaphore,
+/// Which of the service's two ports a connection came in by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Door {
+    /// The runtime plugins: their tokens only.
+    Plugins,
+    /// The structural tools: folder tokens, and ticket claims.
+    Tools,
 }
 
-impl Places {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            heads: tokio::sync::Semaphore::new(MAX_HEADS),
-            plugin: tokio::sync::Semaphore::new(PLUGIN_PLACES),
-            shared: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
-        })
-    }
-}
+/// Connections the plugins' port holds at once, from `accept` to the
+/// answer; past it, connections wait in the kernel's backlog.
+pub(crate) const PLUGIN_CONNECTIONS: usize = 16;
+/// The same for the structural tools' port.
+pub(crate) const MAX_CONNECTIONS: usize = 24;
+/// Of those, ticket claims (the one route without a token): beyond it, a
+/// claim is answered 503 at once and the MCP server tries again.
+pub(crate) const CLAIM_PLACES: usize = 4;
 
-async fn serve(listener: std::net::TcpListener, token: Arc<String>) {
+async fn serve(listener: std::net::TcpListener, token: Arc<String>, door: Door) {
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
-    let places = Places::new();
+    let slots = Arc::new(tokio::sync::Semaphore::new(match door {
+        Door::Plugins => PLUGIN_CONNECTIONS,
+        Door::Tools => MAX_CONNECTIONS,
+    }));
+    // A pool of its own for the claims, so that claims that never send
+    // their body cannot take the structural tools' places.
+    let claims = Arc::new(tokio::sync::Semaphore::new(CLAIM_PLACES));
     loop {
+        // A place before `accept`: past the bound, connections stay in the
+        // kernel's backlog, and the process holds no descriptor for them.
+        let Ok(slot) = slots.clone().acquire_owned().await else {
+            return;
+        };
         match listener.accept().await {
             Ok((stream, peer)) => {
                 if !peer.ip().is_loopback() {
                     continue;
                 }
-                let (token, places) = (token.clone(), places.clone());
+                let (token, claims) = (token.clone(), claims.clone());
                 tokio::spawn(async move {
-                    let _ = handle(stream, &token, &places).await;
+                    let _ = handle(stream, &token, door, &claims).await;
+                    drop(slot);
                 });
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
@@ -344,14 +424,14 @@ async fn refuse(stream: &mut TcpStream, error: http::ReadError) -> std::io::Resu
     }
 }
 
-async fn handle(mut stream: TcpStream, token: &str, places: &Places) -> std::io::Result<()> {
-    let head = {
-        let Ok(_reading) = places.heads.acquire().await else {
-            return Ok(());
-        };
-        http::read_head(&mut stream).await
-    };
-    let mut request = match head {
+async fn handle(
+    mut stream: TcpStream,
+    token: &str,
+    door: Door,
+    claims: &tokio::sync::Semaphore,
+) -> std::io::Result<()> {
+    // The headers' deadline runs from `accept`: no wait comes before it.
+    let mut request = match http::read_head(&mut stream).await {
         Ok(request) => request,
         Err(error) => return refuse(&mut stream, error).await,
     };
@@ -360,22 +440,30 @@ async fn handle(mut stream: TcpStream, token: &str, places: &Places) -> std::io:
     if request.header("origin").is_some() {
         return http::write_json(&mut stream, 403, &json!({"error": "forbidden"})).await;
     }
+    // The token is checked on the headers, before any body is read.
     let plugin = authorized(&request, token);
-    // The token is checked on the headers, before any body is read: a
-    // request without one reads at most a ticket's worth.
-    // A place is taken only now, by who the headers say sent the request:
-    // the plugins' own places, or the shared ones.
-    let (limit, pool) = if plugin {
-        (http::MAX_BODY_BYTES, &places.plugin)
-    } else if crate::code::structure::authorized(&request.path, request.header("authorization")) {
-        (http::MAX_BODY_BYTES, &places.shared)
-    } else if crate::code::structure::open_route(&request.path) {
-        (http::MAX_UNAUTHENTICATED_BODY, &places.shared)
-    } else {
-        return http::write_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
-    };
-    let Ok(_place) = pool.acquire().await else {
-        return Ok(());
+    let mut _claim = None;
+    let limit = match door {
+        Door::Plugins if plugin => http::MAX_BODY_BYTES,
+        Door::Tools
+            if crate::code::structure::authorized(
+                &request.path,
+                request.header("authorization"),
+            ) =>
+        {
+            http::MAX_BODY_BYTES
+        }
+        Door::Tools if crate::code::structure::open_route(&request.path) => {
+            let Ok(place) = claims.try_acquire() else {
+                return http::write_json(&mut stream, 503, &json!({"error": "busy, try again"}))
+                    .await;
+            };
+            _claim = Some(place);
+            http::MAX_UNAUTHENTICATED_BODY
+        }
+        _ => {
+            return http::write_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
+        }
     };
     if let Err(error) = http::read_body(&mut stream, &mut request, limit).await {
         return refuse(&mut stream, error).await;
@@ -392,10 +480,10 @@ async fn handle(mut stream: TcpStream, token: &str, places: &Places) -> std::io:
     {
         return http::write_json(&mut stream, status, &body).await;
     }
-    if !plugin {
+    if !plugin || door != Door::Plugins {
         return http::write_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
     }
-    let (status, body) = route(&request).await;
+    let (status, body) = route(&request, token).await;
     http::write_json(&mut stream, status, &body).await
 }
 
@@ -453,7 +541,7 @@ fn lineage_of(session_id: &str, lineage: &[String]) -> Vec<String> {
     all
 }
 
-async fn route(request: &http::Request) -> (u16, serde_json::Value) {
+async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Value) {
     match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/step/begin") => {
             let Ok(body) = serde_json::from_slice::<Begin>(&request.body) else {
@@ -468,6 +556,10 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
+            // Only the plugin of the runtime that serves this run's folder.
+            if !may_begin(request, own_token, &run) {
+                return (200, json!({"tracked": false}));
+            }
             let apply = body
                 .rewrite_id
                 .clone()
@@ -500,10 +592,13 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
                     json!({"error": "a step ends with a session and a call"}),
                 );
             };
-            crate::code::structure::close_apply(&body.tool_call_id);
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
+            if !may_begin(request, own_token, &run) {
+                return (200, json!({"tracked": false}));
+            }
+            crate::code::structure::close_apply(&body.tool_call_id);
             let call = CallEnd {
                 call_id: body.tool_call_id,
                 tool_name: body.tool_name.filter(|name| !name.is_empty()),
@@ -522,6 +617,9 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
+            if !may_begin(request, own_token, &run) {
+                return (200, json!({"tracked": false}));
+            }
             // The run's own session, registered by the app or the CLI, or a
             // session found through its lineage (a delegated child): only
             // the first ends the run's turn.

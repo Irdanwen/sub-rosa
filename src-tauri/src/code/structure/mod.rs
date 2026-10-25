@@ -172,8 +172,17 @@ pub fn apply_env(command: &mut std::process::Command, working_dir: Option<&Path>
     let Some(coordinates) = crate::code::service::ensure_started() else {
         return;
     };
+    // The plugin's token of this spawn (written just before, by the code
+    // service) is tied to this folder.
+    if let Some(coords) = command
+        .get_envs()
+        .find(|(key, _)| *key == crate::code::service::COORDS_ENV)
+        .and_then(|(_, value)| value)
+    {
+        crate::code::service::bind_spawn_folder(Path::new(coords), &folder);
+    }
     command
-        .env(URL_ENV, coordinates.url())
+        .env(URL_ENV, coordinates.tools_url())
         .env(TICKET_ENV, issue_ticket(&folder));
 }
 

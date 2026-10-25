@@ -36,9 +36,10 @@ pub struct SyntaxError {
 /// same length, so positions do not move. Found by replaying this
 /// repository's commits (ADR-0125 addendum): it was the cause of every
 /// false refusal there.
-fn masked_type_imports(source: &str) -> Option<String> {
+fn masked_type_imports(source: &str) -> Option<(String, Vec<(usize, usize)>)> {
     let bytes = source.as_bytes();
     let mut out: Option<Vec<u8>> = None;
+    let mut spans = Vec::new();
     let mut from = 0;
     while let Some(found) = source[from..].find("typeof") {
         let start = from + found;
@@ -48,10 +49,13 @@ fn masked_type_imports(source: &str) -> Option<String> {
             for byte in &mut masked[import..=end] {
                 *byte = b'_';
             }
+            // From the `typeof` to the token right after the `)`, where the
+            // grammar stops when it cannot read the type.
+            spans.push((start, end + 1));
             from = end + 1;
         }
     }
-    out.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    out.map(|bytes| (String::from_utf8_lossy(&bytes).into_owned(), spans))
 }
 
 /// After a `typeof` ending at `at`: the span of `import("...")` when it is
@@ -102,20 +106,37 @@ fn type_import_at(bytes: &[u8], mut at: usize) -> Option<(usize, usize)> {
 /// The first syntax error of `source` in `lang`, `None` when it parses.
 #[must_use]
 pub fn first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
+    let raw = first_error_at(lang, source)?;
     if matches!(lang, Lang::TypeScript | Lang::Tsx) {
-        if let Some(masked) = masked_type_imports(source) {
-            let error = raw_first_error(lang, &masked)?;
-            // Positions are the same; the excerpt shows the real text.
-            return Some(SyntaxError {
-                excerpt: excerpt(source, error.line, error.column),
-                ..error
-            });
+        if let Some((masked, spans)) = masked_type_imports(source) {
+            // The masking stands only for the grammar's gap: the first error
+            // must be at a masked type query that is code (not text inside a
+            // string or a comment); any other error is the file's own.
+            let grep = lang.support().ast_grep(source);
+            let in_text = |offset: usize| {
+                grep.root().dfs().any(|node| {
+                    matches!(
+                        node.kind().as_ref(),
+                        "string" | "template_string" | "comment" | "regex"
+                    ) && node.range().start <= offset
+                        && offset < node.range().end
+                })
+            };
+            let at_gap = spans
+                .iter()
+                .any(|&(start, end)| (start..=end).contains(&raw.0) && !in_text(start));
+            if at_gap {
+                // Positions from the same byte offset, on the real text.
+                return first_error_at(lang, &masked).map(|found| error_at(source, found));
+            }
         }
     }
-    raw_first_error(lang, source)
+    Some(error_at(source, raw))
 }
 
-fn raw_first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
+/// The first `ERROR` or `MISSING` node of `source`: its byte offset, whether
+/// it is missing, and its kind.
+fn first_error_at(lang: Lang, source: &str) -> Option<(usize, bool, String)> {
     let grep = lang.support().ast_grep(source);
     let root = grep.root();
     if !root.get_inner_node().has_error() {
@@ -133,16 +154,20 @@ fn raw_first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
         }
     }
     // `has_error` with neither kind of node below: report the root.
-    let (offset, missing, kind) = first.unwrap_or((0, false, String::new()));
+    Some(first.unwrap_or((0, false, String::new())))
+}
+
+/// The error found at `offset` in `source`, positioned on `source`.
+fn error_at(source: &str, (offset, missing, kind): (usize, bool, String)) -> SyntaxError {
     let offset = offset.min(source.len());
     let (line, column) = position(source, offset);
-    Some(SyntaxError {
+    SyntaxError {
         line,
         column,
         kind: if missing { "missing" } else { "error" },
         expected: missing.then_some(kind),
         excerpt: excerpt(source, line, column),
-    })
+    }
 }
 
 /// The 1-based line and character column of a byte offset.
