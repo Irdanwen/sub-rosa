@@ -172,14 +172,14 @@ pub fn apply_env(command: &mut std::process::Command, working_dir: Option<&Path>
     let Some(coordinates) = crate::code::service::ensure_started() else {
         return;
     };
-    // The plugin's token of this spawn (written just before, by the code
-    // service) is tied to this folder.
-    if let Some(coords) = command
+    // This spawn (named just before, by the code service) runs in this
+    // folder: its plugin's token acts only on runs of it.
+    if let Some(spawn) = command
         .get_envs()
-        .find(|(key, _)| *key == crate::code::service::COORDS_ENV)
+        .find(|(key, _)| *key == crate::code::service::SPAWN_ENV)
         .and_then(|(_, value)| value)
     {
-        crate::code::service::bind_spawn_folder(Path::new(coords), &folder);
+        crate::code::service::bind_spawn_folder(&spawn.to_string_lossy(), &folder);
     }
     command
         .env(URL_ENV, coordinates.tools_url())

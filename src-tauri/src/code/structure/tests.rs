@@ -1291,6 +1291,19 @@ fn a_real_runtime_offers_the_structural_tools() {
         offered
     });
     eprintln!("the runtime offers: {offered:?}");
+    // Its plugin got the code service's token through the inherited pipe,
+    // under the jail, and no coordinates file was written.
+    let agent_log = std::fs::read_to_string(data.path().join("code-cli/hermes/logs/agent.log"))
+        .unwrap_or_default();
+    assert!(
+        agent_log.contains("steps go to the code service"),
+        "{agent_log}"
+    );
+    let coords_dir = data.path().join("code-cli/hermes/subrosa-code");
+    let files = std::fs::read_dir(&coords_dir)
+        .map(|dir| dir.count())
+        .unwrap_or(0);
+    assert_eq!(files, 0, "a coordinates file was written");
     if offered.len() != mcp::TOOLS.len() {
         let logs = data.path().join("code-cli/hermes/logs");
         for entry in std::fs::read_dir(&logs).into_iter().flatten().flatten() {

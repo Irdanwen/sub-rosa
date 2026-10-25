@@ -286,14 +286,14 @@ fn the_plugin_hides_its_token_frames_all_but_readers_and_always_ends() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
 }
 
-/// The runtime as the app spawns it: a coordinates file of its own (owner
-/// only), only its path in the environment; once the plugin has loaded,
-/// the file is gone and `ps eww` of the process shows no token.
+/// The runtime gets its token on a pipe it inherits, the descriptor's
+/// number in its environment: the plugin reads it at load and closes it;
+/// no file, no token in `ps eww`, and neither a command it starts after
+/// (a terminal command) nor one it started before holds the descriptor.
 #[cfg(unix)]
 #[test]
-fn a_runtime_gets_its_token_in_a_file_ps_never_shows() {
+fn a_runtime_gets_its_token_on_a_pipe_no_command_inherits() {
     use std::io::BufRead as _;
-    use std::os::unix::fs::PermissionsExt as _;
     if !crate::test_python::python3_available("the code plugin's test") {
         return;
     }
@@ -305,40 +305,36 @@ fn a_runtime_gets_its_token_in_a_file_ps_never_shows() {
     let mut helper = Command::new("python3");
     helper.args(["skills", "list"]);
     super::apply_env(&mut helper, &home);
-    assert!(helper
-        .get_envs()
-        .all(|(key, value)| key != super::COORDS_ENV || value.is_none()));
-    // The runtime (`dashboard` among its arguments) gets a file.
+    assert!(helper.get_envs().all(|(key, value)| {
+        (key != super::COORDS_ENV && key != super::COORDS_FD_ENV) || value.is_none()
+    }));
     let mut runtime = Command::new("python3");
     runtime
         .args([
             "-c",
-            "import importlib.util, sys\n\
+            "import importlib.util, json, os, subprocess, sys\n\
+             fd = int(os.environ[sys.argv[2]])\n\
+             before = subprocess.run([sys.executable, '-c', 'import os, sys; os.fstat(int(sys.argv[1]))', str(fd)], capture_output=True)\n\
              spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
              plugin = importlib.util.module_from_spec(spec)\n\
              spec.loader.exec_module(plugin)\n\
-             print('loaded', flush=True)\n\
+             try:\n\
+             \x20   os.fstat(fd)\n\
+             \x20   still_open = True\n\
+             except OSError:\n\
+             \x20   still_open = False\n\
+             after = subprocess.run(['/bin/sh', '-c', 'ls /dev/fd'], capture_output=True, text=True)\n\
+             print(json.dumps({'token': plugin._coordinates()[1], 'fd': fd, 'still_open': still_open, 'child_before_saw_it': before.returncode == 0, 'command_fds': after.stdout.split(), 'env_has_fd': sys.argv[2] in os.environ}), flush=True)\n\
              sys.stdin.read()\n",
         ])
         .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .arg(super::COORDS_FD_ENV)
         .arg("dashboard");
     super::apply_env(&mut runtime, &home);
-    let file = runtime
+    assert!(runtime
         .get_envs()
-        .find(|(key, _)| *key == super::COORDS_ENV)
-        .and_then(|(_, value)| value.map(std::path::PathBuf::from))
-        .expect("the runtime gets a coordinates file");
-    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let token = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap())
-        .unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_ne!(
-        token, service.token,
-        "a token of its own, not the service's"
-    );
+        .all(|(key, value)| key != super::COORDS_ENV || value.is_none()));
+    assert!(runtime.get_envs().any(|(key, _)| key == super::SPAWN_ENV));
     let mut child = runtime
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -348,48 +344,70 @@ fn a_runtime_gets_its_token_in_a_file_ps_never_shows() {
     std::io::BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    assert_eq!(line.trim(), "loaded");
-    assert!(!file.exists(), "the plugin deleted its file at load");
+    let seen: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    let token = seen["token"].as_str().unwrap().to_string();
+    assert_eq!(token.len(), 64);
+    assert_ne!(
+        token, service.token,
+        "a token of its own, not the service's"
+    );
+    assert_eq!(
+        seen["still_open"], false,
+        "the plugin closed the descriptor"
+    );
+    assert_eq!(seen["env_has_fd"], false);
+    assert_eq!(
+        seen["child_before_saw_it"], false,
+        "a command started before the plugin loaded did not inherit it"
+    );
+    let fd = seen["fd"].as_u64().unwrap().to_string();
+    let fds: Vec<String> = seen["command_fds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        !fds.contains(&fd),
+        "a command started after holds it: {fds:?}"
+    );
     let ps = Command::new("ps")
         .args(["eww", "-p", &child.id().to_string()])
         .output()
         .unwrap();
-    let shown = String::from_utf8_lossy(&ps.stdout);
-    assert!(
-        shown.contains("SUBROSA_CODE_COORDS"),
-        "ps does show the environment: {shown}"
-    );
-    assert!(
-        !shown.contains(&token),
-        "the token is not in the environment"
-    );
+    assert!(!String::from_utf8_lossy(&ps.stdout).contains(&token));
     drop(child.stdin.take());
     child.wait().unwrap();
-    // The issued token is accepted, a stale one is not.
+    // The token works on the plugins' port.
     let begin = r#"{"session_id":"nobody","tool_call_id":"c","tool_name":"patch"}"#;
     assert_eq!(
         post(service.port, "/step/begin", Some(&token), "", begin).0,
         200
     );
-    // The next runtime of the same home deletes a file an earlier spawn
-    // never took, and revokes its token.
-    let mut next = Command::new("python3");
-    next.arg("dashboard");
-    super::apply_env(&mut next, &home);
-    let untaken = next
-        .get_envs()
-        .find(|(key, _)| *key == super::COORDS_ENV)
-        .and_then(|(_, value)| value.map(std::path::PathBuf::from))
-        .unwrap();
+}
+
+/// Where no descriptor can be handed (Windows), a file: the next runtime of
+/// the same home deletes a file an earlier spawn never took, and revokes
+/// its token.
+#[test]
+fn an_untaken_coordinates_file_is_revoked_by_the_next_spawn() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let untaken = super::hand_off(&home, service).unwrap();
     let untaken_token =
         serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&untaken).unwrap())
             .unwrap()["token"]
             .as_str()
             .unwrap()
             .to_string();
-    let mut again = Command::new("python3");
-    again.arg("dashboard");
-    super::apply_env(&mut again, &home);
+    let begin = r#"{"session_id":"nobody","tool_call_id":"c","tool_name":"patch"}"#;
+    assert_eq!(
+        post(service.port, "/step/begin", Some(&untaken_token), "", begin).0,
+        200
+    );
+    let _next = super::hand_off(&home, service).unwrap();
     assert!(
         !untaken.exists(),
         "the untaken file of the earlier spawn is gone"
@@ -955,88 +973,191 @@ fn silent_claims_never_block_the_structural_tools() {
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
-/// Each plugin token is tied to its spawn's folder: runtime B's plugin
-/// cannot open a step in the run runtime A serves.
+/// Each plugin token is tied to its own spawn, and a run to the spawn of
+/// its runtime: runtime B's plugin, even on the same folder, can neither
+/// begin nor end a call of the run runtime A serves; a runtime on another
+/// folder neither.
 #[test]
-fn a_plugin_opens_steps_only_in_the_run_of_its_own_runtime() {
+fn a_plugin_acts_only_on_the_run_of_its_own_runtime() {
     let service = ensure_started().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
-    let (folder_a, folder_b) = (base.join("a"), base.join("b"));
-    std::fs::create_dir_all(&folder_a).unwrap();
-    std::fs::create_dir_all(&folder_b).unwrap();
+    let (folder, elsewhere) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
     let spawn = |folder: &Path, home: &str| {
         std::fs::create_dir_all(base.join(home)).unwrap();
-        let coords = super::hand_off(&base.join(home), service).unwrap();
-        super::bind_spawn_folder(&coords, folder);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let coords = super::hand_off_for(&base.join(home), service, &id).unwrap();
+        super::bind_spawn_folder(&id, folder);
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
         value["token"].as_str().unwrap().to_string()
     };
-    let token_a = spawn(&folder_a, "home-a");
-    let token_b = spawn(&folder_b, "home-b");
-    let run = run_in(&folder_a, &base.join("store"), "run_spawn_a");
+    let token_a = spawn(&folder, "home-a");
+    let token_b = spawn(&folder, "home-b");
+    let token_c = spawn(&elsewhere, "home-c");
+    let run = run_in(&folder, &base.join("store"), "run_spawn_a");
     register("session-spawn-a", run.clone());
-    let begin = |token: &str, call: &str| {
+    let call = |what: &str, token: &str, call: &str| {
         post(
             service.port,
-            "/step/begin",
+            &format!("/step/{what}"),
             Some(token),
             "",
-            &format!(r#"{{"session_id":"session-spawn-a","tool_call_id":"{call}","tool_name":"terminal"}}"#),
+            &format!(
+                r#"{{"session_id":"session-spawn-a","tool_call_id":"{call}","tool_name":"terminal","runtime_pid":{}}}"#,
+                std::process::id()
+            ),
         )
         .1["tracked"]
             .clone()
     };
-    assert_eq!(begin(&token_b, "forged"), serde_json::json!(false));
-    assert_eq!(begin(&token_a, "real"), serde_json::json!(true));
-    // Nor end its calls.
-    let end = |token: &str| {
-        post(
-            service.port,
-            "/step/end",
-            Some(token),
-            "",
-            r#"{"session_id":"session-spawn-a","tool_call_id":"real"}"#,
-        )
-        .1["tracked"]
-            .clone()
-    };
-    assert_eq!(end(&token_b), serde_json::json!(false));
-    assert_eq!(end(&token_a), serde_json::json!(true));
+    assert_eq!(
+        call("begin", &token_c, "other-folder"),
+        serde_json::json!(false)
+    );
+    assert_eq!(call("begin", &token_a, "real"), serde_json::json!(true));
+    assert_eq!(call("begin", &token_b, "forged"), serde_json::json!(false));
+    assert_eq!(call("end", &token_b, "real"), serde_json::json!(false));
+    assert_eq!(call("end", &token_a, "real"), serde_json::json!(true));
     unregister("session-spawn-a");
     run.close();
 }
 
-/// A beginning that never reached the app (a flood of the plugins' port by
-/// the agent itself, a timeout): the end still does, and what the call
-/// wrote is a step of that call where every file is uncertain, never a
-/// change by hand.
+/// The agent floods the plugins' port itself, from a command it runs: the
+/// beginning of its call got through, its end does not (the plugin's real
+/// delays). The person then edits the very file the call names. The window
+/// closes without its end (here, at the turn's end), so every file of it is
+/// uncertain, and a rewind never undoes the person's edit. Run alone in a
+/// child process: the flood would hold the port other tests use.
+#[cfg(unix)]
 #[test]
-fn a_lost_beginning_leaves_the_calls_writes_uncertain_never_by_hand() {
+fn a_lost_end_never_lets_a_rewind_undo_the_persons_edit() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "code::service::tests::under_a_flood_of_the_plugins_port",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("SUBROSA_PLUGIN_FLOOD_CHILD", "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Run by [`a_lost_end_never_lets_a_rewind_undo_the_persons_edit`].
+#[cfg(unix)]
+#[test]
+#[ignore = "run in a child process"]
+fn under_a_flood_of_the_plugins_port() {
+    if std::env::var_os("SUBROSA_PLUGIN_FLOOD_CHILD").is_none()
+        || !crate::test_python::python3_available("the plugin flood test")
+    {
+        return;
+    }
     let service = ensure_started().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let folder = base.join("p");
     std::fs::create_dir_all(&folder).unwrap();
-    let run = run_in(&folder, &base.join("store"), "run_lost_begin");
-    register("session-lost-begin", run.clone());
-    std::fs::write(folder.join("written.txt"), "by the call\n").unwrap();
-    let (_, ended) = post(
-        service.port,
-        "/step/end",
-        Some(&service.token),
-        "",
-        r#"{"session_id":"session-lost-begin","tool_call_id":"never-begun","tool_name":"write_file"}"#,
-    );
-    let n = ended["step"].as_u64().unwrap();
-    let step = run
-        .steps()
-        .into_iter()
-        .find(|s| u64::from(s.n) == n)
+    std::fs::write(folder.join("notes.md"), "original\n").unwrap();
+    let run = run_in(&folder, &base.join("store"), "run_flood");
+    register("session-flood", run.clone());
+    let home = base.join("home");
+    crate::code::plugin::install(&home).unwrap();
+    let script = r#"import importlib.util, json, pathlib, resource, socket, sys, threading, time
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
+spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+notes = pathlib.Path(sys.argv[2])
+port = int(sys.argv[3])
+stop = threading.Event()
+def flood():
+    held = []
+    while not stop.is_set():
+        for _ in range(32):
+            s = socket.socket()
+            s.setblocking(False)
+            try:
+                s.connect(("127.0.0.1", port))
+            except (BlockingIOError, OSError):
+                pass
+            held.append((time.monotonic(), s))
+        now = time.monotonic()
+        keep = []
+        for at, s in held:
+            if now - at > 12:
+                s.close()
+            else:
+                keep.append((at, s))
+        held = keep
+        time.sleep(0.2)
+    for _, s in held:
+        s.close()
+def tool(args):
+    notes.write_text("by the call\n")
+    threading.Thread(target=flood, daemon=True).start()
+    time.sleep(0.5)
+    return "ok"
+started = time.monotonic()
+plugin._execution(tool_name="write_file", args={"path": str(notes)}, next_call=tool, session_id="session-flood", tool_call_id="call-flood")
+took = time.monotonic() - started
+notes.write_text("by the person\n")
+time.sleep(0.5)
+stop.set()
+print(json.dumps({"took": took}), flush=True)
+"#;
+    let coords = home.join("coords-flood.json");
+    std::fs::write(
+        &coords,
+        serde_json::json!({"url": service.url(), "token": service.token}).to_string(),
+    )
+    .unwrap();
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .arg(folder.join("notes.md"))
+        .arg(service.port.to_string())
+        .env(super::COORDS_ENV, &coords)
+        .env("HERMES_HOME", &home)
+        .env("TERMINAL_CWD", &folder)
+        .output()
         .unwrap();
-    assert_eq!(step.attribution, Attribution::Tool);
-    assert_eq!(step.uncertain, vec!["written.txt"]);
-    unregister("session-lost-begin");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        log.contains("runs untracked") || log.contains("unavailable"),
+        "{log} / {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    // The end was lost: the call's window is still open.
+    assert_eq!(run.open_calls(), 1, "the end got through after all");
+    // The turn ends (the app's terminal event): the window closes there.
+    run.end_turn("session-flood", true).unwrap();
+    let report = run.rewind(0, false).unwrap();
+    assert!(
+        report.kept_uncertain.contains(&"notes.md".to_string()),
+        "{report:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "by the person\n"
+    );
+    unregister("session-flood");
     run.close();
 }

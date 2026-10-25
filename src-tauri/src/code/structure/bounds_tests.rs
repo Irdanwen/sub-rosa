@@ -318,6 +318,15 @@ fn typescript_type_queries_of_an_import_parse() {
     ] {
         assert!(first_error(Lang::TypeScript, broken).is_some(), "{broken}");
     }
+    // The text guard alone: the first error falls in the masked span, but
+    // its `typeof` is inside a string.
+    let in_text_only = "const s = 'typeof import(' + x')';\n";
+    assert!(first_error(Lang::TypeScript, in_text_only).is_some());
+    assert!(super::parse::verdict("src/q.ts", Some("const s = 1;\n"), in_text_only).veto);
+    // Inside a template's `${...}` it is code again: no false refusal.
+    let in_template = "const t = `${f<typeof import(\"x\")>()}`;\n";
+    assert_eq!(first_error(Lang::TypeScript, in_template), None);
+    assert!(!super::parse::verdict("src/t.ts", Some("const t = 1;\n"), in_template).veto);
     // A `typeof import("x")` that is text, not code, masks nothing.
     let in_a_string = "const s = \"typeof import(\"x\")\";\n";
     assert!(first_error(Lang::TypeScript, in_a_string).is_some());
@@ -554,4 +563,85 @@ fn a_folder_that_cannot_be_opened_cuts_the_walk_and_says_so() {
     std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(listed.truncated);
     assert_eq!(listed.files.len(), 1);
+}
+
+/// The structural MCP server's ticket is in the runtime's environment only
+/// until a tool runs: a command the agent starts never finds it.
+#[test]
+fn the_agents_commands_never_find_the_mcp_ticket() {
+    if !crate::test_python::python3_available("the ticket test") {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    crate::code::plugin::install(home.path()).unwrap();
+    let script = r#"import importlib.util, json, os, subprocess, sys
+spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+at_load = os.environ.get('SUBROSA_CODE_MCP_TICKET')
+def terminal(args):
+    return subprocess.run(['/usr/bin/env'], capture_output=True, text=True).stdout
+seen = plugin._execution(tool_name='terminal', args={'command': 'env'}, next_call=terminal, session_id='s', tool_call_id='c')
+busy = plugin.apply_refusal(plugin.APPLY_TOOL, {'tracked': False, 'reason': 'too many calls'})
+print(json.dumps({'at_load': at_load, 'command_saw': 'SUBROSA_CODE_MCP_TICKET' in seen, 'busy': busy}))
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(home.path().join("plugins/subrosa_code/__init__.py"))
+        .env(super::TICKET_ENV, "ticket-for-the-server")
+        .env(super::URL_ENV, "http://127.0.0.1:9")
+        .env("HERMES_HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The server, started with the runtime, could read it; a command cannot.
+    assert_eq!(out["at_load"], "ticket-for-the-server");
+    assert_eq!(out["command_saw"], false);
+    // An apply refused because too many calls are open says so.
+    assert!(
+        out["busy"]
+            .as_str()
+            .unwrap()
+            .starts_with("Too many tool calls"),
+        "{out}"
+    );
+}
+
+/// The end of a call closes its apply window, even when no run follows
+/// the session any more.
+#[test]
+fn an_ended_call_has_no_apply_window_left() {
+    let service = crate::code::service::ensure_started().unwrap();
+    let (_dir, root) = folder();
+    let store = tempfile::tempdir().unwrap();
+    let run = std::sync::Arc::new(
+        crate::code::timeline::RunTimeline::start(
+            "run_window_end",
+            crate::code::timeline::Store::open(store.path(), &root).unwrap(),
+        )
+        .unwrap(),
+    );
+    super::open_apply("rw_gone", run.clone(), "call-window-end");
+    let body = r#"{"session_id":"nobody-follows-this","tool_call_id":"call-window-end"}"#;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", service.port)).unwrap();
+    std::io::Write::write_all(
+        &mut stream,
+        format!(
+            "POST /step/end HTTP/1.1\r\nauthorization: Bearer {}\r\ncontent-length: {}\r\n\r\n{body}",
+            service.token,
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut response = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut response).unwrap();
+    assert!(response.contains("\"tracked\":false"), "{response}");
+    assert!(super::take_apply("rw_gone").is_none());
 }

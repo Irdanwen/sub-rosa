@@ -230,10 +230,18 @@ formatter and `run_checks` come with their own lot). Code in
      keeps the real module). Since `parse::masked_type_imports` reads that
      `import(...)` as an identifier of the same length, the replay refuses
      **0 of 1,481 edits and 0 of 461 new files** (0 of 1,488 and 0 of 460
-     once the repository moved on). The masking takes only an
-     `import(...)` on one line whose one argument is a whole string
-     literal; anything else inside it is left to the grammar, so an error
-     there is never hidden (`typeof import("x" +)` is refused).
+     once the repository moved on; 0 of 1,496 and 0 of 460 after the
+     fourth audit). The masking takes only an `import(...)` on one line
+     whose one argument is a whole string literal, and it is kept only
+     when the file's first error falls in such a type query (from its
+     `typeof` to the token after its `)`, `parse::masks`) and that
+     `typeof` is code: not text in a string, a template, a comment, a
+     regular expression or JSX text, but code again inside a template's
+     `${...}`. Otherwise the file's own first error is reported. Positions
+     are taken on the real text at the same byte offset, so a path that is
+     not ASCII does not move the column. Refused: `typeof import("x" +)`,
+     `const s = "typeof import("x")";`, `const s = 'typeof import(' + x')';`;
+     not refused: `` `${f<typeof import("x")>()}` ``.
 4. **The structural tools are an MCP server of the app** (`subrosa_code`,
    standard library Python in the runtime's interpreter, like the other
    built-in servers), a thin client of the code service, registered in the
@@ -295,14 +303,25 @@ formatter and `run_checks` come with their own lot). Code in
    its headers; its token is checked on them, before any body is read
    (4 MiB with a token, 4 KiB for a claim). A flood of the tools' port
    (measured: 2,000 silent connections) never delays a plugin, which keeps
-   its own port. **A limit, said:** the agent can flood the plugins' port
-   itself, from a command it runs; a beginning that then does not reach the
-   app makes its call's writes a step of that call where every file is
-   uncertain (the end still arrives: tested), and if the end is lost too,
-   the next snapshot attributes the writes to a live background process or,
-   with none, to the person. Either way a rewind keeps them (a change by
-   hand is never undone, an uncertain one only on request); they are never
-   undone wrongly, only described less well.
+   its own port. **A limit, said:** the plugins' port is found by any
+   process of the person (`lsof`, a scan), and it is shared by the
+   runtimes; the agent can flood it from a command it runs. A plugin waits
+   30 s for a beginning, 5 s for an end and 2 s for a turn's end: under a
+   flood it is the beginning that gets through and the end that is lost.
+   So a window closed any other way than by its end (its turn ended, its
+   runtime went, or it lived past the window limit of one hour) makes every
+   file it holds uncertain, the files the call names included: what the
+   person wrote while the end was lost cannot be told from the call's
+   writes, and an uncertain file is kept by a rewind unless asked
+   (`RunTimeline::end_locked`, `received`; tested with a real flood of the
+   port and the plugin's real delays: the person's edit of the named file
+   survives the rewind). Only an end received makes the named files
+   certain. A beginning lost while its end arrives makes the call's
+   changes uncertain too (`end_unfollowed`). The window limit stays one
+   hour: the plugin has no heartbeat and a tool can run that long, and the
+   rule above already keeps a rewind from undoing anything wrongly. During
+   such a flood the edit veto fails open too: its parse request waits 5 s,
+   then the edit runs unchecked, said in the runtime's log.
    **Hard links:** a hard link the jail made in the folder to a file
    outside would hand that file to the service. Under the app's real
    Seatbelt profile the jail cannot make one, neither to a file of the
@@ -320,9 +339,12 @@ formatter and `run_checks` come with their own lot). Code in
    sends, with its beginning, the `id` it found in the call's arguments;
    the service opens a window for that `id` only when the call's session is
    followed by a code run and the beginning carries the token of the
-   runtime spawn that serves the run's folder (each plugin token is tied to
-   its spawn's working folder, `service::bind_spawn_folder`: the window
-   opens only from the plugin of the run's own runtime;
+   runtime spawn that serves the run (each plugin token is tied to its own
+   spawn, named by `SUBROSA_CODE_SPAWN`, and to that spawn's working
+   folder, `service::bind_spawn_folder`; a run is served by the spawn of
+   its first beginning until that runtime is gone, and a beginning, an end
+   or a turn's end from another spawn is refused, even on the same folder:
+   the window opens only from the plugin of the run's own runtime;
    `structure::open_apply`), and the apply takes
    that window (it serves once), checks the run follows this folder, and
    writes while the call is open, under that run's lock
@@ -347,6 +369,24 @@ formatter and `run_checks` come with their own lot). Code in
    frame) that writes a file between its comparison and its rename has
    that write replaced: the window is the time of the renames, a few
    milliseconds, and the step records the file as changed by the call.
+
+**How the plugin gets its token** (ADR-0124 handed it in a file): on
+unix, through a pipe the app creates when it starts `hermes dashboard`,
+the coordinates written into it before the spawn, its read end inherited
+by the runtime (its close-on-exec flag cleared between fork and exec, the
+number in `SUBROSA_CODE_COORDS_FD`, which is no secret). The plugin reads
+it at load and closes it. No file holds a token, `ps eww` shows none, and
+the commands the runtime starts never hold the descriptor: Python's
+`subprocess` closes every inherited descriptor by default and Hermes never
+asks otherwise (checked in the pinned source: no `close_fds=False`, no
+`pass_fds`), tested both for a command started before the plugin loads and
+after. The app keeps its copy of the read end a minute, then closes it.
+Windows has no such inheritance through this launcher: there the file of
+ADR-0124 stays, with its race. The structural MCP server's ticket rides
+the runtime's environment (Hermes hands it to the server through `${...}`
+when it starts it), and the plugin drops it from that environment at the
+first tool call, so a command the agent runs never finds it; a server the
+runtime starts again after that has no ticket, and no tools.
 
 What the tools are called by the runtime: `mcp__subrosa_code__<tool>`.
 Every one of them but `structural_rewrite_apply` writes nothing: those four

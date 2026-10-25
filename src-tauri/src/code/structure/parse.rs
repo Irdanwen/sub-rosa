@@ -103,6 +103,27 @@ fn type_import_at(bytes: &[u8], mut at: usize) -> Option<(usize, usize)> {
     (bytes.get(at) == Some(&b')')).then_some((import, at))
 }
 
+/// Nodes whose content is text, not code: a `typeof import(...)` there is
+/// no type query.
+const TEXT_KINDS: &[&str] = &[
+    "string",
+    "string_fragment",
+    "template_string",
+    "comment",
+    "regex",
+    "jsx_text",
+    "html_character_reference",
+];
+
+/// Whether the masking of `spans` stands for an error first found at
+/// `first_error`: it falls in a masked type query (from its `typeof` to
+/// the token after its `)`) whose `typeof` is code, not text.
+fn masks(spans: &[(usize, usize)], first_error: usize, in_text: impl Fn(usize) -> bool) -> bool {
+    spans
+        .iter()
+        .any(|&(start, end)| (start..=end).contains(&first_error) && !in_text(start))
+}
+
 /// The first syntax error of `source` in `lang`, `None` when it parses.
 #[must_use]
 pub fn first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
@@ -114,17 +135,23 @@ pub fn first_error(lang: Lang, source: &str) -> Option<SyntaxError> {
             // string or a comment); any other error is the file's own.
             let grep = lang.support().ast_grep(source);
             let in_text = |offset: usize| {
-                grep.root().dfs().any(|node| {
-                    matches!(
-                        node.kind().as_ref(),
-                        "string" | "template_string" | "comment" | "regex"
-                    ) && node.range().start <= offset
-                        && offset < node.range().end
-                })
+                // The innermost node of text or of code around `offset`:
+                // a template's `${...}` is code again.
+                let mut inner = None;
+                for node in grep.root().dfs() {
+                    let range = node.range();
+                    if range.start <= offset && offset < range.end {
+                        let kind = node.kind();
+                        if TEXT_KINDS.contains(&kind.as_ref()) {
+                            inner = Some(true);
+                        } else if kind == "template_substitution" {
+                            inner = Some(false);
+                        }
+                    }
+                }
+                inner.unwrap_or(false)
             };
-            let at_gap = spans
-                .iter()
-                .any(|&(start, end)| (start..=end).contains(&raw.0) && !in_text(start));
+            let at_gap = masks(&spans, raw.0, in_text);
             if at_gap {
                 // Positions from the same byte offset, on the real text.
                 return first_error_at(lang, &masked).map(|found| error_at(source, found));
@@ -292,5 +319,41 @@ pub fn verdict(path: &str, before: Option<&str>, after: &str) -> Verdict {
         parsed_before,
         veto: parsed_before.unwrap_or(true),
         error: Some(error),
+    }
+}
+
+#[cfg(test)]
+mod masks_tests {
+    use super::masks;
+
+    /// The position guard alone, by table: the masking stands only for a
+    /// first error from the `typeof` to the token after the `)`, and only
+    /// where that `typeof` is code.
+    #[test]
+    fn the_masking_stands_only_for_an_error_at_a_masked_type_query_of_code() {
+        let spans = [(10, 30), (50, 70)];
+        let code = |_: usize| false;
+        for (first_error, holds) in [
+            (9, false),
+            (10, true),
+            (20, true),
+            (30, true),
+            (31, false),
+            (49, false),
+            (50, true),
+            (70, true),
+            (71, false),
+        ] {
+            assert_eq!(
+                masks(&spans, first_error, code),
+                holds,
+                "error at {first_error}"
+            );
+        }
+        // The same positions, the first query being text: only the second.
+        let first_is_text = |offset: usize| offset == 10;
+        assert!(!masks(&spans, 20, first_is_text));
+        assert!(masks(&spans, 60, first_is_text));
+        assert!(!masks(&[], 20, code));
     }
 }

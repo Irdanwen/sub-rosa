@@ -33,10 +33,13 @@ call runs untracked and the runtime's log says so. A timeline that is
 unavailable never blocks a tool for longer than that.
 
 The coordinates (the service's address and a token issued for this runtime)
-come in a file the app writes for each runtime it spawns; the environment
-carries only its path (`SUBROSA_CODE_COORDS`). The plugin reads the file
-when it loads, deletes it, and keeps the token in memory: neither the
-commands the agent runs nor a `ps eww` of the runtime ever see it.
+come on a pipe the runtime inherits (unix; the environment carries only
+its descriptor's number, `SUBROSA_CODE_COORDS_FD`), or in a file elsewhere
+(its path in `SUBROSA_CODE_COORDS`). The plugin reads them when it loads,
+closes the pipe or deletes the file, and keeps the token in memory:
+neither the commands the agent runs nor a `ps eww` of the runtime ever see
+it. The structural MCP server's ticket is dropped from the environment at
+the first tool call.
 
 Every tool is framed except an explicit list of tools verified, in the
 pinned runtime's source, to write nothing in the working folder
@@ -72,6 +75,10 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger("subrosa_code")
 
 COORDS_ENV = "SUBROSA_CODE_COORDS"
+COORDS_FD_ENV = "SUBROSA_CODE_COORDS_FD"
+# The structural MCP server's ticket: the server reads it when the runtime
+# starts it, the agent's commands must not (`_forget_mcp_ticket`).
+MCP_TICKET_ENV = ("SUBROSA_CODE_MCP_TICKET", "SUBROSA_CODE_MCP_URL")
 # Variables an earlier app handed the token in; removed if present.
 OLD_ENV = ("SUBROSA_CODE_URL", "SUBROSA_CODE_TOKEN")
 STATE_DB_NAME = "state.db"
@@ -185,11 +192,49 @@ if _state is None:
 _service: dict = _state.service
 
 
+def _read_descriptor(number: str) -> Optional[dict]:
+    """The coordinates the app wrote into a pipe this runtime inherited:
+    read to its end, then closed, so no command started later holds it."""
+    try:
+        fd = int(number)
+    except ValueError:
+        return None
+    chunks = []
+    try:
+        # One line: read to its end (or the pipe's), at most 64 KiB.
+        while sum(len(chunk) for chunk in chunks) < 65536:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if b"\n" in chunk:
+                break
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    try:
+        value = json.loads(b"".join(chunks).split(b"\n", 1)[0].decode("utf-8"))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def _take_coordinates() -> None:
-    """Reads this runtime's coordinates file, deletes it, and drops its path
+    """Reads this runtime's coordinates (an inherited pipe on unix, a file
+    elsewhere), closes or deletes what carried them, and drops their trace
     from the environment; the token stays in memory only."""
     for name in OLD_ENV:
         os.environ.pop(name, None)
+    number = os.environ.pop(COORDS_FD_ENV, None)
+    if number:
+        value = _read_descriptor(number)
+        if value is not None:
+            _service["url"] = str(value.get("url") or "").strip().rstrip("/")
+            _service["token"] = str(value.get("token") or "").strip()
     path = os.environ.pop(COORDS_ENV, None)
     if not path:
         return
@@ -689,6 +734,7 @@ def veto_message(path: str, verdict: dict, new_file: bool) -> str:
 
 def _veto(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
     """`pre_tool_call`: refuses an edit that breaks a file's syntax."""
+    _forget_mcp_ticket()
     name = str(tool_name or "")
     if name not in VETO_TOOLS or _coordinates() is None:
         return None
@@ -753,6 +799,12 @@ def apply_refusal(tool_name: str, began: Optional[dict]) -> Optional[str]:
             "was not applied (it would not have been recorded or reviewed). Send "
             "structural_rewrite_apply again with the same id."
         )
+    if began.get("tracked") is not True and began.get("reason") == "too many calls":
+        return (
+            "Too many tool calls are running at once in this run for the app to "
+            "record another, so the rewrite was not applied. Wait for some to end, "
+            "then send structural_rewrite_apply again with the same id."
+        )
     if began.get("tracked") is not True:
         return (
             "A rewrite is applied only in Code mode, where the step is recorded and "
@@ -787,6 +839,15 @@ def background_of(tool_name: str, args: Any, result: Any) -> Optional[dict]:
     }
 
 
+def _forget_mcp_ticket() -> None:
+    """Drops the structural MCP server's ticket from this runtime's
+    environment once a tool runs: the server took it when the runtime
+    started it, and a command the agent runs must not find it. (A server
+    the runtime starts again later has no ticket, and no tools.)"""
+    for name in MCP_TICKET_ENV:
+        os.environ.pop(name, None)
+
+
 def _execution(
     tool_name: str = "",
     args: Any = None,
@@ -797,6 +858,7 @@ def _execution(
 ) -> Any:
     if next_call is None:
         return None
+    _forget_mcp_ticket()
     name = str(tool_name or "")
     call_id = str(tool_call_id or "")
     if name in UNFRAMED_TOOLS or not call_id or _coordinates() is None:

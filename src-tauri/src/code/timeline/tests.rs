@@ -454,11 +454,15 @@ fn a_call_that_never_ends_does_not_hold_the_timeline() {
         })
         .unwrap());
     write(folder, "a.txt", b"written by the dead call\n");
+    // Its end never came: what the window holds is uncertain (the person
+    // may have written there meanwhile), kept unless asked.
     let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.kept_uncertain, vec!["a.txt"], "{report:?}");
+    let report = run.rewind(0, true).unwrap();
     assert_eq!(
         report.restored,
         vec!["a.txt"],
-        "the call ended, its write undone"
+        "the call ended, its write undone when asked"
     );
 
     // A turn that ended with a call of it still open.

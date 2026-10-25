@@ -16,20 +16,23 @@
 //! The token never travels in an environment (a same-user `ps eww` reads a
 //! process's initial environment). For each agent runtime it spawns (the
 //! `hermes dashboard` process, which is the one that runs tools), the app
-//! writes a file of its own, owner-only, under the runtime's home
-//! (`subrosa-code/coords-<uuid>.json`: the address and a token issued for
-//! that spawn), and the runtime's environment carries only the file's path
-//! (`SUBROSA_CODE_COORDS`). The plugin reads the file when the runtime loads
-//! it, before any tool runs, deletes it, and keeps the token in memory; the
-//! agent's commands find neither the file nor the token. Hermes loads its
-//! plugins in whichever of its processes needs them, so every spawn gets its
-//! own file and its own token, and a spawn that does not run tools gets
-//! none. A file still there when the next runtime of the same home is
-//! spawned belonged to a runtime that is gone: it is deleted and its token
-//! revoked (ADR-0124 addendum). Each token is tied to its spawn's working
-//! folder ([`bind_spawn_folder`]): a beginning is accepted only for a run of
-//! that folder, so a step, and the apply window of a structural rewrite,
-//! open only from the plugin of the runtime that serves the run. A forged
+//! writes the address and a token issued for that spawn into a pipe the
+//! runtime inherits (unix, ADR-0125 addendum): the descriptor's number is
+//! in `SUBROSA_CODE_COORDS_FD`, the plugin reads it at load and closes it,
+//! and no command the runtime starts holds it. Where no descriptor can be
+//! handed (Windows), a file of its own, owner-only, under the runtime's
+//! home (`subrosa-code/coords-<uuid>.json`), its path in
+//! `SUBROSA_CODE_COORDS`, read and deleted by the plugin at load. Hermes
+//! loads its plugins in whichever of its processes needs them, so every
+//! spawn gets its own token, and a spawn that does not run tools gets none.
+//! A file still there when the next runtime of the same home is spawned
+//! belonged to a runtime that is gone: it is deleted and its token
+//! revoked (ADR-0124 addendum). Each token is tied to its own spawn
+//! (`SUBROSA_CODE_SPAWN`) and that spawn's working folder
+//! ([`bind_spawn_folder`]); a run is served by the spawn of its first
+//! beginning: a beginning, an end or a turn's end from another spawn is
+//! refused, so a step, and the apply window of a structural rewrite, open
+//! only from the plugin of the runtime that serves the run. A forged
 //! observation from that runtime could only mis-attribute; with at most
 //! [`MAX_OPEN_WINDOWS`] calls open and every call closed within the window
 //! limit, it cannot hold the timeline either.
@@ -64,10 +67,18 @@ const OLD_ENV: &[&str] = &["SUBROSA_CODE_URL", "SUBROSA_CODE_TOKEN"];
 pub const COORDS_DIR: &str = "subrosa-code";
 
 /// The tokens handed to runtimes, with the file each was handed in.
-static ISSUED: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+/// A token handed to one runtime spawn: the spawn's id, and the file it was
+/// handed in (none when it came through an inherited descriptor).
+#[derive(Clone)]
+struct Issued {
+    spawn: String,
+    file: Option<PathBuf>,
+}
+
+static ISSUED: LazyLock<Mutex<HashMap<String, Issued>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn issued() -> std::sync::MutexGuard<'static, HashMap<String, PathBuf>> {
+fn issued() -> std::sync::MutexGuard<'static, HashMap<String, Issued>> {
     ISSUED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -184,58 +195,140 @@ fn runs_tools(command: &std::process::Command) -> bool {
     command.get_args().any(|arg| arg == "dashboard")
 }
 
-/// The working folder of each runtime spawn, by the token handed to it: a
-/// plugin's beginning is accepted only for a run of that folder, so the
-/// plugin of one runtime cannot open a step (or an apply window) in a run
-/// another runtime serves.
-static SPAWN_FOLDERS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The variable that names a spawn (not a secret: a token is needed too).
+pub const SPAWN_ENV: &str = "SUBROSA_CODE_SPAWN";
+/// The variable that names the inherited descriptor the token comes on.
+pub const COORDS_FD_ENV: &str = "SUBROSA_CODE_COORDS_FD";
 
-/// Ties the token handed in `coords` (the file `apply_env` just wrote for a
-/// spawn) to the folder that spawn runs in.
-pub fn bind_spawn_folder(coords: &Path, folder: &Path) {
-    let token = issued()
-        .iter()
-        .find(|(_, file)| file.as_path() == coords)
-        .map(|(token, _)| token.clone());
-    if let Some(token) = token {
-        let mut folders = SPAWN_FOLDERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        folders.retain(|kept, _| issued().contains_key(kept));
-        folders.insert(token, folder.to_path_buf());
-    }
+/// What the app knows of each runtime spawn: the folder it runs in, and the
+/// process its plugin reported (from its first request: only that plugin
+/// holds the spawn's token).
+#[derive(Clone, Default)]
+struct Spawn {
+    folder: Option<PathBuf>,
+    pid: Option<u32>,
 }
 
-/// Whether a beginning carrying `request`'s token may open a step in `run`:
-/// the service's own token, or the token of the spawn that runs in the
-/// run's folder.
-fn may_begin(request: &http::Request, own: &str, run: &RunTimeline) -> bool {
+static SPAWNS: LazyLock<Mutex<HashMap<String, Spawn>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The spawn whose runtime serves each run, by run id: set by the run's
+/// first beginning, kept until that runtime is gone.
+static RUN_SPAWNS: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Ties `spawn` (named by [`SPAWN_ENV`] on the command `apply_env` just
+/// prepared) to the folder it runs in.
+pub fn bind_spawn_folder(spawn: &str, folder: &Path) {
+    lock(&SPAWNS).entry(spawn.to_string()).or_default().folder = Some(folder.to_path_buf());
+}
+
+/// The spawn a request's token was handed to; `Some(None)` for the
+/// service's own token (the app's, which may act for any run).
+fn spawn_of(request: &http::Request, own: &str) -> Option<Option<String>> {
     use subtle::ConstantTimeEq as _;
-    let Some(given) = request
+    let given = request
         .header("authorization")
-        .and_then(|value| value.strip_prefix("Bearer "))
-    else {
+        .and_then(|value| value.strip_prefix("Bearer "))?;
+    if bool::from(given.as_bytes().ct_eq(own.as_bytes())) {
+        return Some(None);
+    }
+    issued()
+        .iter()
+        .find(|(token, _)| bool::from(given.as_bytes().ct_eq(token.as_bytes())))
+        .map(|(_, issued)| Some(issued.spawn.clone()))
+}
+
+/// Whether a request carrying `request`'s token may act on `run` (begin or
+/// end a step, end a turn): the service's own token; or the token of the
+/// spawn that runs in the run's folder and serves the run. A run is served
+/// by the spawn of its first beginning, until that runtime is gone; a
+/// beginning (`begins`) may take over a run whose runtime is gone.
+fn may_act(
+    request: &http::Request,
+    own: &str,
+    run: &RunTimeline,
+    begins: bool,
+    pid: Option<u32>,
+) -> bool {
+    let Some(spawn) = spawn_of(request, own) else {
         return false;
     };
-    if bool::from(given.as_bytes().ct_eq(own.as_bytes())) {
+    let Some(spawn) = spawn else {
         return true;
-    }
+    };
     let Ok(folder) = run.folder().canonicalize() else {
         return false;
     };
-    SPAWN_FOLDERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(given)
-        .is_some_and(|bound| *bound == folder)
+    let mut spawns = lock(&SPAWNS);
+    let entry = spawns.entry(spawn.clone()).or_default();
+    if entry.folder.as_ref() != Some(&folder) {
+        return false;
+    }
+    if entry.pid.is_none() {
+        entry.pid = pid.filter(|pid| *pid > 0);
+    }
+    let mut runs = lock(&RUN_SPAWNS);
+    match runs.get(&run.run_id) {
+        Some(serving) if *serving == spawn => true,
+        Some(serving) => {
+            let gone = spawns
+                .get(serving)
+                .and_then(|other| other.pid)
+                .is_some_and(|pid| !pid_alive(pid));
+            if gone && begins {
+                runs.insert(run.run_id.clone(), spawn);
+                true
+            } else {
+                false
+            }
+        }
+        None if begins => {
+            runs.insert(run.run_id.clone(), spawn);
+            true
+        }
+        // An end or a turn's end of a run no beginning claimed yet.
+        None => true,
+    }
 }
 
-/// Hands the service's coordinates to a runtime about to be spawned: a file
-/// of its own under `hermes_home`, its path in the environment. A helper
+/// Whether process `pid` still runs.
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: kill(2) with signal 0 sends nothing.
+        pid > 0
+            && (unsafe { libc::kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// Hands the service's coordinates to a runtime about to be spawned. On
+/// unix, through a pipe the runtime inherits, its descriptor's number in
+/// [`COORDS_FD_ENV`]: the plugin reads it at load and closes it, so the
+/// token is never in a file, an environment or a command line, and the
+/// commands the runtime starts (Python's `close_fds`, the default
+/// everywhere in Hermes) never hold it. Elsewhere, in a file of its own
+/// under `hermes_home`. The spawn is named in [`SPAWN_ENV`]. A helper
 /// spawn gets nothing.
 pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
-    command.env_remove(COORDS_ENV);
+    command
+        .env_remove(COORDS_ENV)
+        .env_remove(COORDS_FD_ENV)
+        .env_remove(SPAWN_ENV);
     for name in OLD_ENV {
         command.env_remove(name);
     }
@@ -245,18 +338,113 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
     let Some(coordinates) = ensure_started() else {
         return;
     };
-    match hand_off(hermes_home, coordinates) {
-        Ok(path) => {
-            command.env(COORDS_ENV, path);
+    let spawn = uuid::Uuid::new_v4().simple().to_string();
+    #[cfg(unix)]
+    let handed = hand_over_pipe(command, coordinates, &spawn).map(|()| None::<PathBuf>);
+    #[cfg(not(unix))]
+    let handed = hand_off_for(hermes_home, coordinates, &spawn).map(Some);
+    #[cfg(unix)]
+    let _ = hermes_home;
+    match handed {
+        Ok(file) => {
+            if let Some(file) = file {
+                command.env(COORDS_ENV, file);
+            }
+            command.env(SPAWN_ENV, &spawn);
         }
         Err(error) => tracing::warn!(%error, "code service: the runtime gets no coordinates"),
     }
+}
+
+/// The read ends handed to spawns, kept open in this process until the
+/// spawn has forked (a minute is ample: `spawn` follows `apply_env`).
+#[cfg(unix)]
+static PIPES: LazyLock<Mutex<Vec<(std::time::Instant, std::os::fd::OwnedFd)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+#[cfg(unix)]
+fn hand_over_pipe(
+    command: &mut std::process::Command,
+    coordinates: &Coordinates,
+    spawn: &str,
+) -> std::io::Result<()> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::process::CommandExt as _;
+    let mut ends = [0; 2];
+    // SAFETY: pipe into a buffer of two descriptors we own from here on.
+    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fresh descriptors nobody else owns.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    for end in [&read, &write] {
+        // SAFETY: fcntl on a descriptor we own: close-on-exec, so no other
+        // child of the app inherits either end.
+        if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    // Far above the descriptors a fresh process opens for itself, so a
+    // number that leaked by mistake could not be taken for another.
+    // SAFETY: fcntl on a descriptor we own; the copy is ours too.
+    let high = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 200) };
+    if high < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    drop(read);
+    // SAFETY: a fresh descriptor nobody else owns.
+    let read = unsafe { OwnedFd::from_raw_fd(high) };
+    let token = random_token();
+    // One line: the plugin reads to its end, not to the pipe's (another
+    // child of the app that inherited the write end by a race could hold
+    // the pipe open).
+    let body = json!({"url": coordinates.url(), "token": token}).to_string() + "\n";
+    // A pipe holds far more than this before a writer would block.
+    std::io::Write::write_all(&mut std::fs::File::from(write), body.as_bytes())?;
+    let number = read.as_raw_fd();
+    // SAFETY: runs in the child between fork and exec; fcntl is
+    // async-signal-safe and touches only that child's descriptor, which
+    // then survives exec (its close-on-exec flag cleared).
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(number, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.env(COORDS_FD_ENV, number.to_string());
+    let mut pipes = lock(&PIPES);
+    pipes.retain(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60));
+    pipes.push((std::time::Instant::now(), read));
+    drop(pipes);
+    issued().insert(
+        token,
+        Issued {
+            spawn: spawn.to_string(),
+            file: None,
+        },
+    );
+    Ok(())
 }
 
 /// Writes a new coordinates file for one runtime of `hermes_home` (owner
 /// only, created new), after deleting the ones an earlier runtime of that
 /// home never took, whose tokens are revoked.
 pub fn hand_off(hermes_home: &Path, coordinates: &Coordinates) -> std::io::Result<PathBuf> {
+    hand_off_for(
+        hermes_home,
+        coordinates,
+        &uuid::Uuid::new_v4().simple().to_string(),
+    )
+}
+
+/// [`hand_off`] for the spawn `spawn` (where no descriptor can be handed).
+pub fn hand_off_for(
+    hermes_home: &Path,
+    coordinates: &Coordinates,
+    spawn: &str,
+) -> std::io::Result<PathBuf> {
     use crate::code::confined::{Refusal, Root};
     let io = |refusal: Refusal| match refusal {
         Refusal::Io(error) => error,
@@ -277,7 +465,10 @@ pub fn hand_off(hermes_home: &Path, coordinates: &Coordinates) -> std::io::Resul
     }
     // A file still there was never taken: its runtime is gone, and so is
     // the token in it.
-    issued().retain(|_, file| {
+    issued().retain(|_, issued| {
+        let Some(file) = &issued.file else {
+            return true;
+        };
         let here = file.parent() == Some(path.as_path());
         let name = file
             .file_name()
@@ -292,7 +483,13 @@ pub fn hand_off(hermes_home: &Path, coordinates: &Coordinates) -> std::io::Resul
     std::io::Write::write_all(&mut file, body.as_bytes())?;
     file.sync_all()?;
     let file_path = path.join(&name);
-    issued().insert(token, file_path.clone());
+    issued().insert(
+        token,
+        Issued {
+            spawn: spawn.to_string(),
+            file: Some(file_path.clone()),
+        },
+    );
     Ok(file_path)
 }
 
@@ -556,9 +753,9 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
-            // Only the plugin of the runtime that serves this run's folder.
-            if !may_begin(request, own_token, &run) {
-                return (200, json!({"tracked": false}));
+            // Only the plugin of the runtime that serves this run.
+            if !may_act(request, own_token, &run, true, body.runtime_pid) {
+                return (200, json!({"tracked": false, "reason": "another runtime"}));
             }
             let apply = body
                 .rewrite_id
@@ -574,10 +771,14 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 paths: body.paths.into_iter().take(64).collect(),
                 strategy: body.strategy,
             };
+            let counted = run.clone();
             match tokio::task::spawn_blocking(move || run.begin(call)).await {
                 Ok(Ok(tracked)) => {
                     if let Some((id, call_id, run)) = apply.filter(|_| tracked) {
                         crate::code::structure::open_apply(&id, run, &call_id);
+                    }
+                    if !tracked && counted.open_calls() >= MAX_OPEN_WINDOWS {
+                        return (200, json!({"tracked": false, "reason": "too many calls"}));
                     }
                     (200, json!({"tracked": tracked}))
                 }
@@ -592,13 +793,14 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     json!({"error": "a step ends with a session and a call"}),
                 );
             };
+            // Whatever follows: a call that ended has no apply window.
+            crate::code::structure::close_apply(&body.tool_call_id);
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
-            if !may_begin(request, own_token, &run) {
+            if !may_act(request, own_token, &run, false, None) {
                 return (200, json!({"tracked": false}));
             }
-            crate::code::structure::close_apply(&body.tool_call_id);
             let call = CallEnd {
                 call_id: body.tool_call_id,
                 tool_name: body.tool_name.filter(|name| !name.is_empty()),
@@ -617,7 +819,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
-            if !may_begin(request, own_token, &run) {
+            if !may_act(request, own_token, &run, false, None) {
                 return (200, json!({"tracked": false}));
             }
             // The run's own session, registered by the app or the CLI, or a

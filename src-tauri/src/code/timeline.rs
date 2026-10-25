@@ -594,6 +594,11 @@ impl RunTimeline {
         Ok(())
     }
 
+    /// How many calls are open (at most [`MAX_OPEN_WINDOWS`]).
+    pub fn open_calls(&self) -> usize {
+        self.lock_attributor().open_count()
+    }
+
     /// Runs `work` while the call `call_id` is open in this run, holding the
     /// run's state: a rewind, a beginning or an end waits for it, and what
     /// it writes falls in that call's step. `None`, and `work` not run,
@@ -691,7 +696,7 @@ impl RunTimeline {
         let step = if self.lock_attributor().is_open(&call.call_id)
             || state.ended.contains(&call.call_id)
         {
-            self.end_locked(&mut state, &call)?
+            self.end_locked(&mut state, &call, true)?
         } else {
             self.end_unfollowed(&mut state, &call)?
         };
@@ -768,6 +773,7 @@ impl RunTimeline {
                     call_id,
                     ..CallEnd::default()
                 },
+                false,
             )?;
         }
         drop(state);
@@ -787,6 +793,7 @@ impl RunTimeline {
                     call_id,
                     ..CallEnd::default()
                 },
+                false,
             )?;
         }
         drop(state);
@@ -806,12 +813,23 @@ impl RunTimeline {
                     call_id,
                     ..CallEnd::default()
                 },
+                false,
             )?;
         }
         Ok(())
     }
 
-    fn end_locked(&self, state: &mut State, call: &CallEnd) -> Result<Option<u32>, AppError> {
+    /// Ends `call`'s window. `received`: its end came from the runtime.
+    /// A window closed any other way (its turn ended, its runtime went, it
+    /// lived past [`WINDOW_TTL`]) may hold what the person wrote while the
+    /// end was lost, on the very files the call names: every file of it is
+    /// then uncertain, kept by a rewind unless asked (ADR-0125 addendum).
+    fn end_locked(
+        &self,
+        state: &mut State,
+        call: &CallEnd,
+        received: bool,
+    ) -> Result<Option<u32>, AppError> {
         if !state.ended.contains(&call.call_id) {
             state.ended.push_back(call.call_id.clone());
             if state.ended.len() > MAX_ENDED {
@@ -852,12 +870,16 @@ impl RunTimeline {
             return Ok(None);
         };
         let n = state.next_n;
-        let uncertain = window
-            .uncertain
-            .iter()
-            .filter(|name| window.files.contains(*name))
-            .cloned()
-            .collect();
+        let uncertain = if received {
+            window
+                .uncertain
+                .iter()
+                .filter(|name| window.files.contains(*name))
+                .cloned()
+                .collect()
+        } else {
+            window.files.iter().cloned().collect()
+        };
         self.record(
             state,
             Step {

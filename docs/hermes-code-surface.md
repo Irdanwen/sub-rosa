@@ -899,12 +899,17 @@ dependency resolves it into the runtime's Cargo home (checked by hand: a
   | First | 1,481 | 1 (0.07 %) | 461 | 11 (2.39 %) |
   | After the fix | 1,481 | 0 | 461 | 0 |
   | Masking held to one line and one string literal (second audit) | 1,488 | 0 | 460 | 0 |
+  | Masking kept only at the first error, for code (fourth audit) | 1,496 | 0 | 460 | 0 |
 
   The one cause: the pinned TypeScript grammar does not parse
   `typeof import("x")` inside type arguments (`original<typeof
   import("./m")>()`, in every `vi.mock` that keeps the real module). The
   veto now reads that `import(...)` as an identifier of the same length
-  (`parse::masked_type_imports`), so positions stay right. JSONC (project
+  (`parse::masked_type_imports`), only on one line with one whole string
+  literal, and keeps that reading only when the file's first error is at
+  such a type query of code (not in a string, template, comment, regular
+  expression or JSX text; code again in a template's `${...}`); positions
+  are taken on the real text at the same byte offset. JSONC (project
   and editor settings, or JSON that used comments or trailing commas) is
   not held to JSON at all.
 
