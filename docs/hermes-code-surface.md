@@ -885,6 +885,10 @@ dependency resolves it into the runtime's Cargo home (checked by hand: a
   | parses (one parse) | 1.0 to 1.7 ms | 4.5 to 8.1 ms | 22 to 25 ms |
   | breaks its file (two parses) | 1.6 to 3.0 ms | 8.1 to 14.4 ms | 35 to 51 ms |
 
+  Re-run at the sixth audit (2026-10-26, release, loaded machine): an
+  edit that parses p50 2.4 ms, p95 7.5 ms; one that breaks its file p50
+  3.7 ms, p95 11.2 ms; 180 of 200 breaking edits refused (the files drawn
+  differ from run to run). At the first run,
   186 of the 200 breaking edits were refused: the others hit a Bash script
   the grammar did not parse before (so never refused) or added a bracket
   inside JSX or HTML text, which is valid there.
@@ -900,6 +904,7 @@ dependency resolves it into the runtime's Cargo home (checked by hand: a
   | After the fix | 1,481 | 0 | 461 | 0 |
   | Masking held to one line and one string literal (second audit) | 1,488 | 0 | 460 | 0 |
   | Masking kept only at the first error, for code (fourth audit) | 1,496 | 0 | 460 | 0 |
+  | Re-run at the sixth audit (2026-10-26) | 1,502 | 0 | 458 | 0 |
 
   The one cause: the pinned TypeScript grammar does not parse
   `typeof import("x")` inside type arguments (`original<typeof

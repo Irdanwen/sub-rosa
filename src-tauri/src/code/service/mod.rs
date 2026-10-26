@@ -233,14 +233,33 @@ impl Spawn {
 fn process_started(pid: u32) -> Option<String> {
     #[cfg(unix)]
     {
-        let output = std::process::Command::new("/bin/ps")
+        use std::io::Read as _;
+        let mut child = std::process::Command::new("/bin/ps")
             .args(["-p", &pid.to_string(), "-o", "lstart="])
             .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .output()
+            .spawn()
             .ok()?;
-        let started = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        (output.status.success() && !started.is_empty()).then_some(started)
+        // Bounded: a `ps` that does not answer within 2 s answers nothing.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        };
+        let mut out = String::new();
+        child.stdout.take()?.read_to_string(&mut out).ok()?;
+        let started = out.trim().to_string();
+        (status.success() && !started.is_empty()).then_some(started)
     }
     #[cfg(windows)]
     {
@@ -274,16 +293,53 @@ fn process_started(pid: u32) -> Option<String> {
     }
 }
 
-/// The runtime of the spawn the command was prepared for (by `apply_env`)
-/// started as process `pid`: recorded with its start, and the app's copy
-/// of the pipe it inherited is closed now that the child holds its own.
-pub fn spawned(command: &std::process::Command, pid: u32) {
-    let Some(spawn) = command
+/// Spawns a runtime prepared by `apply_env`, and tells the service what
+/// became of it: its process ([`spawned`]), or, when it did not start, the
+/// app's copy of the pipe goes at once.
+pub fn spawn(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    match command.spawn() {
+        Ok(child) => {
+            spawned(command, child.id());
+            Ok(child)
+        }
+        Err(error) => {
+            #[cfg(unix)]
+            if let Some(spawn) = spawn_named(command) {
+                lock(&PIPES).retain(|(_, kept, _)| *kept != spawn);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The spawn `apply_env` named on `command`.
+fn spawn_named(command: &std::process::Command) -> Option<String> {
+    command
         .get_envs()
         .find(|(key, _)| *key == SPAWN_ENV)
         .and_then(|(_, value)| value)
         .map(|value| value.to_string_lossy().into_owned())
-    else {
+}
+
+/// Whether the app still holds the pipe of `spawn` (tests).
+#[cfg(all(test, unix))]
+pub(crate) fn holds_pipe(spawn: &str) -> bool {
+    lock(&PIPES).iter().any(|(_, kept, _)| kept == spawn)
+}
+
+/// What the service knows of `spawn`'s process (tests).
+#[cfg(test)]
+pub(crate) fn spawn_process(spawn: &str) -> Option<(Option<u32>, Option<String>)> {
+    lock(&SPAWNS)
+        .get(spawn)
+        .map(|known| (known.pid, known.started.clone()))
+}
+
+/// The runtime of the spawn the command was prepared for (by `apply_env`)
+/// started as process `pid`: recorded with its start, and the app's copy
+/// of the pipe it inherited is closed now that the child holds its own.
+pub fn spawned(command: &std::process::Command, pid: u32) {
+    let Some(spawn) = spawn_named(command) else {
         return;
     };
     record_spawn(&spawn, pid, process_started(pid));
@@ -340,44 +396,87 @@ fn spawn_of(request: &http::Request, own: &str) -> Option<Option<String>> {
         .map(|(_, issued)| Some(issued.spawn.clone()))
 }
 
+/// What the tokens and the runs say before a runtime's process is looked at.
+enum Verdict {
+    Allowed,
+    Refused,
+    /// `run` is served by `serving`, whose runtime may be gone: looked at
+    /// out of every lock, then `spawn` may take the run over.
+    Ask {
+        serving: String,
+        known: Spawn,
+        spawn: String,
+    },
+}
+
 /// Whether a request carrying `request`'s token may act on `run` (begin or
 /// end a step, end a turn): the service's own token; or the token of the
 /// spawn that runs in the run's folder and serves the run. A run is served
 /// by the spawn of its first beginning, until that runtime is gone; a
-/// beginning (`begins`) may take over a run whose runtime is gone.
-fn may_act(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) -> bool {
+/// beginning (`begins`) may take over a run whose runtime is gone. Whether
+/// it is gone is asked of the system (`ps`, bounded) with no lock held and
+/// off the service's thread.
+async fn may_act(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) -> bool {
+    match verdict(request, own, run, begins) {
+        Verdict::Allowed => true,
+        Verdict::Refused => false,
+        Verdict::Ask {
+            serving,
+            known,
+            spawn,
+        } => {
+            let alive = tokio::task::spawn_blocking(move || known.alive())
+                .await
+                .unwrap_or(true);
+            if alive {
+                return false;
+            }
+            take_over(&run.run_id, &serving, spawn)
+        }
+    }
+}
+
+/// The run's spawn is still `serving` (nothing changed while its process
+/// was looked at): `spawn` serves it now.
+fn take_over(run_id: &str, serving: &str, spawn: String) -> bool {
+    let mut runs = lock(&RUN_SPAWNS);
+    if runs.get(run_id).map(String::as_str) != Some(serving) {
+        return runs.get(run_id) == Some(&spawn);
+    }
+    runs.insert(run_id.to_string(), spawn);
+    true
+}
+
+fn verdict(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) -> Verdict {
     let Some(spawn) = spawn_of(request, own) else {
-        return false;
+        return Verdict::Refused;
     };
     let Some(spawn) = spawn else {
-        return true;
+        return Verdict::Allowed;
     };
     let Ok(folder) = run.folder().canonicalize() else {
-        return false;
+        return Verdict::Refused;
     };
     let mut spawns = lock(&SPAWNS);
     let entry = spawns.entry(spawn.clone()).or_default();
     if entry.folder.as_ref() != Some(&folder) {
-        return false;
+        return Verdict::Refused;
     }
     let mut runs = lock(&RUN_SPAWNS);
     match runs.get(&run.run_id) {
-        Some(serving) if *serving == spawn => true,
-        Some(serving) => {
-            let gone = spawns.get(serving).is_some_and(|other| !other.alive());
-            if gone && begins {
-                runs.insert(run.run_id.clone(), spawn);
-                true
-            } else {
-                false
-            }
-        }
+        Some(serving) if *serving == spawn => Verdict::Allowed,
+        Some(serving) if begins => Verdict::Ask {
+            serving: serving.clone(),
+            known: spawns.get(serving).cloned().unwrap_or_default(),
+            spawn,
+        },
+        Some(_) => Verdict::Refused,
         None if begins => {
             runs.insert(run.run_id.clone(), spawn);
-            true
+            Verdict::Allowed
         }
         // An end or a turn's end of a run no beginning claimed yet.
-        None => true,
+        None => Verdict::Allowed,
     }
 }
 
@@ -445,11 +544,12 @@ fn hand_over_pipe(
     for end in [&read, &write] {
         // SAFETY: fcntl on a descriptor we own: close-on-exec, so no other
         // child of the app inherits either end. macOS has no `pipe2`: a
-        // child another thread forks between `pipe` and this call inherits
-        // both ends (std's own pipes have the same window there). It could
-        // read the line only if it read that descriptor before exec, which
-        // a child of the app's own code does not; the plugin reads one
-        // line, so a write end held open that way never blocks it.
+        // child another thread forks between `pipe` and this call gets both
+        // ends without the flag, and keeps them past its own exec, for its
+        // whole life (std's own pipes have the same window there). It could
+        // read the line if it looked for an unknown descriptor; the app's
+        // children (git, ps, its own helpers) never do. The plugin reads
+        // one line, so a write end held open that way never blocks it.
         if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -826,7 +926,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 return (200, json!({"tracked": false}));
             };
             // Only the plugin of the runtime that serves this run.
-            if !may_act(request, own_token, &run, true) {
+            if !may_act(request, own_token, &run, true).await {
                 return (200, json!({"tracked": false, "reason": "another runtime"}));
             }
             let apply = body
@@ -874,7 +974,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
-            if !may_act(request, own_token, &run, false) {
+            if !may_act(request, own_token, &run, false).await {
                 return (200, json!({"tracked": false}));
             }
             let call = CallEnd {
@@ -895,7 +995,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
-            if !may_act(request, own_token, &run, false) {
+            if !may_act(request, own_token, &run, false).await {
                 return (200, json!({"tracked": false}));
             }
             // The run's own session, registered by the app or the CLI, or a

@@ -1267,3 +1267,42 @@ fn a_run_is_taken_over_only_once_its_runtime_is_gone() {
     run.close();
     run_e.close();
 }
+
+/// The service learns each runtime's process as the app spawns it: the
+/// spawn `apply_env` named, the child's pid and start, and the app's copy
+/// of the pipe closed at once; a spawn that fails closes it too.
+#[cfg(unix)]
+#[test]
+fn a_spawn_records_its_process_and_lets_go_of_its_pipe() {
+    let _ = ensure_started().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let spawn_of = |command: &Command| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == super::SPAWN_ENV)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap()
+    };
+    let mut command = Command::new("sleep");
+    command.arg("2").arg("dashboard");
+    super::apply_env(&mut command, home.path());
+    let spawn = spawn_of(&command);
+    assert!(super::holds_pipe(&spawn));
+    let mut child = super::spawn(&mut command).unwrap();
+    assert!(!super::holds_pipe(&spawn), "the app still holds the pipe");
+    let (pid, started) = super::spawn_process(&spawn).unwrap();
+    assert_eq!(pid, Some(child.id()));
+    assert_eq!(started, super::process_started(child.id()));
+    assert!(started.is_some());
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let mut broken = Command::new("/nowhere/hermes");
+    broken.arg("dashboard");
+    super::apply_env(&mut broken, home.path());
+    let spawn = spawn_of(&broken);
+    assert!(super::holds_pipe(&spawn));
+    assert!(super::spawn(&mut broken).is_err());
+    assert!(!super::holds_pipe(&spawn), "a failed spawn left its pipe");
+}

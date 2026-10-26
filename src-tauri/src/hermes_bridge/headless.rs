@@ -312,14 +312,13 @@ pub(crate) async fn start_runtime(
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
-    let child = cmd.spawn().map_err(|error| {
+    // The code service learns this runtime's process (ADR-0125 addendum).
+    let child = crate::code::service::spawn(&mut cmd).map_err(|error| {
         AppError::new(
             "hermes_bridge_start_failed",
             format!("Could not start the agent runtime. {error}"),
         )
     })?;
-    // The code service learns this runtime's process (ADR-0125 addendum).
-    crate::code::service::spawned(&cmd, child.id());
     crate::code::toolchain::start_preinstall(
         &hermes_home,
         Some(options.working_dir),

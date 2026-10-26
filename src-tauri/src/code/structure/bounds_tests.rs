@@ -696,3 +696,13 @@ fn only_its_own_spawn_closes_an_apply_window() {
         "the app closes any"
     );
 }
+
+/// JSX text is text: a `}` inside a masked `import("...")` there is an error
+/// of the text, never hidden by the masking.
+#[test]
+fn a_type_query_in_jsx_text_masks_nothing() {
+    use super::lang::Lang;
+    use super::parse::first_error;
+    let source = "const A = () => <p>typeof import(\"}\")</p>;\n";
+    assert!(first_error(Lang::Tsx, source).is_some(), "{source}");
+}
