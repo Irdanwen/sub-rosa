@@ -465,7 +465,7 @@ pub(crate) mod tests {
         let edit = EditDetail {
             strategy: Some("exact".into()),
             formatter: Some("rustfmt".into()),
-            formatter_error: Some("rustfmt: error[E0425]: cannot find value `x`".into()),
+            formatter_error: None,
             diagnostics: vec![Diagnostic {
                 severity: DiagnosticSeverity::Warning,
                 message: "unused import `TransactionBehavior`".into(),
@@ -593,7 +593,7 @@ pub(crate) mod tests {
                     "always".into(),
                     "deny".into(),
                 ],
-                rule: Some("recursive delete".into()),
+                rule: None,
             },
             CodeEvent::ApprovalResolved {
                 request_id: "ap-1".into(),
@@ -670,6 +670,38 @@ pub(crate) mod tests {
                 cost_usd: Some(2.01),
                 cost_incomplete: true,
                 turns: 1,
+            },
+            // Optional fields later lots added, kept apart so the cases
+            // above stay what a v1 consumer was first given.
+            CodeEvent::ToolCompleted {
+                call_id: "call-9".into(),
+                name: "write_file".into(),
+                kind: ToolKind::Edit,
+                ok: true,
+                detail: ToolDetail {
+                    path: Some("src/lib.rs".into()),
+                    edit: Some(EditDetail {
+                        formatter: Some("rustfmt".into()),
+                        formatter_error: Some(
+                            "rustfmt: error[E0425]: cannot find value `x`".into(),
+                        ),
+                        added: 1,
+                        removed: 0,
+                        ..EditDetail::default()
+                    }),
+                    ..ToolDetail::default()
+                },
+                summary: None,
+                error: None,
+                duration_ms: None,
+            },
+            CodeEvent::ApprovalRequested {
+                request_id: "ap-2".into(),
+                kind: ApprovalKind::Command,
+                command: Some("<mcp__subrosa_checks__run_checks> (plugin approval rule)".into()),
+                description: Some("subrosa-check-approval {}".into()),
+                choices: vec!["once".into(), "always".into(), "deny".into()],
+                rule: Some("plugin_rule:subrosa_checks:0123456789abcdef".into()),
             },
         ]
     }

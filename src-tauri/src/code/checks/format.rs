@@ -579,31 +579,60 @@ fn prettier_data(value: &serde_json::Value) -> bool {
     }
 }
 
-/// The `rust-toolchain(.toml)` that pins a toolchain by `path` (rustup runs
-/// the folder's own binaries then), whatever its TOML form: a `[toolchain]`
-/// table, an inline table, a dotted key. A file that does not parse but
-/// names `path` counts too.
+/// The `rust-toolchain(.toml)` rustup would read for the file (the nearest
+/// folder that has one), when it may run the folder's own binaries. Fails
+/// closed: a toolchain file that cannot be read (a link, which rustup
+/// follows; a file too large; not a plain file) or proven to name no `path`
+/// (TOML that does not parse, other than the legacy one-line channel) counts
+/// as pinning one. A `path` under `toolchain` in any TOML form (a table, an
+/// inline table, a dotted key) does.
 fn custom_rust_toolchain(dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
-        for name in ["rust-toolchain.toml", "rust-toolchain"] {
-            let file = dir.join(name);
+        let present: Vec<PathBuf> = ["rust-toolchain.toml", "rust-toolchain"]
+            .iter()
+            .map(|name| dir.join(name))
+            .filter(|file| std::fs::symlink_metadata(file).is_ok())
+            .collect();
+        if present.is_empty() {
+            continue;
+        }
+        for file in present {
             let Some(text) = read_small(&file) else {
-                continue;
+                return Some(file);
             };
             let pinned = match text.parse::<toml::Table>() {
-                Ok(table) => table
-                    .get("toolchain")
-                    .and_then(toml::Value::as_table)
-                    .is_some_and(|toolchain| toolchain.contains_key("path")),
-                // The legacy one-line form (`stable`) names no path.
-                Err(_) => text.contains("path"),
+                Ok(table) => match table.get("toolchain") {
+                    Some(toml::Value::Table(toolchain)) => toolchain.contains_key("path"),
+                    Some(_) => true,
+                    None => false,
+                },
+                Err(_) => !legacy_channel(&file, &text),
             };
             if pinned {
                 return Some(file);
             }
         }
+        // The nearest toolchain file decides, as for rustup.
+        return None;
     }
     None
+}
+
+/// The legacy `rust-toolchain` form: one channel name on one line.
+fn legacy_channel(file: &Path, text: &str) -> bool {
+    let name_ok = file
+        .file_name()
+        .is_some_and(|name| name == "rust-toolchain");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    name_ok
+        && lines.len() == 1
+        && lines[0]
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// The nearest `.prettierignore` and `.gitignore` from the file up to the

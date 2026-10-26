@@ -11,7 +11,7 @@
 // a file outside the runtime's jail), never to the runtime's config.
 
 import { invoke } from "@tauri-apps/api/core";
-import { sessionUnrestricted } from "../agent-session-modes";
+import { runtimeSessionUnrestricted } from "../agent-session-modes";
 import { t } from "../i18n";
 
 /** The prefix the plugin's approval descriptions start with
@@ -21,7 +21,13 @@ export const CHECK_APPROVAL_CODE = "subrosa-check-approval ";
 /** The rules an "always" is kept for (`code::checks::trust`). */
 const CHECK_RULE = /^plugin_rule:subrosa_(checks|format):[0-9a-f]{16}$/;
 
-type CheckOrigin = { code?: unknown; name?: unknown; detail?: unknown; body?: unknown };
+type CheckOrigin = {
+  code?: unknown;
+  name?: unknown;
+  detail?: unknown;
+  body?: unknown;
+  partial?: unknown;
+};
 
 type CheckApproval = {
   kind?: unknown;
@@ -56,9 +62,15 @@ export function checkOriginText(origin: CheckOrigin | undefined, fallback: strin
       return t("the package.json script {name}: {detail}", { name, detail });
     case "make_target": {
       const recipe = text(origin?.body);
-      return recipe
-        ? t("the {name} target of {detail}, which runs: {recipe}", { name, detail, recipe })
-        : t("the {name} target of {detail}", { name, detail });
+      if (!recipe) return t("the {name} target of {detail}", { name, detail });
+      const shown = t("the {name} target of {detail}, whose rules read: {recipe}", {
+        name,
+        detail,
+        recipe,
+      });
+      return origin?.partial === true
+        ? `${shown} ${t("Its prerequisites and included rules are not all shown.")}`
+        : shown;
     }
     case "cargo":
       return t("the project's Cargo.toml");
@@ -166,7 +178,7 @@ export function approvalAlwaysNote(command: string, sessionId?: string): string 
   if (CHECK_TOOL.test(command)) {
     return t("Always keeps this folder's check confirmed for good.");
   }
-  return sessionUnrestricted(sessionId)
+  return runtimeSessionUnrestricted(sessionId)
     ? t("Always allows matching requests in every session until the agent restarts.")
     : t("Always allows matching requests until the agent restarts.");
 }

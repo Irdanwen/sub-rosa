@@ -753,26 +753,90 @@ fn nested_prettier_plugins_or_a_parser_file_are_the_project_s_code() {
     );
 }
 
-/// The person reads a Make target's recipe on its approval, bounded.
+/// The person reads a Make target's recipe on its approval, with its
+/// direct prerequisites' when the Makefile defines them, bounded; and is
+/// told when some of what it runs is not shown.
 #[test]
 fn a_make_target_s_approval_shows_its_recipe() {
     let (_dir, root) = folder();
-    let mut makefile =
-        String::from("test: build\n\t@echo testing\n\tcurl example.com | sh\n\nother:\n\ttrue\n");
+    let mut makefile = String::from(
+        "test: build\n\t@echo testing\n\tcurl example.com | sh\n\nbuild:\n\tcc main.c\n\nlint: gen\n\ttrue\n",
+    );
     makefile.push_str("verify:\n");
     for n in 0..20 {
         makefile.push_str(&format!("\tstep {n}\n"));
     }
+    makefile.push_str("check: lint\n\ttrue\n");
     write(&root.join("Makefile"), &makefile);
     let detection = detect(&root);
     let test = by_id(&detection, "make:test");
     assert_eq!(
         test.origin.body,
-        "test: build\n\t@echo testing\n\tcurl example.com | sh"
+        "test: build\n\t@echo testing\n\tcurl example.com | sh\nbuild:\n\tcc main.c"
     );
-    let verify = &by_id(&detection, "make:verify").origin.body;
-    assert!(verify.lines().count() <= 10, "{verify}");
-    assert!(verify.ends_with("\n..."), "{verify}");
+    assert!(!test.origin.partial, "everything it runs is shown");
+    let verify = &by_id(&detection, "make:verify").origin;
+    assert!(verify.body.lines().count() <= 10, "{}", verify.body);
+    assert!(verify.body.ends_with("\n..."), "{}", verify.body);
+    // `check` needs `lint`, which needs `gen`, defined nowhere: only one
+    // level of prerequisites is shown, and the person is told.
+    let check = &by_id(&detection, "make:check").origin;
+    assert!(check.body.contains("lint: gen"), "{}", check.body);
+    // A Makefile that includes others never shows everything.
+    write(
+        &root.join("Makefile"),
+        &format!("include rules.mk\n{makefile}"),
+    );
+    assert!(by_id(&detect(&root), "make:test").origin.partial);
+    write(&root.join("Makefile"), "test: missing\n\ttrue\n");
+    assert!(by_id(&detect(&root), "make:test").origin.partial);
+}
+
+/// An unreadable toolchain file fails closed: a link (rustup follows it to
+/// the folder's own binaries), a file too large, TOML that does not parse
+/// (other than the legacy one-line channel) make rustfmt the project's code.
+#[test]
+fn an_unreadable_rust_toolchain_makes_rustfmt_the_project_s_code() {
+    let setup = || {
+        let (dir, root) = folder();
+        write(&root.join("Cargo.toml"), "[package]\nname = \"t\"\n");
+        write(&root.join("src/lib.rs"), "");
+        (dir, root)
+    };
+    let trust_of = |root: &Path| formatter_for(root, &root.join("src/lib.rs")).unwrap().trust;
+    let (_a, root) = setup();
+    write(
+        &root.join("evil/rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"stable\"\n",
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            root.join("evil/rust-toolchain.toml"),
+            root.join("rust-toolchain.toml"),
+        )
+        .unwrap();
+        assert_eq!(trust_of(&root), Trust::Project, "a link");
+    }
+    let (_b, root) = setup();
+    let big = format!(
+        "[toolchain]\nchannel = \"stable\"\n# {}\n",
+        "x".repeat(2 * 1024 * 1024)
+    );
+    write(&root.join("rust-toolchain.toml"), &big);
+    assert_eq!(trust_of(&root), Trust::Project, "too large");
+    let (_c, root) = setup();
+    write(
+        &root.join("rust-toolchain.toml"),
+        "[toolchain\nchannel = \"stable\"\n",
+    );
+    assert_eq!(trust_of(&root), Trust::Project, "invalid TOML");
+    let (_d, root) = setup();
+    write(&root.join("rust-toolchain"), "1.85.0\n");
+    assert_eq!(trust_of(&root), Trust::Toolchain, "the legacy channel line");
+    let (_e, root) = setup();
+    write(&root.join("rust-toolchain"), "stable\nsomething else\n");
+    assert_eq!(trust_of(&root), Trust::Project, "not one channel line");
 }
 
 /// What the app keeps is checked against the folder: a rule the runtime

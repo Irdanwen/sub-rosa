@@ -1111,48 +1111,102 @@ def refused_forms(argv: list) -> set:
     return {form for form in forms if form}
 
 
+# Shell operators that end a simple command (outside quotes).
+_OPERATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
+# How the runtime words a refusal by the person (`tools/approval.py`,
+# `_run_approval_gate`): the gateway's "denied by user", the CLI's "User
+# denied". A timeout, a gate that failed or found no one, a guardrail are
+# not the person's refusal.
+_PERSON_REFUSED = re.compile(r"denied by user|User denied")
+
+
 def _segments(command: str) -> list:
-    """The simple commands of a shell line, normalized: split on `&&`, `||`,
-    `;`, `|` and new lines, spaces collapsed, leading `VAR=value`s dropped."""
-    found = []
-    for part in re.split(r"&&|\|\||;|\||\n", command or ""):
-        words = part.split()
-        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]):
-            words = words[1:]
-        if words:
-            found.append(" ".join(words))
+    """The simple commands of a shell line, as word lists: split on the
+    operators that stand outside quotes (shell quoting respected, so
+    `git commit -m 'wip; make verify'` is one command), leading `VAR=value`s
+    dropped. A line that does not parse gives nothing."""
+    import shlex
+
+    try:
+        lexer = shlex.shlex(command or "", posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    found, words = [], []
+    for token in tokens + [";"]:
+        if token in _OPERATORS or (token and set(token) <= set("&|;()")):
+            while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]):
+                words = words[1:]
+            if words:
+                found.append(words)
+            words = []
+        else:
+            words.append(token)
     return found
 
 
-def refused_command(session: str, command: Any) -> Optional[str]:
-    """The refused check a terminal command would run, if any."""
+def _refusal_key(session: str) -> str:
+    """A refusal holds for the whole delegation tree: keyed by the root of
+    the session's lineage (a delegated child's parent, or the session)."""
+    parents = lineage(session) if session else []
+    return parents[-1] if parents else session
+
+
+def refused_command(session: str, command: Any, workdir: Any = None) -> Optional[str]:
+    """The refused check a terminal command would run in the check's folder,
+    if any. It stops the naive rerun of the same command after the person
+    said no; it is not a barrier (a script, `sh -c`, `eval` get past it): the
+    jail is the boundary."""
     if not isinstance(command, str):
         return None
     with _active_lock:
-        refused = dict(_refused.get(session) or {})
-    for segment in _segments(command):
-        for form, shown in refused.items():
-            if segment == form or segment.startswith(form + " "):
+        refused = dict(_refused.get(_refusal_key(session)) or {})
+    if not refused:
+        return None
+    for form, (shown, folder) in refused.items():
+        here = folder
+        if isinstance(workdir, str) and workdir.strip():
+            here = os.path.realpath(os.path.join(folder, os.path.expanduser(workdir)))
+        for words in _segments(command):
+            if words[0] in ("cd", "pushd"):
+                target = words[1] if len(words) > 1 else os.path.expanduser("~")
+                here = os.path.realpath(os.path.join(here, os.path.expanduser(target)))
+                continue
+            line = " ".join(words)
+            if here == folder and (line == form or line.startswith(form + " ")):
                 return shown
     return None
 
 
-def _checks_outcome(tool_name: str = "", tool_call_id: str = "", session_id: str = "", status: str = "", **_: Any) -> None:
-    """`post_tool_call`: a check the gate sent to the person and that came
-    back blocked was refused. Its command and equivalents are kept for the
-    session."""
+def _checks_outcome(
+    tool_name: str = "",
+    tool_call_id: str = "",
+    session_id: str = "",
+    status: str = "",
+    error_type: str = "",
+    error_message: str = "",
+    **_: Any,
+) -> None:
+    """`post_tool_call`: a check the gate sent to the person that the person
+    refused (not one that timed out, nor a gate that failed). Its command
+    and equivalents are kept for the delegation tree, in its folder."""
     with _active_lock:
         asked = _asked.pop(str(tool_call_id or ""), None)
-    if asked is None or status != "blocked":
+    if asked is None or status != "blocked" or error_type != "plugin_block":
+        return
+    if not _PERSON_REFUSED.search(str(error_message or "")):
         return
     session = str(session_id or asked.get("session") or "")
     if not session:
         return
     shown = " ".join(asked.get("argv") or [])
+    folder = os.path.realpath(str(asked.get("folder") or "")) if asked.get("folder") else ""
+    key = _refusal_key(session)
     with _active_lock:
-        refused = _refused.setdefault(session, {})
+        refused = _refused.setdefault(key, {})
         for form in refused_forms(asked.get("argv") or []):
-            refused[form] = shown
+            refused[form] = (shown, folder)
         while len(_refused) > MAX_REFUSED:
             _refused.pop(next(iter(_refused)))
 
@@ -1165,13 +1219,14 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
     it format edits. Never a directive on write_file or patch: the first
     directive wins, and an approval there would hide a veto."""
     if str(tool_name or "") == "terminal":
-        refused = refused_command(str(session_id or ""), (args or {}).get("command") if isinstance(args, dict) else None)
+        args = args if isinstance(args, dict) else {}
+        refused = refused_command(str(session_id or ""), args.get("command"), args.get("workdir"))
         if refused:
             return {
                 "action": "block",
                 "message": (
-                    f"The person refused the check `{refused}`. Do not run it another way: "
-                    "ask them what they want instead."
+                    f"The person refused the check `{refused}` in this folder. Do not run it "
+                    "another way: ask them what they want instead."
                 ),
             }
         return None
@@ -1204,7 +1259,11 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
     with _active_lock:
         if is_format:
             _awaiting[call_id] = fingerprint
-        _asked[call_id] = {"session": str(session_id or ""), "argv": list(selected.get("argv") or [])}
+        _asked[call_id] = {
+            "session": str(session_id or ""),
+            "argv": list(selected.get("argv") or []),
+            "folder": resolved.get("root"),
+        }
         while len(_asked) > MAX_RESOLVED:
             _asked.pop(next(iter(_asked)))
     details = {

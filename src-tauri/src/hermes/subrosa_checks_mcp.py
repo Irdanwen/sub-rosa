@@ -95,8 +95,9 @@ TOOL = {
 _write_lock = threading.Lock()
 # The checks running, by request id: their process and their cancel signal.
 _running: dict = {}
-# Requests cancelled before their check was registered: never started.
-_cancelled: set = set()
+# Requests cancelled before their check was registered: never started. In
+# arrival order (a dict), so the oldest is dropped first when full.
+_cancelled: dict = {}
 _running_lock = threading.Lock()
 
 
@@ -215,7 +216,7 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
     with _running_lock:
         if key in _cancelled:
             # Cancelled before it started: it never does.
-            _cancelled.discard(key)
+            _cancelled.pop(key, None)
             return None
         _running[key] = {"process": None, "cancel": cancel}
     try:
@@ -264,7 +265,7 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
     finally:
         with _running_lock:
             _running.pop(key, None)
-            _cancelled.discard(key)
+            _cancelled.pop(key, None)
         try:
             process.stdout.close()
         except OSError:
@@ -295,8 +296,8 @@ def cancel(request_id: Any) -> None:
             # never will. Bounded: a cancellation whose call never comes is
             # dropped first.
             while len(_cancelled) >= MAX_CANCELLED:
-                _cancelled.pop()
-            _cancelled.add(key)
+                _cancelled.pop(next(iter(_cancelled)))
+            _cancelled[key] = None
             return
     # The check's own thread stops the group: the reading loop is never
     # held while it does.

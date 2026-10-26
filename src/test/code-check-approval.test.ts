@@ -8,11 +8,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
-vi.mock("../lib/agent-session-modes", () => ({
-  sessionUnrestricted: (sessionId?: string) => sessionId === "full-1",
-}));
 
 import plugin from "../../src-tauri/src/hermes/subrosa_code.py?raw";
+import {
+  forgetSessionMode,
+  rememberRuntimeSessions,
+  rememberSessionMode,
+} from "../lib/agent-session-modes";
 import {
   approvalAlwaysNote,
   CHECK_APPROVAL_CODE,
@@ -109,10 +111,13 @@ describe("a check's approval", () => {
             name: "test",
             detail: "Makefile",
             body: "test:\n\tcurl x | sh",
+            partial: true,
           },
         }),
     );
     expect(text).toContain("curl x | sh");
+    expect(text).not.toContain("which runs");
+    expect(text).toContain("Its prerequisites and included rules are not all shown.");
   });
 
   it("says what always means: for good on a check, until the agent restarts otherwise", () => {
@@ -128,9 +133,16 @@ describe("a check's approval", () => {
       "Always allows matching requests until the agent restarts.",
     );
     // In Full mode the runtime writes the shared config: until the restart,
-    // the sandboxed sessions read it too.
-    expect(approvalAlwaysNote("rm -rf build", "full-1")).toBe(
+    // the sandboxed sessions read it too. The card carries the runtime's
+    // session id; the mode is recorded under the stored one.
+    rememberSessionMode("stored-full", true);
+    rememberRuntimeSessions({ "stored-full": "rt-full" });
+    expect(approvalAlwaysNote("rm -rf build", "rt-full")).toBe(
       "Always allows matching requests in every session until the agent restarts.",
     );
+    expect(approvalAlwaysNote("rm -rf build", "rt-other")).toBe(
+      "Always allows matching requests until the agent restarts.",
+    );
+    forgetSessionMode("stored-full");
   });
 });

@@ -34,6 +34,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Long objective (`/goal`) | yes | no | no | done | ADR-0016 |
 | Steer during the turn, queue | yes | yes | partial | done | ADR-0016 |
 | Doom loop detection | partial | yes | no | todo | C1.6 |
+| The project's tests and lint, rerun on request and confirmed once per folder | no | no | no | partial | C1.5, ADR-0125 (run_checks: detected, confirmed by fingerprint, run in the jail; not shown in the Code surface before C2.1, not measured on the bench) |
 
 ## Editing code
 

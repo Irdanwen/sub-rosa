@@ -437,3 +437,36 @@ lot's (ADR-0140).
 6. "Always" on any other approval says what it means in the session's mode:
    until the agent restarts, and, in Full mode, in every session until then
    (both runtimes read the config the Full one writes).
+
+## Addendum 2026-10-26: what holding a refusal is, and is not
+
+Fourth review (7/10).
+
+1. **Holding a person's refusal stops the naive rerun of the same command;
+   it is not a barrier; the jail is the boundary.** `sh -c`, `eval`, a
+   script, `npx`, `execute_code` and other spellings get past it, and
+   chasing them is not the goal: the agent is told the person said no, and
+   the jail bounds whatever it does anyway. Within that scope: the line is
+   split on shell operators outside quotes (`shlex`), so a quoted `;` or `|`
+   is never a command; the refusal is tied to the check's folder (a `cd`
+   elsewhere, or a terminal `workdir` elsewhere, is not blocked); it is
+   recorded only for a refusal by the person (the runtime's "denied by user"
+   or "User denied"), never for a timeout, a gate that failed or found no
+   one, or a guardrail; and it holds for the delegation tree (keyed by the
+   root of the session's lineage, so delegated children and siblings share
+   it).
+2. **A toolchain file fails closed.** The nearest `rust-toolchain(.toml)`
+   decides, as for rustup; one that cannot be read (a link, which rustup
+   follows; over 1 MiB; not a plain file) or proven to name no `path` (TOML
+   that does not parse, other than the legacy one-line channel) makes
+   rustfmt the project's code, to confirm.
+3. **The Make card says what it does not show.** It shows the target's rule
+   and recipe and its direct prerequisites' when the Makefile defines them,
+   bounded, and says when included rules or prerequisites defined elsewhere
+   are not shown.
+4. **The Full-mode note finds the mode by the stored session**: a card
+   carries the runtime's session id, the mode is recorded under the stored
+   one, and the window keeps the correspondence.
+5. **The parity matrix** gains the row for the project's tests and lint run
+   on request, confirmed once per folder: `partial` until the Code surface
+   shows it (C2.1) and the bench measures it.

@@ -925,33 +925,52 @@ fn the_formatter_never_passes_its_deadline() {
     );
 }
 
-/// A check the person refused is held by the plugin for the session: a
-/// terminal command that runs the same command line, or an equivalent one
-/// (`npm test` for `pnpm run test`), is blocked with a message that says to
-/// ask the person. Another session, another command, or a check that ran
-/// are not affected.
+/// A check the person refused is held by the plugin for the delegation
+/// tree, in its folder: a terminal command that reruns the same command line
+/// or an equivalent one (`npm test` for `pnpm run test`) is blocked with a
+/// message that says to ask the person. Quoted text, another folder, another
+/// session, a check that timed out or that a guardrail stopped, are not.
+/// It stops the naive rerun; it is not a barrier (ADR-0125 addendum).
 #[test]
 fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
     let Some(toy) = Toy::new("session-refused") else {
         return;
     };
-    toy.write("package.json", r#"{"scripts": {"test": "node -e 1"}}"#);
+    toy.write(
+        "package.json",
+        r#"{"scripts": {"test": "node -e 1", "lint": "node -e 2"}}"#,
+    );
     toy.write("pnpm-lock.yaml", "");
-    toy.write("Makefile", "verify:\n\ttrue\n");
-    let script = "TOOL = 'mcp__subrosa_checks__run_checks'\n\
+    toy.write("Makefile", "verify:\n\ttrue\ncheck:\n\ttrue\n");
+    let script = "import sqlite3\n\
+         db = sqlite3.connect(os.path.join(os.environ['HERMES_HOME'], 'state.db'))\n\
+         db.execute('CREATE TABLE sessions (id TEXT, parent_session_id TEXT)')\n\
+         db.execute('INSERT INTO sessions VALUES (?, ?)', ('child-1', SESSION))\n\
+         db.commit(); db.close()\n\
+         TOOL = 'mcp__subrosa_checks__run_checks'\n\
          def ask(command, cid):\n\
          \x20   req = plugin._checks_request(tool_name=TOOL, args={'command': command}, session_id=SESSION, tool_call_id=cid)\n\
          \x20   return plugin._checks_gate(tool_name=TOOL, args=req['args'], tool_call_id=cid, session_id=SESSION)\n\
-         def term(command, session=None):\n\
-         \x20   return plugin._checks_gate(tool_name='terminal', args={'command': command}, tool_call_id='t', session_id=session or SESSION)\n\
+         def outcome(cid, kind, message):\n\
+         \x20   plugin._checks_outcome(tool_name=TOOL, tool_call_id=cid, session_id=SESSION, status='blocked', error_type=kind, error_message=message)\n\
+         def term(command, session=None, workdir=None):\n\
+         \x20   args = {'command': command}\n\
+         \x20   if workdir: args['workdir'] = workdir\n\
+         \x20   return plugin._checks_gate(tool_name='terminal', args=args, tool_call_id='t', session_id=session or SESSION)\n\
          out = {}\n\
          out['asked'] = ask('script:test', 'r1')['action']\n\
          out['before'] = term('pnpm run test')\n\
-         plugin._checks_outcome(tool_name=TOOL, tool_call_id='r1', session_id=SESSION, status='blocked')\n\
+         outcome('r1', 'plugin_block', 'BLOCKED: Action denied by user. The user has explicitly refused.')\n\
          ask('make:verify', 'r2')\n\
-         plugin._checks_outcome(tool_name=TOOL, tool_call_id='r2', session_id=SESSION, status='success')\n\
-         out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'cd web && yarn run test -- --watch', 'CI=1 npm run test', 'bun test']]\n\
-         out['free'] = [term(c) for c in ['pnpm run lint', 'npm testing', 'make verify', 'git status']]\n\
+         outcome('r2', 'plugin_block', 'BLOCKED: Action timed out without user response. Silence is not consent.')\n\
+         ask('make:check', 'r3')\n\
+         outcome('r3', 'guardrail_block', 'denied by user')\n\
+         ask('script:lint', 'r4')\n\
+         plugin._checks_outcome(tool_name=TOOL, tool_call_id='r4', session_id=SESSION, status='success')\n\
+         out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'CI=1 npm run test', 'bun test', 'cd . && yarn run test -- --watch']]\n\
+         out['free'] = [term(c) for c in ['pnpm run lint', 'npm testing', \"git commit -m 'wip; pnpm test passes'\", \"echo 'a|pnpm test --x'\", 'cd ../autre && pnpm test', 'make verify', 'make check']]\n\
+         out['workdir'] = term('pnpm test', workdir='../autre')\n\
+         out['child'] = term('npm test', session='child-1')\n\
          out['elsewhere'] = term('pnpm run test', session='another-session')\n\
          print(json.dumps(out))\n";
     let out: serde_json::Value = serde_json::from_str(toy.python(script, None).trim()).unwrap();
@@ -959,18 +978,23 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
     assert!(out["before"].is_null(), "{out}");
     for blocked in out["blocked"].as_array().unwrap() {
         assert_eq!(blocked["action"], "block", "{out}");
-        assert!(blocked["message"]
-            .as_str()
-            .unwrap()
-            .contains("ask them what they want"));
+        let message = blocked["message"].as_str().unwrap();
+        assert!(
+            message.contains("The person refused the check `pnpm run test`"),
+            "{message}"
+        );
+        assert!(message.contains("ask them what they want"), "{message}");
     }
     for free in out["free"].as_array().unwrap() {
         assert!(free.is_null(), "{out}");
     }
+    assert!(out["workdir"].is_null(), "{out}");
+    assert_eq!(out["child"]["action"], "block", "a delegated child: {out}");
     assert!(out["elsewhere"].is_null(), "{out}");
 }
 
-/// Cancellations of calls that never come are bounded.
+/// Cancellations of calls that never come are bounded, the oldest dropped
+/// first.
 #[test]
 fn the_checks_server_bounds_cancellations_that_never_start() {
     if !crate::test_python::python3_available("the checks server's cancellations") {
@@ -985,14 +1009,16 @@ fn the_checks_server_bounds_cancellations_that_never_start() {
              spec = importlib.util.spec_from_file_location('m', sys.argv[1])\n\
              m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n\
              for n in range(1000): m.cancel(n)\n\
-             print(len(m._cancelled))\n",
+             print(len(m._cancelled), '0' in m._cancelled, '999' in m._cancelled)\n",
         )
         .arg(&script)
         .output()
         .unwrap();
-    let count: usize = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse()
-        .unwrap();
-    assert!(count <= 256, "{count}");
+    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut fields = out.split_whitespace();
+    let count: usize = fields.next().unwrap().parse().unwrap();
+    assert!(count <= 256, "{out}");
+    // The oldest goes first, the latest is kept.
+    assert_eq!(fields.next(), Some("False"), "{out}");
+    assert_eq!(fields.next(), Some("True"), "{out}");
 }

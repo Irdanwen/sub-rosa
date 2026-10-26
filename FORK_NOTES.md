@@ -3393,3 +3393,16 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   (dépendance `toml = "0.8"`, déjà au lockfile), note « toujours » selon le
   mode. Commentaires de `hermes_bridge.rs` sur `config.yaml` corrigés en
   place (aucune ligne ajoutée).
+
+### Quatrième passe (2026-10-26)
+
+- Tenir un refus arrête la relance naïve de la même commande, ce n'est pas une
+  barrière : le jail est la frontière. Découpage `shlex` (guillemets
+  respectés), refus lié au dossier, seulement pour un vrai refus de la
+  personne, valable pour l'arbre de délégation.
+- `rust-toolchain` illisible ou non prouvé sans `path` → rustfmt code du dépôt.
+- Carte Make : prérequis directs, et ce qui n'est pas montré est dit.
+- Note du mode Full par l'id stocké (`rememberRuntimeSessions` dans
+  `use-hermes-gateways.ts`, fichier upstream : Réappliquer).
+- Matrice : ligne `run_checks` (partial), `OPEN_CEILING` 39 ; fixture v1 :
+  cas d'origine intacts, nouveaux champs dans des cas ajoutés.

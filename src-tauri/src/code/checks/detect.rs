@@ -106,9 +106,14 @@ pub struct Origin {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,
-    /// What runs, shown to the person: a Make target's recipe (bounded).
+    /// What runs, shown to the person: a Make target's recipe and its
+    /// direct prerequisites' (bounded).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub body: String,
+    /// Some of what it runs is not in `body` (included rules, prerequisites
+    /// defined elsewhere): the person is told.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
@@ -117,6 +122,7 @@ fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
         name: name.to_string(),
         detail: detail.to_string(),
         body: String::new(),
+        partial: false,
     }
 }
 
@@ -226,13 +232,14 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
                     format!("make:{target}"),
                     *kind,
                     vec!["make".into(), (*target).into()],
-                    (
-                        format!("{name} target `{target}`"),
+                    (format!("{name} target `{target}`"), {
+                        let (body, partial) = make_recipe(&text, target);
                         Origin {
-                            body: make_recipe(&text, target),
+                            body,
+                            partial,
                             ..origin("make_target", target, name)
-                        },
-                    ),
+                        }
+                    }),
                     &definition,
                 ));
             }
@@ -490,32 +497,48 @@ fn package_manager(root: &Path, package: &serde_json::Value) -> PackageManager {
     }
 }
 
-/// The rule line of `target` and the tab-indented recipe lines after it, at
-/// most [`RECIPE_LINES`] lines and [`RECIPE_CHARS`] characters, an ellipsis
-/// line when cut.
-fn make_recipe(makefile: &str, target: &str) -> String {
-    let mut lines = makefile.lines();
-    let mut recipe: Vec<String> = Vec::new();
-    let mut cut = false;
-    while let Some(line) = lines.next() {
-        if !is_rule_for(line, target) {
-            continue;
+/// The rule of `target` and its recipe, then the rule and recipe of each
+/// direct prerequisite defined in the same Makefile, at most
+/// [`RECIPE_LINES`] lines and [`RECIPE_CHARS`] characters in all (an
+/// ellipsis line when cut). `partial` when some of what the target runs is
+/// not shown: a prerequisite defined elsewhere (an included file, a pattern
+/// rule), or the Makefile includes others.
+fn make_recipe(makefile: &str, target: &str) -> (String, bool) {
+    let own = rule_block(makefile, target);
+    let mut partial = makefile.lines().any(|line| {
+        let line = line.trim_start();
+        ["include ", "-include ", "sinclude "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    });
+    let mut blocks = vec![own.clone()];
+    let prerequisites: Vec<&str> = own
+        .first()
+        .and_then(|line| line.split_once(':'))
+        .map(|(_, rest)| {
+            rest.split(';')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter(|word| *word != "|")
+                .collect()
+        })
+        .unwrap_or_default();
+    for prerequisite in prerequisites {
+        let block = rule_block(makefile, prerequisite);
+        if block.is_empty() {
+            partial = true;
+        } else {
+            blocks.push(block);
         }
-        recipe.push(line.trim_end().to_string());
-        for next in lines.by_ref() {
-            if next.starts_with('\t') {
-                if recipe.len() > RECIPE_LINES {
-                    cut = true;
-                    break;
-                }
-                recipe.push(next.trim_end().to_string());
-            } else if !next.trim().is_empty() {
-                break;
-            }
-        }
-        break;
     }
-    let mut text = recipe.join("\n");
+    let lines: Vec<String> = blocks.into_iter().flatten().collect();
+    let mut cut = lines.len() > RECIPE_LINES;
+    let mut text = lines
+        .into_iter()
+        .take(RECIPE_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
     if text.chars().count() > RECIPE_CHARS {
         text = text.chars().take(RECIPE_CHARS).collect();
         cut = true;
@@ -523,7 +546,28 @@ fn make_recipe(makefile: &str, target: &str) -> String {
     if cut {
         text.push_str("\n...");
     }
-    text
+    (text, partial)
+}
+
+/// The rule line of `target` and the tab-indented recipe lines after it.
+fn rule_block(makefile: &str, target: &str) -> Vec<String> {
+    let mut lines = makefile.lines();
+    let mut block: Vec<String> = Vec::new();
+    while let Some(line) = lines.next() {
+        if !is_rule_for(line, target) {
+            continue;
+        }
+        block.push(line.trim_end().to_string());
+        for next in lines.by_ref() {
+            if next.starts_with('\t') {
+                block.push(next.trim_end().to_string());
+            } else if !next.trim().is_empty() {
+                break;
+            }
+        }
+        break;
+    }
+    block
 }
 
 fn is_rule_for(line: &str, target: &str) -> bool {
