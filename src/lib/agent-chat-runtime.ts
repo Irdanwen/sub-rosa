@@ -883,7 +883,7 @@ function appendLiveHermesEvents(
         stringValue(payload?.id) ??
         `approval:${event.receivedAt}`;
       // A check's rule, so the person's "always" can be kept by the app.
-      rememberCheckRule(approvalId, payload?.pattern_key);
+      rememberCheckRule(event.session_id, approvalId, payload?.pattern_key, payload?.description);
       upsertApprovalPart(currentAssistant.parts, {
         id: approvalId,
         command: stringValue(payload?.command, true) ?? "",

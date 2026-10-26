@@ -165,7 +165,12 @@ const SKIPPED_DIRS: &[&str] = &["node_modules", ".git", "target", "vendor", ".ve
 
 /// A representative file name per formatter, for the formatters a folder
 /// configures at a level ([`project_entries`]).
-const SAMPLES: &[&str] = &["__subrosa__.ts", "__subrosa__.md", "__subrosa__.py"];
+const SAMPLES: &[&str] = &[
+    "__subrosa__.ts",
+    "__subrosa__.md",
+    "__subrosa__.py",
+    "__subrosa__.rs",
+];
 
 /// The plan for `file` (inside `root`, both resolved), if the project
 /// formats files like it.
@@ -233,17 +238,24 @@ pub fn formatter_for(root: &Path, file: &Path) -> Option<FormatterPlan> {
     match ext {
         "rs" => {
             nearest(&dirs, |dir| dir.join("Cargo.toml").is_file())?;
-            if custom_rust_toolchain(&dirs) {
-                return None;
-            }
             let edition = edition(&dirs);
+            let argv = vec!["rustfmt".into(), "--edition".into(), edition];
+            // A toolchain pinned by `path` runs the folder's own binaries:
+            // rustfmt is the project's code then, confirmed like any other.
+            if let Some(file) = custom_rust_toolchain(&dirs) {
+                return Some(project_or_toolchain(
+                    root,
+                    Formatter::Rustfmt,
+                    argv,
+                    parent,
+                    path,
+                    "rustfmt",
+                    vec![file],
+                    true,
+                ));
+            }
             // rustfmt looks for its config from the folder it runs in.
-            Some(toolchain(
-                Formatter::Rustfmt,
-                vec!["rustfmt".into(), "--edition".into(), edition],
-                parent,
-                path,
-            ))
+            Some(toolchain(Formatter::Rustfmt, argv, parent, path))
         }
         "py" | "pyi" => {
             let config_dir = nearest(&dirs, formats_with_ruff)?;
@@ -394,7 +406,7 @@ pub(super) fn configured(root: &Path) -> Vec<&'static str> {
 
 /// The project formatters `run_checks` offers to confirm: the root's, and
 /// those of `files` (recently edited files whose formatter waits for the
-/// person), once each.
+/// person), once per entry id.
 pub(super) fn project_entries(root: &Path, files: &[PathBuf]) -> Vec<FormatterPlan> {
     let mut plans: Vec<FormatterPlan> = Vec::new();
     let samples = SAMPLES.iter().map(|name| root.join(name));
@@ -403,14 +415,35 @@ pub(super) fn project_entries(root: &Path, files: &[PathBuf]) -> Vec<FormatterPl
             continue;
         };
         if plan.trust == Trust::Project
-            && !plans
-                .iter()
-                .any(|known| known.fingerprint == plan.fingerprint)
+            && !plans.iter().any(|known| known.check_id == plan.check_id)
         {
             plans.push(plan);
         }
     }
     plans
+}
+
+/// The sample files that make the `format:<name>[:<folder>]` entry appear
+/// in a detection: the formatters of that folder.
+pub(super) fn samples_for_entry(root: &Path, id: &str) -> Vec<PathBuf> {
+    let Some(rest) = id.strip_prefix("format:") else {
+        return Vec::new();
+    };
+    let dir = match rest.split_once(':') {
+        Some((_, folder)) if !folder.is_empty() => {
+            let relative = Path::new(folder);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir))
+            {
+                return Vec::new();
+            }
+            root.join(relative)
+        }
+        _ => root.to_path_buf(),
+    };
+    SAMPLES.iter().map(|name| dir.join(name)).collect()
 }
 
 fn relative(root: &Path, path: &Path) -> String {
@@ -486,7 +519,7 @@ fn prettier_config(dirs: &[PathBuf]) -> Option<(&Path, Vec<PathBuf>, bool)> {
         };
         if let Some(config) = value.get("prettier") {
             // A string names a shared config package or a file: code.
-            let code = !config.is_object() || config.get("plugins").is_some();
+            let code = !config.is_object() || !prettier_data(config);
             return Some((dir.as_path(), vec![package], code));
         }
         let depends = ["dependencies", "devDependencies"].iter().any(|key| {
@@ -502,8 +535,9 @@ fn prettier_config(dirs: &[PathBuf]) -> Option<(&Path, Vec<PathBuf>, bool)> {
     None
 }
 
-/// A prettier configuration that is plain JSON (an object) naming no plugin
-/// and no overriding parser: data. Anything else is treated as code.
+/// A prettier configuration that is plain JSON (an object) with no
+/// `plugins` key at any depth (`overrides[].options` included) and no
+/// `parser` that names a file: data. Anything else is treated as code.
 fn plain_json_without_plugins(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -514,22 +548,62 @@ fn plain_json_without_plugins(path: &Path) -> bool {
     }
     read_small(path)
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .is_some_and(|value| value.is_object() && value.get("plugins").is_none())
+        .is_some_and(|value| value.is_object() && prettier_data(&value))
 }
 
-/// A Rust toolchain the project pins by `path` (rustup runs the folder's
-/// own binaries then): rustfmt is not run.
-fn custom_rust_toolchain(dirs: &[PathBuf]) -> bool {
-    dirs.iter().any(|dir| {
-        ["rust-toolchain.toml", "rust-toolchain"]
-            .iter()
-            .any(|name| {
-                read_small(&dir.join(name)).is_some_and(|text| {
-                    text.lines()
-                        .any(|line| line.trim_start().starts_with("path") && line.contains('='))
-                })
-            })
-    })
+/// No `plugins` anywhere and no `parser` that looks like a path, in a
+/// prettier configuration (or the object under package.json `prettier`).
+fn prettier_data(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => map.iter().all(|(key, inner)| {
+            if key == "plugins" {
+                return false;
+            }
+            if key == "parser" {
+                if let Some(parser) = inner.as_str() {
+                    let path_like = parser.contains('/')
+                        || parser.contains('\\')
+                        || parser.starts_with('.')
+                        || [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"]
+                            .iter()
+                            .any(|ext| parser.ends_with(ext));
+                    if path_like {
+                        return false;
+                    }
+                }
+            }
+            prettier_data(inner)
+        }),
+        serde_json::Value::Array(items) => items.iter().all(prettier_data),
+        _ => true,
+    }
+}
+
+/// The `rust-toolchain(.toml)` that pins a toolchain by `path` (rustup runs
+/// the folder's own binaries then), whatever its TOML form: a `[toolchain]`
+/// table, an inline table, a dotted key. A file that does not parse but
+/// names `path` counts too.
+fn custom_rust_toolchain(dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        for name in ["rust-toolchain.toml", "rust-toolchain"] {
+            let file = dir.join(name);
+            let Some(text) = read_small(&file) else {
+                continue;
+            };
+            let pinned = match text.parse::<toml::Table>() {
+                Ok(table) => table
+                    .get("toolchain")
+                    .and_then(toml::Value::as_table)
+                    .is_some_and(|toolchain| toolchain.contains_key("path")),
+                // The legacy one-line form (`stable`) names no path.
+                Err(_) => text.contains("path"),
+            };
+            if pinned {
+                return Some(file);
+            }
+        }
+    }
+    None
 }
 
 /// The nearest `.prettierignore` and `.gitignore` from the file up to the

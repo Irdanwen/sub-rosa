@@ -60,7 +60,9 @@ UNRESOLVED = re.compile(r"^\$\{[^}]*\}$")
 PACKAGE_MANAGERS = {"pnpm", "npm", "yarn", "bun"}
 SCRIPTS = {"test", "lint", "check", "typecheck"}
 MAKE_TARGETS = {"test", "check", "verify"}
-FORMATTERS = {"biome", "prettier", "ruff"}
+FORMATTERS = {"biome", "prettier", "ruff", "rustfmt"}
+# The most early cancellations kept for calls that never came.
+MAX_CANCELLED = 256
 
 TOOL = {
     "name": TOOL_NAME,
@@ -262,6 +264,7 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
     finally:
         with _running_lock:
             _running.pop(key, None)
+            _cancelled.discard(key)
         try:
             process.stdout.close()
         except OSError:
@@ -289,7 +292,10 @@ def cancel(request_id: Any) -> None:
         entry = _running.get(key)
         if entry is None:
             # Not registered yet (the call's thread has not started it): it
-            # never will.
+            # never will. Bounded: a cancellation whose call never comes is
+            # dropped first.
+            while len(_cancelled) >= MAX_CANCELLED:
+                _cancelled.pop()
             _cancelled.add(key)
             return
     # The check's own thread stops the group: the reading loop is never

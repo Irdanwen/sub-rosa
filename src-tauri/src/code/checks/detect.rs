@@ -106,6 +106,9 @@ pub struct Origin {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// What runs, shown to the person: a Make target's recipe (bounded).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub body: String,
 }
 
 fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
@@ -113,8 +116,13 @@ fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
         code,
         name: name.to_string(),
         detail: detail.to_string(),
+        body: String::new(),
     }
 }
+
+/// The most of a Make target's recipe shown on its approval.
+const RECIPE_LINES: usize = 8;
+const RECIPE_CHARS: usize = 600;
 
 /// Everything detection found at a folder's root.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -220,7 +228,10 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
                     vec!["make".into(), (*target).into()],
                     (
                         format!("{name} target `{target}`"),
-                        origin("make_target", target, name),
+                        Origin {
+                            body: make_recipe(&text, target),
+                            ..origin("make_target", target, name)
+                        },
                     ),
                     &definition,
                 ));
@@ -479,19 +490,57 @@ fn package_manager(root: &Path, package: &serde_json::Value) -> PackageManager {
     }
 }
 
+/// The rule line of `target` and the tab-indented recipe lines after it, at
+/// most [`RECIPE_LINES`] lines and [`RECIPE_CHARS`] characters, an ellipsis
+/// line when cut.
+fn make_recipe(makefile: &str, target: &str) -> String {
+    let mut lines = makefile.lines();
+    let mut recipe: Vec<String> = Vec::new();
+    let mut cut = false;
+    while let Some(line) = lines.next() {
+        if !is_rule_for(line, target) {
+            continue;
+        }
+        recipe.push(line.trim_end().to_string());
+        for next in lines.by_ref() {
+            if next.starts_with('\t') {
+                if recipe.len() > RECIPE_LINES {
+                    cut = true;
+                    break;
+                }
+                recipe.push(next.trim_end().to_string());
+            } else if !next.trim().is_empty() {
+                break;
+            }
+        }
+        break;
+    }
+    let mut text = recipe.join("\n");
+    if text.chars().count() > RECIPE_CHARS {
+        text = text.chars().take(RECIPE_CHARS).collect();
+        cut = true;
+    }
+    if cut {
+        text.push_str("\n...");
+    }
+    text
+}
+
+fn is_rule_for(line: &str, target: &str) -> bool {
+    if line.starts_with('\t') || line.trim_start().starts_with('#') {
+        return false;
+    }
+    let Some((targets, rest)) = line.split_once(':') else {
+        return false;
+    };
+    !rest.starts_with('=')
+        && !targets.contains('=')
+        && targets.split_whitespace().any(|name| name == target)
+}
+
 /// Whether the Makefile has a rule for `target` (not a variable assignment).
 fn has_make_target(makefile: &str, target: &str) -> bool {
-    makefile.lines().any(|line| {
-        if line.starts_with('\t') || line.trim_start().starts_with('#') {
-            return false;
-        }
-        let Some((targets, rest)) = line.split_once(':') else {
-            return false;
-        };
-        !rest.starts_with('=')
-            && !targets.contains('=')
-            && targets.split_whitespace().any(|name| name == target)
-    })
+    makefile.lines().any(|line| is_rule_for(line, target))
 }
 
 /// Where pytest is configured (the source shown, and the file to hash), or

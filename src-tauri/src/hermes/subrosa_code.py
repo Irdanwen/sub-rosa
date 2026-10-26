@@ -698,6 +698,14 @@ _confirmed_formats: set = set()
 # By session: files whose project formatter waits for the person, so that
 # run_checks lists its entry.
 _pending_format: dict = {}
+# Checks the gate sent to the person, by call: if the call comes back
+# blocked, the person (or the absence of anyone) refused it.
+_asked: dict = {}
+# By session: the command lines of the checks the person refused. A
+# terminal command that runs one of them is blocked: a refusal is kept.
+_refused: dict = {}
+MAX_REFUSED = 64
+PACKAGE_MANAGERS = ("pnpm", "npm", "yarn", "bun")
 
 
 def _ask(path: str, body: dict, timeout: float) -> Optional[dict]:
@@ -1083,13 +1091,90 @@ def _checks_request(tool_name: str = "", args: Any = None, session_id: str = "",
     return {"args": new_args}
 
 
-def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", **_: Any):
+def refused_forms(argv: list) -> set:
+    """The command lines that run the same check as `argv`: itself, and its
+    equivalents (`pnpm run test` is also `npm test`, `yarn test`...)."""
+    argv = [str(part) for part in argv or []]
+    forms = {" ".join(argv)} if argv else set()
+    if len(argv) == 3 and argv[0] in PACKAGE_MANAGERS and argv[1] == "run":
+        script = argv[2]
+        for manager in PACKAGE_MANAGERS:
+            forms.update({f"{manager} run {script}", f"{manager} {script}", f"{manager} run-script {script}"})
+    elif len(argv) == 2 and argv[0] == "make":
+        forms.update({f"make {argv[1]}", f"gmake {argv[1]}"})
+    elif argv[:1] == ["cargo"] and len(argv) == 2:
+        forms.add(f"cargo {argv[1]}")
+    elif argv[-2:] == ["-m", "pytest"] or argv == ["uv", "run", "pytest"]:
+        forms.update({"pytest", "python -m pytest", "python3 -m pytest", "uv run pytest"})
+    elif argv[:2] == ["go", "test"]:
+        forms.add("go test")
+    return {form for form in forms if form}
+
+
+def _segments(command: str) -> list:
+    """The simple commands of a shell line, normalized: split on `&&`, `||`,
+    `;`, `|` and new lines, spaces collapsed, leading `VAR=value`s dropped."""
+    found = []
+    for part in re.split(r"&&|\|\||;|\||\n", command or ""):
+        words = part.split()
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]):
+            words = words[1:]
+        if words:
+            found.append(" ".join(words))
+    return found
+
+
+def refused_command(session: str, command: Any) -> Optional[str]:
+    """The refused check a terminal command would run, if any."""
+    if not isinstance(command, str):
+        return None
+    with _active_lock:
+        refused = dict(_refused.get(session) or {})
+    for segment in _segments(command):
+        for form, shown in refused.items():
+            if segment == form or segment.startswith(form + " "):
+                return shown
+    return None
+
+
+def _checks_outcome(tool_name: str = "", tool_call_id: str = "", session_id: str = "", status: str = "", **_: Any) -> None:
+    """`post_tool_call`: a check the gate sent to the person and that came
+    back blocked was refused. Its command and equivalents are kept for the
+    session."""
+    with _active_lock:
+        asked = _asked.pop(str(tool_call_id or ""), None)
+    if asked is None or status != "blocked":
+        return
+    session = str(session_id or asked.get("session") or "")
+    if not session:
+        return
+    shown = " ".join(asked.get("argv") or [])
+    with _active_lock:
+        refused = _refused.setdefault(session, {})
+        for form in refused_forms(asked.get("argv") or []):
+            refused[form] = shown
+        while len(_refused) > MAX_REFUSED:
+            _refused.pop(next(iter(_refused)))
+
+
+def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", session_id: str = "", **_: Any):
     """`pre_tool_call`: a run of a check goes to the runtime's approval,
     keyed by the check's fingerprint, so the person confirms it once per
     folder (`always`) and again when what defines it changes. A project
     formatter's entry is keyed apart (`subrosa_format:`): its approval lets
     it format edits. Never a directive on write_file or patch: the first
     directive wins, and an approval there would hide a veto."""
+    if str(tool_name or "") == "terminal":
+        refused = refused_command(str(session_id or ""), (args or {}).get("command") if isinstance(args, dict) else None)
+        if refused:
+            return {
+                "action": "block",
+                "message": (
+                    f"The person refused the check `{refused}`. Do not run it another way: "
+                    "ask them what they want instead."
+                ),
+            }
+        return None
     if not CHECKS_TOOL.fullmatch(str(tool_name or "")):
         return None
     args = args if isinstance(args, dict) else {}
@@ -1116,9 +1201,12 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
         return None
     is_format = selected.get("kind") == "format"
     fingerprint = str(selected["fingerprint"])
-    if is_format:
-        with _active_lock:
+    with _active_lock:
+        if is_format:
             _awaiting[call_id] = fingerprint
+        _asked[call_id] = {"session": str(session_id or ""), "argv": list(selected.get("argv") or [])}
+        while len(_asked) > MAX_RESOLVED:
+            _asked.pop(next(iter(_asked)))
     details = {
         "kind": "format" if is_format else "check",
         "id": selected.get("id"),
@@ -1126,6 +1214,7 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
         "source": selected.get("source"),
         "origin": selected.get("origin"),
         "folder": resolved.get("root"),
+        "fingerprint": fingerprint,
     }
     return {
         "action": "approve",
@@ -1150,6 +1239,7 @@ def register(ctx) -> None:
     register_middleware("tool_request", _checks_request)
     if register_hook is not None:
         register_hook("post_llm_call", _turn_ended)
+        register_hook("post_tool_call", _checks_outcome)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

@@ -106,11 +106,76 @@ pub fn confirm(file: &Path, rule: &str) -> Result<(), AppError> {
     std::fs::rename(&temp, file).map_err(failed)
 }
 
+/// What the approval card showed the person, from the request's details.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Card {
+    pub folder: String,
+    pub kind: String,
+    pub id: String,
+    pub command: String,
+    pub fingerprint: String,
+}
+
+/// The rule to keep for `card`, once checked against the folder as it is
+/// now: the request's rule must be the card's, and a fresh detection of the
+/// folder must find that check (or project formatter) with that id, that
+/// command and that fingerprint. The runtime that asked never decides what
+/// is kept: a rule it made up, or a card that does not match the folder,
+/// keeps nothing.
+pub fn verified_rule(rule: &str, card: &Card) -> Result<String, AppError> {
+    let refused = |why: &str| AppError::new("code_trust_refused", why.to_string());
+    let format = card.kind == "format";
+    let expected = rule_for(format, &card.fingerprint);
+    if !is_rule(rule) || rule != expected {
+        return Err(refused("This approval is not one Sub Rosa keeps."));
+    }
+    let root = Path::new(&card.folder)
+        .canonicalize()
+        .map_err(|_| refused("The folder of this check is not there any more."))?;
+    let samples = super::format::samples_for_entry(&root, &card.id);
+    let detection = super::detect_with(&root, &samples);
+    let found = detection.checks.iter().any(|check| {
+        check.id == card.id
+            && check.fingerprint == card.fingerprint
+            && check.argv.join(" ") == card.command
+            && (check.kind == super::CheckKind::Format) == format
+    });
+    if !found {
+        return Err(refused(
+            "This check is no longer what the folder declares, so it was not kept.",
+        ));
+    }
+    Ok(expected)
+}
+
 /// The person answered "always" to a check's or a project formatter's
-/// approval in the app's window: keep it for good.
+/// approval in the app's window: keep it for good, once checked against the
+/// folder ([`verified_rule`]).
 #[tauri::command]
-pub fn code_trust_confirm(app: tauri::AppHandle, rule: String) -> Result<(), AppError> {
-    let dir = crate::app_paths::app_data_dir(&app)
-        .map_err(|error| AppError::new("code_trust_failed", error.to_string()))?;
-    confirm(&dir.join(FILE_NAME), &rule)
+#[allow(clippy::too_many_arguments)]
+pub fn code_trust_confirm(
+    app: tauri::AppHandle,
+    rule: String,
+    folder: String,
+    kind: String,
+    id: String,
+    command: String,
+    fingerprint: String,
+) -> Result<(), AppError> {
+    let card = Card {
+        folder,
+        kind,
+        id,
+        command,
+        fingerprint,
+    };
+    let kept = verified_rule(&rule, &card).and_then(|rule| {
+        let dir = crate::app_paths::app_data_dir(&app)
+            .map_err(|error| AppError::new("code_trust_failed", error.to_string()))?;
+        confirm(&dir.join(FILE_NAME), &rule)
+    });
+    if let Err(error) = &kept {
+        tracing::warn!(code = %error.code, id = %card.id, "a check's \"always\" was not kept");
+    }
+    kept
 }

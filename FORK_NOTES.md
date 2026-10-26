@@ -3383,3 +3383,13 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
 | `src/lib/hermes-control-plane/use-session-approvals.ts` | `keepCheckAnswer` après la réponse | Réappliquer |
 | `src/components/agent/AgentWorkspace.tsx` | La note « toujours » vient de `approvalAlwaysNote` (honnête : jusqu'au redémarrage, ou pour de bon pour un check) | Réappliquer |
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::checks::trust::code_trust_confirm` (desktop seulement) | Réappliquer |
+
+### Troisième passe (2026-10-25)
+
+- Refus tenu par le plugin (`_checks_outcome` en `post_tool_call`, blocage
+  `terminal` au `pre_tool_call`), registre qui revérifie la carte contre une
+  détection fraîche (`trust::verified_rule`), recette Make sur la carte,
+  `plugins` prettier à toute profondeur, `rust-toolchain` lu en TOML
+  (dépendance `toml = "0.8"`, déjà au lockfile), note « toujours » selon le
+  mode. Commentaires de `hermes_bridge.rs` sur `config.yaml` corrigés en
+  place (aucune ligne ajoutée).

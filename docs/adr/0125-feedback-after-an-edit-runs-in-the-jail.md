@@ -403,3 +403,37 @@ person never granted. It could, and it is now closed.
    check's whole group even when its leader exits first, and a cancellation
    that arrives before the check starts means it never does. The person
    reads where a check comes from in their language (`origin`).
+
+## Addendum 2026-10-25: a refusal is held by code, a confirmation is checked
+
+Third review (6/10). The jail's remaining holes in `$HERMES_HOME` are another
+lot's (ADR-0140).
+
+1. **A person's refusal is held by the plugin.** When a check the gate sent
+   to the person comes back blocked (`post_tool_call`, status `blocked`), the
+   plugin keeps its command line and its equivalents for the session
+   (`pnpm run test` is also `npm test`, `yarn test`, `bun run test`...;
+   `make X` is also `gmake X`; pytest and cargo likewise). Its
+   `pre_tool_call` then blocks a `terminal` command any simple command of
+   which (split on `&&`, `||`, `;`, `|`, leading `VAR=value` dropped) is one
+   of them, or starts with one, and tells the model to ask the person.
+2. **The app checks what it keeps.** `code_trust_confirm` takes the card the
+   person saw (the folder, the kind, the id, the command, the fingerprint,
+   from the request's details) besides the runtime's rule. It keeps the rule
+   only if it is the card's, and if a fresh detection of the folder finds
+   that check or project formatter with that id, that command and that
+   fingerprint: a rule the runtime made up, or a card that no longer matches
+   the folder, keeps nothing. The window keys pending approvals by session
+   and request, and says when keeping failed.
+3. **The card shows what a Make target runs:** its rule line and recipe, at
+   most eight lines and 600 characters.
+4. **A JSON prettier configuration is data only** without a `plugins` key at
+   any depth (`overrides[].options` included) and without a `parser` that
+   names a file.
+5. **rust-toolchain is read as TOML:** a `path` under `toolchain` in any form
+   (table, inline table, dotted key; or, unparsable, the word itself) makes
+   rustfmt the project's code, confirmed through its `format:rustfmt` entry
+   (`rustfmt --version`).
+6. "Always" on any other approval says what it means in the session's mode:
+   until the agent restarts, and, in Full mode, in every session until then
+   (both runtimes read the config the Full one writes).

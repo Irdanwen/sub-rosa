@@ -8,6 +8,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
+vi.mock("../lib/agent-session-modes", () => ({
+  sessionUnrestricted: (sessionId?: string) => sessionId === "full-1",
+}));
 
 import plugin from "../../src-tauri/src/hermes/subrosa_code.py?raw";
 import {
@@ -58,23 +61,76 @@ describe("a check's approval", () => {
     );
   });
 
-  it("keeps an always on a check in the app's registry, and nothing else", async () => {
-    rememberCheckRule("ap-1", RULE);
-    rememberCheckRule("ap-2", "recursive delete");
-    rememberCheckRule("ap-3", RULE);
-    await keepCheckAnswer("ap-1", "always");
-    await keepCheckAnswer("ap-2", "always");
-    await keepCheckAnswer("ap-3", "once");
+  it("keeps an always on a check through the app's registry, per session, and says a failure", async () => {
+    const card = (fingerprint: string) =>
+      CHECK_APPROVAL_CODE +
+      JSON.stringify({
+        kind: "check",
+        id: "script:test",
+        command: "pnpm run test",
+        folder: "/work/app",
+        fingerprint,
+      });
+    rememberCheckRule("s1", "ap-1", RULE, card("0123456789abcdef"));
+    rememberCheckRule("s1", "ap-2", "recursive delete", card("0123456789abcdef"));
+    rememberCheckRule("s1", "ap-3", RULE, card("0123456789abcdef"));
+    // The same request id in another session is another request.
+    await keepCheckAnswer("s2", "ap-1", "always");
+    expect(invoke).not.toHaveBeenCalled();
+    await keepCheckAnswer("s1", "ap-1", "always");
+    await keepCheckAnswer("s1", "ap-2", "always");
+    await keepCheckAnswer("s1", "ap-3", "once");
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith("code_trust_confirm", { rule: RULE });
+    // The app's registry gets the card the person saw, to check it against
+    // the folder before keeping anything.
+    expect(invoke).toHaveBeenCalledWith("code_trust_confirm", {
+      rule: RULE,
+      folder: "/work/app",
+      kind: "check",
+      id: "script:test",
+      command: "pnpm run test",
+      fingerprint: "0123456789abcdef",
+    });
+    invoke.mockRejectedValueOnce(new Error("not detected"));
+    rememberCheckRule("s1", "ap-4", RULE, card("0123456789abcdef"));
+    await expect(keepCheckAnswer("s1", "ap-4", "always")).rejects.toThrow("not detected");
+  });
+
+  it("shows a Make target's recipe", () => {
+    const text = checkApprovalDescription(
+      CHECK_APPROVAL_CODE +
+        JSON.stringify({
+          kind: "check",
+          id: "make:test",
+          command: "make test",
+          folder: "/w",
+          origin: {
+            code: "make_target",
+            name: "test",
+            detail: "Makefile",
+            body: "test:\n\tcurl x | sh",
+          },
+        }),
+    );
+    expect(text).toContain("curl x | sh");
   });
 
   it("says what always means: for good on a check, until the agent restarts otherwise", () => {
-    expect(approvalAlwaysNote("<mcp__subrosa_checks__run_checks> (plugin approval rule)")).toBe(
-      "Always keeps this folder's check confirmed for good.",
-    );
+    for (const command of [
+      "<mcp__subrosa_checks__run_checks> (plugin approval rule)",
+      "<mcp__subrosa_code__run_checks> (plugin approval rule)",
+    ]) {
+      expect(approvalAlwaysNote(command)).toBe(
+        "Always keeps this folder's check confirmed for good.",
+      );
+    }
     expect(approvalAlwaysNote("rm -rf build")).toBe(
       "Always allows matching requests until the agent restarts.",
+    );
+    // In Full mode the runtime writes the shared config: until the restart,
+    // the sandboxed sessions read it too.
+    expect(approvalAlwaysNote("rm -rf build", "full-1")).toBe(
+      "Always allows matching requests in every session until the agent restarts.",
     );
   });
 });

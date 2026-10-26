@@ -11,6 +11,7 @@ import type { AgentApprovalChoice } from "../agent-chat-runtime";
 import { keepCheckAnswer } from "../code/check-approval";
 import { messageFromError } from "../errors";
 import { pendingActionStore } from "../hermes-pending-actions";
+import { t } from "../i18n";
 import type { HermesMode } from "./events";
 import { createHermesMethods } from "./methods";
 import { isSessionGoneError, sessionGoneMessage } from "./session-errors";
@@ -85,8 +86,16 @@ export function useSessionApprovals({
         session_id: sessionId,
         payload: { request_id: requestId, choice },
       });
-      // A check's "always" is kept by the app, outside the runtime's jail.
-      void keepCheckAnswer(requestId, choice).catch(() => undefined);
+      // A check's "always" is kept by the app, outside the runtime's jail;
+      // a refusal to keep it is said (and logged by the app), never swallowed.
+      void keepCheckAnswer(sessionId, requestId, choice).catch((err: unknown) => {
+        setError(
+          t("Sub Rosa could not keep this check confirmed: {reason}", {
+            reason: messageFromError(err),
+          }),
+          { sessionId },
+        );
+      });
       // Feature 04: the user just answered this approval — clear its global
       // "Needs you" row immediately (the response itself is the resolution).
       pendingActionStore.resolveRequest(sessionId, requestId);

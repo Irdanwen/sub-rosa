@@ -339,20 +339,20 @@ const AGENT_CLI_STATE_DIRS: &[&str] = &[
 /// through randomly suffixed temp names (`.claude.json.<hash>` + rename).
 const AGENT_CLI_STATE_FILE_PREFIXES: &[&str] = &[".claude.json"];
 
-/// The single Hermes config file the sandboxed runtime owns, relative to
-/// `$HERMES_HOME`. June's native admin surfaces (skill toggle, MCP add,
-/// catalog install, skill config) all persist through Hermes' `save_config`,
-/// which lives inside the jailed runtime process, so the jail must let the
-/// runtime rewrite its own config or every admin mutation fails with a 500.
+/// The Hermes config file, relative to `$HERMES_HOME`. The app writes it
+/// before every spawn; the jail is denied it by name (ADR-0125 addendum,
+/// F2), because the runtime reads its approvals from it. Admin surfaces that
+/// persist through Hermes' `save_config` therefore fail in a sandboxed
+/// runtime until the app writes for them (a follow-up of that addendum).
 const HERMES_CONFIG_FILE: &str = "config.yaml";
 
 /// `save_config` writes `config.yaml` atomically: it streams a temp file then
-/// `os.replace()`s it onto the real path. The replace needs write+unlink on the
-/// target and the temp, and the temp is named with a random suffix
-/// (`.config_<random>.tmp`), so it must be granted via a prefix regex rather
-/// than a literal — exactly like `AGENT_CLI_STATE_FILE_PREFIXES` does for
-/// Claude Code's `.claude.json.<hash>` atomic writes. The prefix is relative to
-/// `$HERMES_HOME`; the trailing wildcard covers the random suffix.
+/// `os.replace()`s it onto the real path. The temp is named with a random
+/// suffix (`.config_<random>.tmp`), so the profile names it by a prefix regex
+/// rather than a literal, to deny it to the jail with the file itself
+/// (ADR-0125 addendum, F2). The prefix is relative to `$HERMES_HOME`; the
+/// trailing wildcard covers the random suffix. The app never writes through
+/// it: it writes `config.yaml` directly, from outside the jail.
 const HERMES_CONFIG_ATOMIC_TEMP_PREFIX: &str = ".config_";
 
 const ISOLATED_HERMES_ENV_VARS: &[&str] = &[
@@ -6693,16 +6693,16 @@ fn sandbox_write_roots(hermes_home: &Path, runtime_dir: &Path) -> Vec<PathBuf> {
     canonical
 }
 
-/// The Hermes config file the jailed runtime persists through `save_config`,
-/// as an absolute path under `$HERMES_HOME`. Returned separately from the broad
-/// write roots so the grant is auditable and scoped to exactly this one file.
+/// The Hermes config file, as an absolute path under `$HERMES_HOME`: the
+/// profile denies it to the jail by name, after the broad write roots
+/// (ADR-0125 addendum, F2), so only the app writes it.
 #[cfg(target_os = "macos")]
 fn sandbox_config_write_path(hermes_home: &Path) -> PathBuf {
     hermes_home.join(HERMES_CONFIG_FILE)
 }
 
 /// Absolute atomic-temp prefix for `config.yaml` writes under `$HERMES_HOME`
-/// (e.g. `…/hermes/.config_`). Granted as a regex prefix so the random suffix
+/// (e.g. `…/hermes/.config_`). Denied as a regex prefix so the random suffix
 /// in `.config_<random>.tmp` is covered.
 #[cfg(target_os = "macos")]
 fn sandbox_config_temp_prefix(hermes_home: &Path) -> PathBuf {

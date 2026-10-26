@@ -9928,7 +9928,7 @@ function ApprovalPart({
               {t(
                 "Approve once allows only this request. This session allows matching requests until the session ends.",
               )}{" "}
-              {part.allowPermanent ? `${approvalAlwaysNote(part.command)} ` : null}
+              {part.allowPermanent ? `${approvalAlwaysNote(part.command, part.sessionId)} ` : null}
               {t("Deny blocks the request.")}
             </p>
           </div>

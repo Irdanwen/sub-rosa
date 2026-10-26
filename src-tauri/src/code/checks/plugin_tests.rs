@@ -848,12 +848,26 @@ fn an_always_kept_by_the_app_holds_after_a_restart_and_a_planted_one_does_not() 
     assert_eq!(before["gate"]["action"], "approve", "{before}");
     assert!(before["edit"]["formatter"].is_null(), "{before}");
 
-    // The person answers "always" in the app: the app keeps both rules.
-    crate::code::checks::trust::confirm(
-        &file,
+    // The person answers "always" in the app: the app checks the card the
+    // person saw against the folder (`code_trust_confirm`), then keeps it.
+    let test = detection
+        .checks
+        .iter()
+        .find(|c| c.id == "script:test")
+        .unwrap();
+    let card = crate::code::checks::trust::Card {
+        folder: toy.folder.to_string_lossy().into_owned(),
+        kind: "check".into(),
+        id: test.id.clone(),
+        command: test.argv.join(" "),
+        fingerprint: test.fingerprint.clone(),
+    };
+    let rule = crate::code::checks::trust::verified_rule(
         &crate::code::checks::trust::rule_for(false, &fingerprint("script:test")),
+        &card,
     )
     .unwrap();
+    crate::code::checks::trust::confirm(&file, &rule).unwrap();
     crate::code::checks::trust::confirm(
         &file,
         &crate::code::checks::trust::rule_for(true, &fingerprint("format:biome")),
@@ -909,4 +923,76 @@ fn the_formatter_never_passes_its_deadline() {
         seconds <= 1.05,
         "the formatter took {seconds} s of a 1 s deadline"
     );
+}
+
+/// A check the person refused is held by the plugin for the session: a
+/// terminal command that runs the same command line, or an equivalent one
+/// (`npm test` for `pnpm run test`), is blocked with a message that says to
+/// ask the person. Another session, another command, or a check that ran
+/// are not affected.
+#[test]
+fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
+    let Some(toy) = Toy::new("session-refused") else {
+        return;
+    };
+    toy.write("package.json", r#"{"scripts": {"test": "node -e 1"}}"#);
+    toy.write("pnpm-lock.yaml", "");
+    toy.write("Makefile", "verify:\n\ttrue\n");
+    let script = "TOOL = 'mcp__subrosa_checks__run_checks'\n\
+         def ask(command, cid):\n\
+         \x20   req = plugin._checks_request(tool_name=TOOL, args={'command': command}, session_id=SESSION, tool_call_id=cid)\n\
+         \x20   return plugin._checks_gate(tool_name=TOOL, args=req['args'], tool_call_id=cid, session_id=SESSION)\n\
+         def term(command, session=None):\n\
+         \x20   return plugin._checks_gate(tool_name='terminal', args={'command': command}, tool_call_id='t', session_id=session or SESSION)\n\
+         out = {}\n\
+         out['asked'] = ask('script:test', 'r1')['action']\n\
+         out['before'] = term('pnpm run test')\n\
+         plugin._checks_outcome(tool_name=TOOL, tool_call_id='r1', session_id=SESSION, status='blocked')\n\
+         ask('make:verify', 'r2')\n\
+         plugin._checks_outcome(tool_name=TOOL, tool_call_id='r2', session_id=SESSION, status='success')\n\
+         out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'cd web && yarn run test -- --watch', 'CI=1 npm run test', 'bun test']]\n\
+         out['free'] = [term(c) for c in ['pnpm run lint', 'npm testing', 'make verify', 'git status']]\n\
+         out['elsewhere'] = term('pnpm run test', session='another-session')\n\
+         print(json.dumps(out))\n";
+    let out: serde_json::Value = serde_json::from_str(toy.python(script, None).trim()).unwrap();
+    assert_eq!(out["asked"], "approve");
+    assert!(out["before"].is_null(), "{out}");
+    for blocked in out["blocked"].as_array().unwrap() {
+        assert_eq!(blocked["action"], "block", "{out}");
+        assert!(blocked["message"]
+            .as_str()
+            .unwrap()
+            .contains("ask them what they want"));
+    }
+    for free in out["free"].as_array().unwrap() {
+        assert!(free.is_null(), "{out}");
+    }
+    assert!(out["elsewhere"].is_null(), "{out}");
+}
+
+/// Cancellations of calls that never come are bounded.
+#[test]
+fn the_checks_server_bounds_cancellations_that_never_start() {
+    if !crate::test_python::python3_available("the checks server's cancellations") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = crate::code::checks::mcp::install(dir.path()).unwrap();
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import importlib.util, sys\n\
+             spec = importlib.util.spec_from_file_location('m', sys.argv[1])\n\
+             m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n\
+             for n in range(1000): m.cancel(n)\n\
+             print(len(m._cancelled))\n",
+        )
+        .arg(&script)
+        .output()
+        .unwrap();
+    let count: usize = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(count <= 256, "{count}");
 }
