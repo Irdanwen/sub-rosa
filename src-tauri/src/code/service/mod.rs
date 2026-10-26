@@ -206,7 +206,103 @@ pub const COORDS_FD_ENV: &str = "SUBROSA_CODE_COORDS_FD";
 #[derive(Clone, Default)]
 struct Spawn {
     folder: Option<PathBuf>,
+    /// The runtime's process, as the app spawned it (`spawned`), and when
+    /// that process started: a pid the system gave again to another
+    /// process is not this runtime.
     pid: Option<u32>,
+    started: Option<String>,
+}
+
+impl Spawn {
+    /// Whether this spawn's runtime still runs. Unknown (never told of its
+    /// process): taken as running, so its run is not taken from it.
+    fn alive(&self) -> bool {
+        let Some(pid) = self.pid else {
+            return true;
+        };
+        crate::code::timeline::pid_alive(pid)
+            && match (&self.started, process_started(pid)) {
+                (Some(recorded), Some(now)) => *recorded == now,
+                _ => true,
+            }
+    }
+}
+
+/// When process `pid` started, as the system says it (to tell a reused pid
+/// from the process that had it).
+fn process_started(pid: u32) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "lstart="])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let started = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && !started.is_empty()).then_some(started)
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: plain Win32 calls on a handle opened and closed here, the
+        // times written into locals.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let (mut created, mut exited, mut kernel, mut user) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            let got = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+            let _ = CloseHandle(handle);
+            got.ok()?;
+            Some(format!(
+                "{}:{}",
+                created.dwHighDateTime, created.dwLowDateTime
+            ))
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The runtime of the spawn the command was prepared for (by `apply_env`)
+/// started as process `pid`: recorded with its start, and the app's copy
+/// of the pipe it inherited is closed now that the child holds its own.
+pub fn spawned(command: &std::process::Command, pid: u32) {
+    let Some(spawn) = command
+        .get_envs()
+        .find(|(key, _)| *key == SPAWN_ENV)
+        .and_then(|(_, value)| value)
+        .map(|value| value.to_string_lossy().into_owned())
+    else {
+        return;
+    };
+    record_spawn(&spawn, pid, process_started(pid));
+    #[cfg(unix)]
+    lock(&PIPES).retain(|(_, kept, _)| *kept != spawn);
+}
+
+/// Records the process of `spawn` (and, for tests, a start of their choice).
+pub(crate) fn record_spawn(spawn: &str, pid: u32, started: Option<String>) {
+    let mut spawns = lock(&SPAWNS);
+    let entry = spawns.entry(spawn.to_string()).or_default();
+    entry.pid = Some(pid);
+    entry.started = started;
+}
+
+/// A run's runtime is gone (its calls were closed as orphans): the next
+/// beginning, from whichever spawn now serves it, claims it again.
+pub fn forget_run_spawn(run_id: &str) {
+    lock(&RUN_SPAWNS).remove(run_id);
 }
 
 static SPAWNS: LazyLock<Mutex<HashMap<String, Spawn>>> =
@@ -249,13 +345,7 @@ fn spawn_of(request: &http::Request, own: &str) -> Option<Option<String>> {
 /// spawn that runs in the run's folder and serves the run. A run is served
 /// by the spawn of its first beginning, until that runtime is gone; a
 /// beginning (`begins`) may take over a run whose runtime is gone.
-fn may_act(
-    request: &http::Request,
-    own: &str,
-    run: &RunTimeline,
-    begins: bool,
-    pid: Option<u32>,
-) -> bool {
+fn may_act(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) -> bool {
     let Some(spawn) = spawn_of(request, own) else {
         return false;
     };
@@ -270,17 +360,11 @@ fn may_act(
     if entry.folder.as_ref() != Some(&folder) {
         return false;
     }
-    if entry.pid.is_none() {
-        entry.pid = pid.filter(|pid| *pid > 0);
-    }
     let mut runs = lock(&RUN_SPAWNS);
     match runs.get(&run.run_id) {
         Some(serving) if *serving == spawn => true,
         Some(serving) => {
-            let gone = spawns
-                .get(serving)
-                .and_then(|other| other.pid)
-                .is_some_and(|pid| !pid_alive(pid));
+            let gone = spawns.get(serving).is_some_and(|other| !other.alive());
             if gone && begins {
                 runs.insert(run.run_id.clone(), spawn);
                 true
@@ -294,25 +378,6 @@ fn may_act(
         }
         // An end or a turn's end of a run no beginning claimed yet.
         None => true,
-    }
-}
-
-/// Whether process `pid` still runs.
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let Ok(pid) = libc::pid_t::try_from(pid) else {
-            return false;
-        };
-        // SAFETY: kill(2) with signal 0 sends nothing.
-        pid > 0
-            && (unsafe { libc::kill(pid, 0) } == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
     }
 }
 
@@ -359,7 +424,7 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
 /// The read ends handed to spawns, kept open in this process until the
 /// spawn has forked (a minute is ample: `spawn` follows `apply_env`).
 #[cfg(unix)]
-static PIPES: LazyLock<Mutex<Vec<(std::time::Instant, std::os::fd::OwnedFd)>>> =
+static PIPES: LazyLock<Mutex<Vec<(std::time::Instant, String, std::os::fd::OwnedFd)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
 #[cfg(unix)]
@@ -379,7 +444,12 @@ fn hand_over_pipe(
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     for end in [&read, &write] {
         // SAFETY: fcntl on a descriptor we own: close-on-exec, so no other
-        // child of the app inherits either end.
+        // child of the app inherits either end. macOS has no `pipe2`: a
+        // child another thread forks between `pipe` and this call inherits
+        // both ends (std's own pipes have the same window there). It could
+        // read the line only if it read that descriptor before exec, which
+        // a child of the app's own code does not; the plugin reads one
+        // line, so a write end held open that way never blocks it.
         if unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -415,8 +485,10 @@ fn hand_over_pipe(
     }
     command.env(COORDS_FD_ENV, number.to_string());
     let mut pipes = lock(&PIPES);
-    pipes.retain(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60));
-    pipes.push((std::time::Instant::now(), read));
+    // Closed by `spawned` once the child holds its copy; a spawn that never
+    // happened leaves its end here a minute at most.
+    pipes.retain(|(at, _, _)| at.elapsed() < std::time::Duration::from_secs(60));
+    pipes.push((std::time::Instant::now(), spawn.to_string(), read));
     drop(pipes);
     issued().insert(
         token,
@@ -754,7 +826,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 return (200, json!({"tracked": false}));
             };
             // Only the plugin of the runtime that serves this run.
-            if !may_act(request, own_token, &run, true, body.runtime_pid) {
+            if !may_act(request, own_token, &run, true) {
                 return (200, json!({"tracked": false, "reason": "another runtime"}));
             }
             let apply = body
@@ -772,10 +844,11 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 strategy: body.strategy,
             };
             let counted = run.clone();
+            let opener = spawn_of(request, own_token).flatten();
             match tokio::task::spawn_blocking(move || run.begin(call)).await {
                 Ok(Ok(tracked)) => {
                     if let Some((id, call_id, run)) = apply.filter(|_| tracked) {
-                        crate::code::structure::open_apply(&id, run, &call_id);
+                        crate::code::structure::open_apply(&id, run, &call_id, opener);
                     }
                     if !tracked && counted.open_calls() >= MAX_OPEN_WINDOWS {
                         return (200, json!({"tracked": false, "reason": "too many calls"}));
@@ -793,12 +866,15 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     json!({"error": "a step ends with a session and a call"}),
                 );
             };
-            // Whatever follows: a call that ended has no apply window.
-            crate::code::structure::close_apply(&body.tool_call_id);
+            // A call that ended has no apply window, whatever follows; only
+            // its own runtime's plugin (or the app) closes it.
+            if let Some(requester) = spawn_of(request, own_token) {
+                crate::code::structure::close_apply(&body.tool_call_id, requester.as_deref());
+            }
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
-            if !may_act(request, own_token, &run, false, None) {
+            if !may_act(request, own_token, &run, false) {
                 return (200, json!({"tracked": false}));
             }
             let call = CallEnd {
@@ -819,7 +895,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
                 return (200, json!({"tracked": false}));
             };
-            if !may_act(request, own_token, &run, false, None) {
+            if !may_act(request, own_token, &run, false) {
                 return (200, json!({"tracked": false}));
             }
             // The run's own session, registered by the app or the CLI, or a

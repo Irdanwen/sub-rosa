@@ -191,6 +191,8 @@ pub fn apply_env(command: &mut std::process::Command, working_dir: Option<&Path>
 pub struct ApplyWindow {
     pub run: Arc<RunTimeline>,
     pub call_id: String,
+    /// The spawn whose plugin opened it (`None`: the app itself).
+    pub spawn: Option<String>,
 }
 
 static APPLY_WINDOWS: LazyLock<Mutex<HashMap<String, ApplyWindow>>> =
@@ -198,7 +200,7 @@ static APPLY_WINDOWS: LazyLock<Mutex<HashMap<String, ApplyWindow>>> =
 
 /// A `structural_rewrite_apply` call of a followed session began: its step
 /// is open for rewrite `id` (the plugin read it from the call's arguments).
-pub fn open_apply(id: &str, run: Arc<RunTimeline>, call_id: &str) {
+pub fn open_apply(id: &str, run: Arc<RunTimeline>, call_id: &str, spawn: Option<String>) {
     let mut windows = lock(&APPLY_WINDOWS);
     windows.retain(|_, window| !window.run.is_closed());
     windows.insert(
@@ -206,13 +208,18 @@ pub fn open_apply(id: &str, run: Arc<RunTimeline>, call_id: &str) {
         ApplyWindow {
             run,
             call_id: call_id.to_string(),
+            spawn,
         },
     );
 }
 
-/// A call ended: its window, if it had one, is gone.
-pub fn close_apply(call_id: &str) {
-    lock(&APPLY_WINDOWS).retain(|_, window| window.call_id != call_id);
+/// A call ended: its window, if it had one, is gone. `spawn` is the
+/// requester's (`None`: the app), and only the spawn that opened a window
+/// (or the app) closes it.
+pub fn close_apply(call_id: &str, spawn: Option<&str>) {
+    lock(&APPLY_WINDOWS).retain(|_, window| {
+        window.call_id != call_id || (spawn.is_some() && window.spawn.as_deref() != spawn)
+    });
 }
 
 /// The window opened for rewrite `id`, taken: a window serves one apply.

@@ -306,3 +306,16 @@ audit).
 14. **Windows.** A process is alive while its handle's exit code is
     `STILL_ACTIVE`; a background process whose pid is unknown counts as
     alive for thirty minutes, not for the rest of the run.
+
+## Addendum 2026-10-25: what "every step is reversible" means exactly
+
+The P1 gate says every step of the test suite is reversible. Exactly: a
+step is reversible **by default** for every call whose end the app received
+(with the exceptions this record already lists: a file changed by hand
+since is kept, a large untracked or ignored file is outside the timeline),
+and **on request** (`includeUncertain`) for a call whose end was lost (its
+turn ended, its runtime went, or it lived past the window limit): the
+files of such a step may hold what the person wrote while the end was
+lost, so they are uncertain, kept by a default rewind (ADR-0125 addendum).
+The interface offers that request with the rewind rail (C2.3).
+

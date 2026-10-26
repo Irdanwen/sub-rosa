@@ -239,6 +239,7 @@ pub(crate) async fn stop_app_run(app: &AppHandle, session_id: &str, run_id: Opti
         let observed = run.clone();
         let _ = blocking(move || {
             observed.close_orphans()?;
+            service::forget_run_spawn(&observed.run_id);
             observed.observe()
         })
         .await;

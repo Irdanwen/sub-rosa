@@ -54,7 +54,7 @@ pub(super) fn start(
 /// Whether a process still runs: signal 0 on unix, the exit code of a
 /// handle on Windows. A process that cannot be looked at is taken as gone on
 /// Windows (the agent's own processes always can be), alive elsewhere.
-pub(super) fn pid_alive(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let Ok(pid) = libc::pid_t::try_from(pid) else {

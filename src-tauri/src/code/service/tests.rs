@@ -1161,3 +1161,109 @@ print(json.dumps({"took": took}), flush=True)
     unregister("session-flood");
     run.close();
 }
+
+/// A run is taken over by another spawn's plugin once its own runtime is
+/// gone (its process ended, or its pid now names another process started
+/// later), never before.
+#[test]
+fn a_run_is_taken_over_only_once_its_runtime_is_gone() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("p");
+    std::fs::create_dir_all(&folder).unwrap();
+    let spawn = |home: &str| {
+        std::fs::create_dir_all(base.join(home)).unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let coords = super::hand_off_for(&base.join(home), service, &id).unwrap();
+        super::bind_spawn_folder(&id, &folder);
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
+        (id, value["token"].as_str().unwrap().to_string())
+    };
+    let call = |token: &str, session: &str, call: &str| {
+        post(
+            service.port,
+            "/step/begin",
+            Some(token),
+            "",
+            &format!(
+                r#"{{"session_id":"{session}","tool_call_id":"{call}","tool_name":"terminal"}}"#
+            ),
+        )
+        .1["tracked"]
+            .clone()
+    };
+    // The process ends.
+    let (a, token_a) = spawn("home-a");
+    let (_, token_b) = spawn("home-b");
+    let mut runtime = Command::new("sleep").arg("30").spawn().unwrap();
+    super::record_spawn(&a, runtime.id(), super::process_started(runtime.id()));
+    let run = run_in(&folder, &base.join("store"), "run_takeover");
+    register("session-takeover", run.clone());
+    assert_eq!(
+        call(&token_a, "session-takeover", "a1"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        call(&token_b, "session-takeover", "b1"),
+        serde_json::json!(false)
+    );
+    runtime.kill().unwrap();
+    runtime.wait().unwrap();
+    assert_eq!(
+        call(&token_b, "session-takeover", "b2"),
+        serde_json::json!(true)
+    );
+    unregister("session-takeover");
+    run.close();
+
+    // The pid lives, but names a process that started at another time.
+    let (c, token_c) = spawn("home-c");
+    let (_, token_d) = spawn("home-d");
+    super::record_spawn(
+        &c,
+        std::process::id(),
+        Some("not when this process started".into()),
+    );
+    let run = run_in(&folder, &base.join("store-2"), "run_reused_pid");
+    register("session-reused", run.clone());
+    assert_eq!(
+        call(&token_c, "session-reused", "c1"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        call(&token_d, "session-reused", "d1"),
+        serde_json::json!(true)
+    );
+    // Its true start: alive, and not taken over.
+    let (e, token_e) = spawn("home-e");
+    let (_, token_f) = spawn("home-f");
+    super::record_spawn(
+        &e,
+        std::process::id(),
+        super::process_started(std::process::id()),
+    );
+    let run_e = run_in(&folder, &base.join("store-3"), "run_alive_pid");
+    register("session-alive", run_e.clone());
+    assert_eq!(
+        call(&token_e, "session-alive", "e1"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        call(&token_f, "session-alive", "f1"),
+        serde_json::json!(false)
+    );
+    // Its calls closed as orphans (the app stopped following it, the CLI's
+    // runtime went): the run is free for the next beginning.
+    super::forget_run_spawn(&run_e.run_id);
+    assert_eq!(
+        call(&token_f, "session-alive", "f2"),
+        serde_json::json!(true)
+    );
+    for session in ["session-reused", "session-alive"] {
+        unregister(session);
+    }
+    run.close();
+    run_e.close();
+}

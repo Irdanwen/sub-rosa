@@ -45,7 +45,7 @@ fn open_window(run: &Arc<RunTimeline>, id: &str) -> String {
             strategy: None,
         })
         .unwrap());
-    super::open_apply(id, run.clone(), &call_id);
+    super::open_apply(id, run.clone(), &call_id, None);
     call_id
 }
 

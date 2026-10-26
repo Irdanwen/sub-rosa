@@ -799,6 +799,12 @@ def apply_refusal(tool_name: str, began: Optional[dict]) -> Optional[str]:
             "was not applied (it would not have been recorded or reviewed). Send "
             "structural_rewrite_apply again with the same id."
         )
+    if began.get("tracked") is not True and began.get("reason") == "another runtime":
+        return (
+            "The code run of this folder is served by another runtime of the app, so "
+            "this one cannot record the step; the rewrite was not applied. Make the "
+            "change from the conversation that runs it, or with patch."
+        )
     if began.get("tracked") is not True and began.get("reason") == "too many calls":
         return (
             "Too many tool calls are running at once in this run for the app to "

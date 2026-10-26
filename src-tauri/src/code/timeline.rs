@@ -44,6 +44,7 @@ use attribution::{Attributor, Owner, Window};
 pub use lock::FolderLock;
 pub use maintain::{maintain, size as store_size, StoreSize};
 pub use shadow::{ChangeKind, Store};
+pub(crate) use watch::pid_alive;
 
 /// A call open longer than this is closed as if it had ended.
 pub const WINDOW_TTL: Duration = Duration::from_secs(60 * 60);

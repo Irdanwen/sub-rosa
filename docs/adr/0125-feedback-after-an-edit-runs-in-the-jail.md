@@ -342,7 +342,10 @@ formatter and `run_checks` come with their own lot). Code in
    runtime spawn that serves the run (each plugin token is tied to its own
    spawn, named by `SUBROSA_CODE_SPAWN`, and to that spawn's working
    folder, `service::bind_spawn_folder`; a run is served by the spawn of
-   its first beginning until that runtime is gone, and a beginning, an end
+   its first beginning until that runtime is gone (the app records each
+   spawn's process as it spawns it, `child.id()` and its start time, so a
+   pid the system gives again to another process is not taken for it; the
+   calls closed as orphans free the run), and a beginning, an end
    or a turn's end from another spawn is refused, even on the same folder:
    the window opens only from the plugin of the run's own runtime;
    `structure::open_apply`), and the apply takes
@@ -382,11 +385,36 @@ asks otherwise (checked in the pinned source: no `close_fds=False`, no
 `pass_fds`), tested both for a command started before the plugin loads and
 after. The app keeps its copy of the read end a minute, then closes it.
 Windows has no such inheritance through this launcher: there the file of
-ADR-0124 stays, with its race. The structural MCP server's ticket rides
-the runtime's environment (Hermes hands it to the server through `${...}`
-when it starts it), and the plugin drops it from that environment at the
-first tool call, so a command the agent runs never finds it; a server the
-runtime starts again after that has no ticket, and no tools.
+ADR-0124 stays, with its race. On macOS, `pipe` and the close-on-exec
+flag are two calls (no `pipe2`, the same window std's own pipes have): a
+child another thread of the app forks between them inherits both ends; it
+could read the line only before its own exec, which no child of the app
+does, and the plugin reads one line, so a write end held open that way
+never blocks it. The app closes its copy of the read end as soon as the
+spawn returns (`service::spawned`).
+
+**The structural MCP server's ticket rides the runtime's environment, and
+that is what it is, said exactly.** Hermes hands it to the server through
+`${...}` when it starts it, so it is in the dashboard's initial
+environment: a `ps eww` of the runtime by any process of the person shows
+it, and whatever the dashboard starts before the first tool call inherits
+it (an `on_session_start` hook, a `hermes <action>` it spawns). The plugin
+drops it from the runtime's environment at the first tool call, so the
+commands the agent runs from then on do not find it there; that narrows
+the exposure, it does not close it. What a holder of the ticket gets: a
+folder token for that runtime's folder (the server's own token is revoked
+and the server claims again: the tools can be taken from it, a nuisance),
+reads of that folder the jail already allows, previews, and no write: an
+apply is written only inside the open step of the `structural_rewrite_apply`
+call that names that rewrite, opened by the plugin of the run's own spawn,
+so a holder could only apply, during that step, the very rewrite the agent
+asked for. Gravity: low; kept rather than replaced by a file the app writes
+and the server deletes (which would bring back the confined write into the
+runtime's home and the race the plugin's pipe removed, for the same
+outcome). A side effect, said: after the first tool call the variable is
+gone from the runtime's environment, so a server the runtime starts again
+(a reconnect, `/reload-mcp`) gets the literal placeholder and offers no
+tool until the runtime is spawned again.
 
 What the tools are called by the runtime: `mcp__subrosa_code__<tool>`.
 Every one of them but `structural_rewrite_apply` writes nothing: those four

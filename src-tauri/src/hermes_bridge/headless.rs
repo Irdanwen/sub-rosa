@@ -318,6 +318,8 @@ pub(crate) async fn start_runtime(
             format!("Could not start the agent runtime. {error}"),
         )
     })?;
+    // The code service learns this runtime's process (ADR-0125 addendum).
+    crate::code::service::spawned(&cmd, child.id());
     crate::code::toolchain::start_preinstall(
         &hermes_home,
         Some(options.working_dir),

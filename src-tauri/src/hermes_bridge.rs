@@ -1269,8 +1269,8 @@ async fn start_hermes_bridge_inner(
             format!("Could not start the built-in agent runtime. {error}"),
         )
     })?;
-    // ADR-0125: the folder's language servers, installed in the background
-    // under this runtime's own jail, so the first edit does not wait on npm.
+    // ADR-0125: its pid for the code service, its language servers in its jail.
+    crate::code::service::spawned(&cmd, child.id());
     crate::code::toolchain::start_preinstall(
         &hermes_home,
         custom_working_dir.as_deref(),

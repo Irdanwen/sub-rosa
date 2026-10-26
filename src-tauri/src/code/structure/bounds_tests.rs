@@ -327,6 +327,13 @@ fn typescript_type_queries_of_an_import_parse() {
     let in_template = "const t = `${f<typeof import(\"x\")>()}`;\n";
     assert_eq!(first_error(Lang::TypeScript, in_template), None);
     assert!(!super::parse::verdict("src/t.ts", Some("const t = 1;\n"), in_template).veto);
+    // JSX text is text: no mask there, and the file's own error elsewhere
+    // is the one reported.
+    let jsx = "const A = () => <p>typeof import(\"x\")</p>;\n";
+    assert_eq!(first_error(Lang::Tsx, jsx), None);
+    let jsx_and_error = "const A = () => <p>typeof import(\"x\")</p>; const b = ;\n";
+    let error = first_error(Lang::Tsx, jsx_and_error).unwrap();
+    assert!(error.column > jsx.trim_end().chars().count(), "{error:?}");
     // A `typeof import("x")` that is text, not code, masks nothing.
     let in_a_string = "const s = \"typeof import(\"x\")\";\n";
     assert!(first_error(Lang::TypeScript, in_a_string).is_some());
@@ -442,7 +449,7 @@ fn under_a_low_open_file_limit() {
             strategy: None,
         })
         .unwrap());
-    super::open_apply(&id, run.clone(), "low-fd");
+    super::open_apply(&id, run.clone(), "low-fd", None);
     let applied = search::apply(&open(&many), &id).unwrap();
     assert_eq!(applied["files"].as_array().unwrap().len(), 500);
     assert!(std::fs::read_to_string(many.join("p3/f3.rs"))
@@ -583,7 +590,8 @@ def terminal(args):
     return subprocess.run(['/usr/bin/env'], capture_output=True, text=True).stdout
 seen = plugin._execution(tool_name='terminal', args={'command': 'env'}, next_call=terminal, session_id='s', tool_call_id='c')
 busy = plugin.apply_refusal(plugin.APPLY_TOOL, {'tracked': False, 'reason': 'too many calls'})
-print(json.dumps({'at_load': at_load, 'command_saw': 'SUBROSA_CODE_MCP_TICKET' in seen, 'busy': busy}))
+other = plugin.apply_refusal(plugin.APPLY_TOOL, {'tracked': False, 'reason': 'another runtime'})
+print(json.dumps({'at_load': at_load, 'command_saw': 'SUBROSA_CODE_MCP_TICKET' in seen, 'busy': busy, 'other': other}))
 "#;
     let output = Command::new("python3")
         .arg("-c")
@@ -611,6 +619,10 @@ print(json.dumps({'at_load': at_load, 'command_saw': 'SUBROSA_CODE_MCP_TICKET' i
             .starts_with("Too many tool calls"),
         "{out}"
     );
+    assert!(
+        out["other"].as_str().unwrap().contains("another runtime"),
+        "{out}"
+    );
 }
 
 /// The end of a call closes its apply window, even when no run follows
@@ -627,7 +639,7 @@ fn an_ended_call_has_no_apply_window_left() {
         )
         .unwrap(),
     );
-    super::open_apply("rw_gone", run.clone(), "call-window-end");
+    super::open_apply("rw_gone", run.clone(), "call-window-end", None);
     let body = r#"{"session_id":"nobody-follows-this","tool_call_id":"call-window-end"}"#;
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", service.port)).unwrap();
     std::io::Write::write_all(
@@ -644,4 +656,43 @@ fn an_ended_call_has_no_apply_window_left() {
     std::io::Read::read_to_string(&mut stream, &mut response).unwrap();
     assert!(response.contains("\"tracked\":false"), "{response}");
     assert!(super::take_apply("rw_gone").is_none());
+}
+
+/// Only the spawn that opened an apply window (or the app) closes it.
+#[test]
+fn only_its_own_spawn_closes_an_apply_window() {
+    let (_dir, root) = folder();
+    let store = tempfile::tempdir().unwrap();
+    let run = std::sync::Arc::new(
+        crate::code::timeline::RunTimeline::start(
+            "run_window_owner",
+            crate::code::timeline::Store::open(store.path(), &root).unwrap(),
+        )
+        .unwrap(),
+    );
+    super::open_apply(
+        "rw_owned",
+        run.clone(),
+        "call-owned",
+        Some("spawn-a".into()),
+    );
+    super::close_apply("call-owned", Some("spawn-b"));
+    assert!(
+        super::take_apply("rw_owned").is_some(),
+        "another spawn closed it"
+    );
+    super::open_apply(
+        "rw_owned",
+        run.clone(),
+        "call-owned",
+        Some("spawn-a".into()),
+    );
+    super::close_apply("call-owned", Some("spawn-a"));
+    assert!(super::take_apply("rw_owned").is_none());
+    super::open_apply("rw_owned", run, "call-owned", Some("spawn-a".into()));
+    super::close_apply("call-owned", None);
+    assert!(
+        super::take_apply("rw_owned").is_none(),
+        "the app closes any"
+    );
 }
