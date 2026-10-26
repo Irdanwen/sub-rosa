@@ -155,19 +155,14 @@ pub struct Store {
 #[derive(Clone, Debug)]
 struct Repo {
     toplevel: PathBuf,
-    git_dir: PathBuf,
     common_dir: PathBuf,
 }
 
-/// Git with nothing of the person's configuration and nothing interactive:
-/// the one hardened factory (`code::repo_git::bare`), with the untracked
-/// cache this store relies on.
-fn git_command() -> Command {
-    crate::code::repo_git::bare(&[("core.untrackedCache", "true")])
-}
-
-/// [`git_command`] on the store's git folder, every filter driver its
-/// configuration could define switched off (`repo_git::bare_in`).
+/// Git on the store's git folder with nothing of the person's
+/// configuration and nothing interactive: the one hardened factory
+/// (`code::repo_git::bare_in`, every filter driver the store's
+/// configuration could define switched off), with the untracked cache this
+/// store relies on.
 fn git_command_in(git_dir: &Path) -> Command {
     crate::code::repo_git::bare_in(git_dir, &[("core.untrackedCache", "true")])
 }
@@ -212,17 +207,12 @@ fn stdout_of(output: Output) -> Result<Vec<u8>, AppError> {
 /// The person's repository around `folder`, read without running anything
 /// it configures (`repo_git`).
 fn find_repo(folder: &Path) -> Option<Repo> {
-    // Found by the app (`repo_git::locate`), never from the repository's
-    // `core.worktree`.
-    let crate::code::repo_git::Location {
-        toplevel,
-        git_dir,
-        common_dir,
-    } = crate::code::repo_git::locate(folder)?;
-    common_dir.join("objects").is_dir().then_some(Repo {
-        toplevel,
-        git_dir,
-        common_dir,
+    // Found by the app (`repo_git::locate`, which refuses a layout pointing
+    // outside the repository), never from its `core.worktree`.
+    let location = crate::code::repo_git::locate(folder)?;
+    Some(Repo {
+        toplevel: location.toplevel,
+        common_dir: location.common_dir,
     })
 }
 
@@ -405,9 +395,7 @@ impl Store {
     fn prepare(&self) -> Result<(), AppError> {
         std::fs::create_dir_all(&self.dir).map_err(failed)?;
         if !self.git_dir.join("HEAD").exists() {
-            let output = run(git_command()
-                .args(["init", "-q", "--bare"])
-                .arg(&self.git_dir))?;
+            let output = run(git_command_in(&self.git_dir).args(["init", "-q", "--bare"]))?;
             stdout_of(output)?;
         }
         std::fs::write(
@@ -435,11 +423,17 @@ impl Store {
         // The repository's objects are lent per command (`shadow`), never
         // through a file a command could not leave out.
         let _ = std::fs::remove_file(self.git_dir.join("objects/info/alternates"));
-        self.write_excludes()?;
-        if !self.index_path().exists() {
-            self.seed_index();
-        }
-        Ok(())
+        // The index starts empty: the person's index is the agent's to
+        // write (a name in it climbing out of the folder would have its
+        // file hashed into this store), so the first snapshot hashes every
+        // file itself.
+        self.write_excludes()
+    }
+
+    /// The app's data folder (`<data>/code-timeline/<id>`), where views of
+    /// the repository are made.
+    fn data_dir(&self) -> Option<&Path> {
+        self.dir.parent()?.parent()
     }
 
     /// `info/exclude`: the repository's ignore rules as they apply in the
@@ -451,26 +445,36 @@ impl Store {
             Some(repo) => {
                 // Read without following a link (a link to a key would copy
                 // the key into this store) or waiting on a FIFO.
-                if let Some(own) =
-                    crate::code::repo_git::read_regular(&repo.git_dir.join("info").join("exclude"))
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                // `info/exclude` is the common folder's (shared by a linked
+                // worktree, as git reads it).
+                if let Some(own) = crate::code::repo_git::read_regular(
+                    &repo.common_dir.join("info").join("exclude"),
+                )
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 {
                     text.push_str(&own);
                     text.push('\n');
                 }
                 // What the repository ignores here, whatever rule says so
                 // (a parent folder's .gitignore included), listed once.
-                if let Ok(output) = run(crate::code::repo_git::isolated(&self.folder).args([
-                    "ls-files",
-                    "-z",
-                    "--others",
-                    "--ignored",
-                    "--exclude-standard",
-                    "--directory",
-                    "--no-empty-directory",
-                    "--",
-                    ".",
-                ])) {
+                // In a view (`repo_git::View`): the repository's own
+                // configuration and index are never read.
+                let view = self
+                    .data_dir()
+                    .and_then(|data| crate::code::repo_git::View::open(&self.folder, false, data));
+                if let Some(Ok(output)) = view.as_ref().map(|view| {
+                    run(view.command().args([
+                        "ls-files",
+                        "-z",
+                        "--others",
+                        "--ignored",
+                        "--exclude-standard",
+                        "--directory",
+                        "--no-empty-directory",
+                        "--",
+                        ".",
+                    ]))
+                }) {
                     if output.status.success() {
                         for name in split_nul(&output.stdout) {
                             let directory = name.ends_with('/');
@@ -517,28 +521,6 @@ impl Store {
         std::fs::read_to_string(self.dir.join("large.txt"))
             .map(|text| text.lines().map(str::to_string).collect())
             .unwrap_or_default()
-    }
-
-    /// The first index is the repository's own when the folder is its root:
-    /// the stat data in it spares rehashing every tracked file. A copy git
-    /// cannot read (a split or sparse index) is dropped, and the first
-    /// snapshot hashes everything instead.
-    fn seed_index(&self) {
-        let Some(repo) = &self.repo else { return };
-        if repo.toplevel != self.folder {
-            return;
-        }
-        let source = repo.git_dir.join("index");
-        // The person's index, only if it is a regular file (not followed).
-        let Some(index) = crate::code::repo_git::read_regular(&source) else {
-            return;
-        };
-        if std::fs::write(self.index_path(), index).is_err() {
-            return;
-        }
-        if self.git(&["update-index", "--index-version", "4"]).is_err() {
-            let _ = std::fs::remove_file(self.index_path());
-        }
     }
 
     /// Untracked files over the threshold, found since the last snapshot,
@@ -967,6 +949,19 @@ impl Store {
         &self.dir
     }
 
+    /// A shadow-git command's stdout, for tests that inspect the store.
+    #[cfg(test)]
+    pub(crate) fn git_for_test(&self, args: &[&str]) -> Result<String, AppError> {
+        self.git(args)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Whether the store can read `sha`, for tests.
+    #[cfg(test)]
+    pub(crate) fn has_object_for_test(&self, sha: &str) -> bool {
+        self.has_object(sha)
+    }
+
     /// Packs the store and prunes the unpinned objects older than `prune`
     /// (git's `--prune=` value), merging the copied-in packs first when
     /// there are many.
@@ -1005,16 +1000,17 @@ impl Store {
         if self.repo.is_none() {
             return Ok(Vec::new());
         }
-        let head = run(crate::code::repo_git::isolated(&self.folder).args([
-            "rev-parse",
-            "--verify",
-            "-q",
-            "HEAD:./",
-        ]))
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|sha| sha.len() >= 40);
+        // The commit resolved by the app (`repo_git::head_of`), its tree at
+        // the folder read from the borrowed objects by the store's own git.
+        let head = self.repo.as_ref().and_then(|repo| {
+            let commit = crate::code::repo_git::head_of(&self.folder)?;
+            let prefix = self.folder.strip_prefix(&repo.toplevel).ok()?;
+            let prefix = prefix.to_str()?.replace('\\', "/");
+            let spec = format!("{commit}:{prefix}");
+            let tree = self.git(&["rev-parse", "--verify", "-q", &spec]).ok()?;
+            let tree = String::from_utf8_lossy(&tree).trim().to_string();
+            (tree.len() >= 40).then_some(tree)
+        });
         match head {
             Some(head) => Ok(self.diff(&head, tree)?.into_keys().collect()),
             None => {

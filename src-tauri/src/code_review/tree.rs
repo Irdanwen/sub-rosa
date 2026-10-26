@@ -99,10 +99,12 @@ pub(super) fn walk(folder: &Path, limit: usize) -> Result<BTreeSet<String>, AppE
     Ok(files)
 }
 
-/// Git, run in the working folder so paths are relative to it and limited
-/// to it, through `code::repo_git`: the person's own configuration (their
-/// ignore rules, their line endings), but no program the repository's
-/// configuration names ever runs (the agent can write `.git/config`).
+/// Git on the folder's repository, always in a view of it
+/// (`repo_git::View`: an index, a configuration and a `HEAD` of the app's
+/// own over the working tree, run from the folder so paths are relative to
+/// it and limited to it): the person's global configuration (their ignore
+/// rules, their line endings), but nothing the repository's configuration
+/// or index says is ever trusted (the agent writes both).
 pub(super) struct Git<'a> {
     pub folder: &'a Path,
     /// The app's data folder, where a view is made (outside the jail).
@@ -111,12 +113,12 @@ pub(super) struct Git<'a> {
 
 impl Git<'_> {
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
-        // A diff against the working tree and a filtered read may run a
-        // filter: they run in a view that defines none (`repo_git::View`).
-        let filtering = matches!(args.first(), Some(&("diff" | "cat-file")));
-        let view = filtering
-            .then(|| crate::code::repo_git::View::open(self.folder, true, self.data))
-            .flatten();
+        let Some(view) = crate::code::repo_git::View::open(self.folder, true, self.data) else {
+            return Err(AppError::new(
+                "code_review_git_failed",
+                "This repository cannot be read safely.",
+            ));
+        };
         // Never into a submodule: its own configuration would be read.
         let args: Vec<&str> = if args.first() == Some(&"diff") {
             let mut with = vec!["diff", "--ignore-submodules=all"];
@@ -125,17 +127,7 @@ impl Git<'_> {
         } else {
             args.to_vec()
         };
-        let mut command = match &view {
-            Some(view) => view.command(),
-            None if filtering => {
-                return Err(AppError::new(
-                    "code_review_git_failed",
-                    "This repository cannot be read safely.",
-                ))
-            }
-            None => crate::code::repo_git::command(self.folder),
-        };
-        let output = crate::code::repo_git::output(command.args(&args))
+        let output = crate::code::repo_git::output(view.command().args(&args))
             .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
         if !output.status.success() {
             return Err(AppError::new(
@@ -146,16 +138,11 @@ impl Git<'_> {
         Ok(output.stdout)
     }
 
-    /// The commit the folder is on, when it is in a repository that has one.
+    /// The commit the folder is on, when it is in a repository that has one
+    /// (resolved by the app, `repo_git::head_of`).
     #[cfg(test)]
     pub fn head(&self) -> Option<String> {
-        let inside = self.run(&["rev-parse", "--is-inside-work-tree"]).ok()?;
-        if String::from_utf8_lossy(&inside).trim() != "true" {
-            return None;
-        }
-        let head = self.run(&["rev-parse", "--verify", "HEAD^{commit}"]).ok()?;
-        let head = String::from_utf8_lossy(&head).trim().to_string();
-        (head.len() >= 40 && head.chars().all(|c| c.is_ascii_hexdigit())).then_some(head)
+        crate::code::repo_git::head_of(self.folder)
     }
 
     fn names(&self, args: &[&str]) -> Result<BTreeSet<String>, AppError> {

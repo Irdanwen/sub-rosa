@@ -287,6 +287,9 @@ windows = { version = "0.62", features = [
 # An independent RFC 9180 implementation the spaces HPKE is opened by.
 hpke = { version = "0.14", default-features = false, features = ["alloc", "x25519", "aes"] }
 serde_yaml = "0.9"
+# Fixes the SHA-1 trailer when a test forges a git index to prove a view
+# never reads the person's (the audit's patchidx.py, in Rust).
+sha1_smol = "1.0"
 tempfile = "3.14"
 # Captures what `tracing` emits, so "the key is never logged" is a test rather
 # than a habit (see tests/no_secret_in_logs.rs).

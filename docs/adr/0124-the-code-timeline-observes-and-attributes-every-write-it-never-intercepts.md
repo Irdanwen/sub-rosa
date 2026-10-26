@@ -380,3 +380,75 @@ each audit).
 15. **Windows.** A process is alive while its handle's exit code is
     `STILL_ACTIVE`; a background process whose pid is unknown counts as
     alive for thirty minutes, not for the rest of the run.
+
+## Addendum 2026-10-25: an inventory of what git reads, and views for everything
+
+Seven audits found seven vectors of one family: git, run by the app outside
+the jail, trusted something in the person's repository that the agent can
+write. Patching each vector by name kept leaving the next one. So the method
+changed: list everything git reads that the agent can write, decide for each
+what the app does, and remove the ways in that are not needed.
+
+**The rule since.** No git command the app or the CLI runs outside the jail
+reads the person's configuration, index or refs. Every command on the
+person's repository runs in a view (`repo_git::View`), whose configuration,
+`HEAD` and index the app writes. The index is rebuilt from the commit by
+`read-tree`, which refuses a name with `..`, an absolute one or one entering
+`.git`. The commit is resolved by the app from the refs files
+(`repo_git::head_of`). Only the objects are borrowed. The shadow store never
+seeds itself from the person's index: its first snapshot hashes the folder
+itself (measured on this repository, 3,683 tracked files: 0.79 s instead of
+0.03 s, once per store). `command` and `isolated`, which ran git with the
+repository's own configuration minus a list of overrides, are gone.
+Every command has `GIT_DIR` set: a view, the store, or a path under the null
+device, which cannot be a folder. So "`GIT_DIR` and `GIT_WORK_TREE` explicit
+everywhere" now holds without exception. Git never discovers a repository by
+itself, and a repository the app will not read (`locate` is `None`) fails
+closed: the review and the council treat the folder as one without git.
+
+**Why rebuild the view's index rather than validate the person's.**
+Validating names (`ls-files -z` checked against `relative_name`) closes `..`.
+It leaves the rest of what an index carries that the agent chooses: stat data
+that makes git skip reading a file, `skip-worktree` and `assume-unchanged`
+flags that hide a change from the evidence, a split index naming a shared
+index elsewhere, untracked-cache and fsmonitor extensions. Rebuilding drops
+all of them at once. The cost is that the first diff in a view hashes every
+tracked file (measured here: 1.4 s for 3,683 files, then 0.06 s), so the
+council runs its three commands in one view. A file the person staged but
+never committed is listed as new, not as a diff, which is the same evidence.
+
+**The inventory.** Each row lists an input the agent can write, what git did
+with it, the risk, what the app does now, and the test that holds it. A row
+without a test is one where the input no longer reaches any git the app
+runs.
+
+| Input the agent can write | Read by | Risk | What the app does | Test |
+|---|---|---|---|---|
+| `.git` entry: a folder, a `gitdir:` file, a link | `locate` (app) | git dir and working tree elsewhere | A link or non-UTF-8 file is refused. A `gitdir:` outside the working tree is accepted only for a linked worktree (its `gitdir` names this `.git` back) or a submodule (under an enclosing `.git/modules/`) | `no_repository_layout_moves_the_working_tree_out` (v1 to v3), `an_unreadable_git_entry_fails_closed`, `a_linked_worktree_reads_the_common_folders_exclusions` |
+| `commondir` | `locate` (app) | objects and excludes of another repository | Accepted only as a linked worktree's (`<common>/worktrees/<name>`) | `no_repository_layout_moves_the_working_tree_out` (v4) |
+| `.git/config`, `config.worktree`, `include`/`includeIf`, `core.worktree`, `core.bare`, filters, `core.fsmonitor`, hooks path, `core.sshCommand`, textconv, `diff.external`, `core.excludesFile`, `core.attributesFile` | was git, through `command`/`isolated` | runs a program, moves the working tree, reads a file outside as ignore rules | Never read by git: the view writes its own configuration. The app reads only an `objectformat` line, as text, for an unborn branch | `no_repository_layout_moves_the_working_tree_out` (v5, v6, v9), `a_core_worktree_the_agent_wrote_never_moves_the_working_tree`, `no_program_the_repository_configures_ever_runs`, `a_driver_added_after_the_listing_never_runs_in_a_view` |
+| index: names (`..`, absolute, `.git`) | was copied into the view and used to seed the store | a diff reads a file outside; the store hashes it | Never read. The view's index comes from `read-tree HEAD`; the store starts empty | `a_forged_index_name_that_climbs_out_reads_no_file_outside`, `the_store_never_seeds_from_the_persons_index` |
+| index: gitlinks, flags, stat data, extensions (split, untracked cache, fsmonitor, sparse) | as above | hides changes, routes into a submodule, names a file elsewhere | Never read (same as above) | same two tests (the view's index carries none of them) |
+| `HEAD`, loose refs, `packed-refs` | was `rev-parse` | a symref through a link or out of the folder | Resolved by the app: `ref:` only to a plain `refs/...` name in the common folder, followed four times at most, every file read without following a link | `refs_and_alternates_never_lead_outside` |
+| `refs/replace/` | git on every object read | one object read as another | `GIT_NO_REPLACE_OBJECTS`, and a view has no refs of the repository's | none needed: the view's refs are its own |
+| objects (trees with any name) | `read-tree`, diff, `cat-file` | a tree naming `..` or `.git` | `read-tree` refuses the name and the view is `None` | `a_tree_with_a_name_out_of_the_folder_opens_no_view` |
+| `objects/info/alternates` | git, through the borrowed objects | objects of any repository it names | The repository is refused | `refs_and_alternates_never_lead_outside` |
+| `info/attributes` | git in the repository's git dir | routes files to a filter | Never read: the view's git dir is its own | `a_driver_added_after_the_listing_never_runs_in_a_view` |
+| `info/exclude` | copied into the view; read by the store | none beyond what is listed; a link or FIFO | Copied from the common folder (where git keeps it for a linked worktree) only as a regular file, never followed or waited on | `a_view_lives_outside_every_write_root_of_the_jail` (FIFO), `a_link_in_the_repository_never_carries_a_secret_into_the_store`, `a_linked_worktree_reads_the_common_folders_exclusions` |
+| `info/grafts`, `shallow` | history walks | different history | Never read (the view's git dir is its own), and no command here walks history | none needed |
+| hooks | git, on index writes | runs a program | `core.hooksPath` on the null device; the view has no hooks | `a_tracked_folder_that_becomes_a_repository_is_left_alone` |
+| `.gitattributes` in the tree | the view, the store's `add` | filters, `ident`, `eol` rewriting what is recorded | `GIT_ATTR_SOURCE` on the empty tree and `core.attributesFile` on the null device, in views and in the store | `the_store_records_bytes_whatever_the_attributes_say`, `a_filter_defined_in_the_store_configuration_never_runs` |
+| `.gitignore` in the tree | listings | none: decides only which names inside are listed | Read as git reads it | none needed |
+| `.gitmodules`, a nested repository | diff and status | a child git with its own configuration | `--ignore-submodules=all`, `submodule.recurse=false`; nested repositories found from their `.git` entry and left out of the store | `a_filter_planted_in_a_submodule_never_runs`, `a_tracked_folder_that_becomes_a_repository_is_left_alone` |
+| the working tree: names, links, FIFOs | diff, `add`, the review's and the council's walks | reads through a link; waits forever | Index names come only from `read-tree` or the store's own `add`; git does not follow a link on the leading path; walks go through descriptors; every git command has a time limit | `no_repository_layout_moves_the_working_tree_out` (v8), `a_walk_raced_by_a_swapped_folder_lists_nothing_outside`, `a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang` |
+| the current folder | git discovery | finds the agent's repository | `GIT_DIR` is always set | `an_unreadable_git_entry_fails_closed` |
+| the person's global configuration | views with `global` | none from the agent (not writable by it) | Its filter drivers are switched off by name | `no_program_the_repository_configures_ever_runs` |
+
+**Promises made exact.** The sixth-pass sentence "no name reported stands for
+a file outside" holds for the walks (descriptors) and for git's listings,
+because their names now come from the view's own index or from git's walk of
+the working tree. Neither ever reads the person's index. "`GIT_DIR` and
+`GIT_WORK_TREE` explicit" now holds for every command (see the rule above).
+`GIT_WORK_TREE` is set wherever a working tree is read. The few commands that
+need none (`config --global`, the store's `init`) carry an explicit
+`GIT_DIR`.

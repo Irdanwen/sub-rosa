@@ -1421,3 +1421,123 @@ fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
         "the trap never fires: the test proves nothing"
     );
 }
+
+/// The shadow store never seeds itself from the person's index (audit7
+/// t7shadow): the agent forges an index entry whose name climbs out of the
+/// folder, and the store, starting from an empty index, hashes only the
+/// folder's own files. The key's blob is in no step and in no object of the
+/// store, which the jail can read.
+#[cfg(unix)]
+#[test]
+fn the_store_never_seeds_from_the_persons_index() {
+    let bench = bench();
+    let home = bench.folder.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/id_ed25519"), "SECRET-KEY-hunter2\n").unwrap();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "a.txt", b"a\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "a"]).is_some());
+    // An index entry naming a file outside the folder, same length so the
+    // binary can be patched (git refuses `..` itself).
+    let empty = git(folder, &["hash-object", "-w", "--stdin"]).unwrap();
+    assert!(std::process::Command::new("git")
+        .env("GIT_DIR", folder.join(".git"))
+        .args([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{empty},zz/.ssh/id_ed25519"),
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    // Patch the index binary, fixing its SHA-1 trailer.
+    {
+        let raw = std::fs::read(folder.join(".git/index")).unwrap();
+        let body = &raw[..raw.len() - 20];
+        let at = body
+            .windows(18)
+            .position(|window| window == b"zz/.ssh/id_ed25519")
+            .expect("name in index");
+        let mut patched = body.to_vec();
+        patched[at..at + 18].copy_from_slice(b"../.ssh/id_ed25519");
+        let mut hasher = sha1_smol::Sha1::new();
+        hasher.update(&patched);
+        patched.extend_from_slice(&hasher.digest().bytes());
+        std::fs::write(folder.join(".git/index"), patched).unwrap();
+    }
+
+    let store = Store::open(&bench.root, folder).unwrap();
+    let tree = store.snapshot().unwrap();
+    let listed = store
+        .git_for_test(&["ls-tree", "-r", "--name-only", &tree])
+        .unwrap();
+    assert!(!listed.contains("id_ed25519"), "{listed}");
+    // The key's blob is not an object of the store (borrowed or its own).
+    let key_blob = git(
+        folder,
+        &[
+            "hash-object",
+            &home.join(".ssh/id_ed25519").to_string_lossy(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        !store.has_object_for_test(&key_blob),
+        "the key's blob reached the store"
+    );
+}
+
+/// A linked worktree (`git worktree add`): `locate` accepts it (its git
+/// folder names this `.git` back, its `commondir` is `../..`), and the store
+/// takes the repository's ignore rules from the common folder's
+/// `info/exclude`, where git keeps them, not from the worktree's own git
+/// folder.
+#[test]
+fn a_linked_worktree_reads_the_common_folders_exclusions() {
+    let bench = bench();
+    let main = &bench.folder;
+    if git(main, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(main, "a.txt", b"a\n");
+    assert!(git(main, &["add", "."]).is_some());
+    assert!(git(main, &["commit", "-qm", "a"]).is_some());
+    let linked = bench.root.parent().unwrap().join("linked");
+    assert!(git(main, &["worktree", "add", "-q", &linked.to_string_lossy()]).is_some());
+    let linked = linked.canonicalize().unwrap();
+    let location = crate::code::repo_git::locate(&linked).expect("a linked worktree is read");
+    assert_eq!(location.toplevel, linked);
+    assert_eq!(location.common_dir, main.join(".git"));
+    std::fs::create_dir_all(main.join(".git/info")).unwrap();
+    std::fs::write(main.join(".git/info/exclude"), "secret-notes.txt\n").unwrap();
+    write(&linked, "secret-notes.txt", b"kept out\n");
+    write(&linked, "work.txt", b"in\n");
+    let store = Store::open(&bench.root, &linked).unwrap();
+    let tree = store.snapshot().unwrap();
+    assert!(store.file_at(&tree, "work.txt").unwrap().is_some());
+    assert!(
+        store.file_at(&tree, "secret-notes.txt").unwrap().is_none(),
+        "the common folder's info/exclude was not applied"
+    );
+}
+
+/// The folder's `.gitattributes` is the agent's to write: the store never
+/// reads it (`GIT_ATTR_SOURCE` on the empty tree), so `ident` or an `eol`
+/// rule never rewrites what a step records. A rewind puts back the bytes
+/// the file had.
+#[test]
+fn the_store_records_bytes_whatever_the_attributes_say() {
+    let bench = bench();
+    write(&bench.folder, ".gitattributes", b"* ident text eol=lf\n");
+    let raw: &[u8] = b"$Id: kept as written $\r\nline\r\n";
+    write(&bench.folder, "a.txt", raw);
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let tree = store.snapshot().unwrap();
+    assert_eq!(store.file_at(&tree, "a.txt").unwrap().as_deref(), Some(raw));
+}

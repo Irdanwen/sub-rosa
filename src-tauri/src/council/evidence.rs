@@ -120,35 +120,55 @@ pub async fn gather(
     from_mtime(path, since_rfc3339).await
 }
 
+/// Whether the folder is in a repository the app reads (`repo_git::locate`:
+/// found by the app, never by git, and refused when its layout points
+/// outside it).
 async fn is_repo(working_dir: &str) -> bool {
-    git(working_dir, &["rev-parse", "--is-inside-work-tree"], None)
+    let folder = std::path::PathBuf::from(working_dir);
+    tokio::task::spawn_blocking(move || crate::code::repo_git::locate(&folder).is_some())
         .await
-        .map(|out| out.trim() == "true")
         .unwrap_or(false)
 }
 
 async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path) -> Evidence {
     let mut out = String::new();
+    // A recorded commit, or the view's own HEAD: never an argument that
+    // could read as an option.
     let base = base_commit
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("HEAD");
-
-    // Every listing is limited to the granted folder (`-- .`, run from it).
-    if let Some(stat) = git(
+        .filter(|value| value.len() >= 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap_or("HEAD")
+        .to_string();
+    // Every listing is limited to the granted folder (`-- .`, run from it),
+    // all in one view.
+    let Some([stat, diff, listing]) = in_view(
         working_dir,
-        &["diff", "--stat", base, "--", "."],
-        Some(data_dir),
+        data_dir,
+        [
+            vec!["diff", "--stat", &base, "--", "."],
+            vec!["diff", &base, "--", "."],
+            vec![
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-standard",
+                "--",
+                ".",
+            ],
+        ],
     )
     .await
-    {
+    else {
+        return Evidence::empty("git");
+    };
+    if let Some(stat) = stat {
         if !stat.trim().is_empty() {
             out.push_str("<changed_files>\n");
             out.push_str(stat.trim());
             out.push_str("\n</changed_files>\n\n");
         }
     }
-    if let Some(diff) = git(working_dir, &["diff", base, "--", "."], Some(data_dir)).await {
+    if let Some(diff) = diff {
         if !diff.trim().is_empty() {
             out.push_str("<diff>\n");
             out.push_str(diff.trim());
@@ -159,15 +179,7 @@ async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path)
     // Files git has never heard of. `git diff` is blind to them, and the new
     // file is often the deliverable itself. Listed relative to the granted
     // folder, which they are read from.
-    let others = [
-        "ls-files",
-        "-z",
-        "--others",
-        "--exclude-standard",
-        "--",
-        ".",
-    ];
-    if let Some(listing) = git(working_dir, &others, Some(data_dir)).await {
+    if let Some(listing) = listing {
         let new_files: Vec<&str> = listing
             .split('\0')
             .filter(|path| !path.is_empty())
@@ -308,62 +320,60 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
     }
 }
 
-/// Run git in a folder. `None` on any failure, which the callers read as "this
-/// path is not available" rather than as an error worth failing a verdict over.
-/// Through `code::repo_git`: the folder is the agent's to write, its
-/// `.git/config` included, and nothing it configures may run here (a diff
-/// says `--no-ext-diff --no-textconv` too).
-async fn git(working_dir: &str, args: &[&str], data_dir: Option<&Path>) -> Option<String> {
+/// Runs each of `commands` in one view of the repository
+/// (`repo_git::View`: an index, a configuration and a `HEAD` of the app's
+/// own over the working tree, nothing the repository configures ever run).
+/// `None` when no view can be made (the caller reads it as "this path is
+/// not available"); each command's output, `None` when it failed.
+async fn in_view<const N: usize>(
+    working_dir: &str,
+    data_dir: &Path,
+    commands: [Vec<&str>; N],
+) -> Option<[Option<String>; N]> {
     let folder = std::path::PathBuf::from(working_dir);
-    let data_dir = data_dir.map(Path::to_path_buf);
-    let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    // Never into a submodule (git would read its own configuration), and no
-    // external diff or textconv.
-    let extra: &[&str] = match args.first().map(String::as_str) {
-        Some("diff") => &["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"],
-        Some("status") => &["--ignore-submodules=all"],
-        _ => &[],
-    };
-    args.splice(1..1, extra.iter().map(|flag| (*flag).to_string()));
-    let output = tokio::task::spawn_blocking(move || {
-        // A diff or a status reads the working tree and may run a filter:
-        // in a view that defines none (`repo_git::View`).
-        let filtering = matches!(
-            args.first().map(String::as_str),
-            Some("diff" | "status" | "ls-files")
-        );
-        let view = filtering.then(|| {
-            data_dir
-                .as_deref()
-                .and_then(|data| crate::code::repo_git::View::open(&folder, true, data))
-        });
-        match view {
-            Some(Some(view)) => crate::code::repo_git::output(view.command().args(&args)),
-            Some(None) => Err(std::io::Error::other(
-                "this repository cannot be read safely",
-            )),
-            None => {
-                crate::code::repo_git::output(crate::code::repo_git::command(&folder).args(&args))
-            }
-        }
+    let data_dir = data_dir.to_path_buf();
+    let commands: Vec<Vec<String>> = commands
+        .iter()
+        .map(|args| {
+            let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+            // Never into a submodule (git would read its own
+            // configuration), and no external diff or textconv.
+            let extra: &[&str] = match args.first().map(String::as_str) {
+                Some("diff") => &["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"],
+                Some("status") => &["--ignore-submodules=all"],
+                _ => &[],
+            };
+            args.splice(1..1, extra.iter().map(|flag| (*flag).to_string()));
+            args
+        })
+        .collect();
+    let outputs = tokio::task::spawn_blocking(move || {
+        let view = crate::code::repo_git::View::open(&folder, true, &data_dir)?;
+        Some(
+            commands
+                .iter()
+                .map(|args| {
+                    crate::code::repo_git::output(view.command().args(args))
+                        .ok()
+                        .filter(|output| output.status.success())
+                        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
+                })
+                .collect::<Vec<_>>(),
+        )
     })
     .await
-    .ok()?
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).to_string())
+    .ok()??;
+    outputs.try_into().ok()
 }
 
 /// The working folder's HEAD, recorded when the agent takes a mandate.
+/// Resolved by the app from the refs files (`repo_git::head_of`): no git
+/// runs, nothing of the repository's configuration is read.
 pub async fn head_commit(working_dir: &str) -> Option<String> {
-    let head = git(working_dir, &["rev-parse", "HEAD"], None).await?;
-    let head = head.trim().to_string();
-    if head.is_empty() {
-        return None;
-    }
-    Some(head)
+    let folder = std::path::PathBuf::from(working_dir);
+    tokio::task::spawn_blocking(move || crate::code::repo_git::head_of(&folder))
+        .await
+        .ok()?
 }
 
 #[cfg(test)]

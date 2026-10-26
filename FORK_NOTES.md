@@ -3187,6 +3187,28 @@ version 1 continue sur ses copies.
   canonicalisé, échec fermé) et refusé dans le dossier de travail ou égal à
   lui (`headless::checked_data_dir`).
 
+### Septième passe (2026-10-25)
+
+- **Changement de méthode : inventaire** de tout ce que git lit et que l'agent
+  peut écrire (tableau dans l'addendum « inventory » d'ADR-0124, un test par
+  ligne qui compte).
+- **Toute commande sur le dépôt de la personne passe par une vue**
+  (`repo_git::View`) : configuration, `HEAD` et index écrits par l'app, index
+  reconstruit par `read-tree HEAD` (refuse `..`, absolu, `.git`), objets
+  seuls empruntés. `command`, `isolated` et `bare` supprimés ; `bare_in` pour
+  le magasin (avec `GIT_ATTR_SOURCE` vide : octets bruts, pas d'`ident`/`eol`).
+- **`HEAD` résolu par l'app** (`repo_git::head_of`) : `ref:` vers un nom
+  `refs/...` simple, sans suivre de lien, `packed-refs` lu comme texte.
+- **`locate` échoue fermé** : lien `.git`, `gitdir:` non UTF-8 ou hors de
+  l'arbre (sauf worktree lié ou sous-module qui renvoient vers lui),
+  `commondir` autre que celui d'un worktree lié, `objects/info/alternates`.
+  `GIT_DIR` toujours posé (sous le périphérique nul par défaut) : git ne
+  découvre jamais de dépôt.
+- **Magasin fantôme jamais ensemencé** depuis l'index de la personne (première
+  étape : 0,79 s au lieu de 0,03 s sur 3 683 fichiers) ; `info/exclude` lu
+  dans le `common_dir`.
+- Dépendance de dev `sha1_smol` (tests qui forgent un index).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`
