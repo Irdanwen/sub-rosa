@@ -113,6 +113,11 @@ pub(super) struct Git<'a> {
 
 impl Git<'_> {
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
+        self.run_capped(args, crate::code::repo_git::DEFAULT_OUTPUT_BYTES)
+    }
+
+    /// [`Git::run`], git killed past `max_output` bytes of output.
+    fn run_capped(&self, args: &[&str], max_output: u64) -> Result<Vec<u8>, AppError> {
         let Some(view) = crate::code::repo_git::View::open(self.folder, true, self.data) else {
             return Err(AppError::new(
                 "code_review_git_failed",
@@ -127,8 +132,17 @@ impl Git<'_> {
         } else {
             args.to_vec()
         };
-        let output = crate::code::repo_git::output(view.command().args(&args))
-            .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
+        let output = crate::code::repo_git::output_capped(view.command().args(&args), max_output)
+            .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::FileTooLarge {
+                AppError::new(
+                    "code_review_output_too_large",
+                    "This is too large to read here.",
+                )
+            } else {
+                AppError::new("code_review_git_failed", error.to_string())
+            }
+        })?;
         if !output.status.success() {
             return Err(AppError::new(
                 "code_review_git_failed",
@@ -196,21 +210,24 @@ impl Git<'_> {
         }
         // A filter driver (Git LFS, for one) is never run here, so a file
         // routed to one cannot be put back as the person sees it: refused
-        // rather than written as what the repository stores.
-        let attribute = self.run(&["check-attr", "-z", "filter", "--", name])?;
-        let value = attribute
-            .split(|byte| *byte == 0)
-            .nth(2)
-            .map(|value| String::from_utf8_lossy(value).into_owned())
-            .unwrap_or_default();
-        if !matches!(value.as_str(), "" | "unspecified" | "unset") {
+        // rather than written as what the repository stores. Which files
+        // are routed is read by the app from the attributes files
+        // (`code::attributes`): a view reads attributes from the empty tree,
+        // so git's `check-attr` there would answer that none is.
+        let filtered = crate::code::repo_git::locate(self.folder).is_some_and(|location| {
+            crate::code::attributes::Attributes::of(&location, self.folder)
+                .filter_of(name)
+                .is_some()
+        });
+        if filtered {
             return Err(AppError::new(
                 "code_review_filtered",
                 "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
             ));
         }
         let spec = format!("{head}:./{name}");
-        self.run(&["cat-file", "--filters", &spec]).map(Some)
+        self.run_capped(&["cat-file", "--filters", &spec], MAX_FILE_BYTES)
+            .map(Some)
     }
 }
 

@@ -141,40 +141,40 @@ async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path)
         .to_string();
     // Every listing is limited to the granted folder (`-- .`, run from it),
     // all in one view.
-    let Some([stat, diff, listing]) = in_view(
-        working_dir,
-        data_dir,
-        [
-            vec!["diff", "--stat", &base, "--", "."],
-            vec!["diff", &base, "--", "."],
-            vec![
-                "ls-files",
-                "-z",
-                "--others",
-                "--exclude-standard",
-                "--",
-                ".",
-            ],
-        ],
-    )
-    .await
-    else {
+    let Some(read) = read_in_view(working_dir, data_dir, &base).await else {
         return Evidence::empty("git");
     };
-    if let Some(stat) = stat {
-        if !stat.trim().is_empty() {
-            out.push_str("<changed_files>\n");
-            out.push_str(stat.trim());
-            out.push_str("\n</changed_files>\n\n");
+    let section = |out: &mut String, tag: &str, answer: Answer| match answer {
+        Answer::Text(text) if !text.trim().is_empty() => {
+            out.push_str(&format!("<{tag}>\n{}\n</{tag}>\n\n", text.trim()));
         }
-    }
-    if let Some(diff) = diff {
-        if !diff.trim().is_empty() {
-            out.push_str("<diff>\n");
-            out.push_str(diff.trim());
-            out.push_str("\n</diff>\n\n");
+        Answer::TooLarge(max) => out.push_str(&format!(
+            "<{tag}>\n(larger than {} MiB, not read)\n</{tag}>\n\n",
+            max / (1024 * 1024)
+        )),
+        _ => {}
+    };
+    section(&mut out, "changed_files", read.stat);
+    section(&mut out, "diff", read.diff);
+    if !read.filtered.is_empty() {
+        // A file the repository routes to a filter (Git LFS, for one) is
+        // stored as what the filter made of it (a pointer): compared with
+        // the real file it would always read as changed. Named, not diffed.
+        out.push_str("<filtered_files>\nThese files go through a filter of the repository (Git LFS, for example); they were not compared:\n");
+        for name in &read.filtered {
+            out.push_str(name);
+            out.push('\n');
         }
+        out.push_str("</filtered_files>\n\n");
     }
+    let listing = match read.others {
+        Answer::Text(text) => Some(text),
+        Answer::TooLarge(_) => {
+            out.push_str("<new_files>\n(too many new files to list)\n</new_files>\n\n");
+            None
+        }
+        Answer::Failed => None,
+    };
 
     // Files git has never heard of. `git diff` is blind to them, and the new
     // file is often the deliverable itself. Listed relative to the granted
@@ -320,50 +320,97 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
     }
 }
 
-/// Runs each of `commands` in one view of the repository
-/// (`repo_git::View`: an index, a configuration and a `HEAD` of the app's
-/// own over the working tree, nothing the repository configures ever run).
-/// `None` when no view can be made (the caller reads it as "this path is
-/// not available"); each command's output, `None` when it failed.
-async fn in_view<const N: usize>(
-    working_dir: &str,
-    data_dir: &Path,
-    commands: [Vec<&str>; N],
-) -> Option<[Option<String>; N]> {
+/// What one git command answered, within its ceiling.
+enum Answer {
+    Text(String),
+    /// Git wrote more than this many bytes and was stopped.
+    TooLarge(u64),
+    Failed,
+}
+
+/// What a view of the repository says changed.
+struct Read {
+    stat: Answer,
+    diff: Answer,
+    others: Answer,
+    /// Tracked files routed to a filter, left out of the diff.
+    filtered: Vec<String>,
+}
+
+const MAX_STAT_BYTES: u64 = 1024 * 1024;
+const MAX_DIFF_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_LISTING_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The diff against `base`, its stat and the untracked files, in one view
+/// of the repository (`repo_git::View`: an index, a configuration and a
+/// `HEAD` of the app's own over the working tree, nothing the repository
+/// configures ever run), each command killed past its own ceiling. Files
+/// the attributes route to a filter are left out of the diff and named.
+/// `None` when no view can be made.
+async fn read_in_view(working_dir: &str, data_dir: &Path, base: &str) -> Option<Read> {
     let folder = std::path::PathBuf::from(working_dir);
     let data_dir = data_dir.to_path_buf();
-    let commands: Vec<Vec<String>> = commands
-        .iter()
-        .map(|args| {
-            let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-            // Never into a submodule (git would read its own
-            // configuration), and no external diff or textconv.
-            let extra: &[&str] = match args.first().map(String::as_str) {
-                Some("diff") => &["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"],
-                Some("status") => &["--ignore-submodules=all"],
-                _ => &[],
-            };
-            args.splice(1..1, extra.iter().map(|flag| (*flag).to_string()));
-            args
-        })
-        .collect();
-    let outputs = tokio::task::spawn_blocking(move || {
+    let base = base.to_string();
+    tokio::task::spawn_blocking(move || {
         let view = crate::code::repo_git::View::open(&folder, true, &data_dir)?;
-        Some(
-            commands
+        let ask = |args: &[&str], max: u64| -> Answer {
+            match crate::code::repo_git::output_capped(view.command().args(args), max) {
+                Ok(output) if output.status.success() => {
+                    Answer::Text(String::from_utf8_lossy(&output.stdout).into_owned())
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                    Answer::TooLarge(max)
+                }
+                _ => Answer::Failed,
+            }
+        };
+        let tracked = match ask(&["ls-files", "-z", "--", "."], MAX_LISTING_BYTES) {
+            Answer::Text(text) => text,
+            _ => String::new(),
+        };
+        let filtered: Vec<String> = crate::code::repo_git::locate(&folder)
+            .map(|location| {
+                crate::code::attributes::Attributes::of(&location, &folder)
+                    .filtered(tracked.split('\0').filter(|name| !name.is_empty()))
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut pathspec: Vec<String> = vec!["--".to_string(), ".".to_string()];
+        pathspec.extend(
+            filtered
                 .iter()
-                .map(|args| {
-                    crate::code::repo_git::output(view.command().args(args))
-                        .ok()
-                        .filter(|output| output.status.success())
-                        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
-                })
-                .collect::<Vec<_>>(),
-        )
+                .map(|name| format!(":(exclude,literal){name}")),
+        );
+        let diff_args = |head: &[&str]| -> Vec<String> {
+            let mut args: Vec<String> = head.iter().map(|arg| (*arg).to_string()).collect();
+            args.extend(pathspec.iter().cloned());
+            args
+        };
+        let flags = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];
+        let stat_args = diff_args(&["diff", flags[0], flags[1], flags[2], "--stat", &base]);
+        let diff_args = diff_args(&["diff", flags[0], flags[1], flags[2], &base]);
+        let stat_refs: Vec<&str> = stat_args.iter().map(String::as_str).collect();
+        let diff_refs: Vec<&str> = diff_args.iter().map(String::as_str).collect();
+        Some(Read {
+            stat: ask(&stat_refs, MAX_STAT_BYTES),
+            diff: ask(&diff_refs, MAX_DIFF_BYTES),
+            others: ask(
+                &[
+                    "ls-files",
+                    "-z",
+                    "--others",
+                    "--exclude-standard",
+                    "--",
+                    ".",
+                ],
+                MAX_LISTING_BYTES,
+            ),
+            filtered,
+        })
     })
     .await
-    .ok()??;
-    outputs.try_into().ok()
+    .ok()?
 }
 
 /// The working folder's HEAD, recorded when the agent takes a mandate.
@@ -702,5 +749,81 @@ mod tests {
             evidence.text
         );
         assert!(!evidence.text.contains("new-beside"), "{}", evidence.text);
+    }
+
+    /// A file the attributes route to a filter (Git LFS) is stored as a
+    /// pointer: the evidence names it as filtered rather than diffing the
+    /// pointer against the real file. A diff over its ceiling is said to be
+    /// too large rather than read whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn filtered_files_are_named_and_a_huge_diff_is_not_read() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let folder = base.join("work");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&folder)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        std::fs::write(folder.join(".gitattributes"), "*.bin filter=lfs\n").expect("attributes");
+        std::fs::write(folder.join("model.bin"), "POINTER-TEXT\n").expect("pointer");
+        std::fs::write(folder.join("big.txt"), "a\n").expect("big");
+        assert!(
+            git(&["-c", "filter.lfs.clean=cat", "add", "."]) && git(&["commit", "-qm", "start"])
+        );
+        // The person's git would smudge the pointer into the real file.
+        std::fs::write(folder.join("model.bin"), "REAL-MODEL-BYTES\n").expect("real");
+        let evidence = gather(
+            folder.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(
+            evidence.text.contains("<filtered_files>"),
+            "{}",
+            evidence.text
+        );
+        assert!(evidence.text.contains("model.bin"), "{}", evidence.text);
+        assert!(!evidence.text.contains("POINTER-TEXT"), "{}", evidence.text);
+        assert!(
+            !evidence.text.contains("REAL-MODEL-BYTES"),
+            "{}",
+            evidence.text
+        );
+
+        // Over 16 MiB of diff: said, not read.
+        let line = "x".repeat(99) + "\n";
+        std::fs::write(folder.join("big.txt"), line.repeat(200_000)).expect("big");
+        let evidence = gather(
+            folder.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(
+            evidence.text.contains("not read"),
+            "{}",
+            &evidence.text[..evidence.text.len().min(400)]
+        );
+        assert!(!evidence.text.contains(&"x".repeat(99)));
     }
 }

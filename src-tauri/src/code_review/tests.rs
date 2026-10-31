@@ -495,3 +495,67 @@ fn a_walk_raced_by_a_swapped_folder_lists_nothing_outside() {
     swapper.join().unwrap();
     assert!(leaked.is_empty(), "{leaked:?}");
 }
+
+/// Git LFS (or any filter): the app reads the attributes files itself, a
+/// view's `check-attr` answering `unspecified` for everything. A file the
+/// attributes route to a filter, in the top folder's `.gitattributes`, in a
+/// deeper one, or through a macro, is refused by the legacy review's revert
+/// (`code_review_filtered`) and never written as the pointer the repository
+/// stores; a file the deeper file takes back out (`-filter`) is read.
+#[test]
+fn a_file_routed_to_a_filter_is_never_put_back_as_its_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("proj");
+    std::fs::create_dir_all(folder.join("art/keep")).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args([
+                "-c",
+                "user.email=t@example.org",
+                "-c",
+                "user.name=T",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .is_ok_and(|output| output.status.success())
+    };
+    if !git(&["init", "-q"]) {
+        return;
+    }
+    let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n";
+    write(
+        &folder,
+        ".gitattributes",
+        b"[attr]big filter=lfs diff=lfs\n*.psd big\n",
+    );
+    write(&folder, "art/.gitattributes", b"keep/*.psd -filter\n");
+    write(&folder, "art/cover.psd", pointer);
+    write(&folder, "art/keep/plain.psd", b"plain\n");
+    write(&folder, "notes.txt", b"n\n");
+    // Committed as plain git sees them: the pointer is what is stored.
+    assert!(git(&["-c", "filter.lfs.clean=cat", "add", "."]));
+    assert!(git(&["commit", "-qm", "start"]));
+    let head = crate::code::repo_git::head_of(&folder).unwrap();
+    let data = base.join("data");
+    let repo = super::tree::Git {
+        folder: &folder,
+        data: &data,
+    };
+    let refused = repo.file_at(&head, "art/cover.psd").unwrap_err();
+    assert_eq!(refused.code, "code_review_filtered");
+    assert_eq!(
+        repo.file_at(&head, "art/keep/plain.psd")
+            .unwrap()
+            .as_deref(),
+        Some(&b"plain\n"[..])
+    );
+    assert_eq!(
+        repo.file_at(&head, "notes.txt").unwrap().as_deref(),
+        Some(&b"n\n"[..])
+    );
+}

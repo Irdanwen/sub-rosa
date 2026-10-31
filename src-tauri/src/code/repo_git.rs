@@ -23,7 +23,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// The settings that start a program, neutralized in the command's scope.
 const NEUTRAL: &[(&str, &str)] = &[
@@ -120,6 +120,18 @@ fn base(global: bool, overrides: &[(String, String)]) -> Command {
     command
 }
 
+/// `EXDEV`: a hard link across volumes.
+fn libc_exdev() -> i32 {
+    #[cfg(unix)]
+    {
+        libc::EXDEV
+    }
+    #[cfg(not(unix))]
+    {
+        17
+    }
+}
+
 /// A path no git folder can be at (under the null device, which is no
 /// folder), the `GIT_DIR` of a command that must find none: a path in a
 /// temporary folder could be made by the agent.
@@ -160,37 +172,89 @@ pub struct Location {
     pub common_dir: PathBuf,
 }
 
+/// Why the app will not read the repository around a folder: it then fails
+/// closed (the folder is followed as one without git) and says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// `.git` is a link, or a file that is not a plain `gitdir:` line.
+    GitEntry,
+    /// `gitdir:` names a git folder outside the working tree that is not a
+    /// linked worktree's or a submodule's.
+    ForeignGitDir,
+    /// `commondir` other than a linked worktree's.
+    ForeignCommonDir,
+    /// No objects folder, or one that borrows from elsewhere (`alternates`).
+    Objects,
+    /// A link somewhere under the git folder's `objects/` or `refs/`, or on
+    /// the way to them.
+    Link,
+    /// The refs are in a reftable, which the app does not read.
+    Reftable,
+}
+
+impl Refusal {
+    /// The short code the review and the council show a sentence for.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Reftable => "reftable",
+            _ => "unsafe_layout",
+        }
+    }
+}
+
 /// The repository around `folder`, or `None`: no `.git` upward, or one the
-/// app will not read (it fails closed, and never lets git look for one).
-/// Refused: a `.git` that is a link or not UTF-8; a `gitdir:` naming a git
-/// folder outside the working tree that is neither a linked worktree's (its
-/// `gitdir` file names this `.git` back) nor a submodule's (under an
-/// enclosing folder's `.git/modules/`); a `commondir` other than a linked
-/// worktree's (`<common>/worktrees/<name>`); objects that are not a folder,
-/// or that borrow from elsewhere (`objects/info/alternates`, which git
-/// follows into any repository it names).
+/// app will not read ([`inspect`] says why). It fails closed, and never
+/// lets git look for one.
 #[must_use]
 pub fn locate(folder: &Path) -> Option<Location> {
-    let start = std::fs::canonicalize(folder).ok()?;
+    inspect(folder).ok()
+}
+
+/// Why the repository around `folder` is not read, if one is there and it
+/// is refused.
+#[must_use]
+pub fn refusal(folder: &Path) -> Option<Refusal> {
+    inspect(folder).err().flatten()
+}
+
+/// The repository around `folder`: `Err(None)` when there is none,
+/// `Err(Some(why))` when the app will not read it. Everything under the git
+/// folder is reached through descriptors, never through a link at any
+/// level (`confined::Root`): a link anywhere under `objects/` or `refs/`
+/// refuses the repository.
+pub fn inspect(folder: &Path) -> Result<Location, Option<Refusal>> {
+    let start = std::fs::canonicalize(folder).map_err(|_| None)?;
     let mut dir = start.as_path();
     loop {
         let dotgit = dir.join(".git");
         match std::fs::symlink_metadata(&dotgit) {
             Ok(meta) if meta.is_dir() => return location(dir, dotgit),
             Ok(meta) if meta.is_file() => {
-                let text = String::from_utf8(read_regular(&dotgit)?).ok()?;
-                let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-                let git_dir = std::fs::canonicalize(dir.join(named)).ok()?;
+                let named = read_regular(&dotgit)
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(|text| {
+                        Some(
+                            text.lines()
+                                .next()?
+                                .strip_prefix("gitdir:")?
+                                .trim()
+                                .to_string(),
+                        )
+                    })
+                    .ok_or(Some(Refusal::GitEntry))?;
+                let git_dir =
+                    std::fs::canonicalize(dir.join(named)).map_err(|_| Some(Refusal::GitEntry))?;
                 if !git_dir.starts_with(dir) && !names_back(&git_dir, dir) {
-                    return None;
+                    return Err(Some(Refusal::ForeignGitDir));
                 }
                 return location(dir, git_dir);
             }
             // A link named `.git` is not followed.
-            Ok(_) => return None,
+            Ok(_) => return Err(Some(Refusal::GitEntry)),
             Err(_) => {}
         }
-        dir = dir.parent()?;
+        dir = dir.parent().ok_or(None)?;
     }
 }
 
@@ -217,27 +281,84 @@ fn names_back(git_dir: &Path, toplevel: &Path) -> bool {
     linked || submodule
 }
 
-fn location(toplevel: &Path, git_dir: PathBuf) -> Option<Location> {
-    let common_dir = match std::fs::symlink_metadata(git_dir.join("commondir")) {
-        Err(_) => git_dir.clone(),
-        Ok(_) => {
-            let text = String::from_utf8(read_regular(&git_dir.join("commondir"))?).ok()?;
-            let common = std::fs::canonicalize(git_dir.join(text.trim())).ok()?;
+/// A git folder opened through descriptors: from the working tree's top
+/// when it lies inside it (the agent writes there, so no folder on the way
+/// may be a link), else from its own path (a folder outside the working
+/// tree, not the agent's to write: a linked worktree's or a submodule's).
+fn open_git_folder(toplevel: &Path, path: &Path) -> Option<crate::code::confined::Root> {
+    match path.strip_prefix(toplevel) {
+        Ok(inside) => {
+            let inside = inside.to_str()?.replace('\\', "/");
+            crate::code::confined::Root::open(toplevel)
+                .ok()?
+                .folder(&inside)
+        }
+        Err(_) => crate::code::confined::Root::open(path).ok(),
+    }
+}
+
+/// Whether anything under `objects/` or `refs/` of the common folder is a
+/// link, or `objects/info/alternates` exists: checked when the repository
+/// is located, and again right before each command a view runs while it
+/// borrows the objects in place (`View::command`).
+fn layout_refusal(common: &crate::code::confined::Root) -> Option<Refusal> {
+    use crate::code::confined::{Kind, Visit};
+    if common.kind("reftable").ok()? != Kind::Missing {
+        return Some(Refusal::Reftable);
+    }
+    if common.kind("objects").ok()? != Kind::Folder {
+        return Some(Refusal::Objects);
+    }
+    if common.kind("objects/info/alternates").ok()? != Kind::Missing {
+        return Some(Refusal::Objects);
+    }
+    for top in ["objects", "refs"] {
+        let Some(root) = common.folder(top) else {
+            if top == "refs" && common.kind("refs").ok()? == Kind::Missing {
+                continue;
+            }
+            return Some(Refusal::Link);
+        };
+        let mut linked = false;
+        let walked = root.visit(|found| {
+            if found.kind == crate::code::confined::Kind::Link {
+                linked = true;
+                return Visit::Stop;
+            }
+            Visit::Descend
+        });
+        if walked.is_err() || linked {
+            return Some(Refusal::Link);
+        }
+    }
+    None
+}
+
+fn location(toplevel: &Path, git_dir: PathBuf) -> Result<Location, Option<Refusal>> {
+    let git = open_git_folder(toplevel, &git_dir).ok_or(Some(Refusal::Link))?;
+    let common_dir = match git.kind("commondir").map_err(|_| Some(Refusal::Link))? {
+        crate::code::confined::Kind::Missing => git_dir.clone(),
+        _ => {
+            let text = git
+                .read("commondir", 4096)
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .ok_or(Some(Refusal::ForeignCommonDir))?;
+            let common = std::fs::canonicalize(git_dir.join(text.trim()))
+                .map_err(|_| Some(Refusal::ForeignCommonDir))?;
             // Only a linked worktree's: `<common>/worktrees/<name>`.
-            let parent = git_dir.parent()?;
-            if parent.file_name() != Some("worktrees".as_ref()) || parent.parent()? != common {
-                return None;
+            let parent = git_dir.parent().ok_or(Some(Refusal::ForeignCommonDir))?;
+            if parent.file_name() != Some("worktrees".as_ref()) || parent.parent() != Some(&common)
+            {
+                return Err(Some(Refusal::ForeignCommonDir));
             }
             common
         }
     };
-    let objects = common_dir.join("objects");
-    if !std::fs::symlink_metadata(&objects).is_ok_and(|meta| meta.is_dir())
-        || std::fs::symlink_metadata(objects.join("info").join("alternates")).is_ok()
-    {
-        return None;
+    let common = open_git_folder(toplevel, &common_dir).ok_or(Some(Refusal::Link))?;
+    if let Some(why) = layout_refusal(&common) {
+        return Err(Some(why));
     }
-    Some(Location {
+    Ok(Location {
         toplevel: toplevel.to_path_buf(),
         git_dir,
         common_dir,
@@ -267,15 +388,13 @@ fn object_id(text: &str) -> Option<String> {
 
 /// The commit `HEAD` names, resolved by the app: `HEAD` read in the git
 /// folder, a `ref:` followed (four times at most) through loose refs, then
-/// `packed-refs`, every file read without following a link. `None` for an
-/// unborn branch or anything else.
+/// `packed-refs`, every file reached through descriptors (no link at any
+/// level). `None` for an unborn branch or anything else.
 fn resolve_head(location: &Location) -> Option<String> {
-    let read = |path: PathBuf| {
-        read_regular(&path)
-            .filter(|bytes| bytes.len() < 4096)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-    };
-    let mut text = read(location.git_dir.join("HEAD"))?;
+    let git = open_git_folder(&location.toplevel, &location.git_dir)?;
+    let common = open_git_folder(&location.toplevel, &location.common_dir)?;
+    let text_of = |bytes: Vec<u8>| String::from_utf8(bytes).ok();
+    let mut text = git.read("HEAD", 4096).and_then(text_of)?;
     for _ in 0..5 {
         if let Some(id) = object_id(&text) {
             return Some(id);
@@ -284,18 +403,27 @@ fn resolve_head(location: &Location) -> Option<String> {
         if !plain_ref(&name) {
             return None;
         }
-        if let Some(next) = read(location.common_dir.join(&name)) {
+        if let Some(next) = common.read(&name, 4096).and_then(text_of) {
             text = next;
             continue;
         }
-        let packed = read_regular(&location.common_dir.join("packed-refs"))
-            .and_then(|bytes| String::from_utf8(bytes).ok())?;
+        let packed = common
+            .read("packed-refs", MAX_READ_BYTES)
+            .and_then(text_of)?;
         return packed.lines().find_map(|line| {
             let (id, named) = line.split_once(' ')?;
             (named == name).then(|| object_id(id)).flatten()
         });
     }
     None
+}
+
+/// A file of the repository's common git folder (`info/exclude`, say),
+/// reached through descriptors with no link at any level, regular files
+/// only, never waited on.
+#[must_use]
+pub fn common_file(location: &Location, name: &str) -> Option<Vec<u8>> {
+    open_git_folder(&location.toplevel, &location.common_dir)?.read(name, MAX_READ_BYTES)
 }
 
 /// The commit `HEAD` of the repository around `folder` names, resolved by
@@ -312,7 +440,8 @@ fn is_sha256(location: &Location, head: Option<&str>) -> bool {
     if let Some(head) = head {
         return head.len() == 64;
     }
-    read_regular(&location.common_dir.join("config"))
+    open_git_folder(&location.toplevel, &location.common_dir)
+        .and_then(|common| common.read("config", 1024 * 1024))
         .map(|bytes| String::from_utf8_lossy(&bytes).to_ascii_lowercase())
         .is_some_and(|text| {
             text.lines().any(|line| {
@@ -403,6 +532,10 @@ pub(crate) fn read_regular(path: &Path) -> Option<Vec<u8>> {
 
 /// The usual limit on a git command the app runs outside the jail.
 pub const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// What git may write to its output by default before it is killed.
+pub const DEFAULT_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+/// What git may write to its error stream (only read for a message).
+const MAX_ERROR_BYTES: u64 = 1024 * 1024;
 
 /// Runs `command` (stdin fed from `input`, outputs captured) and kills it,
 /// with every process it started (its own process group), past `limit`: a
@@ -413,8 +546,10 @@ pub fn output_within(
     command: &mut Command,
     input: Option<&[u8]>,
     limit: std::time::Duration,
+    max_output: u64,
 ) -> std::io::Result<std::process::Output> {
     use std::io::{Read as _, Write as _};
+    use std::sync::atomic::{AtomicBool, Ordering};
     command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -435,29 +570,42 @@ pub fn output_within(
             let _ = stdin.write_all(&bytes);
         });
     }
-    let mut out = child.stdout.take();
-    let mut err = child.stderr.take();
-    let reading_out = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(out) = out.as_mut() {
-            let _ = out.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let reading_err = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(err) = err.as_mut() {
-            let _ = err.read_to_end(&mut bytes);
-        }
-        bytes
-    });
+    let out = child.stdout.take();
+    let err = child.stderr.take();
+    // Each stream is read up to its ceiling and no further: past it, the
+    // reader stops and says so, and git is killed below (a blob of tens of
+    // megabytes that compresses to nothing would otherwise be read whole).
+    let too_large = Arc::new(AtomicBool::new(false));
+    let read_capped = |stream: Option<Box<dyn std::io::Read + Send>>, max: u64| {
+        let too_large = Arc::clone(&too_large);
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(stream) = stream {
+                let _ = stream.take(max.saturating_add(1)).read_to_end(&mut bytes);
+                if bytes.len() as u64 > max {
+                    too_large.store(true, Ordering::SeqCst);
+                    bytes.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+                }
+            }
+            bytes
+        })
+    };
+    let reading_out = read_capped(
+        out.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
+        max_output,
+    );
+    let reading_err = read_capped(
+        err.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
+        MAX_ERROR_BYTES,
+    );
     let deadline = std::time::Instant::now() + limit;
     let mut pause = std::time::Duration::from_millis(1);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if std::time::Instant::now() >= deadline {
+        let over = too_large.load(Ordering::SeqCst);
+        if over || std::time::Instant::now() >= deadline {
             #[cfg(unix)]
             if let Ok(group) = libc::pid_t::try_from(child.id()) {
                 // SAFETY: kill(2) on the process group this function made.
@@ -467,6 +615,12 @@ pub fn output_within(
             }
             let _ = child.kill();
             let _ = child.wait();
+            if over {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::FileTooLarge,
+                    "git's output was too large",
+                ));
+            }
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "git did not answer in time",
@@ -475,16 +629,34 @@ pub fn output_within(
         std::thread::sleep(pause);
         pause = (pause * 2).min(std::time::Duration::from_millis(20));
     };
+    let stdout = reading_out.join().unwrap_or_default();
+    let stderr = reading_err.join().unwrap_or_default();
+    // Git may have finished writing just past the ceiling before the check.
+    if too_large.load(Ordering::SeqCst) && stdout.len() as u64 >= max_output {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "git's output was too large",
+        ));
+    }
     Ok(std::process::Output {
         status,
-        stdout: reading_out.join().unwrap_or_default(),
-        stderr: reading_err.join().unwrap_or_default(),
+        stdout,
+        stderr,
     })
 }
 
 /// [`output_within`] at [`GIT_LIMIT`].
 pub fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
-    output_within(command, None, GIT_LIMIT)
+    output_within(command, None, GIT_LIMIT, DEFAULT_OUTPUT_BYTES)
+}
+
+/// [`output`] with its own ceiling on what git writes: past `max_output`
+/// bytes git is killed and the error's kind is `FileTooLarge`.
+pub fn output_capped(
+    command: &mut Command,
+    max_output: u64,
+) -> std::io::Result<std::process::Output> {
+    output_within(command, None, GIT_LIMIT, max_output)
 }
 
 /// `.output()` with the limit, for a git command of this module's.
@@ -555,10 +727,55 @@ pub struct View {
     dir: PathBuf,
     toplevel: PathBuf,
     folder: PathBuf,
-    objects: PathBuf,
+    /// Where the objects are borrowed from in place, when they could not be
+    /// hard-linked into the view (another volume): the layout is checked
+    /// again right before each command. `None` when the view holds links to
+    /// the repository's object files of its own.
+    borrowed: Option<Location>,
     empty_tree: &'static str,
     global: bool,
     head: Option<String>,
+}
+
+/// The repository's object files hard-linked into `into` (the view's own
+/// `objects/`): loose objects and packs (`.pack`, `.idx`, `.rev`), each
+/// reached through descriptors and linked only as a regular file. Nothing
+/// of `objects/info/` (alternates, commit graphs, `packs`) and no
+/// multi-pack index: the view does without them. A link swapped in after
+/// this cannot reach the view, whose objects are its own entries. `Err` with
+/// `EXDEV` when the view is on another volume.
+fn mirror_objects(location: &Location, into: &Path) -> std::io::Result<()> {
+    let refused = || std::io::Error::other("the repository's objects cannot be read safely");
+    let common = open_git_folder(&location.toplevel, &location.common_dir).ok_or_else(refused)?;
+    let objects = common.folder("objects").ok_or_else(refused)?;
+    for name in objects.names()? {
+        let fan_out = name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !fan_out && name != "pack" {
+            continue;
+        }
+        let Some(source) = objects.folder(&name) else {
+            return Err(refused());
+        };
+        let target = into.join(&name);
+        std::fs::create_dir_all(&target)?;
+        if fan_out {
+            source.link_files_into(
+                |leaf| leaf.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                &target,
+            )?;
+        } else {
+            source.link_files_into(
+                |leaf| {
+                    leaf.starts_with("pack-")
+                        && [".pack", ".idx", ".rev"]
+                            .iter()
+                            .any(|ext| leaf.ends_with(ext))
+                },
+                &target,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for View {
@@ -584,11 +801,22 @@ impl View {
         let root = views_root(data_dir).ok()?;
         let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
         make_private_dir(&dir).ok()?;
+        std::fs::create_dir_all(dir.join("objects").join("info")).ok()?;
+        // The objects: linked into the view when the volume allows it, else
+        // borrowed in place under a check before each command.
+        let borrowed = match mirror_objects(&location, &dir.join("objects")) {
+            Ok(()) => None,
+            Err(error) if error.raw_os_error() == Some(libc_exdev()) => Some(location.clone()),
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return None;
+            }
+        };
         let view = Self {
             dir: dir.clone(),
             toplevel: location.toplevel.clone(),
             folder: std::fs::canonicalize(folder).ok()?,
-            objects: location.common_dir.join("objects"),
+            borrowed,
             empty_tree: if sha256 {
                 EMPTY_TREE_SHA256
             } else {
@@ -597,7 +825,6 @@ impl View {
             global,
             head: head.clone(),
         };
-        std::fs::create_dir_all(dir.join("objects").join("info")).ok()?;
         std::fs::create_dir_all(dir.join("refs").join("heads")).ok()?;
         std::fs::create_dir_all(dir.join("info")).ok()?;
         let config = if sha256 {
@@ -614,7 +841,9 @@ impl View {
             ),
         )
         .ok()?;
-        if let Some(exclude) = read_regular(&location.common_dir.join("info").join("exclude")) {
+        if let Some(exclude) = open_git_folder(&location.toplevel, &location.common_dir)
+            .and_then(|common| common.read("info/exclude", MAX_READ_BYTES))
+        {
             std::fs::write(dir.join("info").join("exclude"), exclude).ok()?;
         }
         // The index, from the commit: git checks every name it puts in.
@@ -661,9 +890,25 @@ impl View {
         command
             .env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", &self.toplevel)
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects)
             .env("GIT_ATTR_SOURCE", self.empty_tree)
             .current_dir(&self.folder);
+        if let Some(location) = &self.borrowed {
+            // Borrowed in place: checked again now, right before git starts.
+            // What remains is the moment between this check and git opening
+            // the files; the objects then hold no name git trusts beyond
+            // what `read-tree` checked, and a refusal points git at no
+            // repository at all.
+            let safe = open_git_folder(&location.toplevel, &location.common_dir)
+                .is_some_and(|common| layout_refusal(&common).is_none());
+            if safe {
+                command.env(
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                    location.common_dir.join("objects"),
+                );
+            } else {
+                command.env("GIT_DIR", no_git_dir());
+            }
+        }
         command
     }
 }
@@ -785,6 +1030,10 @@ pub(crate) fn plant_worktree_trap(base: &Path) -> Option<PathBuf> {
         .filter(|output| output.status.success())?;
     Some(folder)
 }
+
+#[cfg(all(test, unix))]
+#[path = "repo_git_layout_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1018,6 +1267,9 @@ mod tests {
         std::os::unix::fs::symlink(&outside, git_dir.join("refs/heads/linked")).unwrap();
         std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/linked\n").unwrap();
         assert_eq!(head_of(&folder), None, "a ref link was followed");
+        // A link anywhere under `refs/` refuses the whole repository now.
+        assert_eq!(refusal(&folder), Some(Refusal::Link));
+        std::fs::remove_file(git_dir.join("refs/heads/linked")).unwrap();
         std::fs::write(git_dir.join("HEAD"), format!("{head}\n")).unwrap();
         assert!(View::open(&folder, true, &root.join("data")).is_some());
         // Alternates: the repository is refused.
@@ -1027,7 +1279,7 @@ mod tests {
             "/elsewhere/objects\n",
         )
         .unwrap();
-        assert!(locate(&folder).is_none());
+        assert_eq!(refusal(&folder), Some(Refusal::Objects));
         assert!(View::open(&folder, true, &root.join("data")).is_none());
     }
 

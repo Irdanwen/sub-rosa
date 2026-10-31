@@ -452,3 +452,89 @@ the working tree. Neither ever reads the person's index. "`GIT_DIR` and
 `GIT_WORK_TREE` is set wherever a working tree is read. The few commands that
 need none (`config --global`, the store's `init`) carry an explicit
 `GIT_DIR`.
+
+## Addendum 2026-10-31: no link under `.git`, objects of the view's own, a first snapshot that may take its time
+
+The inventory above closed the configuration and the index. The eighth audit
+found the next layer: a link *in the middle* of a path under `.git`. Making
+`.git/refs` a link to the refs of a repository the jail cannot read, and
+`.git/objects/pack` a link to its packs, made the app resolve that
+repository's commit and read its objects. Opening only the last component
+without following it (`O_NOFOLLOW`) had left every folder on the way open to
+the swap. An `alternates` file checked once when the repository was located
+could also be written afterwards and followed by every later command.
+
+**The rule since.**
+
+- Everything the app reads under the git folder is reached through
+  descriptors from the top of the working tree (`confined::Root`, no link at
+  any level): `HEAD`, refs, `packed-refs`, `commondir`, `info/exclude`,
+  `info/attributes`, the configuration's `objectformat` line.
+- A repository with a link anywhere under `objects/` or `refs/`, an
+  `objects/info/alternates`, or a `reftable` folder is refused
+  (`repo_git::Refusal`). The review and the council then compare with the
+  files and say so in one line (`unsafe_layout`, `reftable`).
+- **A view holds its own objects.** When it opens, it hard-links the
+  repository's object files into its own `objects/`: loose objects and packs
+  (`.pack`, `.idx`, `.rev`), each reached through descriptors and linked
+  only as a regular file, checked again once linked. Nothing of
+  `objects/info/` is taken (no alternates, commit graphs or `packs` file) and
+  no multi-pack index. A link or an alternates file written after that never
+  reaches the view, whose objects are entries of its own folder.
+- Measured on this repository (3,212 loose objects, 36 pack files; a debug
+  build, `measure_opening_a_view`), opening a view (the layout checked, the
+  objects linked, the index built) takes about 1.0 s. Its first diff then
+  takes 0.4 to 1.2 s. On another volume, where a
+  hard link is impossible (`EXDEV`), the view borrows the objects in place
+  and checks the layout again immediately before each command. A failed
+  check points the command at no repository at all. The race that remains in
+  that case lasts from the check to git opening the files.
+- **The shadow store no longer borrows the repository's objects.** Every
+  blob it names, its own `add` wrote, hashed from the folder's files. The
+  cost was measured on this repository: the first snapshot writes 38 MB of
+  loose objects (2.75 s, against 0.84 s when borrowing). In exchange, a step
+  can no longer lose its content to a `gc` of the person's, and the
+  rescue-pack mechanism (decision 11) has nothing left to rescue in new
+  stores.
+- **A first snapshot has its own limit** (`FIRST_SNAPSHOT_LIMIT`, ten
+  minutes), because it hashes and writes every file. Measured on this
+  machine with 2 KB files, 500 per folder: 40,000 files took 46.2 s (store
+  157 MB of loose objects), and 100,000 files took 65.4 s (393 MB). The next
+  snapshot, with one file changed, took 0.15 s and 0.39 s. Reaching the
+  limit says "Taking a first snapshot of this large folder took too long",
+  not a FIFO. What the failed beginning was followed by is uncertain, as
+  before.
+- A git of the store killed by its limit leaves the store's own
+  `index.lock`. The next snapshot removes it, when this process holds the
+  store's mutex and no other process holds the store's lock. It never
+  touches the person's repository.
+- The rebuilt folders (`node_modules`, `target`, `dist`, `build`, `.venv`
+  and the rest of `REBUILT_DIRS`) stay out in a repository too, unless the
+  repository tracks files in one of them.
+- **Git's output has a ceiling.** It is 64 MiB by default and set per use:
+  1 MiB for the evidence's stat, 16 MiB for its diff and listings, the
+  review's file size for a `cat-file`, 1 GiB for the store. Past it, git and
+  its process group are killed, and the caller reports the output as too
+  large (`FileTooLarge`). The evidence then names the section as not read.
+- **Filters are read by the app, never run.** A view reads attributes from
+  the empty tree, so git's own `check-attr` there answers that no file is
+  filtered. That had silently disabled the legacy review's Git LFS guard.
+  `code::attributes` reads the working tree's `.gitattributes` from the top
+  down to the file's folder, then `info/attributes`, through descriptors,
+  with git's precedence and macros. The person's global attributes file is
+  not read. A filtered file is refused by Revert (`code_review_filtered`).
+  In the council's evidence it is left out of the diff (pathspec
+  `:(exclude,literal)`) and named in `<filtered_files>`: a pointer compared
+  with the real file would always read as changed.
+
+**Rows added to the inventory.**
+
+| Input the agent can write | Read by | Risk | What the app does | Test |
+|---|---|---|---|---|
+| a link in the middle of a path under `.git` (`refs` → elsewhere, `objects/pack` → elsewhere) | `HEAD` resolution, views, the store | another repository's commit and objects | Descriptors from the top, no link at any level; any link under `objects/` or `refs/` refuses the repository | `a_link_in_the_middle_of_the_git_folder_refuses_the_repository` |
+| `objects/` after the check (pack swapped for a link, `alternates` written later) | every later command | objects of any repository | The view's objects are hard links of its own; on another volume, a check before each command; the store never borrows | `a_view_never_reads_objects_linked_in_after_it_opened`, `a_borrowing_view_checks_the_layout_before_each_command`, `the_store_never_reads_objects_linked_into_the_repository` |
+| `objects/info/` (`alternates`, commit graphs, `packs`), `multi-pack-index` | git, when borrowing | other objects, a forged graph | Never linked into a view; `alternates` refuses the repository | same tests |
+| `reftable/` | `HEAD` resolution | a repository read as unborn, all files new | Refused with its own reason | `a_reftable_is_refused_with_its_reason` |
+| the size of what git prints (a large, compressible blob) | every reader | memory, time | A ceiling per use, git killed past it | `an_output_over_its_ceiling_is_cut_and_said`, `filtered_files_are_named_and_a_huge_diff_is_not_read` |
+| `.gitattributes`, `info/attributes` (filters) | the legacy review's guard, the evidence | a pointer written back, or compared as a change | Read by the app, never run | `a_file_routed_to_a_filter_is_never_put_back_as_its_pointer`, `filtered_files_are_named_and_a_huge_diff_is_not_read` |
+| the store's `index.lock` left by a killed git | the store | every later snapshot fails | Removed when no git of the store runs | `an_orphan_index_lock_of_the_store_is_cleared_and_a_slow_first_snapshot_says_so` |

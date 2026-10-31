@@ -3209,6 +3209,29 @@ version 1 continue sur ses copies.
   dans le `common_dir`.
 - Dépendance de dev `sha1_smol` (tests qui forgent un index).
 
+### Huitième passe (2026-10-31)
+
+- **Aucun lien à aucun niveau sous `.git`** : `HEAD`, refs, `packed-refs`,
+  `commondir`, `info/exclude`, `info/attributes` lus par descripteurs depuis
+  le haut de l'arbre (`confined::Root::folder`). Un lien sous `objects/` ou
+  `refs/`, un `alternates` ou un `reftable` refusent le dépôt
+  (`repo_git::Refusal`), et la revue comme le conseil le disent en une ligne
+  (`code_repository_notice`, `repositoryNoticeText`).
+- **La vue a ses propres objets** : liens physiques des objets en vrac et des
+  packs (`Root::link_files_into`), rien de `objects/info/`. Sur un autre
+  volume (`EXDEV`), emprunt sur place avec vérification juste avant chaque
+  commande.
+- **Le magasin n'emprunte plus** les objets du dépôt (première étape plus
+  lente, mesurée dans l'addendum).
+- **Première étape** : limite propre (10 min), message qui dit la vraie
+  cause, `index.lock` orphelin du magasin nettoyé, dossiers reconstruits
+  exclus même dans un dépôt (sauf suivis). Mesures : 40 000 fichiers 46,2 s,
+  100 000 fichiers 65,4 s.
+- **Plafond de sortie** de git par usage (`output_capped`, `FileTooLarge`).
+- **Filtres (LFS) lus par l'app** (`code::attributes`) : Rétablir refuse un
+  fichier filtré, les preuves du conseil le nomment dans `<filtered_files>`
+  au lieu de le comparer.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

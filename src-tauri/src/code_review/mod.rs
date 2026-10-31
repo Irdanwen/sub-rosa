@@ -72,6 +72,10 @@ pub struct CodeReviewStatus {
     /// `git` or `snapshot`.
     pub base: Option<&'static str>,
     pub started_at: Option<String>,
+    /// Why the folder's repository is not read, when one is there and the
+    /// app refused it (`repo_git::Refusal::code`): the review then compares
+    /// with a copy of the folder, and says so.
+    pub repository_notice: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,6 +92,7 @@ const INACTIVE: CodeReviewStatus = CodeReviewStatus {
     folder: None,
     base: None,
     started_at: None,
+    repository_notice: None,
 };
 
 /// A review as recorded: on copies (version 1) or on the timeline.
@@ -121,6 +126,8 @@ fn status_of(record: &Record) -> CodeReviewStatus {
         folder: Some(folder.to_string_lossy().into_owned()),
         base: Some(base),
         started_at: Some(started_at.clone()),
+        repository_notice: crate::code::repo_git::refusal(folder)
+            .map(crate::code::repo_git::Refusal::code),
     }
 }
 
@@ -355,6 +362,20 @@ async fn with_review(
             .await
         }
     }
+}
+
+/// Why the repository around `folder` is not read, when one is there and
+/// the app refused it (`unsafe_layout` or `reftable`): the council's verdict
+/// panel says so, since its evidence then comes from the files' times.
+#[tauri::command]
+pub async fn code_repository_notice(folder: String) -> Result<Option<&'static str>, AppError> {
+    blocking(move || {
+        Ok(
+            crate::code::repo_git::refusal(std::path::Path::new(&folder))
+                .map(crate::code::repo_git::Refusal::code),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

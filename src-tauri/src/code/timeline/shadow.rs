@@ -60,6 +60,13 @@ const REBUILT_DIRS: &[&str] = &[
     ".gradle",
     "Pods",
 ];
+/// How long a first snapshot (no index yet: every file hashed and written)
+/// may take. Measured on 40,000 and 100,000 files (ADR-0124 addendum of
+/// 2026-10-31).
+pub const FIRST_SNAPSHOT_LIMIT: Duration = Duration::from_secs(600);
+/// What one git command of the store may write before it is killed: a
+/// blob read for a rewind is at most a file of the folder.
+const STORE_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
 /// Where every ref the timeline pins lives.
 pub const REF_ROOT: &str = "refs/subrosa/";
 
@@ -147,16 +154,14 @@ pub struct Store {
     /// How long one git command may take (a FIFO where git reads would hold
     /// it for ever).
     limit: Duration,
+    /// How long the first snapshot's `add` may take ([`FIRST_SNAPSHOT_LIMIT`]).
+    first_limit: Duration,
     /// The repositories nested in the folder, seen at the last snapshot:
     /// never descended into, never in a tree, never restored into.
     nested: Arc<Mutex<BTreeSet<String>>>,
 }
 
-#[derive(Clone, Debug)]
-struct Repo {
-    toplevel: PathBuf,
-    common_dir: PathBuf,
-}
+type Repo = crate::code::repo_git::Location;
 
 /// Git on the store's git folder with nothing of the person's
 /// configuration and nothing interactive: the one hardened factory
@@ -179,8 +184,13 @@ fn run_within(
     input: Option<&[u8]>,
     limit: Duration,
 ) -> Result<Output, AppError> {
-    crate::code::repo_git::output_within(command, input, limit).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::TimedOut {
+    crate::code::repo_git::output_within(command, input, limit, STORE_OUTPUT_BYTES).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::FileTooLarge {
+            AppError::new(
+                "code_timeline_output_too_large",
+                "Git's answer in this folder was too large to read. The step was not recorded.",
+            )
+        } else if error.kind() == std::io::ErrorKind::TimedOut {
             AppError::new(
                 "code_timeline_timeout",
                 "Git did not answer in time in this folder (a special file, a FIFO for one, may be in the way). The step was not recorded.",
@@ -209,11 +219,7 @@ fn stdout_of(output: Output) -> Result<Vec<u8>, AppError> {
 fn find_repo(folder: &Path) -> Option<Repo> {
     // Found by the app (`repo_git::locate`, which refuses a layout pointing
     // outside the repository), never from its `core.worktree`.
-    let location = crate::code::repo_git::locate(folder)?;
-    Some(Repo {
-        toplevel: location.toplevel,
-        common_dir: location.common_dir,
-    })
+    crate::code::repo_git::locate(folder)
 }
 
 /// The file listing the repositories nested in the folder.
@@ -284,6 +290,7 @@ impl Store {
             folder: folder.to_path_buf(),
             repo: find_repo(folder),
             limit: crate::code::repo_git::GIT_LIMIT,
+            first_limit: FIRST_SNAPSHOT_LIMIT,
             nested: Arc::default(),
         };
         // The nested repositories recorded before (another process, an
@@ -314,6 +321,7 @@ impl Store {
             folder: folder.to_path_buf(),
             repo: folder.is_dir().then(|| find_repo(folder)).flatten(),
             limit: crate::code::repo_git::GIT_LIMIT,
+            first_limit: FIRST_SNAPSHOT_LIMIT,
             nested: Arc::default(),
         }
         .with_nested_on_file())
@@ -339,26 +347,21 @@ impl Store {
     }
 
     fn shadow(&self) -> Command {
+        // The store holds every object it names itself: it never borrows
+        // the repository's (eighth pass), whose `objects/` the agent can
+        // link anywhere between a check and a command.
         let mut command = git_command_in(&self.git_dir);
         command
             .env("GIT_WORK_TREE", &self.folder)
             .env("GIT_INDEX_FILE", self.index_path())
             .env("GIT_LITERAL_PATHSPECS", "1")
             .current_dir(&self.folder);
-        if let Some(repo) = &self.repo {
-            command.env(
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                repo.common_dir.join("objects"),
-            );
-        }
         command
     }
 
-    /// Shadow git that sees the store's own objects only, nothing borrowed.
+    /// Shadow git on the store's own objects (all it ever reads).
     fn shadow_local(&self) -> Command {
-        let mut command = self.shadow();
-        command.env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-        command
+        self.shadow()
     }
 
     /// Runs shadow git, retrying while another process holds the index.
@@ -371,11 +374,21 @@ impl Store {
         args: &[&str],
         configure: impl Fn(&mut Command),
     ) -> Result<Vec<u8>, AppError> {
+        self.git_within(args, configure, self.limit)
+    }
+
+    /// [`Store::git_with`] under `limit` (a first snapshot's is longer).
+    fn git_within(
+        &self,
+        args: &[&str],
+        configure: impl Fn(&mut Command),
+        limit: Duration,
+    ) -> Result<Vec<u8>, AppError> {
         for _ in 0..60 {
             let mut command = self.shadow();
             command.args(args);
             configure(&mut command);
-            let output = run_within(&mut command, None, self.limit)?;
+            let output = run_within(&mut command, None, limit)?;
             if !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains("index.lock")
             {
@@ -447,10 +460,8 @@ impl Store {
                 // the key into this store) or waiting on a FIFO.
                 // `info/exclude` is the common folder's (shared by a linked
                 // worktree, as git reads it).
-                if let Some(own) = crate::code::repo_git::read_regular(
-                    &repo.common_dir.join("info").join("exclude"),
-                )
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                if let Some(own) = crate::code::repo_git::common_file(repo, "info/exclude")
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 {
                     text.push_str(&own);
                     text.push('\n');
@@ -484,6 +495,29 @@ impl Store {
                                 text.push('\n');
                             }
                         }
+                    }
+                }
+                // The rebuilt folders stay out in a repository too (a
+                // `node_modules` nobody ignored would make the first
+                // snapshot hash tens of thousands of files), unless the
+                // repository tracks files in one: those are followed.
+                let tracked: BTreeSet<String> = view
+                    .as_ref()
+                    .and_then(|view| run(view.command().args(["ls-files", "-z"])).ok())
+                    .filter(|output| output.status.success())
+                    .map(|output| {
+                        split_nul(&output.stdout)
+                            .flat_map(|name| {
+                                name.split('/').map(str::to_string).collect::<Vec<_>>()
+                            })
+                            .filter(|part| REBUILT_DIRS.contains(&part.as_str()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for dir in REBUILT_DIRS {
+                    if !tracked.contains(*dir) {
+                        text.push_str(dir);
+                        text.push_str("/\n");
                     }
                 }
             }
@@ -525,8 +559,12 @@ impl Store {
 
     /// Untracked files over the threshold, found since the last snapshot,
     /// join the exclusions before `add` could hash them.
-    fn exclude_new_large(&self) -> Result<(), AppError> {
-        let others = self.git(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+    fn exclude_new_large(&self, limit: Duration) -> Result<(), AppError> {
+        let others = self.git_within(
+            &["ls-files", "-z", "--others", "--exclude-standard"],
+            |_| {},
+            limit,
+        )?;
         let mut large = self.large_files();
         let mut found = false;
         for name in split_nul(&others) {
@@ -553,6 +591,24 @@ impl Store {
     /// The folder's current state, as a tree.
     pub fn snapshot(&self) -> Result<String, AppError> {
         let _guard = self.guard();
+        // An `index.lock` left by a git of this store that was killed (a
+        // limit reached mid-`add`) would fail every later snapshot.
+        self.clear_orphan_index_lock();
+        // The first snapshot hashes every file of the folder (the store
+        // starts from no index): it has its own, longer limit, and saying
+        // so when it is reached rather than blaming a FIFO.
+        let first = !self.index_path().exists();
+        let limit = if first { self.first_limit } else { self.limit };
+        let first_too_long = |error: AppError| {
+            if first && error.code == "code_timeline_timeout" {
+                AppError::new(
+                    "code_timeline_timeout",
+                    "Taking a first snapshot of this large folder took too long. The step was not recorded.",
+                )
+            } else {
+                error
+            }
+        };
         // A repository nested in the folder is opaque: with its gitlink in
         // the index, `add` would go into it, and run what its own
         // configuration names (its filters, from its `info/attributes`),
@@ -565,12 +621,14 @@ impl Store {
         let mut nested = self.find_nested()?;
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
-        self.exclude_new_large()?;
+        self.exclude_new_large(limit).map_err(first_too_long)?;
         // A file that cannot be read is skipped (`--ignore-errors` still
         // exits non-zero for it): the tree holds everything else.
-        if let Err(error) = self.git(&["add", "-A", "--ignore-errors", "--", "."]) {
+        if let Err(error) =
+            self.git_within(&["add", "-A", "--ignore-errors", "--", "."], |_| {}, limit)
+        {
             if error.code != "code_timeline_failed" {
-                return Err(error);
+                return Err(first_too_long(error));
             }
             tracing::debug!(message = %error.message, "timeline: some files were not added");
         }
@@ -582,6 +640,23 @@ impl Store {
             return Err(failed("git wrote no tree"));
         }
         Ok(tree)
+    }
+
+    /// Removes the store's own `index.lock` when no git of the store can be
+    /// running: this process holds the store's mutex (every git of the
+    /// store here runs under it) and no other process holds the store's
+    /// lock (`lock::try_now` succeeds, or this process holds it). Never the
+    /// person's repository's.
+    fn clear_orphan_index_lock(&self) {
+        let lock = self.dir.join("index.lock");
+        if std::fs::symlink_metadata(&lock).is_err() {
+            return;
+        }
+        if let Ok(_held) = super::lock::try_now(&self.dir) {
+            if std::fs::remove_file(&lock).is_ok() {
+                tracing::info!("timeline: removed an index.lock a killed git left");
+            }
+        }
     }
 
     /// Every name the store's index holds, with its mode.
@@ -704,6 +779,13 @@ impl Store {
             .nested
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = self.nested_on_file();
+        self
+    }
+
+    /// The same store with another limit on its first snapshot (tests).
+    #[must_use]
+    pub fn with_first_limit(mut self, limit: Duration) -> Self {
+        self.first_limit = limit;
         self
     }
 
@@ -992,32 +1074,13 @@ impl Store {
         Ok(runs.into_iter().collect())
     }
 
-    /// The names of a step-0 tree whose content may be only borrowed: what
-    /// differs from the repository's HEAD in the folder (staged work), or
-    /// every file when the repository has no commit yet. Empty outside a
-    /// repository.
-    pub fn borrowed_names(&self, tree: &str) -> Result<Vec<String>, AppError> {
-        if self.repo.is_none() {
-            return Ok(Vec::new());
-        }
-        // The commit resolved by the app (`repo_git::head_of`), its tree at
-        // the folder read from the borrowed objects by the store's own git.
-        let head = self.repo.as_ref().and_then(|repo| {
-            let commit = crate::code::repo_git::head_of(&self.folder)?;
-            let prefix = self.folder.strip_prefix(&repo.toplevel).ok()?;
-            let prefix = prefix.to_str()?.replace('\\', "/");
-            let spec = format!("{commit}:{prefix}");
-            let tree = self.git(&["rev-parse", "--verify", "-q", &spec]).ok()?;
-            let tree = String::from_utf8_lossy(&tree).trim().to_string();
-            (tree.len() >= 40).then_some(tree)
-        });
-        match head {
-            Some(head) => Ok(self.diff(&head, tree)?.into_keys().collect()),
-            None => {
-                let out = self.git(&["ls-tree", "-r", "-z", "--name-only", tree])?;
-                Ok(split_nul(&out).map(str::to_string).collect())
-            }
-        }
+    /// The names of a step-0 tree whose content the store may not hold
+    /// itself. None since the store stopped borrowing the repository's
+    /// objects: every blob a snapshot names, `add` wrote into the store.
+    /// Kept for stores made before, whose older steps may still name a
+    /// borrowed blob ([`Store::secure`] copies what it can).
+    pub fn borrowed_names(&self, _tree: &str) -> Result<Vec<String>, AppError> {
+        Ok(Vec::new())
     }
 
     /// Whether `sha` can be read, borrowed or not.

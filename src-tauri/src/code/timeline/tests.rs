@@ -94,8 +94,12 @@ fn a_folder_without_git_is_followed_and_put_back() {
     assert!(!folder.join(".git").exists());
 }
 
+/// The store reads the folder's files and never the repository's objects
+/// (eighth pass): a committed file's blob is the store's own, nothing is
+/// borrowed through an alternates file, and the person's repository sees
+/// no change at all.
 #[test]
-fn a_repository_lends_its_objects_and_is_never_written() {
+fn a_repository_is_never_written_and_never_lends_its_objects() {
     let bench = bench();
     let folder = &bench.folder;
     if git(folder, &["init", "-q"]).is_none() {
@@ -114,7 +118,7 @@ fn a_repository_lends_its_objects_and_is_never_written() {
     let store = Store::open(&bench.root, folder).unwrap();
     assert!(store.in_repository());
     let start = store.snapshot().unwrap();
-    // The committed file's blob is read through the alternates, not copied.
+    // The committed file's blob is the store's own: never borrowed.
     let blob = git(folder, &["rev-parse", "HEAD:lib.rs"]).unwrap();
     let shadow_objects = bench
         .root
@@ -125,8 +129,7 @@ fn a_repository_lends_its_objects_and_is_never_written() {
         .unwrap()
         .path()
         .join("git/objects");
-    assert!(!shadow_objects.join(&blob[..2]).join(&blob[2..]).exists());
-    // Lent per command, never through a file.
+    assert!(shadow_objects.join(&blob[..2]).join(&blob[2..]).exists());
     assert!(!shadow_objects.join("info/alternates").exists());
 
     write(folder, "lib.rs", b"pub fn a() {}\npub fn b() {}\n");
@@ -1540,4 +1543,72 @@ fn the_store_records_bytes_whatever_the_attributes_say() {
     let store = Store::open(&bench.root, &bench.folder).unwrap();
     let tree = store.snapshot().unwrap();
     assert_eq!(store.file_at(&tree, "a.txt").unwrap().as_deref(), Some(raw));
+}
+
+/// The store never borrows the repository's objects (eighth pass): a pack
+/// folder swapped for a link to a repository outside, and an alternates
+/// file, written once the store is open, never make a blob of that
+/// repository readable by the store, which the jail can read.
+#[cfg(unix)]
+#[test]
+fn the_store_never_reads_objects_linked_into_the_repository() {
+    let bench = bench();
+    let vault = bench.root.parent().unwrap().join("vault");
+    if git(&vault, &["init", "-q"]).is_none() {
+        std::fs::create_dir_all(&vault).unwrap();
+        if git(&vault, &["init", "-q"]).is_none() {
+            return;
+        }
+    }
+    write(&vault, "token.txt", b"SECRETREPO\n");
+    assert!(git(&vault, &["add", "."]).is_some());
+    assert!(git(&vault, &["commit", "-qm", "s"]).is_some());
+    assert!(git(&vault, &["repack", "-adq"]).is_some());
+    let secret = git(&vault, &["rev-parse", "HEAD:token.txt"]).unwrap();
+    let folder = &bench.folder;
+    assert!(git(folder, &["init", "-q"]).is_some());
+    write(folder, "a.txt", b"a\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "a"]).is_some());
+    let store = Store::open(&bench.root, folder).unwrap();
+    store.snapshot().unwrap();
+    let objects = folder.join(".git/objects");
+    std::fs::rename(objects.join("pack"), objects.join("pack.real")).unwrap();
+    std::os::unix::fs::symlink(vault.join(".git/objects/pack"), objects.join("pack")).unwrap();
+    std::fs::create_dir_all(objects.join("info")).unwrap();
+    std::fs::write(
+        objects.join("info/alternates"),
+        format!("{}\n", vault.join(".git/objects").display()),
+    )
+    .unwrap();
+    write(folder, "a.txt", b"b\n");
+    store.snapshot().unwrap();
+    assert!(
+        !store.has_object_for_test(&secret),
+        "the store read a blob of the vault"
+    );
+}
+
+/// A git of the store killed mid-`add` (its limit reached) leaves the
+/// store's `index.lock`: the next snapshot removes it (no git of the store
+/// runs, and no other process holds the store), instead of failing for
+/// ever. A first snapshot over its limit says what took too long.
+#[test]
+fn an_orphan_index_lock_of_the_store_is_cleared_and_a_slow_first_snapshot_says_so() {
+    let bench = bench();
+    for index in 0..200 {
+        write(&bench.folder, &format!("f{index}.txt"), b"content\n");
+    }
+    let store = Store::open(&bench.root, &bench.folder)
+        .unwrap()
+        .with_first_limit(Duration::from_millis(1));
+    let slow = store.snapshot().unwrap_err();
+    assert_eq!(slow.code, "code_timeline_timeout");
+    assert!(slow.message.contains("first snapshot"), "{}", slow.message);
+    // Whatever the killed git left, plus a lock it may have held.
+    std::fs::write(store.dir().join("index.lock"), b"").unwrap();
+    let store = store.with_first_limit(super::shadow::FIRST_SNAPSHOT_LIMIT);
+    let tree = store.snapshot().expect("the orphan lock was cleared");
+    assert!(store.file_at(&tree, "f0.txt").unwrap().is_some());
+    assert!(!store.dir().join("index.lock").exists());
 }

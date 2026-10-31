@@ -512,6 +512,73 @@ mod unix {
             })
         }
 
+        /// The existing folder at `name` (a relative path), each folder on
+        /// the way and the last one opened without following a link.
+        /// `None` when something on the way is missing, a link, or not a
+        /// folder.
+        pub fn folder(&self, name: &str) -> Option<Root> {
+            let walked = self.walk(name, false).ok()??;
+            let fd = open_dir_at(&walked.parent, &walked.last).ok()?;
+            Some(Root {
+                fd,
+                path: self.path.join(name),
+            })
+        }
+
+        /// Hard-links every regular file directly inside the root whose
+        /// name `wanted` accepts into the folder `into` (made by the
+        /// caller), under the same name, without following a link: an
+        /// entry that is a link (or anything but a regular file) is never
+        /// linked, and a file swapped for a link between the check and the
+        /// link (`linkat` without `AT_SYMLINK_FOLLOW` links the entry
+        /// itself) is found afterwards and refused. Returns how many files
+        /// were linked; `EXDEV` (another volume) comes back as the error.
+        pub fn link_files_into(
+            &self,
+            wanted: impl Fn(&str) -> bool,
+            into: &Path,
+        ) -> std::io::Result<usize> {
+            let target = Root::open(into)?;
+            let mut linked = 0;
+            for leaf in names_of(&self.fd)? {
+                if !wanted(&leaf) {
+                    continue;
+                }
+                let Ok(part) = CString::new(leaf.as_bytes()) else {
+                    continue;
+                };
+                if kind_at(&self.fd, &part)? != Kind::File {
+                    continue;
+                }
+                // SAFETY: linkat between two descriptors we own, with
+                // NUL-terminated names; flag 0 never follows a link.
+                let done = unsafe {
+                    libc::linkat(
+                        self.fd.as_raw_fd(),
+                        part.as_ptr(),
+                        target.fd.as_raw_fd(),
+                        part.as_ptr(),
+                        0,
+                    )
+                };
+                if done != 0 {
+                    let error = last_error();
+                    if error.raw_os_error() == Some(libc::EEXIST) {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                if kind_at(&target.fd, &part)? != Kind::File {
+                    let _ = unlink_at(&target.fd, &part, false);
+                    return Err(std::io::Error::other(
+                        "a file became a link while it was linked",
+                    ));
+                }
+                linked += 1;
+            }
+            Ok(linked)
+        }
+
         /// `fchmod` on the root's own descriptor.
         pub fn set_mode(&self, mode: u32) -> std::io::Result<()> {
             #[allow(clippy::cast_possible_truncation)]
@@ -815,6 +882,31 @@ mod portable {
             }
             std::fs::create_dir_all(&path)?;
             Ok(Root { path })
+        }
+
+        pub fn folder(&self, name: &str) -> Option<Root> {
+            let path = self.place(name, false).ok()??;
+            (kind_of(&path) == Kind::Folder).then_some(Root { path })
+        }
+
+        pub fn link_files_into(
+            &self,
+            wanted: impl Fn(&str) -> bool,
+            into: &Path,
+        ) -> std::io::Result<usize> {
+            let mut linked = 0;
+            for entry in std::fs::read_dir(&self.path)?.flatten() {
+                let leaf = entry.file_name().to_string_lossy().into_owned();
+                if !wanted(&leaf) || kind_of(&entry.path()) != Kind::File {
+                    continue;
+                }
+                match std::fs::hard_link(entry.path(), into.join(&leaf)) {
+                    Ok(()) => linked += 1,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(linked)
         }
 
         pub fn set_mode(&self, _mode: u32) -> std::io::Result<()> {

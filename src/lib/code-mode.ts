@@ -11,13 +11,43 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { messageFromError } from "./errors";
+import { t } from "./i18n";
+
+/** Why a folder's repository is not read, when the app refused it. */
+export type RepositoryNotice = "unsafe_layout" | "reftable";
 
 export type CodeReviewStatus = {
   active: boolean;
   folder?: string | null;
   base?: "git" | "snapshot" | null;
   startedAt?: string | null;
+  repositoryNotice?: RepositoryNotice | null;
 };
+
+/** The one line the review and the council show when the folder's
+ * repository was refused and the comparison fell back to the files. */
+export function repositoryNoticeText(notice: RepositoryNotice | null | undefined): string | null {
+  if (notice === "reftable") {
+    return t(
+      "This repository keeps its references in a format Sub Rosa does not read, so changes are compared with a copy of the folder instead of git.",
+    );
+  }
+  if (notice === "unsafe_layout") {
+    return t(
+      "This folder's git repository points outside the folder, so Sub Rosa does not read it: changes are compared with a copy of the folder instead.",
+    );
+  }
+  return null;
+}
+
+/** Why the repository around `folder` is not read, if the app refused it. */
+export async function fetchRepositoryNotice(folder: string): Promise<RepositoryNotice | null> {
+  try {
+    return (await invoke<RepositoryNotice | null>("code_repository_notice", { folder })) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export type FileChange = {
   path: string;

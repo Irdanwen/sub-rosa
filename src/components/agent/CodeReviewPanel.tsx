@@ -9,6 +9,7 @@ import {
   diffLineKind,
   type FileChange,
   keepChange,
+  repositoryNoticeText,
   revertChange,
   stopCodeMode,
 } from "../../lib/code-mode";
@@ -133,9 +134,10 @@ export function CodeReviewPanel({
       className="code-review-dialog"
       title={t("Changes in {folder}", { folder: workingDirDisplayName(folder) })}
       description={
-        review?.status.base === "git"
+        repositoryNoticeText(review?.status.repositoryNotice) ??
+        (review?.status.base === "git"
           ? t("Compared with the folder as it was when Code mode started, using git.")
-          : t("Compared with a copy of the folder taken when Code mode started.")
+          : t("Compared with a copy of the folder taken when Code mode started."))
       }
       footer={
         <>
