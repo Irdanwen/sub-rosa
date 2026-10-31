@@ -444,7 +444,9 @@ async fn route(request: &http::Request) -> (u16, serde_json::Value) {
                 Err(_) => (500, json!({"error": "the turn was not recorded"})),
             }
         }
-        _ => (404, json!({"error": "no such route"})),
+        (method, path) => crate::code::guard::route(method, path, &request.body)
+            .await
+            .unwrap_or_else(|| (404, json!({"error": "no such route"}))),
     }
 }
 

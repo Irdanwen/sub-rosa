@@ -2,7 +2,9 @@
 
 Installed by the app as a Hermes user plugin (`$HERMES_HOME/plugins/
 subrosa_code/`) and enabled in the `config.yaml` the app writes, beside
-`subrosa_guard`. It observes; it never decides what a tool may do.
+`subrosa_guard`. This half, the step timeline, observes; it never decides
+what a tool may do. The run's guards (`guards.py` beside it, lot C1.6) may
+refuse a call: a repetition, or any call once the run reached its budget.
 
 Every tool call that may change the working folder runs inside the runtime's
 `tool_execution` middleware, which wraps the execution itself (the agent-loop
@@ -624,7 +626,31 @@ def _turn_ended(session_id: str = "", **_: Any) -> None:
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
 
 
+GUARDS_FILE = "guards.py"
+
+
+def _load_guards():
+    """The run's guards (`guards.py` beside this file, lot C1.6), loaded by
+    path: the runtime imports this plugin as a package, a test as a file."""
+    try:
+        import importlib.util
+
+        path = Path(__file__).with_name(GUARDS_FILE)
+        spec = importlib.util.spec_from_file_location("_subrosa_code_guards", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as error:  # noqa: BLE001 - the timeline works without them
+        logger.warning("subrosa_code: the run's guards did not load (%s)", error)
+        return None
+
+
 def register(ctx) -> None:
+    guards = _load_guards()
+    if guards is not None:
+        guards.install(ctx, _post, lineage)
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")

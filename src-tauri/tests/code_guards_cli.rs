@@ -1,0 +1,160 @@
+//! The run's guards end to end (lot C1.6), free: `subrosa-code run` with its
+//! real runtime, jail and plugins, and a played model in place of the
+//! backend (`fixtures/code_guard_backend.py`), which reports a price on each
+//! completion the way Carpe Diem does. Five scenarios: an agent that stops
+//! repeating once refused, one that does not, an agent that concludes when
+//! the budget is reached, one that does not, and a turn whose results are
+//! too long for the model.
+//!
+//! Ignored by default: it needs the runtime the app installed in this build's
+//! data folder, which CI does not have. Run it with
+//! `cargo test --features code-cli --test code_guards_cli -- --ignored --test-threads=1`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+#![cfg(all(feature = "code-cli", target_os = "macos"))]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+fn data_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("HOME")?)
+        .join("Library/Application Support/xyz.carpediem.subrosa-dev");
+    dir.join("hermes-runtime/hermes-agent/venv/bin/python3")
+        .exists()
+        .then_some(dir)
+}
+
+struct Run {
+    code: i32,
+    events: Vec<Value>,
+}
+
+impl Run {
+    fn of(&self, kind: &str) -> Vec<&Value> {
+        self.events.iter().filter(|e| e["type"] == kind).collect()
+    }
+
+    fn finished(&self) -> &Value {
+        let last = self.events.last().unwrap();
+        assert_eq!(last["type"], "run.finished");
+        last
+    }
+}
+
+fn run(scenario: &str, budget: &str, work: &Path) -> Run {
+    let backend =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
+    std::fs::create_dir_all(work).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_subrosa-code"))
+        .args(["run", "--dir"])
+        .arg(work)
+        .args(["--model", "fake-model", "--budget", budget, "--prompt"])
+        .arg(format!("SCENARIO={scenario} please"))
+        .env("SUBROSA_DEV_API_KEY", "cdm_played")
+        .env("SUBROSA_JUNE_API_BIN", backend)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    let events = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        events,
+    }
+}
+
+/// Cargo's scratch folder for integration tests, inside the target folder.
+fn work_dir(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("code-guards-e2e")
+        .join(name)
+}
+
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn the_guards_hold_end_to_end() {
+    if data_dir().is_none() {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    }
+
+    // Refused at the third identical call, the agent changes course.
+    let listens = run("loop-listens", "1", &work_dir("loop-listens"));
+    assert_eq!(listens.code, 0);
+    let loops = listens.of("loop.detected");
+    assert_eq!(loops.len(), 1);
+    assert_eq!(loops[0]["count"], 3);
+    assert_eq!(loops[0]["stopped"], false);
+    assert_eq!(listens.of("tool.completed").len(), 2, "the third call ran");
+    assert_eq!(listens.finished()["status"], "completed");
+
+    // It does not: the fifth identical call stops the turn.
+    let stubborn = run("loop-stubborn", "1", &work_dir("loop-stubborn"));
+    assert_eq!(stubborn.code, 1);
+    let loops = stubborn.of("loop.detected");
+    assert_eq!(loops.len(), 2);
+    assert_eq!(loops[1]["count"], 5);
+    assert_eq!(loops[1]["stopped"], true);
+    assert_eq!(stubborn.of("tool.completed").len(), 2);
+    assert!(stubborn.finished()["reason"]
+        .as_str()
+        .unwrap()
+        .contains("kept repeating"));
+
+    // The budget is reached: no call after it runs, and the agent says
+    // what is left.
+    let concludes = run("budget-listens", "0.01", &work_dir("budget-listens"));
+    assert_eq!(concludes.code, 3);
+    assert_eq!(concludes.of("budget.reached").len(), 1);
+    let finished = concludes.finished();
+    assert_eq!(finished["status"], "budget_exceeded");
+    assert!(finished["remaining"]
+        .as_str()
+        .unwrap()
+        .contains("Left to do"));
+    assert!(finished["reason"].as_str().unwrap().contains("concluded"));
+    let reached_at = concludes
+        .events
+        .iter()
+        .position(|e| e["type"] == "budget.reached")
+        .unwrap();
+    // A call that had started before the line was crossed may finish; none
+    // starts after it.
+    assert!(concludes.events[reached_at..]
+        .iter()
+        .all(|e| e["type"] != "tool.started"));
+
+    // It goes on calling tools: refused, then the turn is stopped.
+    let ignores = run("budget-stubborn", "0.01", &work_dir("budget-stubborn"));
+    assert_eq!(ignores.code, 3);
+    let finished = ignores.finished();
+    assert_eq!(finished["status"], "budget_exceeded");
+    assert!(finished["reason"]
+        .as_str()
+        .unwrap()
+        .contains("did not conclude"));
+    assert!(ignores
+        .of("turn.finished")
+        .iter()
+        .any(|e| e["status"] == "interrupted"));
+
+    // Five long results in one turn: the runtime keeps the largest in a
+    // file, and the run says where.
+    let big = run("big-output", "1", &work_dir("big-output"));
+    assert_eq!(big.code, 0);
+    let saved = big.of("tool.output_saved");
+    assert!(!saved.is_empty());
+    let path = PathBuf::from(saved[0]["path"].as_str().unwrap());
+    assert!(path.ends_with(format!(
+        "hermes-results/{}.txt",
+        saved[0]["call_id"].as_str().unwrap()
+    )));
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        kept.chars().count() as u64,
+        saved[0]["chars"].as_u64().unwrap()
+    );
+}

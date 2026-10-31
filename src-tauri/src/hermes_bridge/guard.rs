@@ -37,9 +37,10 @@ const LEDGER_NAME: &str = "subrosa-guard.json";
 /// even read into a new chat's prompt.
 pub(super) fn config_block(memory_off: bool) -> String {
     let mut block = format!(
-        "plugins:\n  enabled:\n    - {PLUGIN_NAME}\n    - {}\n{}",
+        "plugins:\n  enabled:\n    - {PLUGIN_NAME}\n    - {}\n{}{}",
         crate::code::plugin::PLUGIN_NAME,
-        crate::code::plugin::CONFIG_BLOCK
+        crate::code::plugin::CONFIG_BLOCK,
+        crate::code::guard::CONFIG_BLOCK
     );
     if memory_off {
         block.push_str("memory:\n  memory_enabled: false\n  user_profile_enabled: false\n");
@@ -164,7 +165,10 @@ mod tests {
         let block = config_block(false);
         assert_eq!(
             block,
-            "plugins:\n  enabled:\n    - subrosa_guard\n    - subrosa_code\ncheckpoints:\n  enabled: false\n"
+            format!(
+                "plugins:\n  enabled:\n    - subrosa_guard\n    - subrosa_code\ncheckpoints:\n  enabled: false\n{}",
+                crate::code::guard::CONFIG_BLOCK
+            )
         );
         let off = config_block(true);
         assert!(off.starts_with(&block));
@@ -186,11 +190,14 @@ mod tests {
             ),
             off
         );
-        assert!(config.contains(
-            "\nplugins:\n  enabled:\n    - subrosa_guard\n    - subrosa_code\ncheckpoints:\n  enabled: false\nmemory:\n"
-        ));
-        // The runtime's checkpoints are written once, off (ADR-0124).
+        assert!(config.contains(&format!(
+            "\nplugins:\n  enabled:\n    - subrosa_guard\n    - subrosa_code\ncheckpoints:\n  enabled: false\n{}memory:\n",
+            crate::code::guard::CONFIG_BLOCK
+        )));
+        // The runtime's checkpoints are written once, off (ADR-0124), and
+        // its loop guardrails once (lot C1.6).
         assert_eq!(config.matches("\ncheckpoints:").count(), 1);
+        assert_eq!(config.matches("\ntool_loop_guardrails:").count(), 1);
     }
 
     #[test]

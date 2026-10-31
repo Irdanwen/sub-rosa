@@ -6,17 +6,21 @@
 //! `tool_execution` middleware and tells the code service (`code::service`)
 //! when the call begins and ends; it recomputes the tolerant-replacement
 //! strategy of a `patch` beforehand. It fails open: a service that does not
-//! answer never blocks a tool, and says so in the runtime's log.
+//! answer never blocks a tool, and says so in the runtime's log. Its second
+//! file, `guards.py`, carries the run's guards (`code::guard`, lot C1.6).
 
 use std::path::Path;
 
 pub const PLUGIN_NAME: &str = "subrosa_code";
 const PLUGIN_SOURCE: &str = include_str!("../hermes/subrosa_code.py");
+/// The run's guards (lot C1.6), loaded by the plugin from beside it.
+const GUARDS_SOURCE: &str = include_str!("../hermes/subrosa_code_guards.py");
 const PLUGIN_MANIFEST: &str = "name: subrosa_code\n\
 version: \"1\"\n\
 description: \"Sub Rosa: every tool call that may change the working folder is a step of the code timeline.\"\n\
 author: Sub Rosa\n\
-middleware:\n  - tool_execution\n";
+middleware:\n  - tool_execution\n\
+hooks:\n  - post_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - pre_api_request\n  - post_api_request\n";
 
 /// What the rendered `config.yaml` adds for code runs, after the plugins
 /// list: the runtime's own checkpoints stay off, explicitly, so the
@@ -28,6 +32,7 @@ pub fn install(hermes_home: &Path) -> std::io::Result<()> {
     let dir = hermes_home.join("plugins").join(PLUGIN_NAME);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("plugin.yaml"), PLUGIN_MANIFEST)?;
+    std::fs::write(dir.join("guards.py"), GUARDS_SOURCE)?;
     std::fs::write(dir.join("__init__.py"), PLUGIN_SOURCE)
 }
 
@@ -47,5 +52,9 @@ mod tests {
         assert!(source.contains("register_middleware(\"tool_execution\""));
         // The coordinates come from the environment the app renders.
         assert!(source.contains(crate::code::service::COORDS_ENV));
+        // The run's guards beside it, loaded by name (C1.6).
+        let guards = std::fs::read_to_string(dir.join("guards.py")).unwrap();
+        assert!(guards.contains("def install(ctx"));
+        assert!(source.contains("GUARDS_FILE = \"guards.py\""));
     }
 }

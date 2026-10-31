@@ -175,6 +175,7 @@ pub(crate) async fn start_app_run(
             return Err(error);
         }
     };
+    crate::code::guard::commands::attach(app, session_id, &run_id).await;
     let base = run
         .steps()
         .first()
@@ -227,6 +228,7 @@ pub(crate) async fn ensure_live(
     }
     let id = run_id.to_string();
     let run = Arc::new(blocking(move || RunTimeline::with_steps(&id, store, steps)).await?);
+    crate::code::guard::commands::attach(app, session_id, run_id).await;
     let app = app.clone();
     let session_id = session_id.to_string();
     blocking(move || go_live(&app, &session_id, run)).await
@@ -235,6 +237,7 @@ pub(crate) async fn ensure_live(
 /// Code mode is off: the service stops following the chat, the run is
 /// marked stopped, its steps stay.
 pub(crate) async fn stop_app_run(app: &AppHandle, session_id: &str, run_id: Option<&str>) {
+    crate::code::guard::commands::detach(session_id);
     if let Some(run) = service::unregister(session_id) {
         let observed = run.clone();
         let _ = blocking(move || {

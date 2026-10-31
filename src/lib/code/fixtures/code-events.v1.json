@@ -304,6 +304,60 @@
       "status": "budget_exceeded",
       "turns": 1,
       "type": "run.finished"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "call_id": "call-7",
+      "count": 3,
+      "rule": "identical_calls",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 25,
+      "stopped": false,
+      "tool": "terminal",
+      "type": "loop.detected"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "count": 2,
+      "rule": "idempotent_no_progress_block",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 26,
+      "stopped": true,
+      "tool": "read_file",
+      "type": "loop.detected"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "call_id": "call-8",
+      "chars": 184220,
+      "path": "/var/folders/xy/T/hermes-results/call-8.txt",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 27,
+      "type": "tool.output_saved"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "budget_usd": 0.5,
+      "cost_usd": 0.502,
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 28,
+      "type": "budget.reached"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "cost_usd": 0.5131,
+      "reason": "The run budget of $0.50 was reached.",
+      "remaining": "Left to do: the migration test.",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 29,
+      "status": "budget_exceeded",
+      "turns": 2,
+      "type": "run.finished"
     }
   ],
   "schema": 1,
@@ -323,6 +377,9 @@
     "todo.updated",
     "step.recorded",
     "usage",
-    "error"
+    "error",
+    "loop.detected",
+    "budget.reached",
+    "tool.output_saved"
   ]
 }

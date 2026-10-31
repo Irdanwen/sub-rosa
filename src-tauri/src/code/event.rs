@@ -74,6 +74,10 @@ pub enum CodeEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cost_incomplete: bool,
         turns: u32,
+        /// What the agent said is left to do, when the run stopped on its
+        /// budget and the agent concluded (C1.6). Added within schema 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining: Option<String>,
     },
     #[serde(rename = "turn.started")]
     TurnStarted { turn_id: String },
@@ -193,6 +197,41 @@ pub enum CodeEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
         recoverable: bool,
+    },
+    /// The run's guards stopped a repetition (C1.6): the agent made the same
+    /// call (same tool, same arguments) several times in a row, or the
+    /// engine's own loop guardrail refused one. The call was not run; the
+    /// agent was told why. Added within schema 1.
+    #[serde(rename = "loop.detected")]
+    LoopDetected {
+        /// The call that was refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        tool: String,
+        /// The identical calls in a row, the refused one included (the
+        /// engine's own count for one of its guardrails).
+        count: u32,
+        /// `identical_calls` (the app's rule) or the engine guardrail's code.
+        rule: String,
+        /// The agent went on repeating after it was told, and the turn was
+        /// stopped.
+        stopped: bool,
+    },
+    /// The run reached its budget (C1.6): the agent may call no more tools
+    /// and was asked to conclude with what is left to do. Added within
+    /// schema 1.
+    #[serde(rename = "budget.reached")]
+    BudgetReached { cost_usd: f64, budget_usd: f64 },
+    /// A tool's whole output, too long for the model, kept by the engine in
+    /// a file (Hermes' `tool_result_storage`): the model got a preview, the
+    /// file has everything. Added within schema 1.
+    #[serde(rename = "tool.output_saved")]
+    ToolOutputSaved {
+        call_id: String,
+        path: String,
+        /// The output's length, in characters, as the engine counted it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chars: Option<u64>,
     },
 }
 
@@ -386,12 +425,15 @@ impl CodeEvent {
             Self::StepRecorded { .. } => "step.recorded",
             Self::Usage { .. } => "usage",
             Self::Error { .. } => "error",
+            Self::LoopDetected { .. } => "loop.detected",
+            Self::BudgetReached { .. } => "budget.reached",
+            Self::ToolOutputSaved { .. } => "tool.output_saved",
         }
     }
 }
 
 /// Every `type` of schema 1, in the order the TypeScript mirror lists them.
-pub const CODE_EVENT_TYPES: [&str; 16] = [
+pub const CODE_EVENT_TYPES: [&str; 19] = [
     "run.started",
     "run.finished",
     "turn.started",
@@ -408,6 +450,9 @@ pub const CODE_EVENT_TYPES: [&str; 16] = [
     "step.recorded",
     "usage",
     "error",
+    "loop.detected",
+    "budget.reached",
+    "tool.output_saved",
 ];
 
 /// Numbers the lines of one run.
@@ -658,6 +703,40 @@ pub(crate) mod tests {
                 cost_usd: Some(2.01),
                 cost_incomplete: true,
                 turns: 1,
+                remaining: None,
+            },
+            // Added by the run's guards (C1.6), after the corpus above so
+            // its lines keep their numbers.
+            CodeEvent::LoopDetected {
+                call_id: Some("call-7".into()),
+                tool: "terminal".into(),
+                count: 3,
+                rule: "identical_calls".into(),
+                stopped: false,
+            },
+            CodeEvent::LoopDetected {
+                call_id: None,
+                tool: "read_file".into(),
+                count: 2,
+                rule: "idempotent_no_progress_block".into(),
+                stopped: true,
+            },
+            CodeEvent::ToolOutputSaved {
+                call_id: "call-8".into(),
+                path: "/var/folders/xy/T/hermes-results/call-8.txt".into(),
+                chars: Some(184_220),
+            },
+            CodeEvent::BudgetReached {
+                cost_usd: 0.502,
+                budget_usd: 0.5,
+            },
+            CodeEvent::RunFinished {
+                status: RunStatus::BudgetExceeded,
+                reason: Some("The run budget of $0.50 was reached.".into()),
+                cost_usd: Some(0.5131),
+                cost_incomplete: false,
+                turns: 2,
+                remaining: Some("Left to do: the migration test.".into()),
             },
         ]
     }

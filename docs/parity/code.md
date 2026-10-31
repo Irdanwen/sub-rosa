@@ -33,7 +33,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Plan and build modes | yes | yes | partial | todo | C2.5 |
 | Long objective (`/goal`) | yes | no | no | done | ADR-0016 |
 | Steer during the turn, queue | yes | yes | partial | done | ADR-0016 |
-| Doom loop detection | partial | yes | no | todo | C1.6 |
+| Doom loop detection | partial | yes | no | done | C1.6, ADR-0124 |
 
 ## Editing code
 
@@ -74,7 +74,7 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | AGENTS.md and CLAUDE.md | yes | yes | yes | done | ADR-0014 |
 | Compaction | yes | yes | yes | done | ADR-0006 |
-| Large outputs kept out of context | yes | yes | yes | hidden | C1.6 |
+| Large outputs kept out of context | yes | yes | yes | partial | C1.6, C2.4 |
 | Repository map or index | no | no | no | todo | C8.3 |
 | Memory across sessions | yes | no | partial | done | ADR-0009 |
 | Other repositories as references | partial | yes | no | todo | C3.3 |
@@ -109,5 +109,5 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Frontier coding models | partial | yes | partial | done | ADR-0090 |
 | Confidential inference (TEE) | no | no | no | done | ADR-0017 |
-| Budget ceiling per run | no | no | no | todo | C1.6 |
+| Budget ceiling per run | no | no | no | done | C1.6, ADR-0124 |
 | Measured pass rate on a benchmark | no | no | no | todo | C0.1 |

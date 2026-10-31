@@ -1,0 +1,237 @@
+"""The run's guards, the `subrosa_code` plugin's second half (lot C1.6).
+
+Installed beside the plugin's `__init__.py` as `guards.py` and loaded by it.
+The timeline half only observes; this half may refuse a call, and the app
+decides when (`src-tauri/src/code/guard/`):
+
+- `pre_tool_call`: before every call, the app hears its tool and a hash of
+  its arguments, normalized the way the runtime's own loop guardrails
+  normalize them (sorted keys, compact JSON), and answers whether it runs.
+  It refuses the third identical call in a row of a turn, and every call
+  once the run reached its budget; the message it gives becomes the call's
+  result, which tells the agent why and what to do instead.
+- `post_tool_call`: a call the runtime's own guardrail refused
+  (`guardrail_block`) is reported, so the run shows it too.
+- `post_api_request`: each completion's token counts, which the app prices
+  for a run it drives (the code CLI meters what the operator billed).
+- `pre_api_request` and `post_llm_call`: a tool result the runtime kept in a
+  file because it was too long (`<persisted-output>`) is reported with its
+  path, once.
+
+Fail open, like the timeline half: without the app, or when it does not
+answer within `CHECK_TIMEOUT_S`, the call runs and the runtime's own
+guardrails remain. A session no run follows is answered "allow" at once.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import threading
+from typing import Any, Callable, Optional
+
+CHECK_TIMEOUT_S = 2.0
+REPORT_TIMEOUT_S = 2.0
+# What the runtime writes in place of a result it kept in a file
+# (tools/tool_result_storage.py, `_build_persisted_message`).
+PERSISTED_TAG = "<persisted-output>"
+SAVED_TO = re.compile(r"^Full output saved to: (.+)$", re.M)
+TOO_LARGE = re.compile(r"too large \(([\d,]+) characters")
+# Outputs already reported, by call id (bounded: one runtime process).
+MAX_SEEN = 4096
+
+_post: Optional[Callable[[str, dict, float], Optional[dict]]] = None
+_lineage: Optional[Callable[[str], list]] = None
+_seen: set = set()
+_seen_lock = threading.Lock()
+
+
+def canonical(args: Any) -> str:
+    """The arguments as the runtime's loop guardrails compare them."""
+    try:
+        from agent.tool_guardrails import canonical_tool_args
+
+        if isinstance(args, dict):
+            return canonical_tool_args(args)
+    except Exception:  # noqa: BLE001 - the fallback below is the same rule
+        pass
+    try:
+        return json.dumps(
+            args if isinstance(args, dict) else {},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+    except Exception:  # noqa: BLE001
+        return repr(args)
+
+
+def signature(tool_name: str, args: Any) -> str:
+    """The tool and its normalized arguments, hashed: two calls with the
+    same signature do exactly the same thing."""
+    text = f"{tool_name}\0{canonical(args)}"
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def _report(path: str, body: dict, timeout: float = REPORT_TIMEOUT_S) -> Optional[dict]:
+    if _post is None:
+        return None
+    return _post(path, body, timeout)
+
+
+def _with_lineage(session: str, body: dict) -> dict:
+    body["session_id"] = session
+    body["lineage"] = _lineage(session) if _lineage is not None and session else []
+    return body
+
+
+def _pre_tool_call(
+    tool_name: str = "",
+    args: Any = None,
+    session_id: str = "",
+    tool_call_id: str = "",
+    turn_id: str = "",
+    **_: Any,
+) -> Optional[dict]:
+    session = str(session_id or "")
+    name = str(tool_name or "")
+    if not session or not name:
+        return None
+    answer = _report(
+        "/guard/check",
+        _with_lineage(
+            session,
+            {
+                "turn_id": str(turn_id or ""),
+                "tool_call_id": str(tool_call_id or ""),
+                "tool_name": name,
+                "signature": signature(name, args),
+            },
+        ),
+        CHECK_TIMEOUT_S,
+    )
+    if isinstance(answer, dict) and answer.get("action") == "block":
+        message = str(answer.get("message") or "Not run: the run's guards refused this call.")
+        return {"action": "block", "message": message}
+    return None
+
+
+def _post_tool_call(
+    tool_name: str = "",
+    result: Any = None,
+    session_id: str = "",
+    tool_call_id: str = "",
+    status: str = "",
+    error_type: str = "",
+    **_: Any,
+) -> None:
+    """A call the runtime's own loop guardrail refused, for the run."""
+    if status != "blocked" or error_type != "guardrail_block" or not session_id:
+        return
+    code, count = "guardrail_block", 0
+    try:
+        data = json.loads(result) if isinstance(result, str) else result
+        guardrail = data.get("guardrail") if isinstance(data, dict) else None
+        if isinstance(guardrail, dict):
+            code = str(guardrail.get("code") or code)
+            count = int(guardrail.get("count") or 0)
+    except Exception:  # noqa: BLE001 - the refusal is reported all the same
+        pass
+    _report(
+        "/guard/engine",
+        _with_lineage(
+            str(session_id),
+            {
+                "tool_call_id": str(tool_call_id or ""),
+                "tool_name": str(tool_name or ""),
+                "code": code,
+                "count": count,
+            },
+        ),
+    )
+
+
+def _post_api_request(
+    session_id: str = "",
+    model: str = "",
+    usage: Any = None,
+    **_: Any,
+) -> None:
+    """One completion's tokens, for a run the app prices."""
+    if not session_id or not isinstance(usage, dict):
+        return
+
+    def number(key: str) -> int:
+        try:
+            return max(0, int(usage.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    _report(
+        "/guard/usage",
+        _with_lineage(
+            str(session_id),
+            {
+                "model": str(model or ""),
+                "prompt_tokens": number("prompt_tokens"),
+                "output_tokens": number("output_tokens"),
+                "cache_read_tokens": number("cache_read_tokens"),
+            },
+        ),
+    )
+
+
+def kept_outputs(messages: Any) -> list:
+    """The tool results in `messages` the runtime kept in a file: (call id,
+    path, characters)."""
+    found = []
+    if not isinstance(messages, list):
+        return found
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "tool":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str) or PERSISTED_TAG not in content:
+            continue
+        call_id = message.get("tool_call_id")
+        saved = SAVED_TO.search(content)
+        if not isinstance(call_id, str) or not call_id or not saved:
+            continue
+        size = TOO_LARGE.search(content)
+        chars = int(size.group(1).replace(",", "")) if size else None
+        found.append((call_id, saved.group(1).strip(), chars))
+    return found
+
+
+def _report_kept(session_id: str = "", conversation_history: Any = None, **_: Any) -> None:
+    session = str(session_id or "")
+    if not session:
+        return
+    for call_id, path, chars in kept_outputs(conversation_history):
+        with _seen_lock:
+            if call_id in _seen:
+                continue
+            if len(_seen) >= MAX_SEEN:
+                _seen.clear()
+            _seen.add(call_id)
+        _report(
+            "/guard/output",
+            _with_lineage(session, {"tool_call_id": call_id, "path": path, "chars": chars}),
+        )
+
+
+def install(ctx, post: Callable, lineage: Callable) -> None:
+    """Registers the guards' hooks; `post` and `lineage` are the timeline
+    half's (the service's address and token stay there)."""
+    global _post, _lineage
+    _post, _lineage = post, lineage
+    register_hook = getattr(ctx, "register_hook", None)
+    if register_hook is None:
+        return
+    register_hook("pre_tool_call", _pre_tool_call)
+    register_hook("post_tool_call", _post_tool_call)
+    register_hook("post_api_request", _post_api_request)
+    register_hook("pre_api_request", _report_kept)
+    register_hook("post_llm_call", _report_kept)

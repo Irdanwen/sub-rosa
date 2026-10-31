@@ -3351,3 +3351,58 @@ identifiants réels du catalogue : `family-cases.json`, relu par
   « Edit format chosen per model family » de `docs/parity/code.md` reste
   `partial` tant qu'une passe plus large ne tranche pas (et V4A n'a pas été
   mesuré : aucun modèle GPT au banc).
+
+## Les garde-fous du run (2026-10-31, lot C1.6, addendum d'ADR-0124)
+
+Trois garde-fous pour un run de code, dans l'app comme dans `subrosa-code` :
+une répétition refusée, un plafond en dollars qui termine le tour sur une
+réponse, et la sortie complète d'un outil que Hermes a gardée dans un fichier.
+Tout vit dans `src-tauri/src/code/guard/` (règles, routes `/guard/*` du
+service de code, commandes desktop `code_run_guard`, `code_run_set_budget`,
+`code_full_output`), dans le second fichier du plugin `subrosa_code`
+(`src-tauri/src/hermes/subrosa_code_guards.py`, installé comme `guards.py`
+à côté de `__init__.py`), et côté app dans `src/lib/code/guards.ts`,
+`src/components/code/{RunGuards,FullOutput}.tsx` et
+`src/styles/code-guards.css`. Le contrat `CodeEvent` gagne `loop.detected`,
+`budget.reached`, `tool.output_saved` et le champ `remaining` de
+`run.finished` (ajouts dans le schéma 1, fixture complétée sans rien
+modifier). Pas de migration : `code_runs.budget_usd` et `spent_usd`
+existaient. Banc gratuit : `src-tauri/tests/code_guards_cli.rs` (ignoré,
+modèle joué par `tests/fixtures/code_guard_backend.py`).
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/components/agent/AgentWorkspace.tsx` | Les lignes d'outil (`AgentToolDisclosure`, `AgentToolPartRow`, leurs icônes et le chrono) sortent dans `src/components/agent/AgentToolRow.tsx`, qui ajoute « Voir la sortie complète » ; huit imports d’icônes partent avec elles | Réappliquer (déplacer, ne pas recopier) |
+| `src-tauri/src/lib.rs` | `code::guard::commands::code_run_guard`, `code_run_set_budget`, `code_full_output` dans la liste desktop | Réappliquer |
+| `src-tauri/src/hermes_bridge/guard.rs` | `config_block` ajoute `crate::code::guard::CONFIG_BLOCK` (`tool_loop_guardrails`, arrêts durs à 2) | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::guard::` | Réappliquer |
+| `file-size-ratchet.json` | Cliquet d'`AgentWorkspace.tsx` abaissé à 11 721 | Réappliquer |
+
+### Pièges
+
+- **Hermes compte les échecs identiques, pas les succès identiques** : ses
+  garde-fous (`agent/tool_guardrails.py`) ne voient ni la même commande qui
+  réussit dix fois, ni un appel qu'un plugin a refusé. D'où la règle de
+  l'app, consécutive (« test, correction, test » n'est pas une boucle).
+- **Un plugin ne peut pas terminer un tour** : il refuse l'appel, le CLI
+  interrompt (`session.interrupt`) ; dans l'app, c'est la personne, depuis la
+  carte, jusqu'à la barre de run de C2.5.
+- **`session.steer` arrive comme « out-of-band user message »** collé au
+  prochain résultat d'outil : c'est voulu, l'agent le lit avant sa prochaine
+  complétion.
+- **Le fichier gardé est sous le `$TMPDIR` de l'app**, hérité par le runtime,
+  pas sous son home : le nom se recalcule depuis l'id d'appel (règle
+  `_safe_result_filename`, testée), jamais depuis le texte.
+- **Le prix de l'app est une estimation** (jetons × table de l'opérateur,
+  comme le panneau d'usage) ; le CLI lit le coût facturé par l'opérateur.
+  Un modèle sans prix n'arrête pas un run de l'app ; il arrête le CLI.
+- **Les cartes n'existent qu'en Code mode** : une conversation ordinaire n'a
+  pas de run suivi, le service répond « allow » et seuls les garde-fous de
+  Hermes s'appliquent.
+- **Sur le rail `/router` (défaut), le CLI ne mesure rien** : le backend
+  retire `stream_options`, le flux n'a pas d'usage, `run.finished` dit
+  `cost_usd: 0`, `cost_incomplete: true`, et le budget ne peut pas être
+  atteint. Constaté le 2026-10-31, non corrigé ici (c'est `june-api`) ; la
+  confirmation payante du lot est passée par `/v1`.
