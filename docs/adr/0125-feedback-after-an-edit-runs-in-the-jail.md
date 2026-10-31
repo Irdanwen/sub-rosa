@@ -470,3 +470,25 @@ Fourth review (7/10).
 5. **The parity matrix** gains the row for the project's tests and lint run
    on request, confirmed once per folder: `partial` until the Code surface
    shows it (C2.1) and the bench measures it.
+
+## Addendum 2026-10-31: a Make card is an excerpt
+
+Fifth review (7.5/10).
+
+1. **A Make target's card is always an excerpt.** Make reads the whole
+   Makefile: a later rule for the same target wins, `target::` rules all
+   run, prerequisites go deeper than one level, `X := $(shell ...)` runs at
+   load, `SHELL`, `.SHELLFLAGS`, `MAKEFLAGS`, `export BASH_ENV`, `load`,
+   `$(eval ...)` and `.RECIPEPREFIX` change what runs. The card keeps
+   showing the target's rule and its direct prerequisites', and always says
+   that Make can run more than this excerpt (the whole Makefile, its
+   variables, its included rules). The fingerprint already covers the whole
+   Makefile and its includes; an `include` or a `load` after any blank
+   (Make accepts a tab) is now read.
+2. **The refusal's command lines are split on new lines first** (outside
+   quotes), then by `shlex` per line: `echo start` then `make verify` on two
+   lines are two commands.
+3. **The refusal starts from the terminal's own folder**, which the runtime
+   keeps between calls (`tools.terminal_tool.get_session_cwd`, by task):
+   `make verify` in a subfolder is not blocked, `cd proj && make verify`
+   from the parent is. A refusal with no folder to tie it to is not kept.

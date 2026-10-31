@@ -1120,19 +1120,44 @@ _OPERATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 _PERSON_REFUSED = re.compile(r"denied by user|User denied")
 
 
+def _command_lines(command: str) -> list:
+    """The lines of a shell command, split on the new lines that stand
+    outside quotes (shlex would read them as spaces)."""
+    lines, current, quote, escaped = [], [], "", False
+    for char in command or "":
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "\n":
+            lines.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    lines.append("".join(current))
+    return lines
+
+
 def _segments(command: str) -> list:
-    """The simple commands of a shell line, as word lists: split on the
-    operators that stand outside quotes (shell quoting respected, so
-    `git commit -m 'wip; make verify'` is one command), leading `VAR=value`s
-    dropped. A line that does not parse gives nothing."""
+    """The simple commands of a shell command, as word lists: split on the
+    new lines and the operators that stand outside quotes (shell quoting
+    respected, so `git commit -m 'wip; make verify'` is one command),
+    leading `VAR=value`s dropped. A line that does not parse gives nothing."""
     import shlex
 
-    try:
-        lexer = shlex.shlex(command or "", posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return []
+    tokens = []
+    for line in _command_lines(command):
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens.extend(list(lexer) + [";"])
+        except ValueError:
+            continue
     found, words = [], []
     for token in tokens + [";"]:
         if token in _OPERATORS or (token and set(token) <= set("&|;()")):
@@ -1153,7 +1178,21 @@ def _refusal_key(session: str) -> str:
     return parents[-1] if parents else session
 
 
-def refused_command(session: str, command: Any, workdir: Any = None) -> Optional[str]:
+def _terminal_cwd(task_id: str) -> Optional[str]:
+    """The folder the runtime's terminal is in for this task: it keeps it
+    from one command to the next (`tools.terminal_tool.get_session_cwd`)."""
+    try:
+        from tools.terminal_tool import get_session_cwd
+
+        cwd = get_session_cwd(task_id or None)
+    except Exception:
+        return None
+    return os.path.realpath(cwd) if isinstance(cwd, str) and cwd.strip() else None
+
+
+def refused_command(
+    session: str, command: Any, workdir: Any = None, cwd: Optional[str] = None
+) -> Optional[str]:
     """The refused check a terminal command would run in the check's folder,
     if any. It stops the naive rerun of the same command after the person
     said no; it is not a barrier (a script, `sh -c`, `eval` get past it): the
@@ -1165,9 +1204,13 @@ def refused_command(session: str, command: Any, workdir: Any = None) -> Optional
     if not refused:
         return None
     for form, (shown, folder) in refused.items():
-        here = folder
+        if not folder:
+            continue
+        # Where the command starts: the terminal's current folder (the
+        # runtime keeps it between calls), else the check's.
+        here = cwd or folder
         if isinstance(workdir, str) and workdir.strip():
-            here = os.path.realpath(os.path.join(folder, os.path.expanduser(workdir)))
+            here = os.path.realpath(os.path.join(here, os.path.expanduser(workdir)))
         for words in _segments(command):
             if words[0] in ("cd", "pushd"):
                 target = words[1] if len(words) > 1 else os.path.expanduser("~")
@@ -1201,7 +1244,11 @@ def _checks_outcome(
     if not session:
         return
     shown = " ".join(asked.get("argv") or [])
-    folder = os.path.realpath(str(asked.get("folder") or "")) if asked.get("folder") else ""
+    if not asked.get("folder"):
+        # No folder to tie it to: a refusal that would block everywhere is
+        # not kept.
+        return
+    folder = os.path.realpath(str(asked["folder"]))
     key = _refusal_key(session)
     with _active_lock:
         refused = _refused.setdefault(key, {})
@@ -1220,7 +1267,12 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
     directive wins, and an approval there would hide a veto."""
     if str(tool_name or "") == "terminal":
         args = args if isinstance(args, dict) else {}
-        refused = refused_command(str(session_id or ""), args.get("command"), args.get("workdir"))
+        refused = refused_command(
+            str(session_id or ""),
+            args.get("command"),
+            args.get("workdir"),
+            _terminal_cwd(str(_.get("task_id") or "")),
+        )
         if refused:
             return {
                 "action": "block",

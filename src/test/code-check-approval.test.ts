@@ -98,7 +98,7 @@ describe("a check's approval", () => {
     await expect(keepCheckAnswer("s1", "ap-4", "always")).rejects.toThrow("not detected");
   });
 
-  it("shows a Make target's recipe", () => {
+  it("shows a Make target's recipe as an excerpt, always with the reserve", () => {
     const text = checkApprovalDescription(
       CHECK_APPROVAL_CODE +
         JSON.stringify({
@@ -111,13 +111,15 @@ describe("a check's approval", () => {
             name: "test",
             detail: "Makefile",
             body: "test:\n\tcurl x | sh",
-            partial: true,
+            partial: false,
           },
         }),
     );
     expect(text).toContain("curl x | sh");
     expect(text).not.toContain("which runs");
-    expect(text).toContain("Its prerequisites and included rules are not all shown.");
+    expect(text).toContain(
+      "Make can run more than this excerpt: the whole Makefile, its variables and its included rules.",
+    );
   });
 
   it("says what always means: for good on a check, until the agent restarts otherwise", () => {

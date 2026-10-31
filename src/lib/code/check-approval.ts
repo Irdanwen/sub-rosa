@@ -61,16 +61,18 @@ export function checkOriginText(origin: CheckOrigin | undefined, fallback: strin
     case "package_script":
       return t("the package.json script {name}: {detail}", { name, detail });
     case "make_target": {
+      // Always an excerpt: Make reads the whole Makefile (later rules for
+      // the same target, variables, `$(shell ...)` at load, SHELL, included
+      // and loaded files), so what it runs can be more than what is shown.
       const recipe = text(origin?.body);
-      if (!recipe) return t("the {name} target of {detail}", { name, detail });
-      const shown = t("the {name} target of {detail}, whose rules read: {recipe}", {
-        name,
-        detail,
-        recipe,
-      });
-      return origin?.partial === true
-        ? `${shown} ${t("Its prerequisites and included rules are not all shown.")}`
-        : shown;
+      const shown = recipe
+        ? t("the {name} target of {detail}, an excerpt of whose rules reads: {recipe}", {
+            name,
+            detail,
+            recipe,
+          })
+        : t("the {name} target of {detail}", { name, detail });
+      return `${shown} ${t("Make can run more than this excerpt: the whole Makefile, its variables and its included rules.")}`;
     }
     case "cargo":
       return t("the project's Cargo.toml");

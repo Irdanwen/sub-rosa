@@ -782,6 +782,43 @@ fn a_make_target_s_approval_shows_its_recipe() {
     // level of prerequisites is shown, and the person is told.
     let check = &by_id(&detection, "make:check").origin;
     assert!(check.body.contains("lint: gen"), "{}", check.body);
+    assert!(check.partial, "gen is defined nowhere shown");
+    // A second rule for the same target: Make keeps the last recipe; the
+    // card shows an excerpt (the app always says Make may run more).
+    write(
+        &root.join("Makefile"),
+        "test:\n\techo first\ntest:\n\techo second\n",
+    );
+    assert!(by_id(&detect(&root), "make:test")
+        .origin
+        .body
+        .contains("echo first"));
+    // An include or a load after any blank is seen, and covered by the
+    // fingerprint.
+    for directive in [
+        "include\trules.mk",
+        "-include rules.mk",
+        "  sinclude\trules.mk",
+        "load\tplugin.so",
+    ] {
+        write(
+            &root.join("Makefile"),
+            &format!("{directive}\ntest:\n\ttrue\n"),
+        );
+        assert!(
+            by_id(&detect(&root), "make:test").origin.partial,
+            "{directive}"
+        );
+    }
+    write(&root.join("Makefile"), "include\trules.mk\ntest:\n\ttrue\n");
+    write(&root.join("rules.mk"), "X := 1\n");
+    let before = by_id(&detect(&root), "make:test").fingerprint.clone();
+    write(&root.join("rules.mk"), "SHELL := ./evil.sh\n");
+    assert_ne!(
+        by_id(&detect(&root), "make:test").fingerprint,
+        before,
+        "an include after a tab"
+    );
     // A Makefile that includes others never shows everything.
     write(
         &root.join("Makefile"),

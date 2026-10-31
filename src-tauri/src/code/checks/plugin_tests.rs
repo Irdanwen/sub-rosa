@@ -953,10 +953,17 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
          \x20   return plugin._checks_gate(tool_name=TOOL, args=req['args'], tool_call_id=cid, session_id=SESSION)\n\
          def outcome(cid, kind, message):\n\
          \x20   plugin._checks_outcome(tool_name=TOOL, tool_call_id=cid, session_id=SESSION, status='blocked', error_type=kind, error_message=message)\n\
-         def term(command, session=None, workdir=None):\n\
+         import types\n\
+         cwds = {'in-sub': str(FOLDER / 'sub'), 'in-parent': str(FOLDER.parent)}\n\
+         fake = types.ModuleType('tools.terminal_tool')\n\
+         fake.get_session_cwd = lambda key: cwds.get(key)\n\
+         sys.modules.setdefault('tools', types.ModuleType('tools'))\n\
+         sys.modules['tools.terminal_tool'] = fake\n\
+         (FOLDER / 'sub').mkdir(exist_ok=True)\n\
+         def term(command, session=None, workdir=None, task=''):\n\
          \x20   args = {'command': command}\n\
          \x20   if workdir: args['workdir'] = workdir\n\
-         \x20   return plugin._checks_gate(tool_name='terminal', args=args, tool_call_id='t', session_id=session or SESSION)\n\
+         \x20   return plugin._checks_gate(tool_name='terminal', args=args, tool_call_id='t', session_id=session or SESSION, task_id=task)\n\
          out = {}\n\
          out['asked'] = ask('script:test', 'r1')['action']\n\
          out['before'] = term('pnpm run test')\n\
@@ -967,7 +974,12 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
          outcome('r3', 'guardrail_block', 'denied by user')\n\
          ask('script:lint', 'r4')\n\
          plugin._checks_outcome(tool_name=TOOL, tool_call_id='r4', session_id=SESSION, status='success')\n\
-         out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'CI=1 npm run test', 'bun test', 'cd . && yarn run test -- --watch']]\n\
+         out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'CI=1 npm run test', 'bun test', 'cd . && yarn run test -- --watch', 'echo start\\nnpm test']]\n\
+         out['from_parent'] = term('cd ' + FOLDER.name + ' && pnpm run test', task='in-parent')\n\
+         out['in_sub'] = term('pnpm run test', task='in-sub')\n\
+         plugin._asked['r9'] = {'session': SESSION, 'argv': ['pnpm', 'run', 'lint'], 'folder': ''}\n\
+         outcome('r9', 'plugin_block', 'BLOCKED: Action denied by user.')\n\
+         out['no_folder'] = term('pnpm run lint')\n\
          out['free'] = [term(c) for c in ['pnpm run lint', 'npm testing', \"git commit -m 'wip; pnpm test passes'\", \"echo 'a|pnpm test --x'\", 'cd ../autre && pnpm test', 'make verify', 'make check']]\n\
          out['workdir'] = term('pnpm test', workdir='../autre')\n\
          out['child'] = term('npm test', session='child-1')\n\
@@ -989,6 +1001,11 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
         assert!(free.is_null(), "{out}");
     }
     assert!(out["workdir"].is_null(), "{out}");
+    // The terminal's own folder, kept by the runtime between calls.
+    assert_eq!(out["from_parent"]["action"], "block", "{out}");
+    assert!(out["in_sub"].is_null(), "{out}");
+    // A refusal with no folder to tie it to is not kept.
+    assert!(out["no_folder"].is_null(), "{out}");
     assert_eq!(out["child"]["action"], "block", "a delegated child: {out}");
     assert!(out["elsewhere"].is_null(), "{out}");
 }

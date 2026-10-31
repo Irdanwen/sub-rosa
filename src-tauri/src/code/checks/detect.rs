@@ -400,11 +400,9 @@ fn makefile_definition(root: &Path, makefile: &str) -> String {
     let mut text = makefile.to_string();
     let mut read = 0;
     for line in makefile.lines() {
-        let line = line.trim_start();
-        let rest = ["include ", "-include ", "sinclude "]
-            .iter()
-            .find_map(|prefix| line.strip_prefix(prefix));
-        let Some(rest) = rest else {
+        let Some(rest) =
+            make_directive(line, &["include", "-include", "sinclude", "load", "-load"])
+        else {
             continue;
         };
         for name in rest.split_whitespace() {
@@ -506,29 +504,19 @@ fn package_manager(root: &Path, package: &serde_json::Value) -> PackageManager {
 fn make_recipe(makefile: &str, target: &str) -> (String, bool) {
     let own = rule_block(makefile, target);
     let mut partial = makefile.lines().any(|line| {
-        let line = line.trim_start();
-        ["include ", "-include ", "sinclude "]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
+        make_directive(line, &["include", "-include", "sinclude", "load", "-load"]).is_some()
     });
     let mut blocks = vec![own.clone()];
-    let prerequisites: Vec<&str> = own
-        .first()
-        .and_then(|line| line.split_once(':'))
-        .map(|(_, rest)| {
-            rest.split(';')
-                .next()
-                .unwrap_or_default()
-                .split_whitespace()
-                .filter(|word| *word != "|")
-                .collect()
-        })
-        .unwrap_or_default();
-    for prerequisite in prerequisites {
-        let block = rule_block(makefile, prerequisite);
+    for prerequisite in prerequisites_of(&own) {
+        let block = rule_block(makefile, &prerequisite);
         if block.is_empty() {
             partial = true;
         } else {
+            // One level only: a prerequisite's own prerequisites are not
+            // shown.
+            if !prerequisites_of(&block).is_empty() {
+                partial = true;
+            }
             blocks.push(block);
         }
     }
@@ -547,6 +535,38 @@ fn make_recipe(makefile: &str, target: &str) -> (String, bool) {
         text.push_str("\n...");
     }
     (text, partial)
+}
+
+/// The arguments of a Make directive (`include`, `load`...) on `line`,
+/// whatever blank separates it from them (Make accepts a tab), when the line
+/// is that directive and not a recipe line.
+fn make_directive<'a>(line: &'a str, names: &[&str]) -> Option<&'a str> {
+    if line.starts_with('\t') {
+        return None;
+    }
+    let line = line.trim_start();
+    names.iter().find_map(|name| {
+        let rest = line.strip_prefix(name)?;
+        rest.starts_with([' ', '\t']).then(|| rest.trim_start())
+    })
+}
+
+/// The prerequisites named on a rule block's first line.
+fn prerequisites_of(block: &[String]) -> Vec<String> {
+    block
+        .first()
+        .and_then(|line| line.split_once(':'))
+        .map(|(_, rest)| {
+            rest.trim_start_matches(':')
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter(|word| *word != "|")
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The rule line of `target` and the tab-indented recipe lines after it.

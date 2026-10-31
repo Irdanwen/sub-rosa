@@ -3406,3 +3406,10 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   `use-hermes-gateways.ts`, fichier upstream : Réappliquer).
 - Matrice : ligne `run_checks` (partial), `OPEN_CEILING` 39 ; fixture v1 :
   cas d'origine intacts, nouveaux champs dans des cas ajoutés.
+
+### Cinquième passe (2026-10-31)
+
+- Carte Make : toujours un extrait, avec la réserve « Make peut exécuter
+  davantage » ; `include`/`load` après n'importe quel blanc.
+- Refus : découpe sur les fins de ligne avant `shlex`, départ du dossier
+  courant du terminal (`get_session_cwd`), pas de refus sans dossier.
