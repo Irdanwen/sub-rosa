@@ -74,6 +74,7 @@ impl BudgetMeter {
             cached_tokens: tokens(stats.cached_tokens, self.baseline.cached_tokens),
             cost_usd: Some(round_usd(self.spent_usd(stats))),
             budget_usd: Some(self.limit_usd),
+            estimated: false,
         })
     }
 
@@ -88,6 +89,13 @@ impl BudgetMeter {
             .priced_turns
             .saturating_sub(self.baseline.priced_turns);
         completions > priced
+    }
+
+    /// A completion of this invocation ended without its usage frame: on a
+    /// rail that streams none, nothing can be metered.
+    #[must_use]
+    pub fn unmetered(&self, stats: CacheStats) -> bool {
+        stats.unmetered_streams > self.baseline.unmetered_streams
     }
 
     /// Some completion of this invocation ended without its usage, or is
@@ -147,6 +155,7 @@ mod tests {
                 cached_tokens: 0,
                 cost_usd: Some(0.5025),
                 budget_usd: Some(2.0),
+                estimated: false,
             }
         );
         assert_eq!(meter.report(stats(2, 3_500)), None);

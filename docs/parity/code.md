@@ -109,5 +109,5 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Frontier coding models | partial | yes | partial | done | ADR-0090 |
 | Confidential inference (TEE) | no | no | no | done | ADR-0017 |
-| Budget ceiling per run | no | no | no | done | C1.6, ADR-0124 |
+| Budget ceiling per run | no | no | no | partial | C1.6, C2.5 |
 | Measured pass rate on a benchmark | no | no | no | todo | C0.1 |

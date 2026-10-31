@@ -3,7 +3,12 @@ import { IconArrowsRepeat } from "central-icons/IconArrowsRepeat";
 import { IconCrossSmall } from "central-icons/IconCrossSmall";
 import { IconExclamationCircle } from "central-icons/IconExclamationCircle";
 import { type FormEvent, useState } from "react";
-import { formatUsd, type RunGuardCard, useRunGuard } from "../../lib/code/guards";
+import {
+  formatUsd,
+  type RunGuardCard,
+  type RunGuardStatus,
+  useRunGuard,
+} from "../../lib/code/guards";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 
@@ -38,8 +43,7 @@ export function RunGuards({ sessionId }: { sessionId: string }) {
       .catch((cause) => setError(messageFromError(cause)));
   };
 
-  const spent = formatUsd(status.spentUsd);
-  const budget = formatUsd(status.budgetUsd);
+  const { label, title } = budgetText(status);
   return (
     <span className="code-guards">
       {editing ? (
@@ -72,13 +76,11 @@ export function RunGuards({ sessionId }: { sessionId: string }) {
           type="button"
           className="code-mode-toggle code-guards-budget"
           data-reached={status.reached ? "true" : undefined}
-          title={t("This run spent {spent} of its {budget} budget. Change the budget.", {
-            spent,
-            budget,
-          })}
+          data-metering={status.metering}
+          title={title}
           onClick={open}
         >
-          {t("{spent} of {budget}", { spent, budget })}
+          {label}
         </button>
       )}
       {cards.length ? (
@@ -96,6 +98,53 @@ export function RunGuards({ sessionId }: { sessionId: string }) {
       ) : null}
     </span>
   );
+}
+
+/** The budget button's words: what is known of the spending, said as it is
+ * known (measured, estimated, or not at all), never more. */
+function budgetText(status: RunGuardStatus): { label: string; title: string } {
+  const spent = formatUsd(status.spentUsd);
+  const budget = formatUsd(status.budgetUsd);
+  switch (status.metering) {
+    case "estimated":
+      return {
+        label: t("≈ {spent} of {budget}", { spent, budget }),
+        title: t(
+          "This rail does not report usage, so this run's spending is estimated from the text sent and received, not what was billed. Change the budget.",
+        ),
+      };
+    case "unmetered":
+      return {
+        label: t("Budget not applied"),
+        title: t(
+          "This rail does not report usage, so the {budget} run budget is not applied. Change the budget.",
+          { budget },
+        ),
+      };
+    case "unpriced":
+      return {
+        label: t("Budget not applied"),
+        title: t(
+          "No price is published for this model, so the {budget} run budget is not applied. Change the budget.",
+          { budget },
+        ),
+      };
+    case "pricesUnavailable":
+      return {
+        label: t("{spent} of {budget}", { spent, budget }),
+        title: t(
+          "The prices cannot be read right now; spending is counted once they are back. Change the budget.",
+        ),
+      };
+    default:
+      return {
+        label: t("{spent} of {budget}", { spent, budget }),
+        title: t("This run spent {spent} of its {budget} budget. Change the budget.", {
+          spent,
+          budget,
+        }),
+      };
+  }
 }
 
 function GuardCard({ card, onDismiss }: { card: RunGuardCard; onDismiss: () => void }) {
@@ -137,7 +186,7 @@ function cardText(card: RunGuardCard): { title: string; body: string } {
       title,
       body: card.stopped
         ? t(
-            "It called {tool} {count} times in a row with the same arguments, even after it was refused. Stop the assistant if it goes on.",
+            "It called {tool} {count} times in a row with the same arguments, even after it was refused, so the turn was stopped.",
             { tool: card.tool, count: card.count },
           )
         : t(
@@ -150,13 +199,35 @@ function cardText(card: RunGuardCard): { title: string; body: string } {
     return {
       title: t("Run budget reached"),
       body: t(
-        "This run spent {spent} of its {budget} budget. The assistant can no longer use tools, and its answer says what is left to do. Raise the budget to go on.",
+        "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped. Raise the budget to go on.",
         { spent: formatUsd(card.spentUsd), budget: formatUsd(card.budgetUsd) },
       ),
     };
   }
+  if (card.kind === "unmetered") {
+    return {
+      title: t("Run budget not applied"),
+      body: t("This rail does not report usage, so the run budget cannot stop the run."),
+    };
+  }
+  if (card.kind === "estimated") {
+    return {
+      title: t("Run budget estimated"),
+      body: t(
+        "This rail does not report usage, so spending is estimated from the text sent and received. The amount is not what was billed.",
+      ),
+    };
+  }
+  if (card.kind === "pricesUnavailable") {
+    return {
+      title: t("Prices unavailable"),
+      body: t(
+        "The prices cannot be read right now. Spending is counted once they are back, and the app tries again.",
+      ),
+    };
+  }
   return {
-    title: t("Run budget not enforced"),
+    title: t("Run budget not applied"),
     body: t("No price is published for this model, so the run budget cannot stop the run."),
   };
 }

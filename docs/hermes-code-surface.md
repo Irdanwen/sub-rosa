@@ -42,7 +42,7 @@ discusses (`lsp`, `checkpoints`, `tool_output`, `tool_loop_guardrails`,
 ([ADR-0125](adr/0125-feedback-after-an-edit-runs-in-the-jail.md)) the `lsp`
 key is written explicitly, and the runtime gets a toolchain environment (see
 section 2, "Since C1.3"). Since C1.6 `tool_loop_guardrails` is written too,
-hard stops on (see "Since C1.6" in section 4 and below).
+at the runtime's own values, hard stops off (see "Since C1.6" below).
 
 `build_sandbox_profile` renders `(allow default)` then `(deny file-write*)`,
 and re-grants writes to: `$HERMES_HOME`, the runtime dir, `/private/tmp`,
@@ -689,22 +689,22 @@ parked and resumed later, only kept waiting.
   `tool_loop_guardrails`): warnings on by default after 2 identical failures,
   3 failures of one tool, 2 idempotent no-progress calls; hard stops opt-in
   (5, 8, 5). Blocked calls report `error_type="guardrail_block"`. C1.6's doom
-  loop card can start from these. **Since C1.6** the hard stops are on, at
-  the third identical failing call or read (`exact_failure: 2`,
-  `idempotent_no_progress: 2`, `same_tool_failure` kept at 8). They count no
-  identical call that succeeds, and no call a plugin refused: the plugin's
-  `pre_tool_call` asks the app (`/guard/check`), which refuses the third
-  identical call in a row of a run's session, and every call once the run
-  budget is reached. A guardrail block is reported from `post_tool_call`
-  (its synthetic result carries the code and the count). A plugin cannot end
-  a turn; the CLI interrupts it (`session.interrupt`), and steers the agent
-  to conclude with `session.steer`, which lands on the next tool result as an
-  "out-of-band user message". Measured with a played model (five scenarios,
-  `src-tauri/tests/code_guards_cli.rs`) and once each with paid models
-  (ADR-0124 addendum 2026-10-31): `openai-gpt-oss-120b` refused at its third
-  `echo ping` changed course; `deepseek-v4-flash-0731` at a $0.002 budget
-  stopped calling tools and said what was left. On the `/router` rail the
-  stream carries no usage, so the CLI meters nothing there (backend matter).
+  loop card can start from these. **Since C1.6** the block is written out at
+  these values, hard stops off. Its counts run over the whole turn, not in a
+  row, and a count is reset only by a success of the same call: with hard
+  stops at 2, "run the tests, fix, run the tests" was stopped at the third
+  run of the failing tests, and a chat reading the same page twice was
+  stopped (reproduced by the C1.6 audit). The app's own rule counts
+  identical calls in a row: the plugin's `pre_tool_call` asks the app
+  (`/guard/check`), which refuses the third identical call in a row of a
+  run's session, and every call once the run budget is reached. A
+  guardrail block is reported from `post_tool_call`. A plugin cannot end a
+  turn; the CLI and the app interrupt it (`session.interrupt`) and steer
+  the agent to conclude (`session.steer`, which lands on the next tool
+  result as an "out-of-band user message"). Measured with a played model
+  (`src-tauri/tests/code_guards_cli.rs`) and once each with paid models
+  (ADR-0124 addendum 2026-10-31). On the `/router` rail the stream carries
+  no usage: the CLI meters on `/v1`, the app estimates from characters.
 - **Fail-closed write gate:** `write_file` refuses JSON, YAML and TOML content
   that does not parse, before touching disk (new in 0.19). Python only gets a
   post-write report. C1.3's tree-sitter veto covers the other languages.

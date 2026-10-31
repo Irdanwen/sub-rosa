@@ -178,6 +178,8 @@ export type CodeEvent =
       cached_tokens: number;
       cost_usd?: number;
       budget_usd?: number;
+      /** An estimate from characters: the rail reported no usage (C1.6). */
+      estimated?: boolean;
     }
   | { type: "error"; message: string; code?: string; recoverable: boolean }
   /** The run's guards refused a repeated call (C1.6). */
@@ -299,6 +301,7 @@ const SHAPES: Record<CodeEventType, Shape> = {
     cached_tokens: req("number"),
     cost_usd: opt("number"),
     budget_usd: opt("number"),
+    estimated: opt("boolean"),
   },
   error: { message: req("string"), code: opt("string"), recoverable: req("boolean") },
   "loop.detected": {

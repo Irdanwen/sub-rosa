@@ -3,12 +3,13 @@
 //! what tells the person where a tool's whole output went.
 //!
 //! The runtime already has loop guardrails of its own (Hermes'
-//! `agent/tool_guardrails.py`): it counts identical calls that FAIL and
-//! read-only calls that return the same result again, and can block the
-//! next one and stop the turn. The app switches its hard stops on
-//! ([`CONFIG_BLOCK`]). What it does not catch is a run of identical calls
-//! that succeed (the same command, the same write), which is what this
-//! module adds, with the run budget and the full outputs:
+//! `agent/tool_guardrails.py`): over a whole turn, not in a row, it counts
+//! identical calls that FAIL and read-only calls that return the same
+//! result again, and warns. Its hard stops stay off, as the runtime ships
+//! them ([`CONFIG_BLOCK`]): counted over a turn, they would stop "run the
+//! tests, fix, run the tests" at the third run of the failing tests. What
+//! it does not catch is a run of identical calls IN A ROW, which is what
+//! this module adds, with the run budget and the full outputs:
 //!
 //! - **Loop.** The `subrosa_code` plugin asks [`RunGuard::check`] before
 //!   every call of a session a run follows. Three calls in a row with the
@@ -23,10 +24,12 @@
 //!   every call is refused with an instruction to conclude now with what is
 //!   left to do, so the turn ends with an answer rather than being cut in
 //!   the middle of a call. The driver stops the turn if the agent does not.
-//!   The CLI meters what the operator billed; the app prices the tokens each
-//!   completion reported with the operator's price table (`usage` route),
-//!   since one app process serves every chat and its ledger cannot be split
-//!   by run.
+//!   The CLI meters what the operator billed (on the `/v1` rail, which
+//!   reports it). The app prices the tokens each completion reported with
+//!   the operator's price table (`usage` route), since one app process
+//!   serves every chat and its ledger cannot be split by run; on the
+//!   default `/router` rail a completion reports no usage, and its tokens
+//!   are estimated from the characters sent and received, said as such.
 //! - **Full output.** When the runtime kept a too long tool result in a file
 //!   (`tool_result_storage`), the plugin says which call and where; the run
 //!   gets a `tool.output_saved` event and the app can show the file
@@ -52,12 +55,15 @@ use serde_json::json;
 use crate::code::event::CodeEvent;
 
 /// The runtime's own loop guardrails, rendered into the `config.yaml` of
-/// every runtime the app or the CLI starts: warnings as the runtime ships
-/// them, and its hard stops switched on, at the third identical call of a
-/// kind it watches (two identical failures, or two identical results of a
-/// read-only call, then the third is refused and the turn stops). Its
-/// count of failures of one tool whatever the arguments keeps its default.
-pub const CONFIG_BLOCK: &str = "tool_loop_guardrails:\n  warnings_enabled: true\n  hard_stop_enabled: true\n  warn_after:\n    exact_failure: 2\n    same_tool_failure: 3\n    idempotent_no_progress: 2\n  hard_stop_after:\n    exact_failure: 2\n    same_tool_failure: 8\n    idempotent_no_progress: 2\n";
+/// every runtime the app or the CLI starts, at the values the pinned
+/// runtime ships (`hermes_cli/config.py`): warnings on, hard stops off.
+/// Written out so a runtime update that changes its defaults does not
+/// change ours unseen. Its counts run over a whole turn and are reset only
+/// by a success of the same call, so a hard stop would end "run the tests,
+/// fix, run the tests" at the third run of the still failing tests, and
+/// stop an ordinary chat that reads the same page twice: the repetition
+/// that matters, identical calls in a row, is this module's own rule.
+pub const CONFIG_BLOCK: &str = "tool_loop_guardrails:\n  warnings_enabled: true\n  hard_stop_enabled: false\n  warn_after:\n    exact_failure: 2\n    same_tool_failure: 3\n    idempotent_no_progress: 2\n  hard_stop_after:\n    exact_failure: 5\n    same_tool_failure: 8\n    idempotent_no_progress: 5\n";
 
 /// The identical calls in a row at which the last one is refused.
 pub const LOOP_AT: u32 = 3;
@@ -67,6 +73,12 @@ pub const STOP_AT: u32 = 5;
 /// After the budget is reached, the refused calls at which the turn is
 /// stopped: the agent was told to conclude and went on calling tools.
 pub const WRAP_UP_REFUSALS: u32 = 3;
+/// After the budget is reached, the completions at which the turn is
+/// stopped: the agent was told to conclude and has not.
+pub const WRAP_UP_COMPLETIONS: u32 = 3;
+/// Characters per token, for a completion that reported no usage: the
+/// runtime's own rough estimate (`estimate_tokens_rough`).
+pub const CHARS_PER_TOKEN: u64 = 4;
 /// The rule a `loop.detected` event names for the app's own check.
 pub const IDENTICAL_CALLS: &str = "identical_calls";
 /// The app's default run budget, in dollars, when the person set none: a
@@ -84,7 +96,7 @@ const REPEATABLE_TOOLS: &[&str] = &["process", "clarify"];
 /// not copy a person reads.
 fn loop_message(tool: &str, count: u32) -> String {
     format!(
-        "Not run: this is call number {count} in a row to {tool} with exactly the same arguments, and running it again will not give a different result. Use the result you already have, change the arguments or the approach, or stop and say what is blocking you."
+        "Not run: this exact call to {tool} came {count} times in a row, with the same arguments each time. If you are waiting for something to change, space the checks out (do something else in between) or change the command; otherwise use the result you already have, change approach, or say what is blocking you."
     )
 }
 
@@ -118,10 +130,21 @@ struct State {
     spent_usd: f64,
     /// The tokens counted since the guard started (app runs).
     tokens: Tokens,
+    /// Some of what was counted was estimated, not reported.
+    estimated: bool,
     /// A completion came without a price: the budget cannot be held.
     unpriced: bool,
+    /// A completion came with neither usage nor an estimate.
+    unmetered: bool,
+    /// The price table could not be read: completions wait for it.
+    prices_unavailable: bool,
+    /// Completions waiting for the price table, by model (bounded by the
+    /// number of models).
+    pending: HashMap<String, Completion>,
     /// The budget is reached: every call is refused (and counted).
     wrap_up: Option<u32>,
+    /// Completions since the wrap-up started.
+    wrap_up_completions: u32,
     streaks: HashMap<String, Streak>,
     outputs: HashSet<String>,
     events: VecDeque<CodeEvent>,
@@ -271,6 +294,7 @@ impl RunGuard {
             return;
         }
         state.wrap_up = Some(0);
+        state.wrap_up_completions = 0;
         let budget = state.budget_usd.unwrap_or(spent_usd);
         state.events.push_back(CodeEvent::BudgetReached {
             cost_usd: round_usd(spent_usd),
@@ -278,27 +302,60 @@ impl RunGuard {
         });
     }
 
-    /// A completion's tokens, priced (app runs). `price` is `None` when the
-    /// operator's table has no price for the model: the budget cannot be
-    /// held, said once, and nothing is counted.
-    pub fn record_usage(&self, tokens: Tokens, price: Option<&Price>) {
+    /// A completion of an app run, priced when the table is there: what
+    /// waited for prices goes first. A model the table has no price for is
+    /// said once and not counted.
+    pub fn record_completion(&self, completion: Completion, table: Option<&Table>) {
         let reached = {
             let mut state = self.lock();
-            let Some(price) = price else {
-                if !state.unpriced {
-                    state.unpriced = true;
+            state.count_after_wrap_up();
+            let Some(table) = table else {
+                // The table could not be read: the completion waits.
+                let pending = state.pending.entry(completion.model.clone()).or_default();
+                pending.add(&completion);
+                if !state.prices_unavailable {
+                    state.prices_unavailable = true;
                     state.events.push_back(CodeEvent::Error {
-                        message: "The operator publishes no price for this model, so the run budget cannot be held.".into(),
-                        code: Some("budget_unenforceable".into()),
+                        message: "The operator's prices cannot be read right now; the run's spending waits and is counted once they are back.".into(),
+                        code: Some("prices_unavailable".into()),
                         recoverable: true,
                     });
                 }
                 return;
             };
-            state.spent_usd += price.cost_usd(tokens);
-            state.tokens.prompt += tokens.prompt;
-            state.tokens.completion += tokens.completion;
-            state.tokens.cached += tokens.cached.min(tokens.prompt);
+            state.prices_unavailable = false;
+            let mut all: Vec<Completion> = state.pending.drain().map(|(_, c)| c).collect();
+            all.push(completion);
+            let mut counted = false;
+            for completion in all {
+                let Some(price) = table.get(priced_model(&completion.model)) else {
+                    if !state.unpriced {
+                        state.unpriced = true;
+                        state.events.push_back(CodeEvent::Error {
+                            message: "The operator publishes no price for this model, so the run budget cannot be held.".into(),
+                            code: Some("budget_unenforceable".into()),
+                            recoverable: true,
+                        });
+                    }
+                    continue;
+                };
+                state.spent_usd += price.cost_usd(completion.tokens);
+                state.tokens.prompt += completion.tokens.prompt;
+                state.tokens.completion += completion.tokens.completion;
+                state.tokens.cached += completion.tokens.cached.min(completion.tokens.prompt);
+                if completion.estimated && !state.estimated {
+                    state.estimated = true;
+                    state.events.push_back(CodeEvent::Error {
+                        message: "This rail reports no usage, so the run's spending is estimated from the text sent and received.".into(),
+                        code: Some("budget_estimated".into()),
+                        recoverable: true,
+                    });
+                }
+                counted = true;
+            }
+            if !counted {
+                return;
+            }
             // Cumulative, as a `usage` line always is.
             let usage = CodeEvent::Usage {
                 input_tokens: state.tokens.prompt,
@@ -306,6 +363,7 @@ impl RunGuard {
                 cached_tokens: state.tokens.cached,
                 cost_usd: Some(round_usd(state.spent_usd)),
                 budget_usd: state.budget_usd,
+                estimated: state.estimated,
             };
             state.events.push_back(usage);
             match state.budget_usd {
@@ -317,6 +375,38 @@ impl RunGuard {
         };
         if let Some(spent) = reached {
             self.reach_budget(spent);
+        }
+    }
+
+    /// A completion of an app run that reported no usage and could not be
+    /// estimated: the budget is not held, said once.
+    pub fn record_unmetered(&self) {
+        let mut state = self.lock();
+        state.count_after_wrap_up();
+        if !state.unmetered {
+            state.unmetered = true;
+            state.events.push_back(CodeEvent::Error {
+                message: "This rail reports no usage, so the run budget cannot be held.".into(),
+                code: Some("budget_unmetered".into()),
+                recoverable: true,
+            });
+        }
+    }
+
+    /// How the run's spending is known.
+    #[must_use]
+    pub fn metering(&self) -> Metering {
+        let state = self.lock();
+        if state.unmetered && state.tokens == Tokens::default() {
+            Metering::Unmetered
+        } else if state.unpriced && state.tokens == Tokens::default() {
+            Metering::Unpriced
+        } else if state.prices_unavailable {
+            Metering::PricesUnavailable
+        } else if state.estimated {
+            Metering::Estimated
+        } else {
+            Metering::Measured
         }
     }
 
@@ -364,6 +454,7 @@ impl RunGuard {
     pub fn new_turn(&self) {
         let mut state = self.lock();
         state.stop = false;
+        state.wrap_up_completions = 0;
         if let Some(refused) = state.wrap_up.as_mut() {
             *refused = 0;
         }
@@ -373,6 +464,57 @@ impl RunGuard {
     /// The events since the last call.
     pub fn drain(&self) -> Vec<CodeEvent> {
         self.lock().events.drain(..).collect()
+    }
+}
+
+impl State {
+    /// One more completion: past [`WRAP_UP_COMPLETIONS`] since the wrap-up
+    /// started, the agent has not concluded and the turn is to stop.
+    fn count_after_wrap_up(&mut self) {
+        if self.wrap_up.is_some() {
+            self.wrap_up_completions += 1;
+            if self.wrap_up_completions >= WRAP_UP_COMPLETIONS {
+                self.stop = true;
+            }
+        }
+    }
+}
+
+/// How a run's spending is known (app runs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Metering {
+    /// From the usage each completion reported, priced.
+    #[default]
+    Measured,
+    /// Partly estimated from characters: the rail reports no usage.
+    Estimated,
+    /// Not known at all: no usage, no estimate.
+    Unmetered,
+    /// The model has no published price.
+    Unpriced,
+    /// The price table cannot be read; completions wait for it.
+    PricesUnavailable,
+}
+
+/// One completion of an app run, as the plugin reported it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Completion {
+    pub model: String,
+    pub tokens: Tokens,
+    /// Estimated from characters: the completion reported no usage.
+    pub estimated: bool,
+}
+
+impl Completion {
+    fn add(&mut self, other: &Completion) {
+        if self.model.is_empty() {
+            self.model.clone_from(&other.model);
+        }
+        self.tokens.prompt += other.tokens.prompt;
+        self.tokens.completion += other.tokens.completion;
+        self.tokens.cached += other.tokens.cached;
+        self.estimated |= other.estimated;
     }
 }
 
@@ -488,14 +630,21 @@ fn notify(session_id: &str, guard: &Arc<RunGuard>) {
 // The price table, for app runs
 // ---------------------------------------------------------------------------
 
-type Table = HashMap<String, Price>;
+/// The operator's prices, by model.
+pub type Table = HashMap<String, Price>;
 /// The table, and when it was read.
 type Cached = Option<(std::time::Instant, Arc<Table>)>;
 
 static TABLE: LazyLock<Mutex<Cached>> = LazyLock::new(|| Mutex::new(None));
+/// When a read of the table last failed: it is not tried again before
+/// [`TABLE_RETRY`].
+static TABLE_FAILED: LazyLock<Mutex<Option<std::time::Instant>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 /// How long the operator's table is reused before it is read again.
 const TABLE_FRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// How long after a failed read the table is tried again.
+pub const TABLE_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn table_cell() -> std::sync::MutexGuard<'static, Cached> {
     TABLE
@@ -508,15 +657,37 @@ pub fn set_price_table(prices: Table) {
     *table_cell() = Some((std::time::Instant::now(), Arc::new(prices)));
 }
 
+/// Whether a read may be tried now, `failed_at` being the last failure.
+fn may_retry(failed_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    failed_at.is_none_or(|at| now.duration_since(at) >= TABLE_RETRY)
+}
+
+/// The operator's table, fresh enough; `None` when it cannot be read now (a
+/// failure is not retried before [`TABLE_RETRY`]). A stale table is better
+/// than none: it is kept when a refresh fails.
 async fn price_table() -> Option<Arc<Table>> {
-    if let Some((at, table)) = table_cell().as_ref() {
+    let cached = table_cell().clone();
+    if let Some((at, table)) = &cached {
         if at.elapsed() < TABLE_FRESH || cfg!(test) {
             return Some(table.clone());
         }
     }
-    let rows = crate::carpe_diem::media::carpe_diem_text_pricing()
-        .await
-        .ok()?;
+    if cfg!(test) {
+        return None;
+    }
+    let now = std::time::Instant::now();
+    let failed_at = *TABLE_FAILED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !may_retry(failed_at, now) {
+        return cached.map(|(_, table)| table);
+    }
+    let Ok(rows) = crate::carpe_diem::media::carpe_diem_text_pricing().await else {
+        *TABLE_FAILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
+        return cached.map(|(_, table)| table);
+    };
     let table: Table = rows
         .into_iter()
         .map(|row| {
@@ -551,6 +722,14 @@ struct UsageReport {
     output_tokens: u64,
     #[serde(default)]
     cache_read_tokens: u64,
+    /// The completion came without usage: the counts above, if any, are
+    /// the plugin's estimate from characters.
+    #[serde(default = "metered_by_default")]
+    metered: bool,
+}
+
+fn metered_by_default() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -623,11 +802,19 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
                     completion: report.output_tokens,
                     cached: report.cache_read_tokens,
                 };
-                let table = price_table().await;
-                let price = table
-                    .as_ref()
-                    .and_then(|table| table.get(priced_model(&report.model)));
-                guard.record_usage(tokens, price);
+                if !report.metered && tokens == Tokens::default() {
+                    guard.record_unmetered();
+                } else {
+                    let table = price_table().await;
+                    guard.record_completion(
+                        Completion {
+                            model: report.model,
+                            tokens,
+                            estimated: !report.metered,
+                        },
+                        table.as_deref(),
+                    );
+                }
                 notify(&root, &guard);
             }
             json!({"tracked": true, "wrap_up": guard.wrapping_up()})

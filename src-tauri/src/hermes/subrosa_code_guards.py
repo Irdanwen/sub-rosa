@@ -13,7 +13,11 @@ decides when (`src-tauri/src/code/guard/`):
 - `post_tool_call`: a call the runtime's own guardrail refused
   (`guardrail_block`) is reported, so the run shows it too.
 - `post_api_request`: each completion's token counts, which the app prices
-  for a run it drives (the code CLI meters what the operator billed).
+  for a run it drives (the code CLI meters what the operator billed). A
+  completion without usage (the `/router` rail streams none) is reported
+  as not metered, with an estimate from characters: the request's
+  characters (`pre_api_request`'s `request_char_count`) and the answer's
+  (text and tool call arguments), four to a token.
 - `pre_api_request` and `post_llm_call`: a tool result the runtime kept in a
   file because it was too long (`<persisted-output>`) is reported with its
   path, once.
@@ -40,25 +44,26 @@ SAVED_TO = re.compile(r"^Full output saved to: (.+)$", re.M)
 TOO_LARGE = re.compile(r"too large \(([\d,]+) characters")
 # Outputs already reported, by call id (bounded: one runtime process).
 MAX_SEEN = 4096
+# Characters per token for an estimate (the runtime's own rough rule).
+CHARS_PER_TOKEN = 4
+# Requests whose characters are kept until their completion (bounded).
+MAX_REQUESTS = 256
 
 _post: Optional[Callable[[str, dict, float], Optional[dict]]] = None
 _lineage: Optional[Callable[[str], list]] = None
 _seen: set = set()
 _seen_lock = threading.Lock()
+_request_chars: dict = {}
 
 
 def canonical(args: Any) -> str:
-    """The arguments as the runtime's loop guardrails compare them."""
-    try:
-        from agent.tool_guardrails import canonical_tool_args
-
-        if isinstance(args, dict):
-            return canonical_tool_args(args)
-    except Exception:  # noqa: BLE001 - the fallback below is the same rule
-        pass
+    """The arguments as the runtime's loop guardrails compare them (sorted
+    keys, compact JSON). Arguments that are not a mapping are compared by
+    their own value, never folded into `{}`: two different strings are two
+    different calls."""
     try:
         return json.dumps(
-            args if isinstance(args, dict) else {},
+            args,
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -153,34 +158,93 @@ def _post_tool_call(
     )
 
 
+def _answer_chars(assistant_message: Any, content_chars: Any) -> int:
+    """The characters of an answer: its text and its tool calls' arguments."""
+    try:
+        total = max(0, int(content_chars or 0))
+    except (TypeError, ValueError):
+        total = 0
+    for call in getattr(assistant_message, "tool_calls", None) or []:
+        function = getattr(call, "function", None)
+        if function is None and isinstance(call, dict):
+            function = call.get("function")
+        arguments = getattr(function, "arguments", None)
+        if arguments is None and isinstance(function, dict):
+            arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            total += len(arguments)
+    return total
+
+
+def usage_report(model: Any, usage: Any, request_chars: int, answer_chars: int) -> dict:
+    """What `/guard/usage` hears of one completion: its usage when it came
+    with one, else an estimate from characters, marked as such."""
+    def number(key: str) -> int:
+        try:
+            return max(0, int(usage.get(key) or 0))
+        except (TypeError, ValueError, AttributeError):
+            return 0
+
+    report = {"model": str(model or "")}
+    if isinstance(usage, dict) and (number("prompt_tokens") or number("output_tokens")):
+        report.update(
+            {
+                "metered": True,
+                "prompt_tokens": number("prompt_tokens"),
+                "output_tokens": number("output_tokens"),
+                "cache_read_tokens": number("cache_read_tokens"),
+            }
+        )
+        return report
+    report.update(
+        {
+            "metered": False,
+            "prompt_tokens": max(0, request_chars) // CHARS_PER_TOKEN,
+            "output_tokens": max(0, answer_chars) // CHARS_PER_TOKEN,
+            "cache_read_tokens": 0,
+        }
+    )
+    return report
+
+
 def _post_api_request(
     session_id: str = "",
     model: str = "",
     usage: Any = None,
+    api_request_id: str = "",
+    assistant_message: Any = None,
+    assistant_content_chars: Any = 0,
     **_: Any,
 ) -> None:
     """One completion's tokens, for a run the app prices."""
-    if not session_id or not isinstance(usage, dict):
+    if not session_id:
         return
-
-    def number(key: str) -> int:
-        try:
-            return max(0, int(usage.get(key) or 0))
-        except (TypeError, ValueError):
-            return 0
-
-    _report(
-        "/guard/usage",
-        _with_lineage(
-            str(session_id),
-            {
-                "model": str(model or ""),
-                "prompt_tokens": number("prompt_tokens"),
-                "output_tokens": number("output_tokens"),
-                "cache_read_tokens": number("cache_read_tokens"),
-            },
-        ),
+    with _seen_lock:
+        request_chars = _request_chars.pop(str(api_request_id or ""), 0)
+    report = usage_report(
+        model, usage, request_chars, _answer_chars(assistant_message, assistant_content_chars)
     )
+    _report("/guard/usage", _with_lineage(str(session_id), report))
+
+
+def _pre_api_request(
+    session_id: str = "",
+    api_request_id: str = "",
+    request_char_count: Any = 0,
+    conversation_history: Any = None,
+    **_: Any,
+) -> None:
+    """Keeps the request's size for an estimate, and reports kept outputs."""
+    try:
+        chars = max(0, int(request_char_count or 0))
+    except (TypeError, ValueError):
+        chars = 0
+    if api_request_id:
+        with _seen_lock:
+            if len(_request_chars) >= MAX_REQUESTS:
+                _request_chars.clear()
+            _request_chars[str(api_request_id)] = chars
+    _report_kept(session_id=session_id, conversation_history=conversation_history)
 
 
 def kept_outputs(messages: Any) -> list:
@@ -233,5 +297,5 @@ def install(ctx, post: Callable, lineage: Callable) -> None:
     register_hook("pre_tool_call", _pre_tool_call)
     register_hook("post_tool_call", _post_tool_call)
     register_hook("post_api_request", _post_api_request)
-    register_hook("pre_api_request", _report_kept)
+    register_hook("pre_api_request", _pre_api_request)
     register_hook("post_llm_call", _report_kept)

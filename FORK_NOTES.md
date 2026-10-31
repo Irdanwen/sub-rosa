@@ -3376,8 +3376,9 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 |---|---|---|
 | `src/components/agent/AgentWorkspace.tsx` | Les lignes d'outil (`AgentToolDisclosure`, `AgentToolPartRow`, leurs icônes et le chrono) sortent dans `src/components/agent/AgentToolRow.tsx`, qui ajoute « Voir la sortie complète » ; huit imports d’icônes partent avec elles | Réappliquer (déplacer, ne pas recopier) |
 | `src-tauri/src/lib.rs` | `code::guard::commands::code_run_guard`, `code_run_set_budget`, `code_full_output` dans la liste desktop | Réappliquer |
-| `src-tauri/src/hermes_bridge/guard.rs` | `config_block` ajoute `crate::code::guard::CONFIG_BLOCK` (`tool_loop_guardrails`, arrêts durs à 2) | Réappliquer |
+| `src-tauri/src/hermes_bridge/guard.rs` | `config_block` ajoute `crate::code::guard::CONFIG_BLOCK` (`tool_loop_guardrails` aux valeurs amont, arrêts durs coupés) ; le test du rendu le suit | Réappliquer |
 | `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::guard::` | Réappliquer |
+| `src/lib/hermes-control-plane/use-session-commands.ts` | Écoute `onRunGuardAction` : `session.interrupt` (même chemin que le bouton Arrêter) et `session.steer` silencieux quand le garde du run le demande | Réappliquer |
 | `file-size-ratchet.json` | Cliquet d'`AgentWorkspace.tsx` abaissé à 11 721 | Réappliquer |
 
 ### Pièges
@@ -3401,8 +3402,15 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 - **Les cartes n'existent qu'en Code mode** : une conversation ordinaire n'a
   pas de run suivi, le service répond « allow » et seuls les garde-fous de
   Hermes s'appliquent.
-- **Sur le rail `/router` (défaut), le CLI ne mesure rien** : le backend
-  retire `stream_options`, le flux n'a pas d'usage, `run.finished` dit
-  `cost_usd: 0`, `cost_incomplete: true`, et le budget ne peut pas être
-  atteint. Constaté le 2026-10-31, non corrigé ici (c'est `june-api`) ; la
-  confirmation payante du lot est passée par `/v1`.
+- **Sur le rail `/router` (défaut), le flux n'a pas d'usage** : le backend
+  retire `stream_options`. Le CLI pointe donc son propre backend sur `/v1`
+  (`catalog_base_url_of`, routage au meilleur prix perdu pour ces runs) et
+  s'arrête à la première complétion sans usage ; l'app, dont le sidecar sert
+  toutes les conversations, estime (caractères / 4, affiché « ≈ », marqué
+  `estimated`). Ce que Carpe Diem devrait fournir : addendum d'ADR-0124.
+- **Les arrêts durs de Hermes restent coupés** (valeurs amont écrites) :
+  allumés, ils arrêtaient « tester, corriger, retester » (compte sur le tour,
+  remis à zéro seulement par un succès du même appel).
+- **`hermes-guards/` est une copie vendorisée** de quatre fichiers du runtime
+  épinglé (MANIFEST sha256, vérifiée contre l'installé) : les tests du garde
+  tournent en CI sans le runtime.

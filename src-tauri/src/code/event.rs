@@ -190,6 +190,12 @@ pub enum CodeEvent {
         cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         budget_usd: Option<f64>,
+        /// The cost is an estimate, not what the operator billed: a
+        /// completion came without its usage (the `/router` rail reports
+        /// none), and its tokens were estimated from the characters sent and
+        /// received (C1.6). Added within schema 1.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        estimated: bool,
     },
     #[serde(rename = "error")]
     Error {
@@ -682,6 +688,7 @@ pub(crate) mod tests {
                 cached_tokens: 40_960,
                 cost_usd: Some(0.0123),
                 budget_usd: Some(2.0),
+                estimated: false,
             },
             CodeEvent::MessageCompleted {
                 message_id: Some("m-1".into()),
@@ -737,6 +744,14 @@ pub(crate) mod tests {
                 cost_incomplete: false,
                 turns: 2,
                 remaining: Some("Left to do: the migration test.".into()),
+            },
+            CodeEvent::Usage {
+                input_tokens: 24_000,
+                output_tokens: 600,
+                cached_tokens: 0,
+                cost_usd: Some(0.0175),
+                budget_usd: Some(2.0),
+                estimated: true,
             },
         ]
     }

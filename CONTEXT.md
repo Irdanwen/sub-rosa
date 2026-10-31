@@ -1629,15 +1629,16 @@ Code or opencode (installed by the person). Not the model.
 
 **Run budget** — a run's ceiling in dollars, counted from what Carpe Diem
 metered on its completions, earlier invocations included (in the app, the
-completions' tokens priced with Carpe Diem's table; $2.00 until the person
-sets it). Once it is reached the agent may call no tool and is told to
+completions' tokens priced with Carpe Diem's table, estimated from
+characters and shown "≈" on a rail that reports no usage; $2.00 until the
+person sets it). Once it is reached the agent may call no tool and is told to
 conclude with what is left to do, so the run ends on an answer, over the
 budget by that answer's completions (three at most) and what was in flight.
 
 **Run guards** — what refuses a call of a run, apart from the person's
 rules: the third identical call in a row (same tool, same arguments) in a
 turn, and every call once the run budget is reached (lot C1.6, ADR-0124
-addendum). The runtime's own loop guardrails come on top. A refused call
+addendum). The runtime's own loop guardrails warn, at the values it ships. A refused call
 does not run; the agent reads why.
 _Avoid_: "doom loop" in copy ("the assistant repeats the same action").
 

@@ -466,9 +466,12 @@ follows, and exist for a plan run too, which has no timeline.
 in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
 `tools/tool_result_storage.py`, `tui_gateway/server.py`).**
 
-- Loop guardrails (`tool_loop_guardrails`): per turn, identical calls that
-  *fail*, failures of one tool whatever the arguments, and read-only calls
-  (`read_file`, `search_files`, web reads) that return the *same result*.
+- Loop guardrails (`tool_loop_guardrails`): over a whole turn, **not in a
+  row**, identical calls that *fail*, failures of one tool whatever the
+  arguments, and read-only calls (`read_file`, `search_files`, web reads)
+  that return the *same result*. A count is reset only by a success of the
+  same call (`tool_guardrails.py`, `after_call`), never by another call in
+  between.
   Warnings are on by default; the hard stops (refuse the call and end the
   turn with a controlled answer, `guardrail_block`) are opt-in, at 5, 8 and
   5. Nothing counts identical calls that succeed: the same command run again
@@ -484,15 +487,18 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
 
 **Decisions.**
 
-1. **The runtime's hard stops are switched on, at the third identical
-   call.** Every runtime the app or the CLI starts gets
-   `tool_loop_guardrails` with `hard_stop_enabled: true` and
-   `exact_failure: 2`, `idempotent_no_progress: 2` (the third identical
-   failing call, or the third identical read with the same result, is
-   refused and the turn ends); `same_tool_failure` keeps its 8. Every chat
-   gets it, not only Code mode: three identical failures in a row are never
-   worth a fourth. The runtime's own parser is tested to read it so
-   (`the_runtime_reads_its_loop_guardrails_as_switched_on`).
+1. **The runtime's guardrails keep the values it ships: warnings on, hard
+   stops off.** Every runtime the app or the CLI starts gets
+   `tool_loop_guardrails` written out at those values (`hard_stop_enabled:
+   false`, 2/3/2 to warn, 5/8/5 to stop), so a runtime update does not
+   change them unseen. A first version of this lot switched the hard stops
+   on at 2; an audit reproduced what that does: counted over the turn,
+   "run the tests, fix, run the tests" was stopped at the third run of the
+   failing tests (the patches in between do not reset the count), and an
+   ordinary chat that read the same page or search twice was stopped too.
+   The repetition worth refusing is identical calls in a row, decision 2.
+   Tested on the runtime's own parser and controller, installed or vendored
+   (`the_runtime_keeps_its_hard_stops_off_and_test_fix_test_runs`).
 2. **What the runtime misses, the plugin asks the app.** Before every call of
    a session a run follows, `pre_tool_call` sends the tool and a hash of its
    arguments, normalized as the runtime's guardrails normalize them, to
@@ -522,24 +528,54 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    (`session.steer`), and a `budget.reached` event is written. The turn ends
    on the agent's answer, which `run.finished` carries as `remaining`. If the
    agent keeps calling tools (three refused calls), takes three more
-   completions, or 180 seconds, the CLI interrupts the turn. The run budget
+   completions, or 180 seconds, the CLI interrupts the turn. The app does
+   the same through the calls its Stop button and its steer already make:
+   the guard's notice to the window says `steer` (the instruction to
+   conclude) when the budget is just reached and `stop` after three refused
+   calls or three completions, or at the fifth identical call in a row, and
+   the session's commands (`use-session-commands.ts`) send
+   `session.steer` and `session.interrupt`. The run budget
    is therefore exceeded by the wrap-up's completions at most (three), plus
    what was in flight, not by one completion as before; CONTEXT.md says so.
-5. **The app prices its runs from the completions' token counts.** One app
+5. **The CLI meters on the `/v1` rail.** On the default `/router` rail the
+   backend withdraws `stream_options` (a router market refuses it,
+   `june-api/crates/providers/src/venice.rs`), so a streamed completion
+   brings no usage and nothing can be metered. The CLI starts a backend of
+   its own, so it points it at the `/v1` rail
+   (`settings::catalog_base_url_of`): every completion's usage and the
+   operator's cost come back. The router's choice of the cheapest market for
+   each request is lost for those runs (they are served by the Carpe Diem
+   market). A completion that still comes without usage stops the run at
+   once, as an unpriced one does (`budget_unenforceable`), instead of
+   running unmetered. The app cannot do this per run: one sidecar serves
+   every chat, its rail is the person's setting, and choosing it per request
+   would mean a change in `june-api`, which this lot does not make.
+6. **The app prices its runs from the completions' token counts, or
+   estimates them, and says which.** One app
    process serves every chat, so its ledger of what the operator billed
    (`carpe_diem::cache_stats`) cannot be split by run. The plugin's
    `post_api_request` reports each completion's tokens, as the runtime
    normalized them from the stream's usage, with its session; the app prices
    them with the operator's own table (`carpe_diem_text_pricing`, the one the
    usage panel uses, read every 15 minutes), cached prompt tokens at the cache
-   rate. A model the table does not price is said once and does not stop the
+   rate. On the `/router` rail a completion has no usage: the plugin then
+   estimates its tokens, four characters to a token, from the request's
+   characters (`pre_api_request`'s `request_char_count`) and the answer's
+   (text and tool call arguments), and reports it as not metered; the
+   app's `usage` event says `estimated: true`, the budget shows "≈", and a
+   card says the amount is not what was billed. A completion with neither
+   usage nor estimate is said once: the budget is not applied. When the
+   price table cannot be read, that is not a model without a price: the
+   completion waits for the table (by model, bounded), a card says prices
+   are unavailable, and a read is retried after 30 seconds. A model the
+   table does not price is said once and does not stop the
    run (the CLI, which reads the operator's own cost, still stops on an
    unpriced completion). The budget and what was spent are on the run's row
    (`code_runs.budget_usd`, `spent_usd`). The default is **$2.00**: a handful
    of bench tasks at their measured cost (ADR-0122: $0.18 to $0.50 each on
    kimi-k2-7-code), short of a runaway on a large model. It is set beside
    Code mode's buttons until the run bar of C2.5 holds it.
-6. **A kept output is found by its call, and read confined.** The plugin
+7. **A kept output is found by its call, and read confined.** The plugin
    reads the conversation the runtime is about to send (`pre_api_request`,
    and `post_llm_call` at the end of a turn) for results it replaced with
    `<persisted-output>`, and reports each once: `tool.output_saved` (call id,
@@ -548,12 +584,15 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    (`_safe_result_filename`, tested on its outputs), never taken from text;
    the folder and the file are opened without following a link; only a
    regular file is read, and at most 1 MiB of it. The folder is the
-   runtime's `$TMPDIR`, which it inherits from the app, not its home.
-7. **Fail open, as the timeline does.** Without the service, or past 2
+   runtime's `$TMPDIR`, which it inherits from the app, not its home; on
+   Windows the runtime uses `HERMES_HOME/cache/terminal` instead
+   (`LocalEnvironment.get_temp_dir`), and the app reads it there.
+8. **Fail open, as the timeline does.** Without the service, or past 2
    seconds, a call runs; decision 1 remains.
 
-**Not done here.** The app does not stop a turn by itself (the person does,
-from the card) until C2.5 gives the run a bar; a terminal output longer than
+**Not done here.** The budget sits beside Code mode's buttons until C2.5
+gives the run a bar; on the default rail the app's figure is an estimate; a
+terminal output longer than
 50,000 characters still loses its middle before any of this sees it (C2.4);
 a live tool row learns that its output was kept only in Code mode, where the
 guards' news arrives.
@@ -561,11 +600,13 @@ guards' news arrives.
 **Measured.** Free first: `tests/code_guards_cli.rs` drives `subrosa-code
 run` with the real runtime, jail and plugins against a played model
 (`tests/fixtures/code_guard_backend.py`, which reports a price per completion
-as the operator does), in five scenarios: refused at the third identical
+as the operator does), in six scenarios: refused at the third identical
 call and changing course; refused and going on, stopped at the fifth; the
 budget reached and the agent concluding with what is left; the budget
-reached and the agent ignoring it, stopped after three refusals; and five
-long results in one turn, the largest kept and reported with its path.
+reached and the agent ignoring it, stopped after three refusals; a rail
+that streams no usage, the run stopped at once with `budget_unenforceable`;
+and five long results in one turn, the largest kept and reported with its
+path.
 
 Then one paid confirmation each, with the cheapest models that call tools
 (2026-10-31, `openai-gpt-oss-120b` and `deepseek-v4-flash-0731`): asked to
@@ -578,10 +619,12 @@ and the turn ended on the agent's own account of what was left
 the lot together moved the account's available credits from 81.14 to 80.16
 (0.98 credits, other use of the key included).
 
-**Found on the way, not fixed here.** On the default `/router` rail the
-backend withdraws `stream_options` (a router market refuses it), so a
-streamed completion carries no usage and the CLI meters nothing:
-`run.finished` says `cost_usd: 0` with `cost_incomplete: true`, and no
-budget can be reached. The paid budget run above went through the `/v1`
-rail. Metering the router rail is a backend matter (`june-api`, outside this
-lot); until then a CLI run's budget holds only on `/v1`.
+**What Carpe Diem would need to provide** for the real amount on `/router`:
+on a streamed `/router/chat/completions`, a last chunk with `usage`
+(`prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens`)
+and the operator's own `carpe_cost_usdc_micro`, whatever market served the
+request, whether or not the client sent `stream_options` (the router strips
+it before a market that refuses it and adds the usage from its own metering,
+which it already has: every request is in the usage ledger with its cost);
+and the same fields in the body of a buffered response. With that, the
+app's estimate and the CLI's `/v1` detour go.

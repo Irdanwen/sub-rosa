@@ -23,6 +23,8 @@ import {
   cardsOf,
   isKeptOutput,
   noteKeptOutputs,
+  onRunGuardAction,
+  type RunGuardAction,
   type RunGuardStatus,
 } from "../lib/code/guards";
 
@@ -31,7 +33,7 @@ const STATUS: RunGuardStatus = {
   budgetUsd: 2,
   spentUsd: 0.42,
   reached: false,
-  unpriced: false,
+  metering: "measured",
   defaultBudgetUsd: 2,
 };
 
@@ -63,6 +65,9 @@ describe("the run's guards", () => {
         },
         { type: "budget.reached", cost_usd: 2.01, budget_usd: 2 },
         { type: "error", message: "x", code: "budget_unenforceable", recoverable: true },
+        { type: "error", message: "x", code: "budget_unmetered", recoverable: true },
+        { type: "error", message: "x", code: "budget_estimated", recoverable: true },
+        { type: "error", message: "x", code: "prices_unavailable", recoverable: true },
         { type: "usage", input_tokens: 1, output_tokens: 1, cached_tokens: 0 },
         { type: "error", message: "x", code: "other", recoverable: true },
       ]),
@@ -71,6 +76,9 @@ describe("the run's guards", () => {
       { kind: "loop", tool: "read_file", count: 2, engine: true, stopped: true },
       { kind: "budget", spentUsd: 2.01, budgetUsd: 2 },
       { kind: "unpriced" },
+      { kind: "unmetered" },
+      { kind: "estimated" },
+      { kind: "pricesUnavailable" },
     ]);
   });
 
@@ -137,6 +145,52 @@ describe("the run's guards", () => {
     expect(screen.getByRole("button", { name: "$2.01 of $2.00" }).dataset.reached).toBe("true");
     fireEvent.click(screen.getAllByRole("button", { name: "Dismiss" })[0]);
     expect(screen.queryByText("The assistant repeats the same action")).toBeNull();
+  });
+
+  it("say how the spending is known, and never show an estimate as billed", async () => {
+    let status: RunGuardStatus = { ...STATUS, metering: "estimated" };
+    mocks.invoke.mockImplementation(async () => status);
+    const { unmount } = render(<RunGuards sessionId="s1" />);
+    const estimated = await screen.findByRole("button", { name: "≈ $0.42 of $2.00" });
+    expect(estimated.getAttribute("title")).toContain("not what was billed");
+    unmount();
+    status = { ...STATUS, metering: "unmetered" };
+    render(<RunGuards sessionId="s1" />);
+    const unmetered = await screen.findByRole("button", { name: "Budget not applied" });
+    expect(unmetered.getAttribute("title")).toContain("does not report usage");
+    expect(screen.queryByText(/\$0\.42/)).toBeNull();
+  });
+
+  it("ask the chat's turn to stop or conclude, as the code CLI does", async () => {
+    mocks.invoke.mockResolvedValue(STATUS);
+    const actions: RunGuardAction[] = [];
+    const off = onRunGuardAction((action) => actions.push(action));
+    render(<RunGuards sessionId="s1" />);
+    await screen.findByRole("button", { name: "$0.42 of $2.00" });
+    await waitFor(() => expect(mocks.listeners.has(CODE_GUARD_EVENT)).toBe(true));
+    act(() => {
+      mocks.listeners.get(CODE_GUARD_EVENT)?.({
+        payload: {
+          sessionId: "s1",
+          runId: "run_1",
+          events: [{ type: "budget.reached", cost_usd: 2.01, budget_usd: 2 }],
+          status: { ...STATUS, reached: true },
+          stop: false,
+          steer: "The run budget is reached.",
+        },
+      });
+      mocks.listeners.get(CODE_GUARD_EVENT)?.({
+        payload: { sessionId: "s1", runId: "run_1", events: [], status: STATUS, stop: true },
+      });
+      mocks.listeners.get(CODE_GUARD_EVENT)?.({
+        payload: { sessionId: "other", runId: "run_2", events: [], status: STATUS, stop: true },
+      });
+    });
+    off();
+    expect(actions).toEqual([
+      { kind: "steer", sessionId: "s1", text: "The run budget is reached." },
+      { kind: "stop", sessionId: "s1" },
+    ]);
   });
 
   it("offer the full output only on a row whose result the runtime kept in a file", async () => {

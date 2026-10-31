@@ -312,6 +312,22 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
+    // The turn ended on its own, and its last completion, metered after it,
+    // crossed the budget: the run did reach it.
+    let finish = match finish {
+        Finish {
+            status: RunStatus::Completed,
+            ..
+        } if budget.exhausted(stats) => Finish::new(
+            RunStatus::BudgetExceeded,
+            Some(format!(
+                "The run budget of ${} was reached by the turn's last completion (spent ${:.4}); the turn had already ended with its answer.",
+                dollars(budget.limit_usd()),
+                state.spent_usd
+            )),
+        ),
+        finish => finish,
+    };
     let cost_incomplete = budget.cost_incomplete(stats);
     if cost_incomplete {
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
@@ -467,7 +483,14 @@ async fn drive<W: Write>(
         ));
     };
 
-    match start_backend(data_dir, &base_url, key.expose_str()).await {
+    // The `/v1` rail: the default `/router` rail streams no usage, and the
+    // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
+    // router's choice of the cheapest market is lost for this run.
+    let rail = settings::catalog_base_url_of(&base_url);
+    if rail != base_url {
+        eprintln!("This run uses the {rail} rail, which reports what each completion cost.");
+    }
+    match start_backend(data_dir, &rail, key.expose_str()).await {
         Ok(child) => {
             orphan::remember(&ctx.session.records.join(BACKEND_RECORD), child.id());
             ctx.session.backend = Some(child);
@@ -718,9 +741,9 @@ async fn drive<W: Write>(
                             }
                         }
                         steer(gateway, &runtime_session, crate::code::guard::WRAP_UP_STEER).await;
-                    } else if ctx.budget.unpriced(stats) {
+                    } else if let Some(message) = unenforceable(&ctx.budget, stats) {
                         ctx.out.emit(CodeEvent::Error {
-                            message: "The operator reported no price for a completion of this model, so the run budget cannot be enforced; the run stops.".into(),
+                            message: message.into(),
                             code: Some("budget_unenforceable".into()),
                             recoverable: false,
                         });
@@ -784,11 +807,7 @@ async fn drive<W: Write>(
                 "The run budget of ${} was reached (spent ${:.4}); {}",
                 dollars(ctx.budget.limit_usd()),
                 ctx.state.spent_usd,
-                if stop_deadline.is_some() {
-                    "the agent did not conclude in time and the turn was stopped."
-                } else {
-                    "the agent concluded with what is left to do."
-                }
+                wrap_up_outcome(stop_deadline.is_some(), remaining.is_some())
             )),
             remaining,
         },
@@ -907,7 +926,31 @@ async fn answer_request(
 /// many completions: past either (or once it was refused
 /// [`crate::code::guard::WRAP_UP_REFUSALS`] calls) the turn is stopped.
 const WRAP_UP_GRACE: Duration = Duration::from_secs(180);
-const WRAP_UP_COMPLETIONS: u64 = 3;
+const WRAP_UP_COMPLETIONS: u64 = crate::code::guard::WRAP_UP_COMPLETIONS as u64;
+
+/// Why the budget cannot be held, if it cannot: a completion came without
+/// the operator's price, or without any usage at all (a rail that streams
+/// none). Either stops the run at once.
+fn unenforceable(budget: &BudgetMeter, stats: cache_stats::CacheStats) -> Option<&'static str> {
+    if budget.unpriced(stats) {
+        Some("The operator reported no price for a completion of this model, so the run budget cannot be enforced; the run stops.")
+    } else if budget.unmetered(stats) {
+        Some("A completion came without its usage (the rail reports none), so the run budget cannot be enforced; the run stops.")
+    } else {
+        None
+    }
+}
+
+/// How a turn that reached the budget ended, for the run's reason.
+fn wrap_up_outcome(stopped: bool, concluded: bool) -> &'static str {
+    if stopped {
+        "the agent did not conclude in time and the turn was stopped."
+    } else if concluded {
+        "the agent concluded with what is left to do."
+    } else {
+        "the turn ended as the budget was reached."
+    }
+}
 
 /// A budget in dollars: cents, or more digits for a budget under a cent.
 fn dollars(value: f64) -> String {
@@ -1214,6 +1257,40 @@ mod tests {
         assert!(wrap_up_over(false, short, WRAP_UP_COMPLETIONS));
         assert!(wrap_up_over(false, WRAP_UP_GRACE, 0));
         assert!(wrap_up_over(true, short, 0));
+    }
+
+    #[test]
+    fn a_turn_that_reached_the_budget_says_how_it_ended() {
+        assert!(wrap_up_outcome(true, true).contains("did not conclude"));
+        assert!(wrap_up_outcome(false, true).contains("concluded with what is left"));
+        assert!(wrap_up_outcome(false, false).contains("turn ended as the budget"));
+    }
+
+    #[test]
+    fn a_completion_without_usage_or_price_stops_the_budget_at_once() {
+        use crate::carpe_diem::cache_stats::CacheStats;
+        let meter = BudgetMeter::new(1.0, 0.0, CacheStats::default());
+        let priced = CacheStats {
+            turns: 1,
+            priced_turns: 1,
+            prompt_tokens: 10,
+            ..CacheStats::default()
+        };
+        assert_eq!(unenforceable(&meter, priced), None);
+        let cut = CacheStats {
+            unmetered_streams: 1,
+            ..CacheStats::default()
+        };
+        assert!(unenforceable(&meter, cut)
+            .unwrap()
+            .contains("without its usage"));
+        let unpriced = CacheStats {
+            turns: 1,
+            ..CacheStats::default()
+        };
+        assert!(unenforceable(&meter, unpriced)
+            .unwrap()
+            .contains("no price"));
     }
 
     #[test]

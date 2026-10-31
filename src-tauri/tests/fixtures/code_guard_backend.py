@@ -18,6 +18,8 @@ Scenarios:
   completion, until a result says the budget is reached, then an answer
   saying what is left.
 - `budget-stubborn`: a new command each time, whatever it is told.
+- `no-usage`: a new command each time, and no usage on any completion,
+  as the operator's `/router` rail streams none.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -82,6 +84,10 @@ def answer(messages):
         if len(results) >= 12:
             return (*text("Out of steps."), 4000)
         return (*tools(call(0, "terminal", {"command": f"echo step {len(results) + 1}"})), 4000)
+    if name == "no-usage":
+        if len(results) >= 6:
+            return (*text("Six steps done."), 4000)
+        return (*tools(call(0, "terminal", {"command": f"echo step {len(results) + 1}"})), 4000)
     if name == "big-output":
         if results:
             return (*text("Five long outputs read."), 10)
@@ -139,11 +145,13 @@ class Backend(BaseHTTPRequestHandler):
         self.send_header("connection", "close")
         self.end_headers()
         now = int(time.time())
-        for chunk in (
+        chunks = [
             {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
-            {"choices": [], "usage": usage},
-        ):
+        ]
+        if scenario(messages) != "no-usage":
+            chunks.append({"choices": [], "usage": usage})
+        for chunk in chunks:
             chunk.update({"id": "x", "object": "chat.completion.chunk", "created": now,
                           "model": request.get("model")})
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())

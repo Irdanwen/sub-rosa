@@ -1,10 +1,10 @@
 //! The run's guards end to end (lot C1.6), free: `subrosa-code run` with its
 //! real runtime, jail and plugins, and a played model in place of the
 //! backend (`fixtures/code_guard_backend.py`), which reports a price on each
-//! completion the way Carpe Diem does. Five scenarios: an agent that stops
+//! completion the way Carpe Diem does. Six scenarios: an agent that stops
 //! repeating once refused, one that does not, an agent that concludes when
-//! the budget is reached, one that does not, and a turn whose results are
-//! too long for the model.
+//! the budget is reached, one that does not, a rail that reports no usage,
+//! and a turn whose results are too long for the model.
 //!
 //! Ignored by default: it needs the runtime the app installed in this build's
 //! data folder, which CI does not have. Run it with
@@ -140,6 +140,18 @@ fn the_guards_hold_end_to_end() {
         .of("turn.finished")
         .iter()
         .any(|e| e["status"] == "interrupted"));
+
+    // The rail streams no usage: the budget cannot be held, and the run
+    // says so and stops at once rather than run unmetered.
+    let unmetered = run("no-usage", "1", &work_dir("no-usage"));
+    assert_eq!(unmetered.code, 1);
+    assert!(unmetered.events.iter().any(|e| e["type"] == "error"
+        && e["code"] == "budget_unenforceable"
+        && e["message"].as_str().unwrap().contains("without its usage")));
+    assert!(
+        unmetered.of("tool.completed").len() < 6,
+        "the run went on unmetered"
+    );
 
     // Five long results in one turn: the runtime keeps the largest in a
     // file, and the run says where.

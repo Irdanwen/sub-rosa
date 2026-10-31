@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter as _};
 
-use super::{output, Driver, RunGuard, DEFAULT_APP_BUDGET_USD, MAX_BUDGET_USD};
+use super::{output, Driver, Metering, RunGuard, DEFAULT_APP_BUDGET_USD, MAX_BUDGET_USD};
 use crate::code::event::CodeEvent;
 use crate::code::runs;
 use crate::domain::types::AppError;
@@ -17,7 +17,10 @@ use crate::domain::types::AppError;
 pub const GUARD_EVENT: &str = "subrosa://code-guard";
 
 /// What the window hears: the chat, the run, its events since the last
-/// time, and where its budget stands.
+/// time, where its budget stands, and what the window must do with the
+/// turn: stop it (the agent went on repeating, or on calling tools after it
+/// was told to conclude), or steer it (the budget was just reached), as the
+/// CLI does through the same gateway calls.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuardNotice {
@@ -25,6 +28,30 @@ pub struct GuardNotice {
     pub run_id: String,
     pub events: Vec<CodeEvent>,
     pub status: GuardStatus,
+    pub stop: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steer: Option<String>,
+}
+
+/// The notice for what a guard has to say now, if anything.
+pub(crate) fn notice_of(session_id: &str, guard: &RunGuard) -> Option<GuardNotice> {
+    let events = guard.drain();
+    let stop = guard.take_stop();
+    if events.is_empty() && !stop {
+        return None;
+    }
+    let steer = events
+        .iter()
+        .any(|event| matches!(event, CodeEvent::BudgetReached { .. }))
+        .then(|| super::WRAP_UP_STEER.to_string());
+    Some(GuardNotice {
+        session_id: session_id.to_string(),
+        run_id: guard.run_id.clone(),
+        events,
+        status: status_of(guard),
+        stop,
+        steer,
+    })
 }
 
 /// Where a chat's run stands against its guards.
@@ -36,8 +63,8 @@ pub struct GuardStatus {
     pub spent_usd: f64,
     /// The budget is reached: the agent may call no tool.
     pub reached: bool,
-    /// The operator publishes no price for the run's model.
-    pub unpriced: bool,
+    /// How the spending is known: measured, estimated, or not at all.
+    pub metering: Metering,
     pub default_budget_usd: f64,
 }
 
@@ -47,7 +74,7 @@ fn status_of(guard: &RunGuard) -> GuardStatus {
         budget_usd: guard.budget_usd().unwrap_or(DEFAULT_APP_BUDGET_USD),
         spent_usd: super::round_usd(guard.spent_usd()),
         reached: guard.wrapping_up(),
-        unpriced: guard.unpriced(),
+        metering: guard.metering(),
         default_budget_usd: DEFAULT_APP_BUDGET_USD,
     }
 }
@@ -56,19 +83,13 @@ fn status_of(guard: &RunGuard) -> GuardStatus {
 fn listen(app: &AppHandle) {
     let app = app.clone();
     super::set_listener(move |session_id, guard| {
-        let events = guard.drain();
-        if events.is_empty() {
+        let Some(notice) = notice_of(session_id, guard) else {
             return;
-        }
-        let spent = events
+        };
+        let spent = notice
+            .events
             .iter()
             .any(|event| matches!(event, CodeEvent::Usage { .. }));
-        let notice = GuardNotice {
-            session_id: session_id.to_string(),
-            run_id: guard.run_id.clone(),
-            events,
-            status: status_of(guard),
-        };
         let _ = app.emit(GUARD_EVENT, notice);
         if spent {
             let app = app.clone();
@@ -132,7 +153,7 @@ async fn stored_status(app: &AppHandle, session_id: &str) -> Result<GuardStatus,
         reached: run
             .as_ref()
             .is_some_and(|run| run.spent_usd >= run.budget_usd.unwrap_or(DEFAULT_APP_BUDGET_USD)),
-        unpriced: false,
+        metering: Metering::Measured,
         default_budget_usd: DEFAULT_APP_BUDGET_USD,
     })
 }
@@ -176,17 +197,8 @@ pub async fn code_run_set_budget(
     if let Some(guard) = super::guard_for(&request.session_id).filter(|g| g.run_id == run.id) {
         guard.set_budget(budget);
         // What changed (a budget reached at once) is said to the window.
-        let events = guard.drain();
-        if !events.is_empty() {
-            let _ = app.emit(
-                GUARD_EVENT,
-                GuardNotice {
-                    session_id: request.session_id.clone(),
-                    run_id: guard.run_id.clone(),
-                    events,
-                    status: status_of(&guard),
-                },
-            );
+        if let Some(notice) = notice_of(&request.session_id, &guard) {
+            let _ = app.emit(GUARD_EVENT, notice);
         }
         return Ok(status_of(&guard));
     }
@@ -203,14 +215,17 @@ pub struct CodeFullOutputRequest {
 /// when it kept none (or it was cleaned away since).
 #[tauri::command]
 pub async fn code_full_output(
+    app: AppHandle,
     request: CodeFullOutputRequest,
 ) -> Result<Option<output::FullOutput>, AppError> {
     if request.tool_call_id.trim().is_empty() {
         return Err(AppError::new("code_output_invalid", "Name a tool call."));
     }
     let id = request.tool_call_id;
+    let home = crate::hermes_bridge::resolve_june_hermes_home(&app)?;
     tokio::task::spawn_blocking(move || {
-        output::read_full_output(&output::runtime_temp_dir(), &id, output::MAX_SHOWN_BYTES)
+        let dir = output::runtime_temp_dir(&home);
+        output::read_full_output(&dir, &id, output::MAX_SHOWN_BYTES)
     })
     .await
     .map_err(|error| AppError::new("code_output_failed", error.to_string()))

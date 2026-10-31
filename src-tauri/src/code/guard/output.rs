@@ -65,12 +65,38 @@ pub fn result_file_name(tool_call_id: &str) -> String {
     format!("{stem}.txt")
 }
 
-/// The runtime's temporary folder: this process's, which the runtime
-/// inherits (the app sets no other), resolved.
+/// The runtime's temporary folder, where it keeps outputs: on Windows
+/// `HERMES_HOME/cache/terminal` (`LocalEnvironment.get_temp_dir`), elsewhere
+/// this process's `$TMPDIR`, which the runtime inherits (the app sets no
+/// other), resolved.
 #[must_use]
-pub fn runtime_temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir();
-    dir.canonicalize().unwrap_or(dir)
+pub fn runtime_temp_dir(hermes_home: &Path) -> PathBuf {
+    temp_dir_for(cfg!(windows), hermes_home, std::env::temp_dir())
+}
+
+fn temp_dir_for(windows: bool, hermes_home: &Path, temp: PathBuf) -> PathBuf {
+    if windows {
+        return hermes_home.join("cache").join("terminal");
+    }
+    temp.canonicalize().unwrap_or(temp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_is_where_the_runtime_keeps_outputs_on_each_system() {
+        let home = Path::new("/h/home");
+        assert_eq!(
+            temp_dir_for(true, home, PathBuf::from("/t")),
+            PathBuf::from("/h/home/cache/terminal")
+        );
+        assert_eq!(
+            temp_dir_for(false, home, PathBuf::from("/no/such/tmp")),
+            PathBuf::from("/no/such/tmp")
+        );
+    }
 }
 
 /// Where the runtime keeps `tool_call_id`'s output.

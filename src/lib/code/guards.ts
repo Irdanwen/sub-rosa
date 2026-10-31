@@ -20,23 +20,69 @@ export type RunGuardStatus = {
   spentUsd: number;
   /** The budget is reached: the assistant may call no tool. */
   reached: boolean;
-  /** The operator publishes no price for the run's model. */
-  unpriced: boolean;
+  /** How the spending is known (`Metering` in Rust). */
+  metering: RunMetering;
   defaultBudgetUsd: number;
 };
+
+/** `measured`: from the usage each completion reported. `estimated`: the
+ * rail reports no usage, so the tokens come from the characters.
+ * `unmetered` and `unpriced`: the budget is not applied. `pricesUnavailable`:
+ * the price table cannot be read, completions wait for it. */
+export type RunMetering = "measured" | "estimated" | "unmetered" | "unpriced" | "pricesUnavailable";
 
 type GuardNotice = {
   sessionId: string;
   runId: string;
   events: CodeEvent[];
   status: RunGuardStatus;
+  /** Stop the turn: the assistant went on after it was refused. */
+  stop?: boolean;
+  /** Tell the turn this (the budget was just reached). */
+  steer?: string;
 };
+
+/** What the run's guards ask of the chat's turn, done by whoever holds the
+ * session's gateway (`use-session-commands`): the same stop and steer the
+ * code CLI sends. */
+export type RunGuardAction =
+  | { kind: "stop"; sessionId: string }
+  | { kind: "steer"; sessionId: string; text: string };
+
+const actionListeners = new Set<(action: RunGuardAction) => void>();
+
+/** Listens to what the guards ask; returns the unsubscribe. */
+export function onRunGuardAction(listener: (action: RunGuardAction) => void): () => void {
+  actionListeners.add(listener);
+  return () => {
+    actionListeners.delete(listener);
+  };
+}
+
+/** Passes on what a guard's notice asks of the turn. */
+export function actOnNotice(notice: { sessionId: string; stop?: boolean; steer?: string }): void {
+  const actions: RunGuardAction[] = [];
+  if (notice.steer)
+    actions.push({ kind: "steer", sessionId: notice.sessionId, text: notice.steer });
+  if (notice.stop) actions.push({ kind: "stop", sessionId: notice.sessionId });
+  for (const action of actions) for (const listener of actionListeners) listener(action);
+}
 
 /** What the person is shown, newest last. */
 export type RunGuardCard =
   | { kind: "loop"; tool: string; count: number; engine: boolean; stopped: boolean }
   | { kind: "budget"; spentUsd: number; budgetUsd: number }
-  | { kind: "unpriced" };
+  | { kind: "unpriced" }
+  | { kind: "unmetered" }
+  | { kind: "estimated" }
+  | { kind: "pricesUnavailable" };
+
+const ERROR_CARDS: Record<string, RunGuardCard> = {
+  budget_unenforceable: { kind: "unpriced" },
+  budget_unmetered: { kind: "unmetered" },
+  budget_estimated: { kind: "estimated" },
+  prices_unavailable: { kind: "pricesUnavailable" },
+};
 
 export function codeRunGuard(sessionId: string): Promise<RunGuardStatus> {
   return invoke<RunGuardStatus>("code_run_guard", { request: { sessionId } });
@@ -60,8 +106,8 @@ export function cardsOf(events: CodeEvent[]): RunGuardCard[] {
       });
     } else if (event.type === "budget.reached") {
       cards.push({ kind: "budget", spentUsd: event.cost_usd, budgetUsd: event.budget_usd });
-    } else if (event.type === "error" && event.code === "budget_unenforceable") {
-      cards.push({ kind: "unpriced" });
+    } else if (event.type === "error" && event.code && ERROR_CARDS[event.code]) {
+      cards.push(ERROR_CARDS[event.code]);
     }
   }
   return cards;
@@ -91,6 +137,7 @@ export function useRunGuard(sessionId: string | null | undefined, active: boolea
       if (event.payload.sessionId !== sessionId) return;
       setStatus(event.payload.status);
       noteKeptOutputs(event.payload.events);
+      actOnNotice(event.payload);
       const next = cardsOf(event.payload.events);
       if (next.length) setCards((current) => [...current, ...next].slice(-3));
     })

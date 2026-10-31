@@ -40,7 +40,9 @@ fn the_third_identical_call_in_a_row_is_refused_and_said_once() {
     let Verdict::Block(message) = &third else {
         panic!("the third identical call ran");
     };
-    assert!(message.contains("call number 3 in a row to terminal"));
+    assert!(message.contains("this exact call to terminal came 3 times in a row"));
+    // An agent polling for a change is told to space its checks out.
+    assert!(message.contains("space the checks out"));
     assert_eq!(
         guard.drain(),
         vec![CodeEvent::LoopDetected {
@@ -241,10 +243,11 @@ fn an_app_run_counts_its_completions_and_stops_tools_at_its_budget() {
         cached: 0,
     };
     // 0.06 + 0.05 = 0.11 a completion.
-    guard.record_usage(tokens, Some(&kimi()));
+    let table = kimi_table();
+    guard.record_completion(completion("kimi-k2-7-code", tokens, false), Some(&table));
     assert!(!guard.wrapping_up());
     assert!((guard.spent_usd() - 0.21).abs() < 1e-9);
-    guard.record_usage(tokens, Some(&kimi()));
+    guard.record_completion(completion("kimi-k2-7-code", tokens, false), Some(&table));
     assert!(guard.wrapping_up());
     let events = guard.drain();
     assert!(
@@ -276,6 +279,18 @@ fn an_app_run_counts_its_completions_and_stops_tools_at_its_budget() {
     ));
 }
 
+fn kimi_table() -> Table {
+    HashMap::from([("kimi-k2-7-code".to_string(), kimi())])
+}
+
+fn completion(model: &str, tokens: Tokens, estimated: bool) -> Completion {
+    Completion {
+        model: model.into(),
+        tokens,
+        estimated,
+    }
+}
+
 #[test]
 fn a_model_without_a_price_is_said_once_and_never_stops_the_run() {
     let guard = RunGuard::new("run_free", Driver::App, Some(0.01), 0.0);
@@ -284,14 +299,133 @@ fn a_model_without_a_price_is_said_once_and_never_stops_the_run() {
         completion: 10_000_000,
         cached: 0,
     };
-    guard.record_usage(tokens, None);
-    guard.record_usage(tokens, None);
+    let table = kimi_table();
+    guard.record_completion(completion("free-model", tokens, false), Some(&table));
+    guard.record_completion(completion("free-model", tokens, false), Some(&table));
     assert!(guard.unpriced());
+    assert_eq!(guard.metering(), Metering::Unpriced);
     assert!(!guard.wrapping_up());
     assert!(matches!(
         guard.drain().as_slice(),
         [CodeEvent::Error { code: Some(code), recoverable: true, .. }] if code == "budget_unenforceable"
     ));
+}
+
+/// The price table could not be read: that is not a model without a price.
+/// The completion waits, is said once, and is counted when the table is
+/// back, with what came after.
+#[test]
+fn completions_wait_for_prices_that_cannot_be_read_and_count_when_they_are_back() {
+    let guard = RunGuard::new("run_wait_prices", Driver::App, Some(0.2), 0.0);
+    let tokens = Tokens {
+        prompt: 100_000,
+        completion: 20_000,
+        cached: 0,
+    };
+    guard.record_completion(completion("kimi-k2-7-code", tokens, false), None);
+    guard.record_completion(completion("kimi-k2-7-code", tokens, false), None);
+    assert_eq!(guard.metering(), Metering::PricesUnavailable);
+    assert!(!guard.unpriced());
+    assert_eq!(guard.spent_usd(), 0.0);
+    assert!(matches!(
+        guard.drain().as_slice(),
+        [CodeEvent::Error { code: Some(code), .. }] if code == "prices_unavailable"
+    ));
+    // Back: the two that waited and this one, 0.11 each.
+    guard.record_completion(
+        completion("kimi-k2-7-code", tokens, false),
+        Some(&kimi_table()),
+    );
+    assert!((guard.spent_usd() - 0.33).abs() < 1e-9);
+    assert_eq!(guard.metering(), Metering::Measured);
+    assert!(guard.wrapping_up());
+    // A failed read is retried, but not at once.
+    let now = std::time::Instant::now();
+    assert!(super::may_retry(None, now));
+    assert!(!super::may_retry(Some(now), now));
+    assert!(super::may_retry(Some(now), now + TABLE_RETRY));
+}
+
+/// The `/router` rail streams no usage: a completion is estimated from its
+/// characters, said once and marked, and the budget holds on the estimate;
+/// with no estimate at all, the run says the budget is not held.
+#[test]
+fn a_rail_without_usage_is_estimated_or_said_unmetered_never_shown_as_billed() {
+    let guard = RunGuard::new("run_estimate", Driver::App, Some(0.1), 0.0);
+    let tokens = Tokens {
+        prompt: 100_000,
+        completion: 20_000,
+        cached: 0,
+    };
+    guard.record_completion(
+        completion("kimi-k2-7-code", tokens, true),
+        Some(&kimi_table()),
+    );
+    assert_eq!(guard.metering(), Metering::Estimated);
+    assert!(guard.wrapping_up());
+    let events = guard.drain();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                CodeEvent::Error { code: Some(code), .. },
+                CodeEvent::Usage { estimated: true, .. },
+                CodeEvent::BudgetReached { .. },
+            ] if code == "budget_estimated"
+        ),
+        "{events:?}"
+    );
+    let none = RunGuard::new("run_unmetered", Driver::App, Some(0.1), 0.0);
+    none.record_unmetered();
+    none.record_unmetered();
+    assert_eq!(none.metering(), Metering::Unmetered);
+    assert!(!none.wrapping_up());
+    assert!(matches!(
+        none.drain().as_slice(),
+        [CodeEvent::Error { code: Some(code), .. }] if code == "budget_unmetered"
+    ));
+}
+
+/// Told to conclude, the agent goes on answering with completions: the
+/// third one asks the driver to stop the turn, as the CLI does.
+#[test]
+fn completions_after_the_wrap_up_stop_the_turn() {
+    let guard = RunGuard::new("run_wrap", Driver::App, Some(0.01), 0.0);
+    guard.reach_budget(0.011);
+    let tokens = Tokens {
+        prompt: 10,
+        completion: 1,
+        cached: 0,
+    };
+    for _ in 1..WRAP_UP_COMPLETIONS {
+        guard.record_completion(
+            completion("kimi-k2-7-code", tokens, false),
+            Some(&kimi_table()),
+        );
+        assert!(!guard.take_stop());
+    }
+    guard.record_unmetered();
+    assert!(guard.take_stop());
+}
+
+/// What the window hears: the stop, and the steer when the budget was just
+/// reached, besides the events.
+#[test]
+fn the_window_is_told_to_stop_or_steer_the_turn() {
+    let guard = RunGuard::new("run_notice", Driver::App, Some(0.01), 0.0);
+    assert!(super::commands::notice_of("s", &guard).is_none());
+    guard.reach_budget(0.02);
+    let notice = super::commands::notice_of("s", &guard).unwrap();
+    assert_eq!(notice.steer.as_deref(), Some(WRAP_UP_STEER));
+    assert!(!notice.stop);
+    for index in 0..WRAP_UP_REFUSALS {
+        let id = format!("c{index}");
+        let _ = guard.check(&call("s", "t", &id, "terminal", &id));
+    }
+    let notice = super::commands::notice_of("s", &guard).unwrap();
+    assert!(notice.stop);
+    assert!(notice.steer.is_none());
+    assert!(notice.events.is_empty());
 }
 
 #[test]
@@ -544,7 +678,7 @@ print(json.dumps(out))
     assert!(answers[2]["message"]
         .as_str()
         .unwrap()
-        .contains("in a row to terminal"));
+        .contains("came 3 times in a row"));
     assert_eq!(answers[3], serde_json::Value::Null);
     let events = guard.drain();
     assert!(
@@ -589,8 +723,12 @@ print(json.dumps(out))
     );
 }
 
-/// The pinned runtime, when it is installed here (not on CI): its Python.
-fn pinned_runtime_python() -> Option<PathBuf> {
+/// The pinned runtime's guard files copied unchanged (MIT, see its LICENSE
+/// and MANIFEST), so these tests run where the runtime is not installed.
+const VENDORED: &str = "tests/fixtures/hermes-guards";
+
+/// The installed pinned runtime, if there is one here: its source folder.
+fn installed_runtime() -> Option<PathBuf> {
     let runtime = std::env::var_os("SUBROSA_HERMES_RUNTIME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -599,69 +737,174 @@ fn pinned_runtime_python() -> Option<PathBuf> {
                     .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime")
             })
         })?;
-    let python = runtime.join("hermes-agent/venv/bin/python3");
-    if python.exists() {
-        Some(python)
-    } else {
-        eprintln!("no pinned runtime at {}: skipped", runtime.display());
-        None
-    }
+    let source = runtime.join("hermes-agent");
+    source.join("venv/bin/python3").exists().then_some(source)
 }
 
-/// The runtime reads the block the app renders as hard stops at the third
-/// identical call; its own config parser, not ours, says so.
-#[test]
-fn the_runtime_reads_its_loop_guardrails_as_switched_on() {
-    let Some(python) = pinned_runtime_python() else {
-        return;
-    };
-    let source = python.parent().unwrap().parent().unwrap().parent().unwrap();
-    let script = r#"
-import json, sys, yaml
-from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
-data = yaml.safe_load(sys.argv[1])
-config = ToolCallGuardrailConfig.from_mapping(data['tool_loop_guardrails'])
-c = ToolCallGuardrailController(config)
-fails = []
-for i in range(3):
-    d = c.before_call('terminal', {'command': 'false'})
-    fails.append(d.action)
-    if d.action == 'allow':
-        c.after_call('terminal', {'command': 'false'}, '{"exit_code": 1}', failed=True)
-print(json.dumps({'hard': config.hard_stop_enabled, 'exact': config.exact_failure_block_after,
-  'same': config.same_tool_failure_halt_after, 'idem': config.no_progress_block_after, 'actions': fails}))
+/// Where the runtime's files come from, with the Python to run them: the
+/// installed runtime and the vendored copy with its own Python when it is
+/// here, else the vendored copy with `python3`, which CI must have (a
+/// missing one fails there, never skips).
+fn runtime_sources() -> Vec<(PathBuf, PathBuf)> {
+    let vendored = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(VENDORED);
+    if let Some(installed) = installed_runtime() {
+        let python = installed.join("venv/bin/python3");
+        return vec![(installed, python.clone()), (vendored, python)];
+    }
+    if crate::test_python::python3_available("the run guards' runtime tests") {
+        return vec![(vendored, PathBuf::from("python3"))];
+    }
+    Vec::new()
+}
+
+/// Runs `script` with the runtime's files importable; `utils` (which pulls
+/// in YAML) is stood in by its one function the guardrails use when the
+/// source is the vendored copy.
+fn run_in_runtime(source: &Path, python: &Path, script: &str, args: &[&str]) -> serde_json::Value {
+    let prelude = r#"
+import json, sys, types
+try:
+    import utils
+except Exception:
+    def safe_json_loads(text, default=None):
+        try:
+            return json.loads(text)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return default
+    utils = types.ModuleType('utils')
+    utils.safe_json_loads = safe_json_loads
+    sys.modules['utils'] = utils
 "#;
-    let output = Command::new(&python)
+    let output = Command::new(python)
+        .arg("-I")
         .arg("-c")
-        .arg(script)
-        .arg(CONFIG_BLOCK)
+        .arg(format!(
+            "import sys; sys.path.insert(0, '.')\n{prelude}\n{script}"
+        ))
+        .args(args)
         .current_dir(source)
         .output()
         .unwrap();
     assert!(
         output.status.success(),
-        "{}",
+        "{}: {}",
+        source.display(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let read: serde_json::Value = serde_json::from_slice(output.stdout.trim_ascii()).unwrap();
-    assert_eq!(
-        read,
-        serde_json::json!({"hard": true, "exact": 2, "same": 8, "idem": 2, "actions": ["allow", "allow", "block"]})
-    );
+    serde_json::from_slice(output.stdout.trim_ascii()).unwrap()
+}
+
+/// The vendored files are the pinned runtime's, byte for byte: their
+/// manifest says so, and an installed runtime agrees.
+#[test]
+fn the_vendored_runtime_files_are_the_pinned_ones() {
+    use sha2::Digest as _;
+    let vendored = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(VENDORED);
+    let manifest = std::fs::read_to_string(vendored.join("MANIFEST.txt")).unwrap();
+    let mut files = 0;
+    for line in manifest.lines().filter(|line| !line.starts_with('#')) {
+        let (hash, path) = line.split_once("  ").unwrap();
+        let bytes = std::fs::read(vendored.join(path)).unwrap();
+        let hex: String = sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex, hash, "{path}");
+        if let Some(installed) = installed_runtime() {
+            assert_eq!(
+                std::fs::read(installed.join(path)).unwrap(),
+                bytes,
+                "{path}"
+            );
+        }
+        files += 1;
+    }
+    assert_eq!(files, 4);
+}
+
+/// The runtime's loop guardrails as the app renders them: its own values,
+/// hard stops off. Read by its own parser, they let "run the tests, fix,
+/// run the tests" go on past a third failing run (its counts run over the
+/// turn and are reset only by a success of the same call), and an ordinary
+/// chat read the same page three times; the app's own rule, which counts
+/// identical calls in a row, lets them through too.
+#[test]
+fn the_runtime_keeps_its_hard_stops_off_and_test_fix_test_runs() {
+    let config: serde_json::Value = serde_yaml::from_str(CONFIG_BLOCK).unwrap();
+    let config = config["tool_loop_guardrails"].to_string();
+    let script = r#"
+from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
+config = ToolCallGuardrailConfig.from_mapping(json.loads(sys.argv[1]))
+def play(calls):
+    c = ToolCallGuardrailController(config)
+    actions = []
+    for name, args, result in calls:
+        d = c.before_call(name, args)
+        actions.append(d.action)
+        if not d.allows_execution:
+            break
+        c.after_call(name, args, result)
+    return actions, c.halt_decision is not None
+fail = json.dumps({"output": "1 failed", "exit_code": 1})
+ok = json.dumps({"success": True})
+tdd = [("terminal", {"command": "pytest"}, fail), ("patch", {"path": "a.py", "old": "x", "new": "y"}, ok),
+       ("terminal", {"command": "pytest"}, fail), ("patch", {"path": "a.py", "old": "y", "new": "z"}, ok),
+       ("terminal", {"command": "pytest"}, fail), ("patch", {"path": "a.py", "old": "z", "new": "w"}, ok),
+       ("terminal", {"command": "pytest"}, ok)]
+search = [("web_search", {"query": "météo Lausanne"}, json.dumps({"results": ["a"]}))] * 3
+extract = [("web_extract", {"urls": ["https://x"]}, json.dumps({"error": "timeout"}))] * 3
+print(json.dumps({"hard": config.hard_stop_enabled, "exact": config.exact_failure_block_after,
+  "same": config.same_tool_failure_halt_after, "idem": config.no_progress_block_after,
+  "tdd": play(tdd), "search": play(search), "extract": play(extract)}))
+"#;
+    let sources = runtime_sources();
+    for (source, python) in &sources {
+        let read = run_in_runtime(source, python, script, &[&config]);
+        let allowed = |n: usize| serde_json::json!([vec!["allow"; n], false]);
+        assert_eq!(read["hard"], false, "{}", source.display());
+        assert_eq!(
+            (
+                read["exact"].clone(),
+                read["same"].clone(),
+                read["idem"].clone()
+            ),
+            (5.into(), 8.into(), 5.into())
+        );
+        assert_eq!(read["tdd"], allowed(7), "{}", source.display());
+        assert_eq!(read["search"], allowed(3));
+        assert_eq!(read["extract"], allowed(3));
+    }
+    // The app's rule on the same test, fix, test cycle: nothing in a row.
+    let guard = RunGuard::new("run_tdd", Driver::Cli, None, 0.0);
+    for (index, (tool, signature)) in [
+        "pytest", "patch-1", "pytest", "patch-2", "pytest", "patch-3", "pytest",
+    ]
+    .iter()
+    .map(|s| {
+        if s.starts_with("patch") {
+            ("patch", *s)
+        } else {
+            ("terminal", *s)
+        }
+    })
+    .enumerate()
+    {
+        let id = format!("c{index}");
+        assert_eq!(
+            guard.check(&call("s", "t", &id, tool, signature)),
+            Verdict::Allow
+        );
+    }
 }
 
 /// The stand-in the runtime writes for a kept result, made by its own code,
 /// is what the plugin finds: the call, the path and the length.
 #[test]
 fn the_plugin_reads_the_runtimes_own_stand_in() {
-    let Some(python) = pinned_runtime_python() else {
-        return;
-    };
-    let source = python.parent().unwrap().parent().unwrap().parent().unwrap();
     let (_dir, home) = plugin_home();
     let guards = home.join("plugins/subrosa_code/guards.py");
     let script = r#"
-import importlib.util, json, sys
+import importlib.util
 from tools.tool_result_storage import _build_persisted_message, generate_preview
 spec = importlib.util.spec_from_file_location('g', sys.argv[1])
 g = importlib.util.module_from_spec(spec)
@@ -674,11 +917,50 @@ found = g.kept_outputs([{'role': 'tool', 'tool_call_id': 'call_7', 'content': st
                         {'role': 'assistant', 'content': stub}])
 print(json.dumps(found))
 "#;
-    let output = Command::new(&python)
+    let guards = guards.to_string_lossy().into_owned();
+    for (source, python) in runtime_sources() {
+        let found = run_in_runtime(&source, &python, script, &[&guards]);
+        assert_eq!(
+            found,
+            serde_json::json!([[
+                "call_7",
+                "/var/folders/a b/T/hermes-results/call_7.txt",
+                184_220
+            ]])
+        );
+    }
+}
+
+/// What the plugin reports of a completion: its usage when it came with
+/// one; without (the `/router` rail), an estimate from characters, four to
+/// a token, marked as not metered. Arguments that are not a mapping are
+/// compared by their value.
+#[test]
+fn the_plugin_estimates_a_completion_without_usage_and_says_so() {
+    if !crate::test_python::python3_available("the guards plugin's test") {
+        return;
+    }
+    let (_dir, home) = plugin_home();
+    let guards = home.join("plugins/subrosa_code/guards.py");
+    let script = r#"
+import importlib.util, json, sys, types
+spec = importlib.util.spec_from_file_location('g', sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+call = types.SimpleNamespace(function=types.SimpleNamespace(arguments='x' * 40))
+message = types.SimpleNamespace(tool_calls=[call, {'function': {'arguments': 'y' * 20}}])
+print(json.dumps({
+  'none': g.usage_report('m', None, 4000, g._answer_chars(message, 340)),
+  'empty': g.usage_report('m', {'prompt_tokens': 0, 'output_tokens': 0}, 41, 3),
+  'real': g.usage_report('m', {'prompt_tokens': 5, 'output_tokens': 2, 'cache_read_tokens': 1}, 4000, 400),
+  'by_value': [g.signature('t', 'abc') != g.signature('t', 'abd'), g.signature('t', 'abc') != g.signature('t', {}),
+               g.signature('t', {'a': 1, 'b': 2}) == g.signature('t', {'b': 2, 'a': 1})],
+}))
+"#;
+    let output = Command::new("python3")
         .arg("-c")
         .arg(script)
         .arg(&guards)
-        .current_dir(source)
         .output()
         .unwrap();
     assert!(
@@ -686,13 +968,39 @@ print(json.dumps(found))
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let found: serde_json::Value = serde_json::from_slice(output.stdout.trim_ascii()).unwrap();
+    let read: serde_json::Value = serde_json::from_slice(output.stdout.trim_ascii()).unwrap();
     assert_eq!(
-        found,
-        serde_json::json!([[
-            "call_7",
-            "/var/folders/a b/T/hermes-results/call_7.txt",
-            184_220
-        ]])
+        read["none"],
+        serde_json::json!({"model": "m", "metered": false, "prompt_tokens": 1000, "output_tokens": 100, "cache_read_tokens": 0})
     );
+    assert_eq!(read["empty"]["metered"], false);
+    assert_eq!(read["empty"]["prompt_tokens"], 10);
+    assert_eq!(
+        read["real"],
+        serde_json::json!({"model": "m", "metered": true, "prompt_tokens": 5, "output_tokens": 2, "cache_read_tokens": 1})
+    );
+    assert_eq!(read["by_value"], serde_json::json!([true, true, true]));
+}
+
+/// Through the service, as the plugin reports a completion without usage:
+/// with its estimate, the run's spending is estimated; without, the budget
+/// is said not applied.
+#[test]
+fn a_completion_without_usage_reaches_an_app_run_as_estimated_or_unmetered() {
+    let service = crate::code::service::ensure_started().unwrap();
+    set_price_table(kimi_table());
+    let guard = Arc::new(RunGuard::new("run_app_router", Driver::App, Some(2.0), 0.0));
+    register("session-guard-router", guard.clone());
+    let estimated = r#"{"session_id":"session-guard-router","model":"kimi-k2-7-code","metered":false,"prompt_tokens":3000,"output_tokens":100}"#;
+    post(service.port, &service.token, "/guard/usage", estimated);
+    assert_eq!(guard.metering(), Metering::Estimated);
+    assert!(guard.spent_usd() > 0.0);
+    let blind = Arc::new(RunGuard::new("run_app_blind", Driver::App, Some(2.0), 0.0));
+    register("session-guard-blind", blind.clone());
+    let none = r#"{"session_id":"session-guard-blind","model":"kimi-k2-7-code","metered":false}"#;
+    post(service.port, &service.token, "/guard/usage", none);
+    assert_eq!(blind.metering(), Metering::Unmetered);
+    assert_eq!(blind.spent_usd(), 0.0);
+    unregister("session-guard-router");
+    unregister("session-guard-blind");
 }
