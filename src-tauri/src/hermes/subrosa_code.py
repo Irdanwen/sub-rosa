@@ -1120,13 +1120,23 @@ _OPERATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 _PERSON_REFUSED = re.compile(r"denied by user|User denied")
 
 
+# A here-document's start (`<<EOF`, `<<-'EOF'`): its body is text.
+_HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+
+
 def _command_lines(command: str) -> list:
     """The lines of a shell command, split on the new lines that stand
-    outside quotes (shlex would read them as spaces)."""
+    outside quotes (shlex would read them as spaces); a line ending in `\\`
+    goes on with the next, and the body of a here-document is not a command
+    line."""
     lines, current, quote, escaped = [], [], "", False
     for char in command or "":
         if escaped:
             escaped = False
+            if char == "\n":
+                # A continuation: the backslash and the new line vanish.
+                current.pop()
+                continue
         elif char == "\\" and quote != "'":
             escaped = True
         elif quote:
@@ -1140,7 +1150,18 @@ def _command_lines(command: str) -> list:
             continue
         current.append(char)
     lines.append("".join(current))
-    return lines
+    commands, delimiter = [], None
+    for line in lines:
+        if delimiter is not None:
+            ending = line.lstrip("\t") if delimiter[0] else line
+            if ending.strip() == delimiter[1]:
+                delimiter = None
+            continue
+        commands.append(line)
+        heredoc = _HEREDOC.search(line)
+        if heredoc:
+            delimiter = (heredoc.group(1) == "-", heredoc.group(3))
+    return commands
 
 
 def _segments(command: str) -> list:

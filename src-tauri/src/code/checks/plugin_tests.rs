@@ -262,8 +262,6 @@ fn an_edit_never_reformats_a_file_that_was_not_formatted() {
     wrapper(&bin, "ruff", &format!("exec \"{}\" \"$@\"", ruff.display()));
     let path = path_with(&bin);
     toy.write("pyproject.toml", "[tool.ruff]\nline-length = 100\n");
-    toy.write("messy.py", "x=1\ny  =  2\n");
-    toy.write("clean.py", "x = 1\n");
     let script = format!(
         "{WRITE_TOOL}\
          out = {{}}\n\
@@ -272,8 +270,20 @@ fn an_edit_never_reformats_a_file_that_was_not_formatted() {
          out['new'] = write('new.py', 'a=[1,2]\\n', 'c3')\n\
          print(json.dumps(out))\n"
     );
-    let out: serde_json::Value =
-        serde_json::from_str(toy.python(&script, Some(&path)).trim()).unwrap();
+    // The real ruff, twice per edited file, within the 5 s budget: under a
+    // loaded machine (the whole suite in parallel) a run can time out, which
+    // is the budget working, not what this test is about. A timed-out
+    // attempt is run again from the same files, a few times at most.
+    let mut out = serde_json::Value::Null;
+    for _ in 0..3 {
+        toy.write("messy.py", "x=1\ny  =  2\n");
+        toy.write("clean.py", "x = 1\n");
+        let _ = std::fs::remove_file(toy.folder.join("new.py"));
+        out = serde_json::from_str(toy.python(&script, Some(&path)).trim()).unwrap();
+        if !out.to_string().contains("longer than") {
+            break;
+        }
+    }
     assert_eq!(
         std::fs::read_to_string(toy.folder.join("messy.py")).unwrap(),
         "x=1\ny  =  2\nz=3\n",
@@ -974,7 +984,8 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
          outcome('r3', 'guardrail_block', 'denied by user')\n\
          ask('script:lint', 'r4')\n\
          plugin._checks_outcome(tool_name=TOOL, tool_call_id='r4', session_id=SESSION, status='success')\n\
-         out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'CI=1 npm run test', 'bun test', 'cd . && yarn run test -- --watch', 'echo start\\nnpm test']]\n\
+         out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'CI=1 npm run test', 'bun test', 'cd . && yarn run test -- --watch', 'echo start\\nnpm test', 'npm \\\\\\ntest']]\n\
+         out['heredoc'] = term('cat <<EOF\\nnpm test\\nEOF')\n\
          out['from_parent'] = term('cd ' + FOLDER.name + ' && pnpm run test', task='in-parent')\n\
          out['in_sub'] = term('pnpm run test', task='in-sub')\n\
          plugin._asked['r9'] = {'session': SESSION, 'argv': ['pnpm', 'run', 'lint'], 'folder': ''}\n\
@@ -1004,6 +1015,8 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
     // The terminal's own folder, kept by the runtime between calls.
     assert_eq!(out["from_parent"]["action"], "block", "{out}");
     assert!(out["in_sub"].is_null(), "{out}");
+    // A here-document's body is text, not a command.
+    assert!(out["heredoc"].is_null(), "{out}");
     // A refusal with no folder to tie it to is not kept.
     assert!(out["no_folder"].is_null(), "{out}");
     assert_eq!(out["child"]["action"], "block", "a delegated child: {out}");

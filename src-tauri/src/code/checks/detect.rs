@@ -114,6 +114,10 @@ pub struct Origin {
     /// defined elsewhere): the person is told.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// The target has several rules and the recipe Make runs is marked with
+    /// `> ` in `body`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub marked: bool,
 }
 
 fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
@@ -123,11 +127,12 @@ fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
         detail: detail.to_string(),
         body: String::new(),
         partial: false,
+        marked: false,
     }
 }
 
 /// The most of a Make target's recipe shown on its approval.
-const RECIPE_LINES: usize = 8;
+const RECIPE_LINES: usize = 12;
 const RECIPE_CHARS: usize = 600;
 
 /// Everything detection found at a folder's root.
@@ -233,10 +238,11 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
                     *kind,
                     vec!["make".into(), (*target).into()],
                     (format!("{name} target `{target}`"), {
-                        let (body, partial) = make_recipe(&text, target);
+                        let (body, partial, marked) = make_recipe(&text, target);
                         Origin {
                             body,
                             partial,
+                            marked,
                             ..origin("make_target", target, name)
                         }
                     }),
@@ -394,31 +400,154 @@ fn inside(root: &Path, name: &str) -> Option<PathBuf> {
     Some(root.join(name))
 }
 
-/// The whole Makefile, then each file it includes (`include`, `-include`,
-/// `sinclude`) that is a plain name inside the root, in order.
+/// The whole Makefile, then each file it includes or loads, in order:
+/// directive lines joined across `\` continuations, `$(wildcard ...)` and
+/// plain `*`/`?` patterns resolved in the folder (one level of directory in
+/// the pattern), plain names read inside the root. A name that cannot be
+/// resolved (another variable, a function) makes the fingerprint cover every
+/// `*.mk` file at the root and in its folders one level down, since Make
+/// could read any of them.
 fn makefile_definition(root: &Path, makefile: &str) -> String {
     let mut text = makefile.to_string();
     let mut read = 0;
-    for line in makefile.lines() {
+    let mut unresolved = false;
+    for line in joined_lines(makefile) {
         let Some(rest) =
-            make_directive(line, &["include", "-include", "sinclude", "load", "-load"])
+            make_directive(&line, &["include", "-include", "sinclude", "load", "-load"])
         else {
             continue;
         };
-        for name in rest.split_whitespace() {
+        for name in include_names(rest) {
             if read >= MAX_PARTS {
                 break;
             }
-            read += 1;
+            let paths: Vec<PathBuf> = if name.contains('$') {
+                unresolved = true;
+                Vec::new()
+            } else if name.contains(['*', '?']) {
+                glob_inside(root, &name)
+            } else {
+                inside(root, &name).into_iter().collect()
+            };
             text.push_str("\ninclude ");
-            text.push_str(name);
+            text.push_str(&name);
             text.push('\n');
-            if let Some(path) = inside(root, name) {
+            for path in paths {
+                read += 1;
+                text.push_str(&path.to_string_lossy());
+                text.push('\n');
                 text.push_str(&read_small(&path).unwrap_or_default());
             }
         }
     }
+    if unresolved {
+        let mut candidates = glob_inside(root, "*.mk");
+        candidates.extend(glob_inside(root, "*/*.mk"));
+        for path in candidates.into_iter().take(MAX_PARTS) {
+            text.push_str("\ncandidate ");
+            text.push_str(&path.to_string_lossy());
+            text.push('\n');
+            text.push_str(&read_small(&path).unwrap_or_default());
+        }
+    }
     text
+}
+
+/// The Makefile's lines, a line ending in `\` joined with the next.
+fn joined_lines(makefile: &str) -> Vec<String> {
+    let mut joined = Vec::new();
+    let mut current = String::new();
+    for line in makefile.lines() {
+        if let Some(head) = line.strip_suffix('\\') {
+            current.push_str(head);
+            current.push(' ');
+        } else {
+            current.push_str(line);
+            joined.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        joined.push(current);
+    }
+    joined
+}
+
+/// The names an include directive names: `$(wildcard a b)` opened to its
+/// patterns, the rest split on blanks.
+fn include_names(rest: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut text = rest.to_string();
+    while let Some(start) = text.find("$(wildcard ") {
+        let Some(len) = text[start..].find(')') else {
+            break;
+        };
+        let inner = text[start + "$(wildcard ".len()..start + len].to_string();
+        names.extend(inner.split_whitespace().map(str::to_string));
+        text.replace_range(start..=start + len, " ");
+    }
+    names.extend(text.split_whitespace().map(str::to_string));
+    names
+}
+
+/// The files of the root a simple pattern (`*.mk`, `rules/*.mk`, `a?.mk`)
+/// matches, sorted; a pattern that leaves the root matches nothing.
+fn glob_inside(root: &Path, pattern: &str) -> Vec<PathBuf> {
+    let (dir, file) = match pattern.rsplit_once('/') {
+        Some((dir, file)) => (dir, file),
+        None => ("", pattern),
+    };
+    let dirs: Vec<PathBuf> = if dir == "*" {
+        std::fs::read_dir(root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else if dir.is_empty() {
+        vec![root.to_path_buf()]
+    } else if dir.contains(['*', '?']) {
+        Vec::new()
+    } else {
+        inside(root, dir).into_iter().collect()
+    };
+    let mut found = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if wildcard_match(file, &name) && entry.path().is_file() {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found.truncate(MAX_PARTS);
+    found
+}
+
+#[cfg(test)]
+pub(super) fn wildcard_match_for_tests(pattern: &str, name: &str) -> bool {
+    wildcard_match(pattern, name)
+}
+
+/// `*` and `?` matching, as Make's wildcard does for a file name.
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    fn go(p: &[char], n: &[char]) -> bool {
+        match p.first() {
+            None => n.is_empty(),
+            Some('*') => (0..=n.len()).any(|skip| go(&p[1..], &n[skip..])),
+            Some('?') => !n.is_empty() && go(&p[1..], &n[1..]),
+            Some(c) => n.first() == Some(c) && go(&p[1..], &n[1..]),
+        }
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    go(&p, &n)
 }
 
 /// `Cargo.toml`, `Cargo.lock` and `build.rs` of the root, then the manifest
@@ -495,32 +624,52 @@ fn package_manager(root: &Path, package: &serde_json::Value) -> PackageManager {
     }
 }
 
-/// The rule of `target` and its recipe, then the rule and recipe of each
-/// direct prerequisite defined in the same Makefile, at most
-/// [`RECIPE_LINES`] lines and [`RECIPE_CHARS`] characters in all (an
-/// ellipsis line when cut). `partial` when some of what the target runs is
-/// not shown: a prerequisite defined elsewhere (an included file, a pattern
-/// rule), or the Makefile includes others.
-fn make_recipe(makefile: &str, target: &str) -> (String, bool) {
-    let own = rule_block(makefile, target);
+/// Every rule of `target` in the Makefile's order (a later single-colon
+/// recipe replaces an earlier one; every `target::` rule runs; a
+/// `target: VAR = value` line sets a variable), the recipe Make runs marked
+/// with `> ` when there are several; then the rules of the direct
+/// prerequisites the Makefile defines. At most [`RECIPE_LINES`] lines and
+/// [`RECIPE_CHARS`] characters in all (an ellipsis line when cut). Returns
+/// the text, whether some of what it runs is known not to be shown (an
+/// include or a load, a prerequisite defined elsewhere or with its own
+/// prerequisites), and whether a recipe is marked.
+fn make_recipe(makefile: &str, target: &str) -> (String, bool, bool) {
+    let own = rule_blocks(makefile, target);
     let mut partial = makefile.lines().any(|line| {
         make_directive(line, &["include", "-include", "sinclude", "load", "-load"]).is_some()
     });
-    let mut blocks = vec![own.clone()];
-    for prerequisite in prerequisites_of(&own) {
-        let block = rule_block(makefile, &prerequisite);
-        if block.is_empty() {
+    let runs = running_rules(&own);
+    let marked = own.len() > 1 && !runs.is_empty();
+    let mut lines: Vec<String> = Vec::new();
+    let mut prerequisites: Vec<String> = Vec::new();
+    for (index, block) in own.iter().enumerate() {
+        for line in block {
+            if marked && runs.contains(&index) {
+                lines.push(format!("> {line}"));
+            } else {
+                lines.push(line.clone());
+            }
+        }
+        for prerequisite in prerequisites_of(block) {
+            if !prerequisites.contains(&prerequisite) {
+                prerequisites.push(prerequisite);
+            }
+        }
+    }
+    for prerequisite in prerequisites {
+        let blocks = rule_blocks(makefile, &prerequisite);
+        if blocks.is_empty() {
             partial = true;
-        } else {
+        }
+        for block in blocks {
             // One level only: a prerequisite's own prerequisites are not
             // shown.
             if !prerequisites_of(&block).is_empty() {
                 partial = true;
             }
-            blocks.push(block);
+            lines.extend(block);
         }
     }
-    let lines: Vec<String> = blocks.into_iter().flatten().collect();
     let mut cut = lines.len() > RECIPE_LINES;
     let mut text = lines
         .into_iter()
@@ -534,7 +683,92 @@ fn make_recipe(makefile: &str, target: &str) -> (String, bool) {
     if cut {
         text.push_str("\n...");
     }
-    (text, partial)
+    (text, partial, marked)
+}
+
+/// Which of a target's rules have the recipe Make runs: every double-colon
+/// rule with a recipe, else the last single-colon rule with one (a
+/// variable line has none).
+fn running_rules(blocks: &[Vec<String>]) -> Vec<usize> {
+    let has_recipe = |block: &Vec<String>| block.len() > 1;
+    let double: Vec<usize> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| is_double_colon(block) && has_recipe(block))
+        .map(|(index, _)| index)
+        .collect();
+    if !double.is_empty() {
+        return double;
+    }
+    blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| !is_variable_line(block) && has_recipe(block))
+        .map(|(index, _)| index)
+        .next_back()
+        .into_iter()
+        .collect()
+}
+
+fn rule_rest(block: &[String]) -> &str {
+    block
+        .first()
+        .and_then(|line| line.split_once(':'))
+        .map_or("", |(_, rest)| rest)
+}
+
+fn is_double_colon(block: &[String]) -> bool {
+    rule_rest(block).starts_with(':')
+}
+
+/// `target: VAR = value` (or `:=`, `+=`, `?=`): a target-specific variable.
+fn is_variable_line(block: &[String]) -> bool {
+    rule_rest(block)
+        .split(';')
+        .next()
+        .is_some_and(|rest| rest.contains('='))
+}
+
+/// The prerequisites named on a rule's first line (none on a variable line).
+fn prerequisites_of(block: &[String]) -> Vec<String> {
+    if is_variable_line(block) {
+        return Vec::new();
+    }
+    rule_rest(block)
+        .trim_start_matches(':')
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter(|word| *word != "|")
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every rule of `target`: its line and the tab-indented recipe lines after
+/// it (blank lines inside a recipe skipped), in the Makefile's order.
+fn rule_blocks(makefile: &str, target: &str) -> Vec<Vec<String>> {
+    let lines: Vec<&str> = makefile.lines().collect();
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if !is_rule_for(lines[index], target) {
+            index += 1;
+            continue;
+        }
+        let mut block = vec![lines[index].trim_end().to_string()];
+        index += 1;
+        while index < lines.len() {
+            if lines[index].starts_with('\t') {
+                block.push(lines[index].trim_end().to_string());
+            } else if !lines[index].trim().is_empty() {
+                break;
+            }
+            index += 1;
+        }
+        blocks.push(block);
+    }
+    blocks
 }
 
 /// The arguments of a Make directive (`include`, `load`...) on `line`,
@@ -549,45 +783,6 @@ fn make_directive<'a>(line: &'a str, names: &[&str]) -> Option<&'a str> {
         let rest = line.strip_prefix(name)?;
         rest.starts_with([' ', '\t']).then(|| rest.trim_start())
     })
-}
-
-/// The prerequisites named on a rule block's first line.
-fn prerequisites_of(block: &[String]) -> Vec<String> {
-    block
-        .first()
-        .and_then(|line| line.split_once(':'))
-        .map(|(_, rest)| {
-            rest.trim_start_matches(':')
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .split_whitespace()
-                .filter(|word| *word != "|")
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The rule line of `target` and the tab-indented recipe lines after it.
-fn rule_block(makefile: &str, target: &str) -> Vec<String> {
-    let mut lines = makefile.lines();
-    let mut block: Vec<String> = Vec::new();
-    while let Some(line) = lines.next() {
-        if !is_rule_for(line, target) {
-            continue;
-        }
-        block.push(line.trim_end().to_string());
-        for next in lines.by_ref() {
-            if next.starts_with('\t') {
-                block.push(next.trim_end().to_string());
-            } else if !next.trim().is_empty() {
-                break;
-            }
-        }
-        break;
-    }
-    block
 }
 
 fn is_rule_for(line: &str, target: &str) -> bool {

@@ -492,3 +492,25 @@ Fifth review (7.5/10).
    keeps between calls (`tools.terminal_tool.get_session_cwd`, by task):
    `make verify` in a subfolder is not blocked, `cd proj && make verify`
    from the parent is. A refusal with no folder to tie it to is not kept.
+
+## Addendum 2026-10-31: every rule of a Make target, and what the fingerprint reads
+
+Sixth review (9/10). The bench measurement remains the P1 gate's.
+
+1. **A Make card shows every rule of the target, in order**, the recipe Make
+   runs marked with `> ` when there are several (the last single-colon
+   recipe; every `target::` rule), a `target: VAR = value` line shown and
+   never counted as a recipe, then the direct prerequisites' rules; at most
+   twelve lines. With no recipe to show, the card does not speak of an
+   excerpt: it says what Make runs is decided by the whole Makefile.
+2. **What a Makefile check's fingerprint reads, exactly:** the whole
+   Makefile; each file an `include`, `-include`, `sinclude` or `load` names,
+   directive lines joined across `\` continuations, a plain name read inside
+   the folder, `$(wildcard ...)` and plain `*`/`?` patterns matched in the
+   folder (one directory level in the pattern, `*` included); and, when a
+   name cannot be resolved (another variable or function), every `*.mk` at
+   the root and one level down. It does not read files a variable names
+   outside these, nor what recipes then run.
+3. **A refusal's command lines:** a line ending in `\` goes on with the next
+   before the split, and a here-document's body (`<<EOF ... EOF`, `<<-`) is
+   text, never commands.

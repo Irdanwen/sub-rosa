@@ -3413,3 +3413,11 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   davantage » ; `include`/`load` après n'importe quel blanc.
 - Refus : découpe sur les fins de ligne avant `shlex`, départ du dossier
   courant du terminal (`get_session_cwd`), pas de refus sans dossier.
+
+### Sixième passe (2026-10-31)
+
+- Carte Make : toutes les règles de la cible, celle que Make exécute marquée
+  `> ` ; sans recette, pas de mot « extrait ».
+- Empreinte Make : continuations `\`, `$(wildcard)` et motifs simples ;
+  inclusion non résolue → tous les `*.mk` de la racine et un niveau dessous.
+- Refus : continuation `\` jointe, corps d'un heredoc ignoré.

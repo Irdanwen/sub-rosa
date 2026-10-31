@@ -27,6 +27,7 @@ type CheckOrigin = {
   detail?: unknown;
   body?: unknown;
   partial?: unknown;
+  marked?: unknown;
 };
 
 type CheckApproval = {
@@ -65,14 +66,17 @@ export function checkOriginText(origin: CheckOrigin | undefined, fallback: strin
       // the same target, variables, `$(shell ...)` at load, SHELL, included
       // and loaded files), so what it runs can be more than what is shown.
       const recipe = text(origin?.body);
-      const shown = recipe
-        ? t("the {name} target of {detail}, an excerpt of whose rules reads: {recipe}", {
-            name,
-            detail,
-            recipe,
-          })
-        : t("the {name} target of {detail}", { name, detail });
-      return `${shown} ${t("Make can run more than this excerpt: the whole Makefile, its variables and its included rules.")}`;
+      if (!recipe) {
+        return `${t("the {name} target of {detail}", { name, detail })} ${t("What it runs is decided by the whole Makefile, its variables and its included rules.")}`;
+      }
+      const shown = t("the {name} target of {detail}, an excerpt of whose rules reads: {recipe}", {
+        name,
+        detail,
+        recipe,
+      });
+      const marked =
+        origin?.marked === true ? ` ${t("The recipe Make runs is marked with >.")}` : "";
+      return `${shown}${marked} ${t("Make can run more than this excerpt: the whole Makefile, its variables and its included rules.")}`;
     }
     case "cargo":
       return t("the project's Cargo.toml");
