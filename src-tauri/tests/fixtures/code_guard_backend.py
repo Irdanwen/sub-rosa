@@ -24,7 +24,8 @@ Scenarios:
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
 
-Every request is appended to `$GUARD_BACKEND_LOG` when it is set.
+Every request is appended to `$GUARD_BACKEND_LOG` when it is set, and the
+upstream the CLI configured is written to `$GUARD_BACKEND_RAIL`.
 """
 
 import json
@@ -167,6 +168,11 @@ def main():
         return 2
     if os.environ.get("JUNE_SECRETS_ON_STDIN"):
         sys.stdin.read()
+    rail = os.environ.get("GUARD_BACKEND_RAIL")
+    if rail:
+        # The upstream the CLI pointed its backend at, for the test to read.
+        with open(rail, "w", encoding="utf-8") as out:
+            out.write(os.environ.get("JUNE__UPSTREAMS__VENICE__BASE_URL", ""))
     port = int(os.environ.get("JUNE__SERVER__PORT", "0"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Backend)
     server.serve_forever()

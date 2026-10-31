@@ -617,7 +617,11 @@ was reached while the third was being written, no call started after it,
 and the turn ended on the agent's own account of what was left
 (`run.finished.remaining`, exit 3, $0.0026 metered). The four paid runs of
 the lot together moved the account's available credits from 81.14 to 80.16
-(0.98 credits, other use of the key included).
+(0.98 credits, other use of the key included). After the second pass the CLI chose the
+`/v1` rail by itself (no wrapper): the same $0.002 run on
+`deepseek-v4-flash-0731` was metered ($0.0034, six `usage` lines), reached
+its budget and ended on the agent's account of what was left, for 0.34
+credits.
 
 **What Carpe Diem would need to provide** for the real amount on `/router`:
 on a streamed `/router/chat/completions`, a last chunk with `usage`

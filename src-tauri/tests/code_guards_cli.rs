@@ -53,6 +53,7 @@ fn run(scenario: &str, budget: &str, work: &Path) -> Run {
         .arg(format!("SCENARIO={scenario} please"))
         .env("SUBROSA_DEV_API_KEY", "cdm_played")
         .env("SUBROSA_JUNE_API_BIN", backend)
+        .env("GUARD_BACKEND_RAIL", work.join("rail.txt"))
         .current_dir(work)
         .output()
         .unwrap();
@@ -84,6 +85,10 @@ fn the_guards_hold_end_to_end() {
     // Refused at the third identical call, the agent changes course.
     let listens = run("loop-listens", "1", &work_dir("loop-listens"));
     assert_eq!(listens.code, 0);
+    // The run's backend is on the `/v1` rail, which reports usage, whatever
+    // the app's base (by default `/router`, which reports none).
+    let rail = std::fs::read_to_string(work_dir("loop-listens").join("rail.txt")).unwrap();
+    assert!(!rail.ends_with("/router"), "{rail}");
     let loops = listens.of("loop.detected");
     assert_eq!(loops.len(), 1);
     assert_eq!(loops[0]["count"], 3);
