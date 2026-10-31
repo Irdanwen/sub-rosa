@@ -23,8 +23,6 @@ import {
   cardsOf,
   isKeptOutput,
   noteKeptOutputs,
-  onRunGuardAction,
-  type RunGuardAction,
   type RunGuardStatus,
 } from "../lib/code/guards";
 
@@ -72,8 +70,8 @@ describe("the run's guards", () => {
         { type: "error", message: "x", code: "other", recoverable: true },
       ]),
     ).toEqual([
-      { kind: "loop", tool: "terminal", count: 3, engine: false, stopped: false },
-      { kind: "loop", tool: "read_file", count: 2, engine: true, stopped: true },
+      { kind: "loop", tool: "terminal", count: 3, stopped: false },
+      { kind: "loop", tool: "read_file", count: 2, stopped: true },
       { kind: "budget", spentUsd: 2.01, budgetUsd: 2 },
       { kind: "unpriced" },
       { kind: "unmetered" },
@@ -108,43 +106,51 @@ describe("the run's guards", () => {
     render(<RunGuards sessionId="s1" />);
     await screen.findByRole("button", { name: "$0.42 of $2.00" });
     await waitFor(() => expect(mocks.listeners.has(CODE_GUARD_EVENT)).toBe(true));
-    const send = (sessionId: string, events: unknown[], status = STATUS) =>
+    const loop = {
+      id: 1,
+      event: {
+        type: "loop.detected",
+        tool: "terminal",
+        count: 3,
+        rule: "identical_calls",
+        stopped: false,
+      },
+    };
+    const send = (sessionId: string, status: RunGuardStatus) =>
       act(() => {
         mocks.listeners.get(CODE_GUARD_EVENT)?.({
-          payload: { sessionId, runId: "run_1", events, status },
+          payload: { sessionId, runId: "run_1", events: [], status },
         });
       });
-    send("another-chat", [
-      {
-        type: "loop.detected",
-        tool: "terminal",
-        count: 3,
-        rule: "identical_calls",
-        stopped: false,
-      },
-    ]);
+    send("another-chat", { ...STATUS, recent: [loop] as RunGuardStatus["recent"] });
     expect(screen.queryByRole("status")).toBeNull();
-    send("s1", [
-      {
-        type: "loop.detected",
-        tool: "terminal",
-        count: 3,
-        rule: "identical_calls",
-        stopped: false,
-      },
-    ]);
+    send("s1", { ...STATUS, recent: [loop] as RunGuardStatus["recent"] });
     expect(screen.getByText("The assistant repeats the same action")).toBeTruthy();
     expect(screen.getByText(/It called terminal 3 times in a row/)).toBeTruthy();
-    send("s1", [{ type: "budget.reached", cost_usd: 2.01, budget_usd: 2 }], {
+    send("s1", {
       ...STATUS,
       spentUsd: 2.01,
       reached: true,
+      recent: [
+        loop,
+        { id: 2, event: { type: "budget.reached", cost_usd: 2.01, budget_usd: 2 } },
+      ] as RunGuardStatus["recent"],
     });
     expect(screen.getByText("Run budget reached")).toBeTruthy();
     expect(screen.getByText(/spent \$2\.01 of its \$2\.00 budget/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "$2.01 of $2.00" }).dataset.reached).toBe("true");
     fireEvent.click(screen.getAllByRole("button", { name: "Dismiss" })[0]);
     expect(screen.queryByText("The assistant repeats the same action")).toBeNull();
+  });
+
+  it("show the cards of what happened while the chat was not on screen", async () => {
+    mocks.invoke.mockResolvedValue({
+      ...STATUS,
+      runId: "run_hidden",
+      recent: [{ id: 7, event: { type: "budget.reached", cost_usd: 2.2, budget_usd: 2 } }],
+    });
+    render(<RunGuards sessionId="s2" />);
+    expect(await screen.findByText("Run budget reached")).toBeTruthy();
   });
 
   it("say how the spending is known, and never show an estimate as billed", async () => {
@@ -159,38 +165,6 @@ describe("the run's guards", () => {
     const unmetered = await screen.findByRole("button", { name: "Budget not applied" });
     expect(unmetered.getAttribute("title")).toContain("does not report usage");
     expect(screen.queryByText(/\$0\.42/)).toBeNull();
-  });
-
-  it("ask the chat's turn to stop or conclude, as the code CLI does", async () => {
-    mocks.invoke.mockResolvedValue(STATUS);
-    const actions: RunGuardAction[] = [];
-    const off = onRunGuardAction((action) => actions.push(action));
-    render(<RunGuards sessionId="s1" />);
-    await screen.findByRole("button", { name: "$0.42 of $2.00" });
-    await waitFor(() => expect(mocks.listeners.has(CODE_GUARD_EVENT)).toBe(true));
-    act(() => {
-      mocks.listeners.get(CODE_GUARD_EVENT)?.({
-        payload: {
-          sessionId: "s1",
-          runId: "run_1",
-          events: [{ type: "budget.reached", cost_usd: 2.01, budget_usd: 2 }],
-          status: { ...STATUS, reached: true },
-          stop: false,
-          steer: "The run budget is reached.",
-        },
-      });
-      mocks.listeners.get(CODE_GUARD_EVENT)?.({
-        payload: { sessionId: "s1", runId: "run_1", events: [], status: STATUS, stop: true },
-      });
-      mocks.listeners.get(CODE_GUARD_EVENT)?.({
-        payload: { sessionId: "other", runId: "run_2", events: [], status: STATUS, stop: true },
-      });
-    });
-    off();
-    expect(actions).toEqual([
-      { kind: "steer", sessionId: "s1", text: "The run budget is reached." },
-      { kind: "stop", sessionId: "s1" },
-    ]);
   });
 
   it("offer the full output only on a row whose result the runtime kept in a file", async () => {

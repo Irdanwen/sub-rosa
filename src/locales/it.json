@@ -5201,7 +5201,6 @@
   "The assistant returned no draft.": "L'assistente non ha restituito alcuna bozza.",
   "The assistant returned no message.": "L'assistente non ha restituito alcun messaggio.",
   "The assistant used too many search rounds without answering. Try rephrasing.": "L'assistente ha fatto troppi giri di ricerca senza rispondere. Prova a riformulare.",
-  "The assistant's own guard stopped it after {count} identical calls to {tool}.": "La protezione dell'assistente lo ha fermato dopo {count} chiamate identiche a {tool}.",
   "The audio behind your notes. Large; a transcribed note keeps its words without it.": "L'audio dietro le tue note. Occupa molto spazio; una nota trascritta conserva le sue parole anche senza.",
   "The audition failed.": "Il provino non è riuscito.",
   "The avatar could not be changed.": "Non è stato possibile cambiare l'avatar.",

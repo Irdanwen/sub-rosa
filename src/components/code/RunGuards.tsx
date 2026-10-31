@@ -85,14 +85,8 @@ export function RunGuards({ sessionId }: { sessionId: string }) {
       )}
       {cards.length ? (
         <span className="code-guards-cards">
-          {cards.map((card, index) => (
-            <GuardCard
-              // Cards only come and go at the ends; the position is stable.
-              // biome-ignore lint/suspicious/noArrayIndexKey: see above
-              key={index}
-              card={card}
-              onDismiss={() => dismiss(index)}
-            />
+          {cards.map(({ key, card }) => (
+            <GuardCard key={key} card={card} onDismiss={() => dismiss(key)} />
           ))}
         </span>
       ) : null}
@@ -173,15 +167,6 @@ function GuardCard({ card, onDismiss }: { card: RunGuardCard; onDismiss: () => v
 function cardText(card: RunGuardCard): { title: string; body: string } {
   if (card.kind === "loop") {
     const title = t("The assistant repeats the same action");
-    if (card.engine) {
-      return {
-        title,
-        body: t("The assistant's own guard stopped it after {count} identical calls to {tool}.", {
-          tool: card.tool,
-          count: card.count,
-        }),
-      };
-    }
     return {
       title,
       body: card.stopped

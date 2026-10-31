@@ -20,6 +20,9 @@ Scenarios:
 - `budget-stubborn`: a new command each time, whatever it is told.
 - `no-usage`: a new command each time, and no usage on any completion,
   as the operator's `/router` rail streams none.
+- `calibrate`: the paid budget run's task (ten files, one `write_file`
+  per completion); the log says each request's characters, to set the
+  app's estimate against the operator's real counts.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -85,6 +88,11 @@ def answer(messages):
         if len(results) >= 12:
             return (*text("Out of steps."), 4000)
         return (*tools(call(0, "terminal", {"command": f"echo step {len(results) + 1}"})), 4000)
+    if name == "calibrate":
+        if len(results) >= 10:
+            return (*text("Ten files written."), 10)
+        n = len(results) + 1
+        return (*tools(call(0, "write_file", {"path": f"step{n}.txt", "content": f"{n}\n"})), 10)
     if name == "no-usage":
         if len(results) >= 6:
             return (*text("Six steps done."), 4000)
@@ -132,6 +140,8 @@ class Backend(BaseHTTPRequestHandler):
         if LOG:
             with open(LOG, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"scenario": scenario(messages), "tools": bool(request.get("tools")),
+                                      "messages_chars": len(json.dumps(messages, ensure_ascii=False)),
+                                      "tools_chars": len(json.dumps(request.get("tools") or [], ensure_ascii=False)),
                                       "results": turn_tools(messages)[-1:], "finish": finish}) + "\n")
         usage = {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
                  "carpe_cost_usdc_micro": cost}

@@ -10,14 +10,13 @@ decides when (`src-tauri/src/code/guard/`):
   It refuses the third identical call in a row of a turn, and every call
   once the run reached its budget; the message it gives becomes the call's
   result, which tells the agent why and what to do instead.
-- `post_tool_call`: a call the runtime's own guardrail refused
-  (`guardrail_block`) is reported, so the run shows it too.
 - `post_api_request`: each completion's token counts, which the app prices
   for a run it drives (the code CLI meters what the operator billed). A
   completion without usage (the `/router` rail streams none) is reported
-  as not metered, with an estimate from characters: the request's
-  characters (`pre_api_request`'s `request_char_count`) and the answer's
-  (text and tool call arguments), four to a token.
+  as not metered, with an estimate from characters, four to a token: the
+  request's messages (`pre_api_request`'s `request_char_count`) and its
+  tool schemas (measured in the `request` view of the call), the answer's
+  text, reasoning and tool call arguments.
 - `pre_api_request` and `post_llm_call`: a tool result the runtime kept in a
   file because it was too long (`<persisted-output>`) is reported with its
   path, once.
@@ -98,6 +97,7 @@ def _pre_tool_call(
     session_id: str = "",
     tool_call_id: str = "",
     turn_id: str = "",
+    api_request_id: str = "",
     **_: Any,
 ) -> Optional[dict]:
     session = str(session_id or "")
@@ -113,6 +113,7 @@ def _pre_tool_call(
                 "tool_call_id": str(tool_call_id or ""),
                 "tool_name": name,
                 "signature": signature(name, args),
+                "api_request_id": str(api_request_id or ""),
             },
         ),
         CHECK_TIMEOUT_S,
@@ -123,47 +124,19 @@ def _pre_tool_call(
     return None
 
 
-def _post_tool_call(
-    tool_name: str = "",
-    result: Any = None,
-    session_id: str = "",
-    tool_call_id: str = "",
-    status: str = "",
-    error_type: str = "",
-    **_: Any,
-) -> None:
-    """A call the runtime's own loop guardrail refused, for the run."""
-    if status != "blocked" or error_type != "guardrail_block" or not session_id:
-        return
-    code, count = "guardrail_block", 0
-    try:
-        data = json.loads(result) if isinstance(result, str) else result
-        guardrail = data.get("guardrail") if isinstance(data, dict) else None
-        if isinstance(guardrail, dict):
-            code = str(guardrail.get("code") or code)
-            count = int(guardrail.get("count") or 0)
-    except Exception:  # noqa: BLE001 - the refusal is reported all the same
-        pass
-    _report(
-        "/guard/engine",
-        _with_lineage(
-            str(session_id),
-            {
-                "tool_call_id": str(tool_call_id or ""),
-                "tool_name": str(tool_name or ""),
-                "code": code,
-                "count": count,
-            },
-        ),
-    )
-
-
 def _answer_chars(assistant_message: Any, content_chars: Any) -> int:
-    """The characters of an answer: its text and its tool calls' arguments."""
+    """The characters of an answer: its text, its reasoning when the
+    provider returned it, and its tool calls' arguments."""
     try:
         total = max(0, int(content_chars or 0))
     except (TypeError, ValueError):
         total = 0
+    for field in ("reasoning", "reasoning_content"):
+        value = getattr(assistant_message, field, None)
+        if value is None and isinstance(assistant_message, dict):
+            value = assistant_message.get(field)
+        if isinstance(value, str):
+            total += len(value)
     for call in getattr(assistant_message, "tool_calls", None) or []:
         function = getattr(call, "function", None)
         if function is None and isinstance(call, dict):
@@ -227,11 +200,26 @@ def _post_api_request(
     _report("/guard/usage", _with_lineage(str(session_id), report))
 
 
+def tool_schema_chars(request: Any) -> int:
+    """The characters of the tool schemas a request sends, from the
+    runtime's view of the call (`{"method", "body"}`): often tens of
+    thousands of tokens, and not in `request_char_count`."""
+    body = request.get("body") if isinstance(request, dict) else None
+    tools = body.get("tools") if isinstance(body, dict) else None
+    if not tools:
+        return 0
+    try:
+        return len(json.dumps(tools, ensure_ascii=False, default=str))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _pre_api_request(
     session_id: str = "",
     api_request_id: str = "",
     request_char_count: Any = 0,
     conversation_history: Any = None,
+    request: Any = None,
     **_: Any,
 ) -> None:
     """Keeps the request's size for an estimate, and reports kept outputs."""
@@ -239,6 +227,7 @@ def _pre_api_request(
         chars = max(0, int(request_char_count or 0))
     except (TypeError, ValueError):
         chars = 0
+    chars += tool_schema_chars(request)
     if api_request_id:
         with _seen_lock:
             if len(_request_chars) >= MAX_REQUESTS:
@@ -295,7 +284,6 @@ def install(ctx, post: Callable, lineage: Callable) -> None:
     if register_hook is None:
         return
     register_hook("pre_tool_call", _pre_tool_call)
-    register_hook("post_tool_call", _post_tool_call)
     register_hook("post_api_request", _post_api_request)
     register_hook("pre_api_request", _pre_api_request)
     register_hook("post_llm_call", _report_kept)

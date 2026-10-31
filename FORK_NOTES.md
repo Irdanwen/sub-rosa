@@ -3378,7 +3378,7 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/lib.rs` | `code::guard::commands::code_run_guard`, `code_run_set_budget`, `code_full_output` dans la liste desktop | Réappliquer |
 | `src-tauri/src/hermes_bridge/guard.rs` | `config_block` ajoute `crate::code::guard::CONFIG_BLOCK` (`tool_loop_guardrails` aux valeurs amont, arrêts durs coupés) ; le test du rendu le suit | Réappliquer |
 | `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::guard::` | Réappliquer |
-| `src/lib/hermes-control-plane/use-session-commands.ts` | Écoute `onRunGuardAction` : `session.interrupt` (même chemin que le bouton Arrêter) et `session.steer` silencieux quand le garde du run le demande | Réappliquer |
+| `src-tauri/src/carpe_diem/{cache_stats,stream_usage}.rs` | `usage_missing_streams` : un flux lu jusqu'au bout sans usage (rail sans usage) compté à part d'un flux coupé | Réappliquer |
 | `file-size-ratchet.json` | Cliquet d'`AgentWorkspace.tsx` abaissé à 11 721 | Réappliquer |
 
 ### Pièges
@@ -3387,9 +3387,14 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   garde-fous (`agent/tool_guardrails.py`) ne voient ni la même commande qui
   réussit dix fois, ni un appel qu'un plugin a refusé. D'où la règle de
   l'app, consécutive (« test, correction, test » n'est pas une boucle).
-- **Un plugin ne peut pas terminer un tour** : il refuse l'appel, le CLI
-  interrompt (`session.interrupt`) ; dans l'app, c'est la personne, depuis la
-  carte, jusqu'à la barre de run de C2.5.
+- **Un plugin ne peut pas terminer un tour** : il refuse l'appel ; le CLI
+  et l'app interrompent (`session.interrupt`) et orientent (`session.steer`).
+  Dans l'app c'est Rust (`code/guard/act.rs`) qui le fait, par son propre
+  client gateway, conversation affichée ou non (la session vivante se
+  retrouve par `session_key` dans `session.active_list`).
+- **Les refus après le budget se comptent par complétion** (l'`api_request_id`
+  de `pre_tool_call`), pas par appel : trois lectures en parallèle font un
+  refus.
 - **`session.steer` arrive comme « out-of-band user message »** collé au
   prochain résultat d'outil : c'est voulu, l'agent le lit avant sa prochaine
   complétion.

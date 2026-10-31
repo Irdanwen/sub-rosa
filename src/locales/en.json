@@ -5201,7 +5201,6 @@
   "The assistant returned no draft.": "The assistant returned no draft.",
   "The assistant returned no message.": "The assistant returned no message.",
   "The assistant used too many search rounds without answering. Try rephrasing.": "The assistant used too many search rounds without answering. Try rephrasing.",
-  "The assistant's own guard stopped it after {count} identical calls to {tool}.": "The assistant's own guard stopped it after {count} identical calls to {tool}.",
   "The audio behind your notes. Large; a transcribed note keeps its words without it.": "The audio behind your notes. Large; a transcribed note keeps its words without it.",
   "The audition failed.": "The audition failed.",
   "The avatar could not be changed.": "The avatar could not be changed.",

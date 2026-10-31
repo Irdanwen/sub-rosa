@@ -91,11 +91,12 @@ impl BudgetMeter {
         completions > priced
     }
 
-    /// A completion of this invocation ended without its usage frame: on a
-    /// rail that streams none, nothing can be metered.
+    /// A completion of this invocation was read to its end and carried no
+    /// usage: the rail streams none, and nothing can be metered. A stream
+    /// cut halfway is not this (see [`Self::cost_incomplete`]).
     #[must_use]
     pub fn unmetered(&self, stats: CacheStats) -> bool {
-        stats.unmetered_streams > self.baseline.unmetered_streams
+        stats.usage_missing_streams > self.baseline.usage_missing_streams
     }
 
     /// Some completion of this invocation ended without its usage, or is

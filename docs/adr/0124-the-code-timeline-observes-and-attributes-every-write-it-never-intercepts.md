@@ -529,12 +529,20 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    on the agent's answer, which `run.finished` carries as `remaining`. If the
    agent keeps calling tools (three refused calls), takes three more
    completions, or 180 seconds, the CLI interrupts the turn. The app does
-   the same through the calls its Stop button and its steer already make:
-   the guard's notice to the window says `steer` (the instruction to
-   conclude) when the budget is just reached and `stop` after three refused
-   calls or three completions, or at the fifth identical call in a row, and
-   the session's commands (`use-session-commands.ts`) send
-   `session.steer` and `session.interrupt`. The run budget
+   the same from Rust, for every run it follows whether or not its chat is
+   on screen: when the guard's news calls for it (the budget just reached:
+   steer; three refused completions, three completions past the budget, or
+   the fifth identical call in a row: stop), the app opens its own client on
+   each of its runtimes' gateways, finds the live session whose stored id is
+   the run's (`session.active_list`, `session_key`), and sends
+   `session.steer` then `session.interrupt` (`code/guard/act.rs`). The
+   window only shows the cards, which the guard keeps (its last ten pieces
+   of news) for a window that opens the chat later. Refusals are counted
+   by completion (the runtime's request id), not by call: the completion
+   that crosses the budget with three reads at once is one refusal, so the
+   agent still gets its chance to conclude. Each turn of the run's own
+   session (noticed at its first call) starts those counts over; the budget
+   and what was spent stay. The run budget
    is therefore exceeded by the wrap-up's completions at most (three), plus
    what was in flight, not by one completion as before; CONTEXT.md says so.
 5. **The CLI meters on the `/v1` rail.** On the default `/router` rail the
@@ -545,9 +553,11 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    (`settings::catalog_base_url_of`): every completion's usage and the
    operator's cost come back. The router's choice of the cheapest market for
    each request is lost for those runs (they are served by the Carpe Diem
-   market). A completion that still comes without usage stops the run at
-   once, as an unpriced one does (`budget_unenforceable`), instead of
-   running unmetered. The app cannot do this per run: one sidecar serves
+   market). A completion read to its end that still carries no usage stops
+   the run at once, as an unpriced one does (`budget_unenforceable`),
+   instead of running unmetered; a stream cut halfway (an interrupt, a lost
+   connection) does not accuse the rail and only makes the cost incomplete
+   (`usage_missing_streams` apart from `unmetered_streams` in the ledger). The app cannot do this per run: one sidecar serves
    every chat, its rail is the person's setting, and choosing it per request
    would mean a change in `june-api`, which this lot does not make.
 6. **The app prices its runs from the completions' token counts, or
@@ -560,8 +570,11 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    usage panel uses, read every 15 minutes), cached prompt tokens at the cache
    rate. On the `/router` rail a completion has no usage: the plugin then
    estimates its tokens, four characters to a token, from the request's
-   characters (`pre_api_request`'s `request_char_count`) and the answer's
-   (text and tool call arguments), and reports it as not metered; the
+   messages (`pre_api_request`'s `request_char_count`) and its tool schemas
+   (measured in the hook's `request` view of the call: about 47,000
+   characters, two thirds of a coding request), and the answer's text,
+   reasoning when the provider returns it, and tool call arguments, and
+   reports it as not metered; the
    app's `usage` event says `estimated: true`, the budget shows "≈", and a
    card says the amount is not what was billed. A completion with neither
    usage nor estimate is said once: the budget is not applied. When the
@@ -589,6 +602,20 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    (`LocalEnvironment.get_temp_dir`), and the app reads it there.
 8. **Fail open, as the timeline does.** Without the service, or past 2
    seconds, a call runs; decision 1 remains.
+
+**Calibrated once, free.** The played backend logged what the runtime
+sends for the paid budget run's task (`calibrate` scenario, same model id,
+same prompt): 24,096 characters of messages and 47,057 of tool schemas on
+the first request, 17,788 tokens estimated. The operator counted 17,995 for
+that request in the paid run, then 18,253, 18,457 and 18,720 for the next
+three, against 17,966, 18,144 and 18,322 estimated: the tokens are
+estimated 1 to 2 % low. Without the schemas the first estimate was 6,024,
+two thirds short. What the estimate still leaves out: the operator's cache
+(every prompt token is priced at the full input rate, while the paid run had
+98 % of its later prompts cached: on this model the estimated cost is then
+up to about four times the billed one, a ceiling reached early rather than
+late); reasoning a provider bills but does not return; and the gap between
+four characters and the model's own tokenizer.
 
 **Not done here.** The budget sits beside Code mode's buttons until C2.5
 gives the run a bar; on the default rail the app's figure is an estimate; a

@@ -23,6 +23,9 @@ export type RunGuardStatus = {
   /** How the spending is known (`Metering` in Rust). */
   metering: RunMetering;
   defaultBudgetUsd: number;
+  /** The guard's recent news shown as cards, kept by Rust while the chat
+   * is not on screen; numbered for dismissal. */
+  recent?: { id: number; event: CodeEvent }[];
 };
 
 /** `measured`: from the usage each completion reported. `estimated`: the
@@ -31,46 +34,19 @@ export type RunGuardStatus = {
  * the price table cannot be read, completions wait for it. */
 export type RunMetering = "measured" | "estimated" | "unmetered" | "unpriced" | "pricesUnavailable";
 
+/** What Rust sends: the window shows it, and acts on nothing (steering and
+ * stopping the turn are done by the app itself, whether or not the chat is
+ * on screen). */
 type GuardNotice = {
   sessionId: string;
   runId: string;
   events: CodeEvent[];
   status: RunGuardStatus;
-  /** Stop the turn: the assistant went on after it was refused. */
-  stop?: boolean;
-  /** Tell the turn this (the budget was just reached). */
-  steer?: string;
 };
-
-/** What the run's guards ask of the chat's turn, done by whoever holds the
- * session's gateway (`use-session-commands`): the same stop and steer the
- * code CLI sends. */
-export type RunGuardAction =
-  | { kind: "stop"; sessionId: string }
-  | { kind: "steer"; sessionId: string; text: string };
-
-const actionListeners = new Set<(action: RunGuardAction) => void>();
-
-/** Listens to what the guards ask; returns the unsubscribe. */
-export function onRunGuardAction(listener: (action: RunGuardAction) => void): () => void {
-  actionListeners.add(listener);
-  return () => {
-    actionListeners.delete(listener);
-  };
-}
-
-/** Passes on what a guard's notice asks of the turn. */
-export function actOnNotice(notice: { sessionId: string; stop?: boolean; steer?: string }): void {
-  const actions: RunGuardAction[] = [];
-  if (notice.steer)
-    actions.push({ kind: "steer", sessionId: notice.sessionId, text: notice.steer });
-  if (notice.stop) actions.push({ kind: "stop", sessionId: notice.sessionId });
-  for (const action of actions) for (const listener of actionListeners) listener(action);
-}
 
 /** What the person is shown, newest last. */
 export type RunGuardCard =
-  | { kind: "loop"; tool: string; count: number; engine: boolean; stopped: boolean }
+  | { kind: "loop"; tool: string; count: number; stopped: boolean }
   | { kind: "budget"; spentUsd: number; budgetUsd: number }
   | { kind: "unpriced" }
   | { kind: "unmetered" }
@@ -101,7 +77,6 @@ export function cardsOf(events: CodeEvent[]): RunGuardCard[] {
         kind: "loop",
         tool: event.tool,
         count: event.count,
-        engine: event.rule !== "identical_calls",
         stopped: event.stopped,
       });
     } else if (event.type === "budget.reached") {
@@ -113,10 +88,28 @@ export function cardsOf(events: CodeEvent[]): RunGuardCard[] {
   return cards;
 }
 
+/** Cards the person dismissed, by run and number, for this app session. */
+const dismissed = new Set<string>();
+
+/** The cards of a status: its recent news, less what was dismissed, newest
+ * three. */
+export function cardsOfStatus(
+  status: RunGuardStatus | null,
+): { key: string; card: RunGuardCard }[] {
+  if (!status?.recent) return [];
+  const out: { key: string; card: RunGuardCard }[] = [];
+  for (const { id, event } of status.recent) {
+    const key = `${status.runId ?? ""}:${id}`;
+    if (dismissed.has(key)) continue;
+    for (const card of cardsOf([event])) out.push({ key, card });
+  }
+  return out.slice(-3);
+}
+
 /** A chat's run guards, kept current from Rust's news. */
 export function useRunGuard(sessionId: string | null | undefined, active: boolean) {
   const [status, setStatus] = useState<RunGuardStatus | null>(null);
-  const [cards, setCards] = useState<RunGuardCard[]>([]);
+  const [, setDismissals] = useState(0);
   const refresh = useCallback(() => {
     if (!sessionId || !active) {
       setStatus(null);
@@ -129,7 +122,6 @@ export function useRunGuard(sessionId: string | null | undefined, active: boolea
 
   useEffect(() => {
     refresh();
-    setCards([]);
     if (!sessionId || !active) return;
     let unlisten: (() => void) | undefined;
     let stopped = false;
@@ -137,9 +129,6 @@ export function useRunGuard(sessionId: string | null | undefined, active: boolea
       if (event.payload.sessionId !== sessionId) return;
       setStatus(event.payload.status);
       noteKeptOutputs(event.payload.events);
-      actOnNotice(event.payload);
-      const next = cardsOf(event.payload.events);
-      if (next.length) setCards((current) => [...current, ...next].slice(-3));
     })
       .then((stop) => {
         if (stopped) stop();
@@ -161,11 +150,12 @@ export function useRunGuard(sessionId: string | null | undefined, active: boolea
     },
     [sessionId],
   );
-  const dismiss = useCallback((index: number) => {
-    setCards((current) => current.filter((_, at) => at !== index));
+  const dismiss = useCallback((key: string) => {
+    dismissed.add(key);
+    setDismissals((count) => count + 1);
   }, []);
 
-  return { status, cards, setBudget, dismiss };
+  return { status, cards: cardsOfStatus(status), setBudget, dismiss };
 }
 
 /** What the app shows of a call's kept output. */

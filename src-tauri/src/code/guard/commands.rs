@@ -17,10 +17,9 @@ use crate::domain::types::AppError;
 pub const GUARD_EVENT: &str = "subrosa://code-guard";
 
 /// What the window hears: the chat, the run, its events since the last
-/// time, where its budget stands, and what the window must do with the
-/// turn: stop it (the agent went on repeating, or on calling tools after it
-/// was told to conclude), or steer it (the budget was just reached), as the
-/// CLI does through the same gateway calls.
+/// time, and where its budget stands (its recent news included, for the
+/// cards). The window acts on nothing: steering and stopping the turn are
+/// the app's, here.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuardNotice {
@@ -28,13 +27,18 @@ pub struct GuardNotice {
     pub run_id: String,
     pub events: Vec<CodeEvent>,
     pub status: GuardStatus,
+}
+
+/// What a guard has to say now, if anything, and what the turn needs:
+/// stopping (the agent went on after it was refused), steering (the
+/// budget was just reached).
+pub(crate) struct Notice {
+    pub notice: GuardNotice,
     pub stop: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub steer: Option<String>,
 }
 
-/// The notice for what a guard has to say now, if anything.
-pub(crate) fn notice_of(session_id: &str, guard: &RunGuard) -> Option<GuardNotice> {
+pub(crate) fn notice_of(session_id: &str, guard: &RunGuard) -> Option<Notice> {
     let events = guard.drain();
     let stop = guard.take_stop();
     if events.is_empty() && !stop {
@@ -44,14 +48,24 @@ pub(crate) fn notice_of(session_id: &str, guard: &RunGuard) -> Option<GuardNotic
         .iter()
         .any(|event| matches!(event, CodeEvent::BudgetReached { .. }))
         .then(|| super::WRAP_UP_STEER.to_string());
-    Some(GuardNotice {
-        session_id: session_id.to_string(),
-        run_id: guard.run_id.clone(),
-        events,
-        status: status_of(guard),
+    Some(Notice {
+        notice: GuardNotice {
+            session_id: session_id.to_string(),
+            run_id: guard.run_id.clone(),
+            events,
+            status: status_of(guard),
+        },
         stop,
         steer,
     })
+}
+
+/// One of the guard's recent news, numbered so a window can dismiss it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentEvent {
+    pub id: u64,
+    pub event: CodeEvent,
 }
 
 /// Where a chat's run stands against its guards.
@@ -66,6 +80,9 @@ pub struct GuardStatus {
     /// How the spending is known: measured, estimated, or not at all.
     pub metering: Metering,
     pub default_budget_usd: f64,
+    /// The guard's recent news the window shows as cards, kept while the
+    /// chat is not on screen.
+    pub recent: Vec<RecentEvent>,
 }
 
 fn status_of(guard: &RunGuard) -> GuardStatus {
@@ -76,6 +93,11 @@ fn status_of(guard: &RunGuard) -> GuardStatus {
         reached: guard.wrapping_up(),
         metering: guard.metering(),
         default_budget_usd: DEFAULT_APP_BUDGET_USD,
+        recent: guard
+            .recent()
+            .into_iter()
+            .map(|(id, event)| RecentEvent { id, event })
+            .collect(),
     }
 }
 
@@ -83,9 +105,16 @@ fn status_of(guard: &RunGuard) -> GuardStatus {
 fn listen(app: &AppHandle) {
     let app = app.clone();
     super::set_listener(move |session_id, guard| {
-        let Some(notice) = notice_of(session_id, guard) else {
+        let Some(Notice {
+            notice,
+            stop,
+            steer,
+        }) = notice_of(session_id, guard)
+        else {
             return;
         };
+        // Whether or not the chat is on screen.
+        super::act::act(&app, session_id.to_string(), steer, stop);
         let spent = notice
             .events
             .iter()
@@ -155,6 +184,7 @@ async fn stored_status(app: &AppHandle, session_id: &str) -> Result<GuardStatus,
             .is_some_and(|run| run.spent_usd >= run.budget_usd.unwrap_or(DEFAULT_APP_BUDGET_USD)),
         metering: Metering::Measured,
         default_budget_usd: DEFAULT_APP_BUDGET_USD,
+        recent: Vec::new(),
     })
 }
 
@@ -197,7 +227,13 @@ pub async fn code_run_set_budget(
     if let Some(guard) = super::guard_for(&request.session_id).filter(|g| g.run_id == run.id) {
         guard.set_budget(budget);
         // What changed (a budget reached at once) is said to the window.
-        if let Some(notice) = notice_of(&request.session_id, &guard) {
+        if let Some(Notice {
+            notice,
+            stop,
+            steer,
+        }) = notice_of(&request.session_id, &guard)
+        {
+            super::act::act(&app, request.session_id.clone(), steer, stop);
             let _ = app.emit(GUARD_EVENT, notice);
         }
         return Ok(status_of(&guard));

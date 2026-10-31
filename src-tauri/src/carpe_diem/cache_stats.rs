@@ -50,6 +50,12 @@ pub struct CacheStats {
     /// sees one says its total is incomplete. Not sent to the webview.
     #[serde(skip)]
     pub unmetered_streams: u64,
+    /// Of those, the ones read to their end that carried no usage at all:
+    /// not cut, the upstream sent none (the `/router` rail streams none).
+    /// The code CLI stops its run on one (lot C1.6); a cut stream is only
+    /// an incomplete cost. Not sent to the webview.
+    #[serde(skip)]
+    pub usage_missing_streams: u64,
     /// Streamed completions under way right now. Not sent to the webview.
     #[serde(skip)]
     pub open_streams: u64,
@@ -136,6 +142,7 @@ static LEDGER: Mutex<CacheStats> = Mutex::new(CacheStats {
     cost_usdc_micro: 0,
     priced_turns: 0,
     unmetered_streams: 0,
+    usage_missing_streams: 0,
     open_streams: 0,
 });
 
@@ -157,9 +164,15 @@ pub(crate) fn stream_opened() {
     }
 }
 
-/// A streamed completion ended, `metered` when its usage frame was seen (and
-/// recorded just before).
-pub(crate) fn stream_closed(metered: bool) {
+/// A streamed completion ended: `metered` when its usage frame was seen,
+/// `complete` when its body was read to the end (so a missing usage is the
+/// upstream's, not a cut).
+pub(crate) fn stream_ended(metered: bool, complete: bool) {
+    if !metered && complete {
+        if let Ok(mut stats) = LEDGER.lock() {
+            stats.usage_missing_streams = stats.usage_missing_streams.saturating_add(1);
+        }
+    }
     if let Ok(mut stats) = LEDGER.lock() {
         stats.open_streams = stats.open_streams.saturating_sub(1);
         if !metered {

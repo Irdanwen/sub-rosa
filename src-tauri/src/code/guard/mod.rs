@@ -43,6 +43,7 @@
 #[cfg(test)]
 mod tests;
 
+pub(crate) mod act;
 pub mod commands;
 pub mod output;
 
@@ -70,9 +71,13 @@ pub const LOOP_AT: u32 = 3;
 /// The identical calls in a row at which the turn is stopped: the agent was
 /// refused twice and went on.
 pub const STOP_AT: u32 = 5;
-/// After the budget is reached, the refused calls at which the turn is
-/// stopped: the agent was told to conclude and went on calling tools.
+/// After the budget is reached, the completions whose calls were refused at
+/// which the turn is stopped: the agent was told to conclude and went on
+/// calling tools. Counted by completion, not by call: a completion that
+/// asks for three reads at once is one refusal, not three.
 pub const WRAP_UP_REFUSALS: u32 = 3;
+/// The guard's news kept for a window that opens the chat later.
+const RECENT_KEPT: usize = 10;
 /// After the budget is reached, the completions at which the turn is
 /// stopped: the agent was told to conclude and has not.
 pub const WRAP_UP_COMPLETIONS: u32 = 3;
@@ -141,8 +146,18 @@ struct State {
     /// Completions waiting for the price table, by model (bounded by the
     /// number of models).
     pending: HashMap<String, Completion>,
-    /// The budget is reached: every call is refused (and counted).
+    /// The budget is reached: every call is refused, and the completions
+    /// whose calls were refused are counted.
     wrap_up: Option<u32>,
+    /// The completions (the runtime's request ids) whose calls were refused
+    /// since the wrap-up started.
+    refused_requests: HashSet<String>,
+    /// The turn the run's own session is in.
+    turn_id: String,
+    /// The guard's news that a window shows as cards, kept so a window
+    /// opened later still shows them; numbered for dismissal.
+    recent: VecDeque<(u64, CodeEvent)>,
+    next_recent: u64,
     /// Completions since the wrap-up started.
     wrap_up_completions: u32,
     streaks: HashMap<String, Streak>,
@@ -181,6 +196,9 @@ pub struct Call {
     pub tool_name: String,
     /// The tool name and the normalized arguments, hashed by the plugin.
     pub signature: String,
+    /// The completion that asked for the call (the runtime's request id).
+    #[serde(default)]
+    pub api_request_id: String,
 }
 
 impl RunGuard {
@@ -217,10 +235,20 @@ impl RunGuard {
     /// Whether `call` may run, and what the run should hear of it.
     pub fn check(&self, call: &Call) -> Verdict {
         let mut state = self.lock();
-        if let Some(refused) = state.wrap_up.as_mut() {
-            *refused += 1;
-            if *refused >= WRAP_UP_REFUSALS {
-                state.stop = true;
+        if state.wrap_up.is_some() {
+            // One completion is one refusal, however many calls it asked
+            // for; a call without its request id counts alone.
+            let request = if call.api_request_id.is_empty() {
+                format!("call:{}", call.tool_call_id)
+            } else {
+                call.api_request_id.clone()
+            };
+            if state.refused_requests.insert(request) {
+                let refused = state.wrap_up.get_or_insert(0);
+                *refused += 1;
+                if *refused >= WRAP_UP_REFUSALS {
+                    state.stop = true;
+                }
             }
             return Verdict::Block(WRAP_UP_MESSAGE.to_string());
         }
@@ -248,7 +276,7 @@ impl RunGuard {
         // Said once when the repetition is refused, once more when it
         // stops the turn.
         if count == LOOP_AT || count == STOP_AT {
-            state.events.push_back(CodeEvent::LoopDetected {
+            state.push(CodeEvent::LoopDetected {
                 call_id: Some(call.tool_call_id.clone()).filter(|id| !id.is_empty()),
                 tool: call.tool_name.clone(),
                 count,
@@ -262,24 +290,13 @@ impl RunGuard {
         Verdict::Block(loop_message(&call.tool_name, count))
     }
 
-    /// The runtime's own guardrail refused a call (and stops the turn).
-    pub fn engine_refused(&self, call_id: &str, tool: &str, code: &str, count: u32) {
-        self.lock().events.push_back(CodeEvent::LoopDetected {
-            call_id: Some(call_id.to_string()).filter(|id| !id.is_empty()),
-            tool: tool.to_string(),
-            count,
-            rule: code.to_string(),
-            stopped: true,
-        });
-    }
-
     /// The runtime kept a call's whole output in `path`. Said once per call.
     pub fn output_saved(&self, call_id: &str, path: &str, chars: Option<u64>) {
         let mut state = self.lock();
         if call_id.is_empty() || path.is_empty() || !state.outputs.insert(call_id.to_string()) {
             return;
         }
-        state.events.push_back(CodeEvent::ToolOutputSaved {
+        state.push(CodeEvent::ToolOutputSaved {
             call_id: call_id.to_string(),
             path: path.to_string(),
             chars,
@@ -295,8 +312,9 @@ impl RunGuard {
         }
         state.wrap_up = Some(0);
         state.wrap_up_completions = 0;
+        state.refused_requests.clear();
         let budget = state.budget_usd.unwrap_or(spent_usd);
-        state.events.push_back(CodeEvent::BudgetReached {
+        state.push(CodeEvent::BudgetReached {
             cost_usd: round_usd(spent_usd),
             budget_usd: budget,
         });
@@ -315,7 +333,7 @@ impl RunGuard {
                 pending.add(&completion);
                 if !state.prices_unavailable {
                     state.prices_unavailable = true;
-                    state.events.push_back(CodeEvent::Error {
+                    state.push(CodeEvent::Error {
                         message: "The operator's prices cannot be read right now; the run's spending waits and is counted once they are back.".into(),
                         code: Some("prices_unavailable".into()),
                         recoverable: true,
@@ -331,7 +349,7 @@ impl RunGuard {
                 let Some(price) = table.get(priced_model(&completion.model)) else {
                     if !state.unpriced {
                         state.unpriced = true;
-                        state.events.push_back(CodeEvent::Error {
+                        state.push(CodeEvent::Error {
                             message: "The operator publishes no price for this model, so the run budget cannot be held.".into(),
                             code: Some("budget_unenforceable".into()),
                             recoverable: true,
@@ -345,7 +363,7 @@ impl RunGuard {
                 state.tokens.cached += completion.tokens.cached.min(completion.tokens.prompt);
                 if completion.estimated && !state.estimated {
                     state.estimated = true;
-                    state.events.push_back(CodeEvent::Error {
+                    state.push(CodeEvent::Error {
                         message: "This rail reports no usage, so the run's spending is estimated from the text sent and received.".into(),
                         code: Some("budget_estimated".into()),
                         recoverable: true,
@@ -365,7 +383,7 @@ impl RunGuard {
                 budget_usd: state.budget_usd,
                 estimated: state.estimated,
             };
-            state.events.push_back(usage);
+            state.push(usage);
             match state.budget_usd {
                 Some(budget) if state.spent_usd >= budget && state.wrap_up.is_none() => {
                     Some(state.spent_usd)
@@ -385,7 +403,7 @@ impl RunGuard {
         state.count_after_wrap_up();
         if !state.unmetered {
             state.unmetered = true;
-            state.events.push_back(CodeEvent::Error {
+            state.push(CodeEvent::Error {
                 message: "This rail reports no usage, so the run budget cannot be held.".into(),
                 code: Some("budget_unmetered".into()),
                 recoverable: true,
@@ -452,13 +470,26 @@ impl RunGuard {
     /// A new turn starts: the refusals of the last one no longer count
     /// toward stopping it.
     pub fn new_turn(&self) {
+        self.lock().new_turn();
+    }
+
+    /// The run's own session is in `turn_id`: a new turn starts when it
+    /// changes. The budget and what was spent stay; the counts of the last
+    /// turn's refusals and completions go.
+    pub fn note_turn(&self, turn_id: &str) {
         let mut state = self.lock();
-        state.stop = false;
-        state.wrap_up_completions = 0;
-        if let Some(refused) = state.wrap_up.as_mut() {
-            *refused = 0;
+        if turn_id.is_empty() || state.turn_id == turn_id {
+            return;
         }
-        state.streaks.clear();
+        state.turn_id = turn_id.to_string();
+        state.new_turn();
+    }
+
+    /// The cards a window shows for this run: the guard's recent news, each
+    /// with its number.
+    #[must_use]
+    pub fn recent(&self) -> Vec<(u64, CodeEvent)> {
+        self.lock().recent.iter().cloned().collect()
     }
 
     /// The events since the last call.
@@ -468,6 +499,38 @@ impl RunGuard {
 }
 
 impl State {
+    /// Queues `event` for the driver, and keeps it for a later window when
+    /// it is one the person is shown.
+    fn push(&mut self, event: CodeEvent) {
+        let card = matches!(
+            event,
+            CodeEvent::LoopDetected { .. }
+                | CodeEvent::BudgetReached { .. }
+                | CodeEvent::Error { .. }
+        );
+        if card {
+            self.next_recent += 1;
+            self.recent.push_back((self.next_recent, event.clone()));
+            while self.recent.len() > RECENT_KEPT {
+                self.recent.pop_front();
+            }
+        }
+        self.events.push_back(event);
+    }
+
+    /// What a new turn resets: the refusals and completions counted toward
+    /// stopping the last one, its streaks, its pending stop. Not the budget,
+    /// not what was spent, not whether the budget is reached.
+    fn new_turn(&mut self) {
+        self.stop = false;
+        self.wrap_up_completions = 0;
+        self.refused_requests.clear();
+        if let Some(refused) = self.wrap_up.as_mut() {
+            *refused = 0;
+        }
+        self.streaks.clear();
+    }
+
     /// One more completion: past [`WRAP_UP_COMPLETIONS`] since the wrap-up
     /// started, the agent has not concluded and the turn is to stop.
     fn count_after_wrap_up(&mut self) {
@@ -743,21 +806,6 @@ struct OutputReport {
     chars: Option<u64>,
 }
 
-#[derive(Deserialize)]
-struct EngineReport {
-    session_id: String,
-    #[serde(default)]
-    lineage: Vec<String>,
-    #[serde(default)]
-    tool_call_id: String,
-    #[serde(default)]
-    tool_name: String,
-    #[serde(default)]
-    code: String,
-    #[serde(default)]
-    count: u32,
-}
-
 fn lineage_of(session_id: &str, lineage: &[String]) -> Vec<String> {
     let mut all = vec![session_id.to_string()];
     all.extend(lineage.iter().take(16).cloned());
@@ -778,6 +826,9 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
             let Some((root, guard)) = lookup(&lineage_of(&call.session_id, &call.lineage)) else {
                 return Some((200, json!({"tracked": false, "action": "allow"})));
             };
+            if call.session_id == root {
+                guard.note_turn(&call.turn_id);
+            }
             let verdict = guard.check(&call);
             notify(&root, &guard);
             match verdict {
@@ -828,23 +879,6 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
                 return Some((200, json!({"tracked": false})));
             };
             guard.output_saved(&report.tool_call_id, &report.path, report.chars);
-            notify(&root, &guard);
-            json!({"tracked": true})
-        }
-        "/guard/engine" => {
-            let Ok(report) = serde_json::from_slice::<EngineReport>(body) else {
-                return Some((400, json!({"error": "a refusal names a session"})));
-            };
-            let Some((root, guard)) = lookup(&lineage_of(&report.session_id, &report.lineage))
-            else {
-                return Some((200, json!({"tracked": false})));
-            };
-            guard.engine_refused(
-                &report.tool_call_id,
-                &report.tool_name,
-                &report.code,
-                report.count,
-            );
             notify(&root, &guard);
             json!({"tracked": true})
         }

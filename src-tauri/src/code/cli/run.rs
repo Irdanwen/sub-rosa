@@ -585,6 +585,9 @@ async fn drive<W: Write>(
     // From here a first stop signal interrupts the turn instead of the run.
     ctx.turn_running.store(true, Ordering::SeqCst);
     let _ = stops.borrow_and_update();
+    if let Some(guard) = &ctx.guard {
+        guard.new_turn();
+    }
     let begin = ctx.adapter.begin_turn(format!("turn-{}", ctx.state.turns));
     ctx.out.emit(begin);
     let text = match ctx.state.mode {
@@ -1277,11 +1280,19 @@ mod tests {
             ..CacheStats::default()
         };
         assert_eq!(unenforceable(&meter, priced), None);
+        // A stream cut halfway does not accuse the rail: its cost is only
+        // incomplete.
         let cut = CacheStats {
             unmetered_streams: 1,
             ..CacheStats::default()
         };
-        assert!(unenforceable(&meter, cut)
+        assert_eq!(unenforceable(&meter, cut), None);
+        let no_usage = CacheStats {
+            unmetered_streams: 1,
+            usage_missing_streams: 1,
+            ..CacheStats::default()
+        };
+        assert!(unenforceable(&meter, no_usage)
             .unwrap()
             .contains("without its usage"));
         let unpriced = CacheStats {

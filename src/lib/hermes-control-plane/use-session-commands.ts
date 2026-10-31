@@ -11,9 +11,8 @@
  * Everything a surface does around a send (optimistic rows, titles, issue
  * reports) stays with the surface: it passes callbacks.
  */
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { dispatchAgentSessionStatus } from "../agent-events";
-import { onRunGuardAction } from "../code/guards";
 import { type LiveHermesEvent, withRestoredLiveEvents } from "../agent-chat-runtime";
 import { sessionUnrestricted } from "../agent-session-modes";
 import { messageFromError } from "../errors";
@@ -319,37 +318,6 @@ export function useSessionCommands({
       subagentId,
     });
   }
-
-  // The run's guards (lot C1.6) stop a Code mode turn whose agent went on
-  // after it was refused, and tell it to conclude when its budget is
-  // reached, through the same gateway calls as the Stop button and the
-  // code CLI. The steer is a model instruction, not shown in the transcript.
-  const guardActions = useRef({ stopHermesSession, ensureHermesGateway, runtimeSessionIds });
-  guardActions.current = { stopHermesSession, ensureHermesGateway, runtimeSessionIds };
-  useEffect(
-    () =>
-      onRunGuardAction((action) => {
-        const current = guardActions.current;
-        if (action.kind === "stop") {
-          void current.stopHermesSession(action.sessionId);
-          return;
-        }
-        void (async () => {
-          try {
-            const gateway = await current.ensureHermesGateway(
-              sessionUnrestricted(action.sessionId),
-            );
-            await createHermesMethods(gateway).steerSession({
-              sessionId: current.runtimeSessionIds[action.sessionId] ?? action.sessionId,
-              text: action.text,
-            });
-          } catch {
-            // The turn ended meanwhile: the refusals still hold its tools.
-          }
-        })();
-      }),
-    [],
-  );
 
   return {
     stoppingSessionIds,

@@ -100,8 +100,9 @@ carries `cost_incomplete: true`. A run killed with `kill -9` writes no
 The run's backend is pointed at the `/v1` rail even when the app's base URL
 is the default `/router`: the router streams no usage, so nothing could be
 metered (the router's choice of the cheapest market is lost for the run). A
-completion that comes without its usage frame stops the run at once, like
-one without a price (`budget_unenforceable`).
+completion read to its end without a usage frame stops the run at once, like
+one without a price (`budget_unenforceable`); a stream cut halfway only makes
+the cost incomplete.
 
 A completion that comes without the operator's price stops the run: the
 budget could not be enforced on it. A free model is priced (at zero) and

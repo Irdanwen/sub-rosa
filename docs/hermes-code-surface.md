@@ -704,7 +704,11 @@ parked and resumed later, only kept waiting.
   result as an "out-of-band user message"). Measured with a played model
   (`src-tauri/tests/code_guards_cli.rs`) and once each with paid models
   (ADR-0124 addendum 2026-10-31). On the `/router` rail the stream carries
-  no usage: the CLI meters on `/v1`, the app estimates from characters.
+  no usage: the CLI meters on `/v1`, the app estimates from characters,
+  tool schemas included (`request` in `pre_api_request`; about 47,000
+  characters of the 71,000 a coding request sends). Hermes' `session.active_list`
+  gives each live session's stored id as `session_key`, which is how the
+  app finds the runtime session to steer or stop from Rust.
 - **Fail-closed write gate:** `write_file` refuses JSON, YAML and TOML content
   that does not parse, before touching disk (new in 0.19). Python only gets a
   post-write report. C1.3's tree-sitter veto covers the other languages.

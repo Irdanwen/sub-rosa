@@ -10,7 +10,20 @@ use std::sync::Arc;
 use super::output::{read_full_output, result_file_name};
 use super::*;
 
+/// A call that is the only one of its completion.
 fn call(session: &str, turn: &str, id: &str, tool: &str, signature: &str) -> Call {
+    call_of(&format!("req-{id}"), session, turn, id, tool, signature)
+}
+
+/// A call of the completion `request` (a parallel batch shares it).
+fn call_of(
+    request: &str,
+    session: &str,
+    turn: &str,
+    id: &str,
+    tool: &str,
+    signature: &str,
+) -> Call {
     Call {
         session_id: session.into(),
         lineage: Vec::new(),
@@ -18,6 +31,7 @@ fn call(session: &str, turn: &str, id: &str, tool: &str, signature: &str) -> Cal
         tool_call_id: id.into(),
         tool_name: tool.into(),
         signature: signature.into(),
+        api_request_id: request.into(),
     }
 }
 
@@ -155,16 +169,28 @@ fn once_the_budget_is_reached_every_call_is_refused_with_the_order_to_conclude()
             budget_usd: 0.5
         }]
     );
-    for index in 1..WRAP_UP_REFUSALS {
-        let id = format!("w{index}");
+    // The completion that crossed the budget asked for three reads at once:
+    // all refused, one refusal. The agent can still conclude.
+    for id in ["r1", "r2", "r3"] {
         assert_eq!(
-            guard.check(&call("s", "t", &id, "read_file", &id)),
+            guard.check(&call_of("req-a", "s", "t", id, "read_file", id)),
             Verdict::Block(WRAP_UP_MESSAGE.to_string())
         );
-        assert!(!guard.take_stop());
     }
-    // The agent was told and went on calling tools: the turn is stopped.
-    assert!(blocked(&guard.check(&call(
+    assert!(!guard.take_stop());
+    assert!(blocked(&guard.check(&call_of(
+        "req-b",
+        "s",
+        "t",
+        "w2",
+        "read_file",
+        "x"
+    ))));
+    assert!(!guard.take_stop());
+    // A third completion that calls tools anyway (a child's counts too):
+    // the turn is stopped.
+    assert!(blocked(&guard.check(&call_of(
+        "req-c",
         "child",
         "t",
         "w9",
@@ -172,16 +198,46 @@ fn once_the_budget_is_reached_every_call_is_refused_with_the_order_to_conclude()
         "z"
     ))));
     assert!(guard.take_stop());
-    // A new turn on a run past its budget still runs no tool.
-    guard.new_turn();
-    assert!(blocked(&guard.check(&call(
-        "s",
-        "t2",
-        "n1",
-        "read_file",
-        "y"
-    ))));
-    assert!(!guard.take_stop());
+    // A new turn on a run past its budget still runs no tool, and starts
+    // counting its refusals again.
+    guard.note_turn("t2");
+    assert!(guard.wrapping_up());
+    for request in ["req-d", "req-e"] {
+        assert!(blocked(&guard.check(&call_of(
+            request,
+            "s",
+            "t2",
+            request,
+            "read_file",
+            "y"
+        ))));
+        assert!(!guard.take_stop());
+    }
+}
+
+/// What a new turn resets, in production at the first call of each turn of
+/// the run's own session: the counts toward stopping the last turn, not the
+/// budget.
+#[test]
+fn a_new_turn_resets_its_counts_and_keeps_the_budget() {
+    let guard = RunGuard::new("run_turns", Driver::App, Some(0.01), 0.0);
+    guard.note_turn("t1");
+    guard.reach_budget(0.02);
+    let _ = guard.drain();
+    for request in ["a", "b"] {
+        let _ = guard.check(&call_of(request, "s", "t1", request, "read_file", request));
+    }
+    guard.note_turn("t1");
+    let _ = guard.check(&call_of("c", "s", "t1", "c", "read_file", "c"));
+    assert!(guard.take_stop(), "the same turn kept its count");
+    for request in ["d", "e"] {
+        let _ = guard.check(&call_of(request, "s", "t1", request, "read_file", request));
+    }
+    guard.note_turn("t2");
+    let _ = guard.check(&call_of("f", "s", "t2", "f", "read_file", "f"));
+    assert!(!guard.take_stop(), "a new turn starts its count over");
+    assert!(guard.wrapping_up());
+    assert_eq!(guard.budget_usd(), Some(0.01));
 }
 
 #[test]
@@ -425,32 +481,117 @@ fn the_window_is_told_to_stop_or_steer_the_turn() {
     let notice = super::commands::notice_of("s", &guard).unwrap();
     assert!(notice.stop);
     assert!(notice.steer.is_none());
-    assert!(notice.events.is_empty());
+    assert!(notice.notice.events.is_empty());
+    // The cards stay for a window that opens the chat later.
+    assert!(matches!(
+        notice.notice.status.recent.as_slice(),
+        [super::commands::RecentEvent {
+            event: CodeEvent::BudgetReached { .. },
+            ..
+        }]
+    ));
+}
+
+/// A gateway that answers as the runtime's does, and remembers the calls.
+struct FakeGateway {
+    sessions: serde_json::Value,
+    calls: Vec<(String, serde_json::Value)>,
+}
+
+impl super::act::Calls for FakeGateway {
+    fn call<'a>(
+        &'a mut self,
+        method: &'a str,
+        params: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<serde_json::Value, crate::domain::types::AppError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.calls.push((method.to_string(), params));
+        let answer = if method == "session.active_list" {
+            self.sessions.clone()
+        } else {
+            serde_json::json!({})
+        };
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+/// A run whose chat no window shows: the guard's decision to steer and stop
+/// the turn goes to the runtime from Rust, on the live session whose stored
+/// id is the run's, and to no other.
+#[test]
+fn a_run_no_window_shows_is_steered_and_stopped_from_the_app() {
+    let guard = RunGuard::new("run_hidden", Driver::App, Some(0.01), 0.0);
+    guard.reach_budget(0.02);
+    for request in ["a", "b", "c"] {
+        let _ = guard.check(&call_of(
+            request, "stored-1", "t", request, "terminal", request,
+        ));
+    }
+    let notice = super::commands::notice_of("stored-1", &guard).unwrap();
+    assert!(notice.stop);
+    let mut gateway = FakeGateway {
+        sessions: serde_json::json!({"sessions": [
+            {"id": "rt-other", "session_key": "stored-2"},
+            {"id": "rt-1", "session_key": "stored-1"}
+        ]}),
+        calls: Vec::new(),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let found = runtime
+        .block_on(super::act::act_on(
+            &mut gateway,
+            "stored-1",
+            notice.steer.as_deref(),
+            notice.stop,
+        ))
+        .unwrap();
+    assert!(found);
+    let methods: Vec<(&str, serde_json::Value)> = gateway
+        .calls
+        .iter()
+        .map(|(method, params)| (method.as_str(), params["session_id"].clone()))
+        .collect();
+    assert_eq!(
+        methods,
+        vec![
+            ("session.active_list", serde_json::Value::Null),
+            ("session.steer", "rt-1".into()),
+            ("session.interrupt", "rt-1".into()),
+        ]
+    );
+    // A gateway that does not have the session is left alone.
+    let mut other = FakeGateway {
+        sessions: serde_json::json!({"sessions": [{"id": "rt-x", "session_key": "stored-9"}]}),
+        calls: Vec::new(),
+    };
+    assert!(!runtime
+        .block_on(super::act::act_on(&mut other, "stored-1", None, true))
+        .unwrap());
+    assert_eq!(other.calls.len(), 1);
 }
 
 #[test]
-fn a_kept_output_and_an_engine_refusal_become_events_once() {
+fn a_kept_output_becomes_an_event_once() {
     let guard = RunGuard::new("run_out", Driver::Cli, None, 0.0);
     guard.output_saved("call_1", "/t/hermes-results/call_1.txt", Some(184_220));
     guard.output_saved("call_1", "/t/hermes-results/call_1.txt", Some(184_220));
     guard.output_saved("", "/t/x", None);
-    guard.engine_refused("call_2", "read_file", "idempotent_no_progress_block", 2);
     assert_eq!(
         guard.drain(),
-        vec![
-            CodeEvent::ToolOutputSaved {
-                call_id: "call_1".into(),
-                path: "/t/hermes-results/call_1.txt".into(),
-                chars: Some(184_220),
-            },
-            CodeEvent::LoopDetected {
-                call_id: Some("call_2".into()),
-                tool: "read_file".into(),
-                count: 2,
-                rule: "idempotent_no_progress_block".into(),
-                stopped: true,
-            }
-        ]
+        vec![CodeEvent::ToolOutputSaved {
+            call_id: "call_1".into(),
+            path: "/t/hermes-results/call_1.txt".into(),
+            chars: Some(184_220),
+        },]
     );
 }
 
@@ -948,9 +1089,15 @@ spec = importlib.util.spec_from_file_location('g', sys.argv[1])
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 call = types.SimpleNamespace(function=types.SimpleNamespace(arguments='x' * 40))
-message = types.SimpleNamespace(tool_calls=[call, {'function': {'arguments': 'y' * 20}}])
+message = types.SimpleNamespace(tool_calls=[call, {'function': {'arguments': 'y' * 20}}], reasoning='r' * 100)
+tools = [{'type': 'function', 'function': {'name': 'terminal', 'parameters': {'type': 'object'}}}]
+g._pre_api_request(session_id='', api_request_id='req-1', request_char_count=4000,
+                   request={'method': 'POST', 'body': {'messages': [], 'tools': tools}})
 print(json.dumps({
-  'none': g.usage_report('m', None, 4000, g._answer_chars(message, 340)),
+  'request_chars': g._request_chars.get('req-1'),
+  'tools_chars': len(json.dumps(tools, ensure_ascii=False)),
+  'answer_chars': g._answer_chars(message, 340),
+  'none': g.usage_report('m', None, 4000, 400),
   'empty': g.usage_report('m', {'prompt_tokens': 0, 'output_tokens': 0}, 41, 3),
   'real': g.usage_report('m', {'prompt_tokens': 5, 'output_tokens': 2, 'cache_read_tokens': 1}, 4000, 400),
   'by_value': [g.signature('t', 'abc') != g.signature('t', 'abd'), g.signature('t', 'abc') != g.signature('t', {}),
@@ -973,6 +1120,13 @@ print(json.dumps({
         read["none"],
         serde_json::json!({"model": "m", "metered": false, "prompt_tokens": 1000, "output_tokens": 100, "cache_read_tokens": 0})
     );
+    // The request's messages and its tool schemas; the answer's text,
+    // reasoning and tool call arguments.
+    assert_eq!(
+        read["request_chars"].as_u64().unwrap(),
+        4000 + read["tools_chars"].as_u64().unwrap()
+    );
+    assert_eq!(read["answer_chars"], 340 + 100 + 40 + 20);
     assert_eq!(read["empty"]["metered"], false);
     assert_eq!(read["empty"]["prompt_tokens"], 10);
     assert_eq!(

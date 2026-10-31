@@ -24,7 +24,6 @@ import {
   useSessionRunReconciler,
 } from "../lib/hermes-control-plane/use-session-activity";
 import { useSessionApprovals } from "../lib/hermes-control-plane/use-session-approvals";
-import { actOnNotice } from "../lib/code/guards";
 import { useSessionCommands } from "../lib/hermes-control-plane/use-session-commands";
 import {
   type SessionStreamOptions,
@@ -531,39 +530,6 @@ describe("useSessionCommands", () => {
     });
     expect(result.current.activity.workingSessionIds.has("s1")).toBe(false);
     expect(fake.listenerCount()).toBe(0);
-    expect(statuses.at(-1)).toMatchObject({ sessionId: "s1", status: "cancelled" });
-  });
-
-  it("steers and stops a turn when the run's guards ask, as the code CLI does", async () => {
-    const fake = fakeGateway();
-    const { result } = renderHook(() => {
-      const harness = useHarness(fake.client);
-      const commands = useSessionCommands({
-        gateways: { ...harness.gateways, ensureHermesGateway: async () => fake.client },
-        activity: harness.activity,
-        buffer: harness.buffer,
-        stream: harness.stream,
-        sessionTitle: () => "Session",
-        refreshSession: async () => true,
-      });
-      return { ...harness, commands };
-    });
-    act(() => {
-      result.current.activity.setSessionWorking("s1", true);
-    });
-    await act(async () => {
-      actOnNotice({ sessionId: "s1", steer: "Conclude now." });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(
-      fake.requests.find((request) => request.method === "session.steer")?.params,
-    ).toMatchObject({ text: "Conclude now." });
-    expect(result.current.buffer.liveEvents.s1 ?? []).toEqual([]);
-    await act(async () => {
-      actOnNotice({ sessionId: "s1", stop: true });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(result.current.activity.workingSessionIds.has("s1")).toBe(false);
     expect(statuses.at(-1)).toMatchObject({ sessionId: "s1", status: "cancelled" });
   });
 });
