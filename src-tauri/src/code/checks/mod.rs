@@ -125,10 +125,13 @@ pub fn answer_with(
                 .get_mut("checks")
                 .and_then(serde_json::Value::as_array_mut)
             {
-                for check in checks {
+                for (check, detected) in checks.iter_mut().zip(&detection.checks) {
                     let format =
                         check.get("kind").and_then(serde_json::Value::as_str) == Some("format");
-                    let mark = confirmed(format, check.get("fingerprint"));
+                    // A check whose card cannot show or follow all of what
+                    // runs is never confirmed for good, whatever was kept.
+                    let mark =
+                        detected.origin.keepable() && confirmed(format, check.get("fingerprint"));
                     check["confirmed"] = mark.into();
                 }
             }

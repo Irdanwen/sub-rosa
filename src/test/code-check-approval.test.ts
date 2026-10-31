@@ -18,6 +18,7 @@ import {
 import {
   approvalAlwaysNote,
   CHECK_APPROVAL_CODE,
+  checkApprovalAllowsAlways,
   checkApprovalDescription,
   keepCheckAnswer,
   rememberCheckRule,
@@ -147,6 +148,39 @@ describe("a check's approval", () => {
     expect(empty).toContain(
       "What it runs is decided by the whole Makefile, its variables and its included rules.",
     );
+  });
+
+  it("offers no always when the recipe Make runs is cut or an include cannot be followed", async () => {
+    const description = (origin: Record<string, unknown>) =>
+      CHECK_APPROVAL_CODE +
+      JSON.stringify({
+        kind: "check",
+        id: "make:test",
+        command: "make test",
+        folder: "/w",
+        fingerprint: "0123456789abcdef",
+        origin: { code: "make_target", name: "test", detail: "Makefile", body: "test:", ...origin },
+      });
+    const cut = description({ cut: true });
+    const unresolved = description({ unresolved: true });
+    const whole = description({});
+    expect(checkApprovalAllowsAlways(cut)).toBe(false);
+    expect(checkApprovalAllowsAlways(unresolved)).toBe(false);
+    expect(checkApprovalAllowsAlways(whole)).toBe(true);
+    expect(checkApprovalAllowsAlways("Hermes needs approval.")).toBe(true);
+    const cutText = checkApprovalDescription(cut);
+    expect(cutText).toContain(
+      "The recipe Make runs is too long to show in full here, so this check cannot be confirmed for good: confirm it each time.",
+    );
+    expect(cutText).not.toContain("Allow it always");
+    expect(checkApprovalDescription(unresolved)).toContain(
+      "Sub Rosa cannot follow every file this Makefile includes, so this check cannot be confirmed for good: confirm it each time.",
+    );
+    expect(checkApprovalDescription(whole)).toContain("Allow it always");
+    // Even an "always" sent anyway is not relayed to the registry.
+    rememberCheckRule("s-cut", "r-cut", RULE, cut);
+    await keepCheckAnswer("s-cut", "r-cut", "always");
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("says what always means: for good on a check, until the agent restarts otherwise", () => {

@@ -118,6 +118,25 @@ pub struct Origin {
     /// `> ` in `body`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub marked: bool,
+    /// The recipe Make runs does not fit in `body`: the person cannot read
+    /// all of what they would confirm.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// An include could not be resolved in full, so the fingerprint cannot
+    /// cover everything Make reads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unresolved: bool,
+}
+
+impl Origin {
+    /// Whether a confirmation of this check may be kept for good: not when
+    /// the person could not read what Make runs, nor when the fingerprint
+    /// cannot follow what Make reads. Such a check is confirmed each time
+    /// (or for the session).
+    #[must_use]
+    pub fn keepable(&self) -> bool {
+        !self.cut && !self.unresolved
+    }
 }
 
 fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
@@ -128,6 +147,8 @@ fn origin(code: &'static str, name: &str, detail: &str) -> Origin {
         body: String::new(),
         partial: false,
         marked: false,
+        cut: false,
+        unresolved: false,
     }
 }
 
@@ -229,7 +250,7 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
         .iter()
         .find_map(|name| read_small(&root.join(name)).map(|text| (*name, text)))
     {
-        let definition = makefile_definition(root, &text);
+        let (definition, unresolved) = makefile_definition(root, &text);
         for (target, kind) in MAKE_TARGETS {
             if has_make_target(&text, target) {
                 checks.push(check(
@@ -238,11 +259,13 @@ pub fn detect_with(root: &Path, files: &[PathBuf]) -> Detection {
                     *kind,
                     vec!["make".into(), (*target).into()],
                     (format!("{name} target `{target}`"), {
-                        let (body, partial, marked) = make_recipe(&text, target);
+                        let card = make_recipe(&text, target);
                         Origin {
-                            body,
-                            partial,
-                            marked,
+                            body: card.body,
+                            partial: card.partial || unresolved,
+                            marked: card.marked,
+                            cut: card.cut,
+                            unresolved,
                             ..origin("make_target", target, name)
                         }
                     }),
@@ -403,11 +426,14 @@ fn inside(root: &Path, name: &str) -> Option<PathBuf> {
 /// The whole Makefile, then each file it includes or loads, in order:
 /// directive lines joined across `\` continuations, `$(wildcard ...)` and
 /// plain `*`/`?` patterns resolved in the folder (one level of directory in
-/// the pattern), plain names read inside the root. A name that cannot be
-/// resolved (another variable, a function) makes the fingerprint cover every
-/// `*.mk` file at the root and in its folders one level down, since Make
-/// could read any of them.
-fn makefile_definition(root: &Path, makefile: &str) -> String {
+/// the pattern), plain names read inside the root. Returns the text and
+/// whether some include could not be resolved in full: a variable or a
+/// function, a name out of the root (absolute, `~`, `..`), a `[...]`
+/// pattern or a pattern deeper than one directory, more files than
+/// [`MAX_PARTS`]. Such a check is never kept confirmed for good (the
+/// fingerprint cannot cover what Make reads), and the text then also covers
+/// every `*.mk` file at the root and one level down.
+fn makefile_definition(root: &Path, makefile: &str) -> (String, bool) {
     let mut text = makefile.to_string();
     let mut read = 0;
     let mut unresolved = false;
@@ -418,21 +444,26 @@ fn makefile_definition(root: &Path, makefile: &str) -> String {
             continue;
         };
         for name in include_names(rest) {
-            if read >= MAX_PARTS {
-                break;
-            }
-            let paths: Vec<PathBuf> = if name.contains('$') {
-                unresolved = true;
-                Vec::new()
-            } else if name.contains(['*', '?']) {
-                glob_inside(root, &name)
+            let paths = if name.starts_with('~') {
+                None
+            } else if name.contains(['*', '?', '[']) {
+                // More files than are read: the read count marks it.
+                glob_files(root, &name)
             } else {
-                inside(root, &name).into_iter().collect()
+                inside(root, &name).map(|path| vec![path])
+            };
+            let Some(paths) = paths else {
+                unresolved = true;
+                continue;
             };
             text.push_str("\ninclude ");
             text.push_str(&name);
             text.push('\n');
             for path in paths {
+                if read >= MAX_PARTS {
+                    unresolved = true;
+                    break;
+                }
                 read += 1;
                 text.push_str(&path.to_string_lossy());
                 text.push('\n');
@@ -450,7 +481,7 @@ fn makefile_definition(root: &Path, makefile: &str) -> String {
             text.push_str(&read_small(&path).unwrap_or_default());
         }
     }
-    text
+    (text, unresolved)
 }
 
 /// The Makefile's lines, a line ending in `\` joined with the next.
@@ -490,8 +521,21 @@ fn include_names(rest: &str) -> Vec<String> {
 }
 
 /// The files of the root a simple pattern (`*.mk`, `rules/*.mk`, `a?.mk`)
-/// matches, sorted; a pattern that leaves the root matches nothing.
+/// matches, sorted, at most [`MAX_PARTS`]; a pattern that leaves the root
+/// matches nothing.
 fn glob_inside(root: &Path, pattern: &str) -> Vec<PathBuf> {
+    let mut found = glob_files(root, pattern).unwrap_or_default();
+    found.truncate(MAX_PARTS);
+    found
+}
+
+/// Every file of the root `pattern` matches, sorted, or `None` for a
+/// pattern this does not resolve: a `[...]` class, a joker in a directory
+/// other than one whole `*` level, a directory out of the root.
+fn glob_files(root: &Path, pattern: &str) -> Option<Vec<PathBuf>> {
+    if pattern.contains(['[', ']', '{', '\\', '$', '~']) {
+        return None;
+    }
     let (dir, file) = match pattern.rsplit_once('/') {
         Some((dir, file)) => (dir, file),
         None => ("", pattern),
@@ -509,9 +553,9 @@ fn glob_inside(root: &Path, pattern: &str) -> Vec<PathBuf> {
     } else if dir.is_empty() {
         vec![root.to_path_buf()]
     } else if dir.contains(['*', '?']) {
-        Vec::new()
+        return None;
     } else {
-        inside(root, dir).into_iter().collect()
+        vec![inside(root, dir)?]
     };
     let mut found = Vec::new();
     for dir in dirs {
@@ -526,8 +570,7 @@ fn glob_inside(root: &Path, pattern: &str) -> Vec<PathBuf> {
         }
     }
     found.sort();
-    found.truncate(MAX_PARTS);
-    found
+    Some(found)
 }
 
 #[cfg(test)]
@@ -624,30 +667,45 @@ fn package_manager(root: &Path, package: &serde_json::Value) -> PackageManager {
     }
 }
 
+/// A Make target's approval card: [`make_recipe`].
+struct MakeCard {
+    body: String,
+    /// Some of what it runs is known not to be shown (an include or a
+    /// load, a prerequisite defined elsewhere, with its own prerequisites,
+    /// or left out for room).
+    partial: bool,
+    /// A recipe is marked with `> `.
+    marked: bool,
+    /// The recipe Make runs does not fit in the card.
+    cut: bool,
+}
+
 /// Every rule of `target` in the Makefile's order (a later single-colon
 /// recipe replaces an earlier one; every `target::` rule runs; a
 /// `target: VAR = value` line sets a variable), the recipe Make runs marked
 /// with `> ` when there are several; then the rules of the direct
 /// prerequisites the Makefile defines. At most [`RECIPE_LINES`] lines and
-/// [`RECIPE_CHARS`] characters in all (an ellipsis line when cut). Returns
-/// the text, whether some of what it runs is known not to be shown (an
-/// include or a load, a prerequisite defined elsewhere or with its own
-/// prerequisites), and whether a recipe is marked.
-fn make_recipe(makefile: &str, target: &str) -> (String, bool, bool) {
+/// [`RECIPE_CHARS`] characters of rules in all: the recipe Make runs is
+/// always kept first, the other lines fill what room is left in order, and
+/// a `...` line (not counted) stands for each run of lines left out. When the recipe Make runs does not
+/// fit by itself, the card shows what fits of it and says it is cut.
+fn make_recipe(makefile: &str, target: &str) -> MakeCard {
     let own = rule_blocks(makefile, target);
     let mut partial = makefile.lines().any(|line| {
         make_directive(line, &["include", "-include", "sinclude", "load", "-load"]).is_some()
     });
     let runs = running_rules(&own);
     let marked = own.len() > 1 && !runs.is_empty();
-    let mut lines: Vec<String> = Vec::new();
+    // Each line, and whether it is the recipe Make runs.
+    let mut lines: Vec<(String, bool)> = Vec::new();
     let mut prerequisites: Vec<String> = Vec::new();
     for (index, block) in own.iter().enumerate() {
+        let running = runs.contains(&index);
         for line in block {
-            if marked && runs.contains(&index) {
-                lines.push(format!("> {line}"));
+            if marked && running {
+                lines.push((format!("> {line}"), true));
             } else {
-                lines.push(line.clone());
+                lines.push((line.clone(), running));
             }
         }
         for prerequisite in prerequisites_of(block) {
@@ -667,23 +725,70 @@ fn make_recipe(makefile: &str, target: &str) -> (String, bool, bool) {
             if !prerequisites_of(&block).is_empty() {
                 partial = true;
             }
-            lines.extend(block);
+            lines.extend(block.into_iter().map(|line| (line, false)));
         }
     }
-    let mut cut = lines.len() > RECIPE_LINES;
-    let mut text = lines
-        .into_iter()
-        .take(RECIPE_LINES)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if text.chars().count() > RECIPE_CHARS {
-        text = text.chars().take(RECIPE_CHARS).collect();
-        cut = true;
+    let size = |line: &str| line.chars().count() + 1;
+    let running_lines = lines.iter().filter(|(_, running)| *running).count();
+    let running_chars: usize = lines
+        .iter()
+        .filter(|(_, running)| *running)
+        .map(|(line, _)| size(line))
+        .sum();
+    let cut = running_lines > RECIPE_LINES || running_chars > RECIPE_CHARS;
+    // The room the other lines have once the running recipe is in.
+    let (mut room_lines, mut room_chars) = if cut {
+        (0, 0)
+    } else {
+        (RECIPE_LINES - running_lines, RECIPE_CHARS - running_chars)
+    };
+    // What room the running recipe itself has (all of it unless it is cut).
+    let (mut run_lines, mut run_chars) = (RECIPE_LINES, RECIPE_CHARS);
+    let mut shown: Vec<String> = Vec::new();
+    let mut gap = false;
+    let leave = |shown: &mut Vec<String>, gap: &mut bool| {
+        if !*gap {
+            shown.push("...".to_string());
+            *gap = true;
+        }
+    };
+    for (line, running) in lines {
+        let fits = if running {
+            let fits = run_lines > 0 && size(&line) <= run_chars;
+            if fits {
+                run_lines -= 1;
+                run_chars -= size(&line);
+            } else {
+                // The running recipe stops at the first line that does not
+                // fit; nothing after it is shown.
+                run_lines = 0;
+            }
+            fits
+        } else {
+            let fits = room_lines > 0 && size(&line) <= room_chars;
+            if fits {
+                room_lines -= 1;
+                room_chars -= size(&line);
+            } else {
+                // Lines are left out from here: none after is shown.
+                room_lines = 0;
+                partial = true;
+            }
+            fits
+        };
+        if fits {
+            shown.push(line);
+            gap = false;
+        } else {
+            leave(&mut shown, &mut gap);
+        }
     }
-    if cut {
-        text.push_str("\n...");
+    MakeCard {
+        body: shown.join("\n"),
+        partial,
+        marked,
+        cut,
     }
-    (text, partial, marked)
 }
 
 /// Which of a target's rules have the recipe Make runs: every double-colon

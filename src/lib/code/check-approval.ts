@@ -28,6 +28,8 @@ type CheckOrigin = {
   body?: unknown;
   partial?: unknown;
   marked?: unknown;
+  cut?: unknown;
+  unresolved?: unknown;
 };
 
 type CheckApproval = {
@@ -54,6 +56,32 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+/** Whether a confirmation of this check may be kept for good: not when
+ * the recipe Make runs did not fit on the card, nor when an include could
+ * not be followed (`Origin::keepable` in `code::checks::detect`). */
+function keepable(origin: CheckOrigin | undefined): boolean {
+  return origin?.cut !== true && origin?.unresolved !== true;
+}
+
+/** Why a check is confirmed each time, when it is. */
+function unkeptText(origin: CheckOrigin | undefined): string {
+  if (origin?.cut === true) {
+    return ` ${t("The recipe Make runs is too long to show in full here, so this check cannot be confirmed for good: confirm it each time.")}`;
+  }
+  if (origin?.unresolved === true) {
+    return ` ${t("Sub Rosa cannot follow every file this Makefile includes, so this check cannot be confirmed for good: confirm it each time.")}`;
+  }
+  return "";
+}
+
+/** Whether the approval the runtime asks for may offer "always": every
+ * approval but a check whose confirmation cannot be kept for good. */
+export function checkApprovalAllowsAlways(description: unknown): boolean {
+  if (typeof description !== "string") return true;
+  const details = parseDetails(description);
+  return details === null || keepable(details.origin);
+}
+
 /** Where a check comes from, in the person's language. */
 export function checkOriginText(origin: CheckOrigin | undefined, fallback: string): string {
   const name = text(origin?.name);
@@ -67,7 +95,7 @@ export function checkOriginText(origin: CheckOrigin | undefined, fallback: strin
       // and loaded files), so what it runs can be more than what is shown.
       const recipe = text(origin?.body);
       if (!recipe) {
-        return `${t("the {name} target of {detail}", { name, detail })} ${t("What it runs is decided by the whole Makefile, its variables and its included rules.")}`;
+        return `${t("the {name} target of {detail}", { name, detail })} ${t("What it runs is decided by the whole Makefile, its variables and its included rules.")}${unkeptText(origin)}`;
       }
       const shown = t("the {name} target of {detail}, an excerpt of whose rules reads: {recipe}", {
         name,
@@ -76,7 +104,7 @@ export function checkOriginText(origin: CheckOrigin | undefined, fallback: strin
       });
       const marked =
         origin?.marked === true ? ` ${t("The recipe Make runs is marked with >.")}` : "";
-      return `${shown}${marked} ${t("Make can run more than this excerpt: the whole Makefile, its variables and its included rules.")}`;
+      return `${shown}${marked} ${t("Make can run more than this excerpt: the whole Makefile, its variables and its included rules.")}${unkeptText(origin)}`;
     }
     case "cargo":
       return t("the project's Cargo.toml");
@@ -114,6 +142,9 @@ export function checkApprovalDescription(description: string): string {
       vars,
     );
   }
+  if (!keepable(details.origin)) {
+    return t("Run this folder's {id} check: {command} ({source}), in {folder}.", vars);
+  }
   return t(
     "Run this folder's {id} check: {command} ({source}), in {folder}. Allow it always to keep it confirmed for this folder until what defines it changes.",
     vars,
@@ -140,7 +171,7 @@ export function rememberCheckRule(
     return;
   }
   const details = parseDetails(description);
-  if (!details) return;
+  if (!details || !keepable(details.origin)) return;
   pending.set(pendingKey(sessionId, requestId), { rule, details });
   if (pending.size > 256) {
     const first = pending.keys().next().value;

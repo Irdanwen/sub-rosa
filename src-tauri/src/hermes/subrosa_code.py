@@ -1120,48 +1120,132 @@ _OPERATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 _PERSON_REFUSED = re.compile(r"denied by user|User denied")
 
 
-# A here-document's start (`<<EOF`, `<<-'EOF'`): its body is text.
-_HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# A here-document's start (`<<EOF`, `<<-'EOF'`, `<<\EOF`), matched only
+# where the character scanner stands outside quotes and arithmetic, and
+# never on `<<<` (a here-string).
+_HEREDOC = re.compile(r"<<(-?)[ \t]*\\?(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# The commands that run what they read as shell commands: a here-document
+# on a line that runs one of them is read as commands too.
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "eval", "source", "."}
+# What can stand before the command a line runs.
+_WRAPPERS = {"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "builtin"}
+
+
+def _runs_shell(line: str) -> bool:
+    """Whether a command line runs a shell somewhere (`bash <<EOF`,
+    `cat <<EOF | sh`, `<<EOF bash`). A line that does not parse counts as
+    one: its here-document is then read as commands."""
+    import shlex
+
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return True
+    words: list = []
+    for token in tokens + [";"]:
+        if token in _OPERATORS or (token and set(token) <= set("&|;()")):
+            skip_next = False
+            for word in words:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if set(word) <= set("<>&") or re.fullmatch(r"\d*[<>]+&?", word):
+                    # A redirection and the word it takes.
+                    skip_next = True
+                    continue
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", word) or word.startswith("-"):
+                    continue
+                name = os.path.basename(word)
+                if name in _SHELLS:
+                    return True
+                if name not in _WRAPPERS:
+                    break
+            words = []
+        else:
+            words.append(token)
+    return False
 
 
 def _command_lines(command: str) -> list:
     """The lines of a shell command, split on the new lines that stand
     outside quotes (shlex would read them as spaces); a line ending in `\\`
-    goes on with the next, and the body of a here-document is not a command
-    line."""
-    lines, current, quote, escaped = [], [], "", False
-    for char in command or "":
-        if escaped:
-            escaped = False
-            if char == "\n":
+    goes on with the next. The body of a here-document is text, not command
+    lines, unless its line runs a shell (`bash <<EOF`, `cat <<EOF | sh`):
+    then its body is read as commands too."""
+    text = command or ""
+    lines: list = []
+    current: list = []
+    pending: list = []
+    quote, depth, i, n = "", 0, 0, len(text)
+    while i < n:
+        char = text[i]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            current.append(char)
+            i += 1
+            continue
+        if char == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
                 # A continuation: the backslash and the new line vanish.
-                current.pop()
+                i += 2
                 continue
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif quote:
+            current.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote:
             if char == quote:
                 quote = ""
-        elif char in "'\"":
+            current.append(char)
+            i += 1
+            continue
+        if char in "'\"":
             quote = char
+        elif depth:
+            # Inside `$(( ))` or `(( ))`: `<<` is a shift.
+            depth += {"(": 1, ")": -1}.get(char, 0)
+        elif text.startswith("((", i):
+            depth = 2
+            current.append("((")
+            i += 2
+            continue
+        elif text.startswith("<<<", i):
+            current.append("<<<")
+            i += 3
+            continue
+        elif text.startswith("<<", i):
+            heredoc = _HEREDOC.match(text, i)
+            if heredoc:
+                pending.append((heredoc.group(1) == "-", heredoc.group(3)))
+                current.append(heredoc.group(0))
+                i = heredoc.end()
+                continue
         elif char == "\n":
-            lines.append("".join(current))
+            line = "".join(current)
+            lines.append(line)
             current = []
+            i += 1
+            shell = bool(pending) and _runs_shell(line)
+            for strip, delimiter in pending:
+                body = []
+                while i < n:
+                    end = text.find("\n", i)
+                    end = n if end < 0 else end
+                    raw = text[i:end]
+                    i = end + 1
+                    if (raw.lstrip("\t") if strip else raw) == delimiter:
+                        break
+                    body.append(raw)
+                if shell:
+                    lines.extend(_command_lines("\n".join(body)))
+            pending = []
             continue
         current.append(char)
+        i += 1
     lines.append("".join(current))
-    commands, delimiter = [], None
-    for line in lines:
-        if delimiter is not None:
-            ending = line.lstrip("\t") if delimiter[0] else line
-            if ending.strip() == delimiter[1]:
-                delimiter = None
-            continue
-        commands.append(line)
-        heredoc = _HEREDOC.search(line)
-        if heredoc:
-            delimiter = (heredoc.group(1) == "-", heredoc.group(3))
-    return commands
+    return lines
 
 
 def _segments(command: str) -> list:

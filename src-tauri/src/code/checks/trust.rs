@@ -134,15 +134,20 @@ pub fn verified_rule(rule: &str, card: &Card) -> Result<String, AppError> {
         .map_err(|_| refused("The folder of this check is not there any more."))?;
     let samples = super::format::samples_for_entry(&root, &card.id);
     let detection = super::detect_with(&root, &samples);
-    let found = detection.checks.iter().any(|check| {
+    let found = detection.checks.iter().find(|check| {
         check.id == card.id
             && check.fingerprint == card.fingerprint
             && check.argv.join(" ") == card.command
             && (check.kind == super::CheckKind::Format) == format
     });
-    if !found {
+    let Some(found) = found else {
         return Err(refused(
             "This check is no longer what the folder declares, so it was not kept.",
+        ));
+    };
+    if !found.origin.keepable() {
+        return Err(refused(
+            "What this check runs cannot all be shown or followed, so it is confirmed each time.",
         ));
     }
     Ok(expected)

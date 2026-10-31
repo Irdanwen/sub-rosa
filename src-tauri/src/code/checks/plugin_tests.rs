@@ -986,6 +986,8 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
          plugin._checks_outcome(tool_name=TOOL, tool_call_id='r4', session_id=SESSION, status='success')\n\
          out['blocked'] = [term(c) for c in ['pnpm run test', 'npm test', 'CI=1 npm run test', 'bun test', 'cd . && yarn run test -- --watch', 'echo start\\nnpm test', 'npm \\\\\\ntest']]\n\
          out['heredoc'] = term('cat <<EOF\\nnpm test\\nEOF')\n\
+         out['shell_heredoc'] = [term(c) for c in ['bash <<EOF\\nnpm test\\nEOF', 'cat <<EOF | sh\\nnpm test\\nEOF', \"/bin/zsh -s <<-'EOF'\\n\\tnpm test\\n\\tEOF\", 'eval <<EOF\\nnpm test\\nEOF', '<<EOF sh\\nnpm test\\nEOF']]\n\
+         out['no_heredoc'] = [term(c) for c in [\"echo '<<EOF'\\nnpm test\\nEOF\", 'echo \\\"x <<EOF\\\"\\nnpm test\\nEOF', 'cat <<< EOF\\nnpm test\\nEOF', 'echo $((a<<EOF))\\nnpm test\\nEOF', '(( x <<EOF ))\\nnpm test\\nEOF']]\n\
          out['from_parent'] = term('cd ' + FOLDER.name + ' && pnpm run test', task='in-parent')\n\
          out['in_sub'] = term('pnpm run test', task='in-sub')\n\
          plugin._asked['r9'] = {'session': SESSION, 'argv': ['pnpm', 'run', 'lint'], 'folder': ''}\n\
@@ -1017,6 +1019,15 @@ fn a_refused_check_is_blocked_in_the_terminal_for_the_session() {
     assert!(out["in_sub"].is_null(), "{out}");
     // A here-document's body is text, not a command.
     assert!(out["heredoc"].is_null(), "{out}");
+    // Unless its line runs a shell: then its body is commands.
+    for blocked in out["shell_heredoc"].as_array().unwrap() {
+        assert_eq!(blocked["action"], "block", "{out}");
+    }
+    // A `<<` in quotes, a here-string, a shift: no here-document, the next
+    // line is a command.
+    for blocked in out["no_heredoc"].as_array().unwrap() {
+        assert_eq!(blocked["action"], "block", "{out}");
+    }
     // A refusal with no folder to tie it to is not kept.
     assert!(out["no_folder"].is_null(), "{out}");
     assert_eq!(out["child"]["action"], "block", "a delegated child: {out}");

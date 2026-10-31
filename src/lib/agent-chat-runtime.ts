@@ -25,7 +25,11 @@ import { displayedUserMessageText } from "./issue-report-prompt";
 import { displayedSkillInvocationText } from "./skill-slash-commands";
 import { STEER_EVENT_TYPE, steeringPartText } from "./hermes-session-steer";
 import { parseHermesMode } from "./hermes-control-plane";
-import { checkApprovalDescription, rememberCheckRule } from "./code/check-approval";
+import {
+  checkApprovalAllowsAlways,
+  checkApprovalDescription,
+  rememberCheckRule,
+} from "./code/check-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -892,7 +896,9 @@ function appendLiveHermesEvents(
         ),
         sessionId: event.session_id,
         allowPermanent:
-          payload?.allow_permanent !== false && !isConnectorApproval(payload?.command),
+          payload?.allow_permanent !== false &&
+          !isConnectorApproval(payload?.command) &&
+          checkApprovalAllowsAlways(payload?.description),
         status: "pending",
       });
       continue;
@@ -908,7 +914,8 @@ function appendLiveHermesEvents(
         command: stringValue(payload?.command, true) ?? "",
         description: checkApprovalDescription(stringValue(payload?.description, true) ?? ""),
         sessionId: event.session_id,
-        allowPermanent: payload?.allow_permanent !== false,
+        allowPermanent:
+          payload?.allow_permanent !== false && checkApprovalAllowsAlways(payload?.description),
         choice: approvalChoiceValue(payload?.choice),
         status: "resolved",
       });

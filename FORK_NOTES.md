@@ -3421,3 +3421,13 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
 - Empreinte Make : continuations `\`, `$(wildcard)` et motifs simples ;
   inclusion non résolue → tous les `*.mk` de la racine et un niveau dessous.
 - Refus : continuation `\` jointe, corps d'un heredoc ignoré.
+
+### Revue de sécurité de la sixième passe (2026-11-01)
+
+- Refus : `<<` reconnu hors guillemets seulement (ni `<<<`, ni `$(( ))`) ;
+  corps du heredoc lu comme commandes quand la ligne lance un shell.
+- Empreinte Make : tout include non suivi en entier (variable, chemin hors
+  dossier, `~`, `[...]`, joker profond, trop de fichiers) → `unresolved`.
+- Carte Make : la recette exécutée passe avant la coupe ; si elle ne tient
+  pas, `cut`. `cut` ou `unresolved` : jamais confirmé pour de bon (registre,
+  `code_trust_confirm`, bouton « Toujours » masqué, carte qui le dit).

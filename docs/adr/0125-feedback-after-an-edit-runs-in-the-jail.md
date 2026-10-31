@@ -514,3 +514,33 @@ Sixth review (9/10). The bench measurement remains the P1 gate's.
 3. **A refusal's command lines:** a line ending in `\` goes on with the next
    before the split, and a here-document's body (`<<EOF ... EOF`, `<<-`) is
    text, never commands.
+
+## Addendum 2026-11-01: what Make runs is never cut, and what cannot be followed is never kept
+
+A security review of the sixth pass found three medium defects.
+
+1. **A here-document is found only where the shell sees one.** The
+   character scanner that splits a refusal's command lines recognises `<<`
+   outside quotes only, never `<<<` (a here-string) nor inside `$(( ))` or
+   `(( ))` (a shift). And its body is commands, not text, when its line
+   runs a shell (`bash <<EOF`, `cat <<EOF | sh`, `<<EOF sh`, `zsh -s`,
+   `eval`, `source`): a shell is found as a command's first word, past
+   assignments, redirections and `sudo`/`env`/`exec`-like wrappers, by
+   base name. Holding a refusal remains a stop to the naive rerun, not a
+   barrier (addendum 2026-10-26).
+2. **An include the fingerprint cannot follow in full marks the check
+   unresolved:** a variable or function, a name out of the folder
+   (absolute, `~`, `..`), a `[...]` class, a joker in a directory other
+   than one whole `*` level, more files than it reads. Such a check is
+   confirmed each time (or for the session), never for good: it is never
+   marked confirmed whatever the app's registry holds, the app refuses to
+   keep an "always" for it, the window offers no "Always" button, and the
+   card says why. Widening the fingerprint to the `*.mk` candidates stays,
+   but it is no longer what the safety rests on: a file outside the folder
+   cannot be covered by any candidate.
+3. **The recipe Make runs is never cut for room.** Its lines go on the card
+   first; earlier rules and prerequisites fill what room is left of the
+   twelve lines and 600 characters, in order, a `...` line for each run of
+   lines left out. When the recipe Make runs does not fit by itself, the
+   card shows what fits of it, says it is cut, and the check is treated as
+   unresolved: confirmed each time, never for good.
