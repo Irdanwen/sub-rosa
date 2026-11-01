@@ -39,8 +39,11 @@ pub(crate) struct Notice {
 }
 
 pub(crate) fn notice_of(session_id: &str, guard: &RunGuard) -> Option<Notice> {
-    let events = guard.drain();
+    let mut events = guard.drain();
     let stop = guard.take_stop();
+    if stop {
+        events.extend(guard.stop_drops_a_message());
+    }
     if events.is_empty() && !stop {
         return None;
     }

@@ -541,7 +541,14 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    stored id whose parent is the old one; of two live sessions with one
    stored id the one with a turn under way is chosen; none found is logged.
    `session.interrupt` also drops a message the person sent while the turn
-   ran (the runtime clears its queue); the cards say so. The
+   ran (the runtime clears its queue): the plugin reads, in the runtime's
+   own process, whether the gateway holds one for the session
+   (`tui_gateway.server._sessions`, `queued_prompt`) and reports it with
+   each call and completion; only when one waited does the stop add a card
+   telling the person to send it again. Resending it ourselves was left out:
+   the queued text cannot be read without attaching to the session (the
+   gateway's `session.activate` takes over its transport), and a resend
+   racing the queue's own drain could run it twice. The
    window only shows the cards, which the guard keeps (its last ten pieces
    of news) for a window that opens the chat later. Refusals are counted
    by completion (the runtime's request id), not by call: the completion
@@ -551,7 +558,11 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    request id `<turn>:api:<n>` the plugin reports with the usage, which
    comes before any call is checked) or its first call; the budget and what
    was spent stay. A delegated child's completions (the runtime's
-   `subagent` platform) do not count toward stopping the turn. The run budget
+   `subagent` platform) and the runtime's background review's (the fork
+   `agent/background_review.py` starts every few turns with the session id
+   and platform of the agent it reviews; the plugin knows it by the thread
+   tool whitelist that fork alone sets) neither start a turn nor count
+   toward stopping one. The run budget
    is therefore exceeded by the wrap-up's completions at most (three), plus
    what was in flight, not by one completion as before; CONTEXT.md says so.
 5. **The CLI meters on the `/v1` rail.** On the default `/router` rail the
@@ -585,7 +596,8 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    reasoning when the provider returns it, and tool call arguments; what
    the previous request of the same session sent is counted as served from
    the operator's cache (a conversation resends its prefix) and priced at
-   the cache rate; and it reports the completion as not metered; the
+   the cache rate, "previous" meaning the last request that came back, so a
+   retry of a failed one is not counted as cached by itself; and it reports the completion as not metered; the
    app's `usage` event says `estimated: true`, the budget shows "≈", and a
    card says the amount is not what was billed. A completion with neither
    usage nor estimate is said once: the budget is not applied. When the

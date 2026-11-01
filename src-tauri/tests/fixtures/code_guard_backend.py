@@ -140,6 +140,8 @@ class Backend(BaseHTTPRequestHandler):
         if LOG:
             with open(LOG, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"scenario": scenario(messages), "tools": bool(request.get("tools")),
+                                      "time": time.time(),
+                                      "calls": [c["id"] for c in delta.get("tool_calls") or []],
                                       "messages_chars": len(json.dumps(messages, ensure_ascii=False)),
                                       "tools_chars": len(json.dumps(request.get("tools") or [], ensure_ascii=False)),
                                       "results": turn_tools(messages)[-1:], "finish": finish}) + "\n")

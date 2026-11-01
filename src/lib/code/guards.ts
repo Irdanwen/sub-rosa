@@ -51,13 +51,15 @@ export type RunGuardCard =
   | { kind: "unpriced" }
   | { kind: "unmetered" }
   | { kind: "estimated" }
-  | { kind: "pricesUnavailable" };
+  | { kind: "pricesUnavailable" }
+  | { kind: "messageDropped" };
 
 const ERROR_CARDS: Record<string, RunGuardCard> = {
   budget_unenforceable: { kind: "unpriced" },
   budget_unmetered: { kind: "unmetered" },
   budget_estimated: { kind: "estimated" },
   prices_unavailable: { kind: "pricesUnavailable" },
+  queued_message_dropped: { kind: "messageDropped" },
 };
 
 export function codeRunGuard(sessionId: string): Promise<RunGuardStatus> {

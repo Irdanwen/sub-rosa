@@ -157,6 +157,9 @@ struct State {
     /// The run's own session as it last reported, then its parents: after a
     /// compression the live session has a new id whose parent is the old.
     own_chain: Vec<String>,
+    /// The person's message waited in the queue at the last report: a stop
+    /// now drops it.
+    queued: bool,
     /// The guard's news that a window shows as cards, kept so a window
     /// opened later still shows them; numbered for dismissal.
     recent: VecDeque<(u64, CodeEvent)>,
@@ -202,10 +205,13 @@ pub struct Call {
     /// The completion that asked for the call (the runtime's request id).
     #[serde(default)]
     pub api_request_id: String,
-    /// The call is a delegated child's (the runtime's `subagent` platform),
-    /// not the run's own session's.
+    /// The call is not the run's own session's: a delegated child's (the
+    /// runtime's `subagent` platform) or the runtime's background review.
     #[serde(default)]
     pub subagent: bool,
+    /// The person's message waits in the gateway's queue for the session.
+    #[serde(default)]
+    pub queued: bool,
 }
 
 impl RunGuard {
@@ -508,11 +514,31 @@ impl RunGuard {
         state.new_turn();
     }
 
-    /// The run's own session reported, as `chain` (it, then its parents).
-    pub fn note_own(&self, chain: Vec<String>) {
+    /// The run's own session reported, as `chain` (it, then its parents),
+    /// with or without the person's message waiting in the queue.
+    pub fn note_own(&self, chain: Vec<String>, queued: bool) {
+        let mut state = self.lock();
         if !chain.is_empty() {
-            self.lock().own_chain = chain;
+            state.own_chain = chain;
         }
+        state.queued = queued;
+    }
+
+    /// The turn is being stopped: when the person's message waited in the
+    /// queue, the stop drops it (the runtime clears its queue), and the
+    /// person is told, once, as a card kept with the others.
+    pub fn stop_drops_a_message(&self) -> Option<CodeEvent> {
+        let mut state = self.lock();
+        if !std::mem::take(&mut state.queued) {
+            return None;
+        }
+        let event = CodeEvent::Error {
+            message: "The turn was stopped while a message the person sent was waiting; the runtime dropped it.".into(),
+            code: Some("queued_message_dropped".into()),
+            recoverable: true,
+        };
+        state.keep_recent(event.clone());
+        Some(event)
     }
 
     /// The sessions to look for when acting on the run's turn, the live one
@@ -551,13 +577,17 @@ impl State {
                 | CodeEvent::Error { .. }
         );
         if card {
-            self.next_recent += 1;
-            self.recent.push_back((self.next_recent, event.clone()));
-            while self.recent.len() > RECENT_KEPT {
-                self.recent.pop_front();
-            }
+            self.keep_recent(event.clone());
         }
         self.events.push_back(event);
+    }
+
+    fn keep_recent(&mut self, event: CodeEvent) {
+        self.next_recent += 1;
+        self.recent.push_back((self.next_recent, event));
+        while self.recent.len() > RECENT_KEPT {
+            self.recent.pop_front();
+        }
     }
 
     /// What a new turn resets: the refusals and completions counted toward
@@ -834,9 +864,13 @@ struct UsageReport {
     /// The completion's request id (`<turn>:api:<n>`).
     #[serde(default)]
     api_request_id: String,
-    /// A delegated child's completion.
+    /// Not the run's own session's: a delegated child's completion, or the
+    /// background review's.
     #[serde(default)]
     subagent: bool,
+    /// The person's message waits in the queue.
+    #[serde(default)]
+    queued: bool,
 }
 
 fn metered_by_default() -> bool {
@@ -875,7 +909,7 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
                 return Some((200, json!({"tracked": false, "action": "allow"})));
             };
             if !call.subagent {
-                guard.note_own(lineage_of(&call.session_id, &call.lineage));
+                guard.note_own(lineage_of(&call.session_id, &call.lineage), call.queued);
                 guard.note_turn(&call.turn_id);
             }
             let verdict = guard.check(&call);
@@ -898,7 +932,10 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
             // A completion comes before its calls are checked: its own turn
             // starts here (its request id is `<turn>:api:<n>`).
             if !report.subagent {
-                guard.note_own(lineage_of(&report.session_id, &report.lineage));
+                guard.note_own(
+                    lineage_of(&report.session_id, &report.lineage),
+                    report.queued,
+                );
                 if let Some((turn, _)) = report.api_request_id.split_once(":api:") {
                     guard.note_turn(turn);
                 }

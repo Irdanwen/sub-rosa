@@ -43,6 +43,7 @@ impl Run {
 }
 
 fn run(scenario: &str, budget: &str, work: &Path) -> Run {
+    let _ = std::fs::remove_file(work.join("backend.log"));
     let backend =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
     std::fs::create_dir_all(work).unwrap();
@@ -54,6 +55,7 @@ fn run(scenario: &str, budget: &str, work: &Path) -> Run {
         .env("SUBROSA_DEV_API_KEY", "cdm_played")
         .env("SUBROSA_JUNE_API_BIN", backend)
         .env("GUARD_BACKEND_RAIL", work.join("rail.txt"))
+        .env("GUARD_BACKEND_LOG", work.join("backend.log"))
         .current_dir(work)
         .output()
         .unwrap();
@@ -127,15 +129,36 @@ fn the_guards_hold_end_to_end() {
         .position(|e| e["type"] == "budget.reached")
         .unwrap();
     // The line is seen on the meter's tick: a call let through just before
-    // it may still start after the line is written, one at most; none
-    // after that.
-    assert!(
-        concludes.events[reached_at..]
-            .iter()
-            .filter(|e| e["type"] == "tool.started")
-            .count()
-            <= 1
-    );
+    // it may still start after the line is written, one at most, and the
+    // model asked for it before the line (the played backend's clock).
+    let late: Vec<&Value> = concludes.events[reached_at..]
+        .iter()
+        .filter(|e| e["type"] == "tool.started")
+        .collect();
+    assert!(late.len() <= 1);
+    let line_at =
+        chrono::DateTime::parse_from_rfc3339(concludes.events[reached_at]["at"].as_str().unwrap())
+            .unwrap();
+    let log = std::fs::read_to_string(work_dir("budget-listens").join("backend.log")).unwrap();
+    for started in late {
+        let id = started["call_id"].as_str().unwrap();
+        let asked = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|entry| {
+                entry["calls"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|x| x == id))
+            })
+            .unwrap();
+        let asked_at = asked["time"].as_f64().unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let line_secs = line_at.timestamp_millis() as f64 / 1000.0;
+        assert!(
+            asked_at < line_secs,
+            "{id} was asked for after the budget line"
+        );
+    }
 
     // It goes on calling tools: refused, then the turn is stopped.
     let ignores = run("budget-stubborn", "0.01", &work_dir("budget-stubborn"));

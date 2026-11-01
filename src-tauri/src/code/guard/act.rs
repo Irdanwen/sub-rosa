@@ -83,6 +83,16 @@ pub(crate) async fn act_on(
     Ok(true)
 }
 
+/// What the log says when no live session was acted on: a gateway that
+/// failed is not a session that is gone.
+pub(crate) fn not_found_reason(unreachable: usize) -> &'static str {
+    if unreachable == 0 {
+        "no live session of the run was found to steer or stop: its turn has ended, or its session was replaced"
+    } else {
+        "the run's turn was not steered or stopped: a runtime's gateway failed, and no other had the session"
+    }
+}
+
 /// Steers or stops the turn of `stored` in whichever of the app's runtimes
 /// (sandboxed, unrestricted) has it. Fire and forget: a turn that ended
 /// meanwhile has nothing to stop, and the refusals still hold its tools.
@@ -96,9 +106,12 @@ pub(crate) fn act(app: &AppHandle, candidates: Vec<String>, steer: Option<String
         let Ok(status) = crate::hermes_bridge::hermes_bridge_status(bridge).await else {
             return;
         };
+        let mut unreachable = 0;
         for connection in status.connections {
             let path = format!("/api/ws?token={}", urlencoding::encode(&connection.token));
             let Ok(mut gateway) = Gateway::connect(connection.port, &path).await else {
+                unreachable += 1;
+                tracing::warn!("a runtime's gateway could not be reached to steer or stop a run");
                 continue;
             };
             let done = act_on(&mut gateway, &candidates, steer.as_deref(), stop).await;
@@ -107,13 +120,16 @@ pub(crate) fn act(app: &AppHandle, candidates: Vec<String>, steer: Option<String
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(error) => {
-                    tracing::warn!(code = %error.code, "a run's turn could not be steered or stopped");
+                    unreachable += 1;
+                    tracing::warn!(code = %error.code, "a runtime's gateway refused to steer or stop a run");
                 }
             }
         }
         tracing::warn!(
             sessions = candidates.len(),
-            "no live session of the run was found to steer or stop: its turn has ended, or its session was replaced"
+            unreachable,
+            "{}",
+            not_found_reason(unreachable)
         );
     });
 }

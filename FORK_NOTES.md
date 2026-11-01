@@ -3395,8 +3395,14 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 - **Après une compression, la session vivante change d'id** : l'app cherche
   la chaîne de la session du run (dernier id rapporté, ses parents, la
   racine) dans `session.active_list`, préfère celle « working », et
-  journalise une session introuvable. `session.interrupt` vide le message en
-  file de la personne : les cartes le disent.
+  journalise une session introuvable (et une passerelle en échec à part).
+  `session.interrupt` vide le message en file de la personne : le plugin lit
+  `queued_prompt` dans `tui_gateway.server` (même processus) et une carte
+  ne le dit que si un message attendait vraiment.
+- **La relecture de fond de Hermes** (`background_review.py`, tous les ~10
+  tours) partage l'id et la plateforme de la session : le plugin la
+  reconnaît au `_thread_tool_whitelist` qu'elle seule pose, et l'exclut
+  comme un sous-agent (ni nouveau tour, ni complétion comptée).
 - **L'estimation compte le cache** : ce que la requête précédente de la
   session envoyait est compté comme lu du cache, au tarif du cache (sinon le
   plafond de 2 $ arrêtait un run ordinaire).

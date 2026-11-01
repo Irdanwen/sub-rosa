@@ -138,11 +138,31 @@ describe("the run's guards", () => {
     });
     expect(screen.getByText("Run budget reached")).toBeTruthy();
     expect(screen.getByText(/spent \$2\.01 of its \$2\.00 budget/)).toBeTruthy();
-    // Stopping the turn drops a message queued meanwhile: the card says so.
-    expect(screen.getByText(/a message you sent meanwhile is dropped/)).toBeTruthy();
+    // Nothing waited in the queue: no word of a dropped message.
+    expect(screen.queryByText("Your message was dropped")).toBeNull();
     expect(screen.getByRole("button", { name: "$2.01 of $2.00" }).dataset.reached).toBe("true");
     fireEvent.click(screen.getAllByRole("button", { name: "Dismiss" })[0]);
     expect(screen.queryByText("The assistant repeats the same action")).toBeNull();
+  });
+
+  it("say a message was dropped only when the stop dropped one", async () => {
+    mocks.invoke.mockResolvedValue({
+      ...STATUS,
+      runId: "run_queued",
+      recent: [
+        {
+          id: 3,
+          event: {
+            type: "error",
+            message: "dropped",
+            code: "queued_message_dropped",
+            recoverable: true,
+          },
+        },
+      ],
+    });
+    render(<RunGuards sessionId="s3" />);
+    expect(await screen.findByText("Your message was dropped")).toBeTruthy();
   });
 
   it("show the cards of what happened while the chat was not on screen", async () => {

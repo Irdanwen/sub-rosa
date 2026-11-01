@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import threading
 from typing import Any, Callable, Optional
 
@@ -85,6 +86,41 @@ def signature(tool_name: str, args: Any) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
+def background_review() -> bool:
+    """Whether this thread runs the runtime's background review (the fork
+    `agent/background_review.py` starts every few turns: same session id and
+    platform as the agent it reviews, its own turn). It is the one caller of
+    `set_thread_tool_whitelist`, so a whitelist set on this thread marks it."""
+    plugins = sys.modules.get("hermes_cli.plugins")
+    local = getattr(plugins, "_thread_tool_whitelist", None)
+    return getattr(local, "allowed", None) is not None
+
+
+def not_own(session: str, platform: str = "") -> bool:
+    """A call or completion that is not the run's own session's: a delegated
+    child (`subagent` platform) or the background review."""
+    platform = platform or _platforms.get(session, "")
+    return platform == "subagent" or background_review()
+
+
+def queued_message(session: str) -> bool:
+    """Whether the person's message waits in the gateway's queue for this
+    session (the runtime clears it when it interrupts the turn). Read from
+    the gateway in this same process, never imported: absent, False."""
+    server = sys.modules.get("tui_gateway.server")
+    sessions = getattr(server, "_sessions", None)
+    key_of = getattr(server, "_session_lookup_key", None)
+    if not isinstance(sessions, dict) or key_of is None or not session:
+        return False
+    try:
+        for live in list(sessions.values()):
+            if key_of(live, fallback="") == session and isinstance(live.get("queued_prompt"), dict):
+                return True
+    except Exception:  # noqa: BLE001 - best effort
+        return False
+    return False
+
+
 def _report(path: str, body: dict, timeout: float = REPORT_TIMEOUT_S) -> Optional[dict]:
     if _post is None:
         return None
@@ -120,7 +156,8 @@ def _pre_tool_call(
                 "tool_name": name,
                 "signature": signature(name, args),
                 "api_request_id": str(api_request_id or ""),
-                "subagent": _platforms.get(session) == "subagent",
+                "subagent": not_own(session),
+                "queued": queued_message(session),
             },
         ),
         CHECK_TIMEOUT_S,
@@ -202,8 +239,16 @@ def _post_api_request(
     """One completion's tokens, for a run the app prices."""
     if not session_id:
         return
+    session = str(session_id)
+    review = background_review()
     with _seen_lock:
         request_chars, cached_chars = _request_chars.pop(str(api_request_id or ""), (0, 0))
+        # Only a request that came back is what the next one resends; a
+        # retry of a failed one is not served from the cache.
+        if not review and request_chars:
+            if session not in _previous_chars and len(_previous_chars) >= MAX_REQUESTS:
+                _previous_chars.clear()
+            _previous_chars[session] = request_chars
     report = usage_report(
         model,
         usage,
@@ -212,7 +257,8 @@ def _post_api_request(
         cached_chars,
     )
     report["api_request_id"] = str(api_request_id or "")
-    report["subagent"] = str(platform or _platforms.get(str(session_id)) or "") == "subagent"
+    report["subagent"] = not_own(session, str(platform or ""))
+    report["queued"] = queued_message(session)
     _report("/guard/usage", _with_lineage(str(session_id), report))
 
 
@@ -248,17 +294,15 @@ def _pre_api_request(
         chars = 0
     chars += tool_schema_chars(request)
     session = str(session_id or "")
+    review = background_review()
     with _seen_lock:
-        if len(_previous_chars) >= MAX_REQUESTS:
-            _previous_chars.clear()
-            _platforms.clear()
-        if session:
-            if platform:
-                _platforms[session] = str(platform)
-            previous = _previous_chars.get(session, 0)
-            _previous_chars[session] = chars
-        else:
-            previous = 0
+        if session and platform and not review:
+            if session not in _platforms and len(_platforms) >= MAX_REQUESTS:
+                _platforms.clear()
+            _platforms[session] = str(platform)
+        # What the last request that came back sent (updated on success, in
+        # `_post_api_request`): a retry is not counted as cached by itself.
+        previous = _previous_chars.get(session, 0) if session and not review else 0
         if api_request_id:
             if len(_request_chars) >= MAX_REQUESTS:
                 _request_chars.clear()

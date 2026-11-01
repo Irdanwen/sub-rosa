@@ -33,6 +33,7 @@ fn call_of(
         signature: signature.into(),
         api_request_id: request.into(),
         subagent: false,
+        queued: false,
     }
 }
 
@@ -1101,12 +1102,14 @@ g._pre_api_request(session_id='', api_request_id='req-1', request_char_count=400
                    request={'method': 'POST', 'body': {'messages': [], 'tools': tools}})
 print(json.dumps({
   'request_chars': g._request_chars.get('req-1'),
-  'conversation': [
+  'conversation': [x for x in [
     g._pre_api_request(session_id='s9', api_request_id='s9-1', request_char_count=8000, platform='tui'),
+    g._request_chars.get('s9-1'),
+    g._post_api_request(session_id='s9', api_request_id='s9-1', usage=None),
     g._pre_api_request(session_id='s9', api_request_id='s9-2', request_char_count=10000, platform='tui'),
-    g._request_chars.get('s9-1'), g._request_chars.get('s9-2'),
+    g._request_chars.get('s9-2'),
     g.usage_report('m', None, 10000, 400, 8000)['cache_read_tokens'],
-  ][2:],
+  ] if x is not None],
   'child': [g._pre_api_request(session_id='c1', api_request_id='c1-1', request_char_count=4, platform='subagent'),
             g._platforms.get('c1')][1],
   'tools_chars': len(json.dumps(tools, ensure_ascii=False)),
@@ -1223,7 +1226,7 @@ fn an_estimated_run_counts_the_cache_and_stays_near_the_bill() {
 #[test]
 fn a_stop_finds_the_runs_session_after_a_compression() {
     let guard = RunGuard::new("run_compressed", Driver::App, Some(1.0), 0.0);
-    guard.note_own(vec!["stored-new".into(), "stored-old".into()]);
+    guard.note_own(vec!["stored-new".into(), "stored-old".into()], false);
     let candidates = guard.session_candidates("stored-old");
     assert_eq!(
         candidates,
@@ -1305,4 +1308,147 @@ fn completions_start_their_turn_and_a_childs_do_not_count() {
     );
     assert!(guard.take_stop());
     unregister("session-guard-turns");
+}
+
+/// The person's message waits in the queue when the turn is stopped: the
+/// stop drops it and a card says so; with nothing waiting, no card.
+#[test]
+fn a_stop_says_it_dropped_a_message_only_when_one_waited() {
+    for queued in [false, true] {
+        let guard = RunGuard::new("run_queue", Driver::App, Some(0.01), 0.0);
+        guard.note_own(vec!["s".into()], queued);
+        guard.reach_budget(0.02);
+        for request in ["a", "b", "c"] {
+            let _ = guard.check(&call_of(request, "s", "t", request, "terminal", request));
+        }
+        let notice = super::commands::notice_of("s", &guard).unwrap();
+        assert!(notice.stop);
+        let dropped = |events: &[CodeEvent]| {
+            events.iter().any(|event| {
+                matches!(event, CodeEvent::Error { code: Some(code), .. } if code == "queued_message_dropped")
+            })
+        };
+        assert_eq!(dropped(&notice.notice.events), queued, "queued: {queued}");
+        let recent: Vec<CodeEvent> = guard.recent().into_iter().map(|(_, event)| event).collect();
+        assert_eq!(dropped(&recent), queued);
+        // Said once.
+        assert!(guard.stop_drops_a_message().is_none());
+    }
+}
+
+/// The run's own session as the service hears it: a check from the live
+/// session a compression made (its parent the followed one) becomes the
+/// first to act on; a child's completion does not; what waited in the queue
+/// comes with the reports.
+#[test]
+fn the_service_learns_the_runs_own_session_from_its_reports() {
+    let service = crate::code::service::ensure_started().unwrap();
+    let guard = Arc::new(RunGuard::new("run_own", Driver::App, Some(1.0), 0.0));
+    register("stored-own-old", guard.clone());
+    let check = r#"{"session_id":"stored-own-new","lineage":["stored-own-old"],"turn_id":"t1","tool_call_id":"c1","tool_name":"terminal","signature":"a","api_request_id":"t1:api:1","queued":true}"#;
+    let (_, answer) = post(service.port, &service.token, "/guard/check", check);
+    assert_eq!(answer["action"], "allow");
+    assert_eq!(
+        guard.session_candidates("stored-own-old"),
+        vec!["stored-own-new".to_string(), "stored-own-old".to_string()]
+    );
+    let child = r#"{"session_id":"child-x","lineage":["stored-own-new","stored-own-old"],"model":"m","metered":false,"api_request_id":"x:api:1","subagent":true}"#;
+    post(service.port, &service.token, "/guard/usage", child);
+    assert_eq!(
+        guard.session_candidates("stored-own-old")[0],
+        "stored-own-new"
+    );
+    // The queued message reported with the check is what a stop would drop.
+    assert!(guard.stop_drops_a_message().is_some());
+    let usage = r#"{"session_id":"stored-own-new","lineage":["stored-own-old"],"model":"m","metered":false,"api_request_id":"t1:api:2","queued":false}"#;
+    post(service.port, &service.token, "/guard/usage", usage);
+    assert!(guard.stop_drops_a_message().is_none());
+    unregister("stored-own-old");
+}
+
+#[test]
+fn the_log_tells_a_failed_gateway_from_a_session_that_is_gone() {
+    assert!(super::act::not_found_reason(0).contains("no live session"));
+    assert!(super::act::not_found_reason(1).contains("gateway failed"));
+}
+
+/// What the plugin reads in the runtime's own process: the background
+/// review (a thread whitelist set) and the person's queued message (the
+/// gateway's session table). Stood in here as the runtime defines them; when
+/// the pinned runtime is installed, its source is checked to still define
+/// them so.
+#[test]
+fn the_plugin_tells_the_background_review_and_a_queued_message() {
+    if !crate::test_python::python3_available("the guards plugin's test") {
+        return;
+    }
+    if let Some(installed) = installed_runtime() {
+        let plugins = std::fs::read_to_string(installed.join("hermes_cli/plugins.py")).unwrap();
+        assert!(plugins.contains("_thread_tool_whitelist = threading.local()"));
+        let review = std::fs::read_to_string(installed.join("agent/background_review.py")).unwrap();
+        assert!(review.contains("set_thread_tool_whitelist("));
+        let server = std::fs::read_to_string(installed.join("tui_gateway/server.py")).unwrap();
+        assert!(server
+            .contains("def _session_lookup_key(session: dict, *, fallback: str = \"\") -> str:"));
+        assert!(server.contains("session[\"queued_prompt\"] = None"));
+    }
+    let (_dir, home) = plugin_home();
+    let guards = home.join("plugins/subrosa_code/guards.py");
+    let script = r#"
+import importlib.util, json, sys, threading, types
+plugins = types.ModuleType('hermes_cli.plugins')
+plugins._thread_tool_whitelist = threading.local()
+sys.modules['hermes_cli.plugins'] = plugins
+server = types.ModuleType('tui_gateway.server')
+server._sessions = {'rt1': {'key': 's1', 'queued_prompt': {'text': 'and the tests'}}, 'rt2': {'key': 's2'}}
+server._session_lookup_key = lambda session, fallback='': session.get('key') or fallback
+sys.modules['tui_gateway.server'] = server
+spec = importlib.util.spec_from_file_location('g', sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+out = {'own': g.not_own('s1'), 'queued': [g.queued_message('s1'), g.queued_message('s2'), g.queued_message('s3')]}
+plugins._thread_tool_whitelist.allowed = {'memory'}
+out['review'] = g.not_own('s1')
+# The review shares the session id: its requests change nothing of the session's.
+g._pre_api_request(session_id='s1', api_request_id='r-1', request_char_count=9999, platform='tui')
+out['review_platform'] = g._platforms.get('s1')
+plugins._thread_tool_whitelist.allowed = None
+# A retry is not cached by itself; what came back is.
+g._pre_api_request(session_id='s1', api_request_id='a-1', request_char_count=1000, platform='tui')
+g._pre_api_request(session_id='s1', api_request_id='a-1', request_char_count=1000, platform='tui')
+out['retry'] = g._request_chars.get('a-1')
+g._post_api_request(session_id='s1', api_request_id='a-1', usage=None)
+g._pre_api_request(session_id='s1', api_request_id='a-2', request_char_count=1200, platform='tui')
+out['after_success'] = g._request_chars.get('a-2')
+# A full table of platforms is not emptied by the cache of sizes.
+for i in range(g.MAX_REQUESTS + 5):
+    g._previous_chars[f'x{i}'] = 1
+g._pre_api_request(session_id='s1', api_request_id='a-3', request_char_count=1, platform='tui')
+out['platform_kept'] = g._platforms.get('s1')
+print(json.dumps(out))
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(&guards)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let read: serde_json::Value = serde_json::from_slice(output.stdout.trim_ascii()).unwrap();
+    assert_eq!(
+        read,
+        serde_json::json!({
+            "own": false,
+            "queued": [true, false, false],
+            "review": true,
+            "review_platform": null,
+            "retry": [1000, 0],
+            "after_success": [1200, 1000],
+            "platform_kept": "tui",
+        })
+    );
 }

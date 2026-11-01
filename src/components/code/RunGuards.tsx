@@ -171,7 +171,7 @@ function cardText(card: RunGuardCard): { title: string; body: string } {
       title,
       body: card.stopped
         ? t(
-            "It called {tool} {count} times in a row with the same arguments, even after it was refused, so the turn was stopped. A message you sent while it ran was dropped with it: send it again.",
+            "It called {tool} {count} times in a row with the same arguments, even after it was refused, so the turn was stopped.",
             { tool: card.tool, count: card.count },
           )
         : t(
@@ -184,7 +184,7 @@ function cardText(card: RunGuardCard): { title: string; body: string } {
     return {
       title: t("Run budget reached"),
       body: t(
-        "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped, and a message you sent meanwhile is dropped with it. Raise the budget to go on.",
+        "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped. Raise the budget to go on.",
         { spent: formatUsd(card.spentUsd), budget: formatUsd(card.budgetUsd) },
       ),
     };
@@ -200,6 +200,14 @@ function cardText(card: RunGuardCard): { title: string; body: string } {
       title: t("Run budget estimated"),
       body: t(
         "This rail does not report usage, so spending is estimated from the text sent and received. The amount is not what was billed.",
+      ),
+    };
+  }
+  if (card.kind === "messageDropped") {
+    return {
+      title: t("Your message was dropped"),
+      body: t(
+        "The turn was stopped while a message you sent was waiting, and the message was dropped with it. Send it again.",
       ),
     };
   }
