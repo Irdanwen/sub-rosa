@@ -19,6 +19,7 @@ import {
   diffLineKind,
   type FileChange,
   setCodeModeDraft,
+  startCodeMode,
   withCodeContext,
 } from "../lib/code-mode";
 
@@ -252,6 +253,44 @@ describe("a slow first step", () => {
       await started;
       await vi.advanceTimersByTimeAsync(0);
       expect(screen.queryByText("Preparing the timeline for this folder")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is said in the chat being prepared only, not in another one", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish: (value: CodeReviewStatus) => void = () => undefined;
+      const fallback = mocks.invoke.getMockImplementation();
+      mocks.invoke.mockImplementation((command: string, args?: unknown) => {
+        if (command === "code_review_start") {
+          return new Promise<CodeReviewStatus>((resolve) => {
+            finish = resolve;
+          });
+        }
+        return fallback?.(command, args);
+      });
+      render(
+        <>
+          <div data-testid="one">
+            <ComposerModes chatId="s7" draft="" />
+          </div>
+          <div data-testid="other">
+            <ComposerModes chatId="s8" draft="" />
+          </div>
+        </>,
+      );
+      const started = startCodeMode("s7", FOLDER);
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(screen.getByTestId("one").textContent).toContain(
+        "Preparing the timeline for this folder",
+      );
+      expect(screen.getByTestId("other").textContent).not.toContain(
+        "Preparing the timeline for this folder",
+      );
+      finish(ON);
+      await started;
     } finally {
       vi.useRealTimers();
     }

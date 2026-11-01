@@ -83,6 +83,8 @@ export type CouncilCycle = {
   renderedPrompt?: string | null;
   sessionId?: string | null;
   workingDir?: string | null;
+  /** The folder's commit when the agent took the mandate: the verdict's base. */
+  baseCommit?: string | null;
   round: number;
   modelCalls: number;
   promptVersion: string;

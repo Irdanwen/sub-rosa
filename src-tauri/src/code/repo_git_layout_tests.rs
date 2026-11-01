@@ -8,7 +8,7 @@ use super::*;
 
 fn plain_git(folder: &Path, args: &[&str]) -> Option<String> {
     std::fs::create_dir_all(folder).ok()?;
-    let output = Command::new("git")
+    let output = test_git()
         .arg("-C")
         .arg(folder)
         .args([
@@ -111,7 +111,7 @@ fn a_view_never_reads_objects_linked_in_after_it_opened() {
     let own = output(view.command().args(["cat-file", "-e", "HEAD:a.txt"])).unwrap();
     assert!(own.status.success(), "{own:?}");
     // The trap is real: borrowed in place, git reads it.
-    let plain = Command::new("git")
+    let plain = test_git()
         .env("GIT_DIR", &git)
         .args(["cat-file", "-p", &secret])
         .output()
@@ -223,14 +223,14 @@ fn measure_opening_a_view() {
 }
 
 /// Which files go through a filter is git's own answer (`check-attr`, which
-/// reads attributes and runs nothing), where the app's earlier reader
-/// missed (audit9's `attrv`): a name in another case (`IMG.JPG` for
-/// `*.jpg`, on a case-insensitive platform), a quoted pattern with a
-/// space, a macro defined further down, a byte-order mark, a macro of
-/// `info/attributes`, and a `.gitattributes` emptied in the working tree
-/// while the commit still has it.
+/// reads attributes and runs nothing), and only the base commit's: a name
+/// in another case (`IMG.JPG` for `*.jpg`, on a case-insensitive
+/// platform), a quoted pattern with a space, a macro defined further down,
+/// a byte-order mark, and a `.gitattributes` emptied in the working tree
+/// while the commit still has it all count; a rule the agent writes in the
+/// working tree or in `info/attributes` never does.
 #[test]
-fn git_says_which_files_go_through_a_filter() {
+fn git_says_which_files_the_base_commit_filters() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let folder = base.join("proj");
@@ -239,45 +239,45 @@ fn git_says_which_files_go_through_a_filter() {
     }
     let attributes = "\u{feff}*.jpg filter=lfs\n\"a b.psd\" filter=lfs\nlow.bin mac\n[attr]mac filter=lfs\n*.zip filter=lfs\n";
     std::fs::write(folder.join(".gitattributes"), attributes).unwrap();
-    for name in [
+    let all = [
         "IMG.JPG",
         "a b.psd",
         "low.bin",
         "im.dat",
         "gone.zip",
         "plain.txt",
-    ] {
+        "late.txt",
+    ];
+    for name in all {
         std::fs::write(folder.join(name), "x\n").unwrap();
     }
-    plain_git(&folder, &["-c", "filter.lfs.clean=cat", "add", "."]).unwrap();
-    plain_git(&folder, &["commit", "-qm", "start"]).unwrap();
-    // The macro of `info/attributes`.
-    std::fs::create_dir_all(folder.join(".git/info")).unwrap();
-    std::fs::write(
-        folder.join(".git/info/attributes"),
-        "[attr]infomac filter=lfs\nim.dat infomac\n",
+    plain_git(
+        &folder,
+        &[
+            "-c",
+            "filter.lfs.clean=cat",
+            "-c",
+            "filter.lfs.process=",
+            "add",
+            ".",
+        ],
     )
     .unwrap();
-    // The agent empties the working tree's `.gitattributes` of the zip line.
+    plain_git(&folder, &["commit", "-qm", "start"]).unwrap();
+    let head = head_of(&folder).unwrap();
+    // The agent: a rule in `info/attributes`, another in the working tree,
+    // and the zip line removed from the working tree.
+    std::fs::create_dir_all(folder.join(".git/info")).unwrap();
+    std::fs::write(folder.join(".git/info/attributes"), "im.dat filter=lfs\n").unwrap();
     std::fs::write(
         folder.join(".gitattributes"),
-        attributes.replace("*.zip filter=lfs\n", ""),
+        attributes.replace("*.zip filter=lfs\n", "late.txt filter=lfs\n"),
     )
     .unwrap();
     let view = View::open(&folder, true, &base.join("data")).expect("a view");
-    let names: Vec<String> = [
-        "IMG.JPG",
-        "a b.psd",
-        "low.bin",
-        "im.dat",
-        "gone.zip",
-        "plain.txt",
-    ]
-    .iter()
-    .map(|name| (*name).to_string())
-    .collect();
-    let filtered = view.filtered(&names).unwrap();
-    let mut expected = vec!["a b.psd", "gone.zip", "im.dat", "low.bin"];
+    let names: Vec<String> = all.iter().map(|name| (*name).to_string()).collect();
+    let filtered = view.filtered(&names, &head).unwrap();
+    let mut expected = vec!["a b.psd", "gone.zip", "low.bin"];
     if cfg!(any(target_os = "macos", windows)) {
         expected.push("IMG.JPG");
     }
@@ -286,8 +286,7 @@ fn git_says_which_files_go_through_a_filter() {
         filtered.iter().map(String::as_str).collect::<Vec<_>>(),
         expected
     );
-    // The `info/attributes` copy is only there for that command.
-    assert!(!view.dir.join("info/attributes").exists());
+    assert!(view.attributes_changed(&head), "the agent's rules are said");
 }
 
 /// An automatic `gc` of the repository while a view links its objects: a

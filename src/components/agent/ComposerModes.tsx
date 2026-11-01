@@ -62,7 +62,7 @@ export function ComposerModes({
   const [reviewOpen, setReviewOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [cards, setCards] = useState({ total: 0, due: 0 });
-  const preparing = useCodeModePreparing();
+  const preparing = useCodeModePreparing(chatId);
 
   const refreshCards = useCallback(() => {
     void studyStats()

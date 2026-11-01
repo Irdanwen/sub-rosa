@@ -626,3 +626,79 @@ When starting Code mode takes more than three seconds, the composer says
   commit tracks nothing in, and that the repository does not ignore either,
   such as a new `build/` the agent creates. Its files are in no step, are
   never rewound, and do not appear in the review.
+
+## Addendum 2026-11-02: filtered is the base commit's say, decided by content; a seed of the granted subtree
+
+**What counts as filtered, and who decides.** Which files go through a
+filter is decided by the commit the work started from (the review's base,
+the council's recorded commit), and by nothing the agent can write since:
+
+- `View::filtered` runs `check-attr --source <base>`, together with the
+  person's global attributes file (a copy).
+- The working tree's `.gitattributes` and the repository's `info/attributes`
+  are never read for that decision.
+
+The eighth and ninth passes did read them. With that, the agent could hide a
+change of its own: a rule in `info/attributes` plus a backdated file hid it
+from the legacy review, and a `*.rs filter=lfs` in the working tree took
+changes out of the council's diff. A `git lfs untrack` committed during the
+work could also make Revert write back a pointer.
+
+Git skips a byte-order mark at the start of a working tree's attributes
+file, but not in one read from a commit (checked with git 2.50). When a base
+`.gitattributes` starts with one, the view writes a tree of its own in which
+those files lack the mark, and git reads that tree instead. Git still
+decides. The rule this replaces at the eighth pass (worktree and
+`info/attributes`, union with the commit) is withdrawn.
+
+**State is content, never date.** The legacy review used to decide by date
+whether a file it cannot read (filtered, or too large) had changed. It now
+decides by content:
+
+- **A Git LFS file:** the base pointer names a size and a `sha256`, and the
+  folder's file, read in a stream through descriptors, is compared with
+  them.
+- **A file too large to read here:** git hashes it in a stream
+  (`hash-object --no-filters`, the file opened through descriptors), and the
+  hash is compared with the base blob's id.
+- **A file under any other filter:** its content cannot be compared, so it
+  is always listed. It is never reverted.
+
+**The council's evidence.** Every file the base routes to a filter is out of
+the diff (`skip-worktree` in the view's own index), and each is named by
+what a content comparison found:
+
+- `<filtered_files>`: unchanged;
+- `<filtered_changed>`: "changed, content not shown";
+- `<filtered_not_compared>`: another filter, whose result cannot be compared.
+
+None is left out in silence. When the attributes files differ from the base
+(a `.gitattributes` under the folder changed, added or removed, or a
+non-empty `info/attributes`), the evidence carries an `<attributes_warning>`
+for the models. The review's panel and the verdict panel say it to the
+person in one line (`attributesChanged`, and `code_repository_notice`
+returning `attributes_changed`).
+
+**Smaller points.**
+
+- **Old git.** A git older than 2.40 has no `check-attr --source`. The
+  review does not fail as a whole: each file whose filter cannot be told is
+  listed, not revertible (`git_too_old`), and Revert says why.
+- **A FIFO as `.gitattributes`.** Nothing reads the working tree's attributes
+  any more, so a FIFO planted there holds nothing up.
+- **The "Preparing" line** belongs to the chat being prepared: a new chat's
+  composer shows it for a start made from its draft.
+
+**The seed, bounded.**
+
+- **Scope:** the first snapshot's seed holds only the blobs under the granted
+  folder (`ls-tree -r -l <commit> -- .` from it), never a whole monorepo.
+  The trees are written again by `write-tree`.
+- **Time:** one deadline covers the whole seed.
+- **Size:** past `SEED_CEILING` (512 MiB of blobs), the seed is skipped and
+  logged, and the first `add` writes everything.
+- **Lifetime:** the pack is no longer kept for life. Its blobs count in the
+  store's size, and those no step names are pruned like the rest.
+- **Where the objects come from:** the view's own object links, or the
+  repository's objects borrowed in place under the per-command check when
+  another volume forbids links (`EXDEV`).

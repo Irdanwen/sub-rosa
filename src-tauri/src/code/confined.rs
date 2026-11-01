@@ -402,6 +402,16 @@ mod unix {
         /// waiting on a FIFO: `None` for anything else.
         pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {
             use std::io::Read as _;
+            let file = self.file(name)?;
+            let mut bytes = Vec::new();
+            file.take(max).read_to_end(&mut bytes).ok()?;
+            Some(bytes)
+        }
+
+        /// The regular file at `name`, opened for reading as [`Root::read`]
+        /// opens it (no link anywhere, no FIFO waited on), to read in a
+        /// stream.
+        pub fn file(&self, name: &str) -> Option<File> {
             let walked = self.walk(name, false).ok()??;
             // SAFETY: openat on a descriptor we own, never through a link,
             // never blocking on a FIFO.
@@ -420,9 +430,7 @@ mod unix {
             if !file.metadata().ok()?.is_file() {
                 return None;
             }
-            let mut bytes = Vec::new();
-            file.take(max).read_to_end(&mut bytes).ok()?;
-            Some(bytes)
+            Some(file)
         }
 
         /// Puts a symbolic link to `target` at `name`.
@@ -838,17 +846,17 @@ mod portable {
 
         pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {
             use std::io::Read as _;
+            let mut bytes = Vec::new();
+            self.file(name)?.take(max).read_to_end(&mut bytes).ok()?;
+            Some(bytes)
+        }
+
+        pub fn file(&self, name: &str) -> Option<File> {
             let path = self.place(name, false).ok()??;
             if kind_of(&path) != Kind::File {
                 return None;
             }
-            let mut bytes = Vec::new();
-            File::open(path)
-                .ok()?
-                .take(max)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            Some(bytes)
+            File::open(path).ok()
         }
 
         pub fn write_link(&self, name: &str, target: &OsStr) -> Result<(), Refusal> {

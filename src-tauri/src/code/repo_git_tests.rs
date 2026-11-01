@@ -11,7 +11,7 @@ fn base_data(dir: &tempfile::TempDir) -> PathBuf {
 #[cfg(unix)]
 fn plain_git(folder: &Path, args: &[&str]) -> bool {
     std::fs::create_dir_all(folder).is_ok()
-        && Command::new("git")
+        && test_git()
             .arg("-C")
             .arg(folder)
             .args([
@@ -92,7 +92,7 @@ fn a_forged_index_name_that_climbs_out_reads_no_file_outside() {
     // An index entry naming a file outside the folder. `update-index`
     // refuses `..` itself, so (as the audit does) a same-length name is
     // added and the index binary is patched, SHA-1 trailer fixed.
-    let empty = Command::new("git")
+    let empty = test_git()
         .arg("-C")
         .arg(&folder)
         .args(["hash-object", "-w", "--stdin"])
@@ -100,7 +100,7 @@ fn a_forged_index_name_that_climbs_out_reads_no_file_outside() {
         .output()
         .unwrap();
     let empty = String::from_utf8(empty.stdout).unwrap();
-    assert!(Command::new("git")
+    assert!(test_git()
         .env("GIT_DIR", folder.join(".git"))
         .args([
             "update-index",
@@ -118,7 +118,7 @@ fn a_forged_index_name_that_climbs_out_reads_no_file_outside() {
         b"../.ssh/id_ed25519",
     );
     // The trap is real: plain git in the folder reads the key.
-    let plain = Command::new("git")
+    let plain = test_git()
         .arg("-C")
         .arg(&folder)
         .args(["diff", "HEAD"])
@@ -149,7 +149,7 @@ fn a_tree_with_a_name_out_of_the_folder_opens_no_view() {
     std::fs::write(folder.join("a.txt"), "a\n").unwrap();
     assert!(plain_git(&folder, &["add", "."]));
     assert!(plain_git(&folder, &["commit", "-qm", "a"]));
-    let blob = Command::new("git")
+    let blob = test_git()
         .arg("-C")
         .arg(&folder)
         .args(["rev-parse", "HEAD:a.txt"])
@@ -162,7 +162,7 @@ fn a_tree_with_a_name_out_of_the_folder_opens_no_view() {
     for name in ["..", ".git"] {
         let mut tree = format!("100644 {name}\0").into_bytes();
         tree.extend_from_slice(&raw);
-        let mut hash = Command::new("git")
+        let mut hash = test_git()
             .arg("-C")
             .arg(&folder)
             .args(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
@@ -174,7 +174,7 @@ fn a_tree_with_a_name_out_of_the_folder_opens_no_view() {
         hash.stdin.take().unwrap().write_all(&tree).unwrap();
         let tree = hash.wait_with_output().unwrap();
         let tree = String::from_utf8(tree.stdout).unwrap();
-        let commit = Command::new("git")
+        let commit = test_git()
             .arg("-C")
             .arg(&folder)
             .args([
@@ -278,7 +278,7 @@ fn an_unreadable_git_entry_fails_closed() {
     // one (which plain git does find: the probe is real).
     let real = base.join("real");
     assert!(plain_git(&real, &["init", "-q"]));
-    let plain = Command::new("git")
+    let plain = test_git()
         .arg("-C")
         .arg(&real)
         .args(["rev-parse", "--is-inside-work-tree"])
@@ -314,7 +314,7 @@ fn no_repository_layout_moves_the_working_tree_out() {
         std::fs::write(folder.join("a.txt"), "a\n").unwrap();
         assert!(plain_git(&folder, &["add", "."]));
         assert!(plain_git(&folder, &["commit", "-qm", "a"]));
-        let empty = Command::new("git")
+        let empty = test_git()
             .arg("-C")
             .arg(&folder)
             .args(["hash-object", "-w", "--stdin"])
@@ -328,7 +328,7 @@ fn no_repository_layout_moves_the_working_tree_out() {
         )
     };
     let index_key = |git_dir: &Path, empty: &str| {
-        assert!(Command::new("git")
+        assert!(test_git()
             .env("GIT_DIR", git_dir)
             .args([
                 "update-index",
@@ -362,7 +362,7 @@ fn no_repository_layout_moves_the_working_tree_out() {
     let (home, folder, _) = make("v1");
     std::fs::rename(folder.join(".git"), folder.join(".git-real")).unwrap();
     std::os::unix::fs::symlink(".git-real", folder.join(".git")).unwrap();
-    assert!(Command::new("git")
+    assert!(test_git()
         .args(["--git-dir"])
         .arg(folder.join(".git-real"))
         .args(["config", "core.worktree", home.to_str().unwrap()])
@@ -461,7 +461,7 @@ fn no_repository_layout_moves_the_working_tree_out() {
     // v8: an index entry through a symlink to ~/.ssh.
     let (home, folder, empty) = make("v8");
     std::os::unix::fs::symlink(home.join(".ssh"), folder.join("lnk")).unwrap();
-    assert!(Command::new("git")
+    assert!(test_git()
         .env("GIT_DIR", folder.join(".git"))
         .args([
             "update-index",
@@ -501,7 +501,7 @@ fn a_core_worktree_the_agent_wrote_never_moves_the_working_tree() {
         return;
     };
     // The trap is real: plain git reads the key into its diff.
-    let plain = Command::new("git")
+    let plain = test_git()
         .arg("-C")
         .arg(&folder)
         .args(["diff", "HEAD"])
@@ -543,7 +543,7 @@ fn a_driver_added_after_the_listing_never_runs_in_a_view() {
     let folder = base.join("repo");
     std::fs::create_dir_all(&folder).unwrap();
     let plain = |args: &[&str]| {
-        Command::new("git")
+        test_git()
             .arg("-C")
             .arg(&folder)
             .args([
@@ -574,7 +574,7 @@ fn a_driver_added_after_the_listing_never_runs_in_a_view() {
     std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
     let trap = trap.to_string_lossy().into_owned();
     // Built before the driver exists (its listing found none)...
-    let mut old_way = Command::new("git");
+    let mut old_way = test_git();
     old_way.arg("-C").arg(&folder);
     let view = View::open(&folder, true, &base.join("data")).unwrap();
     // ...then the agent adds one, and routes the file to it from the one
@@ -631,7 +631,7 @@ fn a_view_lives_outside_every_write_root_of_the_jail() {
     let base = dir.path().canonicalize().unwrap();
     let folder = base.join("repo");
     std::fs::create_dir_all(&folder).unwrap();
-    let ok = Command::new("git")
+    let ok = test_git()
         .arg("-C")
         .arg(&folder)
         .args(["init", "-q"])
@@ -650,11 +650,11 @@ fn a_view_lives_outside_every_write_root_of_the_jail() {
     // SAFETY: mkfifo on a NUL-terminated path.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
     // A data folder like the app's: not under any temporary folder.
-    let data = tempfile::Builder::new()
+    let data_dir = tempfile::Builder::new()
         .prefix("view-data-")
         .tempdir_in(env!("CARGO_MANIFEST_DIR"))
         .unwrap();
-    let data = data.path().canonicalize().unwrap();
+    let data = data_dir.path().canonicalize().unwrap();
     let opened = {
         let (folder, data) = (folder.clone(), data.clone());
         let (send, receive) = std::sync::mpsc::channel();
@@ -663,7 +663,9 @@ fn a_view_lives_outside_every_write_root_of_the_jail() {
             let _ = send.send(view.map(|view| view.dir.clone()));
         });
         receive
-            .recv_timeout(std::time::Duration::from_secs(10))
+            // Generous under load (a view links every object): a FIFO
+            // waited on would hold it for ever, not for minutes.
+            .recv_timeout(std::time::Duration::from_secs(180))
             .expect("opening a view waited on a FIFO")
     };
     let view_dir = opened.expect("a view");
@@ -731,7 +733,7 @@ fn no_program_the_repository_configures_ever_runs() {
     let folder = dir.path().canonicalize().unwrap().join("repo");
     std::fs::create_dir_all(&folder).unwrap();
     let plain = |args: &[&str]| {
-        Command::new("git")
+        test_git()
             .arg("-C")
             .arg(&folder)
             .args([
@@ -817,7 +819,7 @@ fn no_program_the_repository_configures_ever_runs() {
 
     // The trap is real: plain git starts it, and the old way of passing
     // the overrides (`-c filter.a=b.clean=`) leaves the `a=b` driver on.
-    let old_way = Command::new("git")
+    let old_way = test_git()
         .arg("-C")
         .arg(&folder)
         .args([

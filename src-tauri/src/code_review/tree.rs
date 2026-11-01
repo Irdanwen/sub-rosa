@@ -212,40 +212,125 @@ impl<'a> Git<'a> {
         Ok(names)
     }
 
-    /// The file as `head` has it, or `None` when `head` has no such file.
-    pub fn file_at(&self, head: &str, name: &str) -> Result<Option<Vec<u8>>, AppError> {
+    /// What `head` (the review's base) holds at `name`, read without ever
+    /// running a filter.
+    pub fn base_entry(&self, head: &str, name: &str) -> Result<BaseEntry, AppError> {
         let listed = self.run(&["ls-tree", "-z", head, "--", name])?;
-        if listed.is_empty() {
-            return Ok(None);
-        }
+        let listed = String::from_utf8_lossy(&listed);
+        let Some((meta, _)) = listed.split_once('\t') else {
+            return Ok(BaseEntry::Absent);
+        };
+        let mut fields = meta.split(' ');
         // A folder or a submodule at that path is not a file to restore.
-        if listed
-            .split(|byte| *byte == b' ')
-            .nth(1)
-            .is_none_or(|kind| kind != b"blob")
-        {
-            return Ok(None);
-        }
+        let (_, Some("blob"), Some(oid)) = (fields.next(), fields.next(), fields.next()) else {
+            return Ok(BaseEntry::Absent);
+        };
         // A filter driver (Git LFS, for one) is never run here, so a file
-        // routed to one cannot be put back as the person sees it: refused
-        // rather than written as what the repository stores. Git says which
-        // files are routed (`View::filtered`: `check-attr`, which reads
-        // attributes and runs nothing), from the commit's attributes and
-        // the working tree's.
-        let filtered = self
-            .view()?
-            .filtered(&[name.to_string()])
-            .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
+        // routed to one cannot be put back as the person sees it. Which
+        // files are routed is the base commit's say (`View::filtered`:
+        // `check-attr --source`), never the working tree's.
+        let filtered = match self.view()?.filtered(&[name.to_string()], head) {
+            Ok(filtered) => filtered,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                return Ok(BaseEntry::Unknown);
+            }
+            Err(error) => return Err(AppError::new("code_review_git_failed", error.to_string())),
+        };
         if !filtered.is_empty() {
-            return Err(AppError::new(
-                "code_review_filtered",
-                "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
-            ));
+            let pointer = self
+                .run_capped(&["cat-file", "blob", oid], 1024)
+                .ok()
+                .and_then(|bytes| crate::code::repo_git::lfs_pointer(&bytes));
+            return Ok(BaseEntry::Filtered { pointer });
         }
         let spec = format!("{head}:./{name}");
-        self.run_capped(&["cat-file", "--filters", &spec], MAX_FILE_BYTES)
-            .map(Some)
+        match self.run_capped(&["cat-file", "--filters", &spec], MAX_FILE_BYTES) {
+            Ok(bytes) => Ok(BaseEntry::Content(bytes)),
+            Err(error) if error.code == "code_review_output_too_large" => Ok(BaseEntry::TooLarge {
+                oid: oid.to_string(),
+            }),
+            Err(error) => Err(error),
+        }
     }
+
+    /// The file as `head` has it, or `None` when `head` has no such file.
+    /// A file the base routes to a filter, too large to read, or whose
+    /// filter cannot be told (git older than 2.40) is refused.
+    #[cfg(test)]
+    pub fn file_at(&self, head: &str, name: &str) -> Result<Option<Vec<u8>>, AppError> {
+        match self.base_entry(head, name)? {
+            BaseEntry::Absent => Ok(None),
+            BaseEntry::Content(bytes) => Ok(Some(bytes)),
+            BaseEntry::Filtered { .. } => Err(filtered_refusal()),
+            BaseEntry::TooLarge { .. } => Err(AppError::new(
+                "code_review_output_too_large",
+                "This is too large to read here.",
+            )),
+            BaseEntry::Unknown => Err(too_old()),
+        }
+    }
+
+    /// Whether the attributes files differ from `base`
+    /// (`View::attributes_changed`); false when no view can be made.
+    pub fn attributes_changed(&self, base: &str) -> bool {
+        self.view().is_ok_and(|view| view.attributes_changed(base))
+    }
+
+    /// Whether the folder's file has the content of the blob `oid`, hashed
+    /// by git in a stream (`hash-object --no-filters`, the file opened
+    /// through descriptors): for a file too large to read here.
+    pub fn same_as_blob(&self, name: &str, oid: &str) -> bool {
+        let Some(file) = crate::code::confined::Root::open(self.folder)
+            .ok()
+            .and_then(|root| root.file(name))
+        else {
+            return false;
+        };
+        let Ok(view) = self.view() else {
+            return false;
+        };
+        crate::code::repo_git::output_from_file(
+            view.command()
+                .args(["hash-object", "--no-filters", "--stdin"]),
+            file,
+            crate::code::repo_git::GIT_LIMIT,
+            1024,
+        )
+        .ok()
+        .filter(|output| output.status.success())
+        .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == oid)
+    }
+}
+
+/// What a review's base holds at a name.
+pub(super) enum BaseEntry {
+    Absent,
+    Content(Vec<u8>),
+    /// Routed to a filter by the base commit's attributes; its Git LFS
+    /// pointer (`sha256`, size) when it is one.
+    Filtered {
+        pointer: Option<(String, u64)>,
+    },
+    /// Too large to read here: compared by its blob id.
+    TooLarge {
+        oid: String,
+    },
+    /// Whether a filter applies cannot be told (git older than 2.40).
+    Unknown,
+}
+
+pub(super) fn filtered_refusal() -> AppError {
+    AppError::new(
+        "code_review_filtered",
+        "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
+    )
+}
+
+pub(super) fn too_old() -> AppError {
+    AppError::new(
+        "code_review_git_too_old",
+        "Telling which files go through a filter needs git 2.40 or later. Update git to revert this file here.",
+    )
 }
 
 #[cfg(test)]

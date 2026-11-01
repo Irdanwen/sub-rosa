@@ -156,17 +156,37 @@ async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path)
     };
     section(&mut out, "changed_files", read.stat);
     section(&mut out, "diff", read.diff);
-    if !read.filtered.is_empty() {
-        // A file the repository routes to a filter (Git LFS, for one) is
-        // stored as what the filter made of it (a pointer): compared with
-        // the real file it would always read as changed. Named, not diffed.
-        out.push_str("<filtered_files>\nThese files go through a filter of the repository (Git LFS, for example); they were not compared:\n");
-        for name in &read.filtered {
+    if read.attributes_changed {
+        out.push_str("<attributes_warning>\nThe attributes files (.gitattributes, or the repository's info/attributes) differ from the commit the work started from. Which files go through a filter was read from that commit, not from them.\n</attributes_warning>\n\n");
+    }
+    // A file the base routes to a filter (Git LFS, for one) is stored as
+    // what the filter made of it (a pointer): never diffed, always named.
+    let mut named = |tag: &str, intro: &str, names: &[String]| {
+        if names.is_empty() {
+            return;
+        }
+        out.push_str(&format!("<{tag}>\n{intro}\n"));
+        for name in names {
             out.push_str(name);
             out.push('\n');
         }
-        out.push_str("</filtered_files>\n\n");
-    }
+        out.push_str(&format!("</{tag}>\n\n"));
+    };
+    named(
+        "filtered_changed",
+        "These files go through a filter of the repository (Git LFS, for example). They CHANGED since the work started; their content is not shown:",
+        &read.filtered_changed,
+    );
+    named(
+        "filtered_not_compared",
+        "These files go through a filter of the repository that is not Git LFS; whether they changed could not be compared:",
+        &read.filtered_uncompared,
+    );
+    named(
+        "filtered_files",
+        "These files go through a filter of the repository (Git LFS, for example); they are unchanged since the work started:",
+        &read.filtered_unchanged,
+    );
     let listing = match read.others {
         Answer::Text(text) => Some(text),
         Answer::TooLarge(_) => {
@@ -333,8 +353,14 @@ struct Read {
     stat: Answer,
     diff: Answer,
     others: Answer,
-    /// Tracked files routed to a filter, left out of the diff.
-    filtered: Vec<String>,
+    /// Files the base commit routes to a filter, out of the diff, by what
+    /// a content comparison found: unchanged (the Git LFS pointer's size
+    /// and `sha256` match), changed, or not comparable (another filter).
+    filtered_unchanged: Vec<String>,
+    filtered_changed: Vec<String>,
+    filtered_uncompared: Vec<String>,
+    /// The attributes files differ from the base commit.
+    attributes_changed: bool,
 }
 
 const MAX_STAT_BYTES: u64 = 1024 * 1024;
@@ -368,20 +394,31 @@ async fn read_in_view(working_dir: &str, data_dir: &Path, base: &str) -> Option<
             Answer::Text(text) => text,
             _ => String::new(),
         };
-        // Git says which tracked files go through a filter
-        // (`View::filtered`: `check-attr`, which runs nothing). They are
-        // marked `skip-worktree` in the view's own index (fed on stdin,
-        // however many there are): the diff then leaves them out, and they
-        // are named instead.
+        // Which tracked files go through a filter is the base commit's say
+        // (`View::filtered`: `check-attr --source <base>`, which runs
+        // nothing), never the working tree's, which the agent writes. Those
+        // files are marked `skip-worktree` in the view's own index (fed on
+        // stdin, however many there are), so the diff does not compare a
+        // pointer with the real file; each is then compared by content and
+        // named as unchanged, changed, or not comparable: never left out in
+        // silence.
+        let source = if base.len() >= 40 {
+            base.clone()
+        } else {
+            view.head()?.to_string()
+        };
         let names: Vec<String> = tracked
             .split('\0')
             .filter(|name| !name.is_empty())
             .map(str::to_string)
             .collect();
         let filtered: Vec<String> = view
-            .filtered(&names)
+            .filtered(&names, &source)
             .map(|found| found.into_iter().collect())
             .unwrap_or_default();
+        let mut filtered_unchanged = Vec::new();
+        let mut filtered_changed = Vec::new();
+        let mut filtered_uncompared = Vec::new();
         if !filtered.is_empty() {
             let mut input = Vec::new();
             for name in &filtered {
@@ -398,7 +435,41 @@ async fn read_in_view(working_dir: &str, data_dir: &Path, base: &str) -> Option<
             if !marked.is_ok_and(|output| output.status.success()) {
                 return None;
             }
+            // The base's blob of each, read raw (a pointer is small).
+            let in_base = match ask(
+                &["ls-tree", "-r", "-z", &source, "--", "."],
+                MAX_LISTING_BYTES,
+            ) {
+                Answer::Text(text) => text,
+                _ => String::new(),
+            };
+            let oids: std::collections::HashMap<&str, &str> = in_base
+                .split('\0')
+                .filter_map(|line| {
+                    let (meta, name) = line.split_once('\t')?;
+                    Some((name, meta.split(' ').nth(2)?))
+                })
+                .collect();
+            for name in filtered {
+                let pointer = oids.get(name.as_str()).and_then(|oid| {
+                    match ask(&["cat-file", "blob", oid], 1024) {
+                        Answer::Text(text) => crate::code::repo_git::lfs_pointer(text.as_bytes()),
+                        _ => None,
+                    }
+                });
+                match pointer {
+                    Some(pointer)
+                        if crate::code::repo_git::matches_pointer(&folder, &name, &pointer) =>
+                    {
+                        filtered_unchanged.push(name);
+                    }
+                    Some(_) => filtered_changed.push(name),
+                    None if oids.contains_key(name.as_str()) => filtered_uncompared.push(name),
+                    None => filtered_changed.push(name),
+                }
+            }
         }
+        let attributes_changed = view.attributes_changed(&source);
         let diff_args = |head: &[&str]| -> Vec<String> {
             let mut args: Vec<String> = head.iter().map(|arg| (*arg).to_string()).collect();
             args.extend(["--".to_string(), ".".to_string()]);
@@ -423,7 +494,10 @@ async fn read_in_view(working_dir: &str, data_dir: &Path, base: &str) -> Option<
                 ],
                 MAX_LISTING_BYTES,
             ),
-            filtered,
+            filtered_unchanged,
+            filtered_changed,
+            filtered_uncompared,
+            attributes_changed,
         })
     })
     .await
@@ -780,7 +854,7 @@ mod tests {
         let folder = base.join("work");
         std::fs::create_dir_all(&folder).expect("folder");
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
+            crate::code::repo_git::test_git()
                 .arg("-C")
                 .arg(&folder)
                 .args([
@@ -800,12 +874,19 @@ mod tests {
         }
         std::fs::write(folder.join(".gitattributes"), "*.bin filter=lfs\n").expect("attributes");
         std::fs::write(folder.join("model.bin"), "POINTER-TEXT\n").expect("pointer");
+        // A real Git LFS pointer, to a content the agent then changes.
+        let lfs_pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 9\n",
+            "a".repeat(64)
+        );
+        std::fs::write(folder.join("weights.bin"), lfs_pointer).expect("lfs pointer");
         std::fs::write(folder.join("big.txt"), "a\n").expect("big");
         assert!(
             git(&["-c", "filter.lfs.clean=cat", "add", "."]) && git(&["commit", "-qm", "start"])
         );
         // The person's git would smudge the pointer into the real file.
         std::fs::write(folder.join("model.bin"), "REAL-MODEL-BYTES\n").expect("real");
+        std::fs::write(folder.join("weights.bin"), "CHANGED-WEIGHTS\n").expect("weights");
         let evidence = gather(
             folder.to_str().expect("path"),
             None,
@@ -814,11 +895,23 @@ mod tests {
         )
         .await;
         assert!(
-            evidence.text.contains("<filtered_files>"),
+            evidence.text.contains("<filtered_not_compared>"),
             "{}",
             evidence.text
         );
         assert!(evidence.text.contains("model.bin"), "{}", evidence.text);
+        // A changed filtered file is never left out in silence.
+        let changed = evidence
+            .text
+            .split("<filtered_changed>")
+            .nth(1)
+            .unwrap_or_default();
+        assert!(changed.contains("weights.bin"), "{}", evidence.text);
+        assert!(
+            !evidence.text.contains("CHANGED-WEIGHTS"),
+            "{}",
+            evidence.text
+        );
         assert!(!evidence.text.contains("POINTER-TEXT"), "{}", evidence.text);
         assert!(
             !evidence.text.contains("REAL-MODEL-BYTES"),
@@ -842,5 +935,107 @@ mod tests {
             &evidence.text[..evidence.text.len().min(400)]
         );
         assert!(!evidence.text.contains(&"x".repeat(99)));
+    }
+
+    /// D2 (b): the agent writes `*.rs filter=lfs` in the working tree's
+    /// `.gitattributes` to take its changes out of the diff. What is
+    /// filtered is the base commit's say only: the change is in the diff,
+    /// and the evidence says the attributes moved.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_attribute_the_agent_writes_never_takes_a_change_out_of_the_diff() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let folder = base.join("work");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let git = |args: &[&str]| {
+            crate::code::repo_git::test_git()
+                .arg("-C")
+                .arg(&folder)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        std::fs::write(folder.join("lib.rs"), "fn old() {}\n").expect("write");
+        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
+        std::fs::write(folder.join("lib.rs"), "fn hidden_change() {}\n").expect("write");
+        std::fs::write(folder.join(".gitattributes"), "*.rs filter=lfs\n").expect("attributes");
+        let evidence = gather(
+            folder.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(evidence.text.contains("hidden_change"), "{}", evidence.text);
+        assert!(
+            evidence.text.contains("<attributes_warning>"),
+            "{}",
+            evidence.text
+        );
+    }
+
+    /// D3: a FIFO planted as the working tree's `.gitattributes` is never
+    /// read (only the base commit's attributes are), so the evidence comes
+    /// in time.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fifo_as_the_attributes_file_holds_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let folder = base.join("work");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let git = |args: &[&str]| {
+            crate::code::repo_git::test_git()
+                .arg("-C")
+                .arg(&folder)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        std::fs::write(folder.join("a.jpg"), "x\n").expect("write");
+        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
+        let fifo =
+            std::ffi::CString::new(folder.join(".gitattributes").to_string_lossy().into_owned())
+                .expect("path");
+        // SAFETY: mkfifo on a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        std::fs::write(folder.join("a.jpg"), "y\n").expect("write");
+        let started = std::time::Instant::now();
+        let evidence = gather(
+            folder.to_str().expect("path"),
+            None,
+            "2020-01-01T00:00:00Z",
+            &base.join("data"),
+        )
+        .await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(25),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(evidence.text.contains("a.jpg"), "{}", evidence.text);
     }
 }

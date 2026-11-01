@@ -64,6 +64,11 @@ const REBUILT_DIRS: &[&str] = &[
 /// may take. Measured on 40,000 and 100,000 files (ADR-0124 addendum of
 /// 2026-10-31).
 pub const FIRST_SNAPSHOT_LIMIT: Duration = Duration::from_secs(600);
+/// The largest total size of the commit's blobs (under the granted folder)
+/// a first snapshot copies into the store: past it, the seed would weigh on
+/// the stores' 2 GiB ceiling for little, so the first `add` writes the
+/// files instead.
+pub const SEED_CEILING: u64 = 512 * 1024 * 1024;
 /// What one git command of the store may write before it is killed: a
 /// blob read for a rewind is at most a file of the folder.
 const STORE_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
@@ -156,6 +161,9 @@ pub struct Store {
     limit: Duration,
     /// How long the first snapshot's `add` may take ([`FIRST_SNAPSHOT_LIMIT`]).
     first_limit: Duration,
+    /// The largest total of the commit's blobs a first snapshot seeds the
+    /// store with ([`SEED_CEILING`]).
+    seed_ceiling: u64,
     /// The repositories nested in the folder, seen at the last snapshot:
     /// never descended into, never in a tree, never restored into.
     nested: Arc<Mutex<BTreeSet<String>>>,
@@ -291,6 +299,7 @@ impl Store {
             repo: find_repo(folder),
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
+            seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
         };
         // The nested repositories recorded before (another process, an
@@ -322,6 +331,7 @@ impl Store {
             repo: folder.is_dir().then(|| find_repo(folder)).flatten(),
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
+            seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
         }
         .with_nested_on_file())
@@ -630,8 +640,9 @@ impl Store {
         // entry, its entries leave this index and it is excluded; after
         // `add`, any gitlink it made is dropped the same way.
         // A first snapshot of a folder in a repository starts from the
-        // commit's objects, packed in a view (never borrowed): `add` then
-        // writes only what differs from it.
+        // commit's blobs under the folder, packed in a view (its objects
+        // linked in, or borrowed in place under a check on another volume)
+        // and copied into the store: `add` then writes only what differs.
         if first {
             if let Err(error) = self.seed_from_head(limit) {
                 tracing::debug!(code = %error.code, "timeline: the store was not seeded");
@@ -661,14 +672,23 @@ impl Store {
         Ok(tree)
     }
 
-    /// Copies the objects of the repository's `HEAD` (its commit, trees and
-    /// blobs, no history) into a kept pack of the store: listed and packed
-    /// in a view of the repository (`repo_git::View`, whose objects are its
-    /// own links), written to a file of the store, indexed by the store's
-    /// git. One write, which the person's `gc` cannot take back. Skipped
-    /// outside a repository, without a commit, or for SHA-256 objects (the
-    /// store is SHA-1).
+    /// Copies the blobs the commit holds under the granted folder (only
+    /// that subtree, not a whole monorepo; the trees are written again by
+    /// `write-tree`) into a pack of the store, so the first `add` writes
+    /// only what differs from the commit. Listed and packed in a view of
+    /// the repository (`repo_git::View`, whose objects are links of its own,
+    /// or borrowed in place under a check when another volume forbids
+    /// links), written to a file of the store, indexed by the store's git.
+    /// The pack is not kept for life: its blobs count in the store's size
+    /// like any other, and those no step names are pruned with the rest.
+    /// One deadline (`limit`) covers the whole seed, and a ceiling on the
+    /// blobs' total size ([`Store::seed_ceiling`]): past it the seed is
+    /// skipped, and the first `add` writes everything, as without a commit.
+    /// Skipped outside a repository, without a commit, or for SHA-256
+    /// objects (the store is SHA-1).
     fn seed_from_head(&self, limit: Duration) -> Result<(), AppError> {
+        let deadline = std::time::Instant::now() + limit;
+        let left = || deadline.saturating_duration_since(std::time::Instant::now());
         let (Some(_), Some(data)) = (&self.repo, self.data_dir()) else {
             return Ok(());
         };
@@ -678,40 +698,61 @@ impl Store {
         let Some(head) = view.head().filter(|head| head.len() == 40) else {
             return Ok(());
         };
+        // `<mode> blob <oid> <size>\t<name>`, under the folder only.
         let listing = stdout_of(run_within(
-            view.command().args([
-                "rev-list",
-                "--objects",
-                "--no-object-names",
-                "--no-walk",
-                head,
-            ]),
+            view.command()
+                .args(["ls-tree", "-r", "-z", "-l", head, "--", "."]),
             None,
-            limit,
+            left(),
         )?)?;
+        let mut blobs = Vec::new();
+        let mut total: u64 = 0;
+        for line in split_nul(&listing) {
+            let Some((meta, _)) = line.split_once('\t') else {
+                continue;
+            };
+            let mut fields = meta.split_whitespace();
+            let (_, Some("blob"), Some(oid), Some(size)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            total = total.saturating_add(size.parse::<u64>().unwrap_or(0));
+            blobs.extend_from_slice(oid.as_bytes());
+            blobs.push(b'\n');
+        }
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        if total > self.seed_ceiling {
+            tracing::info!(
+                bytes = total,
+                ceiling = self.seed_ceiling,
+                "timeline: the commit's files are too large to seed the store; the first step hashes and writes them all"
+            );
+            return Ok(());
+        }
         let pack_dir = self.git_dir.join("objects").join("pack");
         std::fs::create_dir_all(&pack_dir).map_err(failed)?;
         let temporary = pack_dir.join(format!("seed-{}.pack", uuid::Uuid::new_v4().simple()));
         let packed = crate::code::repo_git::output_to_file(
             view.command().args(["pack-objects", "--stdout", "-q"]),
-            &listing,
+            &blobs,
             &temporary,
-            limit,
+            left(),
         );
         let indexed = match packed {
             Ok(status) if status.success() => run_within(
-                self.shadow()
-                    .args(["index-pack", &format!("--keep={RESCUE_KEEP}")])
-                    .arg(&temporary),
+                self.shadow().args(["index-pack"]).arg(&temporary),
                 None,
-                limit,
+                left(),
             )
             .and_then(stdout_of),
             Ok(_) => Err(failed("the commit's objects could not be packed")),
             Err(error) => Err(failed(error)),
         };
-        // `index-pack <file>` writes the index and the keep file beside the
-        // pack; all three take the pack's name, as git names its own.
+        // `index-pack <file>` writes the index beside the pack; both take
+        // the pack's name, as git names its own.
         let result = indexed.and_then(|out| {
             let hash = String::from_utf8_lossy(&out)
                 .split_whitespace()
@@ -721,7 +762,7 @@ impl Store {
             if hash.len() < 40 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(failed("git named no pack"));
             }
-            for ext in ["pack", "idx", "keep", "rev"] {
+            for ext in ["pack", "idx", "rev"] {
                 let from = temporary.with_extension(ext);
                 if from.exists() {
                     std::fs::rename(&from, pack_dir.join(format!("pack-{hash}.{ext}")))
@@ -873,6 +914,13 @@ impl Store {
             .nested
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = self.nested_on_file();
+        self
+    }
+
+    /// The same store with another seed ceiling (tests).
+    #[must_use]
+    pub fn with_seed_ceiling(mut self, ceiling: u64) -> Self {
+        self.seed_ceiling = ceiling;
         self
     }
 

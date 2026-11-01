@@ -14,7 +14,7 @@ import { messageFromError } from "./errors";
 import { t } from "./i18n";
 
 /** Why a folder's repository is not read, when the app refused it. */
-export type RepositoryNotice = "unsafe_layout" | "reftable";
+export type RepositoryNotice = "unsafe_layout" | "reftable" | "attributes_changed";
 
 export type CodeReviewStatus = {
   active: boolean;
@@ -32,6 +32,11 @@ export function repositoryNoticeText(notice: RepositoryNotice | null | undefined
       "This repository keeps its references in a format Sub Rosa does not read, so changes are compared with a copy of the folder instead of git.",
     );
   }
+  if (notice === "attributes_changed") {
+    return t(
+      "The attributes files (.gitattributes) changed since the work started. Which files go through a filter is read from the commit it started on.",
+    );
+  }
   if (notice === "unsafe_layout") {
     return t(
       "This folder's git repository points outside the folder, so Sub Rosa does not read it: changes are compared with a copy of the folder instead.",
@@ -41,9 +46,17 @@ export function repositoryNoticeText(notice: RepositoryNotice | null | undefined
 }
 
 /** Why the repository around `folder` is not read, if the app refused it. */
-export async function fetchRepositoryNotice(folder: string): Promise<RepositoryNotice | null> {
+export async function fetchRepositoryNotice(
+  folder: string,
+  base?: string | null,
+): Promise<RepositoryNotice | null> {
   try {
-    return (await invoke<RepositoryNotice | null>("code_repository_notice", { folder })) ?? null;
+    return (
+      (await invoke<RepositoryNotice | null>("code_repository_notice", {
+        folder,
+        base: base ?? null,
+      })) ?? null
+    );
   } catch {
     return null;
   }
@@ -60,13 +73,15 @@ export type FileChange = {
   revertible: boolean;
   truncated: boolean;
   /** Why it cannot be reverted here, when that is not a missing copy. */
-  notRevertible?: "filtered" | "too_large" | null;
+  notRevertible?: "filtered" | "too_large" | "git_too_old" | null;
 };
 
 export type CodeReviewChanges = {
   status: CodeReviewStatus;
   changes: FileChange[];
   truncated: boolean;
+  /** The attributes files differ from the commit the review started on. */
+  attributesChanged?: boolean;
 };
 
 export const CODE_MODE_CHANGED_EVENT = "subrosa:code-mode-changed";
@@ -76,32 +91,44 @@ function changed(sessionId: string) {
   window.dispatchEvent(new CustomEvent(CODE_MODE_CHANGED_EVENT, { detail: sessionId }));
 }
 
-/* The folder whose Code mode start has taken longer than a moment: its
- * first step hashes the whole folder (tens of seconds on a large one), and
- * the composer says so rather than waiting in silence. */
+/* The chats whose Code mode start has taken longer than a moment: its
+ * first step hashes the folder (tens of seconds on a large one), and that
+ * chat's composer says so rather than waiting in silence. A new chat has no
+ * id in its composer yet, so a start made for it (from the draft) is shown
+ * by the new-chat composer. */
 const PREPARING_AFTER_MS = 3000;
-let preparingFolder: string | null = null;
+const preparing = new Map<string, { fromDraft: boolean }>();
+let preparingVersion = 0;
 const preparingListeners = new Set<() => void>();
 
-function setPreparing(folder: string | null) {
-  if (preparingFolder === folder) return;
-  preparingFolder = folder;
+function preparingChanged() {
+  preparingVersion += 1;
   for (const listener of preparingListeners) listener();
 }
 
-/** The folder whose Code mode is still being prepared after a moment. */
-export function useCodeModePreparing(): string | null {
-  return useSyncExternalStore(
+/** Whether this chat's Code mode is still being prepared after a moment
+ * (`chatId` absent: the new chat about to start). */
+export function useCodeModePreparing(chatId?: string | null): boolean {
+  useSyncExternalStore(
     (listener) => {
       preparingListeners.add(listener);
       return () => preparingListeners.delete(listener);
     },
-    () => preparingFolder,
+    () => preparingVersion,
   );
+  if (chatId) return preparing.has(chatId);
+  return [...preparing.values()].some((entry) => entry.fromDraft);
 }
 
-export async function startCodeMode(sessionId: string, folder: string): Promise<CodeReviewStatus> {
-  const slow = setTimeout(() => setPreparing(folder), PREPARING_AFTER_MS);
+export async function startCodeMode(
+  sessionId: string,
+  folder: string,
+  options: { fromDraft?: boolean } = {},
+): Promise<CodeReviewStatus> {
+  const slow = setTimeout(() => {
+    preparing.set(sessionId, { fromDraft: Boolean(options.fromDraft) });
+    preparingChanged();
+  }, PREPARING_AFTER_MS);
   try {
     const status = await invoke<CodeReviewStatus>("code_review_start", {
       request: { sessionId, folder },
@@ -110,7 +137,7 @@ export async function startCodeMode(sessionId: string, folder: string): Promise<
     return status;
   } finally {
     clearTimeout(slow);
-    setPreparing(null);
+    if (preparing.delete(sessionId)) preparingChanged();
   }
 }
 
@@ -296,7 +323,7 @@ export async function adoptCodeModeDraft(
   setCodeModeDraft(null);
   if (!chosen || !folder) return;
   try {
-    await startCodeMode(sessionId, folder);
+    await startCodeMode(sessionId, folder, { fromDraft: true });
   } catch (cause) {
     draftFailures.set(sessionId, messageFromError(cause));
     changed(sessionId);

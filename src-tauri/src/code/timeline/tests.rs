@@ -1645,9 +1645,18 @@ fn a_first_snapshot_starts_from_the_commits_objects() {
     let packs: Vec<_> = std::fs::read_dir(store_objects.join("pack"))
         .unwrap()
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".keep"))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(packs.len(), 1, "one kept pack");
+    assert_eq!(
+        packs.iter().filter(|name| name.ends_with(".pack")).count(),
+        1,
+        "{packs:?}"
+    );
+    // Not kept for life: it counts and is pruned like the rest.
+    assert!(
+        !packs.iter().any(|name| name.ends_with(".keep")),
+        "{packs:?}"
+    );
     assert_eq!(
         store.file_at(&tree, "kept.txt").unwrap().as_deref(),
         Some(&b"in the commit\n"[..])
@@ -1692,4 +1701,66 @@ fn only_the_tracked_rebuilt_folder_is_followed() {
         store.file_at(&tree, "web/build/out.js").unwrap().is_none(),
         "an untracked rebuilt folder was followed"
     );
+}
+
+/// The blobs of the store's seed pack, by id.
+fn seed_blobs(store: &Store) -> Vec<String> {
+    let pack = store.dir().join("git/objects/pack");
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(pack).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "idx") {
+            let listed = Command::new("git")
+                .args(["show-index"])
+                .stdin(std::fs::File::open(&path).unwrap())
+                .output()
+                .unwrap();
+            for line in String::from_utf8_lossy(&listed.stdout).lines() {
+                if let Some(id) = line.split_whitespace().nth(1) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// A subfolder of a larger repository (a monorepo) is granted: the seed
+/// holds the blobs under that subfolder only, nothing of the rest of the
+/// commit. Over the seed ceiling, no seed: the first `add` writes it all.
+#[test]
+fn the_seed_holds_only_the_granted_subtree_and_has_a_ceiling() {
+    let bench = bench();
+    let repo = bench.folder.clone();
+    if git(&repo, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(&repo, "app/main.rs", b"fn main() {}\n");
+    write(
+        &repo,
+        "other/secret-module.rs",
+        b"elsewhere in the monorepo\n",
+    );
+    assert!(git(&repo, &["add", "."]).is_some());
+    assert!(git(&repo, &["commit", "-qm", "start"]).is_some());
+    let inside = git(&repo, &["rev-parse", "HEAD:app/main.rs"]).unwrap();
+    let outside = git(&repo, &["rev-parse", "HEAD:other/secret-module.rs"]).unwrap();
+    let granted = repo.join("app");
+    let store = Store::open(&bench.root, &granted).unwrap();
+    store.snapshot().unwrap();
+    let seeded = seed_blobs(&store);
+    assert!(seeded.contains(&inside), "{seeded:?}");
+    assert!(
+        !seeded.contains(&outside),
+        "the seed went outside the folder"
+    );
+
+    // Over the ceiling: no seed pack, the step still taken.
+    let other_root = bench.root.parent().unwrap().join("code-timeline-2");
+    let capped = Store::open(&other_root, &granted)
+        .unwrap()
+        .with_seed_ceiling(1);
+    let tree = capped.snapshot().unwrap();
+    assert!(seed_blobs(&capped).is_empty());
+    assert!(capped.file_at(&tree, "main.rs").unwrap().is_some());
 }

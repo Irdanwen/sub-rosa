@@ -3250,6 +3250,28 @@ version 1 continue sur ses copies.
 - **Dossiers reconstruits** : seul le dossier qui contient un fichier suivi
   est suivi (négation ancrée).
 
+### Dixième passe (2026-11-02)
+
+- **« Filtré » = attributs du commit de base seulement**
+  (`View::filtered(names, base)` : `check-attr --source <base>` plus le
+  fichier global) ; arbre de travail et `info/attributes` jamais lus pour
+  décider ; BOM d'un `.gitattributes` du commit normalisé dans un arbre de
+  la vue (`attributes_source`).
+- **État par contenu** (ancienne revue et conseil) : pointeur LFS (sha256,
+  taille), `hash-object --no-filters` en flux pour un fichier trop gros ;
+  autre filtre toujours listé. Conseil : `<filtered_files>`,
+  `<filtered_changed>`, `<filtered_not_compared>`, `<attributes_warning>`.
+- **Avertissements visibles** : `attributesChanged` (revue),
+  `code_repository_notice(folder, base)` → `attributes_changed` (verdict).
+- **git < 2.40** : liste conservée, raison `git_too_old`.
+- **Amorce** limitée au sous-arbre accordé, une échéance, plafond
+  `SEED_CEILING`, pack non conservé à vie.
+- **« Preparing »** par conversation (`useCodeModePreparing(chatId)`).
+- **Tests de `repo_git`** : `test_git()` sans `GIT_*` ni configuration
+  globale du développeur, vues `global` sur la configuration de test.
+- `tests/egress.rs` : `git-lfs.github.com` listé comme non-destination (la
+  première ligne d'un pointeur LFS, reconnue, jamais contactée).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

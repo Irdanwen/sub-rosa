@@ -281,6 +281,7 @@
   "System audio helper is not built. Run pnpm tauri:dev again.",
   "System audio helper PID was not written.",
   "Taking a first snapshot of this large folder took too long. The step was not recorded.",
+  "Telling which files go through a filter needs git 2.40 or later. Update git to revert this file here.",
   "That action has nothing to do.",
   "That archive was written by a newer version of Sub Rosa. Update, then import it.",
   "That assignment could not be saved.",

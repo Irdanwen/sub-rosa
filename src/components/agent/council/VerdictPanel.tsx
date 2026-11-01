@@ -63,6 +63,7 @@ export function VerdictPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<RepositoryNotice | null>(null);
   const workingDir = cycle?.workingDir ?? null;
+  const baseCommit = cycle?.baseCommit ?? null;
 
   // A repository the app refused (it points outside the folder) leaves the
   // council reading the files' times instead of a diff: said in one line.
@@ -72,13 +73,13 @@ export function VerdictPanel({
       return;
     }
     let live = true;
-    void fetchRepositoryNotice(workingDir).then((value) => {
+    void fetchRepositoryNotice(workingDir, baseCommit).then((value) => {
       if (live) setNotice(value);
     });
     return () => {
       live = false;
     };
-  }, [workingDir]);
+  }, [workingDir, baseCommit]);
 
   useEffect(() => {
     let live = true;

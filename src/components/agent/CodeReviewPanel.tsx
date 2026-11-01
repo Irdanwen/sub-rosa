@@ -178,6 +178,13 @@ export function CodeReviewPanel({
         {review && changes.length === 0 ? (
           <p className="code-review-note">{t("No changes since Code mode started.")}</p>
         ) : null}
+        {review?.attributesChanged ? (
+          <p className="code-review-note" role="note">
+            {t(
+              "The attributes files (.gitattributes) changed since Code mode started. Which files go through a filter is read from the commit it started on.",
+            )}
+          </p>
+        ) : null}
         {review?.truncated ? (
           <p className="code-review-note">
             {t("Only the first files are listed. Keep or revert some to see the rest.")}
@@ -226,7 +233,11 @@ export function CodeReviewPanel({
                           ? t(
                               "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
                             )
-                          : t("No copy of this file was kept, so it cannot be reverted here.")
+                          : change.notRevertible === "git_too_old"
+                            ? t(
+                                "Telling which files go through a filter needs git 2.40 or later. Update git to revert this file here.",
+                              )
+                            : t("No copy of this file was kept, so it cannot be reverted here.")
                     }
                     onClick={() =>
                       confirming === change.path

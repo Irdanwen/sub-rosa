@@ -198,6 +198,9 @@ fn not_a_destination(host: &str) -> bool {
         "www.gnu.org",
         "opensource.org",
         "spdx.org",
+        // The first line of every Git LFS pointer (`version https://...`):
+        // a format marker the review recognises, never fetched.
+        "git-lfs.github.com",
         "purl.org",
         // The Office Open XML namespaces written into every DOCX, XLSX and
         // PPTX the app produces (ADR-0089, ADR-0090).

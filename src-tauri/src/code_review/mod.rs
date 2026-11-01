@@ -85,6 +85,9 @@ pub struct CodeReviewChanges {
     pub changes: Vec<FileChange>,
     /// The list was cut (too many files changed, or too many to walk).
     pub truncated: bool,
+    /// The attributes files differ from the base commit (the review says
+    /// so: which files are filtered is read from that commit only).
+    pub attributes_changed: bool,
 }
 
 const INACTIVE: CodeReviewStatus = CodeReviewStatus {
@@ -304,20 +307,28 @@ pub async fn code_review_changes(
             status: INACTIVE,
             changes: Vec::new(),
             truncated: false,
+            attributes_changed: false,
         });
     };
     let status = status_of(&record);
-    let (changes, truncated) = match record {
-        Record::Legacy(review) => blocking(move || review::changes(&store, &review)).await?,
+    // The timeline's review compares the folder's own bytes: no attribute
+    // decides anything there.
+    let (changes, truncated, attributes_changed) = match record {
+        Record::Legacy(review) => {
+            blocking(move || review::changes_and_notice(&store, &review)).await?
+        }
         Record::Timeline(review) => {
             let timeline = timeline_store(&app, &review.folder).await?;
-            blocking(move || timeline_review::changes(&timeline, &review)).await?
+            let (changes, cut) =
+                blocking(move || timeline_review::changes(&timeline, &review)).await?;
+            (changes, cut, false)
         }
     };
     Ok(CodeReviewChanges {
         status,
         changes,
         truncated,
+        attributes_changed,
     })
 }
 
@@ -364,16 +375,33 @@ async fn with_review(
     }
 }
 
-/// Why the repository around `folder` is not read, when one is there and
-/// the app refused it (`unsafe_layout` or `reftable`): the council's verdict
-/// panel says so, since its evidence then comes from the files' times.
+/// What the council's verdict panel says about the folder's repository:
+/// why it is not read (`unsafe_layout`, `reftable`), its evidence then
+/// coming from the files' times; or that its attributes files differ from
+/// the commit the work started on (`attributes_changed`, given `base`),
+/// which files are filtered being read from that commit only.
 #[tauri::command]
-pub async fn code_repository_notice(folder: String) -> Result<Option<&'static str>, AppError> {
+pub async fn code_repository_notice(
+    app: AppHandle,
+    folder: String,
+    base: Option<String>,
+) -> Result<Option<&'static str>, AppError> {
+    let data = crate::app_paths::app_data_dir(&app)
+        .map_err(|error| AppError::new("code_review_failed", error.to_string()))?;
     blocking(move || {
-        Ok(
-            crate::code::repo_git::refusal(std::path::Path::new(&folder))
-                .map(crate::code::repo_git::Refusal::code),
-        )
+        let folder = std::path::Path::new(&folder);
+        if let Some(refused) = crate::code::repo_git::refusal(folder) {
+            return Ok(Some(refused.code()));
+        }
+        let Some(view) = crate::code::repo_git::View::open(folder, true, &data) else {
+            return Ok(None);
+        };
+        let base = base
+            .filter(|base| base.len() >= 40 && base.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .or_else(|| view.head().map(str::to_string));
+        Ok(base
+            .is_some_and(|base| view.attributes_changed(&base))
+            .then_some("attributes_changed"))
     })
     .await
 }
