@@ -535,14 +535,23 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    the fifth identical call in a row: stop), the app opens its own client on
    each of its runtimes' gateways, finds the live session whose stored id is
    the run's (`session.active_list`, `session_key`), and sends
-   `session.steer` then `session.interrupt` (`code/guard/act.rs`). The
+   `session.steer` then `session.interrupt` (`code/guard/act.rs`). The run's
+   own session is looked for as it last reported, then its parents, then
+   the session the run follows: a compression gives the live session a new
+   stored id whose parent is the old one; of two live sessions with one
+   stored id the one with a turn under way is chosen; none found is logged.
+   `session.interrupt` also drops a message the person sent while the turn
+   ran (the runtime clears its queue); the cards say so. The
    window only shows the cards, which the guard keeps (its last ten pieces
    of news) for a window that opens the chat later. Refusals are counted
    by completion (the runtime's request id), not by call: the completion
    that crosses the budget with three reads at once is one refusal, so the
    agent still gets its chance to conclude. Each turn of the run's own
-   session (noticed at its first call) starts those counts over; the budget
-   and what was spent stay. The run budget
+   session starts those counts over, noticed at its first completion (the
+   request id `<turn>:api:<n>` the plugin reports with the usage, which
+   comes before any call is checked) or its first call; the budget and what
+   was spent stay. A delegated child's completions (the runtime's
+   `subagent` platform) do not count toward stopping the turn. The run budget
    is therefore exceeded by the wrap-up's completions at most (three), plus
    what was in flight, not by one completion as before; CONTEXT.md says so.
 5. **The CLI meters on the `/v1` rail.** On the default `/router` rail the
@@ -573,8 +582,10 @@ in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
    messages (`pre_api_request`'s `request_char_count`) and its tool schemas
    (measured in the hook's `request` view of the call: about 47,000
    characters, two thirds of a coding request), and the answer's text,
-   reasoning when the provider returns it, and tool call arguments, and
-   reports it as not metered; the
+   reasoning when the provider returns it, and tool call arguments; what
+   the previous request of the same session sent is counted as served from
+   the operator's cache (a conversation resends its prefix) and priced at
+   the cache rate; and it reports the completion as not metered; the
    app's `usage` event says `estimated: true`, the budget shows "≈", and a
    card says the amount is not what was billed. A completion with neither
    usage nor estimate is said once: the budget is not applied. When the
@@ -610,12 +621,16 @@ the first request, 17,788 tokens estimated. The operator counted 17,995 for
 that request in the paid run, then 18,253, 18,457 and 18,720 for the next
 three, against 17,966, 18,144 and 18,322 estimated: the tokens are
 estimated 1 to 2 % low. Without the schemas the first estimate was 6,024,
-two thirds short. What the estimate still leaves out: the operator's cache
-(every prompt token is priced at the full input rate, while the paid run had
-98 % of its later prompts cached: on this model the estimated cost is then
-up to about four times the billed one, a ceiling reached early rather than
-late); reasoning a provider bills but does not return; and the gap between
-four characters and the model's own tokenizer.
+two thirds short. The cache is estimated too: the paid run had 98 % of its
+later prompts cached, and pricing every prompt token at the full input rate
+made the estimate up to about four times the bill, so the default $2 stopped
+an ordinary run of some fifty steps (about $0.60 billed). With the previous
+request counted as cached, the auditor's simulation of that run
+(kimi-k2-7-code prices, the prompt growing 2,000 tokens a step) is estimated
+at $0.605 against $0.591 billed, 2.4 % over (tested to stay under 30 %). What
+the estimate still leaves out: reasoning a provider bills but does not
+return, a cache the operator did not hit, and the gap between four
+characters and the model's own tokenizer.
 
 **Not done here.** The budget sits beside Code mode's buttons until C2.5
 gives the run a bar; on the default rail the app's figure is an estimate; a

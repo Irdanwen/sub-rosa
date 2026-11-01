@@ -30,27 +30,41 @@ impl Calls for Gateway {
     }
 }
 
-/// The runtime's id of the live session whose stored id is `stored`, in an
-/// answer of `session.active_list`.
-pub(crate) fn runtime_session(list: &Value, stored: &str) -> Option<String> {
-    list.get("sessions")?
-        .as_array()?
-        .iter()
-        .find(|row| row.get("session_key").and_then(Value::as_str) == Some(stored))
-        .and_then(|row| row.get("id").and_then(Value::as_str))
-        .map(str::to_string)
+/// The runtime's id of the live session for the first of `candidates`
+/// (stored ids, the run's own live one first) that an answer of
+/// `session.active_list` has; of two live sessions with the same stored id,
+/// the one with a turn under way.
+pub(crate) fn runtime_session(list: &Value, candidates: &[String]) -> Option<String> {
+    let rows = list.get("sessions")?.as_array()?;
+    candidates.iter().find_map(|stored| {
+        let matching: Vec<&Value> = rows
+            .iter()
+            .filter(|row| row.get("session_key").and_then(Value::as_str) == Some(stored.as_str()))
+            .collect();
+        matching
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.get("status").and_then(Value::as_str),
+                    Some("working" | "waiting")
+                )
+            })
+            .or_else(|| matching.first())
+            .and_then(|row| row.get("id").and_then(Value::as_str))
+            .map(str::to_string)
+    })
 }
 
 /// Finds the live session `stored` on `gateway` and steers it, stops it, or
 /// both (the steer first). `false` when this gateway does not have it.
 pub(crate) async fn act_on(
     gateway: &mut impl Calls,
-    stored: &str,
+    candidates: &[String],
     steer: Option<&str>,
     stop: bool,
 ) -> Result<bool, AppError> {
     let list = gateway.call("session.active_list", json!({})).await?;
-    let Some(session) = runtime_session(&list, stored) else {
+    let Some(session) = runtime_session(&list, candidates) else {
         return Ok(false);
     };
     if let Some(text) = steer {
@@ -72,7 +86,7 @@ pub(crate) async fn act_on(
 /// Steers or stops the turn of `stored` in whichever of the app's runtimes
 /// (sandboxed, unrestricted) has it. Fire and forget: a turn that ended
 /// meanwhile has nothing to stop, and the refusals still hold its tools.
-pub(crate) fn act(app: &AppHandle, stored: String, steer: Option<String>, stop: bool) {
+pub(crate) fn act(app: &AppHandle, candidates: Vec<String>, steer: Option<String>, stop: bool) {
     if steer.is_none() && !stop {
         return;
     }
@@ -87,7 +101,7 @@ pub(crate) fn act(app: &AppHandle, stored: String, steer: Option<String>, stop: 
             let Ok(mut gateway) = Gateway::connect(connection.port, &path).await else {
                 continue;
             };
-            let done = act_on(&mut gateway, &stored, steer.as_deref(), stop).await;
+            let done = act_on(&mut gateway, &candidates, steer.as_deref(), stop).await;
             let _ = tokio::time::timeout(Duration::from_secs(2), gateway.close()).await;
             match done {
                 Ok(true) => return,
@@ -97,5 +111,9 @@ pub(crate) fn act(app: &AppHandle, stored: String, steer: Option<String>, stop: 
                 }
             }
         }
+        tracing::warn!(
+            sessions = candidates.len(),
+            "no live session of the run was found to steer or stop: its turn has ended, or its session was replaced"
+        );
     });
 }

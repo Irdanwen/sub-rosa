@@ -138,6 +138,8 @@ describe("the run's guards", () => {
     });
     expect(screen.getByText("Run budget reached")).toBeTruthy();
     expect(screen.getByText(/spent \$2\.01 of its \$2\.00 budget/)).toBeTruthy();
+    // Stopping the turn drops a message queued meanwhile: the card says so.
+    expect(screen.getByText(/a message you sent meanwhile is dropped/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "$2.01 of $2.00" }).dataset.reached).toBe("true");
     fireEvent.click(screen.getAllByRole("button", { name: "Dismiss" })[0]);
     expect(screen.queryByText("The assistant repeats the same action")).toBeNull();

@@ -3392,6 +3392,14 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   Dans l'app c'est Rust (`code/guard/act.rs`) qui le fait, par son propre
   client gateway, conversation affichée ou non (la session vivante se
   retrouve par `session_key` dans `session.active_list`).
+- **Après une compression, la session vivante change d'id** : l'app cherche
+  la chaîne de la session du run (dernier id rapporté, ses parents, la
+  racine) dans `session.active_list`, préfère celle « working », et
+  journalise une session introuvable. `session.interrupt` vide le message en
+  file de la personne : les cartes le disent.
+- **L'estimation compte le cache** : ce que la requête précédente de la
+  session envoyait est compté comme lu du cache, au tarif du cache (sinon le
+  plafond de 2 $ arrêtait un run ordinaire).
 - **Les refus après le budget se comptent par complétion** (l'`api_request_id`
   de `pre_tool_call`), pas par appel : trois lectures en parallèle font un
   refus.

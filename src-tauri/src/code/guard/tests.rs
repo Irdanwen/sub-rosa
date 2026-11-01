@@ -32,6 +32,7 @@ fn call_of(
         tool_name: tool.into(),
         signature: signature.into(),
         api_request_id: request.into(),
+        subagent: false,
     }
 }
 
@@ -549,7 +550,7 @@ fn a_run_no_window_shows_is_steered_and_stopped_from_the_app() {
     let found = runtime
         .block_on(super::act::act_on(
             &mut gateway,
-            "stored-1",
+            &["stored-1".to_string()],
             notice.steer.as_deref(),
             notice.stop,
         ))
@@ -574,7 +575,12 @@ fn a_run_no_window_shows_is_steered_and_stopped_from_the_app() {
         calls: Vec::new(),
     };
     assert!(!runtime
-        .block_on(super::act::act_on(&mut other, "stored-1", None, true))
+        .block_on(super::act::act_on(
+            &mut other,
+            &["stored-1".to_string()],
+            None,
+            true
+        ))
         .unwrap());
     assert_eq!(other.calls.len(), 1);
 }
@@ -1095,6 +1101,14 @@ g._pre_api_request(session_id='', api_request_id='req-1', request_char_count=400
                    request={'method': 'POST', 'body': {'messages': [], 'tools': tools}})
 print(json.dumps({
   'request_chars': g._request_chars.get('req-1'),
+  'conversation': [
+    g._pre_api_request(session_id='s9', api_request_id='s9-1', request_char_count=8000, platform='tui'),
+    g._pre_api_request(session_id='s9', api_request_id='s9-2', request_char_count=10000, platform='tui'),
+    g._request_chars.get('s9-1'), g._request_chars.get('s9-2'),
+    g.usage_report('m', None, 10000, 400, 8000)['cache_read_tokens'],
+  ][2:],
+  'child': [g._pre_api_request(session_id='c1', api_request_id='c1-1', request_char_count=4, platform='subagent'),
+            g._platforms.get('c1')][1],
   'tools_chars': len(json.dumps(tools, ensure_ascii=False)),
   'answer_chars': g._answer_chars(message, 340),
   'none': g.usage_report('m', None, 4000, 400),
@@ -1123,9 +1137,16 @@ print(json.dumps({
     // The request's messages and its tool schemas; the answer's text,
     // reasoning and tool call arguments.
     assert_eq!(
-        read["request_chars"].as_u64().unwrap(),
+        read["request_chars"][0].as_u64().unwrap(),
         4000 + read["tools_chars"].as_u64().unwrap()
     );
+    // A conversation resends its prefix: what the previous request of the
+    // session sent is counted as cached.
+    assert_eq!(
+        read["conversation"],
+        serde_json::json!([[8000, 0], [10000, 8000], 2000])
+    );
+    assert_eq!(read["child"], "subagent");
     assert_eq!(read["answer_chars"], 340 + 100 + 40 + 20);
     assert_eq!(read["empty"]["metered"], false);
     assert_eq!(read["empty"]["prompt_tokens"], 10);
@@ -1157,4 +1178,131 @@ fn a_completion_without_usage_reaches_an_app_run_as_estimated_or_unmetered() {
     assert_eq!(blind.spent_usd(), 0.0);
     unregister("session-guard-router");
     unregister("session-guard-blind");
+}
+
+/// The cache, estimated: a run of 50 completions whose prompt grows by 2,000
+/// tokens a step (the auditor's simulation, kimi-k2-7-code prices), each
+/// reported without usage and with the previous request counted as cached,
+/// stays under the default $2 budget and within 30 % of what the operator
+/// would bill with 98 % of each later prompt cached.
+#[test]
+fn an_estimated_run_counts_the_cache_and_stays_near_the_bill() {
+    let guard = RunGuard::new("run_cache", Driver::App, Some(DEFAULT_APP_BUDGET_USD), 0.0);
+    let table = kimi_table();
+    let price = kimi();
+    let mut billed = 0.0;
+    let mut previous = 0;
+    for step in 0..50u64 {
+        let prompt = 18_000 + 2_000 * step;
+        let estimate = Tokens {
+            prompt,
+            completion: 400,
+            cached: previous.min(prompt),
+        };
+        guard.record_completion(completion("kimi-k2-7-code", estimate, true), Some(&table));
+        let real_cached = if step == 0 { 0 } else { prompt * 98 / 100 };
+        billed += price.cost_usd(Tokens {
+            prompt,
+            completion: 400,
+            cached: real_cached,
+        });
+        previous = prompt;
+    }
+    let spent = guard.spent_usd();
+    assert!(spent < DEFAULT_APP_BUDGET_USD, "{spent}");
+    assert!(!guard.wrapping_up());
+    assert!(
+        ((spent - billed) / billed).abs() < 0.3,
+        "{spent} against {billed}"
+    );
+}
+
+/// After a compression the run's live session has a new stored id whose
+/// parent is the old one: the stop goes to it, found through the run's own
+/// chain; of two live sessions with one stored id, the busy one is chosen.
+#[test]
+fn a_stop_finds_the_runs_session_after_a_compression() {
+    let guard = RunGuard::new("run_compressed", Driver::App, Some(1.0), 0.0);
+    guard.note_own(vec!["stored-new".into(), "stored-old".into()]);
+    let candidates = guard.session_candidates("stored-old");
+    assert_eq!(
+        candidates,
+        vec!["stored-new".to_string(), "stored-old".to_string()]
+    );
+    let list = serde_json::json!({"sessions": [
+        {"id": "rt-idle", "session_key": "stored-new", "status": "idle"},
+        {"id": "rt-busy", "session_key": "stored-new", "status": "working"},
+        {"id": "rt-old", "session_key": "stored-old", "status": "idle"}
+    ]});
+    assert_eq!(
+        super::act::runtime_session(&list, &candidates).as_deref(),
+        Some("rt-busy")
+    );
+    // Before any report the run's own id is the only candidate.
+    let fresh = RunGuard::new("run_fresh", Driver::App, Some(1.0), 0.0);
+    assert_eq!(
+        fresh.session_candidates("stored-old"),
+        vec!["stored-old".to_string()]
+    );
+}
+
+/// In the app a completion is reported before its calls are checked: its
+/// turn starts there, so a later turn's answers past the budget start their
+/// count over; a delegated child's completions never count.
+#[test]
+fn completions_start_their_turn_and_a_childs_do_not_count() {
+    let service = crate::code::service::ensure_started().unwrap();
+    set_price_table(kimi_table());
+    let guard = Arc::new(RunGuard::new(
+        "run_turn_usage",
+        Driver::App,
+        Some(0.0001),
+        0.0,
+    ));
+    register("session-guard-turns", guard.clone());
+    guard.reach_budget(0.001);
+    let report = |request: &str, subagent: bool| {
+        format!(
+            r#"{{"session_id":"session-guard-turns","model":"kimi-k2-7-code","prompt_tokens":10,"output_tokens":1,"api_request_id":"{request}","subagent":{subagent}}}"#
+        )
+    };
+    for request in ["t1:api:1", "t1:api:2"] {
+        post(
+            service.port,
+            &service.token,
+            "/guard/usage",
+            &report(request, false),
+        );
+    }
+    for request in ["c:api:1", "c:api:2", "c:api:3"] {
+        post(
+            service.port,
+            &service.token,
+            "/guard/usage",
+            &report(request, true),
+        );
+    }
+    assert!(!guard.take_stop(), "a child's completions counted");
+    // The next turn: its answers count from zero.
+    post(
+        service.port,
+        &service.token,
+        "/guard/usage",
+        &report("t2:api:1", false),
+    );
+    post(
+        service.port,
+        &service.token,
+        "/guard/usage",
+        &report("t2:api:2", false),
+    );
+    assert!(!guard.take_stop(), "the new turn kept the last one's count");
+    post(
+        service.port,
+        &service.token,
+        "/guard/usage",
+        &report("t2:api:3", false),
+    );
+    assert!(guard.take_stop());
+    unregister("session-guard-turns");
 }

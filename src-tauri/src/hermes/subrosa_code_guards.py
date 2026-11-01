@@ -16,7 +16,9 @@ decides when (`src-tauri/src/code/guard/`):
   as not metered, with an estimate from characters, four to a token: the
   request's messages (`pre_api_request`'s `request_char_count`) and its
   tool schemas (measured in the `request` view of the call), the answer's
-  text, reasoning and tool call arguments.
+  text, reasoning and tool call arguments. What the previous request of the
+  same session sent is counted as served from the operator's cache (a
+  conversation resends its prefix), at the cache rate.
 - `pre_api_request` and `post_llm_call`: a tool result the runtime kept in a
   file because it was too long (`<persisted-output>`) is reported with its
   path, once.
@@ -53,6 +55,10 @@ _lineage: Optional[Callable[[str], list]] = None
 _seen: set = set()
 _seen_lock = threading.Lock()
 _request_chars: dict = {}
+# Per session: the previous request's characters, and the platform the
+# runtime runs it on (`subagent` for a delegated child).
+_previous_chars: dict = {}
+_platforms: dict = {}
 
 
 def canonical(args: Any) -> str:
@@ -114,6 +120,7 @@ def _pre_tool_call(
                 "tool_name": name,
                 "signature": signature(name, args),
                 "api_request_id": str(api_request_id or ""),
+                "subagent": _platforms.get(session) == "subagent",
             },
         ),
         CHECK_TIMEOUT_S,
@@ -149,7 +156,9 @@ def _answer_chars(assistant_message: Any, content_chars: Any) -> int:
     return total
 
 
-def usage_report(model: Any, usage: Any, request_chars: int, answer_chars: int) -> dict:
+def usage_report(
+    model: Any, usage: Any, request_chars: int, answer_chars: int, cached_chars: int = 0
+) -> dict:
     """What `/guard/usage` hears of one completion: its usage when it came
     with one, else an estimate from characters, marked as such."""
     def number(key: str) -> int:
@@ -174,7 +183,7 @@ def usage_report(model: Any, usage: Any, request_chars: int, answer_chars: int) 
             "metered": False,
             "prompt_tokens": max(0, request_chars) // CHARS_PER_TOKEN,
             "output_tokens": max(0, answer_chars) // CHARS_PER_TOKEN,
-            "cache_read_tokens": 0,
+            "cache_read_tokens": max(0, min(cached_chars, request_chars)) // CHARS_PER_TOKEN,
         }
     )
     return report
@@ -187,16 +196,23 @@ def _post_api_request(
     api_request_id: str = "",
     assistant_message: Any = None,
     assistant_content_chars: Any = 0,
+    platform: str = "",
     **_: Any,
 ) -> None:
     """One completion's tokens, for a run the app prices."""
     if not session_id:
         return
     with _seen_lock:
-        request_chars = _request_chars.pop(str(api_request_id or ""), 0)
+        request_chars, cached_chars = _request_chars.pop(str(api_request_id or ""), (0, 0))
     report = usage_report(
-        model, usage, request_chars, _answer_chars(assistant_message, assistant_content_chars)
+        model,
+        usage,
+        request_chars,
+        _answer_chars(assistant_message, assistant_content_chars),
+        cached_chars,
     )
+    report["api_request_id"] = str(api_request_id or "")
+    report["subagent"] = str(platform or _platforms.get(str(session_id)) or "") == "subagent"
     _report("/guard/usage", _with_lineage(str(session_id), report))
 
 
@@ -220,19 +236,33 @@ def _pre_api_request(
     request_char_count: Any = 0,
     conversation_history: Any = None,
     request: Any = None,
+    platform: str = "",
     **_: Any,
 ) -> None:
-    """Keeps the request's size for an estimate, and reports kept outputs."""
+    """Keeps the request's size for an estimate (and how much of it the
+    previous request of the session already sent), the session's platform,
+    and reports kept outputs."""
     try:
         chars = max(0, int(request_char_count or 0))
     except (TypeError, ValueError):
         chars = 0
     chars += tool_schema_chars(request)
-    if api_request_id:
-        with _seen_lock:
+    session = str(session_id or "")
+    with _seen_lock:
+        if len(_previous_chars) >= MAX_REQUESTS:
+            _previous_chars.clear()
+            _platforms.clear()
+        if session:
+            if platform:
+                _platforms[session] = str(platform)
+            previous = _previous_chars.get(session, 0)
+            _previous_chars[session] = chars
+        else:
+            previous = 0
+        if api_request_id:
             if len(_request_chars) >= MAX_REQUESTS:
                 _request_chars.clear()
-            _request_chars[str(api_request_id)] = chars
+            _request_chars[str(api_request_id)] = (chars, min(previous, chars))
     _report_kept(session_id=session_id, conversation_history=conversation_history)
 
 

@@ -154,6 +154,9 @@ struct State {
     refused_requests: HashSet<String>,
     /// The turn the run's own session is in.
     turn_id: String,
+    /// The run's own session as it last reported, then its parents: after a
+    /// compression the live session has a new id whose parent is the old.
+    own_chain: Vec<String>,
     /// The guard's news that a window shows as cards, kept so a window
     /// opened later still shows them; numbered for dismissal.
     recent: VecDeque<(u64, CodeEvent)>,
@@ -199,6 +202,10 @@ pub struct Call {
     /// The completion that asked for the call (the runtime's request id).
     #[serde(default)]
     pub api_request_id: String,
+    /// The call is a delegated child's (the runtime's `subagent` platform),
+    /// not the run's own session's.
+    #[serde(default)]
+    pub subagent: bool,
 }
 
 impl RunGuard {
@@ -324,9 +331,18 @@ impl RunGuard {
     /// waited for prices goes first. A model the table has no price for is
     /// said once and not counted.
     pub fn record_completion(&self, completion: Completion, table: Option<&Table>) {
+        self.record_completion_of(true, completion, table);
+    }
+
+    /// As [`Self::record_completion`]; `own` is false for a delegated
+    /// child's completion, which does not count toward stopping the turn
+    /// after the wrap-up (the agent's own answers do).
+    pub fn record_completion_of(&self, own: bool, completion: Completion, table: Option<&Table>) {
         let reached = {
             let mut state = self.lock();
-            state.count_after_wrap_up();
+            if own {
+                state.count_after_wrap_up();
+            }
             let Some(table) = table else {
                 // The table could not be read: the completion waits.
                 let pending = state.pending.entry(completion.model.clone()).or_default();
@@ -399,8 +415,15 @@ impl RunGuard {
     /// A completion of an app run that reported no usage and could not be
     /// estimated: the budget is not held, said once.
     pub fn record_unmetered(&self) {
+        self.record_unmetered_of(true);
+    }
+
+    /// As [`Self::record_unmetered`], for the run's own session or not.
+    pub fn record_unmetered_of(&self, own: bool) {
         let mut state = self.lock();
-        state.count_after_wrap_up();
+        if own {
+            state.count_after_wrap_up();
+        }
         if !state.unmetered {
             state.unmetered = true;
             state.push(CodeEvent::Error {
@@ -483,6 +506,25 @@ impl RunGuard {
         }
         state.turn_id = turn_id.to_string();
         state.new_turn();
+    }
+
+    /// The run's own session reported, as `chain` (it, then its parents).
+    pub fn note_own(&self, chain: Vec<String>) {
+        if !chain.is_empty() {
+            self.lock().own_chain = chain;
+        }
+    }
+
+    /// The sessions to look for when acting on the run's turn, the live one
+    /// first: its own session as it last reported (after a compression, a
+    /// new id), its parents, and `root`, the session the run follows.
+    #[must_use]
+    pub fn session_candidates(&self, root: &str) -> Vec<String> {
+        let mut candidates = self.lock().own_chain.clone();
+        if !candidates.iter().any(|id| id == root) {
+            candidates.push(root.to_string());
+        }
+        candidates
     }
 
     /// The cards a window shows for this run: the guard's recent news, each
@@ -789,6 +831,12 @@ struct UsageReport {
     /// the plugin's estimate from characters.
     #[serde(default = "metered_by_default")]
     metered: bool,
+    /// The completion's request id (`<turn>:api:<n>`).
+    #[serde(default)]
+    api_request_id: String,
+    /// A delegated child's completion.
+    #[serde(default)]
+    subagent: bool,
 }
 
 fn metered_by_default() -> bool {
@@ -826,7 +874,8 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
             let Some((root, guard)) = lookup(&lineage_of(&call.session_id, &call.lineage)) else {
                 return Some((200, json!({"tracked": false, "action": "allow"})));
             };
-            if call.session_id == root {
+            if !call.subagent {
+                guard.note_own(lineage_of(&call.session_id, &call.lineage));
                 guard.note_turn(&call.turn_id);
             }
             let verdict = guard.check(&call);
@@ -846,6 +895,15 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
             else {
                 return Some((200, json!({"tracked": false})));
             };
+            // A completion comes before its calls are checked: its own turn
+            // starts here (its request id is `<turn>:api:<n>`).
+            if !report.subagent {
+                guard.note_own(lineage_of(&report.session_id, &report.lineage));
+                if let Some((turn, _)) = report.api_request_id.split_once(":api:") {
+                    guard.note_turn(turn);
+                }
+            }
+            let own = !report.subagent;
             // The CLI meters what the operator billed, not tokens.
             if guard.driver == Driver::App {
                 let tokens = Tokens {
@@ -854,10 +912,11 @@ pub async fn route(method: &str, path: &str, body: &[u8]) -> Option<(u16, serde_
                     cached: report.cache_read_tokens,
                 };
                 if !report.metered && tokens == Tokens::default() {
-                    guard.record_unmetered();
+                    guard.record_unmetered_of(own);
                 } else {
                     let table = price_table().await;
-                    guard.record_completion(
+                    guard.record_completion_of(
+                        own,
                         Completion {
                             model: report.model,
                             tokens,

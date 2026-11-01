@@ -114,7 +114,7 @@ fn listen(app: &AppHandle) {
             return;
         };
         // Whether or not the chat is on screen.
-        super::act::act(&app, session_id.to_string(), steer, stop);
+        super::act::act(&app, guard.session_candidates(session_id), steer, stop);
         let spent = notice
             .events
             .iter()
@@ -233,7 +233,12 @@ pub async fn code_run_set_budget(
             steer,
         }) = notice_of(&request.session_id, &guard)
         {
-            super::act::act(&app, request.session_id.clone(), steer, stop);
+            super::act::act(
+                &app,
+                guard.session_candidates(&request.session_id),
+                steer,
+                stop,
+            );
             let _ = app.emit(GUARD_EVENT, notice);
         }
         return Ok(status_of(&guard));

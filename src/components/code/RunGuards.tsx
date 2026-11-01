@@ -171,7 +171,7 @@ function cardText(card: RunGuardCard): { title: string; body: string } {
       title,
       body: card.stopped
         ? t(
-            "It called {tool} {count} times in a row with the same arguments, even after it was refused, so the turn was stopped.",
+            "It called {tool} {count} times in a row with the same arguments, even after it was refused, so the turn was stopped. A message you sent while it ran was dropped with it: send it again.",
             { tool: card.tool, count: card.count },
           )
         : t(
@@ -184,7 +184,7 @@ function cardText(card: RunGuardCard): { title: string; body: string } {
     return {
       title: t("Run budget reached"),
       body: t(
-        "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped. Raise the budget to go on.",
+        "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped, and a message you sent meanwhile is dropped with it. Raise the budget to go on.",
         { spent: formatUsd(card.spentUsd), budget: formatUsd(card.budgetUsd) },
       ),
     };
