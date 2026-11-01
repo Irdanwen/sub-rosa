@@ -33,6 +33,25 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// How many entries the search for `.git` entries looks at: its own
+/// budget, far above the walks' (it only reads names and kinds).
+const GIT_SEARCH_CAP: usize = 2_000_000;
+
+#[cfg(test)]
+thread_local! {
+    /// A lower cap on that search, for a test.
+    pub(crate) static TEST_GIT_SEARCH_CAP: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn git_search_cap() -> usize {
+    #[cfg(test)]
+    if let Some(cap) = TEST_GIT_SEARCH_CAP.with(std::cell::Cell::get) {
+        return cap;
+    }
+    GIT_SEARCH_CAP
+}
+
 fn walk_cap() -> usize {
     #[cfg(test)]
     if let Some(cap) = TEST_WALK_CAP.with(std::cell::Cell::get) {
@@ -131,13 +150,65 @@ impl Store {
             .is_some_and(|kind| kind != Kind::Missing)
     }
 
+    /// What a missed path looks like from outside, to tell whether it
+    /// changed while it stayed missed: the stat (size, times, inode) of the
+    /// path and, for a folder, of every entry the index holds under it,
+    /// each read without following a link and without opening anything (a
+    /// folder in `0o300` lets a file in it be written without its own
+    /// times moving; the file's do). `None` for what cannot be told: a
+    /// folder past the cap, an unexplained complaint.
+    pub(crate) fn miss_print(&self, left: &LeftOut) -> Option<String> {
+        if left.why != LeftOutWhy::NotAdded {
+            return None;
+        }
+        let stamp = |path: &Path| -> String {
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt as _;
+                        format!(
+                            "{} {} {} {} {} {} {}",
+                            meta.size(),
+                            meta.mtime(),
+                            meta.mtime_nsec(),
+                            meta.ctime(),
+                            meta.ctime_nsec(),
+                            meta.ino(),
+                            meta.mode()
+                        )
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        format!("{} {:?}", meta.len(), meta.modified().ok())
+                    }
+                }
+                Err(error) => format!("error {:?}", error.kind()),
+            }
+        };
+        let mut text = format!("{}\n", stamp(&self.folder.join(&left.path)));
+        let prefix = format!("{}/", left.path);
+        if let Ok(staged) = self.staged() {
+            for (_, name) in staged {
+                if name.starts_with(&prefix) {
+                    text.push_str(&name);
+                    text.push(' ');
+                    text.push_str(&stamp(&self.folder.join(&name)));
+                    text.push('\n');
+                }
+            }
+        }
+        Some(super::sha_hex(text.as_bytes()))
+    }
+
     /// The `.git` entries (any case) inside the folder other than the
     /// person's own repository's and the nested repositories': git never
     /// records anything under one, so what the agent writes there is
     /// neither recorded nor undone. Each is named (`InsideGit`), never
     /// read. Found by a walk through descriptors (rebuilt folders, nested
     /// repositories and what was left out at the start skipped), at most
-    /// [`WALK_CAP`] entries.
+    /// [`GIT_SEARCH_CAP`] entries; past them, or on an error, the search
+    /// says it is incomplete (`OverCap` or `Complained` on the folder).
     pub(super) fn git_folders(
         &self,
         nested: &BTreeSet<String>,
@@ -154,11 +225,13 @@ impl Store {
             .repo
             .as_ref()
             .is_some_and(|repo| repo.toplevel == self.folder);
-        let cap = walk_cap();
+        let cap = git_search_cap();
         let mut seen = 0usize;
-        let _ = root.visit(|entry| {
+        let mut cut = false;
+        let walked = root.visit(|entry| {
             seen += 1;
             if seen > cap {
+                cut = true;
                 return Visit::Stop;
             }
             let leaf = entry.leaf();
@@ -184,6 +257,19 @@ impl Store {
             }
             Visit::Descend
         });
+        // A search that did not see everything says so: the step and the
+        // review are then incomplete, never silently whole.
+        if cut {
+            found.push(LeftOut {
+                path: ".".to_string(),
+                why: LeftOutWhy::OverCap,
+            });
+        } else if walked.is_err() {
+            found.push(LeftOut {
+                path: ".".to_string(),
+                why: LeftOutWhy::Complained,
+            });
+        }
         found
     }
 
@@ -275,8 +361,16 @@ impl Store {
         let named_folders = self.index_path().with_extension("named");
         let mut patterns = String::new();
         for folder in &unopenable {
-            patterns.push_str(&super::exclude_pattern(folder, true));
-            patterns.push('\n');
+            // A name no gitignore line can hold (a control character) is
+            // not written there: what git then says about it stays
+            // unexplained.
+            match super::exclude_pattern(folder, true) {
+                Some(pattern) => {
+                    patterns.push_str(&pattern);
+                    patterns.push('\n');
+                }
+                None => unexplained = true,
+            }
         }
         std::fs::write(&named_folders, patterns).map_err(super::failed)?;
         let checked_result = self.after_complaint_listed(
@@ -449,8 +543,17 @@ impl Store {
         let ignore = self.index_path().with_extension("check-ignore");
         let mut patterns = String::new();
         for folder in &folders {
-            patterns.push_str(&super::exclude_pattern(folder, true));
-            patterns.push('\n');
+            match super::exclude_pattern(folder, true) {
+                Some(pattern) => {
+                    patterns.push_str(&pattern);
+                    patterns.push('\n');
+                }
+                // Not expressible: the complaint is not accounted for.
+                None => {
+                    let _ = std::fs::remove_file(&scratch);
+                    return Ok(true);
+                }
+            }
         }
         let result = (|| -> Result<bool, AppError> {
             std::fs::write(&ignore, &patterns).map_err(super::failed)?;

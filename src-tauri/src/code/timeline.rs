@@ -240,10 +240,17 @@ struct State {
     /// Of it, what a later snapshot may record (a folder past the cap, a
     /// file git could not read), by path.
     missed: BTreeMap<String, LeftOutWhy>,
-    /// Of `missed`, what the snapshot before did not miss: only a miss that
-    /// is new makes the step uncertain (one that persists, a folder
-    /// unreadable for hours, would otherwise make every step uncertain;
-    /// what it hides is caught up, and uncertain, when it is recorded).
+    /// What each missed path looked like from outside (`Store::miss_print`:
+    /// the stat of the path, and of every entry the index holds under a
+    /// folder): `None` when it cannot be told (a folder past the cap, an
+    /// unexplained complaint).
+    prints: BTreeMap<String, Option<String>>,
+    /// Of `missed`, what is new since the snapshot before: a path not
+    /// missed then, one whose print changed (a file written under a folder
+    /// that stays unreadable), or one whose print cannot be told. Only
+    /// these make a step uncertain: a folder unreadable for hours and left
+    /// alone does not make every step uncertain, and what it hides is
+    /// caught up, uncertain, when it is recorded.
     fresh: BTreeSet<String>,
     /// What an earlier snapshot missed and a later one recorded, until a
     /// step names it: that step is uncertain for those files (they were
@@ -273,6 +280,8 @@ pub struct Uncertainty {
 #[derive(Default, Serialize, Deserialize)]
 struct KeptMissed {
     missed: BTreeMap<String, LeftOutWhy>,
+    #[serde(default)]
+    prints: BTreeMap<String, Option<String>>,
     caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
 }
 
@@ -392,6 +401,7 @@ impl RunTimeline {
             snapshot_at: None,
             left_out: Vec::new(),
             missed: BTreeMap::new(),
+            prints: BTreeMap::new(),
             fresh: BTreeSet::new(),
             caught_up: BTreeMap::new(),
             reasons: BTreeMap::new(),
@@ -404,6 +414,7 @@ impl RunTimeline {
             .and_then(|bytes| serde_json::from_slice::<KeptMissed>(&bytes).ok())
         {
             state.missed = kept.missed;
+            state.prints = kept.prints;
             state.caught_up = kept.caught_up;
         }
         Ok(Self {
@@ -576,6 +587,7 @@ impl RunTimeline {
         } else {
             serde_json::to_vec(&KeptMissed {
                 missed: state.missed.clone(),
+                prints: state.prints.clone(),
                 caught_up: state.caught_up.clone(),
             })
             .unwrap_or_default()
@@ -808,11 +820,22 @@ impl RunTimeline {
             *age += 1;
             *age < 2
         });
-        state.fresh = missed
-            .keys()
-            .filter(|path| !state.missed.contains_key(*path))
-            .cloned()
+        let prints: BTreeMap<String, Option<String>> = taken
+            .left_out
+            .iter()
+            .filter(|left| left.why.unrecorded())
+            .map(|left| (left.path.clone(), self.store.miss_print(left)))
             .collect();
+        state.fresh = prints
+            .iter()
+            .filter(|(path, print)| {
+                print.is_none()
+                    || !state.missed.contains_key(*path)
+                    || state.prints.get(*path) != Some(*print)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        state.prints = prints;
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
             if !state.missed.contains_key(&path) {
                 state.caught_up.insert(path, (why, 0));
