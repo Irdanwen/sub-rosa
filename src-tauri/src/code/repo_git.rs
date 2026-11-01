@@ -83,7 +83,11 @@ const SCRUBBED_ENV: &[&str] = &[
 
 /// A bare git with the scrubbed environment and `overrides` in the
 /// command's configuration scope (key and value apart, see the module).
-fn base(global: bool, overrides: &[(String, String)], jail: &Jail) -> Command {
+/// `global_config`: a global configuration the APP wrote (for a view that
+/// wants the person's ignore rules); never the person's own file, which
+/// git does not read (`repo_git_global`). Without one, git reads none, and
+/// no global ignore file either.
+fn base(global_config: Option<&Path>, overrides: &[(String, String)], jail: &Jail) -> Command {
     let mut command = jail::git_program(jail);
     for name in SCRUBBED_ENV {
         command.env_remove(name);
@@ -101,24 +105,20 @@ fn base(global: bool, overrides: &[(String, String)], jail: &Jail) -> Command {
         // current folder (which may be the agent's).
         .env("GIT_DIR", no_git_dir())
         .stdin(Stdio::null());
-    if !global {
-        command.env("GIT_CONFIG_GLOBAL", null_device());
-    }
-    // A test never reads the developer's own global configuration: the one
-    // it names (`TEST_GLOBAL_CONFIG`), or none.
-    #[cfg(test)]
-    if global {
-        let named = TEST_GLOBAL_CONFIG.with(|config| config.borrow().clone());
-        match named {
-            Some((config, _)) => command.env("GIT_CONFIG_GLOBAL", config),
-            None => command.env("GIT_CONFIG_GLOBAL", null_device()),
-        };
-    }
+    command.env(
+        "GIT_CONFIG_GLOBAL",
+        global_config.map_or_else(|| PathBuf::from(null_device()), Path::to_path_buf),
+    );
     let mut all: Vec<(String, String)> = NEUTRAL
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
         .collect();
     all.push(("core.hooksPath".to_string(), null_device().to_string()));
+    if global_config.is_none() {
+        // Not even git's default global ignore file under the XDG folder:
+        // the app reads it itself (`repo_git_global`).
+        all.push(("core.excludesFile".to_string(), null_device().to_string()));
+    }
     all.extend(overrides.iter().cloned());
     command.env("GIT_CONFIG_COUNT", all.len().to_string());
     for (index, (key, value)) in all.iter().enumerate() {
@@ -832,7 +832,7 @@ impl Timed for Command {
 #[must_use]
 pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Command {
     let jail = jail.writing(git_dir);
-    let mut listing = base(true, &[], &jail);
+    let mut listing = base(None, &[], &jail);
     listing.env("GIT_DIR", git_dir);
     let mut all = vec![("core.attributesFile".to_string(), null_device().to_string())];
     all.extend(
@@ -841,7 +841,7 @@ pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Comman
             .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
     );
     all.extend(switched_off(drivers_listed(listing)));
-    let mut command = base(false, &all, &jail);
+    let mut command = base(None, &all, &jail);
     command
         .env("GIT_DIR", git_dir)
         .env("GIT_ATTR_SOURCE", EMPTY_TREE_SHA1);
@@ -1018,6 +1018,22 @@ impl View {
             "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
         };
         std::fs::write(dir.join("config"), config).ok()?;
+        if global {
+            // The person's global ignore file, resolved and read by the app
+            // (`repo_git_global`), handed to git in a configuration the view
+            // owns: git never reads their global configuration itself.
+            let excludes = dir.join("global-excludes");
+            std::fs::write(&excludes, global_excludes().unwrap_or_default()).ok()?;
+            let mut global_config = String::from("[core]\n\texcludesFile = \"");
+            for ch in excludes.to_string_lossy().chars() {
+                if ch == '"' || ch == '\\' {
+                    global_config.push('\\');
+                }
+                global_config.push(ch);
+            }
+            global_config.push_str("\"\n");
+            std::fs::write(dir.join("global-config"), global_config).ok()?;
+        }
         std::fs::write(
             dir.join("HEAD"),
             head.as_ref().map_or_else(
@@ -1187,16 +1203,12 @@ impl View {
             ("diff.ignoreSubmodules".to_string(), "all".to_string()),
             ("status.submoduleSummary".to_string(), "false".to_string()),
         ];
-        if self.global {
-            // The person's own drivers: their global configuration is not
-            // the agent's to write, and nothing here routes a file to them,
-            // but they are switched off all the same.
-            let mut query = base(true, &[], &self.jail());
-            query.env("GIT_DIR", &self.dir);
-            overrides.extend(switched_off(drivers_listed(query)));
-        }
         overrides.extend(extra.iter().cloned());
-        let mut command = base(self.global, &overrides, &self.jail());
+        // With `global`, the person's ignore rules come through a global
+        // configuration the view wrote (`View::open`), never their file:
+        // it defines no filter driver, so none needs switching off.
+        let global_config = self.global.then(|| self.dir.join("global-config"));
+        let mut command = base(global_config.as_deref(), &overrides, &self.jail());
         command
             .env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", &self.toplevel)
@@ -1225,6 +1237,7 @@ impl View {
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
 fn home_dir() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)
@@ -1235,7 +1248,7 @@ fn home_dir() -> Option<PathBuf> {
 /// Git's version (major, minor), asked once.
 fn git_version() -> (u32, u32) {
     static VERSION: LazyLock<(u32, u32)> = LazyLock::new(|| {
-        let version = base(false, &[], &Jail::none())
+        let version = base(None, &[], &Jail::none())
             .arg("--version")
             .output_timed()
             .ok()
@@ -1286,43 +1299,26 @@ thread_local! {
     pub(crate) static GIT_TOO_OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The person's global attributes file (`core.attributesFile`, or git's
-/// default `$XDG_CONFIG_HOME/git/attributes`), read as text. `None` when
-/// there is none or it cannot be read.
+/// The person's global attributes file, as the app resolves it
+/// (`repo_git_global`): its content, or `None`.
 fn global_attributes() -> Option<Vec<u8>> {
-    #[cfg(test)]
-    {
-        let config = TEST_GLOBAL_CONFIG.with(|config| config.borrow().clone())?;
-        global_file(
-            Some(&config.0),
-            Some(&config.1),
-            "core.attributesFile",
-            "attributes",
-        )
-        .map(String::into_bytes)
-    }
-    #[cfg(not(test))]
-    {
-        global_file(None, None, "core.attributesFile", "attributes").map(String::into_bytes)
-    }
+    global::person_global().attributes
 }
 
 /// The person's global ignore file (`core.excludesFile`, or git's default
-/// `$XDG_CONFIG_HOME/git/ignore`), read once, in their own configuration and
-/// nothing else. `None` when there is none or it cannot be read.
+/// `$XDG_CONFIG_HOME/git/ignore`), as the app resolves it from their global
+/// configuration (`repo_git_global`: links and includes followed by the app,
+/// never by git). `None` when there is none or it cannot be read (logged).
 #[must_use]
 pub fn global_excludes() -> Option<String> {
-    #[cfg(test)]
-    {
-        // Unit tests never read the developer's own file: a test names the
-        // global configuration it means.
-        let config = TEST_GLOBAL_CONFIG.with(|config| config.borrow().clone())?;
-        excludes_from(Some(&config.0), Some(&config.1))
-    }
-    #[cfg(not(test))]
-    {
-        excludes_from(None, None)
-    }
+    global::person_global().excludes
+}
+
+/// What could not be read of the person's global configuration, in words
+/// (the council says it).
+#[must_use]
+pub fn global_problems() -> Vec<String> {
+    global::person_global().problems
 }
 
 // The global configuration (and the XDG folder) unit tests stand in for
@@ -1331,59 +1327,6 @@ pub fn global_excludes() -> Option<String> {
 thread_local! {
     pub(crate) static TEST_GLOBAL_CONFIG: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
         const { std::cell::RefCell::new(None) };
-}
-
-fn excludes_from(global_config: Option<&Path>, xdg: Option<&Path>) -> Option<String> {
-    global_file(global_config, xdg, "core.excludesFile", "ignore")
-}
-
-/// A file the person's global configuration names under `key`, or git's
-/// default `$XDG_CONFIG_HOME/git/<default_name>`, read as text (a regular
-/// file of at most 1 MiB).
-fn global_file(
-    global_config: Option<&Path>,
-    xdg: Option<&Path>,
-    key: &str,
-    default_name: &str,
-) -> Option<String> {
-    const MAX_BYTES: u64 = 1024 * 1024;
-    let mut jail = Jail::none();
-    if let Some(config) = global_config {
-        jail = jail.reading(config);
-    }
-    if let Some(xdg) = xdg {
-        jail = jail.reading(xdg);
-    }
-    let mut query = base(true, &[], &jail);
-    if let Some(config) = global_config {
-        query.env("GIT_CONFIG_GLOBAL", config);
-    }
-    let configured = query
-        .args(["config", "--global", "--path", "--get", key])
-        .output_timed()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
-    let path = configured.or_else(|| {
-        let config = xdg
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                std::env::var_os("XDG_CONFIG_HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-            })
-            .or_else(|| home_dir().map(|home| home.join(".config")))?;
-        Some(config.join("git").join(default_name))
-    })?;
-    // The person's own file (often a link into their dotfiles): followed,
-    // as git follows it; never the agent's to write.
-    let metadata = std::fs::metadata(&path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
 }
 
 /// Plain git for a test's own setup: no `GIT_*` variable of the
@@ -1460,6 +1403,9 @@ pub(crate) fn plant_worktree_trap(base: &Path) -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 #[path = "repo_git_layout_tests.rs"]
 mod layout_tests;
+
+#[path = "repo_git_global.rs"]
+mod global;
 
 #[path = "repo_git_jail.rs"]
 mod jail;

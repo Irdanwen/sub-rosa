@@ -177,7 +177,7 @@ fn render(compared: super::capture::Compared) -> Evidence {
         Some(stat) if !stat.trim().is_empty() => {
             out.push_str(&format!(
                 "<changed_files>\n{}\n</changed_files>\n\n",
-                stat.trim()
+                escaped(stat.trim())
             ));
         }
         Some(_) => {}
@@ -187,14 +187,14 @@ fn render(compared: super::capture::Compared) -> Evidence {
     }
     match compared.patch {
         Some(patch) => {
-            let (patch, secrets) = super::capture::without_secrets(&patch);
+            let (patch, secrets) = super::capture::without_secrets(&patch, &compared.names);
             if !patch.trim().is_empty() {
-                out.push_str(&format!("<diff>\n{}\n</diff>\n\n", patch.trim()));
+                out.push_str(&format!("<diff>\n{}\n</diff>\n\n", escaped(patch.trim())));
             }
             if !secrets.is_empty() {
-                out.push_str("<secret_files>\nThese files are shaped like secrets (keys, credentials, environment files, dotfiles). They changed; their content is never shown:\n");
+                out.push_str("<secret_files>\nThese files changed; their content is never shown (they are shaped like secrets: keys, credentials, environment files, dotfiles; or their section of the patch matched no changed path):\n");
                 for name in secrets {
-                    out.push_str(&name);
+                    out.push_str(&escaped(&name));
                     out.push('\n');
                 }
                 out.push_str("</secret_files>\n\n");
@@ -205,7 +205,7 @@ fn render(compared: super::capture::Compared) -> Evidence {
     for repository in &compared.appeared {
         out.push_str(&format!(
             "<repository_appeared path=\"{}\">\nA git repository appeared here after the work started; the capture does not go into it. Its files (name, size, sha256, whether it differs from the start):\n",
-            repository.path
+            escaped(&repository.path)
         ));
         for (name, size, sha, differs) in &repository.files {
             let content =
@@ -215,7 +215,8 @@ fn render(compared: super::capture::Compared) -> Evidence {
                     sha.clone().unwrap_or_else(|| "not read".to_string())
                 };
             out.push_str(&format!(
-                "{name}  {size} bytes  {content}  {}\n",
+                "{}  {size} bytes  {content}  {}\n",
+                escaped(name),
                 if *differs { "differs" } else { "same" }
             ));
         }
@@ -227,7 +228,7 @@ fn render(compared: super::capture::Compared) -> Evidence {
     if !compared.ignored_changed.is_empty() || compared.manifest_cut {
         out.push_str("<ignored_files_changed>\nThese files were left out of the capture at the start (the repository ignored them); their names changed since (content never shown):\n");
         for name in compared.ignored_changed.iter().take(200) {
-            out.push_str(name);
+            out.push_str(&escaped(name));
             out.push('\n');
         }
         if compared.ignored_changed.len() > 200 || compared.manifest_cut {
@@ -235,8 +236,37 @@ fn render(compared: super::capture::Compared) -> Evidence {
         }
         out.push_str("</ignored_files_changed>\n\n");
     }
+    if !compared.whole.is_empty() {
+        out.push_str("<folders_left_out_whole>\nThese folders were left out whole at the start (the repository ignored them, and they held too many files to list one by one); a file written into them since is not in the capture:\n");
+        for folder in &compared.whole {
+            out.push_str(&escaped(folder));
+            out.push('\n');
+        }
+        out.push_str("</folders_left_out_whole>\n\n");
+    }
+    for why in &compared.notes {
+        out.push_str(&format!(
+            "<capture_note>\nWhat the person ignores everywhere may be missing from what the capture left out: {}.\n</capture_note>\n\n",
+            escaped(why)
+        ));
+    }
     let _ = compared.changed;
     finish(out, "capture")
+}
+
+#[cfg(test)]
+pub(super) fn render_for_test(compared: super::capture::Compared) -> String {
+    render(compared).text
+}
+
+/// Text put in the evidence's markup (a name, an attribute, the stat, the
+/// patch): `&`, `<`, `>` and `"` escaped, so a file named, or a line
+/// written, like a tag cannot open or close one.
+fn escaped(name: &str) -> String {
+    name.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn finish(mut text: String, kind: &'static str) -> Evidence {

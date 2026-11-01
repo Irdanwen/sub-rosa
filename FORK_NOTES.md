@@ -3303,6 +3303,25 @@ version 1 continue sur ses copies.
   conseil gardées 14 jours et comptées dans le plafond (`maintain`).
 - `Found` (parcours confiné) porte la taille et l'inode.
 
+### Treizième passe (2026-11-05)
+
+- **Gel au fichier** (`shadow_frozen.rs`) : `Frozen { files, whole }` ; un
+  dossier entièrement ignoré est déplié fichier par fichier (parcours
+  confiné), seuls les dossiers reconstruits et ceux de plus de 100 000
+  fichiers restent entiers (nommés dans les preuves).
+- **ctime dans le manifeste** (`confined::Found::status_changed`,
+  `capture::Stamp::changed`).
+- **Config globale lue par l'app, jamais par son git**
+  (`repo_git_global.rs`) : `GIT_CONFIG_GLOBAL` = `/dev/null` ou un fichier
+  écrit par la vue ; XDG, liens, `[include]` (5 niveaux, dans le home) ;
+  problèmes journalisés et dits (`<capture_note>`) ; le profil Seatbelt ne
+  lit plus `~/.gitconfig`.
+- `without_secrets` apparie chaque section à un chemin par l'en-tête exact
+  (échec fermé sinon) ; les preuves échappent noms, stat et patch ; un run
+  sans liste figée est refusé (`code_timeline_unfrozen`, 6 langues) ; une
+  séance n'est élaguée qu'après sa fin (marqueur `.ended`), ou abandonnée
+  depuis 90 jours.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

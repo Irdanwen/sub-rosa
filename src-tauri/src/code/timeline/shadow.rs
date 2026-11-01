@@ -183,6 +183,7 @@ type Repo = crate::code::repo_git::Location;
 
 #[path = "shadow_frozen.rs"]
 mod frozen;
+pub use frozen::Frozen;
 
 /// Git on the store's git folder with nothing of the person's
 /// configuration and nothing interactive: the one hardened factory
@@ -646,11 +647,11 @@ impl Store {
     /// `Store::ignored_now`): a path ignored since, by a rule the agent
     /// wrote (a `.gitignore`, an `info/exclude`), is recorded all the same
     /// (`Store::add_newly_ignored`).
-    pub fn snapshot_frozen(&self, frozen: &BTreeSet<String>) -> Result<String, AppError> {
+    pub fn snapshot_frozen(&self, frozen: &frozen::Frozen) -> Result<String, AppError> {
         self.snapshot_inner(Some(frozen))
     }
 
-    fn snapshot_inner(&self, frozen: Option<&BTreeSet<String>>) -> Result<String, AppError> {
+    fn snapshot_inner(&self, frozen: Option<&frozen::Frozen>) -> Result<String, AppError> {
         let _guard = self.guard();
         // An `index.lock` left by a git of this store that was killed (a
         // limit reached mid-`add`) would fail every later snapshot.

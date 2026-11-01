@@ -119,6 +119,9 @@ pub struct Found {
     /// Its size in bytes and its inode (0 where the platform has none).
     pub size: u64,
     pub inode: u64,
+    /// When its inode last changed (`ctime`): set by the kernel on every
+    /// write, rename or mode change, never by the agent (unlike `mtime`).
+    pub status_changed: Option<std::time::SystemTime>,
 }
 
 impl Found {
@@ -612,7 +615,17 @@ mod unix {
     }
 
     /// What `name` is in `dir` (not followed) and when it changed.
-    fn stat_at(dir: &OwnedFd, name: &CStr) -> (Kind, Option<std::time::SystemTime>, u64, u64) {
+    #[allow(clippy::type_complexity)]
+    fn stat_at(
+        dir: &OwnedFd,
+        name: &CStr,
+    ) -> (
+        Kind,
+        Option<std::time::SystemTime>,
+        u64,
+        u64,
+        Option<std::time::SystemTime>,
+    ) {
         // SAFETY: fstatat into a zeroed stat buffer we own, not following
         // a link.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
@@ -626,7 +639,7 @@ mod unix {
             )
         };
         if result != 0 {
-            return (Kind::Missing, None, 0, 0);
+            return (Kind::Missing, None, 0, 0, None);
         }
         let kind = match stat.st_mode & libc::S_IFMT {
             libc::S_IFREG => Kind::File,
@@ -643,6 +656,15 @@ mod unix {
                         .min(999_999_999),
                 )
         });
+        let status_changed = u64::try_from(stat.st_ctime).ok().map(|seconds| {
+            std::time::UNIX_EPOCH
+                + std::time::Duration::new(
+                    seconds,
+                    u32::try_from(stat.st_ctime_nsec)
+                        .unwrap_or(0)
+                        .min(999_999_999),
+                )
+        });
         #[allow(clippy::useless_conversion)]
         let inode = u64::from(stat.st_ino);
         (
@@ -650,6 +672,7 @@ mod unix {
             modified,
             u64::try_from(stat.st_size).unwrap_or(0),
             inode,
+            status_changed,
         )
     }
 
@@ -702,7 +725,7 @@ mod unix {
                     let Ok(part) = CString::new(leaf.as_bytes()) else {
                         continue;
                     };
-                    let (kind, modified, size, inode) = stat_at(&dir, &part);
+                    let (kind, modified, size, inode, status_changed) = stat_at(&dir, &part);
                     let found = Found {
                         name: if prefix.is_empty() {
                             leaf.clone()
@@ -713,6 +736,7 @@ mod unix {
                         modified,
                         size,
                         inode,
+                        status_changed,
                     };
                     match each(&found) {
                         Visit::Stop => return Ok(()),
@@ -967,6 +991,7 @@ mod portable {
                         modified,
                         size: meta.as_ref().map_or(0, std::fs::Metadata::len),
                         inode: 0,
+                        status_changed: None,
                     };
                     match each(&found) {
                         Visit::Stop => return Ok(()),

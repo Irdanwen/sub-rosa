@@ -318,6 +318,17 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
             .set_council_mandate_status(mandate_id, "settled")
             .await?
         {
+            // The sitting ended: its capture's retention starts now.
+            if let (Some(dir), Ok(data)) = (
+                cycle.working_dir.clone(),
+                crate::app_paths::app_data_dir(app),
+            ) {
+                let mandate = mandate_id.to_string();
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::capture::settle(std::path::Path::new(&dir), &data, &mandate, true);
+                })
+                .await;
+            }
             super::emit(app, &cycle);
         }
     }

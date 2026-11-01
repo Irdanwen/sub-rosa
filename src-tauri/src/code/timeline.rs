@@ -254,6 +254,15 @@ pub struct RunTimeline {
     started_held: AtomicBool,
 }
 
+/// What a run says when the rules of what it leaves out are not frozen.
+#[must_use]
+pub fn unfrozen() -> AppError {
+    AppError::new(
+        "code_timeline_unfrozen",
+        "What this run leaves out of its steps could not be kept, so no step is recorded. Start a new run.",
+    )
+}
+
 /// The key a run's frozen exclusions are kept under in its store.
 #[must_use]
 pub fn frozen_key(run_id: &str) -> String {
@@ -272,9 +281,12 @@ impl RunTimeline {
         // What the steps leave out is decided now, once: a rule the agent
         // writes later (a `.gitignore`) never hides a change from a step
         // (`Store::snapshot_frozen`).
-        if let Err(error) = store.freeze(&frozen_key(run_id)) {
+        // Failing closed: a run whose rules could not be frozen does not
+        // start (its steps would otherwise read the agent's rules again).
+        store.freeze(&frozen_key(run_id)).map_err(|error| {
             tracing::warn!(code = %error.code, "timeline: what is left out could not be frozen");
-        }
+            unfrozen()
+        })?;
         let step = Step {
             n: 0,
             attribution: Attribution::Start,
@@ -633,10 +645,13 @@ impl RunTimeline {
     /// succeeded: a beginning shares only a snapshot that exists.
     fn snapshot(&self, state: &mut State) -> Result<String, AppError> {
         let started = Instant::now();
-        let tree = match self.store.frozen(&frozen_key(&self.run_id)) {
-            Some(frozen) => self.store.snapshot_frozen(&frozen)?,
-            None => self.store.snapshot()?,
-        };
+        // Never back to the rules of the moment: without its frozen list a
+        // step is not taken (the call's changes are then uncertain).
+        let frozen = self
+            .store
+            .frozen(&frozen_key(&self.run_id))
+            .ok_or_else(unfrozen)?;
+        let tree = self.store.snapshot_frozen(&frozen)?;
         state.snapshot_at = Some(started);
         Ok(tree)
     }

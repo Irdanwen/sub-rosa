@@ -768,6 +768,17 @@ pub async fn council_retake(app: AppHandle, mandate_id: String) -> Result<Retake
         .set_council_mandate_round(&mandate_id, next_round, "executing")
         .await?
         .ok_or_else(|| AppError::new("council_gone", "That cycle is no longer here."))?;
+    // Open again: its capture is not pruned while the retake runs.
+    if let (Some(dir), Ok(data)) = (
+        updated.working_dir.clone(),
+        crate::app_paths::app_data_dir(&app),
+    ) {
+        let mandate = mandate_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            capture::settle(std::path::Path::new(&dir), &data, &mandate, false);
+        })
+        .await;
+    }
     emit(&app, &updated);
     Ok(Retake {
         cycle: updated,

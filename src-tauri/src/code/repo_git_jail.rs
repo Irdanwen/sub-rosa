@@ -178,22 +178,6 @@ pub(crate) fn profile(jail: &Jail) -> String {
     if let Some(prefix) = &GIT.1 {
         out.push_str(&format!("  (subpath {})\n", quoted(prefix)));
     }
-    if let Some(home) = &home {
-        // Git's own configuration and ignore files, the person's.
-        out.push_str(&format!(
-            "  (literal {})\n",
-            quoted(&home.join(".gitconfig"))
-        ));
-        out.push_str(&format!(
-            "  (subpath {})\n",
-            quoted(&home.join(".config/git"))
-        ));
-    }
-    #[cfg(test)]
-    if let Some((config, xdg)) = super::TEST_GLOBAL_CONFIG.with(|config| config.borrow().clone()) {
-        out.push_str(&format!("  (literal {})\n", quoted(&canonical(&config))));
-        out.push_str(&format!("  (subpath {})\n", quoted(&canonical(&xdg))));
-    }
     for path in &jail.reads {
         out.push_str(&format!("  (subpath {})\n", quoted(path)));
     }

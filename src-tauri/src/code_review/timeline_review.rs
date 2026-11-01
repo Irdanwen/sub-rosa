@@ -84,10 +84,10 @@ pub(super) fn changes(
 ) -> Result<(Vec<FileChange>, bool), AppError> {
     // With the run's frozen exclusions: a rule the agent wrote since the
     // start never hides a change from the review.
-    let now = match timeline.frozen(&crate::code::timeline::frozen_key(&review.run_id)) {
-        Some(frozen) => timeline.snapshot_frozen(&frozen)?,
-        None => timeline.snapshot()?,
-    };
+    let frozen = timeline
+        .frozen(&crate::code::timeline::frozen_key(&review.run_id))
+        .ok_or_else(crate::code::timeline::unfrozen)?;
+    let now = timeline.snapshot_frozen(&frozen)?;
     let diff = timeline.diff(&review.base_tree, &now)?;
     let names: Vec<String> = diff.keys().cloned().collect();
     let old = timeline.entries(&review.base_tree, &names)?;
@@ -125,10 +125,10 @@ pub(super) fn changes(
 fn changed_now(timeline: &Store, review: &Review, name: &str) -> Result<String, AppError> {
     // With the run's frozen exclusions: a rule the agent wrote since the
     // start never hides a change from the review.
-    let now = match timeline.frozen(&crate::code::timeline::frozen_key(&review.run_id)) {
-        Some(frozen) => timeline.snapshot_frozen(&frozen)?,
-        None => timeline.snapshot()?,
-    };
+    let frozen = timeline
+        .frozen(&crate::code::timeline::frozen_key(&review.run_id))
+        .ok_or_else(crate::code::timeline::unfrozen)?;
+    let now = timeline.snapshot_frozen(&frozen)?;
     if timeline.diff(&review.base_tree, &now)?.contains_key(name) {
         Ok(now)
     } else {

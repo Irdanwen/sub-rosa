@@ -113,6 +113,21 @@ pub(crate) fn maintain_with(
 /// read it); past it, the next maintenance pass lets it go.
 pub const COUNCIL_RETENTION: Duration = Duration::from_secs(14 * 24 * 3600);
 
+/// How long the capture of a sitting that never ended is kept (the app
+/// quit before its verdict and it was never taken up again): far past any
+/// sitting still in use, so an open one is never pruned under it.
+pub const COUNCIL_ABANDONED: Duration = Duration::from_secs(90 * 24 * 3600);
+
+/// Whether a sitting's capture may go: ended past its retention, or never
+/// ended and abandoned.
+fn sitting_expired(age: Duration, ended: bool) -> bool {
+    if ended {
+        age >= COUNCIL_RETENTION
+    } else {
+        age >= COUNCIL_ABANDONED
+    }
+}
+
 fn pass(
     root: &Path,
     live: &BTreeSet<String>,
@@ -153,8 +168,8 @@ fn pass(
             }
         }
         // A council sitting's capture is kept for its retention, then goes.
-        for (pin, age) in store.council_sittings() {
-            if age >= COUNCIL_RETENTION {
+        for (pin, age, ended) in store.council_sittings() {
+            if sitting_expired(age, ended) {
                 store.forget_council(&pin);
             }
         }
@@ -187,8 +202,10 @@ fn pass(
         let Some((run, index)) = oldest else {
             let mut sittings: Vec<(std::time::Duration, String, usize)> = Vec::new();
             for (index, entry) in prunable.iter().enumerate() {
-                for (pin, age) in entry.store.council_sittings() {
-                    if !tried.contains(&pin) {
+                // Over the ceiling: an ended sitting (the oldest first),
+                // never one still open.
+                for (pin, age, ended) in entry.store.council_sittings() {
+                    if ended && !tried.contains(&pin) {
                         sittings.push((age, pin, index));
                     }
                 }

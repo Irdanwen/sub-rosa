@@ -870,3 +870,73 @@ front of it. No criterion can be satisfied without folder evidence.
   and record;
 - over the ceiling, once no run can go, the oldest sitting goes;
 - the frozen list of a pruned run goes with its steps.
+
+## Addendum 2026-11-05: frozen file by file; the app's git reads no global configuration of the person
+
+An independent audit of the 2026-11-04 addendum found three ways around it,
+and four weak points. Each is closed at its cause.
+
+**What is left out is frozen file by file.** `git ls-files --directory`
+names a folder whose files are all ignored as one entry (`logs/`). Frozen
+as a folder, it covered every file written into it later, including one no
+rule of the start ignored (`logs/payload.sh`): the agent wrote it, then
+ignored `logs/`, and the snapshot skipped it. The same happened in the
+timeline without any new rule, because the store's own exclusions, written
+when it opens, name `/logs/`. `Store::freeze` now expands each such folder
+into its files, walked through descriptors (`Frozen::files`). A later
+snapshot adds every file ignored now that the list does not hold, whatever
+folder it is in and whatever rule ignores it. Two kinds of folder stay
+whole (`Frozen::whole`): the rebuilt folders, and a folder holding more
+than 100,000 files. The council's evidence names the second kind
+(`<folders_left_out_whole>`): a file written into it since is not in the
+capture, and the evidence says so.
+
+**The manifest carries the inode change time.** Size, modification time and
+inode can be kept by a rewrite of the same size followed by `utime`. The
+change time (`st_ctime`) moves on every write and every `utime`, and only
+the kernel sets it, so no process can put it back. One limit remains:
+setting the system clock back needs administrator rights, which the jailed
+agent does not have. The other limits are unchanged: the manifest stops at
+20,000 entries (the evidence says it was cut), and a folder left out whole
+is not in it.
+
+**The app's git never reads the person's global configuration.** Under the
+profile, git died (exit 128) on a `~/.gitconfig` that is a link into a
+dotfiles folder, or that includes another file. The app then took the
+person's global ignore file as absent, without saying so, so files they
+ignore everywhere (`.env`, `.idea/`) entered the store. Now:
+
+- Every git the app runs has `GIT_CONFIG_GLOBAL` set to the null device,
+  or, in a view that must apply the person's ignore rules, to a file the
+  view writes itself. That file names only an ignore file the view also
+  writes.
+- The app reads the person's configuration itself (`repo_git_global.rs`):
+  `$XDG_CONFIG_HOME/git/config` (or `~/.config/git/config`), then
+  `~/.gitconfig`. Links are followed. `[include] path` is followed five
+  levels deep at most, and never outside the home folder; `[includeIf]` is
+  not evaluated. From these files the app keeps `core.excludesFile` and
+  `core.attributesFile`, or git's defaults under the XDG folder.
+- What cannot be read is logged, and the council's evidence says it
+  (`<capture_note>`). It is never taken as empty in silence.
+- The profile no longer opens `~/.gitconfig` or `~/.config/git` to git.
+
+**The weak points.**
+
+- **Secret sections.** `without_secrets` matches each section of the patch
+  to a changed path by its whole header, exactly as git writes it for that
+  path, quoted or not. The changed paths come from `diff-tree -z`. A name
+  holding ` b/` or a quote cannot mislead the match. A section whose header
+  matches no changed path is taken out and named, so the match fails
+  closed.
+- **Escaping.** Everything the evidence puts inside its markup is escaped:
+  names, attributes, the stat and the patch. A file named, or a line
+  written, like one of the evidence's tags can neither open nor close one.
+- **A run whose list cannot be frozen fails closed.** It is refused
+  (`code_timeline_unfrozen`). A step whose frozen list is gone is not
+  taken, and the call's changes stay uncertain. The same holds for the
+  review's snapshots. No step falls back to the rules of the moment.
+- **Retention counts from the end of a sitting.** It starts at the
+  verdict's settlement (an `.ended` marker), and a retake clears the
+  marker. A sitting still open is never pruned, neither by its retention
+  nor by the ceiling. The exception is a sitting abandoned for 90 days
+  (`maintain::COUNCIL_ABANDONED`), whose capture goes.

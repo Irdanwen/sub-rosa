@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::code::timeline::shadow::Frozen;
 use crate::code::timeline::Store;
 
 /// How many entries the manifest of what was left out keeps.
@@ -35,13 +36,26 @@ const MANIFEST_CAP: usize = 20_000;
 const APPEARED_FILES_CAP: usize = 200;
 const APPEARED_BYTES_CAP: u64 = 64 * 1024 * 1024;
 
+/// A file as it stood: its size, its modification time, its inode, and when
+/// its inode last changed (`ctime`, set by the kernel on any write or
+/// rename, never by the agent: a rewrite of the same size whose `mtime` is
+/// set back still changes it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Stamp {
+    pub path: String,
+    pub size: u64,
+    pub modified: u128,
+    pub inode: u64,
+    pub changed: u128,
+}
+
 /// What the bind recorded, besides the pinned tree.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Bound {
     pub tree: String,
     pub nested: Vec<String>,
-    /// (path, size, modification time in ns, inode) of what was left out.
-    pub manifest: Vec<(String, u64, u128, u64)>,
+    /// What was left out, file by file, as it stood (`Stamp`).
+    pub manifest: Vec<Stamp>,
     pub manifest_cut: bool,
     pub bound_at: String,
 }
@@ -85,48 +99,83 @@ fn frozen_key(mandate: &str) -> String {
     format!("council-{}", &hash[..32])
 }
 
+/// Marks the sitting for `mandate` ended (its verdict settled) or open
+/// again (a retake): a capture is pruned only once its sitting ended, its
+/// retention counted from then. Best-effort.
+pub fn settle(folder: &Path, data_dir: &Path, mandate: &str, ended: bool) {
+    if let Ok(store) = store_for(folder, data_dir) {
+        store.settle_council(&pin_name(mandate), ended);
+    }
+}
+
 /// The pin a sitting keeps its base under.
 pub(crate) fn pin_name(mandate: &str) -> String {
     let hash = crate::code::timeline::shadow::sha_hex(mandate.as_bytes());
     format!("council/{}", &hash[..32])
 }
 
-/// Every file under the frozen paths, walked through descriptors (rebuilt
-/// folders skipped): (path, size, mtime ns, inode), capped.
-fn manifest(folder: &Path, frozen: &BTreeSet<String>) -> (Vec<(String, u64, u128, u64)>, bool) {
+fn nanos(time: Option<std::time::SystemTime>) -> u128 {
+    time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos())
+}
+
+/// What was left out at the bind, file by file (`Frozen::files`, then the
+/// folders left out whole, walked through descriptors, rebuilt folders
+/// skipped), each with its [`Stamp`]; capped.
+fn manifest(folder: &Path, frozen: &Frozen) -> (Vec<Stamp>, bool) {
     use crate::code::confined::{Kind, Root, Visit};
     let mut entries = Vec::new();
     let mut cut = false;
     let Ok(root) = Root::open(folder) else {
         return (entries, cut);
     };
-    let stamp = |modified: Option<std::time::SystemTime>| {
-        modified
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_nanos())
-    };
-    for path in frozen {
-        let bare = path.trim_end_matches('/');
-        if bare
-            .split('/')
-            .any(crate::code::timeline::shadow::is_rebuilt)
-        {
+    // Each folder holding frozen files is listed once (its descriptor
+    // opened without following a link).
+    let mut by_folder: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for path in &frozen.files {
+        let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+        by_folder.entry(parent).or_default().insert(leaf);
+    }
+    for (parent, leaves) in by_folder {
+        let holder = if parent.is_empty() {
+            Root::open(folder).ok()
+        } else {
+            root.folder(parent)
+        };
+        let Some(holder) = holder else {
             continue;
-        }
-        if !path.ends_with('/') {
-            if let Ok(Kind::File) = root.kind(bare) {
-                let meta = std::fs::symlink_metadata(folder.join(bare)).ok();
-                let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
-                let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
-                #[cfg(unix)]
-                let inode = meta.as_ref().map_or(0, std::os::unix::fs::MetadataExt::ino);
-                #[cfg(not(unix))]
-                let inode = 0;
-                entries.push((bare.to_string(), size, stamp(modified), inode));
+        };
+        let _ = holder.visit(|found| {
+            if entries.len() >= MANIFEST_CAP {
+                cut = true;
+                return Visit::Stop;
             }
+            if leaves.contains(found.name.as_str()) && matches!(found.kind, Kind::File | Kind::Link)
+            {
+                entries.push(Stamp {
+                    path: if parent.is_empty() {
+                        found.name.clone()
+                    } else {
+                        format!("{parent}/{}", found.name)
+                    },
+                    size: found.size,
+                    modified: nanos(found.modified),
+                    inode: found.inode,
+                    changed: nanos(found.status_changed),
+                });
+            }
+            Visit::Skip
+        });
+        if cut {
+            break;
+        }
+    }
+    for whole in &frozen.whole {
+        let leaf = whole.rsplit('/').next().unwrap_or(whole);
+        if cut || crate::code::timeline::shadow::is_rebuilt(leaf) {
             continue;
         }
-        let Some(inside) = root.folder(bare) else {
+        let Some(inside) = root.folder(whole) else {
             continue;
         };
         let _ = inside.visit(|found| {
@@ -137,19 +186,17 @@ fn manifest(folder: &Path, frozen: &BTreeSet<String>) -> (Vec<(String, u64, u128
             if crate::code::timeline::shadow::is_rebuilt(found.leaf()) {
                 return Visit::Skip;
             }
-            if found.kind == Kind::File {
-                entries.push((
-                    format!("{bare}/{}", found.name),
-                    found.size,
-                    stamp(found.modified),
-                    found.inode,
-                ));
+            if matches!(found.kind, Kind::File | Kind::Link) {
+                entries.push(Stamp {
+                    path: format!("{whole}/{}", found.name),
+                    size: found.size,
+                    modified: nanos(found.modified),
+                    inode: found.inode,
+                    changed: nanos(found.status_changed),
+                });
             }
             Visit::Descend
         });
-        if cut {
-            break;
-        }
     }
     (entries, cut)
 }
@@ -198,12 +245,20 @@ pub struct Appeared {
 /// What changed since the bind.
 pub struct Compared {
     pub changed: usize,
+    /// The changed paths, as git names them (`diff-tree -z`), unquoted.
+    pub names: Vec<String>,
     pub stat: Option<String>,
     pub patch: Option<String>,
     pub appeared: Vec<Appeared>,
     /// Names, among what was left out at the bind, that changed since.
     pub ignored_changed: Vec<String>,
     pub manifest_cut: bool,
+    /// Folders left out whole at the bind (more files than can be listed;
+    /// the rebuilt folders are not named).
+    pub whole: Vec<String>,
+    /// What the app could not read of the person's global git configuration
+    /// (their global ignore file decides what the capture leaves out).
+    pub notes: Vec<String>,
 }
 
 const MAX_STAT_BYTES: u64 = 1024 * 1024;
@@ -266,18 +321,30 @@ pub fn compare(
     let (now_manifest, now_cut) = manifest(store.folder(), &frozen);
     Ok(Compared {
         changed: changes.len(),
+        names: changes.keys().cloned().collect(),
         stat,
         patch,
         appeared,
         ignored_changed: manifest_changes(&bound.manifest, &now_manifest),
         manifest_cut: bound.manifest_cut || now_cut,
+        whole: frozen
+            .whole
+            .iter()
+            .filter(|folder| {
+                !crate::code::timeline::shadow::is_rebuilt(
+                    folder.rsplit('/').next().unwrap_or(folder),
+                )
+            })
+            .cloned()
+            .collect(),
+        notes: crate::code::repo_git::global_problems(),
     })
 }
 
 /// Every folder under `folder` that holds a `.git` entry (a folder, a file,
 /// a link), walked through descriptors, outside what was left out at the
 /// bind and the rebuilt folders.
-fn repositories_in(folder: &Path, frozen: &BTreeSet<String>) -> BTreeSet<String> {
+fn repositories_in(folder: &Path, frozen: &Frozen) -> BTreeSet<String> {
     use crate::code::confined::{Kind, Root, Visit};
     let mut found = BTreeSet::new();
     let Ok(root) = Root::open(folder) else {
@@ -292,10 +359,7 @@ fn repositories_in(folder: &Path, frozen: &BTreeSet<String>) -> BTreeSet<String>
         if entry.leaf() == ".git" || crate::code::timeline::shadow::is_rebuilt(entry.leaf()) {
             return Visit::Skip;
         }
-        if frozen.iter().any(|path| {
-            let path = path.trim_end_matches('/');
-            entry.name == path || entry.name.starts_with(&format!("{path}/"))
-        }) {
+        if frozen.covers(&entry.name) {
             return Visit::Skip;
         }
         if entry.kind == Kind::Folder
@@ -312,17 +376,14 @@ fn repositories_in(folder: &Path, frozen: &BTreeSet<String>) -> BTreeSet<String>
 }
 
 /// The names added, removed or changed between two manifests.
-fn manifest_changes(
-    before: &[(String, u64, u128, u64)],
-    after: &[(String, u64, u128, u64)],
-) -> Vec<String> {
-    let before: BTreeMap<&str, (u64, u128, u64)> = before
+fn manifest_changes(before: &[Stamp], after: &[Stamp]) -> Vec<String> {
+    let before: BTreeMap<&str, &Stamp> = before
         .iter()
-        .map(|(path, size, time, inode)| (path.as_str(), (*size, *time, *inode)))
+        .map(|stamp| (stamp.path.as_str(), stamp))
         .collect();
-    let after: BTreeMap<&str, (u64, u128, u64)> = after
+    let after: BTreeMap<&str, &Stamp> = after
         .iter()
-        .map(|(path, size, time, inode)| (path.as_str(), (*size, *time, *inode)))
+        .map(|stamp| (stamp.path.as_str(), stamp))
         .collect();
     let mut names: BTreeSet<&str> = BTreeSet::new();
     for (path, stamp) in &after {
@@ -496,25 +557,74 @@ pub fn shaped_like_a_secret(path: &str) -> bool {
     (dotfile && !in_safe_folder) || dotted_folder
 }
 
+/// A path as git writes it in a diff header (`quote_c_style`, with
+/// `core.quotepath=false`): quoted, with C escapes, when it holds a quote, a
+/// backslash or a control character.
+fn header_path(prefix: &str, path: &str) -> String {
+    let full = format!("{prefix}{path}");
+    if !full
+        .bytes()
+        .any(|byte| byte == b'"' || byte == b'\\' || byte < 0x20 || byte == 0x7f)
+    {
+        return full;
+    }
+    let mut out = String::from("\"");
+    for ch in full.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{07}' => out.push_str("\\a"),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0b}' => out.push_str("\\v"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            ch if (ch as u32) < 0x20 || ch == '\u{7f}' => {
+                out.push_str(&format!("\\{:03o}", ch as u32));
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The patch with the content of every file shaped like a secret taken
-/// out; returns it and the names taken out.
+/// out; returns it and the names taken out. Which files are secrets is
+/// decided from the changed paths git listed (`names`, from `diff-tree -z`,
+/// unquoted), never from the patch text. Each section is matched to a
+/// listed path by its whole header, exactly as git writes it for that path
+/// (quoted or not), so a name holding ` b/` or a quote cannot mislead it;
+/// a section whose header matches no listed path is taken out too (failing
+/// closed), named by its header.
 #[must_use]
-pub fn without_secrets(patch: &str) -> (String, Vec<String>) {
+pub fn without_secrets(patch: &str, names: &[String]) -> (String, Vec<String>) {
+    let header = |name: &str| {
+        format!(
+            "diff --git {} {}",
+            header_path("a/", name),
+            header_path("b/", name)
+        )
+    };
+    let known: BTreeMap<String, &String> = names.iter().map(|name| (header(name), name)).collect();
+    let mut taken: Vec<String> = Vec::new();
     let mut kept = String::with_capacity(patch.len());
-    let mut taken = Vec::new();
     let mut skipping = false;
     for line in patch.split_inclusive('\n') {
-        if let Some(header) = line.strip_prefix("diff --git a/") {
-            let name = header
-                .split(" b/")
-                .next()
-                .unwrap_or_default()
-                .trim_end()
-                .to_string();
-            skipping = shaped_like_a_secret(&name);
-            if skipping {
-                taken.push(name);
-            }
+        if line.starts_with("diff --git ") {
+            let line = line.trim_end_matches('\n');
+            skipping = match known.get(line) {
+                Some(name) if !shaped_like_a_secret(name) => false,
+                Some(name) => {
+                    taken.push((*name).clone());
+                    true
+                }
+                None => {
+                    taken.push(line.trim_start_matches("diff --git ").to_string());
+                    true
+                }
+            };
         }
         if !skipping {
             kept.push_str(line);
@@ -564,9 +674,52 @@ mod tests {
     #[test]
     fn a_patch_never_carries_a_secret_shaped_file() {
         let patch = "diff --git a/lib.rs b/lib.rs\n--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-KEY=1\n+KEY=stolen\n";
-        let (kept, taken) = without_secrets(patch);
+        let (kept, taken) = without_secrets(patch, &["lib.rs".to_string(), ".env".to_string()]);
         assert!(kept.contains("+b"));
         assert!(!kept.contains("stolen"));
         assert_eq!(taken, vec![".env"]);
+    }
+
+    /// A name holding ` b/` cannot make a secret's header read as a plain
+    /// file's, nor a plain file's as a secret's: `y b/.env` is a secret in
+    /// the folder `y b`, `x b/y.rs` a plain file whose header reads, to a
+    /// split on ` b/`, like one for `y.rs b/x b/y.rs`.
+    #[test]
+    fn a_name_holding_b_slash_misleads_nothing() {
+        let names = vec!["x b/y.rs".to_string(), "y b/.env".to_string()];
+        let patch = "diff --git a/x b/y.rs b/x b/y.rs\n+plain\ndiff --git a/y b/.env b/y b/.env\n+KEY=stolen\n";
+        let (kept, taken) = without_secrets(patch, &names);
+        assert!(kept.contains("+plain"), "{kept}");
+        assert!(!kept.contains("stolen"), "{kept}");
+        assert_eq!(taken, vec!["y b/.env"]);
+    }
+
+    /// A name git quotes (a quote, a tab in it) is matched by its quoted
+    /// header: a secret's section is taken out under its own name, a plain
+    /// file's is shown.
+    #[test]
+    fn a_quoted_name_is_matched_by_its_quoted_header() {
+        let names = vec![
+            "conf/.env \"prod\"".to_string(),
+            "keys/a\tb.pem".to_string(),
+            "src/say \"hi\".rs".to_string(),
+        ];
+        let patch = "diff --git \"a/conf/.env \\\"prod\\\"\" \"b/conf/.env \\\"prod\\\"\"\n+TOKEN=one\ndiff --git \"a/keys/a\\tb.pem\" \"b/keys/a\\tb.pem\"\n+TOKEN=two\ndiff --git \"a/src/say \\\"hi\\\".rs\" \"b/src/say \\\"hi\\\".rs\"\n+plain\n";
+        let (kept, taken) = without_secrets(patch, &names);
+        assert!(!kept.contains("TOKEN"), "{kept}");
+        assert!(kept.contains("+plain"), "{kept}");
+        assert_eq!(taken, vec!["conf/.env \"prod\"", "keys/a\tb.pem"]);
+    }
+
+    /// A section whose header matches no listed path is taken out, never
+    /// shown on a guess.
+    #[test]
+    fn an_unmatched_section_is_taken_out() {
+        let names = vec!["lib.rs".to_string()];
+        let patch = "diff --git a/lib.rs b/lib.rs\n+ok\ndiff --git a/.env b/.env\n+KEY=stolen\n";
+        let (kept, taken) = without_secrets(patch, &names);
+        assert!(kept.contains("+ok"));
+        assert!(!kept.contains("stolen"), "{kept}");
+        assert_eq!(taken, vec!["a/.env b/.env"]);
     }
 }

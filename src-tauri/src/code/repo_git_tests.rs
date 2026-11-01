@@ -286,7 +286,7 @@ fn an_unreadable_git_entry_fails_closed() {
         .unwrap();
     assert!(plain.status.success(), "the probe proves nothing");
     let probe = output(
-        super::base(false, &[], &Jail::none())
+        super::base(None, &[], &Jail::none())
             .arg("-C")
             .arg(&real)
             .args(["rev-parse", "--is-inside-work-tree"]),
@@ -691,35 +691,185 @@ fn a_view_lives_outside_every_write_root_of_the_jail() {
     assert!(!view_dir.exists(), "the view is removed after use");
 }
 
+/// A person's home as the app reads it: `home`, `xdg` under it.
+fn person_home() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("home");
+    let xdg = home.join(".config");
+    std::fs::create_dir_all(xdg.join("git")).unwrap();
+    (dir, home, xdg)
+}
+
+fn read_global(home: &Path, xdg: &Path) -> super::global::PersonGlobal {
+    super::global::resolve(
+        &[xdg.join("git").join("config"), home.join(".gitconfig")],
+        xdg,
+        home,
+        home,
+    )
+}
+
 #[test]
 fn the_global_ignore_file_is_the_configured_one_or_gits_default() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let xdg = base.join("xdg");
-    std::fs::create_dir_all(xdg.join("git")).unwrap();
+    let (_dir, home, xdg) = person_home();
     std::fs::write(xdg.join("git/ignore"), ".idea/\n").unwrap();
-    let empty = base.join("empty.gitconfig");
-    std::fs::write(&empty, "").unwrap();
     // Nothing configured: git's default under the XDG folder.
     assert_eq!(
-        excludes_from(Some(&empty), Some(&xdg)).as_deref(),
+        read_global(&home, &xdg).excludes.as_deref(),
         Some(".idea/\n")
     );
-    // Configured: that file.
-    std::fs::write(base.join("mine.ignore"), ".env\n.venv/\n").unwrap();
-    let config = base.join("mine.gitconfig");
+    // Configured, `~/` expanded: that file.
+    std::fs::write(home.join("mine.ignore"), ".env\n.venv/\n").unwrap();
     std::fs::write(
-        &config,
+        home.join(".gitconfig"),
+        "[core]\n\texcludesFile = ~/mine.ignore\n",
+    )
+    .unwrap();
+    let global = read_global(&home, &xdg);
+    assert_eq!(global.excludes.as_deref(), Some(".env\n.venv/\n"));
+    assert!(global.problems.is_empty(), "{:?}", global.problems);
+}
+
+/// A `~/.gitconfig` that is a link into a dotfiles folder (git under the
+/// profile died on it, and the person's ignore rules were silently lost).
+#[cfg(unix)]
+#[test]
+fn a_global_config_that_is_a_link_is_followed() {
+    let (_dir, home, xdg) = person_home();
+    let dotfiles = home.join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    std::fs::write(dotfiles.join("ignore"), ".env\n").unwrap();
+    std::fs::write(
+        dotfiles.join("gitconfig"),
+        "[user]\n\tname = Someone\n[core]\n\texcludesfile = \"~/dotfiles/ignore\" # mine\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("gitconfig"), home.join(".gitconfig")).unwrap();
+    let global = read_global(&home, &xdg);
+    assert_eq!(global.excludes.as_deref(), Some(".env\n"));
+    assert!(global.problems.is_empty(), "{:?}", global.problems);
+}
+
+/// `[include] path = ...` is followed by the app, a bounded number of
+/// levels, never outside the home folder; what it refuses is said.
+#[test]
+fn a_global_config_include_is_followed_inside_home_and_said_outside() {
+    let (dir, home, xdg) = person_home();
+    let dotfiles = home.join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    std::fs::write(dotfiles.join("ignore"), "secrets/\n").unwrap();
+    std::fs::write(
+        dotfiles.join("core.gitconfig"),
         format!(
             "[core]\n\texcludesFile = {}\n",
-            base.join("mine.ignore").display()
+            dotfiles.join("ignore").display()
+        ),
+    )
+    .unwrap();
+    // Relative to the including file, as git reads it.
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[include]\n\tpath = dotfiles/core.gitconfig\n",
+    )
+    .unwrap();
+    let global = read_global(&home, &xdg);
+    assert_eq!(global.excludes.as_deref(), Some("secrets/\n"));
+    assert!(global.problems.is_empty(), "{:?}", global.problems);
+
+    // An include outside the home folder is not read, and said.
+    let outside = dir.path().canonicalize().unwrap().join("outside.gitconfig");
+    std::fs::write(&outside, "[core]\n\texcludesFile = /etc/hosts\n").unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[include]\n\tpath = dotfiles/core.gitconfig\n[include]\n\tpath = {}\n",
+            outside.display()
+        ),
+    )
+    .unwrap();
+    let global = read_global(&home, &xdg);
+    assert_eq!(global.excludes.as_deref(), Some("secrets/\n"));
+    assert!(
+        global
+            .problems
+            .iter()
+            .any(|problem| problem.contains("outside the home folder")),
+        "{:?}",
+        global.problems
+    );
+
+    // An include loop stops at the bound, and is said.
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[include]\n\tpath = ~/.gitconfig\n",
+    )
+    .unwrap();
+    let global = read_global(&home, &xdg);
+    assert!(
+        global
+            .problems
+            .iter()
+            .any(|problem| problem.contains("levels deep")),
+        "{:?}",
+        global.problems
+    );
+}
+
+/// A custom `XDG_CONFIG_HOME`: its `git/config` is read, and its
+/// `git/ignore` is the default ignore file.
+#[test]
+fn a_custom_xdg_folder_is_where_the_global_files_are() {
+    let (_dir, home, _) = person_home();
+    let xdg = home.join("elsewhere");
+    std::fs::create_dir_all(xdg.join("git")).unwrap();
+    std::fs::write(xdg.join("git/ignore"), ".direnv/\n").unwrap();
+    assert_eq!(
+        read_global(&home, &xdg).excludes.as_deref(),
+        Some(".direnv/\n")
+    );
+    std::fs::write(xdg.join("git/mine"), "build.log\n").unwrap();
+    std::fs::write(
+        xdg.join("git/config"),
+        format!(
+            "[core]\n\texcludesFile = {}\n",
+            xdg.join("git/mine").display()
         ),
     )
     .unwrap();
     assert_eq!(
-        excludes_from(Some(&config), Some(&xdg)).as_deref(),
-        Some(".env\n.venv/\n")
+        read_global(&home, &xdg).excludes.as_deref(),
+        Some("build.log\n")
     );
+}
+
+/// The app's git never reads the person's global configuration: with a
+/// `HOME` whose `.gitconfig` sets a value (or is unreadable), git run by
+/// this module sees nothing of it.
+#[cfg(unix)]
+#[test]
+fn the_apps_git_never_reads_the_persons_global_config() {
+    let (_dir, home, _) = person_home();
+    std::fs::write(home.join(".gitconfig"), "[sub]\n\trosa = leaked\n").unwrap();
+    let read = |config: Option<&Path>| {
+        let probe = output(
+            // The jail lets git read the home folder: what keeps the
+            // person's file out is the configuration, not the profile.
+            super::base(config, &[], &Jail::none().reading(&home))
+                .env("HOME", &home)
+                .env_remove("XDG_CONFIG_HOME")
+                // `config --global` needs no repository, and git refuses
+                // to run at all under the base command's impossible one.
+                .env_remove("GIT_DIR")
+                .current_dir(&home)
+                .args(["config", "--global", "--get", "sub.rosa"]),
+        )
+        .unwrap();
+        String::from_utf8_lossy(&probe.stdout).trim().to_string()
+    };
+    assert_eq!(read(None), "");
+    let mine = home.join("app-global");
+    std::fs::write(&mine, "[sub]\n\trosa = app\n").unwrap();
+    assert_eq!(read(Some(&mine)), "app");
 }
 
 /// A repository whose configuration starts a program on every read

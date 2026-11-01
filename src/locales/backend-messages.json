@@ -629,6 +629,7 @@
   "Viewport is out of range.",
   "Wait for the current reply before sending another message.",
   "Wait for your references to finish processing, or remove failed references before starting this conversation.",
+  "What this run leaves out of its steps could not be kept, so no step is recorded. Start a new run.",
   "Write a message first.",
   "Write a message of up to 60,000 characters.",
   "Write what you want researched first.",
