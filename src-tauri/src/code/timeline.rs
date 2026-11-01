@@ -803,6 +803,13 @@ impl RunTimeline {
                 state.caught_up.insert(path, (why, 0));
             }
         }
+        // A folder no longer a nested repository: what it holds was never
+        // recorded, so whoever wrote it, it is recorded late.
+        for folder in &taken.unnested {
+            state
+                .caught_up
+                .insert(folder.clone(), (LeftOutWhy::Nested, 0));
+        }
         state.left_out = taken.left_out;
         self.keep_missed(state);
         Ok(taken.tree)

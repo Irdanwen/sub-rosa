@@ -3373,6 +3373,17 @@ version 1 continue sur ses copies.
   lu sur le disque ; `not_seen` jamais restauré ; rattrapage sans
   changement expiré ; noms en octets ; `Uncertainty` en camelCase.
 
+### Dix-septième passe (2026-11-09)
+
+- Dossier `0o600` (listable, non traversable) rangé parmi les illisibles
+  (`fstatat(".")`), toute plainte des listings = `Complained`, et
+  `Complained` ajouté dès que le réajout sur une copie de l'index (tout ce
+  qui est nommé exclu) parle encore ; plafond du parcours atteint dit.
+- Dossier qui cesse d'être un dépôt imbriqué : rattrapé (`Nested`),
+  jamais « à la main ».
+- `docs/parity/code.md` : limites de « Undo what the shell wrote » dites ;
+  ADR-0124 : ce qui est écrit sous `.git` n'est ni observé ni annulé.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

@@ -19,9 +19,31 @@ use super::frozen::{Frozen, LeftOut, LeftOutWhy};
 use super::{relative_name, Store, REBUILT_DIRS};
 use crate::domain::types::AppError;
 
+/// How many entries the walk for unreadable folders looks at.
+const WALK_CAP: usize = 200_000;
+
+#[cfg(test)]
+thread_local! {
+    /// A lower cap on that walk, for a test.
+    pub(crate) static TEST_WALK_CAP: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// A path the listings read after a complaint do not name, for a test
+    /// (a cause none of them sees).
+    pub(crate) static TEST_UNNAMED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn walk_cap() -> usize {
+    #[cfg(test)]
+    if let Some(cap) = TEST_WALK_CAP.with(std::cell::Cell::get) {
+        return cap;
+    }
+    WALK_CAP
+}
+
 /// What [`Store::after_complaint`] found.
 #[derive(Debug, Default)]
-pub(super) struct Checked {
+pub(crate) struct Checked {
     pub left_out: Vec<LeftOut>,
     pub nested: BTreeSet<String>,
 }
@@ -145,8 +167,10 @@ impl Store {
     ///   repository when its `.git` entry is on the disk, named otherwise.
     /// - A gitlink the add made: a nested repository.
     ///
-    /// When nothing can be named, the snapshot still says that git
-    /// complained (`LeftOutWhy::Complained`).
+    /// Whenever the complaint is not wholly accounted for by what is named
+    /// (the add, run again with all of it left out, still says something;
+    /// a listing itself complains; the walk was cut), the snapshot also
+    /// says that git complained (`LeftOutWhy::Complained`).
     pub(super) fn after_complaint(
         &self,
         before: &Path,
@@ -162,9 +186,12 @@ impl Store {
                 || nested.contains(name)
                 || frozen.is_some_and(|frozen| frozen.covers(name))
         };
-        let unopenable = Root::open(&self.folder)
-            .map(|root| root.unopenable(skip, 200_000))
-            .unwrap_or_default();
+        let (unopenable, cut) = Root::open(&self.folder)
+            .map(|root| root.unopenable(skip, walk_cap()))
+            .unwrap_or_else(|_| (Vec::new(), true));
+        // Something git or the app could not account for: said, whatever
+        // else is named.
+        let mut unexplained = cut;
         if !unopenable.is_empty() && before.exists() {
             let mut command = self.shadow();
             command
@@ -196,7 +223,7 @@ impl Store {
                 why: LeftOutWhy::NotAdded,
             });
         }
-        let stale = self.git(&["diff-files", "-z", "--name-only"])?;
+        let stale = self.listing(&["diff-files", "-z", "--name-only"], &mut unexplained)?;
         for name in nul_entries(&stale) {
             let name = shown(name);
             if !under_unopenable(&name) {
@@ -206,9 +233,17 @@ impl Store {
                 });
             }
         }
-        let left = self.git(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+        let left = self.listing(
+            &["ls-files", "-z", "--others", "--exclude-standard"],
+            &mut unexplained,
+        )?;
         for raw in nul_entries(&left) {
             let bare = shown(raw.strip_suffix(b"/").unwrap_or(raw));
+            // A test stands for a cause no listing names.
+            #[cfg(test)]
+            if TEST_UNNAMED.with(|unnamed| unnamed.borrow().as_deref() == Some(bare.as_str())) {
+                continue;
+            }
             if under_unopenable(&bare) || nested.contains(&bare) {
                 continue;
             }
@@ -229,12 +264,80 @@ impl Store {
                 checked.nested.insert(name);
             }
         }
-        if checked.left_out.is_empty() && checked.nested.is_empty() {
+        // Whether what is named accounts for the whole complaint: the add
+        // runs again, on a copy of the index, with everything named left
+        // out; any word from git then is something nothing named explains.
+        if !unexplained {
+            unexplained = self.complains_beyond(&checked, nested, &unopenable)?;
+        }
+        if unexplained {
             checked.left_out.push(LeftOut {
                 path: ".".to_string(),
                 why: LeftOutWhy::Complained,
             });
         }
         Ok(checked)
+    }
+
+    /// Runs `args` (a listing) and returns its output; any word on git's
+    /// error stream sets `unexplained` (its content is never read).
+    pub(crate) fn listing(
+        &self,
+        args: &[&str],
+        unexplained: &mut bool,
+    ) -> Result<Vec<u8>, AppError> {
+        let output = self.git_output_within(args, self.limit)?;
+        if !output.status.success() {
+            return Err(super::failed("git could not list what the snapshot missed"));
+        }
+        if !output.stderr.is_empty() {
+            *unexplained = true;
+        }
+        Ok(output.stdout)
+    }
+
+    /// Whether `add -A`, run again on a copy of the index with everything
+    /// `checked` names (and the nested repositories) left out, still says
+    /// anything.
+    pub(crate) fn complains_beyond(
+        &self,
+        checked: &Checked,
+        nested: &BTreeSet<String>,
+        unopenable: &[String],
+    ) -> Result<bool, AppError> {
+        let scratch = self.index_path().with_extension("check");
+        let _ = std::fs::remove_file(&scratch);
+        if std::fs::copy(self.index_path(), &scratch).is_err() {
+            return Ok(true);
+        }
+        // The whole folder (git runs at its top), less what is named.
+        let mut specs: Vec<u8> = b".".to_vec();
+        specs.push(0);
+        let named = checked
+            .left_out
+            .iter()
+            .map(|left| left.path.as_str())
+            .chain(checked.nested.iter().map(String::as_str))
+            .chain(nested.iter().map(String::as_str))
+            .chain(unopenable.iter().map(String::as_str));
+        for name in named {
+            specs.extend_from_slice(format!(":(exclude,literal,top){name}").as_bytes());
+            specs.push(0);
+        }
+        let mut command = self.shadow();
+        command
+            .env("GIT_INDEX_FILE", &scratch)
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .args([
+                "add",
+                "-A",
+                "--ignore-errors",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]);
+        let output = super::run_within(&mut command, Some(&specs), self.limit);
+        let _ = std::fs::remove_file(&scratch);
+        let output = output?;
+        Ok(!output.status.success() || !output.stderr.is_empty())
     }
 }

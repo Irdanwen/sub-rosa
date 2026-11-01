@@ -1112,3 +1112,60 @@ The same audit found two more defects, both fixed.
 - **When git complains** and the app cannot tie the complaint to a path,
   the snapshot says so (`LeftOutWhy::Complained`).
 - **`CodeTimeline`** is camelCase throughout (`Uncertainty.caughtUp`).
+
+## Addendum 2026-11-09: a complaint is accounted for whole; what the timeline does not watch
+
+**A folder that can be listed but not gone through.** The audit set a
+folder to `0o600`, so its names can be read but none of them stat'ed, and
+put an unreadable decoy file beside it. Three gaps let a change inside
+that folder pass in silence:
+
+- the confined walk opened the folder, could stat none of its entries, and
+  skipped them;
+- `diff-files` reported the folder's files on its error stream only;
+- the `Complained` fallback was added only when nothing else was named,
+  and the decoy was named.
+
+The change was then attributed to the person once the rights came back.
+Each gap is closed:
+
+- **The walk.** A folder whose descriptor opens but in which no name can be
+  looked up (`fstatat(".")` refused) counts as unreadable, like one that
+  does not open (`confined::Root::unopenable`). It is named, and its index
+  entries are kept as they were.
+- **The listings.** Any output on the error stream of the listings read
+  after a complaint (`diff-files -z`, `ls-files -z --others`) counts as an
+  unexplained complaint.
+- **The fallback.** The app checks whether what it named accounts for the
+  whole complaint by running `add -A` again on a copy of the index, with
+  everything named left out. If git still says anything, `Complained` is
+  added alongside the named paths. The same holds when the walk reaches
+  its cap of 200,000 entries.
+
+**A folder that stops being a nested repository.** Its `.git` went, so its
+files enter the store for the first time. They are recorded late,
+attributed to a background change and uncertain, never to the person.
+
+**A `Complained` caught up keeps its whole step uncertain.** It names no
+path, so the step that follows cannot tell a file the agent changed in
+that call from one the last snapshot missed. Narrowing it to some of the
+step's files would mean guessing, so every file of that one step stays
+uncertain. The catch-up then ends (`record` drops it), and the step after
+it is not affected. A catch-up that changed nothing visible expires after
+two snapshots.
+
+**What the timeline does not watch: writes under `.git`.** The timeline
+records the working folder and leaves out the repository's `.git`, with
+everything under it. On a volume that ignores case, `.GIT` names the same
+entry. Whatever the agent writes there is neither observed nor undone by a
+rewind: hooks
+(`.git/hooks/pre-commit`), configuration (`.git/config`, `include.path`,
+`core.hooksPath`, `core.fsmonitor`), `info/attributes`, refs. A rewind
+does not restore a hook the agent wrote. The app's own git never runs
+those programs (`repo_git`), but the person's git will, the next time the
+person runs it in that folder. The person has to know this. It belongs
+next to the working-folder note of
+[ADR-0140](0140-the-jail-writes-nothing-read-outside-it.md#what-the-person-sees)
+(on its branch until it merges): a working folder the agent may write in
+includes its repository's `.git`, and what is written there outlives a
+rewind.

@@ -92,6 +92,10 @@ pub enum LeftOutWhy {
     /// Git said something was skipped that the app could not tie to a
     /// path on the disk: the snapshot may miss something.
     Complained,
+    /// A folder that was a nested repository (never recorded) and is no
+    /// longer one: its files are recorded late. Only ever a reason, never
+    /// left out.
+    Nested,
 }
 
 impl LeftOutWhy {
@@ -127,6 +131,9 @@ pub(super) struct Newly {
 pub struct Taken {
     pub tree: String,
     pub left_out: Vec<LeftOut>,
+    /// Folders that were nested repositories at the last snapshot and are
+    /// no longer (their `.git` went): their files are recorded late.
+    pub unnested: Vec<String>,
 }
 
 /// What a capture leaves out, frozen: files, and the folders left out whole

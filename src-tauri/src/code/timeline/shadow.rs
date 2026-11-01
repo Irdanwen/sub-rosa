@@ -185,7 +185,7 @@ type Repo = crate::code::repo_git::Location;
 pub(crate) mod frozen;
 
 #[path = "shadow_checked.rs"]
-mod checked;
+pub(crate) mod checked;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
 
 /// Git on the store's git folder with nothing of the person's
@@ -718,6 +718,9 @@ impl Store {
                 tracing::debug!(code = %error.code, "timeline: the store was not seeded");
             }
         }
+        // The repositories nested at the last snapshot: one whose `.git`
+        // is gone since has its files recorded from now on, late.
+        let nested_before = self.nested_on_file();
         let mut nested = self.find_nested()?;
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
@@ -773,7 +776,12 @@ impl Store {
         if tree.len() < 40 || !tree.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(failed("git wrote no tree"));
         }
-        Ok(frozen::Taken { tree, left_out })
+        let unnested = nested_before.difference(&nested).cloned().collect();
+        Ok(frozen::Taken {
+            tree,
+            left_out,
+            unnested,
+        })
     }
 
     /// Copies the blobs the commit holds under the granted folder (only

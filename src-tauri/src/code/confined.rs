@@ -220,6 +220,24 @@ mod unix {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
+    /// Whether the folder `dir` can be gone through: a name in it can be
+    /// looked up (its search permission).
+    fn searchable(dir: &OwnedFd) -> bool {
+        // SAFETY: fstatat of "." relative to a descriptor we own, into a
+        // zeroed buffer we own.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; the name is a NUL-terminated literal.
+        let result = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                c".".as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        result == 0
+    }
+
     /// The permission bits of a regular file at `name` (not followed), if
     /// that is what is there.
     fn file_mode_at(dir: &OwnedFd, name: &CStr) -> Option<u32> {
@@ -732,14 +750,16 @@ mod unix {
     }
 
     impl Root {
-        /// The folders under the root that cannot be opened or listed
-        /// (their permissions refuse it), relative to the root, walked from
-        /// descriptors without following a link; a folder `skip` names is
-        /// not gone into; past `cap` entries the walk stops.
-        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> Vec<String> {
+        /// The folders under the root that cannot be opened, listed or
+        /// gone through (their permissions refuse it: `0o000`, or `0o600`
+        /// which lists the names but stats none of them), relative to the
+        /// root, walked from descriptors without following a link; a folder
+        /// `skip` names is not gone into. Past `cap` entries the walk stops,
+        /// and says it was cut (`true`).
+        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> (Vec<String>, bool) {
             let mut out = Vec::new();
             let Ok(start) = self.fd.try_clone() else {
-                return out;
+                return (out, true);
             };
             let mut pending: Vec<(OwnedFd, String)> = vec![(start, String::new())];
             let mut seen = 0usize;
@@ -753,7 +773,7 @@ mod unix {
                 for leaf in names {
                     seen += 1;
                     if seen > cap {
-                        return out;
+                        return (out, true);
                     }
                     let Ok(part) = CString::new(leaf.as_bytes()) else {
                         continue;
@@ -767,6 +787,10 @@ mod unix {
                         continue;
                     }
                     match open_dir_at(&dir, &part) {
+                        // Opened (it can be read) but not gone through: its
+                        // entries cannot be stat'ed, so nothing in it can
+                        // be added.
+                        Ok(child) if !searchable(&child) => out.push(name),
                         Ok(child) => pending.push((child, name)),
                         Err(error)
                             if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM)) =>
@@ -777,7 +801,7 @@ mod unix {
                     }
                 }
             }
-            out
+            (out, false)
         }
 
         /// Every entry under the root, each folder listed from a descriptor
@@ -1039,7 +1063,7 @@ mod portable {
                 .collect())
         }
 
-        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> Vec<String> {
+        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> (Vec<String>, bool) {
             let mut out = Vec::new();
             let mut pending = vec![(self.path.clone(), String::new())];
             let mut seen = 0usize;
@@ -1056,7 +1080,7 @@ mod portable {
                 for entry in entries.flatten() {
                     seen += 1;
                     if seen > cap {
-                        return out;
+                        return (out, true);
                     }
                     let leaf = entry.file_name().to_string_lossy().into_owned();
                     let name = if prefix.is_empty() {
@@ -1069,7 +1093,7 @@ mod portable {
                     }
                 }
             }
-            out
+            (out, false)
         }
 
         pub fn visit(&self, mut each: impl FnMut(&Found) -> Visit) -> std::io::Result<()> {
