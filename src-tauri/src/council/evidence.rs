@@ -25,10 +25,6 @@ use std::path::Path;
 /// verdict rather than most of it.
 const EVIDENCE_MAX_CHARS: usize = 60_000;
 
-/// The ceilings on what git writes for the comparison (stat, patch).
-const MAX_STAT_BYTES: u64 = 1024 * 1024;
-const MAX_DIFF_BYTES: u64 = 16 * 1024 * 1024;
-
 /// What a sitting's capture is recorded as, in place of a commit.
 const CAPTURE_PREFIX: &str = "snapshot:";
 
@@ -88,23 +84,29 @@ pub fn from_reply(reply: &str) -> Evidence {
     }
 }
 
-/// Records the folder in the app's shadow store for the mandate
-/// `mandate_id`, pinned for the sitting (`council/<mandate_id>`), and
-/// returns what to record as the sitting's base (`snapshot:<tree>`).
-/// `None` when the folder cannot be captured.
+/// Captures the folder for the mandate `mandate_id` (`capture::bind`: the
+/// app's own snapshot, pinned, with what it leaves out frozen) and returns
+/// what to record as the sitting's base: `snapshot:<tree>`, or
+/// `uncaptured:<reason>` when no capture could be made.
 pub async fn capture(working_dir: &str, data_dir: &Path, mandate_id: &str) -> Option<String> {
-    let folder = std::fs::canonicalize(working_dir).ok()?;
-    let root = data_dir.join(crate::code::timeline::TIMELINE_DIR);
-    let pin = format!("council/{mandate_id}");
-    tokio::task::spawn_blocking(move || {
-        let store = crate::code::timeline::Store::open(&root, &folder).ok()?;
-        let tree = store.snapshot().ok()?;
-        store.pin(&pin, &tree).ok()?;
-        Some(format!("{CAPTURE_PREFIX}{tree}"))
-    })
+    let folder = std::path::PathBuf::from(working_dir);
+    let data_dir = data_dir.to_path_buf();
+    let mandate = mandate_id.to_string();
+    tokio::task::spawn_blocking(
+        move || match super::capture::bind(&folder, &data_dir, &mandate) {
+            Ok(tree) => format!("{CAPTURE_PREFIX}{tree}"),
+            Err(failure) => {
+                tracing::warn!(reason = %failure.reason(), "council: the folder was not captured");
+                format!("{UNCAPTURED_PREFIX}{}", failure.reason())
+            }
+        },
+    )
     .await
-    .ok()?
+    .ok()
 }
+
+/// What a sitting records when the folder could not be captured.
+const UNCAPTURED_PREFIX: &str = "uncaptured:";
 
 /// Gather what changed in `working_dir` since the sitting's capture `base`
 /// (`snapshot:<tree>`, see [`capture`]). `data_dir` is the app's data
@@ -112,12 +114,18 @@ pub async fn capture(working_dir: &str, data_dir: &Path, mandate_id: &str) -> Op
 pub async fn gather(
     working_dir: &str,
     base: Option<&str>,
-    _since_rfc3339: &str,
+    mandate_id: &str,
     data_dir: &Path,
 ) -> Evidence {
     let path = Path::new(working_dir);
     if !path.is_dir() {
         return Evidence::empty("missing");
+    }
+    if let Some(reason) = base.and_then(|base| base.strip_prefix(UNCAPTURED_PREFIX)) {
+        return note(
+            "uncaptured",
+            &format!("The app could not capture the folder when the work started: {reason}."),
+        );
     }
     let Some(tree) = base
         .and_then(|base| base.strip_prefix(CAPTURE_PREFIX))
@@ -125,38 +133,47 @@ pub async fn gather(
     else {
         // No capture of the folder at the start: what changed cannot be
         // established from anything the agent could not have written.
-        return Evidence::empty("uncaptured");
+        return note(
+            "uncaptured",
+            "The app did not capture the folder when the work started.",
+        );
     };
-    from_capture(path, tree, data_dir).await
+    let folder = path.to_path_buf();
+    let data_dir = data_dir.to_path_buf();
+    let mandate = mandate_id.to_string();
+    let tree = tree.to_string();
+    let compared = tokio::task::spawn_blocking(move || {
+        super::capture::compare(&folder, &data_dir, &mandate, &tree)
+    })
+    .await;
+    match compared {
+        Ok(Ok(compared)) => render(compared),
+        Ok(Err(failure)) => note(
+            "capture_failed",
+            &format!(
+                "The app could not capture the folder now: {}.",
+                failure.reason()
+            ),
+        ),
+        Err(error) => note("capture_failed", &format!("The capture stopped: {error}.")),
+    }
 }
 
-/// The folder now against its capture: both trees of the app's shadow
-/// store, compared raw.
-async fn from_capture(folder: &Path, base: &str, data_dir: &Path) -> Evidence {
-    let Ok(folder) = std::fs::canonicalize(folder) else {
-        return Evidence::empty("missing");
-    };
-    let root = data_dir.join(crate::code::timeline::TIMELINE_DIR);
-    let base = base.to_string();
-    let read = tokio::task::spawn_blocking(move || {
-        let store = crate::code::timeline::Store::open(&root, &folder).ok()?;
-        let now = store.snapshot().ok()?;
-        let changes = store.diff(&base, &now).ok()?;
-        let stat = store.diff_text(&base, &now, true, MAX_STAT_BYTES).ok()?;
-        let patch = store.diff_text(&base, &now, false, MAX_DIFF_BYTES).ok()?;
-        Some((changes.len(), stat, patch))
-    })
-    .await
-    .ok()
-    .flatten();
-    let Some((changed, stat, patch)) = read else {
-        return Evidence::empty("capture");
-    };
-    let mut out = String::new();
-    if changed == 0 {
-        return finish(out, "capture");
+/// Evidence that only says why there is none from the folder.
+fn note(kind: &'static str, why: &str) -> Evidence {
+    Evidence {
+        text: format!("<capture_note>\n{why}\n</capture_note>"),
+        kind,
+        truncated: false,
     }
-    match stat {
+}
+
+/// The comparison as the seats read it: the stat and the patch (the content
+/// of files shaped like a secret taken out and named), the repositories
+/// that appeared, and what changed among the files left out at the start.
+fn render(compared: super::capture::Compared) -> Evidence {
+    let mut out = String::new();
+    match compared.stat {
         Some(stat) if !stat.trim().is_empty() => {
             out.push_str(&format!(
                 "<changed_files>\n{}\n</changed_files>\n\n",
@@ -168,13 +185,57 @@ async fn from_capture(folder: &Path, base: &str, data_dir: &Path) -> Evidence {
             "<changed_files>\n(the list is larger than 1 MiB, not read)\n</changed_files>\n\n",
         ),
     }
-    match patch {
-        Some(patch) if !patch.trim().is_empty() => {
-            out.push_str(&format!("<diff>\n{}\n</diff>\n\n", patch.trim()));
+    match compared.patch {
+        Some(patch) => {
+            let (patch, secrets) = super::capture::without_secrets(&patch);
+            if !patch.trim().is_empty() {
+                out.push_str(&format!("<diff>\n{}\n</diff>\n\n", patch.trim()));
+            }
+            if !secrets.is_empty() {
+                out.push_str("<secret_files>\nThese files are shaped like secrets (keys, credentials, environment files, dotfiles). They changed; their content is never shown:\n");
+                for name in secrets {
+                    out.push_str(&name);
+                    out.push('\n');
+                }
+                out.push_str("</secret_files>\n\n");
+            }
         }
-        Some(_) => {}
         None => out.push_str("<diff>\n(larger than 16 MiB, not read)\n</diff>\n\n"),
     }
+    for repository in &compared.appeared {
+        out.push_str(&format!(
+            "<repository_appeared path=\"{}\">\nA git repository appeared here after the work started; the capture does not go into it. Its files (name, size, sha256, whether it differs from the start):\n",
+            repository.path
+        ));
+        for (name, size, sha, differs) in &repository.files {
+            let content =
+                if super::capture::shaped_like_a_secret(&format!("{}/{name}", repository.path)) {
+                    "secret-shaped".to_string()
+                } else {
+                    sha.clone().unwrap_or_else(|| "not read".to_string())
+                };
+            out.push_str(&format!(
+                "{name}  {size} bytes  {content}  {}\n",
+                if *differs { "differs" } else { "same" }
+            ));
+        }
+        if repository.cut {
+            out.push_str("... (the listing was cut)\n");
+        }
+        out.push_str("</repository_appeared>\n\n");
+    }
+    if !compared.ignored_changed.is_empty() || compared.manifest_cut {
+        out.push_str("<ignored_files_changed>\nThese files were left out of the capture at the start (the repository ignored them); their names changed since (content never shown):\n");
+        for name in compared.ignored_changed.iter().take(200) {
+            out.push_str(name);
+            out.push('\n');
+        }
+        if compared.ignored_changed.len() > 200 || compared.manifest_cut {
+            out.push_str("... (the list was cut)\n");
+        }
+        out.push_str("</ignored_files_changed>\n\n");
+    }
+    let _ = compared.changed;
     finish(out, "capture")
 }
 
@@ -292,7 +353,7 @@ mod tests {
             gather(
                 self.folder.to_str().expect("path"),
                 Some(base),
-                "2020-01-01T00:00:00Z",
+                "m1",
                 &self.data(),
             )
             .await
@@ -340,12 +401,16 @@ mod tests {
             let evidence = gather(
                 bench.folder.to_str().expect("path"),
                 base,
-                "2020-01-01T00:00:00Z",
+                "m1",
                 &bench.data(),
             )
             .await;
             assert_eq!(evidence.kind, "uncaptured");
-            assert!(evidence.text.is_empty());
+            assert!(
+                evidence.text.contains("<capture_note>"),
+                "{}",
+                evidence.text
+            );
         }
     }
 
@@ -503,7 +568,7 @@ mod tests {
         let working = folder.to_str().expect("path");
         let base = capture(working, &data, "m1").await.expect("capture");
         std::fs::write(folder.join("a.txt"), "changed\n").expect("write");
-        let evidence = gather(working, Some(&base), "2020-01-01T00:00:00Z", &data).await;
+        let evidence = gather(working, Some(&base), "m1", &data).await;
         assert!(evidence.text.contains("changed"), "{}", evidence.text);
         assert!(!evidence.text.contains("hunter2"), "{}", evidence.text);
     }
@@ -527,7 +592,7 @@ mod tests {
             .expect("capture");
         bench.write("granted/in.txt", "inside-change\n");
         bench.write("beside.txt", "outside-change\n");
-        let evidence = gather(working, Some(&base), "2020-01-01T00:00:00Z", &bench.data()).await;
+        let evidence = gather(working, Some(&base), "m1", &bench.data()).await;
         assert!(evidence.text.contains("inside-change"), "{}", evidence.text);
         assert!(
             !evidence.text.contains("outside-change"),

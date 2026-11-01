@@ -195,8 +195,9 @@ pub fn verdict_user_message(
     criteria_list: &str,
 ) -> String {
     let provenance = match evidence_kind {
-        "capture" => "The evidence below compares the working folder with the app's own capture of it, taken when the agent took the mandate: every file added, changed or deleted since, byte for byte, whatever git or the agent's repository says. Files the repository ignores, rebuilt folders (such as node_modules or target) and untracked files of several megabytes are not followed.",
-        "uncaptured" => "The app did not capture the working folder when the work started, so what changed in it cannot be established. Say so rather than guessing: every criterion that depends on a file is unverifiable.",
+        "capture" => "The evidence below compares the working folder with the app's own capture of it, taken when the agent took the mandate, byte for byte; nothing the agent's repository says was used. What it guarantees: every file added, changed or deleted since, outside what is listed next. What was left out at the start stays out, decided then and frozen (the files the repository ignored at that moment, rebuilt folders such as node_modules or target, untracked files over 10 MB); a rule the agent added since hides nothing. A git repository that appeared inside the folder since is named, with its files' names, sizes and hashes, not their contents. Of the files left out at the start, only the names that changed are given. A file shaped like a secret (environment files, keys, credentials, most dotfiles) is named, never shown.",
+        "uncaptured" => "The app did not capture the working folder when the work started, so what changed in it cannot be established; the note says why. Say so rather than guessing: every criterion that depends on a file is unverifiable.",
+        "capture_failed" => "The app could not capture the working folder at the end of the work, so what changed in it cannot be established; the note says why. Every criterion that depends on a file is unverifiable.",
         // The conformance seat is told, correctly, that an agent reporting it
         // did something is not evidence that it did. That rule holds here and
         // this arm does not soften it: when the deliverable IS the text, the

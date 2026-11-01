@@ -60,6 +60,13 @@ const REBUILT_DIRS: &[&str] = &[
     ".gradle",
     "Pods",
 ];
+/// Whether a folder name is one of the rebuilt folders the stores leave
+/// out (`node_modules`, `target`, ...).
+#[must_use]
+pub fn is_rebuilt(name: &str) -> bool {
+    REBUILT_DIRS.contains(&name)
+}
+
 /// How long a first snapshot (no index yet: every file hashed and written)
 /// may take. Measured on 40,000 and 100,000 files (ADR-0124 addendum of
 /// 2026-10-31).
@@ -167,17 +174,33 @@ pub struct Store {
     /// The repositories nested in the folder, seen at the last snapshot:
     /// never descended into, never in a tree, never restored into.
     nested: Arc<Mutex<BTreeSet<String>>>,
+    /// An index of its own instead of the store's (a council's capture,
+    /// `Store::with_index`).
+    index: Option<PathBuf>,
 }
 
 type Repo = crate::code::repo_git::Location;
+
+#[path = "shadow_frozen.rs"]
+mod frozen;
 
 /// Git on the store's git folder with nothing of the person's
 /// configuration and nothing interactive: the one hardened factory
 /// (`code::repo_git::bare_in`, every filter driver the store's
 /// configuration could define switched off), with the untracked cache this
 /// store relies on.
-fn git_command_in(git_dir: &Path) -> Command {
-    crate::code::repo_git::bare_in(git_dir, &[("core.untrackedCache", "true")])
+/// Under its Seatbelt profile (`repo_git_jail`), it reads the folder and
+/// the store and writes the store only: a link the agent swaps in while
+/// `add` hashes a file can point nowhere git may open.
+fn git_command_in(git_dir: &Path, folder: &Path) -> Command {
+    let store = git_dir.parent().unwrap_or(git_dir);
+    crate::code::repo_git::bare_in(
+        git_dir,
+        &[("core.untrackedCache", "true")],
+        crate::code::repo_git::Jail::none()
+            .reading(folder)
+            .writing(store),
+    )
 }
 
 fn run(command: &mut Command) -> Result<Output, AppError> {
@@ -301,6 +324,7 @@ impl Store {
             first_limit: FIRST_SNAPSHOT_LIMIT,
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
+            index: None,
         };
         // The nested repositories recorded before (another process, an
         // earlier launch): known before the first snapshot here.
@@ -333,6 +357,7 @@ impl Store {
             first_limit: FIRST_SNAPSHOT_LIMIT,
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
+            index: None,
         }
         .with_nested_on_file())
     }
@@ -353,14 +378,14 @@ impl Store {
     }
 
     fn index_path(&self) -> PathBuf {
-        self.dir.join("index")
+        self.index.clone().unwrap_or_else(|| self.dir.join("index"))
     }
 
     fn shadow(&self) -> Command {
         // The store holds every object it names itself: it never borrows
         // the repository's (eighth pass), whose `objects/` the agent can
         // link anywhere between a check and a command.
-        let mut command = git_command_in(&self.git_dir);
+        let mut command = git_command_in(&self.git_dir, &self.folder);
         command
             .env("GIT_WORK_TREE", &self.folder)
             .env("GIT_INDEX_FILE", self.index_path())
@@ -418,7 +443,8 @@ impl Store {
     fn prepare(&self) -> Result<(), AppError> {
         std::fs::create_dir_all(&self.dir).map_err(failed)?;
         if !self.git_dir.join("HEAD").exists() {
-            let output = run(git_command_in(&self.git_dir).args(["init", "-q", "--bare"]))?;
+            let output =
+                run(git_command_in(&self.git_dir, &self.folder).args(["init", "-q", "--bare"]))?;
             stdout_of(output)?;
         }
         std::fs::write(
@@ -440,7 +466,8 @@ impl Store {
             ("gc.auto", "0"),
         ];
         for (key, value) in config {
-            let output = run(git_command_in(&self.git_dir).args(["config", key, value]))?;
+            let output =
+                run(git_command_in(&self.git_dir, &self.folder).args(["config", key, value]))?;
             stdout_of(output)?;
         }
         // The repository's objects are lent per command (`shadow`), never
@@ -611,6 +638,19 @@ impl Store {
 
     /// The folder's current state, as a tree.
     pub fn snapshot(&self) -> Result<String, AppError> {
+        self.snapshot_inner(None)
+    }
+
+    /// [`Store::snapshot`] with the rules of what is left out frozen
+    /// (`frozen`: the paths ignored when they were frozen,
+    /// `Store::ignored_now`): a path ignored since, by a rule the agent
+    /// wrote (a `.gitignore`, an `info/exclude`), is recorded all the same
+    /// (`Store::add_newly_ignored`).
+    pub fn snapshot_frozen(&self, frozen: &BTreeSet<String>) -> Result<String, AppError> {
+        self.snapshot_inner(Some(frozen))
+    }
+
+    fn snapshot_inner(&self, frozen: Option<&BTreeSet<String>>) -> Result<String, AppError> {
         let _guard = self.guard();
         // An `index.lock` left by a git of this store that was killed (a
         // limit reached mid-`add`) would fail every later snapshot.
@@ -661,6 +701,9 @@ impl Store {
                 return Err(first_too_long(error));
             }
             tracing::debug!(message = %error.message, "timeline: some files were not added");
+        }
+        if let Some(frozen) = frozen {
+            self.add_newly_ignored(frozen, limit)?;
         }
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;

@@ -25,6 +25,7 @@
 //! `/v1/chat/completions` through the sidecar, the seam `agent_lite`, memory
 //! extraction and `longform` already use (ADR-0027).
 
+pub mod capture;
 pub mod deliberate;
 pub mod evidence;
 pub mod mandate;

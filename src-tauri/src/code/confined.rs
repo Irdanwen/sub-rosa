@@ -116,6 +116,9 @@ pub struct Found {
     pub name: String,
     pub kind: Kind,
     pub modified: Option<std::time::SystemTime>,
+    /// Its size in bytes and its inode (0 where the platform has none).
+    pub size: u64,
+    pub inode: u64,
 }
 
 impl Found {
@@ -609,7 +612,7 @@ mod unix {
     }
 
     /// What `name` is in `dir` (not followed) and when it changed.
-    fn stat_at(dir: &OwnedFd, name: &CStr) -> (Kind, Option<std::time::SystemTime>) {
+    fn stat_at(dir: &OwnedFd, name: &CStr) -> (Kind, Option<std::time::SystemTime>, u64, u64) {
         // SAFETY: fstatat into a zeroed stat buffer we own, not following
         // a link.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
@@ -623,7 +626,7 @@ mod unix {
             )
         };
         if result != 0 {
-            return (Kind::Missing, None);
+            return (Kind::Missing, None, 0, 0);
         }
         let kind = match stat.st_mode & libc::S_IFMT {
             libc::S_IFREG => Kind::File,
@@ -640,7 +643,14 @@ mod unix {
                         .min(999_999_999),
                 )
         });
-        (kind, modified)
+        #[allow(clippy::useless_conversion)]
+        let inode = u64::from(stat.st_ino);
+        (
+            kind,
+            modified,
+            u64::try_from(stat.st_size).unwrap_or(0),
+            inode,
+        )
     }
 
     /// The names directly inside the folder `dir` holds open.
@@ -692,7 +702,7 @@ mod unix {
                     let Ok(part) = CString::new(leaf.as_bytes()) else {
                         continue;
                     };
-                    let (kind, modified) = stat_at(&dir, &part);
+                    let (kind, modified, size, inode) = stat_at(&dir, &part);
                     let found = Found {
                         name: if prefix.is_empty() {
                             leaf.clone()
@@ -701,6 +711,8 @@ mod unix {
                         },
                         kind,
                         modified,
+                        size,
+                        inode,
                     };
                     match each(&found) {
                         Visit::Stop => return Ok(()),
@@ -943,9 +955,8 @@ mod portable {
                     let leaf = entry.file_name().to_string_lossy().into_owned();
                     let path = entry.path();
                     let kind = kind_of(&path);
-                    let modified = std::fs::symlink_metadata(&path)
-                        .ok()
-                        .and_then(|meta| meta.modified().ok());
+                    let meta = std::fs::symlink_metadata(&path).ok();
+                    let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
                     let found = Found {
                         name: if prefix.is_empty() {
                             leaf.clone()
@@ -954,6 +965,8 @@ mod portable {
                         },
                         kind,
                         modified,
+                        size: meta.as_ref().map_or(0, std::fs::Metadata::len),
+                        inode: 0,
                     };
                     match each(&found) {
                         Visit::Stop => return Ok(()),

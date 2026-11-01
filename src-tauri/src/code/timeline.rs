@@ -254,6 +254,12 @@ pub struct RunTimeline {
     started_held: AtomicBool,
 }
 
+/// The key a run's frozen exclusions are kept under in its store.
+#[must_use]
+pub fn frozen_key(run_id: &str) -> String {
+    format!("run-{run_id}")
+}
+
 /// A call that lasts longer than this may overlap the person's own edits:
 /// what it changed without naming it is uncertain.
 pub const LONG_CALL: Duration = Duration::from_secs(30);
@@ -263,6 +269,12 @@ impl RunTimeline {
     pub fn start(run_id: &str, store: Store) -> Result<Self, AppError> {
         let held = lock::held_here(store.dir());
         let tree = store.snapshot()?;
+        // What the steps leave out is decided now, once: a rule the agent
+        // writes later (a `.gitignore`) never hides a change from a step
+        // (`Store::snapshot_frozen`).
+        if let Err(error) = store.freeze(&frozen_key(run_id)) {
+            tracing::warn!(code = %error.code, "timeline: what is left out could not be frozen");
+        }
         let step = Step {
             n: 0,
             attribution: Attribution::Start,
@@ -621,7 +633,10 @@ impl RunTimeline {
     /// succeeded: a beginning shares only a snapshot that exists.
     fn snapshot(&self, state: &mut State) -> Result<String, AppError> {
         let started = Instant::now();
-        let tree = self.store.snapshot()?;
+        let tree = match self.store.frozen(&frozen_key(&self.run_id)) {
+            Some(frozen) => self.store.snapshot_frozen(&frozen)?,
+            None => self.store.snapshot()?,
+        };
         state.snapshot_at = Some(started);
         Ok(tree)
     }

@@ -9,7 +9,9 @@
 //! folder of the view's and read by git there (`check-attr`, which runs
 //! nothing), with the person's global attributes file.
 
-use super::{bare_in, global_attributes, output_within, View, DEFAULT_OUTPUT_BYTES, GIT_LIMIT};
+use super::{
+    bare_in, global_attributes, output_within, Jail, View, DEFAULT_OUTPUT_BYTES, GIT_LIMIT,
+};
 
 /// What a commit holds at a name, every object on the way checked.
 #[derive(Debug, PartialEq, Eq)]
@@ -163,7 +165,7 @@ impl View {
                 std::fs::write(at.join(".gitattributes"), bytes)?;
             }
             let init = output_within(
-                bare_in(&git, &[]).args(["init", "-q", "--bare"]),
+                bare_in(&git, &[], Jail::none().writing(&scratch)).args(["init", "-q", "--bare"]),
                 None,
                 GIT_LIMIT,
                 DEFAULT_OUTPUT_BYTES,
@@ -187,6 +189,7 @@ impl View {
                     ("core.ignorecase", ignorecase),
                     ("core.attributesFile", &global),
                 ],
+                Jail::none().writing(&scratch),
             );
             command
                 .env_remove("GIT_ATTR_SOURCE")

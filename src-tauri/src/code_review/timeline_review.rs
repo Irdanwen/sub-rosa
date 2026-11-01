@@ -82,7 +82,12 @@ pub(super) fn changes(
     timeline: &Store,
     review: &Review,
 ) -> Result<(Vec<FileChange>, bool), AppError> {
-    let now = timeline.snapshot()?;
+    // With the run's frozen exclusions: a rule the agent wrote since the
+    // start never hides a change from the review.
+    let now = match timeline.frozen(&crate::code::timeline::frozen_key(&review.run_id)) {
+        Some(frozen) => timeline.snapshot_frozen(&frozen)?,
+        None => timeline.snapshot()?,
+    };
     let diff = timeline.diff(&review.base_tree, &now)?;
     let names: Vec<String> = diff.keys().cloned().collect();
     let old = timeline.entries(&review.base_tree, &names)?;
@@ -118,7 +123,12 @@ pub(super) fn changes(
 
 /// Whether `name` differs from the start now, with the tree of now.
 fn changed_now(timeline: &Store, review: &Review, name: &str) -> Result<String, AppError> {
-    let now = timeline.snapshot()?;
+    // With the run's frozen exclusions: a rule the agent wrote since the
+    // start never hides a change from the review.
+    let now = match timeline.frozen(&crate::code::timeline::frozen_key(&review.run_id)) {
+        Some(frozen) => timeline.snapshot_frozen(&frozen)?,
+        None => timeline.snapshot()?,
+    };
     if timeline.diff(&review.base_tree, &now)?.contains_key(name) {
         Ok(now)
     } else {

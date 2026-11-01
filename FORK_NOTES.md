@@ -3287,6 +3287,22 @@ version 1 continue sur ses copies.
 - Notice du panneau de verdict et commande `code_repository_notice`
   retirées ; exemption egress réduite à la ligne de pointeur LFS.
 
+### Douzième passe (2026-11-04)
+
+- **Git sous profil Seatbelt** (`repo_git_jail.rs`) : `base()` lance
+  `sandbox-exec -p <profil> <git réel>` (binaire trouvé par `git
+  --exec-path`) ; lecture du dossier, du magasin ou de la vue seulement,
+  écriture du magasin ou de la vue, pas de réseau ni de LaunchServices,
+  magasins de secrets refusés. +6,7 ms par commande (4,2 → 10,8 ms).
+- **Règles d'exclusion figées** (`shadow_frozen.rs`) : `Store::freeze` au
+  début d'un run et au bind du conseil, `snapshot_frozen` ensuite ;
+  conseil (`council/capture.rs`) : index propre depuis l'arbre du bind,
+  dépôts apparus nommés avec leurs fichiers, manifeste des ignorés,
+  fichiers à forme de secret seulement nommés.
+- git ≥ 2.42 exigé pour la capture ; `capture_failed` ; captures du
+  conseil gardées 14 jours et comptées dans le plafond (`maintain`).
+- `Found` (parcours confiné) porte la taille et l'inode.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

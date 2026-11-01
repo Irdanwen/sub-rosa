@@ -1764,3 +1764,77 @@ fn the_seed_holds_only_the_granted_subtree_and_has_a_ceiling() {
     assert!(seed_blobs(&capped).is_empty());
     assert!(capped.file_at(&tree, "main.rs").unwrap().is_some());
 }
+
+/// D2 (audit 12, `t5.sh`): the agent swaps a file of the folder for a link
+/// to a secret outside it, in a loop, while the store's `git add` hashes it
+/// (git checks with `lstat`, then opens without `O_NOFOLLOW`). Under the
+/// profile every git of the store runs in (`repo_git_jail`), git can open
+/// nothing outside the folder and the store: in 2,000 tries, the secret
+/// never enters the store.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_swapped_in_during_add_never_brings_a_secret_into_the_store() {
+    let bench = bench();
+    let secret = bench.root.parent().unwrap().join("secret.txt");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    // Longer than the 40-byte file it stands in for: git reads as many
+    // bytes as its `lstat` saw, and a shorter one fails the read.
+    std::fs::write(
+        &secret,
+        "SECRET-OUTSIDE-THE-FOLDER-0123456789abcdefghijklmnop\n",
+    )
+    .unwrap();
+    write(&bench.folder, "a.txt", b"x\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let (stop, folder, secret) = (stop.clone(), bench.folder.clone(), secret.clone());
+        std::thread::spawn(move || {
+            let (file, regular, link) =
+                (folder.join("a.txt"), folder.join(".r"), folder.join(".l"));
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = std::fs::write(&regular, "x".repeat(40));
+                let _ = std::fs::rename(&regular, &file);
+                let _ = std::fs::remove_file(&link);
+                let _ = std::os::unix::fs::symlink(&secret, &link);
+                let _ = std::fs::rename(&link, &file);
+            }
+        })
+    };
+    // As `t5.sh` does: no index kept between tries, so every `add` hashes
+    // the file again (with one kept, git trusts its stat data and does not
+    // reopen it).
+    for _ in 0..2000 {
+        let _ = std::fs::remove_file(store.dir().join("index"));
+        let _ = store.git_for_test(&["add", "-A", "--ignore-errors", "--", "."]);
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    swapper.join().unwrap();
+    let everything = store
+        .git_for_test(&["cat-file", "--batch-all-objects", "--batch"])
+        .unwrap_or_default();
+    assert!(
+        !everything.contains("SECRET-OUTSIDE-THE-FOLDER"),
+        "the secret reached the store"
+    );
+}
+
+/// D1 for the timeline: what a run's steps leave out is decided at step 0
+/// and frozen. A `.gitignore` the agent writes later (here one that ignores
+/// the file it then writes) hides nothing from the next step.
+#[test]
+fn a_rule_written_during_a_run_hides_nothing_from_its_steps() {
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let run = RunTimeline::start("run_frozen", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&bench.folder, ".gitignore", b"plan.txt\n");
+    write(&bench.folder, "plan.txt", b"what the agent wanted unseen\n");
+    end_call(&run, "c1").expect("a step");
+    let last = run.steps().last().unwrap().tree.clone();
+    assert_eq!(
+        store.file_at(&last, "plan.txt").unwrap().as_deref(),
+        Some(&b"what the agent wanted unseen\n"[..])
+    );
+}

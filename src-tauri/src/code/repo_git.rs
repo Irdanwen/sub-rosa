@@ -83,8 +83,8 @@ const SCRUBBED_ENV: &[&str] = &[
 
 /// A bare git with the scrubbed environment and `overrides` in the
 /// command's configuration scope (key and value apart, see the module).
-fn base(global: bool, overrides: &[(String, String)]) -> Command {
-    let mut command = Command::new("git");
+fn base(global: bool, overrides: &[(String, String)], jail: &Jail) -> Command {
+    let mut command = jail::git_program(jail);
     for name in SCRUBBED_ENV {
         command.env_remove(name);
     }
@@ -827,9 +827,12 @@ impl Timed for Command {
 /// driver its configuration (or the person's global one) defines switched
 /// off, `overrides` last. With [`View`], the one factory: no git the app
 /// runs outside the jail is built any other way.
+/// `jail` names what the command may read and write besides `git_dir`
+/// (`repo_git_jail`).
 #[must_use]
-pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)]) -> Command {
-    let mut listing = base(true, &[]);
+pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Command {
+    let jail = jail.writing(git_dir);
+    let mut listing = base(true, &[], &jail);
     listing.env("GIT_DIR", git_dir);
     let mut all = vec![("core.attributesFile".to_string(), null_device().to_string())];
     all.extend(
@@ -838,7 +841,7 @@ pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)]) -> Command {
             .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
     );
     all.extend(switched_off(drivers_listed(listing)));
-    let mut command = base(false, &all);
+    let mut command = base(false, &all, &jail);
     command
         .env("GIT_DIR", git_dir)
         .env("GIT_ATTR_SOURCE", EMPTY_TREE_SHA1);
@@ -1048,6 +1051,20 @@ impl View {
         self.head.as_deref()
     }
 
+    /// What git may touch in the view (`repo_git_jail`): it reads the
+    /// folder, the repository's working tree and the view, the borrowed
+    /// objects when they are borrowed, and writes the view only.
+    fn jail(&self) -> Jail {
+        let mut jail = Jail::none()
+            .reading(&self.folder)
+            .reading(&self.toplevel)
+            .writing(&self.dir);
+        if let Some(location) = &self.borrowed {
+            jail = jail.reading(location.common_dir.join("objects"));
+        }
+        jail
+    }
+
     /// Which of `names` (relative to the folder) go through a filter driver
     /// (Git LFS, for one) according to the commit `source` (the legacy
     /// review's base), as git itself says: `git check-attr --source`, which
@@ -1174,12 +1191,12 @@ impl View {
             // The person's own drivers: their global configuration is not
             // the agent's to write, and nothing here routes a file to them,
             // but they are switched off all the same.
-            let mut query = base(true, &[]);
+            let mut query = base(true, &[], &self.jail());
             query.env("GIT_DIR", &self.dir);
             overrides.extend(switched_off(drivers_listed(query)));
         }
         overrides.extend(extra.iter().cloned());
-        let mut command = base(self.global, &overrides);
+        let mut command = base(self.global, &overrides, &self.jail());
         command
             .env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", &self.toplevel)
@@ -1215,15 +1232,10 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-/// Whether this git reads attributes from a commit (`check-attr --source`,
-/// git 2.40 or later), asked once.
-fn attributes_from_a_commit() -> bool {
-    #[cfg(test)]
-    if GIT_TOO_OLD.with(std::cell::Cell::get) {
-        return false;
-    }
-    static SUPPORTED: LazyLock<bool> = LazyLock::new(|| {
-        let version = base(false, &[])
+/// Git's version (major, minor), asked once.
+fn git_version() -> (u32, u32) {
+    static VERSION: LazyLock<(u32, u32)> = LazyLock::new(|| {
+        let version = base(false, &[], &Jail::none())
             .arg("--version")
             .output_timed()
             .ok()
@@ -1237,9 +1249,35 @@ fn attributes_from_a_commit() -> bool {
             .take(2)
             .filter_map(|part| part.parse().ok())
             .collect();
-        matches!(numbers.as_slice(), [major, minor] if (*major, *minor) >= (2, 40))
+        match numbers.as_slice() {
+            [major, minor] => (*major, *minor),
+            _ => (0, 0),
+        }
     });
-    *SUPPORTED
+    *VERSION
+}
+
+/// Whether this git reads attributes from a commit (`check-attr --source`,
+/// git 2.40 or later).
+fn attributes_from_a_commit() -> bool {
+    #[cfg(test)]
+    if GIT_TOO_OLD.with(std::cell::Cell::get) {
+        return false;
+    }
+    git_version() >= (2, 40)
+}
+
+/// Whether this git reads attributes from a given tree instead of the
+/// working tree (`GIT_ATTR_SOURCE`, git 2.42 or later): the store and the
+/// views rely on it so that no `.gitattributes` the agent writes changes
+/// what is recorded. Below it, the council does not capture (it says why).
+#[must_use]
+pub fn attribute_source_supported() -> bool {
+    #[cfg(test)]
+    if GIT_TOO_OLD.with(std::cell::Cell::get) {
+        return false;
+    }
+    git_version() >= (2, 42)
 }
 
 // A test pretends git is older than 2.40 on its own thread.
@@ -1309,7 +1347,14 @@ fn global_file(
     default_name: &str,
 ) -> Option<String> {
     const MAX_BYTES: u64 = 1024 * 1024;
-    let mut query = base(true, &[]);
+    let mut jail = Jail::none();
+    if let Some(config) = global_config {
+        jail = jail.reading(config);
+    }
+    if let Some(xdg) = xdg {
+        jail = jail.reading(xdg);
+    }
+    let mut query = base(true, &[], &jail);
     if let Some(config) = global_config {
         query.env("GIT_CONFIG_GLOBAL", config);
     }
@@ -1415,6 +1460,10 @@ pub(crate) fn plant_worktree_trap(base: &Path) -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 #[path = "repo_git_layout_tests.rs"]
 mod layout_tests;
+
+#[path = "repo_git_jail.rs"]
+mod jail;
+pub use jail::Jail;
 
 #[path = "repo_git_verified.rs"]
 mod verified;

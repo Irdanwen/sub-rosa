@@ -780,3 +780,93 @@ never writes a byte.
   line (`version https://git-lfs.github.com/spec/v1`), not its host.
 - **F6.** The BOM-normalised attributes tree of the tenth pass is gone: it
   served the list only, and the decision now reads checked blobs.
+
+## Addendum 2026-11-04: git under its own profile; what a capture leaves out is decided once
+
+**Git under its own Seatbelt profile.** The store's `git add`, run outside
+the jail, checks a file with `lstat` and then opens it without `O_NOFOLLOW`.
+A link swapped in between the two is followed, so a file outside the folder
+was read into the store. The agent can make that swap in a loop: measured,
+the 363rd `add` read the outside file. From the store, its content reached
+the council's evidence or a rewind.
+
+No check the app makes before git starts can close a race inside git. The
+kernel can. Every git the app runs on the folder, the store or a view
+(`repo_git::base`, through `bare_in` and `View`) now runs under
+`sandbox-exec`, with a profile made for that command (`repo_git_jail.rs`):
+
+- **Reads:** file contents only from the paths the command names (the
+  granted folder and its repository's top, the store, the view), git's own
+  installation, the system, and git's configuration.
+- **Writes:** only the store or the view.
+- **Denied:** the network, Launch Services, and the credential stores of the
+  runtime's profile by name.
+
+A link swapped in during the race now points at something git cannot open,
+and the file is left out. Test: 2,000 `add` against a swapping thread; the
+secret never enters the store.
+
+The cost is measured per command, over 200 runs:
+
+| How git is run | Per command |
+|---|---|
+| Without a profile | 4.2 ms |
+| Under the profile, with git's real binary (`git --exec-path`) | 10.8 ms (+6.7 ms) |
+| Under the profile, through Apple's `xcrun` shim (`/usr/bin/git`) | 555 ms |
+
+The app therefore resolves git's real binary once, and uses it.
+
+On Windows and Linux there is no Seatbelt. Git runs as before, and only the
+app's own checks remain: no link at any level under `.git`, files read
+through descriptors, objects hashed again. The race in git's `add` stays
+open there.
+
+**What a capture leaves out is decided once, and frozen.** A snapshot leaves
+out what the repository ignores, and those rules are files the agent writes:
+a `.gitignore` in any folder, the repository's `info/exclude`. A `.gitignore`
+saying `*` hides its own folder. Read again at each snapshot, those rules
+let the agent hide a change from a later capture. So:
+
+- **The list is fixed when the base is taken** (a run's step 0, a council's
+  bind). It holds the paths ignored at that moment (`Store::freeze`, kept in
+  the store under `frozen/`). A later snapshot (`snapshot_frozen`) records
+  anything ignored since, whatever rule ignores it. The app's own exclusions
+  remain: the rebuilt folders, untracked files over 10 MB, and nested
+  repositories. This holds for the timeline's steps and the code review too,
+  not only for the council.
+- **At the bind**, the council also keeps the nested repositories, found from
+  their `.git` entry, and a manifest of what was left out: path, size,
+  modification time and inode, at most 20,000 entries, rebuilt folders
+  skipped. At the verdict, the bind's tree is read into an index of its own,
+  and the folder is snapshotted with the frozen list.
+- **A repository that appeared since is never dropped in silence.** It is
+  found by a walk through descriptors, and the evidence names it with its
+  files: name, size, `sha256`, and whether each differs from the bind. The
+  listing stops at 200 files and 64 MiB read.
+- **A file left out at the bind** is named when it changed, never shown.
+- **A file shaped like a secret is never shown:** environment files, keys and
+  certificates, credentials, and dotfiles except a short list of known
+  configuration. The evidence names it among the changed files
+  (`council::capture::shaped_like_a_secret`).
+
+The seats' provenance sentence says exactly that.
+
+**Git 2.42.** `GIT_ATTR_SOURCE`, which keeps the store and the views from
+reading the agent's `.gitattributes`, arrived in git 2.42; `check-attr
+--source` arrived in 2.40. Below 2.42 the council makes no capture. The
+sitting records why (`uncaptured:` and the reason), and the verdict says so.
+
+F2 of the 2026-11-03 addendum is corrected: the council does not use
+`check-attr`, but it does need 2.42.
+
+**A capture that fails at the verdict** has its own kind (`capture_failed`)
+and its reason, and the agent's reply is judged instead, with that reason in
+front of it. No criterion can be satisfied without folder evidence.
+
+**A sitting's capture is kept for fourteen days**
+(`maintain::COUNCIL_RETENTION`) and counts in the stores' 2 GiB ceiling:
+
+- past the retention, the next maintenance pass removes its pin, frozen list
+  and record;
+- over the ceiling, once no run can go, the oldest sitting goes;
+- the frozen list of a pruned run goes with its steps.

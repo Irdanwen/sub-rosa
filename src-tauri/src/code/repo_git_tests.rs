@@ -286,7 +286,7 @@ fn an_unreadable_git_entry_fails_closed() {
         .unwrap();
     assert!(plain.status.success(), "the probe proves nothing");
     let probe = output(
-        super::base(false, &[])
+        super::base(false, &[], &Jail::none())
             .arg("-C")
             .arg(&real)
             .args(["rev-parse", "--is-inside-work-tree"]),
