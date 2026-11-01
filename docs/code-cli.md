@@ -119,6 +119,54 @@ A real run, abridged (the `schema`, `run_id` and `at` of each line left out):
 {"seq":47,"type":"run.finished","status":"completed","cost_usd":0.006402,"turns":1}
 ```
 
+## Steps and rewind
+
+A build run keeps a step timeline (ADR-0124). Each tool call that changed the
+folder is a `step.recorded` line right after its `tool.completed`; what changed
+between calls is a step too, attributed to a background process the run
+started (`"attribution":"background"`) or to the person (`"hand"`). A step
+whose files a rewind keeps unless asked lists them in `uncertain`, and says
+why in `uncertain_because` (a path its snapshot could not record, or one an
+earlier snapshot missed and this step recorded late, `caught_up`). A
+`patch`'s `tool.completed` carries the replacement strategy the runtime used
+(`detail.edit.strategy`). From a real run (abridged):
+
+```json
+{"seq":33,"type":"tool.completed","call_id":"write_file:0","name":"write_file","kind":"edit","ok":true,"detail":{"path":"notes/todo.md","edit":{"added":1,"removed":0}}}
+{"seq":34,"type":"step.recorded","step_id":"step-1","call_id":"write_file:0","files":["notes/todo.md"],"attribution":"tool"}
+{"seq":39,"type":"tool.completed","call_id":"patch:0","name":"patch","kind":"edit","ok":true,"detail":{"path":"app.py","edit":{"strategy":"exact","added":1,"removed":1}}}
+{"seq":40,"type":"step.recorded","step_id":"step-2","call_id":"patch:0","files":["app.py"],"attribution":"tool"}
+{"seq":46,"type":"step.recorded","step_id":"step-3","call_id":"terminal:0","files":["out.txt"],"attribution":"tool"}
+```
+
+```sh
+subrosa-code steps <run_id>               # one JSON line per step, step 0 first
+subrosa-code rewind <run_id> --step 0     # the folder as the run found it
+subrosa-code rewind <run_id> --step 0 --include-uncertain
+```
+
+`rewind` puts back every file the timeline followed as that step had it
+(removing what was created since, a shell's output included). A file changed
+by hand since the step keeps the person's last version (put back if a call
+changed it after them); so does an uncertain change (one made while a
+background process of the run lived, or one a call may not have made), unless
+`--include-uncertain` is given. It prints what it did (`restored`, `removed`,
+`keptByHand`, `keptUncertain`, `refused`, `gone`) and records the return as a
+step of its own, so `rewind --step <that step>` undoes it. A link is removed
+or replaced, never followed. It refuses to run while a run holds the data
+folder, and while another process (the app's Code mode) follows the run's
+folder: each followed folder is locked (`<data>/code-timeline/<hash>/live.lock`)
+for as long as a run records it. The steps live in the app's database under
+the data folder (`code_runs`, `code_run_steps`) and their trees in
+`<data>/code-timeline/` (a shadow git store per folder: the person's
+repository is only read, lent per command and running none of the programs
+its configuration names; a blob it lent that a step needs is copied in).
+Ignored files (the repository's rules and the person's global ignore file)
+and untracked files over 10 MiB are outside the timeline. All the stores
+together stay under 2 GiB: the app and the CLI each run a maintenance pass
+when a run starts and ends, which drops the oldest runs' steps first and
+never those of a run a process follows.
+
 ## Where things are
 
 Under `<data>/code-cli/`. Everything there is outside the agent's write jail
@@ -134,6 +182,9 @@ roots:
   folders (`cache/cargo-target/<folder>-<hash>`, so `./target` stays
   untouched), and `lsp/subrosa/` the language servers preinstalled in the
   background at each start (`logs/lsp-preinstall.log`). See ADR-0125.
+  Its `subrosa-code/` holds, for an instant at each start, the coordinates
+  of the code service for that runtime (owner only): the plugin reads the
+  file when it loads and deletes it (ADR-0124 addendum).
 - `code-toolchain/typescript-lsp`: the TypeScript language-server launcher
   Hermes runs (outside the jail's write roots).
 - `hermes-sandbox.sb`: the Seatbelt profile of the last run.
@@ -164,7 +215,7 @@ bench result can be traced to the prompt that produced it.
 ## What it does not do yet
 
 - It runs Hermes only; Claude Code and opencode come with the ACP adapter (P4).
-- No `step.recorded`: the step timeline is P1.
+- No rewind of the conversation: `rewind` returns the folder only (C2.3).
 - No question goes to a person: the `clarify` toolset is off, sudo and secret
   requests are denied, and a flagged command follows `--approvals`.
 - No subagents: the `delegation` toolset is off. A delegated task can outlive

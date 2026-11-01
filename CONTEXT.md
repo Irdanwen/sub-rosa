@@ -1608,9 +1608,10 @@ note leaving the app), "attachment".
 
 **Code mode** — a desktop chat with a working folder whose file changes are
 reviewed: turned on from the session bar, it records where the folder
-starts (git's commit plus a copy of files already changed, or a copy of the
-folder), and the **change review** lists every file changed since, each
-one kept or reverted (ADR-0090). Not the study **review**.
+starts (step 0 of a run's **timeline** since ADR-0124; before, git's commit
+plus a copy of files already changed, or a copy of the folder), and the
+**change review** lists every file changed since, each one kept or reverted
+(ADR-0090). Not the study **review**.
 _Avoid:_ "coding agent", "IDE mode".
 
 **Keep / revert (a change)** — keeping makes a changed file's current state
@@ -1629,6 +1630,38 @@ Code or opencode (installed by the person). Not the model.
 **Run budget** — a run's ceiling in dollars, counted from what Carpe Diem
 metered on its completions, earlier invocations included. The run stops
 cleanly once it is reached, over it by one completion at most.
+
+**Step** — what one tool call that may modify the folder changed, kept in
+the run's **timeline** and reversible; also what changed between two calls,
+attributed to a background process an earlier call started or to the person
+(**by hand**), and a **rewind**. Step 0 is the folder when the run started.
+_Avoid:_ "snapshot" or "checkpoint" in copy (the snapshot is how a step is
+taken, not what the person sees).
+
+**Timeline** (of a run) — the run's steps in order, each a tree of the whole
+folder in a shadow git store under the app's data folder, never in the
+person's repository (ADR-0124). Not Hermes' own checkpoints, which stay off.
+
+**By hand** — a change made outside every tool call while no background
+process of the run was alive, typically in the person's own editor. A rewind
+never undoes it: the person's last version of the file stays, or comes back
+when a call changed the file after them.
+
+**Uncertain change** — a change the timeline cannot pin on one call for
+sure: written while a background process of the run lived (the person's
+editor or the process), a file a `patch` or `write_file` changed without
+naming it, a file a call that lasted more than 30 seconds changed without
+naming it, a guess between parallel calls, or a change reported by the end
+of a call whose beginning never reached the app. A rewind keeps it like a
+change by hand unless the person confirms it should be undone too.
+_Avoid:_ "background change" for all of them (only the first is).
+
+**Rewind** — returning the folder to a step: every file the timeline followed
+goes back to that step's content, or away if the step did not have it,
+except the files changed by hand since and, unless asked, the uncertain
+changes. A rewind is a step too.
+_Avoid:_ "restore" in copy for the whole folder (the review's "revert" is one
+file).
 
 **Code event** — one line of what a run did (`CodeEvent`: `tool.completed`,
 `terminal.output`, `usage`, …), the same whatever the engine; each engine

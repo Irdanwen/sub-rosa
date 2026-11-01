@@ -245,10 +245,10 @@ pub fn parse_inline(text: &str) -> Vec<Inline> {
             let next = chars.get(i + 1).copied();
             let opens = !italic
                 && next.is_some_and(|n| !n.is_whitespace())
-                && (c == '*' || prev.map_or(true, |p| !p.is_alphanumeric()));
+                && (c == '*' || prev.is_none_or(|p| !p.is_alphanumeric()));
             let closes = italic
                 && prev.is_some_and(|p| !p.is_whitespace())
-                && (c == '*' || next.map_or(true, |n| !n.is_alphanumeric()));
+                && (c == '*' || next.is_none_or(|n| !n.is_alphanumeric()));
             if opens || closes {
                 push(&mut out, &mut current, bold, italic);
                 italic = !italic;

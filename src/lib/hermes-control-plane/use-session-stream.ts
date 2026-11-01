@@ -14,6 +14,7 @@
  *   socket. What a surface does when a turn ends is its own: it passes
  *   callbacks.
  */
+import { codeTurnEnded } from "../code-mode";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dispatchAgentSessionStatus, repeatsLastAgentSessionStatus } from "../agent-events";
 import {
@@ -362,6 +363,8 @@ export function useSessionStream({
             unconsumedSteers.map((entry) => entry.text).join("\n"),
           );
         }
+        // Code mode's step timeline: a call left open by this turn ends.
+        codeTurnEnded(storedSessionId);
         turnCallbacksRef.current.onTurnEnded?.(storedSessionId);
       }
     });

@@ -35,6 +35,13 @@
   color: var(--foreground);
 }
 
+/* Said while Code mode's first step of a large folder is being taken. */
+.composer-mode-note {
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
 /* --accent is the theme's quiet hover surface, not a colour: a chosen state
  * takes the brand's ink and tint, which read in both themes. */
 .composer-mode[aria-pressed="true"],

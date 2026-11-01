@@ -17,6 +17,13 @@
 //! - **Elsewhere**, the start is a copy of the folder's files (rebuilt folders
 //!   like `node_modules` skipped, 20 000 files at most).
 //!
+//! Since 2026-10-24 (ADR-0090 addendum, ADR-0124) a new start is the step 0
+//! of a code run on the step timeline (`crate::code::timeline`): one tree of
+//! the whole folder in a shadow git store, with no file copied and no limit
+//! on the folder's size. The commands, the keep and the revert stay as they
+//! were; a review recorded before (`review.json` version 1) keeps working on
+//! its copies until Code mode is turned off.
+//!
 //! Reverting is the dangerous half, so it is narrow: only a file listed as
 //! changed at the moment of the revert, named by a plain relative path, in
 //! the folder (a link that leads out is refused), restored from a copy taken
@@ -35,6 +42,9 @@ use crate::domain::types::AppError;
 mod review;
 #[cfg(test)]
 mod tests;
+mod timeline_review;
+#[cfg(test)]
+mod timeline_tests;
 mod tree;
 
 pub use review::{ChangeStatus, FileChange};
@@ -47,6 +57,11 @@ pub struct CodeReviewRequest {
     pub folder: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// The chat is about to send a message in Code mode: follow its run
+    /// (a status read for display never does, so a chat merely opened costs
+    /// no watcher).
+    #[serde(default)]
+    pub follow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -57,6 +72,10 @@ pub struct CodeReviewStatus {
     /// `git` or `snapshot`.
     pub base: Option<&'static str>,
     pub started_at: Option<String>,
+    /// Why the folder's repository is not read, when one is there and the
+    /// app refused it (`repo_git::Refusal::code`): the review then compares
+    /// with a copy of the folder, and says so.
+    pub repository_notice: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +85,16 @@ pub struct CodeReviewChanges {
     pub changes: Vec<FileChange>,
     /// The list was cut (too many files changed, or too many to walk).
     pub truncated: bool,
+    /// The attributes files differ from the base commit (the review says
+    /// so: which files are filtered is read from that commit only).
+    pub attributes_changed: bool,
+    /// What the snapshot of the folder now could not record, named.
+    pub left_out: Vec<crate::code::timeline::LeftOut>,
+    /// The person's global git configuration could not be read in full:
+    /// files they ignore everywhere may be listed.
+    pub global_config_unread: bool,
+    /// Repositories nested in the folder: nothing inside them is compared.
+    pub nested_repositories: Vec<String>,
 }
 
 const INACTIVE: CodeReviewStatus = CodeReviewStatus {
@@ -73,17 +102,96 @@ const INACTIVE: CodeReviewStatus = CodeReviewStatus {
     folder: None,
     base: None,
     started_at: None,
+    repository_notice: None,
 };
 
-fn status_of(review: &review::Review) -> CodeReviewStatus {
+/// A review as recorded: on copies (version 1) or on the timeline.
+enum Record {
+    Legacy(review::Review),
+    Timeline(timeline_review::Review),
+}
+
+fn status_of(record: &Record) -> CodeReviewStatus {
+    let (folder, base, started_at) = match record {
+        Record::Legacy(review) => (
+            &review.folder,
+            match review.base {
+                review::Base::Git { .. } => "git",
+                review::Base::Snapshot => "snapshot",
+            },
+            &review.started_at,
+        ),
+        Record::Timeline(review) => (
+            &review.folder,
+            if review.in_repository {
+                "git"
+            } else {
+                "snapshot"
+            },
+            &review.started_at,
+        ),
+    };
     CodeReviewStatus {
         active: true,
-        folder: Some(review.folder.to_string_lossy().into_owned()),
-        base: Some(match review.base {
-            review::Base::Git { .. } => "git",
-            review::Base::Snapshot => "snapshot",
-        }),
-        started_at: Some(review.started_at.clone()),
+        folder: Some(folder.to_string_lossy().into_owned()),
+        base: Some(base),
+        started_at: Some(started_at.clone()),
+        repository_notice: crate::code::repo_git::refusal(folder)
+            .map(crate::code::repo_git::Refusal::code),
+    }
+}
+
+fn folder_of(record: &Record) -> &std::path::Path {
+    match record {
+        Record::Legacy(review) => &review.folder,
+        Record::Timeline(review) => &review.folder,
+    }
+}
+
+fn load_record(store: &std::path::Path) -> Result<Option<Record>, AppError> {
+    let bytes = match std::fs::read(store.join("review.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(AppError::new("code_review_failed", error.to_string())),
+    };
+    let version = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
+    if version == Some(u64::from(timeline_review::VERSION)) {
+        return serde_json::from_slice(&bytes)
+            .map(|review| Some(Record::Timeline(review)))
+            .map_err(|error| AppError::new("code_review_failed", error.to_string()));
+    }
+    review::load(store).map(|review| review.map(Record::Legacy))
+}
+
+/// The timeline's store of a review's folder.
+async fn timeline_store(
+    app: &AppHandle,
+    folder: &std::path::Path,
+) -> Result<crate::code::timeline::Store, AppError> {
+    let root = crate::code::timeline::store_root(
+        &crate::app_paths::app_data_dir(app)
+            .map_err(|error| AppError::new("code_review_failed", error.to_string()))?,
+    );
+    let folder = folder.to_path_buf();
+    blocking(move || crate::code::timeline::Store::open(&root, &folder)).await
+}
+
+/// A timeline review's run, followed by the code service again: after a
+/// restart, or after the app let it go for being idle, the chat's next
+/// message in Code mode brings it back.
+async fn follow(app: &AppHandle, review: &timeline_review::Review) {
+    if let Err(error) = crate::code::commands::ensure_live(
+        app,
+        &review.session_id,
+        &review.run_id,
+        &review.folder,
+        &review.base_tree,
+    )
+    .await
+    {
+        tracing::warn!(code = %error.code, "Code mode's run is not followed");
     }
 }
 
@@ -116,10 +224,10 @@ async fn blocking<T: Send + 'static>(
 
 /// The folder still passes the working-folder gate (it may have been moved,
 /// or replaced by a link, since the mode started).
-fn revalidate(app: &AppHandle, review: &review::Review) -> Result<(), AppError> {
+fn revalidate(app: &AppHandle, folder: &std::path::Path) -> Result<(), AppError> {
     let validated =
-        crate::hermes_working_dir::validate_working_dir(app, &review.folder.to_string_lossy())?;
-    if validated.path != review.folder {
+        crate::hermes_working_dir::validate_working_dir(app, &folder.to_string_lossy())?;
+    if validated.path != folder {
         return Err(AppError::new(
             "code_review_folder_moved",
             "The working folder has moved since Code mode started. Turn Code mode off and on again.",
@@ -136,8 +244,46 @@ pub async fn code_review_start(
     let store = store(&app, &request.session_id)?;
     let folder = request.folder.unwrap_or_default();
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &folder)?;
-    let review = blocking(move || review::start(&store, &validated.path)).await?;
-    Ok(status_of(&review))
+    let session_id = request.session_id.trim().to_string();
+    let existing = {
+        let store = store.clone();
+        blocking(move || load_record(&store)).await?
+    };
+    if let Some(record) = existing {
+        // Starting again on the same folder keeps the review as it is.
+        if folder_of(&record) == validated.path {
+            if let Record::Timeline(review) = &record {
+                follow(&app, review).await;
+            }
+            return Ok(status_of(&record));
+        }
+        stop_record(&app, &store, &session_id, record).await?;
+    }
+    let (run, base) =
+        crate::code::commands::start_app_run(&app, &session_id, &validated.path).await?;
+    let timeline = run.store().clone();
+    let run_id = run.run_id.clone();
+    let review =
+        blocking(move || timeline_review::begin(&store, &timeline, &session_id, &run_id, &base))
+            .await?;
+    Ok(status_of(&Record::Timeline(review)))
+}
+
+async fn stop_record(
+    app: &AppHandle,
+    store: &std::path::Path,
+    session_id: &str,
+    record: Record,
+) -> Result<(), AppError> {
+    let store = store.to_path_buf();
+    match record {
+        Record::Legacy(_) => blocking(move || review::stop(&store)).await,
+        Record::Timeline(review) => {
+            crate::code::commands::stop_app_run(app, session_id, Some(&review.run_id)).await;
+            let timeline = timeline_store(app, &review.folder).await.ok();
+            blocking(move || timeline_review::stop(&store, timeline.as_ref(), &review)).await
+        }
+    }
 }
 
 #[tauri::command]
@@ -146,8 +292,11 @@ pub async fn code_review_status(
     request: CodeReviewRequest,
 ) -> Result<CodeReviewStatus, AppError> {
     let store = store(&app, &request.session_id)?;
-    let review = blocking(move || review::load(&store)).await?;
-    Ok(review.as_ref().map_or(INACTIVE, status_of))
+    let record = blocking(move || load_record(&store)).await?;
+    if let (true, Some(Record::Timeline(review))) = (request.follow, &record) {
+        follow(&app, review).await;
+    }
+    Ok(record.as_ref().map_or(INACTIVE, status_of))
 }
 
 #[tauri::command]
@@ -158,48 +307,100 @@ pub async fn code_review_changes(
     let store = store(&app, &request.session_id)?;
     let loaded = {
         let store = store.clone();
-        blocking(move || review::load(&store)).await?
+        blocking(move || load_record(&store)).await?
     };
-    let Some(review) = loaded else {
+    let Some(record) = loaded else {
         return Ok(CodeReviewChanges {
             status: INACTIVE,
             changes: Vec::new(),
             truncated: false,
+            attributes_changed: false,
+            left_out: Vec::new(),
+            global_config_unread: false,
+            nested_repositories: Vec::new(),
         });
     };
-    let status = status_of(&review);
-    let (changes, truncated) = blocking(move || review::changes(&store, &review)).await?;
+    let status = status_of(&record);
+    // The timeline's review compares the folder's own bytes: no attribute
+    // decides anything there.
+    let (changes, truncated, attributes_changed, left_out, nested_repositories) = match record {
+        Record::Legacy(review) => {
+            let (changes, cut, attributes) =
+                blocking(move || review::changes_and_notice(&store, &review)).await?;
+            (changes, cut, attributes, Vec::new(), Vec::new())
+        }
+        Record::Timeline(review) => {
+            let timeline = timeline_store(&app, &review.folder).await?;
+            let listed = blocking(move || timeline_review::changes(&timeline, &review)).await?;
+            (
+                listed.changes,
+                listed.cut,
+                false,
+                listed.left_out,
+                listed.nested,
+            )
+        }
+    };
+    let global_config_unread = !blocking(|| Ok(crate::code::repo_git::global_problems()))
+        .await?
+        .is_empty();
     Ok(CodeReviewChanges {
         status,
         changes,
         truncated,
+        attributes_changed,
+        left_out,
+        global_config_unread,
+        nested_repositories,
     })
+}
+
+#[derive(Clone, Copy)]
+enum Act {
+    Keep,
+    Revert,
 }
 
 async fn with_review(
     app: &AppHandle,
     request: CodeReviewRequest,
-    act: fn(&std::path::Path, &mut review::Review, &str) -> Result<(), AppError>,
+    act: Act,
 ) -> Result<(), AppError> {
     let store = store(app, &request.session_id)?;
     let path = request.path.unwrap_or_default();
     let loaded = {
         let store = store.clone();
-        blocking(move || review::load(&store)).await?
+        blocking(move || load_record(&store)).await?
     };
-    let Some(mut review) = loaded else {
+    let Some(record) = loaded else {
         return Err(AppError::new(
             "code_review_inactive",
             "Code mode is off for this chat.",
         ));
     };
-    revalidate(app, &review)?;
-    blocking(move || act(&store, &mut review, &path)).await
+    revalidate(app, folder_of(&record))?;
+    match record {
+        Record::Legacy(mut review) => {
+            blocking(move || match act {
+                Act::Keep => review::keep(&store, &mut review, &path),
+                Act::Revert => review::revert(&store, &review, &path),
+            })
+            .await
+        }
+        Record::Timeline(mut review) => {
+            let timeline = timeline_store(app, &review.folder).await?;
+            blocking(move || match act {
+                Act::Keep => timeline_review::keep(&store, &timeline, &mut review, &path),
+                Act::Revert => timeline_review::revert(&timeline, &review, &path),
+            })
+            .await
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn code_review_keep(app: AppHandle, request: CodeReviewRequest) -> Result<(), AppError> {
-    with_review(&app, request, review::keep).await
+    with_review(&app, request, Act::Keep).await
 }
 
 #[tauri::command]
@@ -207,14 +408,18 @@ pub async fn code_review_revert(
     app: AppHandle,
     request: CodeReviewRequest,
 ) -> Result<(), AppError> {
-    with_review(&app, request, |store, review, path| {
-        review::revert(store, review, path)
-    })
-    .await
+    with_review(&app, request, Act::Revert).await
 }
 
 #[tauri::command]
 pub async fn code_review_stop(app: AppHandle, request: CodeReviewRequest) -> Result<(), AppError> {
     let store = store(&app, &request.session_id)?;
-    blocking(move || review::stop(&store)).await
+    let loaded = {
+        let store = store.clone();
+        blocking(move || load_record(&store)).await?
+    };
+    match loaded {
+        Some(record) => stop_record(&app, &store, request.session_id.trim(), record).await,
+        None => blocking(move || review::stop(&store)).await,
+    }
 }

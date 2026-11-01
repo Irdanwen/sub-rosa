@@ -1,0 +1,15 @@
+# Files of the pinned Hermes runtime (NousResearch/hermes-agent, MIT, see LICENSE)
+# at commit 3ef6bbd201263d354fd83ec55b3c306ded2eb72a, copied unchanged so the
+# code timeline's gate tests (tests/code_timeline.rs) run where the runtime is
+# not installed (CI). One line per file: sha256, two spaces, path. The test
+# checks these against the installed runtime whenever one is present.
+15303e745e89755b85b25030edd056bb818a8baaf44ffe28575a3b3a33be76d9  agent/file_safety.py
+1bdb490cfe3c7b98073c4efcc65d30282a3c6c5bbf646dfe896255f24eb5ed01  hermes_cli/_subprocess_compat.py
+dacf56fbaf53871057044131922ba0040ce144d10c0ac19c843e091e2f4547b5  hermes_constants.py
+0a814a2aad3162bbd926b0e47a499f43b4b1013c1b926076b2aa2cb31279e92a  tools/binary_extensions.py
+3176876d179a8a65860006e48af8f774b938070d6b83192a77da1a9a3b9c5681  tools/environments/base.py
+92384375cea9f015bbdd9dc020e637c1498511e1a69d0b19104463b664d716ec  tools/environments/local.py
+bfd5d5265997ae330dc5bd470aa39568a4a7c36337c702495ff496cead553e84  tools/file_operations.py
+e08f9e22fa4c41b152754280ebeee3c234ef38ec60a881258d3608b5b820d96c  tools/fuzzy_match.py
+32baefbf01cf4e33ecf7d3659c79dbb57f57da9f1434b79179a78657d0817db8  tools/interrupt.py
+f506bb0b0c1c1571f1114999bedcef37e966eb9b1c2dd9ec3892f2a8ba89a335  tools/patch_parser.py

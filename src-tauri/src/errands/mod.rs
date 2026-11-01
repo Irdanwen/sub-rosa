@@ -218,7 +218,7 @@ pub async fn request(
     if !named(device_id).is_some_and(|device| {
         device
             .get("revoked_at")
-            .map_or(true, serde_json::Value::is_null)
+            .is_none_or(serde_json::Value::is_null)
     }) {
         return Err(error("errand_unknown_device"));
     }

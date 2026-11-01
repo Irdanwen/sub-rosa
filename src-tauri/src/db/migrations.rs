@@ -673,6 +673,18 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         include_str!("../../migrations/081_studio_workflow_versions.sql"),
     )
     .await?;
+    replay(
+        _pool,
+        "082_code_runs.sql",
+        include_str!("../../migrations/082_code_runs.sql"),
+    )
+    .await?;
+    replay(
+        _pool,
+        "083_code_run_steps.sql",
+        include_str!("../../migrations/083_code_run_steps.sql"),
+    )
+    .await?;
     let named = crate::connectors::assign_object_ids(_pool).await?;
     crate::account::sync::install(_pool).await?;
     // A connector that predates its object id never reached the service:

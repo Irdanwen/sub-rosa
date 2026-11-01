@@ -42,6 +42,9 @@ fn platform_specific(name: &str) -> bool {
         "council::",
         // Code mode reviews a working folder the desktop agent edits (ADR-0090).
         "code_review::",
+        // The step timeline of a code run: a shadow git store and a runtime
+        // only the desktop runs (ADR-0124).
+        "code::commands::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",
         // A browser extension reaches the desktop app through native

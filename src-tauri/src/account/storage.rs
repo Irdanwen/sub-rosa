@@ -111,10 +111,10 @@ pub(super) fn format_blockers(devices: &[Value]) -> Vec<String> {
         .iter()
         .filter(|d| d["kind"].as_str() != Some("browser") && d["revoked_at"].is_null())
         .filter(|d| {
-            !d["app_version"]
+            d["app_version"]
                 .as_str()
                 .and_then(parse_version)
-                .is_some_and(|v| v >= FORMAT_V2_SINCE)
+                .is_none_or(|v| v < FORMAT_V2_SINCE)
         })
         .map(|d| d["name"].as_str().unwrap_or_default().to_string())
         .collect()
@@ -732,7 +732,7 @@ pub(super) async fn sending(pool: &SqlitePool, kind: &str) -> Result<bool, AppEr
     ))
     .fetch_optional(pool)
     .await?
-    .map_or(true, |r| r.get::<i64, _>("on_") == 1))
+    .is_none_or(|r| r.get::<i64, _>("on_") == 1))
 }
 
 #[cfg(test)]

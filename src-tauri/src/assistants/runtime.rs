@@ -78,7 +78,7 @@ pub fn vision_model_for(
     models
         .iter()
         .filter(|entry| entry.media_type == "text" && !entry.offline && reads_images(entry))
-        .filter(|entry| privacy.map_or(true, |wanted| entry.privacy.as_deref() == Some(wanted)))
+        .filter(|entry| privacy.is_none_or(|wanted| entry.privacy.as_deref() == Some(wanted)))
         .min_by(|a, b| a.name.cmp(&b.name))
         .map(|entry| entry.id.clone())
 }

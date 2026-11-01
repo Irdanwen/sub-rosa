@@ -6,7 +6,7 @@ description = "Sub Rosa"
 authors = ["Open Software Network"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.80.0"
+rust-version = "1.95"
 # Two binaries since the headless code CLI; `cargo run` means the app.
 default-run = "os-june"
 
@@ -108,6 +108,10 @@ semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
+# SHA-1, to check a git object of the person's repository against its name
+# before the legacy review writes it back (git does not on reading). Already
+# in the tree through `uuid`.
+sha1_smol = "1.0"
 # The protected mode PIN (ADR-0084): scrypt hashes it, subtle compares in
 # constant time. Both are already in the lockfile through `age`, so no new
 # crate is fetched; scrypt's password-hash front end stays off.
@@ -145,6 +149,7 @@ urlencoding = "2"
 # lockfile through reqwest, so no new crate is fetched.
 url = "2"
 uuid = { version = "1.11", features = ["serde", "v4", "v5", "v7"] }
+unicode-normalization = "0.1.25"
 zeroize = { version = "1", features = ["derive"] }
 tauri-plugin-clipboard-manager = "2.3.2"
 tauri-plugin-haptics = "2.3.2"
@@ -163,6 +168,10 @@ tauri-plugin-process = "2.3.1"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = "2.10.1"
 tauri-plugin-autostart = "2.5.1"
+# The code timeline's attribution (ADR-0124): FSEvents on macOS, inotify on
+# Linux, ReadDirectoryChangesW on Windows. Desktop only: a phone runs no code
+# run. CC0-1.0, with its backends MIT or Apache-2.0.
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 # The agent browser speaks DevTools over a pipe on fds 3 and 4 rather than a
 # loopback port (`agent_browser/pipe.rs`): `dup2` in the child before exec.
 # Already in the lockfile through tokio and every system crate.

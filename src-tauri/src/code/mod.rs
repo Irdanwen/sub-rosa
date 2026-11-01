@@ -1,9 +1,19 @@
-//! Code runs (fork, ADR-0123).
+//! Code runs (fork, ADR-0123, ADR-0124).
 //!
 //! - [`event`]: the neutral contract every engine's run is reported in.
 //! - [`hermes_adapter`]: Hermes gateway frames to that contract.
 //! - `cli` (desktop): `subrosa-code run`, a run without a window, its events
 //!   written as JSON lines (docs/code-cli.md).
+//! - `timeline` (desktop): every step of a run, observed in a shadow git
+//!   store and attributed to the call (or the person) that made it.
+//! - `service` (desktop): the loopback endpoint the runtime's `subrosa_code`
+//!   plugin reports each call's beginning and end to.
+//! - `confined` (desktop): writes inside a folder the agent can also write,
+//!   through descriptors, never carried out of it by a link.
+//! - `repo_git` (desktop): git on the person's repository, running nothing
+//!   it configures.
+//! - `runs` (desktop): the `code_runs` and `code_run_steps` rows.
+//! - `commands` (desktop): the timeline's Tauri commands.
 //! - `toolchain` (desktop): language servers and build toolchains under the
 //!   write jail, for the app's runtime and the CLI's (ADR-0125).
 //! - `prompts` (desktop): what the agent is told about a code task, by model
@@ -15,6 +25,20 @@ pub mod hermes_adapter;
 #[cfg(desktop)]
 pub mod cli;
 #[cfg(desktop)]
-pub mod toolchain;
+pub mod commands;
+#[cfg(desktop)]
+pub mod confined;
+#[cfg(desktop)]
+pub mod plugin;
 #[cfg(desktop)]
 pub mod prompts;
+#[cfg(desktop)]
+pub mod repo_git;
+#[cfg(desktop)]
+pub mod runs;
+#[cfg(desktop)]
+pub mod service;
+#[cfg(desktop)]
+pub mod timeline;
+#[cfg(desktop)]
+pub mod toolchain;

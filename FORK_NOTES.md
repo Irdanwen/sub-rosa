@@ -3002,6 +3002,400 @@ privées ; l'app appelle désormais `headless::runtime_current` et
   `pnpm biome format --write src/lib/code/fixtures` : la comparaison porte sur
   le JSON, pas le texte), jamais à la main.
 
+## La timeline des étapes de code (2026-10-24, ADR-0124)
+
+Lots C1.1 et C1.2 du plan Code. Chaque appel d'outil qui peut modifier le
+dossier d'un run est une étape : le plugin `subrosa_code`
+(`src-tauri/src/hermes/subrosa_code.py`, installé et activé comme
+`subrosa_guard`) encadre l'exécution dans le middleware `tool_execution` de
+Hermes et prévient le **service de code** loopback
+(`src-tauri/src/code/service/`, `POST /step/begin` et `/step/end`, jeton dans
+l'environnement du runtime) ; l'app prend un `write-tree` dans un dépôt git
+fantôme par dossier (`src-tauri/src/code/timeline.rs` et `timeline/`, sous
+`<data>/code-timeline/`, alternates vers le dépôt de la personne) et un
+watcher `notify` attribue ce qui change entre deux appels (processus de fond
+vivant, ou fait à la main). Lignes `code_runs` et `code_run_steps`
+(migrations 082 et 083, `src-tauri/src/code/runs.rs`), commandes desktop
+`code_timeline_list` et `code_timeline_restore` (`src-tauri/src/code/commands.rs`),
+sous-commandes `subrosa-code steps` et `rewind`, événement `step.recorded`
+émis par le CLI. Le point de départ de Code mode devient l'étape 0
+(`code_review/timeline_review.rs`, addendum d'ADR-0090) ; un `review.json`
+version 1 continue sur ses copies.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge.rs` | `apply_isolated_hermes_env` appelle `crate::code::service::apply_env(cmd, hermes_home)` (le commentaire voisin raccourci d'une ligne : le fichier est au plafond de son cliquet) | Réappliquer |
+| `src-tauri/src/hermes_bridge/guard.rs` | `config_block` active aussi `subrosa_code` et écrit `checkpoints.enabled: false` ; `install_plugin` installe le plugin de code | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | Test du rendu : `subrosa_code` activé, checkpoints éteints | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::commands::code_timeline_list`, `code_timeline_restore`, `code_timeline_store_size` et `code_timeline_turn_ended` dans la liste desktop | Réappliquer |
+| `src-tauri/src/db/migrations.rs` | `082_code_runs.sql`, `083_code_run_steps.sql` | Réappliquer |
+| `src-tauri/Cargo.toml`, `Cargo.lock` | `notify` 8 (desktop, `macos_fsevent`), CC0-1.0 | Réappliquer |
+| `src-tauri/src/egress.rs`, `src-tauri/tests/egress.rs` | Commentaire sur la ligne `127.0.0.1` ; test `the_code_service_listens_on_loopback_only` | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::commands::` | Réappliquer |
+
+### Pièges
+
+- **Le middleware `tool_execution` peut envelopper un appel deux fois** (la
+  boucle de l'agent, puis `handle_function_call`) : le plugin ne compte que le
+  cadre extérieur, par `tool_call_id`.
+- **`pre_tool_call` ne borne pas une étape** : un lot parallèle passe tous ses
+  hooks avant d'exécuter, un `terminal(background=true)` et un sous-agent
+  écrivent après leur appel. D'où le middleware et le watcher.
+- **Le dépôt fantôme tourne sans la configuration de la personne**
+  (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) : pas de hook, pas
+  de filtre LFS, pas de fsmonitor. Ne pas retirer ces variables.
+- **L'index de départ est une copie de celui du dépôt** quand le dossier en est
+  la racine (le cache stat évite de tout rehacher) ; un index que git ne relit
+  pas (split, sparse) est jeté.
+- **La timeline échoue ouvert** : un service muet laisse passer l'outil et
+  le journal de Hermes le dit (« runs untracked »). Ne pas la faire échouer
+  fermé.
+- **Un fichier non suivi de plus de 10 Mio et les fichiers ignorés sont hors
+  de la timeline** : un rewind ne les touche jamais.
+- Le service est un par processus (app et CLI) : les lots suivants y ajoutent
+  leurs routes, sans en créer un second.
+
+### Après l'audit (addendum d'ADR-0124, même date)
+
+- **Un rewind ne défait que le certain.** Fait à la main, processus de fond
+  et fichier « incertain » (non nommé par un `patch`/`write_file`, deviné
+  entre appels parallèles, écrit pendant qu'un processus de fond vit) sont
+  gardés (`keptByHand`, `keptUncertain`) ; `includeUncertain` /
+  `--include-uncertain` seulement après confirmation. Colonne `uncertain` de
+  `code_run_steps` dans la 083 (jamais livrée : une base de dev qui aurait
+  appliqué l'ancienne 083 doit être recréée).
+- **Jamais à travers un lien** : `Store::restore` confine les dossiers du
+  chemin (aucun lien) et agit sur l'entrée elle-même. Ne pas revenir à
+  `path_confinement::confine_new`, qui canonicalise le dernier composant.
+- **Verrou de dossier** (`timeline/lock.rs`, `flock` sur
+  `<store>/live.lock`) tenu par tout run suivi, app ou CLI ; rewind, run et
+  élagage d'un autre processus refusés. `put_step` refuse un numéro déjà
+  pris par une autre étape.
+- **Aucun `git -C <dépôt de la personne>` hors de `code::repo_git`** : il
+  neutralise fsmonitor, hooks, chaque pilote de filtre, transports. Le test
+  `no_program_the_repository_configures_ever_runs` pose un vrai piège.
+- **Alternates par variable** (`GIT_ALTERNATE_OBJECT_DIRECTORIES` à chaque
+  commande), pas par fichier : `Store::secure` voit ce que le magasin a en
+  propre et copie dans un pack `.keep` ce qu'il ne fait qu'emprunter.
+- **Le plugin retire `SUBROSA_CODE_URL`/`TOKEN` de `os.environ` au
+  chargement** (testé contre `_make_run_env` du runtime épinglé), n'encadre
+  que `WRITE_TOOLS`, envoie toujours la fin, et `/turn/end` au
+  `post_llm_call`.
+- **Maintenance commune** (`timeline/maintain.rs`) au début et à la fin d'un
+  run, app et CLI : plafond 2 Gio sur les magasins élaguables seulement,
+  jamais un run suivi ni en cours de rewind, arrêt quand plus rien n'est
+  élagable.
+
+### Seconde passe (même date)
+
+- **Surcharges git par `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n`**, jamais `-c` sur
+  un nom venu du dépôt (`-c filter.a=b.clean=` ne neutralisait rien). Le git
+  du conseil (`council/evidence.rs`) passe aussi par `code::repo_git`.
+- **Jeton dans un fichier par lancement du runtime**
+  (`<home>/subrosa-code/coords-<uuid>.json`, 0600), chemin seul dans
+  `SUBROSA_CODE_COORDS` ; le plugin le lit et le supprime au chargement. Seul
+  un lancement `hermes dashboard` en reçoit un (`service::apply_env`, qui
+  prend désormais le home : une ligne changée dans `hermes_bridge.rs`).
+- **Le plugin cadre tout sauf `UNFRAMED_TOOLS`** (lecture seule vérifiée dans
+  la source épinglée, plus `delegate_task` dont les enfants sont cadrés).
+- **Verrou `File::try_lock`** (std 1.89, `#[allow(clippy::incompatible_msrv)]`
+  : la rust-version déclarée est 1.80) avec 2 s de tolérance : un enfant en
+  cours de spawn garde un instant le descripteur (cause de l'échec
+  intermittent du test du verrou dans la suite complète).
+- **Rewind refusé** tant qu'un autre run du même dossier a un appel ouvert
+  (le refus « processus de fond vivant » de cette passe a été retiré à la
+  troisième : les écritures sont confinées par descripteurs).
+- **Fin de tour côté app** : `codeTurnEnded` dans
+  `src/lib/hermes-control-plane/use-session-stream.ts` (toute trame
+  terminale) appelle `code_timeline_turn_ended`.
+- **Source Hermes épinglée vendorisée** pour la CI :
+  `src-tauri/tests/fixtures/hermes-pinned/` (MIT, commit 3ef6bbd2, sha256 dans
+  `MANIFEST.txt`, vérifiés contre le runtime installé). À recopier à chaque
+  montée de Hermes (le test `the_vendored_runtime_files_are_the_pinned_ones`
+  échoue sinon).
+
+### Troisième passe (même date)
+
+- **Écritures confinées par descripteurs** (`src-tauri/src/code/confined.rs`) :
+  rewind, revert v1 et v2, dossier des coordonnées. Plus aucun
+  `create_dir_all`/`fs::write`/`rename`/`remove_file` par chemin dans ces flux.
+  Le refus « processus de fond vivant » est retiré (le rapport dit
+  `backgroundAlive`).
+- **Vue git sans pilote** (`repo_git::View`) pour les commandes qui peuvent
+  lancer un filtre (revue v1, preuves du conseil) : `info/attributes` est lu
+  par git quoi que disent `--attr-source`/`GIT_ATTR_SOURCE` (git 2.50).
+- **MSRV 1.95** (`src-tauri/Cargo.toml`, `src-tauri/clippy.toml`) :
+  `cargo clippy --fix` a simplifié des `map_or`, `repeat().take()` et
+  `% == 0` dans des fichiers hors du code (à réappliquer ou laisser au
+  prochain clippy) : `src-tauri/src/account/mod.rs`, `src-tauri/src/account/storage.rs`, `src-tauri/src/account/studio.rs`, `src-tauri/src/account/sync.rs`, `src-tauri/src/account/sync_devices_tests.rs`, `src-tauri/src/agent_lite/mod.rs`, `src-tauri/src/ask/semantic.rs`, `src-tauri/src/assistants/media_settings.rs`, `src-tauri/src/assistants/runtime.rs`, `src-tauri/src/audio/echo.rs`, `src-tauri/src/audio/live_preview.rs`, `src-tauri/src/carpe_diem/orphan.rs`, `src-tauri/src/connectors/agent.rs`, `src-tauri/src/connectors/research.rs`, `src-tauri/src/connectors/triggers.rs`, `src-tauri/src/docx.rs`, `src-tauri/src/errands/mod.rs`, `src-tauri/src/image_refine.rs`, `src-tauri/src/memory/extract.rs`, `src-tauri/tests/turn_detection.rs`.
+- **Python 3.12 dans le job `rust`** de `.github/workflows/desktop.yml`
+  (`actions/setup-python` épinglé par sha) pour les tests de porte.
+- **Outils MCP du fork non cadrés** : `UNFRAMED_MCP` du plugin, tenu par un
+  test aux noms déclarés par les scripts (un outil ajouté fait échouer le
+  test tant qu'il n'est pas relu).
+
+### Quatrième passe (même date)
+
+- **Sous-modules jamais parcourus** : `diff.ignoreSubmodules=all` dans les
+  surcharges de `repo_git` et `--ignore-submodules=all` sur chaque diff/status
+  (revue v1, conseil). Le conseil reçoit le dossier de données
+  (`evidence::gather(.., data_dir)`).
+- **Vue sous `<data>/code-git-views/`** (0700, hors des racines d'écriture du
+  jail ; `sandbox_write_roots` passe en `pub(crate)` dans `hermes_bridge.rs`,
+  même ligne), index et exclude copiés seulement s'ils sont des fichiers
+  réguliers (O_NOFOLLOW|O_NONBLOCK).
+- **Modes conservés** (`confined::Mode`) ; nom temporaire tronqué à 255 octets ;
+  `backgroundAlive` `null` hors run suivi.
+
+### Cinquième passe (même date)
+
+- **Une seule fabrique git** (`repo_git::bare`/`command`/`isolated`) pour tout
+  git lancé hors jail, magasin fantôme compris, et **un délai** sur chaque
+  commande (`repo_git::output_within`, groupe de processus tué : 30 s, 10 min
+  pour un `gc`).
+- **Gitlinks retirés de l'index fantôme** avant et après chaque `add` : un
+  dépôt imbriqué est opaque (absent des arbres, jamais restauré dedans,
+  `nestedRepositories` dans le rapport).
+- **Lectures sans suivre de lien** (`repo_git::read_regular`,
+  `confined::Root::read`) : `info/exclude` et index du dépôt, fichiers lus par
+  la revue v1 et par les preuves du conseil.
+- **CLI** : `--data-dir` refusé sous une racine d'écriture du jail
+  (`headless::data_dir_jail_root`) ; profil qui refuse l'écriture de
+  `code-timeline/` et `code-git-views/`.
+
+### Sixième passe (2026-10-25)
+
+- **Le dossier de travail git vient du dossier accordé**, jamais de la
+  configuration du dépôt : `repo_git::locate` remonte jusqu'au `.git` (dossier
+  ou fichier `gitdir:`) sans lire `core.worktree`, et `command`, `isolated`,
+  les vues et le magasin fantôme règlent `GIT_DIR`/`GIT_WORK_TREE`
+  explicitement. Chaque diff, status ou ls-files du dépôt de la personne
+  passe `-- .` depuis le dossier accordé (preuves du conseil, revue v1,
+  exclusions du magasin) ; les nouveaux fichiers du conseil viennent de
+  `ls-files --others -- .`.
+- **`repo_git::bare_in`** : le git du magasin neutralise tout pilote
+  `filter.*` que sa configuration (ou la globale) définit.
+- **Dépôts imbriqués trouvés par leur entrée `.git`** avant chaque `add`
+  (dossier suivi devenu dépôt compris), retirés de l'index et exclus ; liste
+  gardée dans `<magasin>/nested.txt`, relue à l'ouverture ; jamais restauré
+  sous un dossier qui porte un `.git` au moment du retour arrière.
+- **Parcours par descripteurs** (`confined::Root::visit`) pour la revue v1
+  sans git et les preuves du conseil sans git.
+- **CLI** : `--data-dir` résolu avant usage (ancêtre existant le plus profond
+  canonicalisé, échec fermé) et refusé dans le dossier de travail ou égal à
+  lui (`headless::checked_data_dir`).
+
+### Septième passe (2026-10-25)
+
+- **Changement de méthode : inventaire** de tout ce que git lit et que l'agent
+  peut écrire (tableau dans l'addendum « inventory » d'ADR-0124, un test par
+  ligne qui compte).
+- **Toute commande sur le dépôt de la personne passe par une vue**
+  (`repo_git::View`) : configuration, `HEAD` et index écrits par l'app, index
+  reconstruit par `read-tree HEAD` (refuse `..`, absolu, `.git`), objets
+  seuls empruntés. `command`, `isolated` et `bare` supprimés ; `bare_in` pour
+  le magasin (avec `GIT_ATTR_SOURCE` vide : octets bruts, pas d'`ident`/`eol`).
+- **`HEAD` résolu par l'app** (`repo_git::head_of`) : `ref:` vers un nom
+  `refs/...` simple, sans suivre de lien, `packed-refs` lu comme texte.
+- **`locate` échoue fermé** : lien `.git`, `gitdir:` non UTF-8 ou hors de
+  l'arbre (sauf worktree lié ou sous-module qui renvoient vers lui),
+  `commondir` autre que celui d'un worktree lié, `objects/info/alternates`.
+  `GIT_DIR` toujours posé (sous le périphérique nul par défaut) : git ne
+  découvre jamais de dépôt.
+- **Magasin fantôme jamais ensemencé** depuis l'index de la personne (première
+  étape : 0,79 s au lieu de 0,03 s sur 3 683 fichiers) ; `info/exclude` lu
+  dans le `common_dir`.
+- Dépendance de dev `sha1_smol` (tests qui forgent un index).
+
+### Huitième passe (2026-10-31)
+
+- **Aucun lien à aucun niveau sous `.git`** : `HEAD`, refs, `packed-refs`,
+  `commondir`, `info/exclude`, `info/attributes` lus par descripteurs depuis
+  le haut de l'arbre (`confined::Root::folder`). Un lien sous `objects/` ou
+  `refs/`, un `alternates` ou un `reftable` refusent le dépôt
+  (`repo_git::Refusal`), et la revue comme le conseil le disent en une ligne
+  (`code_repository_notice`, `repositoryNoticeText`).
+- **La vue a ses propres objets** : liens physiques des objets en vrac et des
+  packs (`Root::link_files_into`), rien de `objects/info/`. Sur un autre
+  volume (`EXDEV`), emprunt sur place avec vérification juste avant chaque
+  commande.
+- **Le magasin n'emprunte plus** les objets du dépôt (première étape plus
+  lente, mesurée dans l'addendum).
+- **Première étape** : limite propre (10 min), message qui dit la vraie
+  cause, `index.lock` orphelin du magasin nettoyé, dossiers reconstruits
+  exclus même dans un dépôt (sauf suivis). Mesures : 40 000 fichiers 46,2 s,
+  100 000 fichiers 65,4 s.
+- **Plafond de sortie** de git par usage (`output_capped`, `FileTooLarge`).
+- **Filtres (LFS) lus par l'app** (`code::attributes`) : Rétablir refuse un
+  fichier filtré, les preuves du conseil le nomment dans `<filtered_files>`
+  au lieu de le comparer.
+
+### Neuvième passe (2026-11-01)
+
+- **Attributs lus par git** : `code/attributes.rs` supprimé. `View::filtered`
+  appelle `git check-attr --stdin -z filter`, deux fois : une avec
+  `--source <commit>`, une sur l'arbre de travail avec `info/attributes`,
+  le fichier global et `core.ignorecase` de la plateforme.
+- **Ancienne revue** : une vue par listage (`tree::Git::new`, vue en
+  cache) ; un fichier filtré est listé `notRevertible: "filtered"` au lieu
+  de faire échouer la liste.
+- **Conseil** : fichiers filtrés marqués `skip-worktree` dans l'index de la
+  vue (pas d'argument par fichier).
+- **Première étape amorcée** par un pack des objets du commit
+  (`Store::seed_from_head`) : 40 000 fichiers 3,5 s (au lieu de 46,2 s),
+  100 000 fichiers 13,7 s (au lieu de 65,4 s). Ligne « Preparing the
+  timeline for this folder » dans le compositeur après 3 s.
+- **Dossiers reconstruits** : seul le dossier qui contient un fichier suivi
+  est suivi (négation ancrée).
+
+### Dixième passe (2026-11-02)
+
+- **« Filtré » = attributs du commit de base seulement**
+  (`View::filtered(names, base)` : `check-attr --source <base>` plus le
+  fichier global) ; arbre de travail et `info/attributes` jamais lus pour
+  décider ; BOM d'un `.gitattributes` du commit normalisé dans un arbre de
+  la vue (`attributes_source`).
+- **État par contenu** (ancienne revue et conseil) : pointeur LFS (sha256,
+  taille), `hash-object --no-filters` en flux pour un fichier trop gros ;
+  autre filtre toujours listé. Conseil : `<filtered_files>`,
+  `<filtered_changed>`, `<filtered_not_compared>`, `<attributes_warning>`.
+- **Avertissements visibles** : `attributesChanged` (revue),
+  `code_repository_notice(folder, base)` → `attributes_changed` (verdict).
+- **git < 2.40** : liste conservée, raison `git_too_old`.
+- **Amorce** limitée au sous-arbre accordé, une échéance, plafond
+  `SEED_CEILING`, pack non conservé à vie.
+- **« Preparing »** par conversation (`useCodeModePreparing(chatId)`).
+- **Tests de `repo_git`** : `test_git()` sans `GIT_*` ni configuration
+  globale du développeur, vues `global` sur la configuration de test.
+- `tests/egress.rs` : la première ligne d'un pointeur LFS
+  (`version https://git-lfs.github.com/spec/v1`) exemptée comme marqueur de
+  format (`FORMAT_MARKERS`), pas l'hôte.
+
+### Onzième passe (2026-11-03)
+
+- **Le conseil compare le dossier à la capture de l'app** :
+  `evidence::capture` au `council_bind_session` (snapshot du magasin
+  fantôme, épinglé `council/<mandat>`, enregistré `snapshot:<tree>` dans la
+  colonne `base_commit`), puis `Store::diff_text` entre les deux arbres.
+  Plus rien du `.git` de la personne ; sans capture : `uncaptured`.
+- **Ancienne revue** : Rétablir n'écrit que des copies de l'app ou des
+  octets du commit rehachés objet par objet (`View::verified_entry`,
+  `repo_git_verified.rs`), attributs compris ; sinon
+  `code_review_unverified`. `sha1_smol` passe en dépendance normale.
+- Notice du panneau de verdict et commande `code_repository_notice`
+  retirées ; exemption egress réduite à la ligne de pointeur LFS.
+
+### Douzième passe (2026-11-04)
+
+- **Git sous profil Seatbelt** (`repo_git_jail.rs`) : `base()` lance
+  `sandbox-exec -p <profil> <git réel>` (binaire trouvé par `git
+  --exec-path`) ; lecture du dossier, du magasin ou de la vue seulement,
+  écriture du magasin ou de la vue, pas de réseau ni de LaunchServices,
+  magasins de secrets refusés. +6,7 ms par commande (4,2 → 10,8 ms).
+- **Règles d'exclusion figées** (`shadow_frozen.rs`) : `Store::freeze` au
+  début d'un run et au bind du conseil, `snapshot_frozen` ensuite ;
+  conseil (`council/capture.rs`) : index propre depuis l'arbre du bind,
+  dépôts apparus nommés avec leurs fichiers, manifeste des ignorés,
+  fichiers à forme de secret seulement nommés.
+- git ≥ 2.42 exigé pour la capture ; `capture_failed` ; captures du
+  conseil gardées 14 jours et comptées dans le plafond (`maintain`).
+- `Found` (parcours confiné) porte la taille et l'inode.
+
+### Treizième passe (2026-11-05)
+
+- **Gel au fichier** (`shadow_frozen.rs`) : `Frozen { files, whole }` ; un
+  dossier entièrement ignoré est déplié fichier par fichier (parcours
+  confiné), seuls les dossiers reconstruits et ceux de plus de 100 000
+  fichiers restent entiers (nommés dans les preuves).
+- **ctime dans le manifeste** (`confined::Found::status_changed`,
+  `capture::Stamp::changed`).
+- **Config globale lue par l'app, jamais par son git**
+  (`repo_git_global.rs`) : `GIT_CONFIG_GLOBAL` = `/dev/null` ou un fichier
+  écrit par la vue ; XDG, liens, `[include]` (5 niveaux, dans le home) ;
+  problèmes journalisés et dits (`<capture_note>`) ; le profil Seatbelt ne
+  lit plus `~/.gitconfig`.
+- `without_secrets` apparie chaque section à un chemin par l'en-tête exact
+  (échec fermé sinon) ; les preuves échappent noms, stat et patch ; un run
+  sans liste figée est refusé (`code_timeline_unfrozen`, 6 langues) ; une
+  séance n'est élaguée qu'après sa fin (marqueur `.ended`), ou abandonnée
+  depuis 90 jours.
+
+### Quatorzième passe (2026-11-06)
+
+- `add_newly_ignored` échoue fermé : listes de fichiers par `git ls-files
+  --others` (NFC), plafond global (100 000) et échéance par instantané,
+  dossier au-delà nommé (`LeftOut`, `OverCap`) et étape incertaine ;
+  ajout par `update-index --add --remove` (chemin disparu sans effet,
+  illisible mis de côté et nommé `NotAdded`) ; gros fichiers ignorés depuis
+  nommés (`Large`) ; dossiers gelés entiers nommés (`Whole`) dans la revue
+  et le conseil.
+- Preuves du conseil : stat, patch et réponse de l'agent dans un bloc à
+  jeton aléatoire (`evidence::fenced`), le prompt dit que seul ce marqueur
+  ferme le bloc ; noms et attributs toujours échappés.
+- `confined::nfc` (macOS) pour le manifeste et les parcours du conseil ;
+  `[includeIf]` signalé ; dossier personnel écrit `~` ; revue :
+  `leftOut`, `globalConfigUnread` (`CodeReviewPanel.tsx`, 6 langues).
+- Coût mesuré : 284 ms contre 155 ms par étape avec un `.cache` ignoré de
+  32 000 fichiers.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/Cargo.toml` | `unicode-normalization` 0.1.25 (déjà dans le lockfile) | Réappliquer |
+
+### Quinzième passe (2026-11-07)
+
+- `add -A --ignore-errors` lu (`shadow::add_errors`) : « unable to index
+  file » devient `NotAdded`, « does not have a commit checked out » un
+  dépôt imbriqué ; toute autre plainte fait échouer l'instantané.
+- Rattrapage : `State::missed` / `caught_up` ; l'étape qui enregistre en
+  retard est incertaine (jamais « à la main ») ; raisons par étape
+  (`RunTimeline::reasons`, `step.recorded.uncertain_because`,
+  `code_timeline_list`) ; rewind : `not_seen`.
+- Dépôts imbriqués des dossiers ignorés depuis (`ls-files` `dir/`) gardés ;
+  revue : `nestedRepositories`, « et N de plus » au-delà de 50.
+- Preuves : notes, laissés de côté, secrets, dépôts apparus et ignorés
+  modifiés avant le stat et le patch.
+
+### Seizième passe (2026-11-08)
+
+- **Aucun nom tiré du texte d'erreur de git** : `add_errors` supprimé ;
+  `Store::after_complaint` (`shadow_checked.rs`) relit `diff-files -z`,
+  `ls-files -z --others`, les gitlinks, et vérifie chaque dépôt imbriqué
+  sur le disque (`.git` lu par descripteurs).
+- Dossier illisible : nommé (`confined::Root::unopenable`), entrées de
+  l'index remises depuis l'index d'avant (lien dur `index.before`) ;
+  `find_nested` ne prend plus un dossier illisible pour un dépôt ; toute
+  sortie stderr d'un add rend l'étape incertaine (`Complained` si rien
+  n'est nommable).
+- `missed/<run>` dans le magasin, relu par `with_steps` ; verrou d'index
+  lu sur le disque ; `not_seen` jamais restauré ; rattrapage sans
+  changement expiré ; noms en octets ; `Uncertainty` en camelCase.
+
+### Dix-septième passe (2026-11-09)
+
+- Dossier `0o600` (listable, non traversable) rangé parmi les illisibles
+  (`fstatat(".")`), toute plainte des listings = `Complained`, et
+  `Complained` ajouté dès que le réajout sur une copie de l'index (tout ce
+  qui est nommé exclu) parle encore ; plafond du parcours atteint dit.
+- Dossier qui cesse d'être un dépôt imbriqué : rattrapé (`Nested`),
+  jamais « à la main ».
+- `docs/parity/code.md` : limites de « Undo what the shell wrote » dites ;
+  ADR-0124 : ce qui est écrit sous `.git` n'est ni observé ni annulé.
+
+### Dix-huitième passe (2026-11-10)
+
+- `Store::git_folders` : un `.git` (toute casse) qui n'est ni celui de la
+  personne ni d'un dépôt imbriqué connu est nommé `InsideGit` (étape,
+  revue, conseil, `not_seen` du rewind), jamais lu.
+- Dossiers illisibles nommés exclus des listings et du réajout (fichier
+  d'exclusion, pathspec, entrées retirées de la copie de l'index) : plus
+  de `Complained` permanent ; seule une absence NOUVELLE rend l'étape
+  incertaine (`State::fresh`).
+- `docs/parity/code.md` : rewind par la CLI aujourd'hui, rail avec C2.3 ;
+  valeurs de `why` complètes (`event.rs`, `CodeReviewLeftOut`).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

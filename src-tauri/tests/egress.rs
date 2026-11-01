@@ -179,6 +179,10 @@ fn is_declared(host: &str) -> bool {
     DECLARED_EGRESS.iter().any(|entry| host == entry.host)
 }
 
+/// Strings shaped like a URL that are formats, not destinations: the first
+/// line of every Git LFS pointer, which the legacy review recognises.
+const FORMAT_MARKERS: &[&str] = &["version https://git-lfs.github.com/spec/v1"];
+
 /// Hosts that appear in source but are not destinations: documentation links,
 /// XML namespaces, licence URLs, schema identifiers.
 fn not_a_destination(host: &str) -> bool {
@@ -257,7 +261,14 @@ fn no_undeclared_host_appears_in_the_source() {
 
     let mut undeclared: Vec<String> = Vec::new();
     for (path, source) in &sources {
-        for host in hosts_in(&shipping_code(source)) {
+        // Format markers written in a URL's shape, never fetched: only
+        // their exact text is exempt, not their host.
+        let scrubbed = FORMAT_MARKERS
+            .iter()
+            .fold(shipping_code(source), |text, marker| {
+                text.replace(marker, "")
+            });
+        for host in hosts_in(&scrubbed) {
             if is_declared(&host) || not_a_destination(&host) {
                 continue;
             }
@@ -380,4 +391,28 @@ fn the_scanner_can_see_a_host_when_there_is_one() {
     assert_eq!(hosts_in(sample), vec!["telemetry.example.net".to_string()]);
     assert!(!is_declared("telemetry.example.net"));
     assert!(!not_a_destination("telemetry.example.net"));
+}
+
+/// The code service (ADR-0124) is a destination of its own runtime only: it
+/// binds loopback, drops a peer that is not loopback, and is reached at the
+/// declared `127.0.0.1` row. A listener on another address would be a new
+/// way in, so it fails here.
+#[test]
+fn the_code_service_listens_on_loopback_only() {
+    let source = std::fs::read_to_string("src/code/service/mod.rs").unwrap();
+    let source = shipping_code(&source);
+    let binds: Vec<&str> = source
+        .lines()
+        .filter(|line| line.contains("TcpListener::bind"))
+        .collect();
+    assert!(!binds.is_empty(), "the scan is looking in the wrong place");
+    assert!(
+        binds
+            .iter()
+            .all(|line| line.contains("Ipv4Addr::LOCALHOST") || line.contains("\"127.0.0.1")),
+        "{binds:?}"
+    );
+    assert!(source.contains("is_loopback()"));
+    assert!(hosts_in(&source).iter().all(|host| host == "127.0.0.1"));
+    assert!(is_declared("127.0.0.1"));
 }

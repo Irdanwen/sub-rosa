@@ -31,11 +31,16 @@ hooks:\n  - pre_tool_call\n";
 const LEDGER_NAME: &str = "subrosa-guard.json";
 
 /// What the app adds to the `config.yaml` it writes: the plugin enabled
-/// (Hermes plugins are opt-in), and, while protected mode holds memory off,
-/// the runtime's own memory switched off too, so it is not even read into a
-/// new chat's prompt.
+/// (Hermes plugins are opt-in), with the code timeline's beside it and the
+/// runtime's own checkpoints held off (ADR-0124), and, while protected mode
+/// holds memory off, the runtime's own memory switched off too, so it is not
+/// even read into a new chat's prompt.
 pub(super) fn config_block(memory_off: bool) -> String {
-    let mut block = format!("plugins:\n  enabled:\n    - {PLUGIN_NAME}\n");
+    let mut block = format!(
+        "plugins:\n  enabled:\n    - {PLUGIN_NAME}\n    - {}\n{}",
+        crate::code::plugin::PLUGIN_NAME,
+        crate::code::plugin::CONFIG_BLOCK
+    );
     if memory_off {
         block.push_str("memory:\n  memory_enabled: false\n  user_profile_enabled: false\n");
     }
@@ -44,11 +49,13 @@ pub(super) fn config_block(memory_off: bool) -> String {
 
 /// Writes the plugin under `$HERMES_HOME/plugins/`. Rewritten at every
 /// runtime start, so an app update carries its guard with it.
+/// The code timeline's plugin goes beside it (ADR-0124).
 pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
     let dir = hermes_home.join("plugins").join(PLUGIN_NAME);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("plugin.yaml"), PLUGIN_MANIFEST)?;
-    std::fs::write(dir.join("__init__.py"), PLUGIN_SOURCE)
+    std::fs::write(dir.join("__init__.py"), PLUGIN_SOURCE)?;
+    crate::code::plugin::install(hermes_home)
 }
 
 pub fn render_ledger(
@@ -155,7 +162,10 @@ mod tests {
     #[test]
     fn the_config_enables_the_plugin_and_can_switch_the_runtime_memory_off() {
         let block = config_block(false);
-        assert_eq!(block, "plugins:\n  enabled:\n    - subrosa_guard\n");
+        assert_eq!(
+            block,
+            "plugins:\n  enabled:\n    - subrosa_guard\n    - subrosa_code\ncheckpoints:\n  enabled: false\n"
+        );
         let off = config_block(true);
         assert!(off.starts_with(&block));
         assert!(off.contains("memory:\n  memory_enabled: false\n  user_profile_enabled: false\n"));
@@ -176,7 +186,11 @@ mod tests {
             ),
             off
         );
-        assert!(config.contains("\nplugins:\n  enabled:\n    - subrosa_guard\nmemory:\n"));
+        assert!(config.contains(
+            "\nplugins:\n  enabled:\n    - subrosa_guard\n    - subrosa_code\ncheckpoints:\n  enabled: false\nmemory:\n"
+        ));
+        // The runtime's checkpoints are written once, off (ADR-0124).
+        assert_eq!(config.matches("\ncheckpoints:").count(), 1);
     }
 
     #[test]
