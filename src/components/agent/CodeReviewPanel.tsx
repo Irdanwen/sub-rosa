@@ -40,6 +40,8 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t("(ignored since the start, with more files than one comparison reads)");
     case "not_added":
       return t("(could not be read)");
+    case "complained":
+      return t("(git reported something it skipped here, without saying what)");
     default:
       return t("(ignored since the start, over 10 MB)");
   }

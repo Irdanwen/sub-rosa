@@ -188,6 +188,7 @@ fn render(compared: super::capture::Compared) -> Evidence {
                 LeftOutWhy::OverCap => "a folder ignored since the start, past what one capture looks into: not recorded",
                 LeftOutWhy::NotAdded => "a file git could not read: what it holds now is not in the capture",
                 LeftOutWhy::Large => "a file ignored since the start, over 10 MB: not recorded",
+                LeftOutWhy::Complained => "git said it skipped something the app could not tie to a path: the capture may miss a change",
             };
             out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));
         }

@@ -183,6 +183,9 @@ type Repo = crate::code::repo_git::Location;
 
 #[path = "shadow_frozen.rs"]
 pub(crate) mod frozen;
+
+#[path = "shadow_checked.rs"]
+mod checked;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
 
 /// Git on the store's git folder with nothing of the person's
@@ -206,52 +209,6 @@ fn git_command_in(git_dir: &Path, folder: &Path) -> Command {
 
 fn run(command: &mut Command) -> Result<Output, AppError> {
     run_within(command, None, crate::code::repo_git::GIT_LIMIT)
-}
-
-/// What `add -A --ignore-errors` said when it skipped something.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct AddErrors {
-    /// Files it could not read (`unable to index file 'X'`).
-    unreadable: Vec<String>,
-    /// Repositories nested without a commit (`'X/' does not have a commit
-    /// checked out`).
-    uncommitted: Vec<String>,
-}
-
-/// Reads git's complaints about an `add`; `None` when one of them is not
-/// understood (the snapshot then fails rather than skip it in silence).
-fn add_errors(stderr: &str) -> Option<AddErrors> {
-    let mut said = AddErrors::default();
-    for line in stderr
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        if let Some(rest) = line.strip_prefix("error: unable to index file '") {
-            let path = rest.strip_suffix('\'')?;
-            relative_name(Path::new(path))?;
-            said.unreadable.push(path.to_string());
-        } else if let Some(rest) = line.strip_prefix("error: '") {
-            let path = rest.strip_suffix("/' does not have a commit checked out")?;
-            relative_name(Path::new(path))?;
-            said.uncommitted.push(path.to_string());
-        } else if [
-            "error: open(",
-            "error: readlink(",
-            "error: short read",
-            "error: mmap failed",
-            "warning: ",
-            "hint: ",
-        ]
-        .iter()
-        .any(|known| line.starts_with(known))
-        {
-            // Said with the line naming the file.
-        } else {
-            return None;
-        }
-    }
-    (!said.unreadable.is_empty() || !said.uncommitted.is_empty()).then_some(said)
 }
 
 /// Runs git with `input` on its stdin, killed past `limit` (its whole
@@ -466,18 +423,43 @@ impl Store {
         configure: impl Fn(&mut Command),
         limit: Duration,
     ) -> Result<Vec<u8>, AppError> {
+        stdout_of(self.git_output_inner(args, configure, limit)?)
+    }
+
+    /// Runs shadow git and returns its output whatever its exit, retrying
+    /// while another process holds the index.
+    pub(super) fn git_output_within(
+        &self,
+        args: &[&str],
+        limit: Duration,
+    ) -> Result<Output, AppError> {
+        self.git_output_inner(args, |_| {}, limit)
+    }
+
+    fn git_output_inner(
+        &self,
+        args: &[&str],
+        configure: impl Fn(&mut Command),
+        limit: Duration,
+    ) -> Result<Output, AppError> {
+        // Whether the index is held is read from the disk (its lock file),
+        // never from git's words: a file named `index.lock` in the folder
+        // would otherwise make every failure look like a busy index.
+        let lock = {
+            let mut path = self.index_path().into_os_string();
+            path.push(".lock");
+            PathBuf::from(path)
+        };
         for _ in 0..60 {
             let mut command = self.shadow();
             command.args(args);
             configure(&mut command);
             let output = run_within(&mut command, None, limit)?;
-            if !output.status.success()
-                && String::from_utf8_lossy(&output.stderr).contains("index.lock")
-            {
+            if !output.status.success() && std::fs::symlink_metadata(&lock).is_ok() {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            return stdout_of(output);
+            return Ok(output);
         }
         Err(AppError::new(
             "code_timeline_busy",
@@ -740,28 +722,34 @@ impl Store {
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
         self.exclude_new_large(limit).map_err(first_too_long)?;
-        // A file that cannot be read is skipped (`--ignore-errors` still
-        // exits non-zero for it): the tree holds everything else, and the
-        // file is named, never skipped in silence (a tracked file changed
-        // then made unreadable keeps its old content in the index). A
-        // repository nested without a commit is skipped by git the same
-        // way: it is named as nested. Anything else git says fails the
-        // snapshot.
+        // A file that cannot be read is skipped (`--ignore-errors`): the
+        // tree holds everything else. What git skipped is never taken from
+        // what it SAYS (a file name can be made to read like any complaint):
+        // its saying anything only tells THAT something was skipped, and the
+        // store's own state is then read again, in NUL-separated output, and
+        // checked on the disk (`Store::after_complaint`).
+        let before = self.index_path().with_extension("before");
+        let _ = std::fs::remove_file(&before);
+        // The index as it was: a hard link keeps it, since git replaces the
+        // index by a rename rather than writing it in place.
+        let _ = std::fs::hard_link(self.index_path(), &before);
+        let added = self.git_output_within(&["add", "-A", "--ignore-errors", "--", "."], limit);
         let mut left_out = Vec::new();
-        if let Err(error) =
-            self.git_within(&["add", "-A", "--ignore-errors", "--", "."], |_| {}, limit)
-        {
-            if error.code != "code_timeline_failed" {
+        let complained = match added {
+            Ok(output) => !output.status.success() || !output.stderr.is_empty(),
+            Err(error) => {
+                let _ = std::fs::remove_file(&before);
                 return Err(first_too_long(error));
             }
-            let said = add_errors(&error.message).ok_or(error)?;
-            for path in said.unreadable {
-                left_out.push(frozen::LeftOut {
-                    path,
-                    why: frozen::LeftOutWhy::NotAdded,
-                });
-            }
-            nested.extend(said.uncommitted);
+        };
+        if complained {
+            let checked = self.after_complaint(&before, frozen, &nested);
+            let _ = std::fs::remove_file(&before);
+            let checked = checked?;
+            nested.extend(checked.nested);
+            left_out.extend(checked.left_out);
+        } else {
+            let _ = std::fs::remove_file(&before);
         }
         if let Some(frozen) = frozen {
             let newly = self.add_newly_ignored(frozen, limit)?;
@@ -931,7 +919,11 @@ impl Store {
         let Ok(root) = Root::open(&self.folder) else {
             return Ok(self.nested_on_file());
         };
-        let holds_git = |dir: &str| !matches!(root.kind(&format!("{dir}/.git")), Ok(Kind::Missing));
+        // A `.git` entry seen on the disk. A folder that cannot be read is
+        // not taken for a repository (its files would leave the step in
+        // silence): git cannot go into it either, and complains, which the
+        // snapshot then reads (`Store::after_complaint`).
+        let holds_git = |dir: &str| matches!(root.kind(&format!("{dir}/.git")), Ok(kind) if kind != Kind::Missing);
         let mut nested: BTreeSet<String> = self
             .nested_on_file()
             .into_iter()

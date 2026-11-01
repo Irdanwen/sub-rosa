@@ -14,6 +14,7 @@
   ". Resume it to reach the gate and decide.": ". Riprendila per arrivare al punto di controllo e decidere.",
   "({saved} saved)": "({saved} risparmiati)",
   "(could not be read)": "(non leggibile)",
+  "(git reported something it skipped here, without saying what)": "(git ha segnalato di aver saltato qualcosa qui, senza dire cosa)",
   "(ignored at the start with too many files to list: left out whole)": "(ignorato all'inizio, con troppi file da elencare: escluso per intero)",
   "(ignored since the start, over 10 MB)": "(ignorato dall'inizio, oltre 10 MB)",
   "(ignored since the start, with more files than one comparison reads)": "(ignorato dall'inizio, con più file di quanti un confronto ne legga)",

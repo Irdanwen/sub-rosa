@@ -3358,6 +3358,21 @@ version 1 continue sur ses copies.
 - Preuves : notes, laissés de côté, secrets, dépôts apparus et ignorés
   modifiés avant le stat et le patch.
 
+### Seizième passe (2026-11-08)
+
+- **Aucun nom tiré du texte d'erreur de git** : `add_errors` supprimé ;
+  `Store::after_complaint` (`shadow_checked.rs`) relit `diff-files -z`,
+  `ls-files -z --others`, les gitlinks, et vérifie chaque dépôt imbriqué
+  sur le disque (`.git` lu par descripteurs).
+- Dossier illisible : nommé (`confined::Root::unopenable`), entrées de
+  l'index remises depuis l'index d'avant (lien dur `index.before`) ;
+  `find_nested` ne prend plus un dossier illisible pour un dépôt ; toute
+  sortie stderr d'un add rend l'étape incertaine (`Complained` si rien
+  n'est nommable).
+- `missed/<run>` dans le magasin, relu par `with_steps` ; verrou d'index
+  lu sur le disque ; `not_seen` jamais restauré ; rattrapage sans
+  changement expiré ; noms en octets ; `Uncertainty` en camelCase.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

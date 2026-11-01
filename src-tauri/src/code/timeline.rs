@@ -242,8 +242,10 @@ struct State {
     missed: BTreeMap<String, LeftOutWhy>,
     /// What an earlier snapshot missed and a later one recorded, until a
     /// step names it: that step is uncertain for those files (they were
-    /// written before it, by whoever).
-    caught_up: BTreeMap<String, LeftOutWhy>,
+    /// written before it, by whoever). With how many snapshots ago it was
+    /// caught up: one no step named within two snapshots changed nothing
+    /// visible, and goes.
+    caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
     /// Why each step of this session is uncertain, by step number (kept in
     /// memory only: the rows hold which files are uncertain, not why).
     reasons: BTreeMap<u32, Vec<Uncertainty>>,
@@ -252,13 +254,21 @@ struct State {
 /// Why a step is uncertain: a path its snapshot could not record, or one an
 /// earlier snapshot missed and this step recorded late.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub struct Uncertainty {
     pub path: String,
     pub why: LeftOutWhy,
     /// Recorded late by this step (an earlier one missed it), rather than
     /// missed by this step.
     pub caught_up: bool,
+}
+
+/// What a run's snapshots missed and caught up, kept in its store
+/// (`Store::keep_missed`).
+#[derive(Default, Serialize, Deserialize)]
+struct KeptMissed {
+    missed: BTreeMap<String, LeftOutWhy>,
+    caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -380,6 +390,16 @@ impl RunTimeline {
             caught_up: BTreeMap::new(),
             reasons: BTreeMap::new(),
         };
+        let mut state = state;
+        // What the run's snapshots missed survives the session: a run taken
+        // up again, or rewound after it ended, still knows a late change.
+        if let Some(kept) = store
+            .missed(&frozen_key(run_id))
+            .and_then(|bytes| serde_json::from_slice::<KeptMissed>(&bytes).ok())
+        {
+            state.missed = kept.missed;
+            state.caught_up = kept.caught_up;
+        }
         Ok(Self {
             run_id: run_id.to_string(),
             store,
@@ -542,6 +562,23 @@ impl RunTimeline {
         self.changed.notify_one();
     }
 
+    /// Keeps what this run's snapshots missed in its store (best effort:
+    /// a failure is logged, and only the session keeps it).
+    fn keep_missed(&self, state: &State) {
+        let bytes = if state.missed.is_empty() && state.caught_up.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&KeptMissed {
+                missed: state.missed.clone(),
+                caught_up: state.caught_up.clone(),
+            })
+            .unwrap_or_default()
+        };
+        if let Err(error) = self.store.keep_missed(&frozen_key(&self.run_id), &bytes) {
+            tracing::warn!(code = %error.code, "timeline: what a snapshot missed was not kept");
+        }
+    }
+
     /// What the last snapshot of this run could not record.
     #[must_use]
     pub fn left_out(&self) -> Vec<LeftOut> {
@@ -612,7 +649,7 @@ impl RunTimeline {
             .caught_up
             .iter()
             .filter(|(prefix, _)| step.files.iter().any(|file| is_under(file, prefix)))
-            .map(|(prefix, why)| (prefix.clone(), *why))
+            .map(|(prefix, (why, _))| (prefix.clone(), *why))
             .collect();
         for (prefix, why) in caught {
             state.caught_up.remove(&prefix);
@@ -629,6 +666,7 @@ impl RunTimeline {
         }
         if !reasons.is_empty() {
             state.reasons.insert(step.n, reasons);
+            self.keep_missed(state);
         }
         if let Err(error) = self
             .store
@@ -756,12 +794,17 @@ impl RunTimeline {
             .filter(|left| left.why.unrecorded())
             .map(|left| (left.path.clone(), left.why))
             .collect();
+        state.caught_up.retain(|_, (_, age)| {
+            *age += 1;
+            *age < 2
+        });
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
             if !state.missed.contains_key(&path) {
-                state.caught_up.insert(path, why);
+                state.caught_up.insert(path, (why, 0));
             }
         }
         state.left_out = taken.left_out;
+        self.keep_missed(state);
         Ok(taken.tree)
     }
 
@@ -1108,6 +1151,15 @@ impl RunTimeline {
         // person (or an uncertain writer) left after it.
         let mut sources: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for name in changes.keys() {
+            // What the rewind could not see is left as it is, and said
+            // (`not_seen`), never also restored.
+            if report
+                .not_seen
+                .iter()
+                .any(|left| left.why != LeftOutWhy::Complained && is_under(name, &left.path))
+            {
+                continue;
+            }
             let keeper = state
                 .steps
                 .iter()
@@ -1208,3 +1260,6 @@ mod tests;
 
 #[cfg(test)]
 mod frozen_tests;
+
+#[cfg(test)]
+mod complaint_tests;

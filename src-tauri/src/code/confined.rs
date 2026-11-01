@@ -732,6 +732,54 @@ mod unix {
     }
 
     impl Root {
+        /// The folders under the root that cannot be opened or listed
+        /// (their permissions refuse it), relative to the root, walked from
+        /// descriptors without following a link; a folder `skip` names is
+        /// not gone into; past `cap` entries the walk stops.
+        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> Vec<String> {
+            let mut out = Vec::new();
+            let Ok(start) = self.fd.try_clone() else {
+                return out;
+            };
+            let mut pending: Vec<(OwnedFd, String)> = vec![(start, String::new())];
+            let mut seen = 0usize;
+            while let Some((dir, prefix)) = pending.pop() {
+                let Ok(names) = names_of(&dir) else {
+                    if !prefix.is_empty() {
+                        out.push(prefix);
+                    }
+                    continue;
+                };
+                for leaf in names {
+                    seen += 1;
+                    if seen > cap {
+                        return out;
+                    }
+                    let Ok(part) = CString::new(leaf.as_bytes()) else {
+                        continue;
+                    };
+                    let name = if prefix.is_empty() {
+                        leaf.clone()
+                    } else {
+                        format!("{prefix}/{leaf}")
+                    };
+                    if stat_at(&dir, &part).0 != Kind::Folder || skip(&name) {
+                        continue;
+                    }
+                    match open_dir_at(&dir, &part) {
+                        Ok(child) => pending.push((child, name)),
+                        Err(error)
+                            if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM)) =>
+                        {
+                            out.push(name);
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            out
+        }
+
         /// Every entry under the root, each folder listed from a descriptor
         /// opened from its parent without following a link: a folder the
         /// agent swaps for a link between the listing and the descent is not
@@ -989,6 +1037,39 @@ mod portable {
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .collect())
+        }
+
+        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut pending = vec![(self.path.clone(), String::new())];
+            let mut seen = 0usize;
+            while let Some((dir, prefix)) = pending.pop() {
+                let entries = match std::fs::read_dir(&dir) {
+                    Ok(entries) => entries,
+                    Err(_) => {
+                        if !prefix.is_empty() {
+                            out.push(prefix);
+                        }
+                        continue;
+                    }
+                };
+                for entry in entries.flatten() {
+                    seen += 1;
+                    if seen > cap {
+                        return out;
+                    }
+                    let leaf = entry.file_name().to_string_lossy().into_owned();
+                    let name = if prefix.is_empty() {
+                        leaf
+                    } else {
+                        format!("{prefix}/{leaf}")
+                    };
+                    if kind_of(&entry.path()) == Kind::Folder && !skip(&name) {
+                        pending.push((entry.path(), name));
+                    }
+                }
+            }
+            out
         }
 
         pub fn visit(&self, mut each: impl FnMut(&Found) -> Visit) -> std::io::Result<()> {

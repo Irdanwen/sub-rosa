@@ -27,11 +27,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::checked::{nul_entries, os_name, shown, Readable};
 use super::{failed, relative_name, run_within, split_nul, Store, REBUILT_DIRS};
 use crate::domain::types::AppError;
 
 /// Where frozen lists are kept in a store.
 const FROZEN_DIR: &str = "frozen";
+/// Where what a run's snapshots missed is kept.
+const MISSED_DIR: &str = "missed";
 
 /// A key as a file name: only plain characters.
 fn file_name(key: &str) -> String {
@@ -86,6 +89,9 @@ pub enum LeftOutWhy {
     NotAdded,
     /// A file ignored since the start, over the size threshold.
     Large,
+    /// Git said something was skipped that the app could not tie to a
+    /// path on the disk: the snapshot may miss something.
+    Complained,
 }
 
 impl LeftOutWhy {
@@ -93,7 +99,7 @@ impl LeftOutWhy {
     /// than by a rule of the app.
     #[must_use]
     pub fn unrecorded(self) -> bool {
-        matches!(self, Self::OverCap | Self::NotAdded)
+        matches!(self, Self::OverCap | Self::NotAdded | Self::Complained)
     }
 }
 
@@ -105,7 +111,7 @@ pub struct LeftOut {
 }
 
 /// Files, then nested repositories, under a folder (`untracked_inside`).
-type Listing = (Vec<String>, Vec<String>);
+type Listing = (Vec<Vec<u8>>, Vec<String>);
 
 /// What [`Store::add_newly_ignored`] could not record, and the
 /// repositories it found nested in the folders it looked into.
@@ -164,20 +170,10 @@ impl Store {
     /// snapshot now, as git lists them: ignored files, and ignored folders
     /// as one entry (`dir/`).
     pub fn ignored_now(&self) -> Result<BTreeSet<String>, AppError> {
-        let listed = self.git(&[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            "--no-empty-directory",
-            "--",
-            ".",
-        ])?;
-        Ok(split_nul(&listed)
-            .filter(|name| relative_name(Path::new(name.trim_end_matches('/'))).is_some())
-            .map(str::to_string)
+        Ok(self
+            .ignored_now_raw()?
+            .iter()
+            .map(|name| shown(name))
             .collect())
     }
 
@@ -201,8 +197,8 @@ impl Store {
                 continue;
             }
             let cap = files_cap(FROZEN_FILES_CAP).saturating_sub(frozen.files.len());
-            match self.untracked_inside(&bare, cap, self.limit)? {
-                Some((files, _)) => frozen.files.extend(files),
+            match self.untracked_inside(bare.as_bytes(), cap, self.limit)? {
+                Some((files, _)) => frozen.files.extend(files.iter().map(|file| shown(file))),
                 None => {
                     frozen.whole.insert(bare);
                 }
@@ -248,9 +244,32 @@ impl Store {
         Some(frozen)
     }
 
-    /// Forgets the list frozen under `key`.
+    /// Forgets the list frozen under `key`, and what its run missed.
     pub fn forget_frozen(&self, key: &str) {
         let _ = std::fs::remove_file(self.dir.join(FROZEN_DIR).join(file_name(key)));
+        let _ = std::fs::remove_file(self.dir.join(MISSED_DIR).join(file_name(key)));
+    }
+
+    /// Keeps what a run's snapshots missed and caught up (`bytes`, its own
+    /// record), under `key`, so a run taken up again, or rewound after it
+    /// ended, still knows which change was recorded late.
+    pub fn keep_missed(&self, key: &str, bytes: &[u8]) -> Result<(), AppError> {
+        let dir = self.dir.join(MISSED_DIR);
+        std::fs::create_dir_all(&dir).map_err(failed)?;
+        let path = dir.join(file_name(key));
+        if bytes.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return Ok(());
+        }
+        let temporary = dir.join(format!("{}.tmp", file_name(key)));
+        std::fs::write(&temporary, bytes).map_err(failed)?;
+        std::fs::rename(temporary, path).map_err(failed)
+    }
+
+    /// What [`Store::keep_missed`] kept under `key`.
+    #[must_use]
+    pub fn missed(&self, key: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.dir.join(MISSED_DIR).join(file_name(key))).ok()
     }
 
     /// Records every file ignored now that was not when `frozen` was made:
@@ -271,9 +290,11 @@ impl Store {
         let mut budget = files_cap(NEW_FILES_CAP);
         let mut left_out = Vec::new();
         let mut nested = BTreeSet::new();
-        let mut candidates: Vec<String> = Vec::new();
-        for path in self.ignored_now()? {
-            let bare = path.trim_end_matches('/');
+        let mut candidates: Vec<Vec<u8>> = Vec::new();
+        for raw in self.ignored_now_raw()? {
+            let is_folder = raw.ends_with(b"/");
+            let bare_raw = raw.strip_suffix(b"/").unwrap_or(&raw).to_vec();
+            let bare = shown(&bare_raw);
             if bare.split('/').any(|part| REBUILT_DIRS.contains(&part)) {
                 continue;
             }
@@ -281,15 +302,15 @@ impl Store {
             if frozen
                 .whole
                 .iter()
-                .any(|folder| bare == folder || bare.starts_with(&format!("{folder}/")))
+                .any(|folder| bare == *folder || bare.starts_with(&format!("{folder}/")))
             {
                 continue;
             }
-            if !path.ends_with('/') {
+            if !is_folder {
                 // A file listed on its own counts in the budget too (an
                 // agent can write a million `x.log` under a `*.log` rule):
                 // past it, its folder is named, once.
-                if frozen.covers(bare) {
+                if frozen.covers(&bare) {
                     continue;
                 }
                 if budget == 0 {
@@ -304,14 +325,14 @@ impl Store {
                     continue;
                 }
                 budget -= 1;
-                candidates.push(bare.to_string());
+                candidates.push(bare_raw);
                 continue;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             let listed = if budget == 0 || remaining.is_zero() {
                 None
             } else {
-                self.untracked_inside(bare, budget, remaining)?
+                self.untracked_inside(&bare_raw, budget, remaining)?
             };
             match listed {
                 Some((files, repositories)) => {
@@ -320,22 +341,22 @@ impl Store {
                     nested.extend(repositories);
                 }
                 None => left_out.push(LeftOut {
-                    path: bare.to_string(),
+                    path: bare,
                     why: LeftOutWhy::OverCap,
                 }),
             }
         }
-        let mut wanted: Vec<String> = Vec::new();
+        let mut wanted: Vec<Vec<u8>> = Vec::new();
         for file in candidates {
-            if frozen.covers(&file) {
+            if frozen.covers(&shown(&file)) {
                 continue;
             }
-            let size = std::fs::symlink_metadata(self.folder.join(&file))
+            let size = std::fs::symlink_metadata(self.on_disk(&file))
                 .map(|meta| meta.len())
                 .unwrap_or(0);
             if size > super::MAX_UNTRACKED_BYTES {
                 left_out.push(LeftOut {
-                    path: file,
+                    path: shown(&file),
                     why: LeftOutWhy::Large,
                 });
                 continue;
@@ -356,12 +377,15 @@ impl Store {
         Ok(Newly { left_out, nested })
     }
 
-    /// Adds `paths` (from git's own listing, relative to the folder) with
-    /// `update-index`, which records a vanished path as gone rather than
-    /// failing the whole list as `add --pathspec-from-file` does. A path git
-    /// cannot read is set aside and the rest tried again, three times at
-    /// most; returns what could not be added (empty when all were).
-    fn add_paths(&self, mut paths: Vec<String>, limit: Duration) -> Result<Vec<String>, AppError> {
+    /// Adds `paths` (git's own names, as bytes, relative to the folder)
+    /// with `update-index`, which records a vanished path as gone rather
+    /// than failing the whole list as `add --pathspec-from-file` does. When
+    /// it fails, what it could not add is found on the disk, never in what
+    /// git said: a path that can no longer be opened as a file or read as a
+    /// link (turned into a folder, made unreadable) is set aside and the
+    /// rest tried again, three times at most. Returns what could not be
+    /// added (empty when all were).
+    fn add_paths(&self, mut paths: Vec<Vec<u8>>, limit: Duration) -> Result<Vec<String>, AppError> {
         #[cfg(test)]
         TEST_BEFORE_ADD.with(|hook| {
             if let Some(hook) = hook.borrow().as_ref() {
@@ -375,7 +399,7 @@ impl Store {
             }
             let mut input = Vec::new();
             for path in &paths {
-                input.extend_from_slice(path.as_bytes());
+                input.extend_from_slice(path);
                 input.push(0);
             }
             let mut command = self.shadow();
@@ -384,36 +408,13 @@ impl Store {
             if output.status.success() {
                 return Ok(refused);
             }
-            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-            tracing::debug!(message = %stderr.trim(), "timeline: update-index refused a path");
-            // The paths git names, and every path no longer a regular file
-            // or a link, are set aside.
-            let named: BTreeSet<&str> = stderr
-                .lines()
-                .filter_map(|line| {
-                    line.split_once("Unable to process path ")
-                        .map(|(_, path)| path.trim())
-                })
-                .collect();
             let before = paths.len();
-            paths.retain(|path| {
-                match std::fs::symlink_metadata(self.folder.join(path)) {
-                    // Gone since the listing: nothing to record, nothing
-                    // missed.
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                    Ok(meta)
-                        if (meta.is_file() || meta.file_type().is_symlink())
-                            && !named.contains(path.as_str()) =>
-                    {
-                        true
-                    }
-                    // Named by git, turned into a folder (or anything but a
-                    // file) since the listing, or unreadable: not recorded,
-                    // and said.
-                    _ => {
-                        refused.push(path.clone());
-                        false
-                    }
+            paths.retain(|path| match self.readable(path) {
+                Readable::Gone => false,
+                Readable::Yes => true,
+                Readable::No => {
+                    refused.push(shown(path));
+                    false
                 }
             });
             if paths.len() == before {
@@ -421,7 +422,7 @@ impl Store {
             }
         }
         // Still refused: nothing of the rest is known to be recorded.
-        refused.extend(paths);
+        refused.extend(paths.iter().map(|path| shown(path)));
         tracing::warn!(
             count = refused.len(),
             "timeline: files ignored since the start were not recorded"
@@ -430,12 +431,13 @@ impl Store {
     }
 
     /// The untracked files under the folder `inside`, ignored or not, as
-    /// git lists them (NFC names, the rebuilt folders left out), and the
-    /// repositories nested there (git names one as a folder, `dir/`: never
-    /// gone into, named); `None` past `cap` files or `limit`.
+    /// git lists them (NFC names, as bytes, the rebuilt folders left out),
+    /// and the repositories nested there (git names one as a folder, `dir/`,
+    /// and its `.git` entry is checked on the disk: never gone into,
+    /// named); `None` past `cap` files or `limit`.
     fn untracked_inside(
         &self,
-        inside: &str,
+        inside: &[u8],
         cap: usize,
         limit: Duration,
     ) -> Result<Option<Listing>, AppError> {
@@ -444,7 +446,7 @@ impl Store {
         for dir in REBUILT_DIRS {
             command.arg(format!("--exclude={dir}/"));
         }
-        command.arg("--").arg(inside);
+        command.arg("--").arg(os_name(inside));
         // A listing past the cap is not read to its end: 4 KiB a name at
         // most.
         let ceiling = (cap as u64 + 1).saturating_mul(4096);
@@ -466,19 +468,22 @@ impl Store {
         }
         let mut files = Vec::new();
         let mut repositories = Vec::new();
-        for name in split_nul(&output.stdout) {
-            let bare = name.trim_end_matches('/');
-            if relative_name(Path::new(bare)).is_none() {
+        for name in nul_entries(&output.stdout) {
+            let bare = name.strip_suffix(b"/").unwrap_or(name);
+            if relative_name(&os_name(bare)).is_none() {
                 continue;
             }
-            if name.ends_with('/') {
-                repositories.push(bare.to_string());
+            if name.ends_with(b"/") {
+                let folder = shown(bare);
+                if self.holds_git(&folder) {
+                    repositories.push(folder);
+                }
                 continue;
             }
             if files.len() == cap {
                 return Ok(None);
             }
-            files.push(name.to_string());
+            files.push(name.to_vec());
         }
         Ok(Some((files, repositories)))
     }

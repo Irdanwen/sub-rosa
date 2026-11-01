@@ -14,6 +14,7 @@
   ". Resume it to reach the gate and decide.": ". Resume it to reach the gate and decide.",
   "({saved} saved)": "({saved} saved)",
   "(could not be read)": "(could not be read)",
+  "(git reported something it skipped here, without saying what)": "(git reported something it skipped here, without saying what)",
   "(ignored at the start with too many files to list: left out whole)": "(ignored at the start with too many files to list: left out whole)",
   "(ignored since the start, over 10 MB)": "(ignored since the start, over 10 MB)",
   "(ignored since the start, with more files than one comparison reads)": "(ignored since the start, with more files than one comparison reads)",

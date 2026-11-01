@@ -1050,3 +1050,65 @@ read. The council keeps its walk through descriptors.
   their folder is named.
 - **The review panel** says how many entries it did not list beyond the
   first 50.
+
+## Addendum 2026-11-08: no name is ever taken from git's error text
+
+**The rule.** The app never takes a file name from what git prints on its
+error stream. A name is the agent's to choose, and it can be made to read
+like any complaint git prints. One example the audit forged: a folder named
+`x'`, then a newline, then `error: 'src`, holding an unreadable file whose
+name carries `' does not have a commit checked out`. That pair made the app
+declare `src` a nested repository. Every file of `src` then left the step,
+the step recorded them as deleted, and every restore under `src` was
+refused. Git's error output now tells only THAT something went wrong, which
+makes the step uncertain at the least. It never tells WHAT. The app reads
+WHAT from the store's own state, in NUL-separated output, and checks every
+claim on the disk (`Store::after_complaint`, `shadow_checked.rs`).
+
+**This corrects two promises of the 2026-11-07 addendum.**
+
+1. *"`unable to index file 'X'` becomes a `NotAdded` entry for `X`."* That
+   name came from the error text. After an add that complained, the
+   tracked files that were not recorded are now the ones whose index entry
+   differs from the disk (`diff-files -z --name-only`). The untracked files
+   not recorded are the ones the add left behind (`ls-files -z --others
+   --exclude-standard`). A file that is gone from the disk is not named.
+2. *"A nested repository is named from `'X/' does not have a commit
+   checked out`."* That name also came from the error text. A nested
+   repository is now one of two things. It can be a folder git lists in
+   NUL-separated output (`ls-files -z --others`, inside the add's own
+   folder or a folder ignored since) whose `.git` entry the app sees
+   through descriptors without following a link. Or it can be a gitlink
+   the add made, again with its `.git` on the disk.
+
+The same audit found two more defects, both fixed.
+
+- **A folder that cannot be read.** Git only warns about one (`chmod 000
+  src` gives exit 0). The shadow store also took such a folder for a nested
+  repository: `find_nested` treated an error reading its `.git` entry as a
+  `.git` entry, so its files left the step without a word. Now any output
+  on git's error stream counts as a complaint. A confined walk then names
+  each folder it cannot open (`confined::Root::unopenable`). The index
+  entries under such a folder are put back as they were before the add, so
+  its files are never recorded as deleted, and the folder is named
+  `NotAdded`. `find_nested` no longer takes an unreadable folder for a
+  repository.
+- **What a run missed lasted only one session.** It is now kept in the
+  store (`missed/<run>`, next to the frozen list) and read again when a run
+  is taken up or rewound after it ended. A change recorded late after the
+  run ended is therefore a background change, never the person's.
+
+**Smaller points.**
+
+- **The busy index** is read from the disk (`index.lock` next to the store's
+  index), never from git's words. A file named `index.lock` in the folder
+  no longer makes every failure look like a busy index.
+- **What a rewind could not see** (`not_seen`) is left as it is and never
+  also restored.
+- **A catch-up that changed nothing visible** expires after two snapshots.
+- **Names that are not UTF-8** travel as bytes from git's listing to
+  `update-index` and to the disk; only what is shown is converted. The test
+  runs on Linux only, since APFS refuses such names.
+- **When git complains** and the app cannot tie the complaint to a path,
+  the snapshot says so (`LeftOutWhy::Complained`).
+- **`CodeTimeline`** is camelCase throughout (`Uncertainty.caughtUp`).
