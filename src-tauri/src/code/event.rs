@@ -38,8 +38,10 @@ pub struct CodeEventLine {
 }
 
 /// Why a step is uncertain, as `step.recorded` says it: a path its snapshot
-/// could not record (`why`: `over_cap`, `not_added`), or one an earlier
-/// snapshot missed and this step recorded late (`caught_up`).
+/// could not record, or one an earlier snapshot missed and this step
+/// recorded late (`caught_up`). `why` is one of `whole`, `over_cap`,
+/// `not_added`, `large`, `complained`, `nested`, `inside_git` (the
+/// timeline's `LeftOutWhy`, snake_case).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepUncertainty {
     pub path: String,

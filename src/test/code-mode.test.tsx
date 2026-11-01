@@ -390,4 +390,18 @@ describe("the review panel", () => {
     ).toBeTruthy();
     expect(screen.getByText("sub")).toBeTruthy();
   });
+
+  it("says what a .git folder that is no repository means", async () => {
+    status = ON;
+    changes = [change("src/a.rs")];
+    extra = { leftOut: [{ path: "d/.git", why: "inside_git" }] };
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={() => {}} />);
+    expect(await screen.findByText("d/.git")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
+        { exact: false },
+      ),
+    ).toBeTruthy();
+  });
 });

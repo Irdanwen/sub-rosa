@@ -240,6 +240,11 @@ struct State {
     /// Of it, what a later snapshot may record (a folder past the cap, a
     /// file git could not read), by path.
     missed: BTreeMap<String, LeftOutWhy>,
+    /// Of `missed`, what the snapshot before did not miss: only a miss that
+    /// is new makes the step uncertain (one that persists, a folder
+    /// unreadable for hours, would otherwise make every step uncertain;
+    /// what it hides is caught up, and uncertain, when it is recorded).
+    fresh: BTreeSet<String>,
     /// What an earlier snapshot missed and a later one recorded, until a
     /// step names it: that step is uncertain for those files (they were
     /// written before it, by whoever). With how many snapshots ago it was
@@ -387,6 +392,7 @@ impl RunTimeline {
             snapshot_at: None,
             left_out: Vec::new(),
             missed: BTreeMap::new(),
+            fresh: BTreeSet::new(),
             caught_up: BTreeMap::new(),
             reasons: BTreeMap::new(),
         };
@@ -637,7 +643,11 @@ impl RunTimeline {
             step.attribution,
             Attribution::Tool | Attribution::Background
         ) {
-            for left in state.left_out.iter().filter(|left| left.why.unrecorded()) {
+            for left in state
+                .left_out
+                .iter()
+                .filter(|left| left.why.unrecorded() && state.fresh.contains(&left.path))
+            {
                 reasons.push(Uncertainty {
                     path: left.path.clone(),
                     why: left.why,
@@ -798,6 +808,11 @@ impl RunTimeline {
             *age += 1;
             *age < 2
         });
+        state.fresh = missed
+            .keys()
+            .filter(|path| !state.missed.contains_key(*path))
+            .cloned()
+            .collect();
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
             if !state.missed.contains_key(&path) {
                 state.caught_up.insert(path, (why, 0));
@@ -1046,7 +1061,7 @@ impl RunTimeline {
         // A snapshot that could not record everything (a folder past what
         // one snapshot looks into, a file git refused) makes the whole step
         // uncertain: a file it missed is recorded later, by another step.
-        let uncertain = if state.left_out.iter().any(|left| left.why.unrecorded()) {
+        let uncertain = if !state.fresh.is_empty() {
             window.files.iter().cloned().collect()
         } else {
             window
@@ -1149,7 +1164,7 @@ impl RunTimeline {
             not_seen: state
                 .left_out
                 .iter()
-                .filter(|left| left.why.unrecorded())
+                .filter(|left| left.why.unrecorded() || left.why == LeftOutWhy::InsideGit)
                 .cloned()
                 .collect(),
             ..RewindReport::default()

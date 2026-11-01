@@ -190,6 +190,7 @@ fn render(compared: super::capture::Compared) -> Evidence {
                 LeftOutWhy::Large => "a file ignored since the start, over 10 MB: not recorded",
                 LeftOutWhy::Complained => "git said it skipped something the app could not tie to a path: the capture may miss a change",
                 LeftOutWhy::Nested => "a folder that was a repository of its own: its files were not compared",
+                LeftOutWhy::InsideGit => "inside a .git folder that is no repository the app knows: git records nothing there, so what is written there is neither shown nor undone (never read)",
             };
             out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));
         }

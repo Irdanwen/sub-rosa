@@ -131,6 +131,62 @@ impl Store {
             .is_some_and(|kind| kind != Kind::Missing)
     }
 
+    /// The `.git` entries (any case) inside the folder other than the
+    /// person's own repository's and the nested repositories': git never
+    /// records anything under one, so what the agent writes there is
+    /// neither recorded nor undone. Each is named (`InsideGit`), never
+    /// read. Found by a walk through descriptors (rebuilt folders, nested
+    /// repositories and what was left out at the start skipped), at most
+    /// [`WALK_CAP`] entries.
+    pub(super) fn git_folders(
+        &self,
+        nested: &BTreeSet<String>,
+        frozen: Option<&Frozen>,
+    ) -> Vec<LeftOut> {
+        use crate::code::confined::{Root, Visit};
+        let mut found = Vec::new();
+        let Ok(root) = Root::open(&self.folder) else {
+            return found;
+        };
+        // The folder is the top of the person's repository: its own `.git`
+        // is theirs.
+        let own_top = self
+            .repo
+            .as_ref()
+            .is_some_and(|repo| repo.toplevel == self.folder);
+        let cap = walk_cap();
+        let mut seen = 0usize;
+        let _ = root.visit(|entry| {
+            seen += 1;
+            if seen > cap {
+                return Visit::Stop;
+            }
+            let leaf = entry.leaf();
+            if leaf.eq_ignore_ascii_case(".git") {
+                let parent = entry.name.rsplit_once('/').map(|(parent, _)| parent);
+                let theirs = match parent {
+                    None => own_top,
+                    Some(parent) => nested.contains(parent),
+                };
+                if !theirs {
+                    found.push(LeftOut {
+                        path: entry.name.clone(),
+                        why: LeftOutWhy::InsideGit,
+                    });
+                }
+                return Visit::Skip;
+            }
+            if REBUILT_DIRS.contains(&leaf)
+                || nested.contains(&entry.name)
+                || frozen.is_some_and(|frozen| frozen.covers(&entry.name))
+            {
+                return Visit::Skip;
+            }
+            Visit::Descend
+        });
+        found
+    }
+
     /// The ignored paths now, as bytes (git lists a folder ignored whole as
     /// one entry, `dir/`).
     pub(super) fn ignored_now_raw(&self) -> Result<Vec<Vec<u8>>, AppError> {
@@ -212,18 +268,65 @@ impl Store {
                 }
             }
         }
+        // The folders already named are left out of every listing that
+        // follows (an ignore file for the walks, an excluding pathspec for
+        // the tracked entries): what git says about them is then nothing
+        // new, and a word from git still means something unexplained.
+        let named_folders = self.index_path().with_extension("named");
+        let mut patterns = String::new();
+        for folder in &unopenable {
+            patterns.push_str(&super::exclude_pattern(folder, true));
+            patterns.push('\n');
+        }
+        std::fs::write(&named_folders, patterns).map_err(super::failed)?;
+        let checked_result = self.after_complaint_listed(
+            nested,
+            &unopenable,
+            &named_folders,
+            &mut unexplained,
+            &mut checked,
+        );
+        let _ = std::fs::remove_file(&named_folders);
+        checked_result?;
+        Ok(checked)
+    }
+
+    /// The listings of [`Store::after_complaint`], the named folders left
+    /// out (`named_folders`, an ignore file).
+    fn after_complaint_listed(
+        &self,
+        nested: &BTreeSet<String>,
+        unopenable: &[String],
+        named_folders: &Path,
+        unexplained: &mut bool,
+        checked: &mut Checked,
+    ) -> Result<(), AppError> {
         let under_unopenable = |name: &str| {
             unopenable
                 .iter()
                 .any(|folder| name == folder || name.starts_with(&format!("{folder}/")))
         };
-        for folder in &unopenable {
+        let mut tracked: Vec<String> = vec!["diff-files".into(), "-z".into(), "--name-only".into()];
+        tracked.push("--".into());
+        tracked.push(".".into());
+        for folder in unopenable {
+            tracked.push(format!(":(exclude,literal,top){folder}"));
+        }
+        let mut others: Vec<String> = vec![
+            "ls-files".into(),
+            "-z".into(),
+            "--others".into(),
+            "--exclude-standard".into(),
+        ];
+        others.push(format!("--exclude-from={}", named_folders.display()));
+        for folder in unopenable {
             checked.left_out.push(LeftOut {
                 path: folder.clone(),
                 why: LeftOutWhy::NotAdded,
             });
         }
-        let stale = self.listing(&["diff-files", "-z", "--name-only"], &mut unexplained)?;
+        let tracked: Vec<&str> = tracked.iter().map(String::as_str).collect();
+        let stale = self.listing_in(&tracked, unexplained, true)?;
         for name in nul_entries(&stale) {
             let name = shown(name);
             if !under_unopenable(&name) {
@@ -233,10 +336,8 @@ impl Store {
                 });
             }
         }
-        let left = self.listing(
-            &["ls-files", "-z", "--others", "--exclude-standard"],
-            &mut unexplained,
-        )?;
+        let others: Vec<&str> = others.iter().map(String::as_str).collect();
+        let left = self.listing(&others, unexplained)?;
         for raw in nul_entries(&left) {
             let bare = shown(raw.strip_suffix(b"/").unwrap_or(raw));
             // A test stands for a cause no listing names.
@@ -267,16 +368,16 @@ impl Store {
         // Whether what is named accounts for the whole complaint: the add
         // runs again, on a copy of the index, with everything named left
         // out; any word from git then is something nothing named explains.
-        if !unexplained {
-            unexplained = self.complains_beyond(&checked, nested, &unopenable)?;
+        if !*unexplained {
+            *unexplained = self.complains_beyond(checked, unopenable)?;
         }
-        if unexplained {
+        if *unexplained {
             checked.left_out.push(LeftOut {
                 path: ".".to_string(),
                 why: LeftOutWhy::Complained,
             });
         }
-        Ok(checked)
+        Ok(())
     }
 
     /// Runs `args` (a listing) and returns its output; any word on git's
@@ -286,7 +387,23 @@ impl Store {
         args: &[&str],
         unexplained: &mut bool,
     ) -> Result<Vec<u8>, AppError> {
-        let output = self.git_output_within(args, self.limit)?;
+        self.listing_in(args, unexplained, false)
+    }
+
+    /// [`Store::listing`], with pathspec magic read (`magic`) for an
+    /// excluding pathspec.
+    fn listing_in(
+        &self,
+        args: &[&str],
+        unexplained: &mut bool,
+        magic: bool,
+    ) -> Result<Vec<u8>, AppError> {
+        let mut command = self.shadow();
+        if magic {
+            command.env_remove("GIT_LITERAL_PATHSPECS");
+        }
+        command.args(args);
+        let output = super::run_within(&mut command, None, self.limit)?;
         if !output.status.success() {
             return Err(super::failed("git could not list what the snapshot missed"));
         }
@@ -297,12 +414,11 @@ impl Store {
     }
 
     /// Whether `add -A`, run again on a copy of the index with everything
-    /// `checked` names (and the nested repositories) left out, still says
-    /// anything.
+    /// `checked` names left out (the repositories already known are left
+    /// out by the store's own rules), still says anything.
     pub(crate) fn complains_beyond(
         &self,
         checked: &Checked,
-        nested: &BTreeSet<String>,
         unopenable: &[String],
     ) -> Result<bool, AppError> {
         let scratch = self.index_path().with_extension("check");
@@ -313,31 +429,69 @@ impl Store {
         // The whole folder (git runs at its top), less what is named.
         let mut specs: Vec<u8> = b".".to_vec();
         specs.push(0);
-        let named = checked
-            .left_out
+        // Files named: left out by an excluding pathspec. Folders (named,
+        // or nested repositories found now): left out by an ignore file,
+        // and their entries out of the copy, so git neither walks nor
+        // refreshes them. The repositories already known are ignored by
+        // the store's own rules (naming them again would make git say so).
+        let folders: Vec<&str> = unopenable
             .iter()
-            .map(|left| left.path.as_str())
+            .map(String::as_str)
             .chain(checked.nested.iter().map(String::as_str))
-            .chain(nested.iter().map(String::as_str))
-            .chain(unopenable.iter().map(String::as_str));
-        for name in named {
-            specs.extend_from_slice(format!(":(exclude,literal,top){name}").as_bytes());
+            .collect();
+        for left in &checked.left_out {
+            if left.why == LeftOutWhy::Complained || folders.contains(&left.path.as_str()) {
+                continue;
+            }
+            specs.extend_from_slice(format!(":(exclude,literal,top){}", left.path).as_bytes());
             specs.push(0);
         }
-        let mut command = self.shadow();
-        command
-            .env("GIT_INDEX_FILE", &scratch)
-            .env_remove("GIT_LITERAL_PATHSPECS")
-            .args([
-                "add",
-                "-A",
-                "--ignore-errors",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ]);
-        let output = super::run_within(&mut command, Some(&specs), self.limit);
+        let ignore = self.index_path().with_extension("check-ignore");
+        let mut patterns = String::new();
+        for folder in &folders {
+            patterns.push_str(&super::exclude_pattern(folder, true));
+            patterns.push('\n');
+        }
+        let result = (|| -> Result<bool, AppError> {
+            std::fs::write(&ignore, &patterns).map_err(super::failed)?;
+            if !folders.is_empty() {
+                let mut listed = self.shadow();
+                listed
+                    .env("GIT_INDEX_FILE", &scratch)
+                    .args(["ls-files", "-z", "--"]);
+                for folder in &folders {
+                    listed.arg(folder);
+                }
+                let entries = super::run(&mut listed)?;
+                if !entries.stdout.is_empty() {
+                    let mut out = self.shadow();
+                    out.env("GIT_INDEX_FILE", &scratch).args([
+                        "update-index",
+                        "-z",
+                        "--force-remove",
+                        "--stdin",
+                    ]);
+                    super::run_within(&mut out, Some(&entries.stdout), self.limit)?;
+                }
+            }
+            let mut command = self.shadow();
+            command
+                .env("GIT_INDEX_FILE", &scratch)
+                .env_remove("GIT_LITERAL_PATHSPECS")
+                .arg("-c")
+                .arg(format!("core.excludesFile={}", ignore.display()))
+                .args([
+                    "add",
+                    "-A",
+                    "--ignore-errors",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ]);
+            let output = super::run_within(&mut command, Some(&specs), self.limit)?;
+            Ok(!output.status.success() || !output.stderr.is_empty())
+        })();
         let _ = std::fs::remove_file(&scratch);
-        let output = output?;
-        Ok(!output.status.success() || !output.stderr.is_empty())
+        let _ = std::fs::remove_file(&ignore);
+        result
     }
 }

@@ -3384,6 +3384,18 @@ version 1 continue sur ses copies.
 - `docs/parity/code.md` : limites de « Undo what the shell wrote » dites ;
   ADR-0124 : ce qui est écrit sous `.git` n'est ni observé ni annulé.
 
+### Dix-huitième passe (2026-11-10)
+
+- `Store::git_folders` : un `.git` (toute casse) qui n'est ni celui de la
+  personne ni d'un dépôt imbriqué connu est nommé `InsideGit` (étape,
+  revue, conseil, `not_seen` du rewind), jamais lu.
+- Dossiers illisibles nommés exclus des listings et du réajout (fichier
+  d'exclusion, pathspec, entrées retirées de la copie de l'index) : plus
+  de `Complained` permanent ; seule une absence NOUVELLE rend l'étape
+  incertaine (`State::fresh`).
+- `docs/parity/code.md` : rewind par la CLI aujourd'hui, rail avec C2.3 ;
+  valeurs de `why` complètes (`event.rs`, `CodeReviewLeftOut`).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

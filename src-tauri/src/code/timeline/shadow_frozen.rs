@@ -96,6 +96,9 @@ pub enum LeftOutWhy {
     /// longer one: its files are recorded late. Only ever a reason, never
     /// left out.
     Nested,
+    /// A `.git` entry (any case) that is no repository the app knows: git
+    /// records nothing under it, so it is named, never read.
+    InsideGit,
 }
 
 impl LeftOutWhy {

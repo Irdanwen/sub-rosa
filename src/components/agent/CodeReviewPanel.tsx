@@ -42,6 +42,12 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t("(could not be read)");
     case "complained":
       return t("(git reported something it skipped here, without saying what)");
+    case "nested":
+      return t("(a repository of its own until now: its files were not compared)");
+    case "inside_git":
+      return t(
+        "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
+      );
     default:
       return t("(ignored since the start, over 10 MB)");
   }

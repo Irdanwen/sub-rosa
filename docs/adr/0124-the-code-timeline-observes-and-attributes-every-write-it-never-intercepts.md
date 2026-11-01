@@ -1169,3 +1169,33 @@ next to the working-folder note of
 (on its branch until it merges): a working folder the agent may write in
 includes its repository's `.git`, and what is written there outlives a
 rewind.
+
+## Addendum 2026-11-10: a `.git` folder that is no repository is named; a lasting miss stays quiet
+
+- **A `.git` folder that is no repository.** Git records nothing under a
+  `.git` entry, whatever its case, wherever it sits. It does so even when
+  the entry is no repository (`d/.git/x` in a new folder). What the agent
+  writes there was therefore neither recorded nor named, and a rewind left
+  it in place. Every snapshot now walks the folder through descriptors and
+  names each such entry `InsideGit` (`Store::git_folders`). The entry is
+  never read. The walk skips the rebuilt folders, the nested repositories
+  and what was left out at the start, and stops at 200,000 entries. Two
+  `.git` entries are not named: the person's own (when the folder is the
+  top of their repository) and those of known nested repositories. Each
+  `InsideGit` entry is reported by the step, the review, the council and a
+  rewind (`not_seen`). This narrows the 2026-11-09 note on writes under
+  `.git` without contradicting it: the content is still neither observed
+  nor undone, but the folder is now said.
+- **Named folders leave the listings.** Once a folder that cannot be read
+  is named, the listings that follow leave it out: an ignore file for the
+  walk (`ls-files --exclude-from`, `core.excludesFile` for the add run
+  again), and an excluding pathspec plus its entries removed from the copy
+  of the index for the tracked files. What git says about that folder is
+  then nothing new. An unreadable folder that persists no longer adds an
+  unexplained `Complained` at every step.
+- **Only a new miss makes a step uncertain.** A path missed at this
+  snapshot and already missed at the one before (a folder unreadable for
+  hours) no longer makes every step uncertain. What it hides is recorded
+  late when it becomes readable, and is uncertain then (the 2026-11-07
+  catch-up). A miss that is new since the last snapshot still makes its
+  step uncertain.

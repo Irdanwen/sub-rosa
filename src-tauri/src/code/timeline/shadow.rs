@@ -776,6 +776,9 @@ impl Store {
         if tree.len() < 40 || !tree.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(failed("git wrote no tree"));
         }
+        // What git never records: a `.git` entry that is no repository the
+        // app knows (`d/.git/hook` in a plain folder), named.
+        left_out.extend(self.git_folders(&nested, frozen));
         let unnested = nested_before.difference(&nested).cloned().collect();
         Ok(frozen::Taken {
             tree,
