@@ -93,6 +93,8 @@ pub struct CodeReviewChanges {
     /// The person's global git configuration could not be read in full:
     /// files they ignore everywhere may be listed.
     pub global_config_unread: bool,
+    /// Repositories nested in the folder: nothing inside them is compared.
+    pub nested_repositories: Vec<String>,
 }
 
 const INACTIVE: CodeReviewStatus = CodeReviewStatus {
@@ -315,22 +317,28 @@ pub async fn code_review_changes(
             attributes_changed: false,
             left_out: Vec::new(),
             global_config_unread: false,
+            nested_repositories: Vec::new(),
         });
     };
     let status = status_of(&record);
     // The timeline's review compares the folder's own bytes: no attribute
     // decides anything there.
-    let (changes, truncated, attributes_changed, left_out) = match record {
+    let (changes, truncated, attributes_changed, left_out, nested_repositories) = match record {
         Record::Legacy(review) => {
             let (changes, cut, attributes) =
                 blocking(move || review::changes_and_notice(&store, &review)).await?;
-            (changes, cut, attributes, Vec::new())
+            (changes, cut, attributes, Vec::new(), Vec::new())
         }
         Record::Timeline(review) => {
             let timeline = timeline_store(&app, &review.folder).await?;
-            let (changes, cut, left_out) =
-                blocking(move || timeline_review::changes(&timeline, &review)).await?;
-            (changes, cut, false, left_out)
+            let listed = blocking(move || timeline_review::changes(&timeline, &review)).await?;
+            (
+                listed.changes,
+                listed.cut,
+                false,
+                listed.left_out,
+                listed.nested,
+            )
         }
     };
     let global_config_unread = !blocking(|| Ok(crate::code::repo_git::global_problems()))
@@ -343,6 +351,7 @@ pub async fn code_review_changes(
         attributes_changed,
         left_out,
         global_config_unread,
+        nested_repositories,
     })
 }
 

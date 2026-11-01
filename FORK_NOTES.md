@@ -3344,6 +3344,20 @@ version 1 continue sur ses copies.
 |---|---|---|
 | `src-tauri/Cargo.toml` | `unicode-normalization` 0.1.25 (déjà dans le lockfile) | Réappliquer |
 
+### Quinzième passe (2026-11-07)
+
+- `add -A --ignore-errors` lu (`shadow::add_errors`) : « unable to index
+  file » devient `NotAdded`, « does not have a commit checked out » un
+  dépôt imbriqué ; toute autre plainte fait échouer l'instantané.
+- Rattrapage : `State::missed` / `caught_up` ; l'étape qui enregistre en
+  retard est incertaine (jamais « à la main ») ; raisons par étape
+  (`RunTimeline::reasons`, `step.recorded.uncertain_because`,
+  `code_timeline_list`) ; rewind : `not_seen`.
+- Dépôts imbriqués des dossiers ignorés depuis (`ls-files` `dir/`) gardés ;
+  revue : `nestedRepositories`, « et N de plus » au-delà de 50.
+- Preuves : notes, laissés de côté, secrets, dépôts apparus et ignorés
+  modifiés avant le stat et le patch.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

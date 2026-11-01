@@ -77,14 +77,23 @@ pub(super) fn begin(
     Ok(review)
 }
 
-/// What changed since the start, file by file, whether the list was cut,
-/// and what the snapshot of now could not record (a folder left out whole
-/// at the start, one past what a snapshot looks into, a file git refused,
-/// a large file ignored since), which the review names.
-pub(super) fn changes(
-    timeline: &Store,
-    review: &Review,
-) -> Result<(Vec<FileChange>, bool, Vec<LeftOut>), AppError> {
+/// What a review lists.
+pub(super) struct Listed {
+    pub changes: Vec<FileChange>,
+    /// The list was cut.
+    pub cut: bool,
+    /// What the snapshot of now could not record (a folder left out whole
+    /// at the start, one past what a snapshot looks into, a file git could
+    /// not read, a large file ignored since), which the review names.
+    pub left_out: Vec<LeftOut>,
+    /// Repositories nested in the folder (with or without a commit, in an
+    /// ignored folder or not): nothing inside them is compared.
+    pub nested: Vec<String>,
+}
+
+/// What changed since the start, file by file, and what the comparison
+/// does not hold.
+pub(super) fn changes(timeline: &Store, review: &Review) -> Result<Listed, AppError> {
     // With the run's frozen exclusions: a rule the agent wrote since the
     // start never hides a change from the review.
     let frozen = timeline
@@ -122,7 +131,12 @@ pub(super) fn changes(
             true,
         ));
     }
-    Ok((out, cut, taken.left_out))
+    Ok(Listed {
+        changes: out,
+        cut,
+        left_out: taken.left_out,
+        nested: timeline.nested(),
+    })
 }
 
 /// Whether `name` differs from the start now, with the tree of now.

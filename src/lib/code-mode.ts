@@ -64,6 +64,8 @@ export type CodeReviewChanges = {
   leftOut?: CodeReviewLeftOut[];
   /** The person's global git settings could not be read in full. */
   globalConfigUnread?: boolean;
+  /** Repositories nested in the folder: nothing inside them is compared. */
+  nestedRepositories?: string[];
 };
 
 export type CodeReviewLeftOut = {

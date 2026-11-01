@@ -104,6 +104,17 @@ pub struct LeftOut {
     pub why: LeftOutWhy,
 }
 
+/// Files, then nested repositories, under a folder (`untracked_inside`).
+type Listing = (Vec<String>, Vec<String>);
+
+/// What [`Store::add_newly_ignored`] could not record, and the
+/// repositories it found nested in the folders it looked into.
+#[derive(Debug, Default)]
+pub(super) struct Newly {
+    pub left_out: Vec<LeftOut>,
+    pub nested: BTreeSet<String>,
+}
+
 /// A snapshot with frozen exclusions: its tree, and what it could not
 /// record.
 #[derive(Clone, Debug)]
@@ -191,7 +202,7 @@ impl Store {
             }
             let cap = files_cap(FROZEN_FILES_CAP).saturating_sub(frozen.files.len());
             match self.untracked_inside(&bare, cap, self.limit)? {
-                Some(files) => frozen.files.extend(files),
+                Some((files, _)) => frozen.files.extend(files),
                 None => {
                     frozen.whole.insert(bare);
                 }
@@ -255,10 +266,11 @@ impl Store {
         &self,
         frozen: &Frozen,
         limit: Duration,
-    ) -> Result<Vec<LeftOut>, AppError> {
+    ) -> Result<Newly, AppError> {
         let deadline = Instant::now() + limit;
         let mut budget = files_cap(NEW_FILES_CAP);
         let mut left_out = Vec::new();
+        let mut nested = BTreeSet::new();
         let mut candidates: Vec<String> = Vec::new();
         for path in self.ignored_now()? {
             let bare = path.trim_end_matches('/');
@@ -274,6 +286,24 @@ impl Store {
                 continue;
             }
             if !path.ends_with('/') {
+                // A file listed on its own counts in the budget too (an
+                // agent can write a million `x.log` under a `*.log` rule):
+                // past it, its folder is named, once.
+                if frozen.covers(bare) {
+                    continue;
+                }
+                if budget == 0 {
+                    let folder = bare.rsplit_once('/').map_or(".", |(folder, _)| folder);
+                    let entry = LeftOut {
+                        path: folder.to_string(),
+                        why: LeftOutWhy::OverCap,
+                    };
+                    if !left_out.contains(&entry) {
+                        left_out.push(entry);
+                    }
+                    continue;
+                }
+                budget -= 1;
                 candidates.push(bare.to_string());
                 continue;
             }
@@ -284,9 +314,10 @@ impl Store {
                 self.untracked_inside(bare, budget, remaining)?
             };
             match listed {
-                Some(files) => {
+                Some((files, repositories)) => {
                     budget = budget.saturating_sub(files.len());
                     candidates.extend(files);
+                    nested.extend(repositories);
                 }
                 None => left_out.push(LeftOut {
                     path: bare.to_string(),
@@ -322,7 +353,7 @@ impl Store {
                 });
             }
         }
-        Ok(left_out)
+        Ok(Newly { left_out, nested })
     }
 
     /// Adds `paths` (from git's own listing, relative to the folder) with
@@ -366,15 +397,23 @@ impl Store {
                 .collect();
             let before = paths.len();
             paths.retain(|path| {
-                let present = std::fs::symlink_metadata(self.folder.join(path))
-                    .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink());
-                if named.contains(path.as_str()) || !present {
-                    if present {
-                        refused.push(path.clone());
+                match std::fs::symlink_metadata(self.folder.join(path)) {
+                    // Gone since the listing: nothing to record, nothing
+                    // missed.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Ok(meta)
+                        if (meta.is_file() || meta.file_type().is_symlink())
+                            && !named.contains(path.as_str()) =>
+                    {
+                        true
                     }
-                    false
-                } else {
-                    true
+                    // Named by git, turned into a folder (or anything but a
+                    // file) since the listing, or unreadable: not recorded,
+                    // and said.
+                    _ => {
+                        refused.push(path.clone());
+                        false
+                    }
                 }
             });
             if paths.len() == before {
@@ -391,14 +430,15 @@ impl Store {
     }
 
     /// The untracked files under the folder `inside`, ignored or not, as
-    /// git lists them (NFC names, the rebuilt folders and nested
-    /// repositories left out); `None` past `cap` files or `limit`.
+    /// git lists them (NFC names, the rebuilt folders left out), and the
+    /// repositories nested there (git names one as a folder, `dir/`: never
+    /// gone into, named); `None` past `cap` files or `limit`.
     fn untracked_inside(
         &self,
         inside: &str,
         cap: usize,
         limit: Duration,
-    ) -> Result<Option<Vec<String>>, AppError> {
+    ) -> Result<Option<Listing>, AppError> {
         let mut command = self.shadow();
         command.args(["ls-files", "-z", "--others"]);
         for dir in REBUILT_DIRS {
@@ -425,9 +465,14 @@ impl Store {
             return Err(failed(String::from_utf8_lossy(&output.stderr).trim()));
         }
         let mut files = Vec::new();
+        let mut repositories = Vec::new();
         for name in split_nul(&output.stdout) {
-            // A nested repository is named as a folder: never gone into.
-            if name.ends_with('/') || relative_name(Path::new(name)).is_none() {
+            let bare = name.trim_end_matches('/');
+            if relative_name(Path::new(bare)).is_none() {
+                continue;
+            }
+            if name.ends_with('/') {
+                repositories.push(bare.to_string());
                 continue;
             }
             if files.len() == cap {
@@ -435,7 +480,7 @@ impl Store {
             }
             files.push(name.to_string());
         }
-        Ok(Some(files))
+        Ok(Some((files, repositories)))
     }
 
     /// The council sittings this store keeps a capture for: (pin name,

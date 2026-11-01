@@ -173,33 +173,45 @@ fn note(kind: &'static str, why: &str) -> Evidence {
 /// that appeared, and what changed among the files left out at the start.
 fn render(compared: super::capture::Compared) -> Evidence {
     let mut out = String::new();
-    match compared.stat {
-        Some(stat) if !stat.trim().is_empty() => {
-            out.push_str(&fenced("changed_files", stat.trim()));
-            out.push_str("\n\n");
-        }
-        Some(_) => {}
-        None => out.push_str(
-            "<changed_files>\n(the list is larger than 1 MiB, not read)\n</changed_files>\n\n",
-        ),
+    for why in &compared.notes {
+        out.push_str(&format!(
+            "<capture_note>\nWhat the person ignores everywhere may be missing from what the capture left out: {}.\n</capture_note>\n\n",
+            escaped(why)
+        ));
     }
-    match compared.patch {
-        Some(patch) => {
-            let (patch, secrets) = super::capture::without_secrets(&patch, &compared.names);
-            if !patch.trim().is_empty() {
-                out.push_str(&fenced("diff", patch.trim()));
-                out.push_str("\n\n");
-            }
-            if !secrets.is_empty() {
-                out.push_str("<secret_files>\nThese files changed; their content is never shown (they are shaped like secrets: keys, credentials, environment files, dotfiles; or their section of the patch matched no changed path):\n");
-                for name in secrets {
-                    out.push_str(&escaped(&name));
-                    out.push('\n');
-                }
-                out.push_str("</secret_files>\n\n");
-            }
+    if !compared.left_out.is_empty() {
+        use crate::code::timeline::LeftOutWhy;
+        out.push_str("<not_in_the_capture>\nThe capture of the folder now does not hold these; a change in them is not in the evidence below:\n");
+        for left in compared.left_out.iter().take(200) {
+            let why = match left.why {
+                LeftOutWhy::Whole => "a folder the repository ignored at the start, with too many files to list one by one: left out whole, a file written into it since included",
+                LeftOutWhy::OverCap => "a folder ignored since the start, past what one capture looks into: not recorded",
+                LeftOutWhy::NotAdded => "a file git could not read: what it holds now is not in the capture",
+                LeftOutWhy::Large => "a file ignored since the start, over 10 MB: not recorded",
+            };
+            out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));
         }
-        None => out.push_str("<diff>\n(larger than 16 MiB, not read)\n</diff>\n\n"),
+        if compared.left_out.len() > 200 {
+            out.push_str("... (the list was cut)\n");
+        }
+        out.push_str("</not_in_the_capture>\n\n");
+    }
+    // What says what the evidence does not hold comes first, the stat and
+    // the patch last: the reading limit cuts the patch, never these.
+    let (patch, secrets) = match compared.patch.as_deref() {
+        Some(patch) => {
+            let (kept, secrets) = super::capture::without_secrets(patch, &compared.names);
+            (Some(kept), secrets)
+        }
+        None => (None, Vec::new()),
+    };
+    if !secrets.is_empty() {
+        out.push_str("<secret_files>\nThese files changed; their content is never shown (they are shaped like secrets: keys, credentials, environment files, dotfiles; or their section of the patch matched no changed path):\n");
+        for name in secrets {
+            out.push_str(&escaped(&name));
+            out.push('\n');
+        }
+        out.push_str("</secret_files>\n\n");
     }
     for repository in &compared.appeared {
         out.push_str(&format!(
@@ -235,28 +247,24 @@ fn render(compared: super::capture::Compared) -> Evidence {
         }
         out.push_str("</ignored_files_changed>\n\n");
     }
-    if !compared.left_out.is_empty() {
-        use crate::code::timeline::LeftOutWhy;
-        out.push_str("<not_in_the_capture>\nThe capture of the folder now does not hold these; a change in them is not in the evidence above:\n");
-        for left in compared.left_out.iter().take(200) {
-            let why = match left.why {
-                LeftOutWhy::Whole => "a folder the repository ignored at the start, with too many files to list one by one: left out whole, a file written into it since included",
-                LeftOutWhy::OverCap => "a folder ignored since the start, past what one capture looks into: not recorded",
-                LeftOutWhy::NotAdded => "a file git could not read: not recorded",
-                LeftOutWhy::Large => "a file ignored since the start, over 10 MB: not recorded",
-            };
-            out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));
+    match compared.stat {
+        Some(stat) if !stat.trim().is_empty() => {
+            out.push_str(&fenced("changed_files", stat.trim()));
+            out.push_str("\n\n");
         }
-        if compared.left_out.len() > 200 {
-            out.push_str("... (the list was cut)\n");
-        }
-        out.push_str("</not_in_the_capture>\n\n");
+        Some(_) => {}
+        None => out.push_str(
+            "<changed_files>\n(the list is larger than 1 MiB, not read)\n</changed_files>\n\n",
+        ),
     }
-    for why in &compared.notes {
-        out.push_str(&format!(
-            "<capture_note>\nWhat the person ignores everywhere may be missing from what the capture left out: {}.\n</capture_note>\n\n",
-            escaped(why)
-        ));
+    match patch {
+        Some(patch) => {
+            if !patch.trim().is_empty() {
+                out.push_str(&fenced("diff", patch.trim()));
+                out.push_str("\n\n");
+            }
+        }
+        None => out.push_str("<diff>\n(larger than 16 MiB, not read)\n</diff>\n\n"),
     }
     let _ = compared.changed;
     finish(out, "capture")
@@ -316,6 +324,48 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
         text,
         kind,
         truncated,
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use crate::code::timeline::{LeftOut, LeftOutWhy};
+
+    /// A patch past the reading limit is what gets cut: what says what the
+    /// evidence does not hold (notes, what the capture left out, the secret
+    /// files) comes before it and stays.
+    #[test]
+    fn the_reading_limit_cuts_the_patch_never_what_is_left_out() {
+        let mut patch = String::from("diff --git a/big.rs b/big.rs\n");
+        for line in 0..20_000 {
+            patch.push_str(&format!("+line {line}\n"));
+        }
+        patch.push_str("diff --git a/.env b/.env\n+KEY=1\n");
+        let compared = crate::council::capture::Compared {
+            changed: 2,
+            names: vec!["big.rs".to_string(), ".env".to_string()],
+            stat: Some(" big.rs | 20000 +\n .env | 1 +\n".to_string()),
+            patch: Some(patch),
+            appeared: Vec::new(),
+            ignored_changed: Vec::new(),
+            manifest_cut: false,
+            left_out: vec![LeftOut {
+                path: "junk".to_string(),
+                why: LeftOutWhy::OverCap,
+            }],
+            notes: vec!["~/.gitconfig could not be read".to_string()],
+        };
+        let evidence = super::render(compared);
+        assert!(evidence.truncated);
+        for section in [
+            "<capture_note>",
+            "<not_in_the_capture>",
+            "<secret_files>",
+            "<diff fence=",
+        ] {
+            assert!(evidence.text.contains(section), "{section}");
+        }
+        assert!(!evidence.text.contains("KEY=1"));
     }
 }
 

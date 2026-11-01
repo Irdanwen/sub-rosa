@@ -196,6 +196,11 @@ pub struct RewindReport {
     /// inside them is recorded or restored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nested_repositories: Vec<String>,
+    /// What the snapshot taken before the rewind could not record (a file
+    /// git could not read, a folder past the cap): the rewind could not see
+    /// it, so left it as it is, and says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_seen: Vec<LeftOut>,
 }
 
 /// Why a rewind keeps a file instead of undoing it.
@@ -232,6 +237,33 @@ struct State {
     snapshot_at: Option<Instant>,
     /// What the last snapshot could not record (`Store::snapshot_frozen`).
     left_out: Vec<LeftOut>,
+    /// Of it, what a later snapshot may record (a folder past the cap, a
+    /// file git could not read), by path.
+    missed: BTreeMap<String, LeftOutWhy>,
+    /// What an earlier snapshot missed and a later one recorded, until a
+    /// step names it: that step is uncertain for those files (they were
+    /// written before it, by whoever).
+    caught_up: BTreeMap<String, LeftOutWhy>,
+    /// Why each step of this session is uncertain, by step number (kept in
+    /// memory only: the rows hold which files are uncertain, not why).
+    reasons: BTreeMap<u32, Vec<Uncertainty>>,
+}
+
+/// Why a step is uncertain: a path its snapshot could not record, or one an
+/// earlier snapshot missed and this step recorded late.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Uncertainty {
+    pub path: String,
+    pub why: LeftOutWhy,
+    /// Recorded late by this step (an earlier one missed it), rather than
+    /// missed by this step.
+    pub caught_up: bool,
+}
+
+/// Whether `file` is `prefix` or under it.
+fn is_under(file: &str, prefix: &str) -> bool {
+    prefix == "." || file == prefix || file.starts_with(&format!("{prefix}/"))
 }
 
 /// One run's timeline, live.
@@ -344,6 +376,9 @@ impl RunTimeline {
             ended: VecDeque::new(),
             snapshot_at: None,
             left_out: Vec::new(),
+            missed: BTreeMap::new(),
+            caught_up: BTreeMap::new(),
+            reasons: BTreeMap::new(),
         };
         Ok(Self {
             run_id: run_id.to_string(),
@@ -513,6 +548,12 @@ impl RunTimeline {
         self.lock_state().left_out.clone()
     }
 
+    /// Why the steps of this session are uncertain, by step number.
+    #[must_use]
+    pub fn reasons(&self) -> BTreeMap<u32, Vec<Uncertainty>> {
+        self.lock_state().reasons.clone()
+    }
+
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
@@ -554,6 +595,41 @@ impl RunTimeline {
     fn record(&self, state: &mut State, mut step: Step) {
         step.n = state.next_n;
         state.next_n += 1;
+        let mut reasons: Vec<Uncertainty> = Vec::new();
+        if matches!(
+            step.attribution,
+            Attribution::Tool | Attribution::Background
+        ) {
+            for left in state.left_out.iter().filter(|left| left.why.unrecorded()) {
+                reasons.push(Uncertainty {
+                    path: left.path.clone(),
+                    why: left.why,
+                    caught_up: false,
+                });
+            }
+        }
+        let caught: Vec<(String, LeftOutWhy)> = state
+            .caught_up
+            .iter()
+            .filter(|(prefix, _)| step.files.iter().any(|file| is_under(file, prefix)))
+            .map(|(prefix, why)| (prefix.clone(), *why))
+            .collect();
+        for (prefix, why) in caught {
+            state.caught_up.remove(&prefix);
+            for file in &step.files {
+                if is_under(file, &prefix) && !step.uncertain.contains(file) {
+                    step.uncertain.push(file.clone());
+                }
+            }
+            reasons.push(Uncertainty {
+                path: prefix,
+                why,
+                caught_up: true,
+            });
+        }
+        if !reasons.is_empty() {
+            state.reasons.insert(step.n, reasons);
+        }
         if let Err(error) = self
             .store
             .pin(&format!("runs/{}/{}", self.run_id, step.n), &step.tree)
@@ -605,10 +681,14 @@ impl RunTimeline {
         {
             let mut attributor = self.lock_attributor();
             for name in changes.keys() {
-                groups
-                    .entry(attributor.between(name))
-                    .or_default()
-                    .push(name.clone());
+                // Recorded late (an earlier snapshot missed it): whoever
+                // wrote it, it is not known to be the person.
+                let who = if state.caught_up.keys().any(|prefix| is_under(name, prefix)) {
+                    Between::Background(None)
+                } else {
+                    attributor.between(name)
+                };
+                groups.entry(who).or_default().push(name.clone());
             }
             attributor.forget_seen();
         }
@@ -667,6 +747,19 @@ impl RunTimeline {
                 count = taken.left_out.len(),
                 "timeline: a snapshot did not record everything"
             );
+        }
+        // What the last snapshot missed and this one no longer misses was
+        // recorded late: the step that names it is uncertain.
+        let missed: BTreeMap<String, LeftOutWhy> = taken
+            .left_out
+            .iter()
+            .filter(|left| left.why.unrecorded())
+            .map(|left| (left.path.clone(), left.why))
+            .collect();
+        for (path, why) in std::mem::replace(&mut state.missed, missed) {
+            if !state.missed.contains_key(&path) {
+                state.caught_up.insert(path, why);
+            }
         }
         state.left_out = taken.left_out;
         Ok(taken.tree)
@@ -1003,6 +1096,12 @@ impl RunTimeline {
             to,
             background_alive: self.is_followed().then(|| self.background_alive()),
             nested_repositories: self.store.nested(),
+            not_seen: state
+                .left_out
+                .iter()
+                .filter(|left| left.why.unrecorded())
+                .cloned()
+                .collect(),
             ..RewindReport::default()
         };
         // Each file goes back to the target, or to the last version the

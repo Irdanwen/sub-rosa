@@ -369,4 +369,25 @@ describe("the review panel", () => {
       ),
     ).toBeTruthy();
   });
+
+  it("says when the list of what is left out is cut, and names nested repositories", async () => {
+    status = ON;
+    changes = [change("src/a.rs")];
+    extra = {
+      leftOut: Array.from({ length: 53 }, (_, index) => ({
+        path: `junk${index}`,
+        why: "not_added" as const,
+      })),
+      nestedRepositories: ["sub"],
+    };
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={() => {}} />);
+    expect(await screen.findByText("And 3 more, not listed here.")).toBeTruthy();
+    expect(screen.queryByText("junk52")).toBeNull();
+    expect(
+      screen.getByText(
+        "These folders are git repositories of their own, so nothing inside them is compared:",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("sub")).toBeTruthy();
+  });
 });

@@ -208,6 +208,52 @@ fn run(command: &mut Command) -> Result<Output, AppError> {
     run_within(command, None, crate::code::repo_git::GIT_LIMIT)
 }
 
+/// What `add -A --ignore-errors` said when it skipped something.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AddErrors {
+    /// Files it could not read (`unable to index file 'X'`).
+    unreadable: Vec<String>,
+    /// Repositories nested without a commit (`'X/' does not have a commit
+    /// checked out`).
+    uncommitted: Vec<String>,
+}
+
+/// Reads git's complaints about an `add`; `None` when one of them is not
+/// understood (the snapshot then fails rather than skip it in silence).
+fn add_errors(stderr: &str) -> Option<AddErrors> {
+    let mut said = AddErrors::default();
+    for line in stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if let Some(rest) = line.strip_prefix("error: unable to index file '") {
+            let path = rest.strip_suffix('\'')?;
+            relative_name(Path::new(path))?;
+            said.unreadable.push(path.to_string());
+        } else if let Some(rest) = line.strip_prefix("error: '") {
+            let path = rest.strip_suffix("/' does not have a commit checked out")?;
+            relative_name(Path::new(path))?;
+            said.uncommitted.push(path.to_string());
+        } else if [
+            "error: open(",
+            "error: readlink(",
+            "error: short read",
+            "error: mmap failed",
+            "warning: ",
+            "hint: ",
+        ]
+        .iter()
+        .any(|known| line.starts_with(known))
+        {
+            // Said with the line naming the file.
+        } else {
+            return None;
+        }
+    }
+    (!said.unreadable.is_empty() || !said.uncommitted.is_empty()).then_some(said)
+}
+
 /// Runs git with `input` on its stdin, killed past `limit` (its whole
 /// process group): a snapshot held by a FIFO fails instead of waiting for
 /// ever with the store's lock held.
@@ -695,18 +741,32 @@ impl Store {
         self.keep_nested(&nested)?;
         self.exclude_new_large(limit).map_err(first_too_long)?;
         // A file that cannot be read is skipped (`--ignore-errors` still
-        // exits non-zero for it): the tree holds everything else.
+        // exits non-zero for it): the tree holds everything else, and the
+        // file is named, never skipped in silence (a tracked file changed
+        // then made unreadable keeps its old content in the index). A
+        // repository nested without a commit is skipped by git the same
+        // way: it is named as nested. Anything else git says fails the
+        // snapshot.
+        let mut left_out = Vec::new();
         if let Err(error) =
             self.git_within(&["add", "-A", "--ignore-errors", "--", "."], |_| {}, limit)
         {
             if error.code != "code_timeline_failed" {
                 return Err(first_too_long(error));
             }
-            tracing::debug!(message = %error.message, "timeline: some files were not added");
+            let said = add_errors(&error.message).ok_or(error)?;
+            for path in said.unreadable {
+                left_out.push(frozen::LeftOut {
+                    path,
+                    why: frozen::LeftOutWhy::NotAdded,
+                });
+            }
+            nested.extend(said.uncommitted);
         }
-        let mut left_out = Vec::new();
         if let Some(frozen) = frozen {
-            left_out = self.add_newly_ignored(frozen, limit)?;
+            let newly = self.add_newly_ignored(frozen, limit)?;
+            left_out.extend(newly.left_out);
+            nested.extend(newly.nested);
             // The folders left out whole at the start (not the rebuilt
             // ones): a file written into them since is not recorded either.
             for folder in &frozen.whole {

@@ -29,6 +29,9 @@ function statusLabel(status: FileChange["status"]): string {
   }
 }
 
+/** How many left-out paths or nested repositories the panel lists. */
+const LISTED_AT_MOST = 50;
+
 function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
   switch (why) {
     case "whole":
@@ -210,12 +213,42 @@ export function CodeReviewPanel({
           <div className="code-review-note" role="note">
             <p>{t("These are not in the comparison, so a change in them is not listed:")}</p>
             <ul>
-              {review.leftOut.slice(0, 50).map((left) => (
+              {review.leftOut.slice(0, LISTED_AT_MOST).map((left) => (
                 <li key={`${left.why}:${left.path}`}>
                   <span className="code-review-path">{left.path}</span> {leftOutLabel(left.why)}
                 </li>
               ))}
             </ul>
+            {review.leftOut.length > LISTED_AT_MOST ? (
+              <p>
+                {t("And {count} more, not listed here.", {
+                  count: review.leftOut.length - LISTED_AT_MOST,
+                })}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {review?.nestedRepositories && review.nestedRepositories.length > 0 ? (
+          <div className="code-review-note" role="note">
+            <p>
+              {t(
+                "These folders are git repositories of their own, so nothing inside them is compared:",
+              )}
+            </p>
+            <ul>
+              {review.nestedRepositories.slice(0, LISTED_AT_MOST).map((path) => (
+                <li key={path}>
+                  <span className="code-review-path">{path}</span>
+                </li>
+              ))}
+            </ul>
+            {review.nestedRepositories.length > LISTED_AT_MOST ? (
+              <p>
+                {t("And {count} more, not listed here.", {
+                  count: review.nestedRepositories.length - LISTED_AT_MOST,
+                })}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {review?.truncated ? (

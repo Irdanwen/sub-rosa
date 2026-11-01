@@ -1001,3 +1001,52 @@ attributes the evidence's own markup carries are still escaped.
   is `None` there). The 2026-11-05 guarantee therefore does not hold on
   Windows: a same-size rewrite with its modification time put back goes
   unnoticed there.
+
+## Addendum 2026-11-07: an unreadable file, a late catch-up and an uncommitted repository are said
+
+The audit of the 2026-11-06 addendum found three more silences.
+
+**A file git cannot read is named, even a tracked one.** The agent may
+change a tracked file and then make it unreadable (`chmod 000`), which its
+jail allows. `add -A --ignore-errors` then skipped the file, the index kept
+its old content, and nothing said so: the review, the council and a rewind
+all saw nothing. The app now reads git's complaints. `unable to index file
+'X'` becomes a `NotAdded` entry for `X`, and any line the app does not
+understand fails the snapshot instead of being passed over. The step is
+uncertain and says why. The review and the council name the file, and a
+rewind reports it in `not_seen`, because it could not see the file and
+therefore left it as it was.
+
+**The step that records late is the uncertain one.** A folder past the cap,
+or a file git could not read, is recorded by a later snapshot, once it is
+small enough again or readable. The step of that later snapshot took the
+files as its own, or as the person's when the snapshot fell between calls.
+The run now keeps what its last snapshot missed. When a later snapshot no
+longer misses it, the step that names those files marks them uncertain. If
+the catch-up falls between calls, those files go to a background step,
+never to the person. The reasons are kept per step for the session: in
+`RunTimeline::reasons`, in the `uncertain_because` field of
+`step.recorded` (with `uncertain`), and in `code_timeline_list` while the
+run is followed. The stored rows hold which files are uncertain, not why;
+that needs no migration.
+
+**A nested repository is named however it appears.** Git skips a
+repository nested without a commit (`'X/' does not have a commit checked
+out`). It also names one inside an ignored folder as `X/` in `ls-files
+--others`. Both are now added to the store's nested repositories, the list
+the rewind report and the review (`CodeReviewChanges.nested_repositories`)
+read. The council keeps its walk through descriptors.
+
+**Smaller points.**
+
+- **Order of the evidence.** The council's notes, what the capture left
+  out, the secret-shaped files, the repositories that appeared and the
+  ignored files that changed all come before the stat and the patch. The
+  60,000-character limit then cuts the patch, never these sections.
+- **A file turned into a folder** between the listing and the add is named
+  `NotAdded`, not dropped as gone. Only a path that no longer exists is
+  dropped.
+- **Ignored files listed one by one** count in the 100,000 budget. Past it,
+  their folder is named.
+- **The review panel** says how many entries it did not list beyond the
+  first 50.
