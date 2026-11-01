@@ -940,3 +940,64 @@ ignore everywhere (`.env`, `.idea/`) entered the store. Now:
   marker. A sitting still open is never pruned, neither by its retention
   nor by the ceiling. The exception is a sitting abandoned for 90 days
   (`maintain::COUNCIL_ABANDONED`), whose capture goes.
+
+## Addendum 2026-11-06: what a snapshot cannot record is said, never dropped
+
+The audit of the 2026-11-05 addendum found one cause behind four defects:
+`add_newly_ignored` failed open. What it could not record, it dropped
+without a word. Each defect is now closed at that cause.
+
+**A folder past the cap is said, never dropped.** A snapshot looks into the
+folders ignored since the start, file by file, up to 100,000 files for all
+of them together and within the snapshot's own time limit. Past either, a
+folder is returned as left out (`LeftOutWhy::OverCap`), never as an empty
+list. A step whose snapshot left something out this way is uncertain: all
+its files are marked uncertain, because a file it missed is recorded later,
+by another step. The council's evidence and the review name the folder.
+Adding such a folder whole was considered and rejected: its cost has no
+bound, and an agent can make the folder as large as it likes.
+
+**A path that disappears does not cancel the others.** `add --force
+--pathspec-from-file` exited with 128 and added nothing as soon as one path
+had vanished. Files are now added with `update-index --add --remove`, which
+records a vanished path as gone. A path git cannot read is set aside and
+the rest tried again, three times at most. What still cannot be added is
+named (`NotAdded`), and the step is uncertain. It is never reported as a
+success.
+
+**File names come from git, never from a walk.** The store runs with
+`core.precomposeunicode`, so git names files in NFC. A walk on macOS returns
+the bytes a file was made with, often NFD, and an NFD `logs/café.sh` was
+never added. The frozen list and the folders looked into are listed with
+`git ls-files --others`. The council's manifest and its walks for
+repositories compare names in NFC (`confined::nfc`, macOS only, since git
+does not precompose names elsewhere).
+
+**The agent's text is fenced, not escaped.** The stat, the patch and the
+agent's reply sit between `<tag fence="...">` and `</tag fence="...">`. The
+fence is 96 random bits, drawn for each block and drawn again while the
+content holds it. The seats are told that only the matching fence closes a
+block. The code inside stays byte for byte as written (`a < b` is not
+rewritten as `a &lt; b`), and a line `</diff>` closes nothing. Names and
+attributes the evidence's own markup carries are still escaped.
+
+**Smaller points.**
+
+- **Cost per step.** A step looks into a bounded number of files, within a
+  bounded time, and skips the folders frozen whole. Measured on a
+  repository whose ignored `.cache` holds 32,000 files frozen at the start:
+  a step takes 284 ms against 155 ms without a frozen list, a median over 5
+  rounds (`measure_a_step_with_a_large_ignored_cache`).
+- **Folders frozen whole** are named by the review (`CodeReviewChanges.
+  left_out`) as well as by the council.
+- **Large files.** A file ignored since the start and over 10 MB is named
+  (`Large`).
+- **`[includeIf]`** in the person's configuration is reported as not
+  evaluated.
+- **The global configuration's problems** reach the review
+  (`global_config_unread`), not only the council. In what a model reads, the
+  home folder is written `~`.
+- **Windows** has no `st_ctime` that the app reads (`Found::status_changed`
+  is `None` there). The 2026-11-05 guarantee therefore does not hold on
+  Windows: a same-size rewrite with its modification time put back goes
+  unnoticed there.

@@ -8,7 +8,8 @@
 //! So the app's git never reads the person's global configuration. The app
 //! reads it itself: `$XDG_CONFIG_HOME/git/config` (or `~/.config/git/config`)
 //! then `~/.gitconfig`, links followed, `[include]` followed five levels at
-//! most and only inside the home folder (`[includeIf]` is not evaluated),
+//! most and only inside the home folder (`[includeIf]` is not evaluated, and
+//! that is said),
 //! and takes two values from it: `core.excludesFile` and
 //! `core.attributesFile` (git's defaults under the XDG folder otherwise).
 //! What git needs of them is handed to it in a file the app writes
@@ -129,6 +130,12 @@ pub(super) fn resolve(files: &[PathBuf], xdg: &Path, home: &Path, bound: &Path) 
     let excludes =
         read(&excludes_path, "ignore").map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let attributes = read(&attributes_path, "attributes");
+    // The words reach a model (the council's evidence): the home folder is
+    // written `~`, never its absolute path.
+    let problems: Vec<String> = problems
+        .into_iter()
+        .map(|problem| tilde(&problem, home))
+        .collect();
     for problem in &problems {
         tracing::warn!(%problem, "code: the person's global git configuration");
     }
@@ -137,6 +144,22 @@ pub(super) fn resolve(files: &[PathBuf], xdg: &Path, home: &Path, bound: &Path) 
         attributes,
         problems,
     }
+}
+
+/// `text` with the home folder's path (as given, and resolved) written `~`.
+fn tilde(text: &str, home: &Path) -> String {
+    let mut out = text.to_string();
+    let mut homes = vec![home.to_path_buf()];
+    if let Ok(resolved) = std::fs::canonicalize(home) {
+        homes.push(resolved);
+    }
+    for home in homes {
+        let home = home.to_string_lossy().trim_end_matches('/').to_string();
+        if !home.is_empty() {
+            out = out.replace(&home, "~");
+        }
+    }
+    out
 }
 
 /// A path value as git reads one (`--type=path`): `~/` is the home folder,
@@ -238,6 +261,14 @@ fn read_config(
         if let Some(header) = line.strip_prefix('[') {
             let header = header.split(']').next().unwrap_or_default();
             section = header.trim().to_ascii_lowercase();
+            if section.starts_with("includeif") {
+                // Its condition (a folder, a branch) is not evaluated: what
+                // it would include is not read, and that is said.
+                problems.push(format!(
+                    "{} has an [includeIf] section, which the app does not evaluate: what it includes was not read",
+                    file.display()
+                ));
+            }
             continue;
         }
         let (key, value) = match line.split_once('=') {

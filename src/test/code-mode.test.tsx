@@ -13,6 +13,7 @@ import { CodeReviewPanel } from "../components/agent/CodeReviewPanel";
 import { forgetSessionWorkingDir } from "../lib/agent-session-working-dir";
 import {
   adoptCodeModeDraft,
+  type CodeReviewChanges,
   type CodeReviewStatus,
   codeModeDraftFor,
   codeModeStartFailure,
@@ -34,6 +35,7 @@ const ON: CodeReviewStatus = {
 let status: CodeReviewStatus = { active: false };
 let changes: FileChange[] = [];
 const calls: [string, unknown][] = [];
+let extra: Partial<CodeReviewChanges> = {};
 
 function change(path: string, extra: Partial<FileChange> = {}): FileChange {
   return {
@@ -50,6 +52,7 @@ function change(path: string, extra: Partial<FileChange> = {}): FileChange {
 }
 
 beforeEach(() => {
+  extra = {};
   setCodeModeDraft(null);
   status = { active: false };
   changes = [];
@@ -81,7 +84,7 @@ beforeEach(() => {
           status = { active: false };
           return undefined;
         case "code_review_changes":
-          return { status, changes, truncated: false };
+          return { status, changes, truncated: false, ...extra };
         case "code_review_keep":
         case "code_review_revert":
           changes = changes.filter((c) => c.path !== args.request?.path);
@@ -340,5 +343,30 @@ describe("the review panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn Code mode off" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(calls).toContainEqual(["code_review_stop", { request: { sessionId: "s1" } }]);
+  });
+
+  it("names what the comparison does not hold, and unread global settings", async () => {
+    status = ON;
+    changes = [change("src/a.rs")];
+    extra = {
+      leftOut: [
+        { path: "cache", why: "whole" },
+        { path: "junk", why: "over_cap" },
+      ],
+      globalConfigUnread: true,
+    };
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={() => {}} />);
+    expect(
+      await screen.findByText(
+        "These are not in the comparison, so a change in them is not listed:",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("cache")).toBeTruthy();
+    expect(screen.getByText("junk")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Some of your global git settings could not be read, so files you ignore everywhere may be listed here.",
+      ),
+    ).toBeTruthy();
   });
 });

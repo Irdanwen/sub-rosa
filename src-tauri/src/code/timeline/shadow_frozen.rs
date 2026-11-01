@@ -13,10 +13,19 @@
 //! whatever rule now ignores it, except what the app itself leaves out (the
 //! rebuilt folders, untracked files over the size threshold, nested
 //! repositories, which are said elsewhere).
+//!
+//! Every list of files comes from git (`ls-files`), never from a walk of
+//! the folder: under `core.precomposeunicode` git names a file in NFC, as
+//! the index holds it, where a walk on macOS returns the bytes the file was
+//! made with (NFD, often), which no pathspec would then match (ADR-0124,
+//! addendum of 2026-11-06). And nothing is ever dropped in silence: what a
+//! snapshot cannot record is returned as [`LeftOut`], and said.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use super::{failed, relative_name, run_within, split_nul, Store, REBUILT_DIRS};
 use crate::domain::types::AppError;
@@ -39,8 +48,69 @@ fn file_name(key: &str) -> String {
 
 /// How many files a frozen list holds before a folder stays whole.
 const FROZEN_FILES_CAP: usize = 100_000;
-/// How many files of a folder ignored since are looked into.
+/// How many files of the folders ignored since one snapshot looks into, all
+/// folders together.
 const NEW_FILES_CAP: usize = 100_000;
+
+#[cfg(test)]
+thread_local! {
+    /// A lower cap on the files looked into, for a test's flood.
+    pub(crate) static TEST_FILES_CAP: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// Run between listing the files to add and adding them (a test removes
+    /// one there).
+    pub(crate) static TEST_BEFORE_ADD: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn files_cap(cap: usize) -> usize {
+    #[cfg(test)]
+    if let Some(cap) = TEST_FILES_CAP.with(std::cell::Cell::get) {
+        return cap;
+    }
+    cap
+}
+
+/// Why something the folder holds is not in a snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftOutWhy {
+    /// A folder the repository ignored at the start that held more files
+    /// than can be listed: left out whole since, a file written into it
+    /// included.
+    Whole,
+    /// A folder ignored since the start, past what one snapshot looks into
+    /// (its files, or its time): not recorded in this snapshot.
+    OverCap,
+    /// A file git could not add.
+    NotAdded,
+    /// A file ignored since the start, over the size threshold.
+    Large,
+}
+
+impl LeftOutWhy {
+    /// Left out by this snapshot only (a later one may record it), rather
+    /// than by a rule of the app.
+    #[must_use]
+    pub fn unrecorded(self) -> bool {
+        matches!(self, Self::OverCap | Self::NotAdded)
+    }
+}
+
+/// A path the snapshot did not record, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub path: String,
+    pub why: LeftOutWhy,
+}
+
+/// A snapshot with frozen exclusions: its tree, and what it could not
+/// record.
+#[derive(Clone, Debug)]
+pub struct Taken {
+    pub tree: String,
+    pub left_out: Vec<LeftOut>,
+}
 
 /// What a capture leaves out, frozen: files, and the folders left out whole
 /// (the rebuilt folders, and one with more files than can be listed).
@@ -119,10 +189,8 @@ impl Store {
                 frozen.whole.insert(bare);
                 continue;
             }
-            match self.files_inside(
-                &bare,
-                FROZEN_FILES_CAP - frozen.files.len().min(FROZEN_FILES_CAP),
-            ) {
+            let cap = files_cap(FROZEN_FILES_CAP).saturating_sub(frozen.files.len());
+            match self.untracked_inside(&bare, cap, self.limit)? {
                 Some(files) => frozen.files.extend(files),
                 None => {
                     frozen.whole.insert(bare);
@@ -177,86 +245,197 @@ impl Store {
     /// Records every file ignored now that was not when `frozen` was made:
     /// whatever rule ignores it and whatever folder it is in, it was not left
     /// out then, so it is not now. A folder ignored now is looked into, file
-    /// by file. The app's own exclusions stay: rebuilt folders, files over
-    /// the size threshold.
+    /// by file, through git. The app's own exclusions stay: rebuilt folders,
+    /// files over the size threshold (named), the folders frozen whole.
+    ///
+    /// Failing closed: one snapshot looks into a bounded number of files
+    /// and for a bounded time; a folder past either is returned as left
+    /// out, never dropped in silence. A file git cannot add is returned too.
     pub(super) fn add_newly_ignored(
         &self,
         frozen: &Frozen,
         limit: Duration,
-    ) -> Result<(), AppError> {
-        let mut wanted: Vec<String> = Vec::new();
+    ) -> Result<Vec<LeftOut>, AppError> {
+        let deadline = Instant::now() + limit;
+        let mut budget = files_cap(NEW_FILES_CAP);
+        let mut left_out = Vec::new();
+        let mut candidates: Vec<String> = Vec::new();
         for path in self.ignored_now()? {
             let bare = path.trim_end_matches('/');
             if bare.split('/').any(|part| REBUILT_DIRS.contains(&part)) {
                 continue;
             }
-            let files = if path.ends_with('/') {
-                self.files_inside(bare, NEW_FILES_CAP).unwrap_or_default()
+            // Left out whole at the start, and said: not looked into again.
+            if frozen
+                .whole
+                .iter()
+                .any(|folder| bare == folder || bare.starts_with(&format!("{folder}/")))
+            {
+                continue;
+            }
+            if !path.ends_with('/') {
+                candidates.push(bare.to_string());
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let listed = if budget == 0 || remaining.is_zero() {
+                None
             } else {
-                vec![bare.to_string()]
+                self.untracked_inside(bare, budget, remaining)?
             };
-            for file in files {
-                if frozen.covers(&file) {
-                    continue;
+            match listed {
+                Some(files) => {
+                    budget = budget.saturating_sub(files.len());
+                    candidates.extend(files);
                 }
-                let size = std::fs::symlink_metadata(self.folder.join(&file))
-                    .map(|meta| meta.len())
-                    .unwrap_or(0);
-                if size > super::MAX_UNTRACKED_BYTES {
-                    continue;
-                }
-                wanted.push(file);
+                None => left_out.push(LeftOut {
+                    path: bare.to_string(),
+                    why: LeftOutWhy::OverCap,
+                }),
             }
         }
-        if wanted.is_empty() {
-            return Ok(());
+        let mut wanted: Vec<String> = Vec::new();
+        for file in candidates {
+            if frozen.covers(&file) {
+                continue;
+            }
+            let size = std::fs::symlink_metadata(self.folder.join(&file))
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            if size > super::MAX_UNTRACKED_BYTES {
+                left_out.push(LeftOut {
+                    path: file,
+                    why: LeftOutWhy::Large,
+                });
+                continue;
+            }
+            wanted.push(file);
         }
-        let mut input = Vec::new();
-        for file in &wanted {
-            input.extend_from_slice(format!(":(literal,top){file}").as_bytes());
-            input.push(0);
+        if !wanted.is_empty() {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_secs(1));
+            for path in self.add_paths(wanted, remaining)? {
+                left_out.push(LeftOut {
+                    path,
+                    why: LeftOutWhy::NotAdded,
+                });
+            }
         }
-        let mut command = self.shadow();
-        command.env_remove("GIT_LITERAL_PATHSPECS").args([
-            "add",
-            "--force",
-            "--ignore-errors",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ]);
-        let output = run_within(&mut command, Some(&input), limit)?;
-        if !output.status.success() {
-            // A file that cannot be read is skipped, as in `add -A`.
-            tracing::debug!(
-                message = %String::from_utf8_lossy(&output.stderr).trim(),
-                "timeline: some newly ignored files were not added"
-            );
-        }
-        Ok(())
+        Ok(left_out)
     }
 
-    /// The regular files and links under the folder `inside`, walked
-    /// through descriptors (`.git` entries and rebuilt folders skipped);
-    /// `None` past `cap`.
-    fn files_inside(&self, inside: &str, cap: usize) -> Option<Vec<String>> {
-        use crate::code::confined::{Kind, Root, Visit};
-        let root = Root::open(&self.folder).ok()?.folder(inside)?;
-        let mut files = Vec::new();
-        let mut cut = false;
-        let _ = root.visit(|found| {
-            if files.len() >= cap {
-                cut = true;
-                return Visit::Stop;
+    /// Adds `paths` (from git's own listing, relative to the folder) with
+    /// `update-index`, which records a vanished path as gone rather than
+    /// failing the whole list as `add --pathspec-from-file` does. A path git
+    /// cannot read is set aside and the rest tried again, three times at
+    /// most; returns what could not be added (empty when all were).
+    fn add_paths(&self, mut paths: Vec<String>, limit: Duration) -> Result<Vec<String>, AppError> {
+        #[cfg(test)]
+        TEST_BEFORE_ADD.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
             }
-            if REBUILT_DIRS.contains(&found.leaf()) || found.leaf() == ".git" {
-                return Visit::Skip;
-            }
-            if matches!(found.kind, Kind::File | Kind::Link) {
-                files.push(format!("{inside}/{}", found.name));
-            }
-            Visit::Descend
         });
-        (!cut).then_some(files)
+        let mut refused: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            if paths.is_empty() {
+                return Ok(refused);
+            }
+            let mut input = Vec::new();
+            for path in &paths {
+                input.extend_from_slice(path.as_bytes());
+                input.push(0);
+            }
+            let mut command = self.shadow();
+            command.args(["update-index", "--add", "--remove", "-z", "--stdin"]);
+            let output = run_within(&mut command, Some(&input), limit)?;
+            if output.status.success() {
+                return Ok(refused);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            tracing::debug!(message = %stderr.trim(), "timeline: update-index refused a path");
+            // The paths git names, and every path no longer a regular file
+            // or a link, are set aside.
+            let named: BTreeSet<&str> = stderr
+                .lines()
+                .filter_map(|line| {
+                    line.split_once("Unable to process path ")
+                        .map(|(_, path)| path.trim())
+                })
+                .collect();
+            let before = paths.len();
+            paths.retain(|path| {
+                let present = std::fs::symlink_metadata(self.folder.join(path))
+                    .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink());
+                if named.contains(path.as_str()) || !present {
+                    if present {
+                        refused.push(path.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            if paths.len() == before {
+                break;
+            }
+        }
+        // Still refused: nothing of the rest is known to be recorded.
+        refused.extend(paths);
+        tracing::warn!(
+            count = refused.len(),
+            "timeline: files ignored since the start were not recorded"
+        );
+        Ok(refused)
+    }
+
+    /// The untracked files under the folder `inside`, ignored or not, as
+    /// git lists them (NFC names, the rebuilt folders and nested
+    /// repositories left out); `None` past `cap` files or `limit`.
+    fn untracked_inside(
+        &self,
+        inside: &str,
+        cap: usize,
+        limit: Duration,
+    ) -> Result<Option<Vec<String>>, AppError> {
+        let mut command = self.shadow();
+        command.args(["ls-files", "-z", "--others"]);
+        for dir in REBUILT_DIRS {
+            command.arg(format!("--exclude={dir}/"));
+        }
+        command.arg("--").arg(inside);
+        // A listing past the cap is not read to its end: 4 KiB a name at
+        // most.
+        let ceiling = (cap as u64 + 1).saturating_mul(4096);
+        let output = match crate::code::repo_git::output_within(&mut command, None, limit, ceiling)
+        {
+            Ok(output) => output,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::FileTooLarge | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(failed(error)),
+        };
+        if !output.status.success() {
+            return Err(failed(String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        let mut files = Vec::new();
+        for name in split_nul(&output.stdout) {
+            // A nested repository is named as a folder: never gone into.
+            if name.ends_with('/') || relative_name(Path::new(name)).is_none() {
+                continue;
+            }
+            if files.len() == cap {
+                return Ok(None);
+            }
+            files.push(name.to_string());
+        }
+        Ok(Some(files))
     }
 
     /// The council sittings this store keeps a capture for: (pin name,

@@ -93,7 +93,7 @@ fn a_plain_folder_is_reviewed_against_step_zero() {
     std::fs::remove_file(folder.join("b.txt")).unwrap();
     write(folder, "d.txt", b"new\n");
     write(folder, "node_modules/x.js", b"changed but rebuilt\n");
-    let (changes, cut) = timeline_review::changes(&store, &review).unwrap();
+    let (changes, cut, _) = timeline_review::changes(&store, &review).unwrap();
     assert!(!cut);
     let names: Vec<_> = changes
         .iter()
@@ -245,4 +245,53 @@ fn a_link_out_of_the_folder_is_never_written_through() {
         "code_review_path_refused"
     );
     assert_eq!(read(&outside, "secret.txt"), "untouched\n");
+}
+
+/// The review names what its comparison does not hold: a folder the
+/// repository ignored at the start with too many files to list (left out
+/// whole), a folder ignored since past what a snapshot looks into.
+#[test]
+fn the_review_names_what_it_does_not_compare() {
+    use crate::code::timeline::shadow::frozen::TEST_FILES_CAP;
+    use crate::code::timeline::{LeftOut, LeftOutWhy};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_FILES_CAP.with(|cap| cap.set(None));
+        }
+    }
+    let _reset = Reset;
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    write(folder, ".gitignore", b"*.log\n");
+    write(folder, "a.txt", b"a\n");
+    assert!(git(folder, &["add", "."]));
+    assert!(git(folder, &["commit", "-qm", "start"]));
+    for index in 0..12 {
+        write(folder, &format!("cache/{index}.log"), b"");
+    }
+    TEST_FILES_CAP.with(|cap| cap.set(Some(10)));
+    let (store, review) = start(&bench);
+    for index in 0..12 {
+        write(folder, &format!("junk/{index}"), b"");
+    }
+    write(folder, ".gitignore", b"*.log\njunk/\n");
+    let (_, _, left_out) = timeline_review::changes(&store, &review).unwrap();
+    assert!(
+        left_out.contains(&LeftOut {
+            path: "cache".to_string(),
+            why: LeftOutWhy::Whole
+        }),
+        "{left_out:?}"
+    );
+    assert!(
+        left_out.contains(&LeftOut {
+            path: "junk".to_string(),
+            why: LeftOutWhy::OverCap
+        }),
+        "{left_out:?}"
+    );
 }

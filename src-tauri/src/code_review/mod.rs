@@ -88,6 +88,11 @@ pub struct CodeReviewChanges {
     /// The attributes files differ from the base commit (the review says
     /// so: which files are filtered is read from that commit only).
     pub attributes_changed: bool,
+    /// What the snapshot of the folder now could not record, named.
+    pub left_out: Vec<crate::code::timeline::LeftOut>,
+    /// The person's global git configuration could not be read in full:
+    /// files they ignore everywhere may be listed.
+    pub global_config_unread: bool,
 }
 
 const INACTIVE: CodeReviewStatus = CodeReviewStatus {
@@ -308,27 +313,36 @@ pub async fn code_review_changes(
             changes: Vec::new(),
             truncated: false,
             attributes_changed: false,
+            left_out: Vec::new(),
+            global_config_unread: false,
         });
     };
     let status = status_of(&record);
     // The timeline's review compares the folder's own bytes: no attribute
     // decides anything there.
-    let (changes, truncated, attributes_changed) = match record {
+    let (changes, truncated, attributes_changed, left_out) = match record {
         Record::Legacy(review) => {
-            blocking(move || review::changes_and_notice(&store, &review)).await?
+            let (changes, cut, attributes) =
+                blocking(move || review::changes_and_notice(&store, &review)).await?;
+            (changes, cut, attributes, Vec::new())
         }
         Record::Timeline(review) => {
             let timeline = timeline_store(&app, &review.folder).await?;
-            let (changes, cut) =
+            let (changes, cut, left_out) =
                 blocking(move || timeline_review::changes(&timeline, &review)).await?;
-            (changes, cut, false)
+            (changes, cut, false, left_out)
         }
     };
+    let global_config_unread = !blocking(|| Ok(crate::code::repo_git::global_problems()))
+        .await?
+        .is_empty();
     Ok(CodeReviewChanges {
         status,
         changes,
         truncated,
         attributes_changed,
+        left_out,
+        global_config_unread,
     })
 }
 

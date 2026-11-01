@@ -132,6 +132,25 @@ impl Found {
     }
 }
 
+/// A name as git names it on this platform: in NFC on macOS, where git
+/// precomposes what it reads from the disk (`core.precomposeunicode`) and a
+/// walk returns the bytes a file was made with (NFD, often); as is
+/// elsewhere. A name compared with git's (a tree, an index, a frozen list)
+/// goes through it; opening by it finds the same file (the macOS file
+/// systems match names whatever their normalization).
+#[must_use]
+pub fn nfc(name: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        use unicode_normalization::UnicodeNormalization as _;
+        name.nfc().collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        name.to_string()
+    }
+}
+
 /// What a walk does after an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visit {

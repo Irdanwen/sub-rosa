@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { workingDirDisplayName } from "../../lib/agent-session-working-dir";
 import {
   type CodeReviewChanges,
+  type CodeReviewLeftOut,
   codeReviewChanges,
   diffLineKind,
   type FileChange,
@@ -25,6 +26,19 @@ function statusLabel(status: FileChange["status"]): string {
       return t("Deleted");
     default:
       return t("Modified");
+  }
+}
+
+function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
+  switch (why) {
+    case "whole":
+      return t("(ignored at the start with too many files to list: left out whole)");
+    case "over_cap":
+      return t("(ignored since the start, with more files than one comparison reads)");
+    case "not_added":
+      return t("(could not be read)");
+    default:
+      return t("(ignored since the start, over 10 MB)");
   }
 }
 
@@ -184,6 +198,25 @@ export function CodeReviewPanel({
               "The attributes files (.gitattributes) changed since Code mode started. Which files go through a filter is read from the commit it started on.",
             )}
           </p>
+        ) : null}
+        {review?.globalConfigUnread ? (
+          <p className="code-review-note" role="note">
+            {t(
+              "Some of your global git settings could not be read, so files you ignore everywhere may be listed here.",
+            )}
+          </p>
+        ) : null}
+        {review?.leftOut && review.leftOut.length > 0 ? (
+          <div className="code-review-note" role="note">
+            <p>{t("These are not in the comparison, so a change in them is not listed:")}</p>
+            <ul>
+              {review.leftOut.slice(0, 50).map((left) => (
+                <li key={`${left.why}:${left.path}`}>
+                  <span className="code-review-path">{left.path}</span> {leftOutLabel(left.why)}
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
         {review?.truncated ? (
           <p className="code-review-note">

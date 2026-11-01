@@ -3322,6 +3322,28 @@ version 1 continue sur ses copies.
   séance n'est élaguée qu'après sa fin (marqueur `.ended`), ou abandonnée
   depuis 90 jours.
 
+### Quatorzième passe (2026-11-06)
+
+- `add_newly_ignored` échoue fermé : listes de fichiers par `git ls-files
+  --others` (NFC), plafond global (100 000) et échéance par instantané,
+  dossier au-delà nommé (`LeftOut`, `OverCap`) et étape incertaine ;
+  ajout par `update-index --add --remove` (chemin disparu sans effet,
+  illisible mis de côté et nommé `NotAdded`) ; gros fichiers ignorés depuis
+  nommés (`Large`) ; dossiers gelés entiers nommés (`Whole`) dans la revue
+  et le conseil.
+- Preuves du conseil : stat, patch et réponse de l'agent dans un bloc à
+  jeton aléatoire (`evidence::fenced`), le prompt dit que seul ce marqueur
+  ferme le bloc ; noms et attributs toujours échappés.
+- `confined::nfc` (macOS) pour le manifeste et les parcours du conseil ;
+  `[includeIf]` signalé ; dossier personnel écrit `~` ; revue :
+  `leftOut`, `globalConfigUnread` (`CodeReviewPanel.tsx`, 6 langues).
+- Coût mesuré : 284 ms contre 155 ms par étape avec un `.cache` ignoré de
+  32 000 fichiers.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/Cargo.toml` | `unicode-normalization` 0.1.25 (déjà dans le lockfile) | Réappliquer |
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

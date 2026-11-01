@@ -150,13 +150,14 @@ fn manifest(folder: &Path, frozen: &Frozen) -> (Vec<Stamp>, bool) {
                 cut = true;
                 return Visit::Stop;
             }
-            if leaves.contains(found.name.as_str()) && matches!(found.kind, Kind::File | Kind::Link)
-            {
+            // The frozen list holds git's names (NFC on macOS).
+            let name = crate::code::confined::nfc(&found.name);
+            if leaves.contains(name.as_str()) && matches!(found.kind, Kind::File | Kind::Link) {
                 entries.push(Stamp {
                     path: if parent.is_empty() {
-                        found.name.clone()
+                        name
                     } else {
-                        format!("{parent}/{}", found.name)
+                        format!("{parent}/{name}")
                     },
                     size: found.size,
                     modified: nanos(found.modified),
@@ -188,7 +189,7 @@ fn manifest(folder: &Path, frozen: &Frozen) -> (Vec<Stamp>, bool) {
             }
             if matches!(found.kind, Kind::File | Kind::Link) {
                 entries.push(Stamp {
-                    path: format!("{whole}/{}", found.name),
+                    path: format!("{whole}/{}", crate::code::confined::nfc(&found.name)),
                     size: found.size,
                     modified: nanos(found.modified),
                     inode: found.inode,
@@ -253,9 +254,11 @@ pub struct Compared {
     /// Names, among what was left out at the bind, that changed since.
     pub ignored_changed: Vec<String>,
     pub manifest_cut: bool,
-    /// Folders left out whole at the bind (more files than can be listed;
-    /// the rebuilt folders are not named).
-    pub whole: Vec<String>,
+    /// What the capture of now could not record: folders left out whole at
+    /// the bind (more files than can be listed; the rebuilt folders are not
+    /// named), folders past what a snapshot looks into, files git refused,
+    /// large files ignored since (`Store::snapshot_frozen`).
+    pub left_out: Vec<crate::code::timeline::LeftOut>,
     /// What the app could not read of the person's global git configuration
     /// (their global ignore file decides what the capture leaves out).
     pub notes: Vec<String>,
@@ -299,7 +302,8 @@ pub fn compare(
         .read_into_index(base)
         .and_then(|()| scratch.snapshot_frozen(&frozen));
     let _ = std::fs::remove_file(&index);
-    let now = now.map_err(failed)?;
+    let taken = now.map_err(failed)?;
+    let now = taken.tree;
     let changes = store.diff(base, &now).map_err(failed)?;
     let stat = store
         .diff_text(base, &now, true, MAX_STAT_BYTES)
@@ -327,16 +331,7 @@ pub fn compare(
         appeared,
         ignored_changed: manifest_changes(&bound.manifest, &now_manifest),
         manifest_cut: bound.manifest_cut || now_cut,
-        whole: frozen
-            .whole
-            .iter()
-            .filter(|folder| {
-                !crate::code::timeline::shadow::is_rebuilt(
-                    folder.rsplit('/').next().unwrap_or(folder),
-                )
-            })
-            .cloned()
-            .collect(),
+        left_out: taken.left_out,
         notes: crate::code::repo_git::global_problems(),
     })
 }
@@ -359,7 +354,7 @@ fn repositories_in(folder: &Path, frozen: &Frozen) -> BTreeSet<String> {
         if entry.leaf() == ".git" || crate::code::timeline::shadow::is_rebuilt(entry.leaf()) {
             return Visit::Skip;
         }
-        if frozen.covers(&entry.name) {
+        if frozen.covers(&crate::code::confined::nfc(&entry.name)) {
             return Visit::Skip;
         }
         if entry.kind == Kind::Folder
@@ -367,7 +362,7 @@ fn repositories_in(folder: &Path, frozen: &Frozen) -> BTreeSet<String> {
                 .kind(&format!("{}/.git", entry.name))
                 .is_ok_and(|kind| kind != Kind::Missing)
         {
-            found.insert(entry.name.clone());
+            found.insert(crate::code::confined::nfc(&entry.name));
             return Visit::Skip;
         }
         Visit::Descend
@@ -428,7 +423,7 @@ fn appeared(store: &Store, base: &str, path: &str) -> Appeared {
             return Visit::Skip;
         }
         if found.kind == Kind::File {
-            found_files.push((found.name.clone(), found.size));
+            found_files.push((crate::code::confined::nfc(&found.name), found.size));
         }
         Visit::Descend
     });

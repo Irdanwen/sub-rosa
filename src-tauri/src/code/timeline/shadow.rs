@@ -182,8 +182,8 @@ pub struct Store {
 type Repo = crate::code::repo_git::Location;
 
 #[path = "shadow_frozen.rs"]
-mod frozen;
-pub use frozen::Frozen;
+pub(crate) mod frozen;
+pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
 
 /// Git on the store's git folder with nothing of the person's
 /// configuration and nothing interactive: the one hardened factory
@@ -639,7 +639,7 @@ impl Store {
 
     /// The folder's current state, as a tree.
     pub fn snapshot(&self) -> Result<String, AppError> {
-        self.snapshot_inner(None)
+        self.snapshot_inner(None).map(|taken| taken.tree)
     }
 
     /// [`Store::snapshot`] with the rules of what is left out frozen
@@ -647,11 +647,12 @@ impl Store {
     /// `Store::ignored_now`): a path ignored since, by a rule the agent
     /// wrote (a `.gitignore`, an `info/exclude`), is recorded all the same
     /// (`Store::add_newly_ignored`).
-    pub fn snapshot_frozen(&self, frozen: &frozen::Frozen) -> Result<String, AppError> {
+    /// What it could not record is returned with the tree, never dropped.
+    pub fn snapshot_frozen(&self, frozen: &frozen::Frozen) -> Result<frozen::Taken, AppError> {
         self.snapshot_inner(Some(frozen))
     }
 
-    fn snapshot_inner(&self, frozen: Option<&frozen::Frozen>) -> Result<String, AppError> {
+    fn snapshot_inner(&self, frozen: Option<&frozen::Frozen>) -> Result<frozen::Taken, AppError> {
         let _guard = self.guard();
         // An `index.lock` left by a git of this store that was killed (a
         // limit reached mid-`add`) would fail every later snapshot.
@@ -703,8 +704,19 @@ impl Store {
             }
             tracing::debug!(message = %error.message, "timeline: some files were not added");
         }
+        let mut left_out = Vec::new();
         if let Some(frozen) = frozen {
-            self.add_newly_ignored(frozen, limit)?;
+            left_out = self.add_newly_ignored(frozen, limit)?;
+            // The folders left out whole at the start (not the rebuilt
+            // ones): a file written into them since is not recorded either.
+            for folder in &frozen.whole {
+                if !folder.split('/').any(|part| REBUILT_DIRS.contains(&part)) {
+                    left_out.push(frozen::LeftOut {
+                        path: folder.clone(),
+                        why: frozen::LeftOutWhy::Whole,
+                    });
+                }
+            }
         }
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
@@ -713,7 +725,7 @@ impl Store {
         if tree.len() < 40 || !tree.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(failed("git wrote no tree"));
         }
-        Ok(tree)
+        Ok(frozen::Taken { tree, left_out })
     }
 
     /// Copies the blobs the commit holds under the granted folder (only

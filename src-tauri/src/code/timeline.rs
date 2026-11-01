@@ -43,7 +43,7 @@ pub use attribution::Between;
 use attribution::{Attributor, Owner, Window};
 pub use lock::FolderLock;
 pub use maintain::{maintain, size as store_size, StoreSize};
-pub use shadow::{ChangeKind, Store};
+pub use shadow::{ChangeKind, LeftOut, LeftOutWhy, Store};
 
 /// A call open longer than this is closed as if it had ended.
 pub const WINDOW_TTL: Duration = Duration::from_secs(60 * 60);
@@ -230,6 +230,8 @@ struct State {
     /// When the last snapshot of the folder started, so beginnings that
     /// waited for it share it rather than take their own.
     snapshot_at: Option<Instant>,
+    /// What the last snapshot could not record (`Store::snapshot_frozen`).
+    left_out: Vec<LeftOut>,
 }
 
 /// One run's timeline, live.
@@ -341,6 +343,7 @@ impl RunTimeline {
             begins: HashMap::new(),
             ended: VecDeque::new(),
             snapshot_at: None,
+            left_out: Vec::new(),
         };
         Ok(Self {
             run_id: run_id.to_string(),
@@ -504,6 +507,12 @@ impl RunTimeline {
         self.changed.notify_one();
     }
 
+    /// What the last snapshot of this run could not record.
+    #[must_use]
+    pub fn left_out(&self) -> Vec<LeftOut> {
+        self.lock_state().left_out.clone()
+    }
+
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
@@ -651,9 +660,16 @@ impl RunTimeline {
             .store
             .frozen(&frozen_key(&self.run_id))
             .ok_or_else(unfrozen)?;
-        let tree = self.store.snapshot_frozen(&frozen)?;
+        let taken = self.store.snapshot_frozen(&frozen)?;
         state.snapshot_at = Some(started);
-        Ok(tree)
+        if !taken.left_out.is_empty() {
+            tracing::warn!(
+                count = taken.left_out.len(),
+                "timeline: a snapshot did not record everything"
+            );
+        }
+        state.left_out = taken.left_out;
+        Ok(taken.tree)
     }
 
     /// [`Self::begin`] for a beginning asked for at `requested`.
@@ -884,12 +900,19 @@ impl RunTimeline {
             return Ok(None);
         };
         let n = state.next_n;
-        let uncertain = window
-            .uncertain
-            .iter()
-            .filter(|name| window.files.contains(*name))
-            .cloned()
-            .collect();
+        // A snapshot that could not record everything (a folder past what
+        // one snapshot looks into, a file git refused) makes the whole step
+        // uncertain: a file it missed is recorded later, by another step.
+        let uncertain = if state.left_out.iter().any(|left| left.why.unrecorded()) {
+            window.files.iter().cloned().collect()
+        } else {
+            window
+                .uncertain
+                .iter()
+                .filter(|name| window.files.contains(*name))
+                .cloned()
+                .collect()
+        };
         self.record(
             state,
             Step {
@@ -1083,3 +1106,6 @@ pub fn store_root(data_dir: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod frozen_tests;

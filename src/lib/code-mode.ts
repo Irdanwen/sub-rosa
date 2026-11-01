@@ -60,6 +60,15 @@ export type CodeReviewChanges = {
   truncated: boolean;
   /** The attributes files differ from the commit the review started on. */
   attributesChanged?: boolean;
+  /** What the snapshot of the folder now could not record, and why. */
+  leftOut?: CodeReviewLeftOut[];
+  /** The person's global git settings could not be read in full. */
+  globalConfigUnread?: boolean;
+};
+
+export type CodeReviewLeftOut = {
+  path: string;
+  why: "whole" | "over_cap" | "not_added" | "large";
 };
 
 export const CODE_MODE_CHANGED_EVENT = "subrosa:code-mode-changed";

@@ -815,6 +815,44 @@ fn a_global_config_include_is_followed_inside_home_and_said_outside() {
     );
 }
 
+/// `[includeIf]` is not evaluated, and that is said; what reaches a model
+/// names the home folder `~`, never its absolute path.
+#[test]
+fn an_include_if_is_said_and_the_home_folder_is_never_spelled_out() {
+    let (_dir, home, xdg) = person_home();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[includeIf \"gitdir:~/work/\"]\n\tpath = ~/work.gitconfig\n[include]\n\tpath = ~/missing.gitconfig\n",
+    )
+    .unwrap();
+    let global = read_global(&home, &xdg);
+    assert!(
+        global
+            .problems
+            .iter()
+            .any(|problem| problem.contains("[includeIf]")),
+        "{:?}",
+        global.problems
+    );
+    assert!(
+        global
+            .problems
+            .iter()
+            .any(|problem| problem.contains("~/missing.gitconfig")),
+        "{:?}",
+        global.problems
+    );
+    let home_text = home.to_string_lossy().into_owned();
+    assert!(
+        global
+            .problems
+            .iter()
+            .all(|problem| !problem.contains(&home_text)),
+        "{:?}",
+        global.problems
+    );
+}
+
 /// A custom `XDG_CONFIG_HOME`: its `git/config` is read, and its
 /// `git/ignore` is the default ignore file.
 #[test]
