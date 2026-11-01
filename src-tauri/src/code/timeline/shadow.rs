@@ -286,8 +286,14 @@ fn has_git_on_the_way(root: &crate::code::confined::Root, name: &str) -> bool {
     false
 }
 
-/// A path written as a gitignore pattern that matches it and nothing else.
-fn exclude_pattern(name: &str, directory: bool) -> String {
+/// A path written as a gitignore pattern that matches it and nothing else,
+/// or `None` when it cannot be: a gitignore file is read line by line, with
+/// no way to write a control character (a name `x` newline `*` would add a
+/// pattern `*` that hides everything).
+pub(super) fn exclude_pattern(name: &str, directory: bool) -> Option<String> {
+    if name.chars().any(char::is_control) {
+        return None;
+    }
     let count = name.chars().count();
     let mut out = String::from("/");
     for (index, ch) in name.chars().enumerate() {
@@ -301,7 +307,7 @@ fn exclude_pattern(name: &str, directory: bool) -> String {
     if directory && !out.ends_with('/') {
         out.push('/');
     }
-    out
+    Some(out)
 }
 
 fn split_nul(bytes: &[u8]) -> impl Iterator<Item = &str> {
@@ -557,8 +563,12 @@ impl Store {
                             let directory = name.ends_with('/');
                             let name = name.trim_end_matches('/');
                             if relative_name(Path::new(name)).is_some() {
-                                text.push_str(&exclude_pattern(name, directory));
-                                text.push('\n');
+                                // A name no pattern can hold is not left
+                                // out: it is recorded (more, never less).
+                                if let Some(pattern) = exclude_pattern(name, directory) {
+                                    text.push_str(&pattern);
+                                    text.push('\n');
+                                }
                             }
                         }
                     }
@@ -592,9 +602,11 @@ impl Store {
                     .unwrap_or_default();
                 for folder in tracked {
                     if relative_name(Path::new(&folder)).is_some() {
-                        text.push('!');
-                        text.push_str(&exclude_pattern(&folder, true));
-                        text.push('\n');
+                        if let Some(pattern) = exclude_pattern(&folder, true) {
+                            text.push('!');
+                            text.push_str(&pattern);
+                            text.push('\n');
+                        }
                     }
                 }
             }
@@ -615,13 +627,17 @@ impl Store {
             text.push('\n');
         }
         for name in self.large_files() {
-            text.push_str(&exclude_pattern(&name, false));
-            text.push('\n');
+            if let Some(pattern) = exclude_pattern(&name, false) {
+                text.push_str(&pattern);
+                text.push('\n');
+            }
         }
         // The nested repositories: never gone into, never recorded.
         for name in self.nested_on_file() {
-            text.push_str(&exclude_pattern(&name, true));
-            text.push('\n');
+            if let Some(pattern) = exclude_pattern(&name, true) {
+                text.push_str(&pattern);
+                text.push('\n');
+            }
         }
         let info = self.git_dir.join("info");
         std::fs::create_dir_all(&info).map_err(failed)?;

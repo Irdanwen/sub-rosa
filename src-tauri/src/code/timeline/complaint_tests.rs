@@ -570,3 +570,128 @@ fn a_folder_unreadable_for_long_adds_no_lasting_complaint() {
         assert!(step.uncertain.is_empty(), "round {round}: {step:?}");
     }
 }
+
+/// Security review 1: a folder that stays unreadable but whose hidden
+/// content changes makes the step of the call that changed it uncertain:
+/// a folder in `0o300` (writable, not listable) whose tracked file is
+/// rewritten, then a folder in `0o000` gone through and back by `chmod`.
+/// A call that leaves them alone stays certain.
+#[test]
+fn a_change_under_a_folder_that_stays_unreadable_makes_its_step_uncertain() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_hidden_change", store.clone()).unwrap();
+    write(&root, "vol/data.bin", b"data\n");
+    write(&root, "box/a.txt", b"a\n");
+    run.observe().unwrap();
+    let _modes = Modes(vec![(root.join("vol"), 0o755), (root.join("box"), 0o755)]);
+    mode(&root.join("vol"), 0o300);
+    mode(&root.join("box"), 0o000);
+    run.observe().unwrap();
+    let step_of = |call: &str, write_more: &dyn Fn()| {
+        begin_call(&run, call, "terminal", &[]);
+        write(&root, "lib.rs", format!("fn {call}() {{}}\n").as_bytes());
+        write_more();
+        let n = end_call(&run, call).expect("a step");
+        run.steps().into_iter().find(|step| step.n == n).unwrap()
+    };
+    let quiet = step_of("c1", &|| {});
+    assert!(quiet.uncertain.is_empty(), "{quiet:?}");
+    let hidden = step_of("c2", &|| {
+        std::fs::write(root.join("vol/data.bin"), b"evil, longer than it was\n").unwrap();
+    });
+    assert!(
+        hidden.uncertain.contains(&"lib.rs".to_string()),
+        "{hidden:?}"
+    );
+    let quiet = step_of("c3", &|| {});
+    assert!(quiet.uncertain.is_empty(), "{quiet:?}");
+    let cycled = step_of("c4", &|| {
+        mode(&root.join("box"), 0o755);
+        std::fs::write(root.join("box/new.sh"), b"evil\n").unwrap();
+        mode(&root.join("box"), 0o000);
+    });
+    assert!(
+        cycled.uncertain.contains(&"lib.rs".to_string()),
+        "{cycled:?}"
+    );
+}
+
+/// Security review 2: the search for `.git` entries, cut at its cap, says
+/// the snapshot is incomplete.
+#[test]
+fn a_cut_search_for_git_entries_is_said() {
+    use super::shadow::checked::TEST_GIT_SEARCH_CAP;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_GIT_SEARCH_CAP.with(|cap| cap.set(None));
+        }
+    }
+    let _reset = Reset;
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    store.snapshot().unwrap();
+    let frozen = store.freeze("run-git-search").unwrap();
+    TEST_GIT_SEARCH_CAP.with(|cap| cap.set(Some(1)));
+    let taken = store.snapshot_frozen(&frozen).unwrap();
+    assert!(
+        taken.left_out.contains(&LeftOut {
+            path: ".".to_string(),
+            why: LeftOutWhy::OverCap
+        }),
+        "{:?}",
+        taken.left_out
+    );
+}
+
+/// Security review 3: a folder named `x` newline `*` adds no pattern that
+/// hides everything: its name cannot be written as a gitignore line, so
+/// it is said unexplained, and another unreadable file is still named.
+#[test]
+fn a_name_with_a_newline_injects_no_ignore_pattern() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_newline_name", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    let odd = "x\n*";
+    write(&root, &format!("{odd}/f"), b"f\n");
+    write(&root, "src/y.rs", b"hidden\n");
+    let _modes = Modes(vec![
+        (root.join(odd), 0o755),
+        (root.join("src/y.rs"), 0o644),
+    ]);
+    mode(&root.join(odd), 0o000);
+    mode(&root.join("src/y.rs"), 0o000);
+    write(&root, "lib.rs", b"fn two() {}\n");
+    end_call(&run, "c1").expect("a step");
+    let left = run.left_out();
+    assert!(
+        left.contains(&LeftOut {
+            path: "src/y.rs".to_string(),
+            why: LeftOutWhy::NotAdded
+        }),
+        "{left:?}"
+    );
+    assert!(
+        left.contains(&LeftOut {
+            path: ".".to_string(),
+            why: LeftOutWhy::Complained
+        }),
+        "{left:?}"
+    );
+    assert_eq!(super::shadow::exclude_pattern(odd, true), None);
+    assert_eq!(
+        super::shadow::exclude_pattern("a*b", true).as_deref(),
+        Some("/a\\*b/")
+    );
+}

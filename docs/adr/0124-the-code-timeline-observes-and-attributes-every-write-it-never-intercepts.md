@@ -1199,3 +1199,43 @@ rewind.
   late when it becomes readable, and is uncertain then (the 2026-11-07
   catch-up). A miss that is new since the last snapshot still makes its
   step uncertain.
+
+## Addendum 2026-11-11: a miss is new when what it hides changes; no name writes an ignore pattern
+
+A security review of the 2026-11-10 addendum found three defects.
+
+1. **"New" was decided by path alone.** A folder that stays unreadable
+   while the agent writes under it (a folder in `0o300` lets an existing
+   file be rewritten without the folder's own times moving) made no step
+   uncertain. Freshness is now decided by what the miss hides
+   (`Store::miss_print`). The app takes the stat (size, times, inode, mode)
+   of the missed path, and for a folder the stat of every entry the index
+   holds under it, each read without following a link or opening
+   anything. A change to any of them makes the miss new again.
+   - **A folder in `0o000` or `0o600`.** Nothing can be written in it
+     without a `chmod`, and a `chmod` moves the folder's change time.
+   - **A miss whose content cannot be told.** That covers a folder past the
+     cap and an unexplained `Complained`, which stay new at every snapshot
+     where they persist.
+2. **The search for `.git` entries could stop in silence.** It stopped at
+   the walks' cap, and its errors were dropped. It now has its own budget
+   of 2,000,000 entries, since it reads only names and kinds. Past that
+   budget the snapshot says it is incomplete with `OverCap` on the folder,
+   and on an error with `Complained`.
+3. **A name could write an ignore pattern.** Names of folders that could not
+   be read went into ignore files, line by line. A folder named `x`, then a
+   newline, then `*` added a `*` pattern that hid everything. No gitignore
+   line can hold a control character, so a name with one is no longer
+   written to any ignore file the app writes (`exclude_pattern` returns
+   `None`):
+   - in the listings after a complaint, the complaint then stays
+     unexplained (`Complained`);
+   - in the store's own exclusions, the path is recorded rather than left
+     out.
+
+   The review asked for excluding pathspecs instead of ignore files. That
+   was measured and kept only for the tracked entries (`diff-files`, the
+   copy of the index). For the walk of untracked files, git still opens an
+   excluded folder and warns about one it cannot read. That would bring
+   back a `Complained` at every step for a folder that stays unreadable
+   (2026-11-10), so the ignore files stay for expressible names.

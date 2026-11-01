@@ -3396,6 +3396,18 @@ version 1 continue sur ses copies.
 - `docs/parity/code.md` : rewind par la CLI aujourd'hui, rail avec C2.3 ;
   valeurs de `why` complètes (`event.rs`, `CodeReviewLeftOut`).
 
+### Revue de sécurité après fusion (2026-11-11)
+
+- Fraîcheur d'un manque par contenu (`Store::miss_print` : stat du chemin
+  et des entrées de l'index dessous ; `OverCap`/`Complained` toujours
+  frais).
+- Recherche des `.git` : budget propre (2 000 000), coupure → `OverCap`
+  sur `.`, erreur → `Complained`.
+- `exclude_pattern` refuse un nom à caractère de contrôle (`x\n*`) :
+  jamais écrit dans un fichier d'ignore ; pathspecs NUL pour les entrées
+  suivies, fichiers d'ignore gardés pour le parcours (mesuré : un
+  pathspec d'exclusion n'empêche pas l'avertissement de git).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`
