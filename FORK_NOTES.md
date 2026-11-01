@@ -3269,8 +3269,23 @@ version 1 continue sur ses copies.
 - **« Preparing »** par conversation (`useCodeModePreparing(chatId)`).
 - **Tests de `repo_git`** : `test_git()` sans `GIT_*` ni configuration
   globale du développeur, vues `global` sur la configuration de test.
-- `tests/egress.rs` : `git-lfs.github.com` listé comme non-destination (la
-  première ligne d'un pointeur LFS, reconnue, jamais contactée).
+- `tests/egress.rs` : la première ligne d'un pointeur LFS
+  (`version https://git-lfs.github.com/spec/v1`) exemptée comme marqueur de
+  format (`FORMAT_MARKERS`), pas l'hôte.
+
+### Onzième passe (2026-11-03)
+
+- **Le conseil compare le dossier à la capture de l'app** :
+  `evidence::capture` au `council_bind_session` (snapshot du magasin
+  fantôme, épinglé `council/<mandat>`, enregistré `snapshot:<tree>` dans la
+  colonne `base_commit`), puis `Store::diff_text` entre les deux arbres.
+  Plus rien du `.git` de la personne ; sans capture : `uncaptured`.
+- **Ancienne revue** : Rétablir n'écrit que des copies de l'app ou des
+  octets du commit rehachés objet par objet (`View::verified_entry`,
+  `repo_git_verified.rs`), attributs compris ; sinon
+  `code_review_unverified`. `sha1_smol` passe en dépendance normale.
+- Notice du panneau de verdict et commande `code_repository_notice`
+  retirées ; exemption egress réduite à la ligne de pointeur LFS.
 
 ## Le banc de code (2026-10-24, ADR-0122)
 

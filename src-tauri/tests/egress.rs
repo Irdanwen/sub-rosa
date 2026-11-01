@@ -179,6 +179,10 @@ fn is_declared(host: &str) -> bool {
     DECLARED_EGRESS.iter().any(|entry| host == entry.host)
 }
 
+/// Strings shaped like a URL that are formats, not destinations: the first
+/// line of every Git LFS pointer, which the legacy review recognises.
+const FORMAT_MARKERS: &[&str] = &["version https://git-lfs.github.com/spec/v1"];
+
 /// Hosts that appear in source but are not destinations: documentation links,
 /// XML namespaces, licence URLs, schema identifiers.
 fn not_a_destination(host: &str) -> bool {
@@ -198,9 +202,6 @@ fn not_a_destination(host: &str) -> bool {
         "www.gnu.org",
         "opensource.org",
         "spdx.org",
-        // The first line of every Git LFS pointer (`version https://...`):
-        // a format marker the review recognises, never fetched.
-        "git-lfs.github.com",
         "purl.org",
         // The Office Open XML namespaces written into every DOCX, XLSX and
         // PPTX the app produces (ADR-0089, ADR-0090).
@@ -260,7 +261,14 @@ fn no_undeclared_host_appears_in_the_source() {
 
     let mut undeclared: Vec<String> = Vec::new();
     for (path, source) in &sources {
-        for host in hosts_in(&shipping_code(source)) {
+        // Format markers written in a URL's shape, never fetched: only
+        // their exact text is exempt, not their host.
+        let scrubbed = FORMAT_MARKERS
+            .iter()
+            .fold(shipping_code(source), |text, marker| {
+                text.replace(marker, "")
+            });
+        for host in hosts_in(&scrubbed) {
             if is_declared(&host) || not_a_destination(&host) {
                 continue;
             }

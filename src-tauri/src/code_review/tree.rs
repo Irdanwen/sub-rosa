@@ -270,6 +270,26 @@ impl<'a> Git<'a> {
         }
     }
 
+    /// What the base commit holds at `name`, every object on the way
+    /// checked against its name (`View::verified_entry`); refused when one
+    /// does not match.
+    pub fn verified_entry(
+        &self,
+        head: &str,
+        name: &str,
+    ) -> Result<crate::code::repo_git::VerifiedEntry, AppError> {
+        self.view()?.verified_entry(head, name).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                AppError::new(
+                    "code_review_unverified",
+                    "This file's starting content in the repository does not match what git recorded, so it is not put back here. Put it back with git once you have checked it.",
+                )
+            } else {
+                AppError::new("code_review_git_failed", error.to_string())
+            }
+        })
+    }
+
     /// Whether the attributes files differ from `base`
     /// (`View::attributes_changed`); false when no view can be made.
     pub fn attributes_changed(&self, base: &str) -> bool {

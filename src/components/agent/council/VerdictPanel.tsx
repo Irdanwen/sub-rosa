@@ -1,10 +1,5 @@
 import { t } from "../../../lib/i18n";
 import { listen } from "@tauri-apps/api/event";
-import {
-  fetchRepositoryNotice,
-  type RepositoryNotice,
-  repositoryNoticeText,
-} from "../../../lib/code-mode";
 import { messageFromError } from "../../../lib/errors";
 import { IconCircleCheck } from "central-icons/IconCircleCheck";
 import { IconCircleQuestionmark } from "central-icons/IconCircleQuestionmark";
@@ -61,25 +56,6 @@ export function VerdictPanel({
   const [verdicts, setVerdicts] = useState<CouncilVerdict[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<RepositoryNotice | null>(null);
-  const workingDir = cycle?.workingDir ?? null;
-  const baseCommit = cycle?.baseCommit ?? null;
-
-  // A repository the app refused (it points outside the folder) leaves the
-  // council reading the files' times instead of a diff: said in one line.
-  useEffect(() => {
-    if (!workingDir) {
-      setNotice(null);
-      return;
-    }
-    let live = true;
-    void fetchRepositoryNotice(workingDir, baseCommit).then((value) => {
-      if (live) setNotice(value);
-    });
-    return () => {
-      live = false;
-    };
-  }, [workingDir, baseCommit]);
 
   useEffect(() => {
     let live = true;
@@ -156,10 +132,6 @@ export function VerdictPanel({
           <IconCrossSmall size={16} aria-hidden />
         </button>
       </header>
-
-      {repositoryNoticeText(notice) ? (
-        <p className="council-status">{repositoryNoticeText(notice)}</p>
-      ) : null}
 
       {!latest && !running ? (
         <>

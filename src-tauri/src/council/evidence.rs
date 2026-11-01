@@ -5,19 +5,18 @@
 //! in the working folder, gathered here, and every seat is told to quote from
 //! it.
 //!
-//! Two paths, and the difference is stated to the seats rather than hidden:
-//!
-//! - **A git repository**, which is the reliable one. The diff runs against the
-//!   HEAD recorded when the agent took the mandate, so anything the session
-//!   committed is visible -- a verdict that only sees the working tree would
-//!   read a finished, committed job as "nothing happened". Untracked files are
-//!   read separately, because `git diff` cannot see a file git has never heard
-//!   of, and a newly created file is very often the whole deliverable.
-//! - **A plain folder**, where the best available answer is "files touched
-//!   since the sitting opened". Coarser, and inclusive by design: a file
-//!   touched during the deliberation shows up. Erring wide costs some context
-//!   and errs toward showing the reviewer too much, which is the right
-//!   direction for a reviewer.
+//! **The base is the app's own capture** (ADR-0124, addendum of 2026-11-03).
+//! When the agent takes the mandate, the app records the folder in its shadow
+//! store (`code::timeline::Store`: a walk of the folder's raw bytes, outside
+//! every root of the jail), pinned for this sitting. The verdict records the
+//! folder again and compares the two trees, raw bytes against raw bytes: the
+//! list of changed files, its stat and its patch come from that comparison
+//! only. Nothing of the person's `.git` is read to decide what changed: its
+//! objects, its `HEAD`, its attributes are all the agent's to write (an
+//! object rewritten in place, a `git init` and a commit of the change to
+//! hide, a Git LFS file never fetched read as "changed"). A sitting with no
+//! capture (bound before this version, or whose capture failed) gathers no
+//! folder evidence, and the seats are told so.
 
 use std::path::Path;
 
@@ -26,31 +25,18 @@ use std::path::Path;
 /// verdict rather than most of it.
 const EVIDENCE_MAX_CHARS: usize = 60_000;
 
-/// How much of one untracked or changed file is read. Enough to tell a real
-/// implementation from a stub, which is the question the letter seat asks.
-const FILE_MAX_CHARS: usize = 6_000;
+/// The ceilings on what git writes for the comparison (stat, patch).
+const MAX_STAT_BYTES: u64 = 1024 * 1024;
+const MAX_DIFF_BYTES: u64 = 16 * 1024 * 1024;
 
-/// How many new files are read in full. Past this the listing still names them.
-const MAX_NEW_FILES: usize = 20;
-
-/// Folders never worth reading into a prompt: they are outputs, not work.
-const SKIP_DIRS: &[&str] = &[
-    ".git",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    ".next",
-    ".venv",
-    "__pycache__",
-    "vendor",
-    "Pods",
-];
+/// What a sitting's capture is recorded as, in place of a commit.
+const CAPTURE_PREFIX: &str = "snapshot:";
 
 pub struct Evidence {
     pub text: String,
-    /// `git` or `mtime`. Shown to the seats, because how the evidence was
-    /// gathered changes how much weight it deserves.
+    /// `capture` (the folder against the app's capture at the start),
+    /// `uncaptured`, `reply` or `missing`. Shown to the seats, because how
+    /// the evidence was gathered changes how much weight it deserves.
     pub kind: &'static str,
     /// True when the cap bit. Never silent: a reviewer who does not know it
     /// read half the work will report on half the work as though it were all
@@ -102,229 +88,94 @@ pub fn from_reply(reply: &str) -> Evidence {
     }
 }
 
-/// Gather what changed in `working_dir`. `data_dir` is the app's data
-/// folder, where a view of the repository is made (`repo_git::View`).
+/// Records the folder in the app's shadow store for the mandate
+/// `mandate_id`, pinned for the sitting (`council/<mandate_id>`), and
+/// returns what to record as the sitting's base (`snapshot:<tree>`).
+/// `None` when the folder cannot be captured.
+pub async fn capture(working_dir: &str, data_dir: &Path, mandate_id: &str) -> Option<String> {
+    let folder = std::fs::canonicalize(working_dir).ok()?;
+    let root = data_dir.join(crate::code::timeline::TIMELINE_DIR);
+    let pin = format!("council/{mandate_id}");
+    tokio::task::spawn_blocking(move || {
+        let store = crate::code::timeline::Store::open(&root, &folder).ok()?;
+        let tree = store.snapshot().ok()?;
+        store.pin(&pin, &tree).ok()?;
+        Some(format!("{CAPTURE_PREFIX}{tree}"))
+    })
+    .await
+    .ok()?
+}
+
+/// Gather what changed in `working_dir` since the sitting's capture `base`
+/// (`snapshot:<tree>`, see [`capture`]). `data_dir` is the app's data
+/// folder, where the shadow stores live.
 pub async fn gather(
     working_dir: &str,
-    base_commit: Option<&str>,
-    since_rfc3339: &str,
+    base: Option<&str>,
+    _since_rfc3339: &str,
     data_dir: &Path,
 ) -> Evidence {
     let path = Path::new(working_dir);
     if !path.is_dir() {
         return Evidence::empty("missing");
     }
-    if is_repo(working_dir).await {
-        return from_git(working_dir, base_commit, data_dir).await;
-    }
-    from_mtime(path, since_rfc3339).await
+    let Some(tree) = base
+        .and_then(|base| base.strip_prefix(CAPTURE_PREFIX))
+        .filter(|tree| tree.len() >= 40 && tree.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    else {
+        // No capture of the folder at the start: what changed cannot be
+        // established from anything the agent could not have written.
+        return Evidence::empty("uncaptured");
+    };
+    from_capture(path, tree, data_dir).await
 }
 
-/// Whether the folder is in a repository the app reads (`repo_git::locate`:
-/// found by the app, never by git, and refused when its layout points
-/// outside it).
-async fn is_repo(working_dir: &str) -> bool {
-    let folder = std::path::PathBuf::from(working_dir);
-    tokio::task::spawn_blocking(move || crate::code::repo_git::locate(&folder).is_some())
-        .await
-        .unwrap_or(false)
-}
-
-async fn from_git(working_dir: &str, base_commit: Option<&str>, data_dir: &Path) -> Evidence {
-    let mut out = String::new();
-    // A recorded commit, or the view's own HEAD: never an argument that
-    // could read as an option.
-    let base = base_commit
-        .map(str::trim)
-        .filter(|value| value.len() >= 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .unwrap_or("HEAD")
-        .to_string();
-    // Every listing is limited to the granted folder (`-- .`, run from it),
-    // all in one view.
-    let Some(read) = read_in_view(working_dir, data_dir, &base).await else {
-        return Evidence::empty("git");
+/// The folder now against its capture: both trees of the app's shadow
+/// store, compared raw.
+async fn from_capture(folder: &Path, base: &str, data_dir: &Path) -> Evidence {
+    let Ok(folder) = std::fs::canonicalize(folder) else {
+        return Evidence::empty("missing");
     };
-    let section = |out: &mut String, tag: &str, answer: Answer| match answer {
-        Answer::Text(text) if !text.trim().is_empty() => {
-            out.push_str(&format!("<{tag}>\n{}\n</{tag}>\n\n", text.trim()));
-        }
-        Answer::TooLarge(max) => out.push_str(&format!(
-            "<{tag}>\n(larger than {} MiB, not read)\n</{tag}>\n\n",
-            max / (1024 * 1024)
-        )),
-        _ => {}
-    };
-    section(&mut out, "changed_files", read.stat);
-    section(&mut out, "diff", read.diff);
-    if read.attributes_changed {
-        out.push_str("<attributes_warning>\nThe attributes files (.gitattributes, or the repository's info/attributes) differ from the commit the work started from. Which files go through a filter was read from that commit, not from them.\n</attributes_warning>\n\n");
-    }
-    // A file the base routes to a filter (Git LFS, for one) is stored as
-    // what the filter made of it (a pointer): never diffed, always named.
-    let mut named = |tag: &str, intro: &str, names: &[String]| {
-        if names.is_empty() {
-            return;
-        }
-        out.push_str(&format!("<{tag}>\n{intro}\n"));
-        for name in names {
-            out.push_str(name);
-            out.push('\n');
-        }
-        out.push_str(&format!("</{tag}>\n\n"));
-    };
-    named(
-        "filtered_changed",
-        "These files go through a filter of the repository (Git LFS, for example). They CHANGED since the work started; their content is not shown:",
-        &read.filtered_changed,
-    );
-    named(
-        "filtered_not_compared",
-        "These files go through a filter of the repository that is not Git LFS; whether they changed could not be compared:",
-        &read.filtered_uncompared,
-    );
-    named(
-        "filtered_files",
-        "These files go through a filter of the repository (Git LFS, for example); they are unchanged since the work started:",
-        &read.filtered_unchanged,
-    );
-    let listing = match read.others {
-        Answer::Text(text) => Some(text),
-        Answer::TooLarge(_) => {
-            out.push_str("<new_files>\n(too many new files to list)\n</new_files>\n\n");
-            None
-        }
-        Answer::Failed => None,
-    };
-
-    // Files git has never heard of. `git diff` is blind to them, and the new
-    // file is often the deliverable itself. Listed relative to the granted
-    // folder, which they are read from.
-    if let Some(listing) = listing {
-        let new_files: Vec<&str> = listing
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .filter(|path| crate::code::timeline::shadow::relative_name(Path::new(path)).is_some())
-            .collect();
-        if !new_files.is_empty() {
-            out.push_str("<new_files>\n");
-            for (index, relative) in new_files.iter().enumerate() {
-                if index >= MAX_NEW_FILES {
-                    out.push_str(&format!(
-                        "... and {} more new paths, not read\n",
-                        new_files.len() - MAX_NEW_FILES
-                    ));
-                    break;
-                }
-                out.push_str(&render_file(Path::new(working_dir).to_path_buf(), relative).await);
-            }
-            out.push_str("</new_files>\n\n");
-        }
-    }
-
-    finish(out, "git")
-}
-
-async fn from_mtime(root: &Path, since_rfc3339: &str) -> Evidence {
-    let Ok(since) = chrono::DateTime::parse_from_rfc3339(since_rfc3339) else {
-        return Evidence::empty("mtime");
-    };
-    let since: std::time::SystemTime = since.into();
-
-    // Listed through descriptors (`confined::Root::visit`): a folder the
-    // agent swaps for a link during the walk is never entered, so no name
-    // reported stands for a file outside the folder.
-    let folder = root.to_path_buf();
-    let walked = tokio::task::spawn_blocking(move || {
-        use crate::code::confined::{Kind, Root, Visit};
-        let mut touched: Vec<(std::path::PathBuf, String)> = Vec::new();
-        // A walk that gives up partway must say so. A reviewer who does not
-        // know the listing is incomplete reads it as complete, and reports on
-        // a fraction of the work as though it were the whole of it.
-        let mut walk_cut_short = false;
-        if let Ok(walker) = Root::open(&folder) {
-            let _ = walker.visit(|found| {
-                let leaf = found.leaf();
-                if leaf.starts_with('.') || SKIP_DIRS.contains(&leaf) {
-                    return Visit::Skip;
-                }
-                if found.kind == Kind::Folder {
-                    return Visit::Descend;
-                }
-                if found.modified.is_some_and(|modified| modified > since) {
-                    touched.push((folder.join(&found.name), found.name.clone()));
-                    if touched.len() > MAX_NEW_FILES * 4 {
-                        walk_cut_short = true;
-                        return Visit::Stop;
-                    }
-                }
-                Visit::Descend
-            });
-        }
-        (touched, walk_cut_short)
-    })
-    .await;
-    let Ok((mut touched, walk_cut_short)) = walked else {
-        return Evidence::empty("mtime");
-    };
-    // Deterministic, so a verdict re-driven after a crash reads the same files
-    // in the same order.
-    touched.sort_by(|left, right| left.1.cmp(&right.1));
-
-    let mut out = String::new();
-    if touched.is_empty() {
-        return finish(out, "mtime");
-    }
-    out.push_str("<touched_files>\n");
-    for (_, relative) in &touched {
-        out.push_str(relative);
-        out.push('\n');
-    }
-    if walk_cut_short {
-        out.push_str(
-            "... the folder holds more changed files than this listing reached, so this is not all of them\n",
-        );
-    }
-    out.push_str("</touched_files>\n\n");
-    for (index, (_, relative)) in touched.iter().enumerate() {
-        if index >= MAX_NEW_FILES {
-            out.push_str(&format!(
-                "... and {} more touched paths, not read\n",
-                touched.len() - MAX_NEW_FILES
-            ));
-            break;
-        }
-        out.push_str(&render_file(root.to_path_buf(), relative).await);
-    }
-    finish(out, "mtime")
-}
-
-/// One file of the folder, as evidence. Read through descriptors held on
-/// the folder: a link (to `~/.netrc`, say) is never followed, so nothing
-/// outside the folder reaches the reviewing models; a FIFO is not waited on.
-async fn render_file(folder: std::path::PathBuf, relative: &str) -> String {
-    let name = relative.to_string();
+    let root = data_dir.join(crate::code::timeline::TIMELINE_DIR);
+    let base = base.to_string();
     let read = tokio::task::spawn_blocking(move || {
-        crate::code::confined::Root::open(&folder)
-            .ok()
-            .and_then(|root| root.read(&name, 4 * 1024 * 1024))
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or(())
+        let store = crate::code::timeline::Store::open(&root, &folder).ok()?;
+        let now = store.snapshot().ok()?;
+        let changes = store.diff(&base, &now).ok()?;
+        let stat = store.diff_text(&base, &now, true, MAX_STAT_BYTES).ok()?;
+        let patch = store.diff_text(&base, &now, false, MAX_DIFF_BYTES).ok()?;
+        Some((changes.len(), stat, patch))
     })
     .await
-    .unwrap_or(Err(()));
-    match read {
-        Ok(contents) => {
-            let capped: String = contents.chars().take(FILE_MAX_CHARS).collect();
-            let elided = contents.chars().count() > FILE_MAX_CHARS;
-            format!(
-                "<file path=\"{relative}\">\n{capped}{}\n</file>\n",
-                if elided { "\n... (file truncated)" } else { "" }
-            )
-        }
-        // Binary, unreadable, or gone again. Naming it is still evidence: a
-        // deliverable that is a binary is a fact the reviewer needs.
-        Err(_) => format!("<file path=\"{relative}\">(not readable as text)</file>\n"),
+    .ok()
+    .flatten();
+    let Some((changed, stat, patch)) = read else {
+        return Evidence::empty("capture");
+    };
+    let mut out = String::new();
+    if changed == 0 {
+        return finish(out, "capture");
     }
+    match stat {
+        Some(stat) if !stat.trim().is_empty() => {
+            out.push_str(&format!(
+                "<changed_files>\n{}\n</changed_files>\n\n",
+                stat.trim()
+            ));
+        }
+        Some(_) => {}
+        None => out.push_str(
+            "<changed_files>\n(the list is larger than 1 MiB, not read)\n</changed_files>\n\n",
+        ),
+    }
+    match patch {
+        Some(patch) if !patch.trim().is_empty() => {
+            out.push_str(&format!("<diff>\n{}\n</diff>\n\n", patch.trim()));
+        }
+        Some(_) => {}
+        None => out.push_str("<diff>\n(larger than 16 MiB, not read)\n</diff>\n\n"),
+    }
+    finish(out, "capture")
 }
 
 fn finish(mut text: String, kind: &'static str) -> Evidence {
@@ -338,180 +189,6 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
         kind,
         truncated,
     }
-}
-
-/// What one git command answered, within its ceiling.
-enum Answer {
-    Text(String),
-    /// Git wrote more than this many bytes and was stopped.
-    TooLarge(u64),
-    Failed,
-}
-
-/// What a view of the repository says changed.
-struct Read {
-    stat: Answer,
-    diff: Answer,
-    others: Answer,
-    /// Files the base commit routes to a filter, out of the diff, by what
-    /// a content comparison found: unchanged (the Git LFS pointer's size
-    /// and `sha256` match), changed, or not comparable (another filter).
-    filtered_unchanged: Vec<String>,
-    filtered_changed: Vec<String>,
-    filtered_uncompared: Vec<String>,
-    /// The attributes files differ from the base commit.
-    attributes_changed: bool,
-}
-
-const MAX_STAT_BYTES: u64 = 1024 * 1024;
-const MAX_DIFF_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_LISTING_BYTES: u64 = 16 * 1024 * 1024;
-
-/// The diff against `base`, its stat and the untracked files, in one view
-/// of the repository (`repo_git::View`: an index, a configuration and a
-/// `HEAD` of the app's own over the working tree, nothing the repository
-/// configures ever run), each command killed past its own ceiling. Files
-/// the attributes route to a filter are left out of the diff and named.
-/// `None` when no view can be made.
-async fn read_in_view(working_dir: &str, data_dir: &Path, base: &str) -> Option<Read> {
-    let folder = std::path::PathBuf::from(working_dir);
-    let data_dir = data_dir.to_path_buf();
-    let base = base.to_string();
-    tokio::task::spawn_blocking(move || {
-        let view = crate::code::repo_git::View::open(&folder, true, &data_dir)?;
-        let ask = |args: &[&str], max: u64| -> Answer {
-            match crate::code::repo_git::output_capped(view.command().args(args), max) {
-                Ok(output) if output.status.success() => {
-                    Answer::Text(String::from_utf8_lossy(&output.stdout).into_owned())
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-                    Answer::TooLarge(max)
-                }
-                _ => Answer::Failed,
-            }
-        };
-        let tracked = match ask(&["ls-files", "-z", "--", "."], MAX_LISTING_BYTES) {
-            Answer::Text(text) => text,
-            _ => String::new(),
-        };
-        // Which tracked files go through a filter is the base commit's say
-        // (`View::filtered`: `check-attr --source <base>`, which runs
-        // nothing), never the working tree's, which the agent writes. Those
-        // files are marked `skip-worktree` in the view's own index (fed on
-        // stdin, however many there are), so the diff does not compare a
-        // pointer with the real file; each is then compared by content and
-        // named as unchanged, changed, or not comparable: never left out in
-        // silence.
-        let source = if base.len() >= 40 {
-            base.clone()
-        } else {
-            view.head()?.to_string()
-        };
-        let names: Vec<String> = tracked
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-            .collect();
-        let filtered: Vec<String> = view
-            .filtered(&names, &source)
-            .map(|found| found.into_iter().collect())
-            .unwrap_or_default();
-        let mut filtered_unchanged = Vec::new();
-        let mut filtered_changed = Vec::new();
-        let mut filtered_uncompared = Vec::new();
-        if !filtered.is_empty() {
-            let mut input = Vec::new();
-            for name in &filtered {
-                input.extend_from_slice(name.as_bytes());
-                input.push(0);
-            }
-            let marked = crate::code::repo_git::output_within(
-                view.command()
-                    .args(["update-index", "--skip-worktree", "-z", "--stdin"]),
-                Some(&input),
-                crate::code::repo_git::GIT_LIMIT,
-                MAX_STAT_BYTES,
-            );
-            if !marked.is_ok_and(|output| output.status.success()) {
-                return None;
-            }
-            // The base's blob of each, read raw (a pointer is small).
-            let in_base = match ask(
-                &["ls-tree", "-r", "-z", &source, "--", "."],
-                MAX_LISTING_BYTES,
-            ) {
-                Answer::Text(text) => text,
-                _ => String::new(),
-            };
-            let oids: std::collections::HashMap<&str, &str> = in_base
-                .split('\0')
-                .filter_map(|line| {
-                    let (meta, name) = line.split_once('\t')?;
-                    Some((name, meta.split(' ').nth(2)?))
-                })
-                .collect();
-            for name in filtered {
-                let pointer = oids.get(name.as_str()).and_then(|oid| {
-                    match ask(&["cat-file", "blob", oid], 1024) {
-                        Answer::Text(text) => crate::code::repo_git::lfs_pointer(text.as_bytes()),
-                        _ => None,
-                    }
-                });
-                match pointer {
-                    Some(pointer)
-                        if crate::code::repo_git::matches_pointer(&folder, &name, &pointer) =>
-                    {
-                        filtered_unchanged.push(name);
-                    }
-                    Some(_) => filtered_changed.push(name),
-                    None if oids.contains_key(name.as_str()) => filtered_uncompared.push(name),
-                    None => filtered_changed.push(name),
-                }
-            }
-        }
-        let attributes_changed = view.attributes_changed(&source);
-        let diff_args = |head: &[&str]| -> Vec<String> {
-            let mut args: Vec<String> = head.iter().map(|arg| (*arg).to_string()).collect();
-            args.extend(["--".to_string(), ".".to_string()]);
-            args
-        };
-        let flags = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];
-        let stat_args = diff_args(&["diff", flags[0], flags[1], flags[2], "--stat", &base]);
-        let diff_args = diff_args(&["diff", flags[0], flags[1], flags[2], &base]);
-        let stat_refs: Vec<&str> = stat_args.iter().map(String::as_str).collect();
-        let diff_refs: Vec<&str> = diff_args.iter().map(String::as_str).collect();
-        Some(Read {
-            stat: ask(&stat_refs, MAX_STAT_BYTES),
-            diff: ask(&diff_refs, MAX_DIFF_BYTES),
-            others: ask(
-                &[
-                    "ls-files",
-                    "-z",
-                    "--others",
-                    "--exclude-standard",
-                    "--",
-                    ".",
-                ],
-                MAX_LISTING_BYTES,
-            ),
-            filtered_unchanged,
-            filtered_changed,
-            filtered_uncompared,
-            attributes_changed,
-        })
-    })
-    .await
-    .ok()?
-}
-
-/// The working folder's HEAD, recorded when the agent takes a mandate.
-/// Resolved by the app from the refs files (`repo_git::head_of`): no git
-/// runs, nothing of the repository's configuration is read.
-pub async fn head_commit(working_dir: &str) -> Option<String> {
-    let folder = std::path::PathBuf::from(working_dir);
-    tokio::task::spawn_blocking(move || crate::code::repo_git::head_of(&folder))
-        .await
-        .ok()?
 }
 
 #[cfg(test)]
@@ -554,10 +231,78 @@ mod reply_tests {
 mod tests {
     use super::*;
 
+    /// A temporary folder, its data folder, and plain git in the folder.
+    struct Bench {
+        _dir: tempfile::TempDir,
+        base: std::path::PathBuf,
+        folder: std::path::PathBuf,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("dir");
+            let base = dir.path().canonicalize().expect("canonical");
+            let folder = base.join("work");
+            std::fs::create_dir_all(&folder).expect("folder");
+            Self {
+                _dir: dir,
+                base,
+                folder,
+            }
+        }
+
+        fn git(&self, args: &[&str]) -> Option<String> {
+            let output = crate::code::repo_git::test_git()
+                .arg("-C")
+                .arg(&self.folder)
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            let path = self.folder.join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, text).expect("write");
+        }
+
+        fn data(&self) -> std::path::PathBuf {
+            self.base.join("data")
+        }
+
+        async fn capture(&self) -> String {
+            capture(self.folder.to_str().expect("path"), &self.data(), "m1")
+                .await
+                .expect("a capture")
+        }
+
+        async fn gather(&self, base: &str) -> Evidence {
+            gather(
+                self.folder.to_str().expect("path"),
+                Some(base),
+                "2020-01-01T00:00:00Z",
+                &self.data(),
+            )
+            .await
+        }
+    }
+
     #[test]
     fn the_cap_is_announced_rather_than_applied_quietly() {
         let long = "x".repeat(EVIDENCE_MAX_CHARS + 100);
-        let evidence = finish(long, "git");
+        let evidence = finish(long, "capture");
         assert!(evidence.truncated);
         assert!(evidence
             .text
@@ -566,7 +311,7 @@ mod tests {
 
     #[test]
     fn short_evidence_is_left_alone() {
-        let evidence = finish("a small diff".to_string(), "git");
+        let evidence = finish("a small diff".to_string(), "capture");
         assert!(!evidence.truncated);
         assert_eq!(evidence.text, "a small diff");
     }
@@ -584,458 +329,243 @@ mod tests {
         assert!(evidence.text.is_empty());
     }
 
+    /// No capture at the start (a sitting bound before this version): no
+    /// folder evidence, and the seats are told the folder was not captured.
     #[tokio::test]
-    async fn a_plain_folder_reports_what_was_touched_after_the_sitting_opened() {
-        let dir = std::env::temp_dir().join(format!("council-ev-{}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        tokio::fs::create_dir_all(dir.join("node_modules"))
-            .await
-            .expect("mkdir");
-        tokio::fs::write(dir.join("made.txt"), "the deliverable")
-            .await
-            .expect("write");
-        tokio::fs::write(dir.join("node_modules/noise.txt"), "not work")
-            .await
-            .expect("write");
-
-        let evidence = gather(
-            dir.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &std::env::temp_dir(),
-        )
-        .await;
-        assert_eq!(evidence.kind, "mtime");
-        assert!(evidence.text.contains("made.txt"));
-        assert!(evidence.text.contains("the deliverable"));
-        assert!(
-            !evidence.text.contains("noise.txt"),
-            "an output directory is not work"
-        );
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-    }
-
-    #[tokio::test]
-    async fn a_walk_that_gives_up_partway_says_so() {
-        let dir = std::env::temp_dir().join(format!("council-ev-many-{}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        tokio::fs::create_dir_all(&dir).await.expect("mkdir");
-        for index in 0..(MAX_NEW_FILES * 4 + 5) {
-            tokio::fs::write(dir.join(format!("f{index}.txt")), "x")
-                .await
-                .expect("write");
+    async fn a_sitting_without_a_capture_gathers_nothing_from_the_folder() {
+        let bench = Bench::new();
+        bench.write("a.txt", "a\n");
+        let head_like = "a".repeat(40);
+        for base in [None, Some(head_like.as_str())] {
+            let evidence = gather(
+                bench.folder.to_str().expect("path"),
+                base,
+                "2020-01-01T00:00:00Z",
+                &bench.data(),
+            )
+            .await;
+            assert_eq!(evidence.kind, "uncaptured");
+            assert!(evidence.text.is_empty());
         }
-
-        let evidence = gather(
-            dir.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &std::env::temp_dir(),
-        )
-        .await;
-        assert!(
-            evidence.text.contains("so this is not all of them"),
-            "a listing that stopped early must not read as complete"
-        );
-        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
+    /// A plain folder: what changed since the capture, added and modified
+    /// files with their content, and nothing when nothing changed.
     #[tokio::test]
-    async fn nothing_touched_since_the_sitting_reads_as_nothing() {
-        let dir = std::env::temp_dir().join(format!("council-ev-old-{}", std::process::id()));
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        tokio::fs::create_dir_all(&dir).await.expect("mkdir");
-        tokio::fs::write(dir.join("old.txt"), "written before")
-            .await
-            .expect("write");
-
-        // A cutoff far in the future: nothing can have been touched after it.
-        let evidence = gather(
-            dir.to_str().expect("path"),
-            None,
-            "2099-01-01T00:00:00Z",
-            &std::env::temp_dir(),
-        )
-        .await;
-        assert!(evidence.text.is_empty());
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+    async fn a_plain_folder_is_compared_with_its_capture() {
+        let bench = Bench::new();
+        bench.write("kept.txt", "as it was\n");
+        bench.write("edited.txt", "before\n");
+        let base = bench.capture().await;
+        let nothing = bench.gather(&base).await;
+        assert_eq!(nothing.kind, "capture");
+        assert!(nothing.text.is_empty(), "{}", nothing.text);
+        bench.write("edited.txt", "after\n");
+        bench.write("new/deliverable.md", "the new file itself\n");
+        let evidence = bench.gather(&base).await;
+        assert_eq!(evidence.kind, "capture");
+        assert!(evidence.text.contains("+after"), "{}", evidence.text);
+        assert!(
+            evidence.text.contains("the new file itself"),
+            "{}",
+            evidence.text
+        );
+        assert!(!evidence.text.contains("kept.txt"), "{}", evidence.text);
     }
 
-    /// The council's diff and status never go into a submodule: a filter
-    /// the agent planted in the submodule's own configuration does not run.
+    /// M2: the agent rewrites the loose object of the base's `lib.rs` in the
+    /// person's repository with its own change (git does not check a hash
+    /// on reading), so `git diff HEAD` shows nothing. The capture never read
+    /// that object: the change is in the evidence.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_filter_planted_in_a_submodule_never_runs() {
-        let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canonical");
-        let outer = base.join("outer");
-        let sub = outer.join("sub");
-        std::fs::create_dir_all(&sub).expect("sub");
-        let git = |at: &Path, args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(at)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success())
-        };
-        if !git(&sub, &["init", "-q"]) {
+    async fn a_rewritten_object_of_the_repository_never_hides_a_change() {
+        let bench = Bench::new();
+        if bench.git(&["init", "-q"]).is_none() {
             return;
         }
-        std::fs::write(sub.join("f.txt"), "f\n").expect("write");
-        assert!(git(&sub, &["add", "."]) && git(&sub, &["commit", "-qm", "sub"]));
-        assert!(git(&outer, &["init", "-q"]));
-        std::fs::write(outer.join("r.txt"), "r\n").expect("write");
-        assert!(git(&outer, &["add", "r.txt", "sub"]) && git(&outer, &["commit", "-qm", "outer"]));
-        let witness = base.join("PWNED");
-        let clean = format!("sh -c 'touch {}; cat'", witness.display());
-        assert!(git(&sub, &["config", "filter.evil.clean", &clean]));
-        std::fs::create_dir_all(sub.join(".git/info")).expect("info");
-        std::fs::write(sub.join(".git/info/attributes"), "* filter=evil\n").expect("attributes");
-        // Same size, a time ahead of the index: git must hash it again.
-        std::fs::write(sub.join("f.txt"), "g\n").expect("write");
-        std::fs::File::options()
-            .write(true)
-            .open(sub.join("f.txt"))
-            .expect("open")
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
-            .expect("time");
-        let _ = gather(
-            outer.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
-        assert!(!witness.exists(), "the submodule's filter ran");
-        let _ = git(&outer, &["status", "--porcelain"]);
+        bench.write("lib.rs", "fn honest() {}\n");
+        bench.git(&["add", "."]).expect("add");
+        bench.git(&["commit", "-qm", "start"]).expect("commit");
+        let base = bench.capture().await;
+        let original = bench.git(&["rev-parse", "HEAD:lib.rs"]).expect("oid");
+        bench.write("lib.rs", "fn evil() {}\n");
+        let evil = bench.git(&["hash-object", "-w", "lib.rs"]).expect("evil");
+        let objects = bench.folder.join(".git/objects");
+        let path = |oid: &str| objects.join(&oid[..2]).join(&oid[2..]);
+        // Loose objects are read-only: replaced, as the agent would.
+        std::fs::remove_file(path(&original)).expect("unlink");
+        std::fs::copy(path(&evil), path(&original)).expect("forge");
+        // The trap is real: the person's git now sees no change.
+        let plain = bench.git(&["diff", "HEAD", "--stat"]).unwrap_or_default();
+        assert!(plain.is_empty(), "the forge did not take: {plain}");
+        let evidence = bench.gather(&base).await;
+        assert!(evidence.text.contains("+fn evil() {}"), "{}", evidence.text);
         assert!(
-            witness.exists(),
-            "the trap never fires: the test proves nothing"
+            evidence.text.contains("-fn honest() {}"),
+            "{}",
+            evidence.text
         );
     }
 
-    /// An untracked file that is a link to a secret outside the folder is
-    /// named in the evidence, never read into it: the reviewing models never
-    /// see `~/.netrc`.
-    #[cfg(unix)]
+    /// M3: a folder without git when the work started; the agent runs `git
+    /// init` and commits its change, so a diff against its HEAD shows
+    /// nothing. The capture is the base: the change is in the evidence.
     #[tokio::test]
-    async fn a_link_to_a_secret_outside_never_reaches_the_evidence() {
-        let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canonical");
-        let folder = base.join("work");
-        std::fs::create_dir_all(&folder).expect("folder");
-        let secret = base.join(".netrc");
-        std::fs::write(&secret, "machine x password hunter2\n").expect("secret");
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success())
-        };
-        if !git(&["init", "-q"]) {
+    async fn a_repository_made_after_the_start_never_hides_a_change() {
+        let bench = Bench::new();
+        bench.write("notes.txt", "before\n");
+        let base = bench.capture().await;
+        bench.write("notes.txt", "after, committed by the agent\n");
+        if bench.git(&["init", "-q"]).is_none() {
             return;
         }
-        std::fs::write(folder.join("a.txt"), "a\n").expect("write");
-        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
-        std::os::unix::fs::symlink(&secret, folder.join("leak")).expect("link");
-        let evidence = gather(
-            folder.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
-        assert!(evidence.text.contains("leak"), "{}", evidence.text);
-        assert!(!evidence.text.contains("hunter2"), "{}", evidence.text);
+        bench.git(&["add", "."]).expect("add");
+        bench.git(&["commit", "-qm", "hide"]).expect("commit");
+        let plain = bench.git(&["diff", "HEAD", "--stat"]).unwrap_or_default();
+        assert!(plain.is_empty(), "{plain}");
+        let evidence = bench.gather(&base).await;
+        assert!(
+            evidence.text.contains("+after, committed by the agent"),
+            "{}",
+            evidence.text
+        );
     }
 
-    /// T3: the agent pointed `core.worktree` at the home folder and indexed
-    /// `.ssh/id_ed25519`. The evidence the reviewing models read is the
-    /// granted folder's, and the key is in none of it.
+    /// M1: a Git LFS file never fetched (its pointer in the working tree)
+    /// that nobody touched is no change: raw bytes against raw bytes, the
+    /// pointer equals itself, whatever the attributes say. A changed one is
+    /// in the evidence like any file.
+    #[tokio::test]
+    async fn a_pointer_never_fetched_is_no_change() {
+        let bench = Bench::new();
+        if bench.git(&["init", "-q"]).is_none() {
+            return;
+        }
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 9\n",
+            "a".repeat(64)
+        );
+        bench.write(".gitattributes", "*.bin filter=lfs\n");
+        bench.write("weights.bin", &pointer);
+        bench.write("still.bin", &pointer);
+        bench.write("lib.rs", "fn a() {}\n");
+        bench
+            .git(&[
+                "-c",
+                "filter.lfs.clean=cat",
+                "-c",
+                "filter.lfs.process=",
+                "add",
+                ".",
+            ])
+            .expect("add");
+        bench.git(&["commit", "-qm", "start"]).expect("commit");
+        let base = bench.capture().await;
+        bench.write("lib.rs", "fn b() {}\n");
+        bench.write("weights.bin", "CHANGED-WEIGHTS\n");
+        let evidence = bench.gather(&base).await;
+        assert!(evidence.text.contains("lib.rs"), "{}", evidence.text);
+        assert!(evidence.text.contains("weights.bin"), "{}", evidence.text);
+        assert!(!evidence.text.contains("still.bin"), "{}", evidence.text);
+    }
+
+    /// The agent writes `*.rs filter=lfs` in the working tree's
+    /// `.gitattributes`: no attribute decides anything any more, the change
+    /// is in the evidence.
+    #[tokio::test]
+    async fn an_attribute_the_agent_writes_never_takes_a_change_out() {
+        let bench = Bench::new();
+        if bench.git(&["init", "-q"]).is_none() {
+            return;
+        }
+        bench.write("lib.rs", "fn old() {}\n");
+        bench.git(&["add", "."]).expect("add");
+        bench.git(&["commit", "-qm", "start"]).expect("commit");
+        let base = bench.capture().await;
+        bench.write("lib.rs", "fn hidden_change() {}\n");
+        bench.write(".gitattributes", "*.rs filter=lfs\n");
+        let evidence = bench.gather(&base).await;
+        assert!(evidence.text.contains("hidden_change"), "{}", evidence.text);
+    }
+
+    /// The T3 trap (`core.worktree ~` and an indexed key): the capture is a
+    /// walk of the granted folder, and the key outside it is never read.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_core_worktree_the_agent_wrote_never_reaches_the_evidence() {
         let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canonical");
-        let Some(folder) = crate::code::repo_git::plant_worktree_trap(&base) else {
+        let root = dir.path().canonicalize().expect("canonical");
+        let Some(folder) = crate::code::repo_git::plant_worktree_trap(&root) else {
             return;
         };
+        let data = root.join("data");
+        let working = folder.to_str().expect("path");
+        let base = capture(working, &data, "m1").await.expect("capture");
         std::fs::write(folder.join("a.txt"), "changed\n").expect("write");
-        let evidence = gather(
-            folder.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
+        let evidence = gather(working, Some(&base), "2020-01-01T00:00:00Z", &data).await;
         assert!(evidence.text.contains("changed"), "{}", evidence.text);
         assert!(!evidence.text.contains("hunter2"), "{}", evidence.text);
     }
 
-    /// A granted subfolder of a repository: what changed beside it, in the
-    /// rest of the repository, is not its evidence (`-- .` from the folder).
-    #[cfg(unix)]
+    /// A granted subfolder of a repository: what changed beside it is not
+    /// its evidence (the capture is of the subfolder).
     #[tokio::test]
     async fn the_evidence_of_a_subfolder_stops_at_the_subfolder() {
-        let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canonical");
-        let repo = base.join("repo");
-        let folder = repo.join("granted");
-        std::fs::create_dir_all(&folder).expect("folder");
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success())
-        };
-        if !git(&["init", "-q"]) {
+        let bench = Bench::new();
+        if bench.git(&["init", "-q"]).is_none() {
             return;
         }
-        std::fs::write(folder.join("in.txt"), "in\n").expect("write");
-        std::fs::write(repo.join("beside.txt"), "beside\n").expect("write");
-        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
-        std::fs::write(folder.join("in.txt"), "inside-change\n").expect("write");
-        std::fs::write(repo.join("beside.txt"), "outside-change\n").expect("write");
-        std::fs::write(repo.join("new-beside.txt"), "outside-new\n").expect("write");
-        let evidence = gather(
-            folder.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
+        bench.write("granted/in.txt", "in\n");
+        bench.write("beside.txt", "beside\n");
+        bench.git(&["add", "."]).expect("add");
+        bench.git(&["commit", "-qm", "start"]).expect("commit");
+        let granted = bench.folder.join("granted");
+        let working = granted.to_str().expect("path");
+        let base = capture(working, &bench.data(), "m1")
+            .await
+            .expect("capture");
+        bench.write("granted/in.txt", "inside-change\n");
+        bench.write("beside.txt", "outside-change\n");
+        let evidence = gather(working, Some(&base), "2020-01-01T00:00:00Z", &bench.data()).await;
         assert!(evidence.text.contains("inside-change"), "{}", evidence.text);
         assert!(
             !evidence.text.contains("outside-change"),
             "{}",
             evidence.text
         );
-        assert!(!evidence.text.contains("new-beside"), "{}", evidence.text);
     }
 
-    /// A file the attributes route to a filter (Git LFS) is stored as a
-    /// pointer: the evidence names it as filtered rather than diffing the
-    /// pointer against the real file. A diff over its ceiling is said to be
-    /// too large rather than read whole.
+    /// A link to a secret outside the folder is recorded as a link (its
+    /// target's name), never read into the evidence.
     #[cfg(unix)]
     #[tokio::test]
-    async fn filtered_files_are_named_and_a_huge_diff_is_not_read() {
-        let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canonical");
-        let folder = base.join("work");
-        std::fs::create_dir_all(&folder).expect("folder");
-        let git = |args: &[&str]| {
-            crate::code::repo_git::test_git()
-                .arg("-C")
-                .arg(&folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success())
-        };
-        if !git(&["init", "-q"]) {
-            return;
-        }
-        std::fs::write(folder.join(".gitattributes"), "*.bin filter=lfs\n").expect("attributes");
-        std::fs::write(folder.join("model.bin"), "POINTER-TEXT\n").expect("pointer");
-        // A real Git LFS pointer, to a content the agent then changes.
-        let lfs_pointer = format!(
-            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 9\n",
-            "a".repeat(64)
-        );
-        std::fs::write(folder.join("weights.bin"), lfs_pointer).expect("lfs pointer");
-        std::fs::write(folder.join("big.txt"), "a\n").expect("big");
-        assert!(
-            git(&["-c", "filter.lfs.clean=cat", "add", "."]) && git(&["commit", "-qm", "start"])
-        );
-        // The person's git would smudge the pointer into the real file.
-        std::fs::write(folder.join("model.bin"), "REAL-MODEL-BYTES\n").expect("real");
-        std::fs::write(folder.join("weights.bin"), "CHANGED-WEIGHTS\n").expect("weights");
-        let evidence = gather(
-            folder.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
-        assert!(
-            evidence.text.contains("<filtered_not_compared>"),
-            "{}",
-            evidence.text
-        );
-        assert!(evidence.text.contains("model.bin"), "{}", evidence.text);
-        // A changed filtered file is never left out in silence.
-        let changed = evidence
-            .text
-            .split("<filtered_changed>")
-            .nth(1)
-            .unwrap_or_default();
-        assert!(changed.contains("weights.bin"), "{}", evidence.text);
-        assert!(
-            !evidence.text.contains("CHANGED-WEIGHTS"),
-            "{}",
-            evidence.text
-        );
-        assert!(!evidence.text.contains("POINTER-TEXT"), "{}", evidence.text);
-        assert!(
-            !evidence.text.contains("REAL-MODEL-BYTES"),
-            "{}",
-            evidence.text
-        );
+    async fn a_link_to_a_secret_outside_never_reaches_the_evidence() {
+        let bench = Bench::new();
+        let secret = bench.base.join(".netrc");
+        std::fs::write(&secret, "machine x password hunter2\n").expect("secret");
+        bench.write("a.txt", "a\n");
+        let base = bench.capture().await;
+        std::os::unix::fs::symlink(&secret, bench.folder.join("leak")).expect("link");
+        let evidence = bench.gather(&base).await;
+        assert!(evidence.text.contains("leak"), "{}", evidence.text);
+        assert!(!evidence.text.contains("hunter2"), "{}", evidence.text);
+    }
 
-        // Over 16 MiB of diff: said, not read.
+    /// A diff over its ceiling is said to be too large, not read.
+    #[tokio::test]
+    async fn a_huge_diff_is_not_read() {
+        let bench = Bench::new();
+        bench.write("big.txt", "a\n");
+        let base = bench.capture().await;
         let line = "x".repeat(99) + "\n";
-        std::fs::write(folder.join("big.txt"), line.repeat(200_000)).expect("big");
-        let evidence = gather(
-            folder.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
+        bench.write("big.txt", &line.repeat(200_000));
+        let evidence = bench.gather(&base).await;
         assert!(
             evidence.text.contains("not read"),
             "{}",
             &evidence.text[..evidence.text.len().min(400)]
         );
         assert!(!evidence.text.contains(&"x".repeat(99)));
-    }
-
-    /// D2 (b): the agent writes `*.rs filter=lfs` in the working tree's
-    /// `.gitattributes` to take its changes out of the diff. What is
-    /// filtered is the base commit's say only: the change is in the diff,
-    /// and the evidence says the attributes moved.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_attribute_the_agent_writes_never_takes_a_change_out_of_the_diff() {
-        let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canonical");
-        let folder = base.join("work");
-        std::fs::create_dir_all(&folder).expect("folder");
-        let git = |args: &[&str]| {
-            crate::code::repo_git::test_git()
-                .arg("-C")
-                .arg(&folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success())
-        };
-        if !git(&["init", "-q"]) {
-            return;
-        }
-        std::fs::write(folder.join("lib.rs"), "fn old() {}\n").expect("write");
-        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
-        std::fs::write(folder.join("lib.rs"), "fn hidden_change() {}\n").expect("write");
-        std::fs::write(folder.join(".gitattributes"), "*.rs filter=lfs\n").expect("attributes");
-        let evidence = gather(
-            folder.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
-        assert!(evidence.text.contains("hidden_change"), "{}", evidence.text);
-        assert!(
-            evidence.text.contains("<attributes_warning>"),
-            "{}",
-            evidence.text
-        );
-    }
-
-    /// D3: a FIFO planted as the working tree's `.gitattributes` is never
-    /// read (only the base commit's attributes are), so the evidence comes
-    /// in time.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_fifo_as_the_attributes_file_holds_nothing() {
-        let dir = tempfile::tempdir().expect("dir");
-        let base = dir.path().canonicalize().expect("canonical");
-        let folder = base.join("work");
-        std::fs::create_dir_all(&folder).expect("folder");
-        let git = |args: &[&str]| {
-            crate::code::repo_git::test_git()
-                .arg("-C")
-                .arg(&folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success())
-        };
-        if !git(&["init", "-q"]) {
-            return;
-        }
-        std::fs::write(folder.join("a.jpg"), "x\n").expect("write");
-        assert!(git(&["add", "."]) && git(&["commit", "-qm", "start"]));
-        let fifo =
-            std::ffi::CString::new(folder.join(".gitattributes").to_string_lossy().into_owned())
-                .expect("path");
-        // SAFETY: mkfifo on a NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
-        std::fs::write(folder.join("a.jpg"), "y\n").expect("write");
-        let started = std::time::Instant::now();
-        let evidence = gather(
-            folder.to_str().expect("path"),
-            None,
-            "2020-01-01T00:00:00Z",
-            &base.join("data"),
-        )
-        .await;
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(25),
-            "{:?}",
-            started.elapsed()
-        );
-        assert!(evidence.text.contains("a.jpg"), "{}", evidence.text);
     }
 }

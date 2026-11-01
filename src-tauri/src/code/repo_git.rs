@@ -436,15 +436,15 @@ pub fn common_file(location: &Location, name: &str) -> Option<Vec<u8>> {
     open_git_folder(&location.toplevel, &location.common_dir)?.read(name, MAX_READ_BYTES)
 }
 
+/// The first line of every Git LFS pointer: a format marker, never fetched.
+const LFS_POINTER_VERSION: &str = "version https://git-lfs.github.com/spec/v1";
+
 /// The `sha256` and size a Git LFS pointer names, when `bytes` is one.
 #[must_use]
 pub fn lfs_pointer(bytes: &[u8]) -> Option<(String, u64)> {
     let text = std::str::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
-    if !lines
-        .next()?
-        .starts_with("version https://git-lfs.github.com/spec/")
-    {
+    if lines.next()? != LFS_POINTER_VERSION {
         return None;
     }
     let mut sha = None;
@@ -479,7 +479,13 @@ pub fn matches_pointer(folder: &Path, name: &str, pointer: &(String, u64)) -> bo
     }
     let mut hasher = sha2::Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
+    // Information for the legacy review's list only, never a decision: a
+    // file too slow to read in a minute is listed as changed.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
         match file.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => hasher.update(&buffer[..read]),
@@ -878,8 +884,6 @@ pub struct View {
     empty_tree: &'static str,
     global: bool,
     head: Option<String>,
-    /// The tree read for a commit's attributes (`View::attributes_source`).
-    attribute_sources: Mutex<std::collections::HashMap<String, String>>,
     /// Whether the repository has a non-empty `info/attributes` (read
     /// through descriptors when the view opened): never used to decide what
     /// is filtered, only said ([`View::attributes_changed`]).
@@ -1000,7 +1004,6 @@ impl View {
             },
             global,
             head: head.clone(),
-            attribute_sources: Mutex::new(std::collections::HashMap::new()),
             info_attributes: common_file(&location, "info/attributes")
                 .is_some_and(|bytes| !bytes.iter().all(u8::is_ascii_whitespace)),
         };
@@ -1046,14 +1049,18 @@ impl View {
     }
 
     /// Which of `names` (relative to the folder) go through a filter driver
-    /// (Git LFS, for one) according to the commit `source` (the review's or
-    /// the council's base), as git itself says: `git check-attr --source`,
-    /// which only reads attributes and never runs a filter. Only the base
-    /// commit's `.gitattributes` and the person's global attributes file
-    /// (a copy, never the agent's to write) decide: never the working tree
-    /// or `info/attributes`, which the agent writes. Case follows the
-    /// platform's file system (`core.ignorecase`). An error of kind
-    /// `Unsupported` when git is older than 2.40 (no `--source`).
+    /// (Git LFS, for one) according to the commit `source` (the legacy
+    /// review's base), as git itself says: `git check-attr --source`, which
+    /// only reads attributes and never runs a filter, with the person's
+    /// global attributes file (a copy). Never the working tree or
+    /// `info/attributes`. INFORMATION ONLY: the commit's objects are read as
+    /// they are, unchecked (the agent can rewrite one in place), and a
+    /// `.gitattributes` of the commit starting with a byte-order mark loses
+    /// its first rule here (git skips the mark in a working tree only). The
+    /// legacy review lists with it; what Revert writes is decided by
+    /// [`View::verified_entry`]. Case follows the platform's file system
+    /// (`core.ignorecase`). An error of kind `Unsupported` when git is older
+    /// than 2.40 (no `--source`).
     pub fn filtered(&self, names: &[String], source: &str) -> std::io::Result<BTreeSet<String>> {
         let mut found = BTreeSet::new();
         if names.is_empty() {
@@ -1084,9 +1091,8 @@ impl View {
                 copy.to_string_lossy().into_owned(),
             ));
         }
-        let source = self.attributes_source(source)?;
         let mut command = self.command_with(&extra, false);
-        command.args(["check-attr", "--stdin", "-z", "--source", &source, "filter"]);
+        command.args(["check-attr", "--stdin", "-z", "--source", source, "filter"]);
         let output = output_within(&mut command, Some(&input), GIT_LIMIT, DEFAULT_OUTPUT_BYTES)?;
         if !output.status.success() {
             return Err(std::io::Error::other(
@@ -1103,79 +1109,6 @@ impl View {
             }
         }
         Ok(found)
-    }
-
-    /// The tree `check-attr --source` reads for the commit `source`: the
-    /// commit itself, unless one of its `.gitattributes` starts with a
-    /// byte-order mark. Git skips that mark in a working tree's file but
-    /// not in one read from a commit (checked with git 2.50), so the first
-    /// rule would be lost; then a tree of the view's own, the same but for
-    /// those files without the mark, made by git in the view (its objects
-    /// and a scratch index are the view's), is read instead. Remembered per
-    /// commit for the view's life.
-    fn attributes_source(&self, source: &str) -> std::io::Result<String> {
-        const BOM: &[u8] = b"\xef\xbb\xbf";
-        let mut known = self
-            .attribute_sources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(tree) = known.get(source) {
-            return Ok(tree.clone());
-        }
-        let git = |args: &[&str], input: Option<&[u8]>| -> std::io::Result<Vec<u8>> {
-            let mut command = self.command();
-            command
-                .env("GIT_INDEX_FILE", self.dir.join("attributes-index"))
-                .current_dir(&self.toplevel)
-                .args(args);
-            let output = output_within(&mut command, input, GIT_LIMIT, DEFAULT_OUTPUT_BYTES)?;
-            if output.status.success() {
-                Ok(output.stdout)
-            } else {
-                Err(std::io::Error::other(
-                    String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                ))
-            }
-        };
-        let listing = git(&["ls-tree", "-r", "-z", "--full-tree", source], None)?;
-        let mut marked = Vec::new();
-        for line in listing.split(|byte| *byte == 0) {
-            let line = String::from_utf8_lossy(line);
-            let Some((meta, name)) = line.split_once('\t') else {
-                continue;
-            };
-            if name.rsplit('/').next() != Some(".gitattributes") {
-                continue;
-            }
-            let Some(oid) = meta.split(' ').nth(2) else {
-                continue;
-            };
-            let content = git(&["cat-file", "blob", oid], None)?;
-            if let Some(rest) = content.strip_prefix(BOM) {
-                marked.push((name.to_string(), rest.to_vec()));
-            }
-        }
-        let tree = if marked.is_empty() {
-            source.to_string()
-        } else {
-            git(&["read-tree", source], None)?;
-            for (name, content) in marked {
-                let oid = git(&["hash-object", "-w", "--stdin"], Some(&content))?;
-                let oid = String::from_utf8_lossy(&oid).trim().to_string();
-                git(
-                    &[
-                        "update-index",
-                        "--cacheinfo",
-                        &format!("100644,{oid},{name}"),
-                    ],
-                    None,
-                )?;
-            }
-            let tree = git(&["write-tree"], None)?;
-            String::from_utf8_lossy(&tree).trim().to_string()
-        };
-        known.insert(source.to_string(), tree.clone());
-        Ok(tree)
     }
 
     /// Whether the attributes files differ from the commit `base`: a
@@ -1482,6 +1415,10 @@ pub(crate) fn plant_worktree_trap(base: &Path) -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 #[path = "repo_git_layout_tests.rs"]
 mod layout_tests;
+
+#[path = "repo_git_verified.rs"]
+mod verified;
+pub use verified::VerifiedEntry;
 
 #[cfg(test)]
 #[path = "repo_git_tests.rs"]

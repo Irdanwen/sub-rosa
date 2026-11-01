@@ -375,37 +375,6 @@ async fn with_review(
     }
 }
 
-/// What the council's verdict panel says about the folder's repository:
-/// why it is not read (`unsafe_layout`, `reftable`), its evidence then
-/// coming from the files' times; or that its attributes files differ from
-/// the commit the work started on (`attributes_changed`, given `base`),
-/// which files are filtered being read from that commit only.
-#[tauri::command]
-pub async fn code_repository_notice(
-    app: AppHandle,
-    folder: String,
-    base: Option<String>,
-) -> Result<Option<&'static str>, AppError> {
-    let data = crate::app_paths::app_data_dir(&app)
-        .map_err(|error| AppError::new("code_review_failed", error.to_string()))?;
-    blocking(move || {
-        let folder = std::path::Path::new(&folder);
-        if let Some(refused) = crate::code::repo_git::refusal(folder) {
-            return Ok(Some(refused.code()));
-        }
-        let Some(view) = crate::code::repo_git::View::open(folder, true, &data) else {
-            return Ok(None);
-        };
-        let base = base
-            .filter(|base| base.len() >= 40 && base.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .or_else(|| view.head().map(str::to_string));
-        Ok(base
-            .is_some_and(|base| view.attributes_changed(&base))
-            .then_some("attributes_changed"))
-    })
-    .await
-}
-
 #[tauri::command]
 pub async fn code_review_keep(app: AppHandle, request: CodeReviewRequest) -> Result<(), AppError> {
     with_review(&app, request, Act::Keep).await

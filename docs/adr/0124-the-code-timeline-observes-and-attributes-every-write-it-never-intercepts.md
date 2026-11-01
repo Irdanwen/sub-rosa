@@ -702,3 +702,81 @@ returning `attributes_changed`).
 - **Where the objects come from:** the view's own object links, or the
   repository's objects borrowed in place under the per-command check when
   another volume forbids links (`EXDEV`).
+
+## Addendum 2026-11-03: the base is the app's capture; no security decision reads an unchecked byte the agent writes
+
+**The rule.** No security decision reads a byte the agent can write unless
+the app has hashed it again first. The base of every comparison is the
+app's own capture of the folder.
+
+**Why.** The addendum of 2026-11-02 promised that "what counts as filtered"
+was the base commit's say. That promise was false, and it is withdrawn. The
+base commit was read from the person's object store, and git does not check
+an object against its name when it reads it. Measured with git 2.50:
+
+- The agent rewrote the loose object of the base `.gitattributes` in place:
+  `check-attr --source` went from `lfs` to `unspecified`.
+- It rewrote the base blob of a file: `git diff HEAD` became empty.
+
+Two more holes came from trusting the person's repository:
+
+- With no base recorded, the council fell back to the agent's own `HEAD`. A
+  `git init` plus a commit of the change hid it.
+- A Git LFS pointer that was never fetched was reported as changed.
+
+**The council compares the folder with the app's capture.**
+
+- When the agent takes the mandate (`council_bind_session`), the app records
+  the folder in its shadow store and pins it for the sitting
+  (`council/<mandate>`). The shadow store (`code::timeline::Store`) is a walk
+  of the folder's raw bytes, under the app's data folder, outside every root
+  of the jail. The sitting's base is recorded as `snapshot:<tree>`, in the
+  column that held a commit.
+- The verdict records the folder again and compares the two trees of the
+  store, raw bytes against raw bytes: the list of changed files, the stat
+  and the patch (`Store::diff_text`, capped). Nothing of the person's `.git`
+  is read: not its objects, not its `HEAD`, not its attributes.
+- **A `git init` after the start changes nothing**, since the capture is the
+  base.
+- **A pointer never fetched is equal to itself**, so it is no change.
+- **A rewritten object is never read.**
+- **A sitting with no capture** (bound before this version, or whose capture
+  failed) gathers no folder evidence. Its kind is `uncaptured`, and the
+  seats are told that what changed cannot be established.
+- **What the capture does not follow** (the store's own rules): files the
+  repository ignores, the rebuilt folders, and untracked files over the size
+  threshold. The seats are told.
+- **The repository notice goes.** The verdict panel showed the repository
+  notice and the attributes warning, which no longer bear on anything the
+  council decides; both are removed.
+
+**The legacy review (records from 1.97.0, without a timeline).** Revert
+writes only one of two things:
+
+1. bytes the app copied when the review started;
+2. bytes of the base commit, with every object on the way rehashed and
+   compared with its name (`View::verified_entry`): the commit, each tree
+   down to the file, and the blob.
+
+Whether that file goes through a filter is decided the same way. The
+`.gitattributes` blobs found on the way are checked, then written to a
+scratch folder of the view's, and git reads them there with the person's
+global attributes file (`check-attr`, which runs nothing). A byte-order mark
+is skipped there, as in any working tree. Bytes that are a Git LFS pointer
+are never written back.
+
+A mismatch refuses the Revert (`code_review_unverified`), whatever the
+person's repository says. The legacy list (what changed, what is filtered)
+still reads the repository's objects unchecked: it is information, labelled
+as such in the code. What it gets wrong can hide or show a line, but it
+never writes a byte.
+
+**Smaller points.**
+
+- **F1.** Hashing an LFS file in the legacy list has a deadline (one minute).
+- **F2.** The council no longer uses `check-attr`, so git older than 2.40
+  changes nothing there.
+- **F4.** The egress test exempts only the exact text of a pointer's first
+  line (`version https://git-lfs.github.com/spec/v1`), not its host.
+- **F6.** The BOM-normalised attributes tree of the tenth pass is gone: it
+  served the list only, and the decision now reads checked blobs.

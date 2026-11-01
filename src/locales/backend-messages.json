@@ -535,6 +535,7 @@
   "This file type cannot be read. Attach a PDF, Word, Excel, PowerPoint, text or CSV file.",
   "This file was too large to keep a copy of, so it cannot be reverted here.",
   "This file's content at that step is no longer kept: the repository that lent it dropped it.",
+  "This file's starting content in the repository does not match what git recorded, so it is not put back here. Put it back with git once you have checked it.",
   "This folder has too many files to follow without git. Pick a smaller folder or make it a git repository.",
   "This generation is not available on this device.",
   "This has more links than the publishing rules allow.",

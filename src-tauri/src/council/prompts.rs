@@ -195,8 +195,8 @@ pub fn verdict_user_message(
     criteria_list: &str,
 ) -> String {
     let provenance = match evidence_kind {
-        "git" => "The evidence below is a git diff against the commit the folder was on when the work started, plus the contents of files git had not yet heard of. It is complete: anything changed in this folder is in it.",
-        "mtime" => "The folder is not a git repository, so the evidence below is the files whose contents changed since the work was commissioned, with their current contents. It shows what a file says now, not what it said before, so judge presence and substance rather than differences.",
+        "capture" => "The evidence below compares the working folder with the app's own capture of it, taken when the agent took the mandate: every file added, changed or deleted since, byte for byte, whatever git or the agent's repository says. Files the repository ignores, rebuilt folders (such as node_modules or target) and untracked files of several megabytes are not followed.",
+        "uncaptured" => "The app did not capture the working folder when the work started, so what changed in it cannot be established. Say so rather than guessing: every criterion that depends on a file is unverifiable.",
         // The conformance seat is told, correctly, that an agent reporting it
         // did something is not evidence that it did. That rule holds here and
         // this arm does not soften it: when the deliverable IS the text, the

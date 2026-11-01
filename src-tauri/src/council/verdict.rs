@@ -287,8 +287,8 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
         }
     }
 
-    // Empty evidence is empty evidence, whichever path produced it. A repo in
-    // which nothing changed reads as "git" and shows nothing, and a seat that
+    // Empty evidence is empty evidence, whichever path produced it. A folder
+    // in which nothing changed reads as "capture" and shows nothing, and a seat that
     // marks a criterion satisfied against nothing has invented the pass.
     let no_evidence = gathered.text.trim().is_empty();
     let criteria = reconcile(&mandate, &conformance, &findings, no_evidence);

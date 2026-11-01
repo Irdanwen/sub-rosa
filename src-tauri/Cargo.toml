@@ -108,6 +108,10 @@ semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
+# SHA-1, to check a git object of the person's repository against its name
+# before the legacy review writes it back (git does not on reading). Already
+# in the tree through `uuid`.
+sha1_smol = "1.0"
 # The protected mode PIN (ADR-0084): scrypt hashes it, subtle compares in
 # constant time. Both are already in the lockfile through `age`, so no new
 # crate is fetched; scrypt's password-hash front end stays off.
@@ -287,9 +291,6 @@ windows = { version = "0.62", features = [
 # An independent RFC 9180 implementation the spaces HPKE is opened by.
 hpke = { version = "0.14", default-features = false, features = ["alloc", "x25519", "aes"] }
 serde_yaml = "0.9"
-# Fixes the SHA-1 trailer when a test forges a git index to prove a view
-# never reads the person's (the audit's patchidx.py, in Rust).
-sha1_smol = "1.0"
 tempfile = "3.14"
 # Captures what `tracing` emits, so "the key is never logged" is a test rather
 # than a habit (see tests/no_secret_in_logs.rs).

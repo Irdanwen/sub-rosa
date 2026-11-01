@@ -968,6 +968,38 @@ impl Store {
         Ok(changes)
     }
 
+    /// What differs between two trees of the store as text: its stat
+    /// (`stat`) or its patch, raw bytes against raw bytes (no filter, no
+    /// attribute, no external diff or textconv: the store reads none).
+    /// `None` when git's output passes `max_output`.
+    pub fn diff_text(
+        &self,
+        from: &str,
+        to: &str,
+        stat: bool,
+        max_output: u64,
+    ) -> Result<Option<String>, AppError> {
+        let mut command = self.shadow();
+        command.args([
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            if stat { "--stat" } else { "-p" },
+            from,
+            to,
+        ]);
+        match crate::code::repo_git::output_within(&mut command, None, self.limit, max_output) {
+            Ok(output) if output.status.success() => {
+                Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+            }
+            Ok(output) => Err(failed(String::from_utf8_lossy(&output.stderr).trim())),
+            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => Ok(None),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
     /// The entries `tree` has at `names` (absent ones are left out).
     pub fn entries(
         &self,

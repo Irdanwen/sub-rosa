@@ -768,3 +768,93 @@ fn an_old_git_does_not_fail_the_review() {
     assert_eq!(a.not_revertible, Some("git_too_old"));
     assert_eq!(reverted.unwrap_err().code, "code_review_git_too_old");
 }
+
+/// Replaces the loose object `original` of the folder's repository with
+/// the one `content` hashes to, under the original's name (git does not
+/// check a name on reading), as the agent can.
+fn forge_object(folder: &Path, original: &str, content: &str) {
+    let source = folder.join("forged-source.txt");
+    std::fs::write(&source, content).unwrap();
+    let forged = crate::code::repo_git::test_git()
+        .arg("-C")
+        .arg(folder)
+        .args(["hash-object", "-w", "forged-source.txt"])
+        .output()
+        .unwrap();
+    let forged = String::from_utf8(forged.stdout).unwrap().trim().to_string();
+    std::fs::remove_file(&source).unwrap();
+    let objects = folder.join(".git/objects");
+    let path = |oid: &str| objects.join(&oid[..2]).join(&oid[2..]);
+    std::fs::remove_file(path(original)).unwrap();
+    std::fs::copy(path(&forged), path(original)).unwrap();
+}
+
+/// M2 (legacy review): the agent rewrites the base blob of a file in place
+/// with bytes of its choosing. Revert checks every object on the way
+/// against its name and refuses, never writing the agent's bytes.
+#[test]
+fn a_rewritten_base_object_is_never_written_back() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    write(folder, "a.txt", b"original\n");
+    commit_plain(folder, "start");
+    let review = review::start(&bench.store, folder).unwrap();
+    write(folder, "a.txt", b"changed by the agent\n");
+    let original = String::from_utf8(
+        crate::code::repo_git::test_git()
+            .arg("-C")
+            .arg(folder)
+            .args(["rev-parse", "HEAD:a.txt"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    forge_object(folder, &original, "planted by the agent\n");
+    let refused = review::revert(&bench.store, &review, "a.txt").unwrap_err();
+    assert_eq!(refused.code, "code_review_unverified");
+    assert_eq!(read(folder, "a.txt"), "changed by the agent\n");
+}
+
+/// M2 (legacy review): the agent rewrites the base `.gitattributes` in
+/// place so the LFS rule disappears; the file (a pointer at the start, the
+/// real file now) would be put back as its pointer. The attributes are
+/// checked too: refused.
+#[test]
+fn a_rewritten_base_attributes_file_never_brings_a_pointer_back() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 9\n",
+        "b".repeat(64)
+    );
+    write(folder, ".gitattributes", b"*.bin filter=lfs\n");
+    write(folder, "w.bin", pointer.as_bytes());
+    commit_plain(folder, "start");
+    let review = review::start(&bench.store, folder).unwrap();
+    write(folder, "w.bin", b"REAL WEIGHTS\n");
+    let attributes = String::from_utf8(
+        crate::code::repo_git::test_git()
+            .arg("-C")
+            .arg(folder)
+            .args(["rev-parse", "HEAD:.gitattributes"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    forge_object(folder, &attributes, "# nothing\n");
+    let refused = review::revert(&bench.store, &review, "w.bin").unwrap_err();
+    assert_eq!(refused.code, "code_review_unverified", "{refused:?}");
+    assert_eq!(read(folder, "w.bin"), "REAL WEIGHTS\n");
+}

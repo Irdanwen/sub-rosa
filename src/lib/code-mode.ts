@@ -14,7 +14,7 @@ import { messageFromError } from "./errors";
 import { t } from "./i18n";
 
 /** Why a folder's repository is not read, when the app refused it. */
-export type RepositoryNotice = "unsafe_layout" | "reftable" | "attributes_changed";
+export type RepositoryNotice = "unsafe_layout" | "reftable";
 
 export type CodeReviewStatus = {
   active: boolean;
@@ -32,34 +32,12 @@ export function repositoryNoticeText(notice: RepositoryNotice | null | undefined
       "This repository keeps its references in a format Sub Rosa does not read, so changes are compared with a copy of the folder instead of git.",
     );
   }
-  if (notice === "attributes_changed") {
-    return t(
-      "The attributes files (.gitattributes) changed since the work started. Which files go through a filter is read from the commit it started on.",
-    );
-  }
   if (notice === "unsafe_layout") {
     return t(
       "This folder's git repository points outside the folder, so Sub Rosa does not read it: changes are compared with a copy of the folder instead.",
     );
   }
   return null;
-}
-
-/** Why the repository around `folder` is not read, if the app refused it. */
-export async function fetchRepositoryNotice(
-  folder: string,
-  base?: string | null,
-): Promise<RepositoryNotice | null> {
-  try {
-    return (
-      (await invoke<RepositoryNotice | null>("code_repository_notice", {
-        folder,
-        base: base ?? null,
-      })) ?? null
-    );
-  } catch {
-    return null;
-  }
 }
 
 export type FileChange = {

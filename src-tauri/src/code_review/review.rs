@@ -496,7 +496,27 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
     // the file itself.
     let root = crate::code::confined::Root::open(&review.folder).map_err(|_| refused())?;
     let git = Git::new(&review.folder, data_of(store));
-    match start_state(&git, store, review, name)? {
+    // What is written back comes from the app's own copies (taken when the
+    // review started), or from the base commit with every object on the
+    // way hashed again against its name (`View::verified_entry`): never
+    // from the person's object store as it reads now, which the agent can
+    // rewrite in place.
+    let start = match (review.entries.contains_key(name), &review.base) {
+        (false, Base::Git { head }) => match git.verified_entry(head, name)? {
+            crate::code::repo_git::VerifiedEntry::Absent => Start::Absent,
+            crate::code::repo_git::VerifiedEntry::File { filtered: true, .. } => {
+                Start::Filtered(None)
+            }
+            crate::code::repo_git::VerifiedEntry::File { bytes, .. }
+                if crate::code::repo_git::lfs_pointer(&bytes).is_some() =>
+            {
+                Start::Filtered(None)
+            }
+            crate::code::repo_git::VerifiedEntry::File { bytes, .. } => Start::Content(bytes),
+        },
+        _ => start_state(&git, store, review, name)?,
+    };
+    match start {
         Start::Content(bytes) => {
             // The person's file is put back as a file: something else there
             // (a link, a folder) is refused rather than replaced.

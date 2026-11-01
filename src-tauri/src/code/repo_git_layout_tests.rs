@@ -237,7 +237,7 @@ fn git_says_which_files_the_base_commit_filters() {
     if plain_git(&folder, &["init", "-q"]).is_none() {
         return;
     }
-    let attributes = "\u{feff}*.jpg filter=lfs\n\"a b.psd\" filter=lfs\nlow.bin mac\n[attr]mac filter=lfs\n*.zip filter=lfs\n";
+    let attributes = "*.jpg filter=lfs\n\"a b.psd\" filter=lfs\nlow.bin mac\n[attr]mac filter=lfs\n*.zip filter=lfs\n";
     std::fs::write(folder.join(".gitattributes"), attributes).unwrap();
     let all = [
         "IMG.JPG",
@@ -331,4 +331,57 @@ fn objects_a_gc_removes_while_a_view_opens_are_skipped() {
     // A link where a fan-out folder was: refused.
     std::os::unix::fs::symlink(&base, folder.join(".git/objects/cd")).unwrap();
     assert!(mirror_folder(&objects, "cd", &into).is_err());
+}
+
+/// What Revert writes is decided from the commit's objects, each hashed
+/// again against its name: a file under a `.gitattributes` that starts with
+/// a byte-order mark (which git skips only in a working tree) is filtered,
+/// read from a scratch folder of the view's; a plain file is its bytes; a
+/// missing one is absent.
+#[test]
+fn a_verified_entry_reads_checked_attributes_bom_included() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("proj");
+    if plain_git(&folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    std::fs::write(folder.join(".gitattributes"), "\u{feff}*.jpg filter=lfs\n").unwrap();
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("sub/img.jpg"), "pointer\n").unwrap();
+    std::fs::write(folder.join("plain.txt"), "plain\n").unwrap();
+    plain_git(
+        &folder,
+        &[
+            "-c",
+            "filter.lfs.clean=cat",
+            "-c",
+            "filter.lfs.process=",
+            "add",
+            ".",
+        ],
+    )
+    .unwrap();
+    plain_git(&folder, &["commit", "-qm", "start"]).unwrap();
+    let head = head_of(&folder).unwrap();
+    let view = View::open(&folder, true, &base.join("data")).expect("a view");
+    let image = view.verified_entry(&head, "sub/img.jpg").unwrap();
+    assert_eq!(
+        image,
+        VerifiedEntry::File {
+            bytes: b"pointer\n".to_vec(),
+            filtered: true,
+        }
+    );
+    assert_eq!(
+        view.verified_entry(&head, "plain.txt").unwrap(),
+        VerifiedEntry::File {
+            bytes: b"plain\n".to_vec(),
+            filtered: false,
+        }
+    );
+    assert_eq!(
+        view.verified_entry(&head, "missing.txt").unwrap(),
+        VerifiedEntry::Absent
+    );
 }

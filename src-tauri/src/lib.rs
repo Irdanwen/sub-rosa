@@ -708,7 +708,6 @@ pub fn run() {
             deliverables::commands::deliverable_list,
             code_review::code_review_start,
             code_review::code_review_status,
-            code_review::code_repository_notice,
             code_review::code_review_changes,
             code_review::code_review_keep,
             code_review::code_review_revert,
