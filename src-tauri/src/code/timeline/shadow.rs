@@ -499,25 +499,36 @@ impl Store {
                 }
                 // The rebuilt folders stay out in a repository too (a
                 // `node_modules` nobody ignored would make the first
-                // snapshot hash tens of thousands of files), unless the
-                // repository tracks files in one: those are followed.
+                // snapshot hash tens of thousands of files), except each
+                // one that holds a file the commit tracks: that folder,
+                // and only that one, is followed (a negation after the
+                // rule, anchored at it).
+                for dir in REBUILT_DIRS {
+                    text.push_str(dir);
+                    text.push_str("/\n");
+                }
                 let tracked: BTreeSet<String> = view
                     .as_ref()
-                    .and_then(|view| run(view.command().args(["ls-files", "-z"])).ok())
+                    .and_then(|view| run(view.command().args(["ls-files", "-z", "--", "."])).ok())
                     .filter(|output| output.status.success())
                     .map(|output| {
-                        split_nul(&output.stdout)
-                            .flat_map(|name| {
-                                name.split('/').map(str::to_string).collect::<Vec<_>>()
-                            })
-                            .filter(|part| REBUILT_DIRS.contains(&part.as_str()))
-                            .collect()
+                        let mut folders = BTreeSet::new();
+                        for name in split_nul(&output.stdout) {
+                            let parts: Vec<&str> = name.split('/').collect();
+                            for depth in 1..parts.len() {
+                                if REBUILT_DIRS.contains(&parts[depth - 1]) {
+                                    folders.insert(parts[..depth].join("/"));
+                                }
+                            }
+                        }
+                        folders
                     })
                     .unwrap_or_default();
-                for dir in REBUILT_DIRS {
-                    if !tracked.contains(*dir) {
-                        text.push_str(dir);
-                        text.push_str("/\n");
+                for folder in tracked {
+                    if relative_name(Path::new(&folder)).is_some() {
+                        text.push('!');
+                        text.push_str(&exclude_pattern(&folder, true));
+                        text.push('\n');
                     }
                 }
             }
@@ -618,6 +629,14 @@ impl Store {
         // before `add` every nested repository is found from its `.git`
         // entry, its entries leave this index and it is excluded; after
         // `add`, any gitlink it made is dropped the same way.
+        // A first snapshot of a folder in a repository starts from the
+        // commit's objects, packed in a view (never borrowed): `add` then
+        // writes only what differs from it.
+        if first {
+            if let Err(error) = self.seed_from_head(limit) {
+                tracing::debug!(code = %error.code, "timeline: the store was not seeded");
+            }
+        }
         let mut nested = self.find_nested()?;
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
@@ -640,6 +659,81 @@ impl Store {
             return Err(failed("git wrote no tree"));
         }
         Ok(tree)
+    }
+
+    /// Copies the objects of the repository's `HEAD` (its commit, trees and
+    /// blobs, no history) into a kept pack of the store: listed and packed
+    /// in a view of the repository (`repo_git::View`, whose objects are its
+    /// own links), written to a file of the store, indexed by the store's
+    /// git. One write, which the person's `gc` cannot take back. Skipped
+    /// outside a repository, without a commit, or for SHA-256 objects (the
+    /// store is SHA-1).
+    fn seed_from_head(&self, limit: Duration) -> Result<(), AppError> {
+        let (Some(_), Some(data)) = (&self.repo, self.data_dir()) else {
+            return Ok(());
+        };
+        let Some(view) = crate::code::repo_git::View::open(&self.folder, false, data) else {
+            return Ok(());
+        };
+        let Some(head) = view.head().filter(|head| head.len() == 40) else {
+            return Ok(());
+        };
+        let listing = stdout_of(run_within(
+            view.command().args([
+                "rev-list",
+                "--objects",
+                "--no-object-names",
+                "--no-walk",
+                head,
+            ]),
+            None,
+            limit,
+        )?)?;
+        let pack_dir = self.git_dir.join("objects").join("pack");
+        std::fs::create_dir_all(&pack_dir).map_err(failed)?;
+        let temporary = pack_dir.join(format!("seed-{}.pack", uuid::Uuid::new_v4().simple()));
+        let packed = crate::code::repo_git::output_to_file(
+            view.command().args(["pack-objects", "--stdout", "-q"]),
+            &listing,
+            &temporary,
+            limit,
+        );
+        let indexed = match packed {
+            Ok(status) if status.success() => run_within(
+                self.shadow()
+                    .args(["index-pack", &format!("--keep={RESCUE_KEEP}")])
+                    .arg(&temporary),
+                None,
+                limit,
+            )
+            .and_then(stdout_of),
+            Ok(_) => Err(failed("the commit's objects could not be packed")),
+            Err(error) => Err(failed(error)),
+        };
+        // `index-pack <file>` writes the index and the keep file beside the
+        // pack; all three take the pack's name, as git names its own.
+        let result = indexed.and_then(|out| {
+            let hash = String::from_utf8_lossy(&out)
+                .split_whitespace()
+                .last()
+                .unwrap_or_default()
+                .to_string();
+            if hash.len() < 40 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(failed("git named no pack"));
+            }
+            for ext in ["pack", "idx", "keep", "rev"] {
+                let from = temporary.with_extension(ext);
+                if from.exists() {
+                    std::fs::rename(&from, pack_dir.join(format!("pack-{hash}.{ext}")))
+                        .map_err(failed)?;
+                }
+            }
+            Ok(())
+        });
+        for ext in ["pack", "idx", "keep", "rev"] {
+            let _ = std::fs::remove_file(temporary.with_extension(ext));
+        }
+        result
     }
 
     /// Removes the store's own `index.lock` when no git of the store can be

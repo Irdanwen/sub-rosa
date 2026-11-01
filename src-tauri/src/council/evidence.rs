@@ -368,23 +368,40 @@ async fn read_in_view(working_dir: &str, data_dir: &Path, base: &str) -> Option<
             Answer::Text(text) => text,
             _ => String::new(),
         };
-        let filtered: Vec<String> = crate::code::repo_git::locate(&folder)
-            .map(|location| {
-                crate::code::attributes::Attributes::of(&location, &folder)
-                    .filtered(tracked.split('\0').filter(|name| !name.is_empty()))
-                    .into_iter()
-                    .collect()
-            })
+        // Git says which tracked files go through a filter
+        // (`View::filtered`: `check-attr`, which runs nothing). They are
+        // marked `skip-worktree` in the view's own index (fed on stdin,
+        // however many there are): the diff then leaves them out, and they
+        // are named instead.
+        let names: Vec<String> = tracked
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        let filtered: Vec<String> = view
+            .filtered(&names)
+            .map(|found| found.into_iter().collect())
             .unwrap_or_default();
-        let mut pathspec: Vec<String> = vec!["--".to_string(), ".".to_string()];
-        pathspec.extend(
-            filtered
-                .iter()
-                .map(|name| format!(":(exclude,literal){name}")),
-        );
+        if !filtered.is_empty() {
+            let mut input = Vec::new();
+            for name in &filtered {
+                input.extend_from_slice(name.as_bytes());
+                input.push(0);
+            }
+            let marked = crate::code::repo_git::output_within(
+                view.command()
+                    .args(["update-index", "--skip-worktree", "-z", "--stdin"]),
+                Some(&input),
+                crate::code::repo_git::GIT_LIMIT,
+                MAX_STAT_BYTES,
+            );
+            if !marked.is_ok_and(|output| output.status.success()) {
+                return None;
+            }
+        }
         let diff_args = |head: &[&str]| -> Vec<String> {
             let mut args: Vec<String> = head.iter().map(|arg| (*arg).to_string()).collect();
-            args.extend(pathspec.iter().cloned());
+            args.extend(["--".to_string(), ".".to_string()]);
             args
         };
         let flags = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];

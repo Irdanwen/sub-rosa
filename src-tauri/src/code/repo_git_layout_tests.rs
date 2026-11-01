@@ -221,3 +221,115 @@ fn measure_opening_a_view() {
         );
     }
 }
+
+/// Which files go through a filter is git's own answer (`check-attr`, which
+/// reads attributes and runs nothing), where the app's earlier reader
+/// missed (audit9's `attrv`): a name in another case (`IMG.JPG` for
+/// `*.jpg`, on a case-insensitive platform), a quoted pattern with a
+/// space, a macro defined further down, a byte-order mark, a macro of
+/// `info/attributes`, and a `.gitattributes` emptied in the working tree
+/// while the commit still has it.
+#[test]
+fn git_says_which_files_go_through_a_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("proj");
+    if plain_git(&folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    let attributes = "\u{feff}*.jpg filter=lfs\n\"a b.psd\" filter=lfs\nlow.bin mac\n[attr]mac filter=lfs\n*.zip filter=lfs\n";
+    std::fs::write(folder.join(".gitattributes"), attributes).unwrap();
+    for name in [
+        "IMG.JPG",
+        "a b.psd",
+        "low.bin",
+        "im.dat",
+        "gone.zip",
+        "plain.txt",
+    ] {
+        std::fs::write(folder.join(name), "x\n").unwrap();
+    }
+    plain_git(&folder, &["-c", "filter.lfs.clean=cat", "add", "."]).unwrap();
+    plain_git(&folder, &["commit", "-qm", "start"]).unwrap();
+    // The macro of `info/attributes`.
+    std::fs::create_dir_all(folder.join(".git/info")).unwrap();
+    std::fs::write(
+        folder.join(".git/info/attributes"),
+        "[attr]infomac filter=lfs\nim.dat infomac\n",
+    )
+    .unwrap();
+    // The agent empties the working tree's `.gitattributes` of the zip line.
+    std::fs::write(
+        folder.join(".gitattributes"),
+        attributes.replace("*.zip filter=lfs\n", ""),
+    )
+    .unwrap();
+    let view = View::open(&folder, true, &base.join("data")).expect("a view");
+    let names: Vec<String> = [
+        "IMG.JPG",
+        "a b.psd",
+        "low.bin",
+        "im.dat",
+        "gone.zip",
+        "plain.txt",
+    ]
+    .iter()
+    .map(|name| (*name).to_string())
+    .collect();
+    let filtered = view.filtered(&names).unwrap();
+    let mut expected = vec!["a b.psd", "gone.zip", "im.dat", "low.bin"];
+    if cfg!(any(target_os = "macos", windows)) {
+        expected.push("IMG.JPG");
+    }
+    expected.sort_unstable();
+    assert_eq!(
+        filtered.iter().map(String::as_str).collect::<Vec<_>>(),
+        expected
+    );
+    // The `info/attributes` copy is only there for that command.
+    assert!(!view.dir.join("info/attributes").exists());
+}
+
+/// An automatic `gc` of the repository while a view links its objects: a
+/// fan-out folder removed since the listing, and a loose object removed
+/// before it is linked, are skipped; the view is not refused for them. A
+/// folder swapped for a link still is.
+#[test]
+fn objects_a_gc_removes_while_a_view_opens_are_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("proj");
+    if plain_git(&folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+    plain_git(&folder, &["add", "."]).unwrap();
+    plain_git(&folder, &["commit", "-qm", "a"]).unwrap();
+    let objects = crate::code::confined::Root::open(&folder.join(".git/objects")).unwrap();
+    let into = base.join("into");
+    std::fs::create_dir_all(&into).unwrap();
+    // A fan-out folder listed, then gone.
+    assert!(mirror_folder(&objects, "ab", &into).is_ok());
+    // A loose object listed, then gone before its link.
+    let blob = plain_git(&folder, &["rev-parse", "HEAD:a.txt"]).unwrap();
+    let fan = objects.folder(&blob[..2]).unwrap();
+    let target = into.join(&blob[..2]);
+    std::fs::create_dir_all(&target).unwrap();
+    let doomed = folder
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    let linked = fan
+        .link_files_into(
+            |_| {
+                let _ = std::fs::remove_file(&doomed);
+                true
+            },
+            &target,
+        )
+        .unwrap();
+    assert_eq!(linked, 0);
+    // A link where a fan-out folder was: refused.
+    std::os::unix::fs::symlink(&base, folder.join(".git/objects/cd")).unwrap();
+    assert!(mirror_folder(&objects, "cd", &into).is_err());
+}

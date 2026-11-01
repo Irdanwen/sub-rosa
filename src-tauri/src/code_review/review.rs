@@ -76,6 +76,11 @@ pub struct FileChange {
     /// False when no copy of the starting content was kept.
     pub revertible: bool,
     pub truncated: bool,
+    /// Why the file cannot be reverted here when that is not a missing
+    /// copy: `filtered` (it goes through a filter of the repository, Git
+    /// LFS for one) or `too_large`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_revertible: Option<&'static str>,
 }
 
 /// What a file held at the start.
@@ -84,6 +89,10 @@ enum Start {
     Content(Vec<u8>),
     /// Followed by its hash only.
     Uncopied(String),
+    /// What the commit holds cannot be read as the person sees it: the
+    /// file goes through a filter (`filtered`) or is too large to read
+    /// (`too_large`).
+    Unreadable(&'static str),
 }
 
 impl Start {
@@ -92,6 +101,7 @@ impl Start {
             Start::Absent => None,
             Start::Content(bytes) => Some(tree::sha(bytes)),
             Start::Uncopied(sha) => Some(sha.clone()),
+            Start::Unreadable(_) => None,
         }
     }
 }
@@ -157,10 +167,7 @@ pub(super) fn start(store: &Path, folder: &Path) -> Result<Review, AppError> {
         }
         stop(store)?;
     }
-    let git = Git {
-        folder,
-        data: data_of(store),
-    };
+    let git = Git::new(folder, data_of(store));
     let (base, names) = match git.head() {
         Some(head) => {
             let names = git.changed_since(&head)?;
@@ -197,7 +204,7 @@ pub(super) fn stop(store: &Path) -> Result<(), AppError> {
     }
 }
 
-fn start_state(store: &Path, review: &Review, name: &str) -> Result<Start, AppError> {
+fn start_state(git: &Git, store: &Path, review: &Review, name: &str) -> Result<Start, AppError> {
     if let Some(entry) = review.entries.get(name) {
         return Ok(match entry {
             Entry::Absent => Start::Absent,
@@ -214,33 +221,28 @@ fn start_state(store: &Path, review: &Review, name: &str) -> Result<Start, AppEr
     }
     match &review.base {
         Base::Snapshot => Ok(Start::Absent),
-        Base::Git { head } => Ok(
-            match (Git {
-                folder: &review.folder,
-                data: data_of(store),
-            })
-            .file_at(head, name)?
-            {
-                Some(bytes) => Start::Content(bytes),
-                None => Start::Absent,
-            },
-        ),
+        // A file the commit holds but that cannot be read here (a filter,
+        // or too large) is listed, not reverted: never an error for the
+        // whole list.
+        Base::Git { head } => Ok(match git.file_at(head, name) {
+            Ok(Some(bytes)) => Start::Content(bytes),
+            Ok(None) => Start::Absent,
+            Err(error) if error.code == "code_review_filtered" => Start::Unreadable("filtered"),
+            Err(error) if error.code == "code_review_output_too_large" => {
+                Start::Unreadable("too_large")
+            }
+            Err(error) => return Err(error),
+        }),
     }
 }
 
 /// The files that might have changed: everything recorded, plus what is
 /// new (git's answer, or a walk).
-fn candidates(store: &Path, review: &Review) -> Result<(BTreeSet<String>, bool), AppError> {
+fn candidates(git: &Git, review: &Review) -> Result<(BTreeSet<String>, bool), AppError> {
     let mut names: BTreeSet<String> = review.entries.keys().cloned().collect();
     let mut cut = false;
     match &review.base {
-        Base::Git { head } => names.extend(
-            (Git {
-                folder: &review.folder,
-                data: data_of(store),
-            })
-            .changed_since(head)?,
-        ),
+        Base::Git { head } => names.extend(git.changed_since(head)?),
         Base::Snapshot => match tree::walk(&review.folder, tree::MAX_SNAPSHOT_FILES) {
             Ok(found) => names.extend(found),
             Err(error) if error.code == "code_review_too_large" => cut = true,
@@ -255,8 +257,45 @@ fn is_text(bytes: &[u8]) -> bool {
 }
 
 fn change_of(store: &Path, review: &Review, name: &str) -> Result<Option<FileChange>, AppError> {
-    let start = start_state(store, review, name)?;
+    change_with(
+        &Git::new(&review.folder, data_of(store)),
+        store,
+        review,
+        name,
+    )
+}
+
+fn change_with(
+    git: &Git,
+    store: &Path,
+    review: &Review,
+    name: &str,
+) -> Result<Option<FileChange>, AppError> {
+    let start = start_state(git, store, review, name)?;
     let current = tree::read_current(&review.folder, name);
+    if let Start::Unreadable(why) = start {
+        // Its content in the commit is not what the person sees (a filter)
+        // or not read: listed when the file was touched since the review
+        // started, never put back.
+        let touched = std::fs::symlink_metadata(review.folder.join(name))
+            .and_then(|meta| meta.modified())
+            .ok()
+            .zip(chrono::DateTime::parse_from_rfc3339(&review.started_at).ok())
+            .is_none_or(|(modified, started)| {
+                chrono::DateTime::<chrono::Utc>::from(modified) > started
+            });
+        if !touched {
+            return Ok(None);
+        }
+        let status = if current.is_some() {
+            ChangeStatus::Modified
+        } else {
+            ChangeStatus::Deleted
+        };
+        let mut change = describe(name, status, &[], &[], false);
+        change.not_revertible = Some(why);
+        return Ok(Some(change));
+    }
     let current_sha = current.as_deref().map(tree::sha);
     if start.sha() == current_sha {
         return Ok(None);
@@ -295,6 +334,7 @@ pub(super) fn describe(
         binary,
         revertible,
         truncated: false,
+        not_revertible: None,
     };
     if !binary {
         let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
@@ -333,10 +373,12 @@ pub(super) fn describe(
 
 /// What changed since the start, file by file, and whether the list was cut.
 pub(super) fn changes(store: &Path, review: &Review) -> Result<(Vec<FileChange>, bool), AppError> {
-    let (names, mut cut) = candidates(store, review)?;
+    // One view of the repository for the whole listing.
+    let git = Git::new(&review.folder, data_of(store));
+    let (names, mut cut) = candidates(&git, review)?;
     let mut out = Vec::new();
     for name in names {
-        if let Some(change) = change_of(store, review, &name)? {
+        if let Some(change) = change_with(&git, store, review, &name)? {
             if out.len() == MAX_CHANGES {
                 cut = true;
                 break;
@@ -408,6 +450,12 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
     let Some(change) = change_of(store, review, name)? else {
         return Err(not_changed());
     };
+    if change.not_revertible == Some("filtered") {
+        return Err(AppError::new(
+            "code_review_filtered",
+            "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
+        ));
+    }
     if !change.revertible {
         return Err(AppError::new(
             "code_review_not_revertible",
@@ -425,7 +473,8 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
     // no temporary of a predictable name, no link followed on the way or at
     // the file itself.
     let root = crate::code::confined::Root::open(&review.folder).map_err(|_| refused())?;
-    match start_state(store, review, name)? {
+    let git = Git::new(&review.folder, data_of(store));
+    match start_state(&git, store, review, name)? {
         Start::Content(bytes) => {
             // The person's file is put back as a file: something else there
             // (a link, a folder) is refused rather than replaced.
@@ -445,7 +494,7 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
             Ok(crate::code::confined::Kind::Missing) => Ok(()),
             _ => Err(refused()),
         },
-        Start::Uncopied(_) => Err(AppError::new(
+        Start::Uncopied(_) | Start::Unreadable(_) => Err(AppError::new(
             "code_review_not_revertible",
             "This file was too large to keep a copy of, so it cannot be reverted here.",
         )),

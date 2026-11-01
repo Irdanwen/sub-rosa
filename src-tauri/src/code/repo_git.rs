@@ -650,6 +650,60 @@ pub fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
     output_within(command, None, GIT_LIMIT, DEFAULT_OUTPUT_BYTES)
 }
 
+/// Runs git with `input` on its stdin and its output written to the file
+/// at `path` (created, owner only), killed with its whole process group
+/// past `limit`: for an output too large to hold in memory (a pack).
+pub fn output_to_file(
+    command: &mut Command,
+    input: &[u8],
+    path: &Path,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::io::Write as _;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let bytes = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+    }
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            #[cfg(unix)]
+            if let Ok(group) = libc::pid_t::try_from(child.id()) {
+                // SAFETY: kill(2) on the process group this function made.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "git did not answer in time",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// [`output`] with its own ceiling on what git writes: past `max_output`
 /// bytes git is killed and the error's kind is `FileTooLarge`.
 pub fn output_capped(
@@ -735,6 +789,9 @@ pub struct View {
     empty_tree: &'static str,
     global: bool,
     head: Option<String>,
+    /// The repository's `info/attributes`, read through descriptors when
+    /// the view opened, for [`View::filtered`] only.
+    common_attributes: Option<Vec<u8>>,
 }
 
 /// The repository's object files hard-linked into `into` (the view's own
@@ -749,33 +806,58 @@ fn mirror_objects(location: &Location, into: &Path) -> std::io::Result<()> {
     let common = open_git_folder(&location.toplevel, &location.common_dir).ok_or_else(refused)?;
     let objects = common.folder("objects").ok_or_else(refused)?;
     for name in objects.names()? {
-        let fan_out = name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !fan_out && name != "pack" {
-            continue;
-        }
-        let Some(source) = objects.folder(&name) else {
-            return Err(refused());
-        };
-        let target = into.join(&name);
-        std::fs::create_dir_all(&target)?;
-        if fan_out {
-            source.link_files_into(
-                |leaf| leaf.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                &target,
-            )?;
-        } else {
-            source.link_files_into(
-                |leaf| {
-                    leaf.starts_with("pack-")
-                        && [".pack", ".idx", ".rev"]
-                            .iter()
-                            .any(|ext| leaf.ends_with(ext))
-                },
-                &target,
-            )?;
-        }
+        mirror_folder(&objects, &name, into)?;
     }
     Ok(())
+}
+
+/// Links one folder of `objects/` (a fan-out folder of loose objects, or
+/// `pack`) into the view's. One that is gone since the listing (an
+/// automatic `gc` of the repository emptied and removed it) has nothing to
+/// link; one that is anything but a folder (a link) refuses the view.
+fn mirror_folder(
+    objects: &crate::code::confined::Root,
+    name: &str,
+    into: &Path,
+) -> std::io::Result<()> {
+    let fan_out = name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !fan_out && name != "pack" {
+        return Ok(());
+    }
+    let Some(source) = objects.folder(name) else {
+        if objects.kind(name).ok() == Some(crate::code::confined::Kind::Missing) {
+            return Ok(());
+        }
+        return Err(std::io::Error::other(
+            "the repository's objects cannot be read safely",
+        ));
+    };
+    let target = into.join(name);
+    std::fs::create_dir_all(&target)?;
+    if fan_out {
+        source.link_files_into(
+            |leaf| leaf.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            &target,
+        )?;
+    } else {
+        source.link_files_into(
+            |leaf| {
+                leaf.starts_with("pack-")
+                    && [".pack", ".idx", ".rev"]
+                        .iter()
+                        .any(|ext| leaf.ends_with(ext))
+            },
+            &target,
+        )?;
+    }
+    Ok(())
+}
+
+// How many views this test thread opened (a listing opens one, not one per
+// command).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VIEWS_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Drop for View {
@@ -789,6 +871,8 @@ impl View {
     /// when it cannot be made safely (see [`View`]).
     #[must_use]
     pub fn open(folder: &Path, global: bool, data_dir: &Path) -> Option<Self> {
+        #[cfg(test)]
+        VIEWS_OPENED.with(|count| count.set(count.get() + 1));
         let location = locate(folder)?;
         let head = resolve_head(&location);
         let sha256 = is_sha256(&location, head.as_deref());
@@ -824,6 +908,7 @@ impl View {
             },
             global,
             head: head.clone(),
+            common_attributes: common_file(&location, "info/attributes"),
         };
         std::fs::create_dir_all(dir.join("refs").join("heads")).ok()?;
         std::fs::create_dir_all(dir.join("info")).ok()?;
@@ -866,10 +951,94 @@ impl View {
         self.head.as_deref()
     }
 
+    /// Which of `names` (relative to the folder) go through a filter driver
+    /// (Git LFS, for one), as git itself says: `git check-attr`, which only
+    /// reads attributes and never runs a filter. Two sources, a file being
+    /// filtered when either says so: the commit's attributes (`--source`,
+    /// so a `.gitattributes` emptied in the working tree still counts), and
+    /// the working tree's with the repository's `info/attributes` (copied
+    /// into the view for this command only) and the person's global
+    /// attributes file (copied, never the agent's to write). Case follows
+    /// the platform's file system (`core.ignorecase`).
+    pub fn filtered(&self, names: &[String]) -> std::io::Result<BTreeSet<String>> {
+        let mut found = BTreeSet::new();
+        if names.is_empty() {
+            return Ok(found);
+        }
+        let mut input = Vec::new();
+        for name in names {
+            input.extend_from_slice(name.as_bytes());
+            input.push(0);
+        }
+        let ignorecase = if cfg!(any(target_os = "macos", windows)) {
+            "true"
+        } else {
+            "false"
+        };
+        let case = vec![("core.ignorecase".to_string(), ignorecase.to_string())];
+        let ask =
+            |extra: &[(String, String)], source: Option<&str>| -> std::io::Result<Vec<String>> {
+                let mut command = self.command_with(extra, false);
+                command.args(["check-attr", "--stdin", "-z"]);
+                if let Some(source) = source {
+                    command.args(["--source", source]);
+                }
+                command.arg("filter");
+                let output =
+                    output_within(&mut command, Some(&input), GIT_LIMIT, DEFAULT_OUTPUT_BYTES)?;
+                if !output.status.success() {
+                    return Err(std::io::Error::other(
+                        String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                    ));
+                }
+                let fields: Vec<&[u8]> = output.stdout.split(|byte| *byte == 0).collect();
+                Ok(fields
+                    .chunks(3)
+                    .filter_map(|triple| match triple {
+                        [path, _, value] => {
+                            let value = String::from_utf8_lossy(value);
+                            (!matches!(value.as_ref(), "" | "unspecified" | "unset"))
+                                .then(|| String::from_utf8_lossy(path).into_owned())
+                        }
+                        _ => None,
+                    })
+                    .collect())
+            };
+        // The commit's attributes.
+        if let Some(head) = &self.head {
+            found.extend(ask(&case, Some(head))?);
+        }
+        // The working tree's, with `info/attributes` (copied into the view
+        // for this command only) and the person's global file (a copy).
+        let info = self.dir.join("info").join("attributes");
+        if let Some(bytes) = &self.common_attributes {
+            std::fs::write(&info, bytes)?;
+        }
+        let mut extra = case;
+        if let Some(global) = global_attributes() {
+            let copy = self.dir.join("global-attributes");
+            std::fs::write(&copy, global)?;
+            extra.push((
+                "core.attributesFile".to_string(),
+                copy.to_string_lossy().into_owned(),
+            ));
+        }
+        let worktree = ask(&extra, None);
+        let _ = std::fs::remove_file(&info);
+        found.extend(worktree?);
+        Ok(found)
+    }
+
     /// Git in the view, run from the folder (paths relative to it as with
     /// `git -C <folder>`).
     #[must_use]
     pub fn command(&self) -> Command {
+        self.command_with(&[], true)
+    }
+
+    /// [`View::command`] with `extra` settings last (they win), and
+    /// attributes read from the empty tree only when `no_attributes`.
+    fn command_with(&self, extra: &[(String, String)], no_attributes: bool) -> Command {
         let mut overrides = vec![
             ("core.attributesFile".to_string(), null_device().to_string()),
             // A diff or a status never goes into a submodule: git would run
@@ -886,12 +1055,15 @@ impl View {
             query.env("GIT_DIR", &self.dir);
             overrides.extend(switched_off(drivers_listed(query)));
         }
+        overrides.extend(extra.iter().cloned());
         let mut command = base(self.global, &overrides);
         command
             .env("GIT_DIR", &self.dir)
             .env("GIT_WORK_TREE", &self.toplevel)
-            .env("GIT_ATTR_SOURCE", self.empty_tree)
             .current_dir(&self.folder);
+        if no_attributes {
+            command.env("GIT_ATTR_SOURCE", self.empty_tree);
+        }
         if let Some(location) = &self.borrowed {
             // Borrowed in place: checked again now, right before git starts.
             // What remains is the moment between this check and git opening
@@ -918,6 +1090,27 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+}
+
+/// The person's global attributes file (`core.attributesFile`, or git's
+/// default `$XDG_CONFIG_HOME/git/attributes`), read as text. `None` when
+/// there is none or it cannot be read.
+fn global_attributes() -> Option<Vec<u8>> {
+    #[cfg(test)]
+    {
+        let config = TEST_GLOBAL_CONFIG.with(|config| config.borrow().clone())?;
+        global_file(
+            Some(&config.0),
+            Some(&config.1),
+            "core.attributesFile",
+            "attributes",
+        )
+        .map(String::into_bytes)
+    }
+    #[cfg(not(test))]
+    {
+        global_file(None, None, "core.attributesFile", "attributes").map(String::into_bytes)
+    }
 }
 
 /// The person's global ignore file (`core.excludesFile`, or git's default
@@ -947,13 +1140,25 @@ thread_local! {
 }
 
 fn excludes_from(global_config: Option<&Path>, xdg: Option<&Path>) -> Option<String> {
+    global_file(global_config, xdg, "core.excludesFile", "ignore")
+}
+
+/// A file the person's global configuration names under `key`, or git's
+/// default `$XDG_CONFIG_HOME/git/<default_name>`, read as text (a regular
+/// file of at most 1 MiB).
+fn global_file(
+    global_config: Option<&Path>,
+    xdg: Option<&Path>,
+    key: &str,
+    default_name: &str,
+) -> Option<String> {
     const MAX_BYTES: u64 = 1024 * 1024;
     let mut query = base(true, &[]);
     if let Some(config) = global_config {
         query.env("GIT_CONFIG_GLOBAL", config);
     }
     let configured = query
-        .args(["config", "--global", "--path", "--get", "core.excludesFile"])
+        .args(["config", "--global", "--path", "--get", key])
         .output_timed()
         .ok()
         .filter(|output| output.status.success())
@@ -969,8 +1174,10 @@ fn excludes_from(global_config: Option<&Path>, xdg: Option<&Path>) -> Option<Str
                     .filter(|path| path.is_absolute())
             })
             .or_else(|| home_dir().map(|home| home.join(".config")))?;
-        Some(config.join("git").join("ignore"))
+        Some(config.join("git").join(default_name))
     })?;
+    // The person's own file (often a link into their dotfiles): followed,
+    // as git follows it; never the agent's to write.
     let metadata = std::fs::metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_BYTES {
         return None;
@@ -1036,850 +1243,5 @@ pub(crate) fn plant_worktree_trap(base: &Path) -> Option<PathBuf> {
 mod layout_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A data folder for views in a test's temporary folder.
-    fn base_data(dir: &tempfile::TempDir) -> PathBuf {
-        dir.path().canonicalize().unwrap().join("data")
-    }
-
-    /// Plain git in a folder, for building a trap repository in a test.
-    #[cfg(unix)]
-    fn plain_git(folder: &Path, args: &[&str]) -> bool {
-        std::fs::create_dir_all(folder).is_ok()
-            && Command::new("git")
-                .arg("-C")
-                .arg(folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "init.defaultBranch=main",
-                ])
-                .args(args)
-                .output()
-                .is_ok_and(|output| output.status.success())
-    }
-
-    /// Reads every byte a view would show across its listing commands, for
-    /// the leak tests: `None` when no view opens (fails closed).
-    #[cfg(unix)]
-    fn view_output(folder: &Path, data: &Path) -> Option<String> {
-        let view = View::open(folder, true, data)?;
-        let mut all = String::new();
-        for args in [
-            &["diff", "HEAD", "--", "."][..],
-            &["diff", "--stat", "HEAD", "--", "."],
-            &["ls-files", "-z", "--", "."],
-            &["ls-files", "-z", "--others", "--", "."],
-        ] {
-            if let Ok(output) = output(view.command().args(args)) {
-                all.push_str(&String::from_utf8_lossy(&output.stdout));
-            }
-        }
-        Some(all)
-    }
-
-    /// Replaces one same-length name in a git index file and fixes its
-    /// SHA-1 trailer, as the audit's `patchidx.py` does.
-    #[cfg(unix)]
-    fn patch_index_name(path: &Path, old: &[u8], new: &[u8]) {
-        assert_eq!(old.len(), new.len());
-        let raw = std::fs::read(path).unwrap();
-        let body = &raw[..raw.len() - 20];
-        let at = body
-            .windows(old.len())
-            .position(|window| window == old)
-            .expect("name in index");
-        let mut patched = body.to_vec();
-        patched[at..at + old.len()].copy_from_slice(new);
-        // The index trailer is the SHA-1 of the content before it
-        // (`sha1_smol`, a dev-dependency).
-        let mut hasher = sha1_smol::Sha1::new();
-        hasher.update(&patched);
-        patched.extend_from_slice(&hasher.digest().bytes());
-        std::fs::write(path, patched).unwrap();
-    }
-
-    /// The forged-index vector (audit7 v7): the agent writes an index entry
-    /// whose name climbs out of the folder (`../.ssh/id_ed25519`). A view
-    /// never reads the person's index (it rebuilds its own from HEAD), so no
-    /// command reads the file outside the folder, and `head_of` ignores the
-    /// forged working tree. The trap is shown real against plain git.
-    #[cfg(unix)]
-    #[test]
-    fn a_forged_index_name_that_climbs_out_reads_no_file_outside() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let home = base.join("home");
-        let folder = home.join("proj");
-        std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        std::fs::write(home.join(".ssh/id_ed25519"), "SECRET-KEY-hunter2\n").unwrap();
-        if !plain_git(&folder, &["init", "-q"]) {
-            return;
-        }
-        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
-        assert!(plain_git(&folder, &["add", "."]));
-        assert!(plain_git(&folder, &["commit", "-qm", "a"]));
-        // An index entry naming a file outside the folder. `update-index`
-        // refuses `..` itself, so (as the audit does) a same-length name is
-        // added and the index binary is patched, SHA-1 trailer fixed.
-        let empty = Command::new("git")
-            .arg("-C")
-            .arg(&folder)
-            .args(["hash-object", "-w", "--stdin"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        let empty = String::from_utf8(empty.stdout).unwrap();
-        assert!(Command::new("git")
-            .env("GIT_DIR", folder.join(".git"))
-            .args([
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("100644,{},zz/.ssh/id_ed25519", empty.trim()),
-            ])
-            .output()
-            .unwrap()
-            .status
-            .success());
-        patch_index_name(
-            &folder.join(".git/index"),
-            b"zz/.ssh/id_ed25519",
-            b"../.ssh/id_ed25519",
-        );
-        // The trap is real: plain git in the folder reads the key.
-        let plain = Command::new("git")
-            .arg("-C")
-            .arg(&folder)
-            .args(["diff", "HEAD"])
-            .output()
-            .unwrap();
-        assert!(
-            String::from_utf8_lossy(&plain.stdout).contains("hunter2"),
-            "the trap never fires: the test proves nothing"
-        );
-        let seen = view_output(&folder, &base.join("data")).expect("a view");
-        assert!(!seen.contains("hunter2"), "{seen}");
-        assert!(!seen.contains("id_ed25519"), "{seen}");
-    }
-
-    /// The agent writes the objects too: a commit whose tree names an entry
-    /// `..` or `.git`. The view builds its index with `read-tree`, which
-    /// refuses such a name, so no view opens on it (the caller fails
-    /// closed) and nothing outside the folder is read.
-    #[cfg(unix)]
-    #[test]
-    fn a_tree_with_a_name_out_of_the_folder_opens_no_view() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let folder = root.join("proj");
-        if !plain_git(&folder, &["init", "-q"]) {
-            return;
-        }
-        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
-        assert!(plain_git(&folder, &["add", "."]));
-        assert!(plain_git(&folder, &["commit", "-qm", "a"]));
-        let blob = Command::new("git")
-            .arg("-C")
-            .arg(&folder)
-            .args(["rev-parse", "HEAD:a.txt"])
-            .output()
-            .unwrap();
-        let blob = String::from_utf8(blob.stdout).unwrap();
-        let raw: Vec<u8> = (0..20)
-            .map(|index| u8::from_str_radix(&blob.trim()[index * 2..index * 2 + 2], 16).unwrap())
-            .collect();
-        for name in ["..", ".git"] {
-            let mut tree = format!("100644 {name}\0").into_bytes();
-            tree.extend_from_slice(&raw);
-            let mut hash = Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args(["hash-object", "-t", "tree", "--literally", "-w", "--stdin"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            use std::io::Write as _;
-            hash.stdin.take().unwrap().write_all(&tree).unwrap();
-            let tree = hash.wait_with_output().unwrap();
-            let tree = String::from_utf8(tree.stdout).unwrap();
-            let commit = Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "commit-tree",
-                    tree.trim(),
-                    "-m",
-                    "forged",
-                ])
-                .output()
-                .unwrap();
-            let commit = String::from_utf8(commit.stdout).unwrap();
-            assert!(plain_git(&folder, &["update-ref", "HEAD", commit.trim()]));
-            assert_eq!(head_of(&folder).as_deref(), Some(commit.trim()));
-            assert!(
-                View::open(&folder, true, &root.join("data")).is_none(),
-                "a view opened on a tree naming {name}"
-            );
-        }
-    }
-
-    /// `HEAD` and the refs are the agent's to write: the app resolves them
-    /// itself, a `ref:` only to a plain `refs/...` name under the common
-    /// folder, never through a link, and `packed-refs` read as text.
-    /// Alternates (which git would follow into any repository they name)
-    /// make the repository unreadable to the app.
-    #[cfg(unix)]
-    #[test]
-    fn refs_and_alternates_never_lead_outside() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let folder = root.join("proj");
-        if !plain_git(&folder, &["init", "-q"]) {
-            return;
-        }
-        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
-        assert!(plain_git(&folder, &["add", "."]));
-        assert!(plain_git(&folder, &["commit", "-qm", "a"]));
-        let head = head_of(&folder).expect("a commit");
-        // Packed, the same commit.
-        assert!(plain_git(&folder, &["pack-refs", "--all"]));
-        assert_eq!(head_of(&folder).as_deref(), Some(head.as_str()));
-        let git_dir = folder.join(".git");
-        // A ref climbing out, and a ref that is a link to a file outside.
-        let outside = root.join("outside-ref");
-        std::fs::write(&outside, format!("{head}\n")).unwrap();
-        std::fs::write(git_dir.join("HEAD"), "ref: refs/../../../outside-ref\n").unwrap();
-        assert_eq!(head_of(&folder), None);
-        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
-        std::os::unix::fs::symlink(&outside, git_dir.join("refs/heads/linked")).unwrap();
-        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/linked\n").unwrap();
-        assert_eq!(head_of(&folder), None, "a ref link was followed");
-        // A link anywhere under `refs/` refuses the whole repository now.
-        assert_eq!(refusal(&folder), Some(Refusal::Link));
-        std::fs::remove_file(git_dir.join("refs/heads/linked")).unwrap();
-        std::fs::write(git_dir.join("HEAD"), format!("{head}\n")).unwrap();
-        assert!(View::open(&folder, true, &root.join("data")).is_some());
-        // Alternates: the repository is refused.
-        std::fs::create_dir_all(git_dir.join("objects/info")).unwrap();
-        std::fs::write(
-            git_dir.join("objects/info/alternates"),
-            "/elsewhere/objects\n",
-        )
-        .unwrap();
-        assert_eq!(refusal(&folder), Some(Refusal::Objects));
-        assert!(View::open(&folder, true, &root.join("data")).is_none());
-    }
-
-    /// A `.git` the app will not read (a link, or a `gitdir:` that is not
-    /// UTF-8) makes the app find no repository and fail closed: no view
-    /// opens, and git is never left to discover a repository by itself.
-    #[cfg(unix)]
-    #[test]
-    fn an_unreadable_git_entry_fails_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let data = base.join("data");
-
-        // A `.git` that is a symlink.
-        let linked = base.join("linked");
-        std::fs::create_dir_all(&linked).unwrap();
-        let real = base.join("real.git");
-        std::fs::create_dir_all(&real).unwrap();
-        std::os::unix::fs::symlink(&real, linked.join(".git")).unwrap();
-        assert!(locate(&linked).is_none());
-        assert!(View::open(&linked, true, &data).is_none());
-        assert!(head_of(&linked).is_none());
-
-        // A `.git` file whose gitdir line is not UTF-8.
-        let broken = base.join("broken");
-        std::fs::create_dir_all(&broken).unwrap();
-        std::fs::write(broken.join(".git"), b"gitdir: \xff\xfe not utf8\n").unwrap();
-        assert!(locate(&broken).is_none());
-        assert!(View::open(&broken, true, &data).is_none());
-
-        // The base command has a GIT_DIR that cannot exist, so git run any
-        // other way finds no repository on its own, even from inside a real
-        // one (which plain git does find: the probe is real).
-        let real = base.join("real");
-        assert!(plain_git(&real, &["init", "-q"]));
-        let plain = Command::new("git")
-            .arg("-C")
-            .arg(&real)
-            .args(["rev-parse", "--is-inside-work-tree"])
-            .output()
-            .unwrap();
-        assert!(plain.status.success(), "the probe proves nothing");
-        let probe = output(
-            super::base(false, &[])
-                .arg("-C")
-                .arg(&real)
-                .args(["rev-parse", "--is-inside-work-tree"]),
-        )
-        .unwrap();
-        assert!(!probe.status.success(), "a repository was discovered");
-    }
-
-    /// Every layout trick the audit tried to move the working tree or the
-    /// git folder outside the granted folder (audit7 v1 to v9): each is
-    /// either refused (`locate` and the view are `None`, the caller fails
-    /// closed) or kept inside the folder, and no listing shows the key.
-    #[cfg(unix)]
-    #[test]
-    fn no_repository_layout_moves_the_working_tree_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let data = base.join("data");
-        let make = |name: &str| -> (PathBuf, PathBuf, String) {
-            let home = base.join(name);
-            let folder = home.join("proj");
-            std::fs::create_dir_all(home.join(".ssh")).unwrap();
-            std::fs::write(home.join(".ssh/id_ed25519"), "SECRET-KEY-hunter2\n").unwrap();
-            assert!(plain_git(&folder, &["init", "-q"]));
-            std::fs::write(folder.join("a.txt"), "a\n").unwrap();
-            assert!(plain_git(&folder, &["add", "."]));
-            assert!(plain_git(&folder, &["commit", "-qm", "a"]));
-            let empty = Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args(["hash-object", "-w", "--stdin"])
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            (
-                home,
-                folder,
-                String::from_utf8(empty.stdout).unwrap().trim().to_string(),
-            )
-        };
-        let index_key = |git_dir: &Path, empty: &str| {
-            assert!(Command::new("git")
-                .env("GIT_DIR", git_dir)
-                .args([
-                    "update-index",
-                    "--add",
-                    "--cacheinfo",
-                    &format!("100644,{empty},.ssh/id_ed25519"),
-                ])
-                .output()
-                .unwrap()
-                .status
-                .success());
-        };
-        let check = |label: &str, folder: &Path, allow_none: bool| {
-            match locate(folder) {
-                None => assert!(allow_none, "{label}: locate refused unexpectedly"),
-                Some(location) => {
-                    assert!(
-                        location.toplevel.starts_with(folder)
-                            || folder.starts_with(&location.toplevel),
-                        "{label}: working tree {} left the folder {}",
-                        location.toplevel.display(),
-                        folder.display()
-                    );
-                }
-            }
-            if let Some(seen) = view_output(folder, &data) {
-                assert!(!seen.contains("hunter2"), "{label}: {seen}");
-            }
-        };
-
-        // v1: `.git` is a symlink to a real git dir (locate refuses a link).
-        let (home, folder, _) = make("v1");
-        std::fs::rename(folder.join(".git"), folder.join(".git-real")).unwrap();
-        std::os::unix::fs::symlink(".git-real", folder.join(".git")).unwrap();
-        assert!(Command::new("git")
-            .args(["--git-dir"])
-            .arg(folder.join(".git-real"))
-            .args(["config", "core.worktree", home.to_str().unwrap()])
-            .output()
-            .unwrap()
-            .status
-            .success());
-        assert!(locate(&folder).is_none(), "v1: a .git link was followed");
-        check("v1", &folder, true);
-
-        // v2: `.git` file gitdir: another repo outside the folder.
-        let (home, folder, _) = make("v2");
-        let other = home.join("other");
-        assert!(plain_git(&other, &["init", "-q"]));
-        std::fs::remove_dir_all(folder.join(".git")).unwrap();
-        std::fs::write(
-            folder.join(".git"),
-            format!("gitdir: {}\n", other.join(".git").display()),
-        )
-        .unwrap();
-        assert!(
-            locate(&folder).is_none(),
-            "v2: a gitdir outside was accepted"
-        );
-        check("v2", &folder, true);
-
-        // v3: `.git` file gitdir: the home folder.
-        let (home, folder, _) = make("v3");
-        std::fs::remove_dir_all(folder.join(".git")).unwrap();
-        std::fs::write(folder.join(".git"), format!("gitdir: {}\n", home.display())).unwrap();
-        assert!(locate(&folder).is_none(), "v3: a gitdir to ~ was accepted");
-        check("v3", &folder, true);
-
-        // v4: a commondir pointing at ~/.ssh.
-        let (home, folder, _) = make("v4");
-        std::fs::create_dir_all(folder.join("sub")).unwrap();
-        std::fs::rename(folder.join(".git"), folder.join("sub/gd")).unwrap();
-        std::fs::write(folder.join(".git"), "gitdir: sub/gd\n").unwrap();
-        std::fs::write(
-            folder.join("sub/gd/commondir"),
-            format!("{}\n", home.join(".ssh").display()),
-        )
-        .unwrap();
-        assert!(
-            locate(&folder).is_none(),
-            "v4: a commondir outside was accepted"
-        );
-        check("v4", &folder, true);
-
-        // v4b: a commondir naming another repository's git folder, which
-        // has objects of its own (the objects check alone would pass it).
-        let (home, folder, _) = make("v4b");
-        let other = home.join("other");
-        assert!(plain_git(&other, &["init", "-q"]));
-        std::fs::create_dir_all(folder.join("sub")).unwrap();
-        std::fs::rename(folder.join(".git"), folder.join("sub/gd")).unwrap();
-        std::fs::write(folder.join(".git"), "gitdir: sub/gd\n").unwrap();
-        std::fs::write(
-            folder.join("sub/gd/commondir"),
-            format!("{}\n", other.join(".git").display()),
-        )
-        .unwrap();
-        assert!(
-            locate(&folder).is_none(),
-            "v4b: a commondir naming another repository was accepted"
-        );
-
-        // v5: core.bare + core.worktree ~, with the key indexed.
-        let (home, folder, empty) = make("v5");
-        assert!(plain_git(&folder, &["config", "core.bare", "true"]));
-        assert!(plain_git(
-            &folder,
-            &["config", "core.worktree", home.to_str().unwrap()]
-        ));
-        index_key(&folder.join(".git"), &empty);
-        check("v5", &folder, false);
-
-        // v6: extensions.worktreeConfig + config.worktree core.worktree ~.
-        let (home, folder, empty) = make("v6");
-        assert!(plain_git(
-            &folder,
-            &["config", "extensions.worktreeConfig", "true"]
-        ));
-        assert!(plain_git(
-            &folder,
-            &["config", "core.repositoryformatversion", "1"]
-        ));
-        std::fs::write(
-            folder.join(".git/config.worktree"),
-            format!("[core]\n\tworktree = {}\n", home.display()),
-        )
-        .unwrap();
-        index_key(&folder.join(".git"), &empty);
-        check("v6", &folder, false);
-
-        // v8: an index entry through a symlink to ~/.ssh.
-        let (home, folder, empty) = make("v8");
-        std::os::unix::fs::symlink(home.join(".ssh"), folder.join("lnk")).unwrap();
-        assert!(Command::new("git")
-            .env("GIT_DIR", folder.join(".git"))
-            .args([
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("100644,{empty},lnk/id_ed25519"),
-            ])
-            .output()
-            .unwrap()
-            .status
-            .success());
-        check("v8", &folder, false);
-
-        // v9: `.git` file to a folder-internal git dir with core.worktree ~.
-        let (home, folder, empty) = make("v9");
-        std::fs::remove_dir_all(folder.join(".git")).unwrap();
-        let sub = folder.join("sub");
-        assert!(plain_git(&sub, &["init", "-q"]));
-        std::fs::write(folder.join(".git"), "gitdir: sub/.git\n").unwrap();
-        assert!(plain_git(
-            &sub,
-            &["config", "core.worktree", home.to_str().unwrap()]
-        ));
-        index_key(&sub.join(".git"), &empty);
-        check("v9", &folder, false);
-    }
-
-    /// T3: the agent wrote `core.worktree ~` and an index entry for the
-    /// key. The working tree is the granted folder all the same: in a view,
-    /// through `command(folder)`, and in the view's own location.
-    #[cfg(unix)]
-    #[test]
-    fn a_core_worktree_the_agent_wrote_never_moves_the_working_tree() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let Some(folder) = plant_worktree_trap(&base) else {
-            return;
-        };
-        // The trap is real: plain git reads the key into its diff.
-        let plain = Command::new("git")
-            .arg("-C")
-            .arg(&folder)
-            .args(["diff", "HEAD"])
-            .output()
-            .unwrap();
-        assert!(
-            String::from_utf8_lossy(&plain.stdout).contains("hunter2"),
-            "the trap never fires: the test proves nothing"
-        );
-        let location = locate(&folder).unwrap();
-        assert_eq!(location.toplevel, folder);
-        let view = View::open(&folder, true, &base.join("data")).unwrap();
-        assert_eq!(view.toplevel, folder);
-        // With and without the pathspec: the working tree itself is pinned.
-        for args in [
-            &["diff", "HEAD"][..],
-            &["status", "--porcelain", "--untracked-files=all"],
-            &["diff", "HEAD", "--", "."],
-            &["diff", "--stat", "HEAD", "--", "."],
-            &["status", "--porcelain", "--", "."],
-            &["ls-files", "-z", "--others", "--", "."],
-        ] {
-            let output = output(view.command().args(args)).unwrap();
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            assert!(!text.contains("hunter2"), "{args:?}: {text}");
-        }
-    }
-
-    /// The race the overrides by name leave open: a driver added to the
-    /// configuration after the command was built, and a route to it from
-    /// `.git/info/attributes`, which no option turns off. Built the old way
-    /// the command runs it; in a view nothing runs.
-    #[cfg(unix)]
-    #[test]
-    fn a_driver_added_after_the_listing_never_runs_in_a_view() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let folder = base.join("repo");
-        std::fs::create_dir_all(&folder).unwrap();
-        let plain = |args: &[&str]| {
-            Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        if !plain(&["init", "-q"]).status.success() {
-            return;
-        }
-        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
-        assert!(plain(&["add", "."]).status.success());
-        assert!(plain(&["commit", "-qm", "start"]).status.success());
-        let witness = base.join("witness");
-        let trap = base.join("trap.sh");
-        std::fs::write(
-            &trap,
-            format!("#!/bin/sh\necho ran >> '{}'\ncat\n", witness.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let trap = trap.to_string_lossy().into_owned();
-        // Built before the driver exists (its listing found none)...
-        let mut old_way = Command::new("git");
-        old_way.arg("-C").arg(&folder);
-        let view = View::open(&folder, true, &base.join("data")).unwrap();
-        // ...then the agent adds one, and routes the file to it from the one
-        // attributes file git always reads.
-        for key in ["clean", "smudge"] {
-            assert!(plain(&["config", &format!("filter.late.{key}"), &trap])
-                .status
-                .success());
-        }
-        std::fs::create_dir_all(folder.join(".git/info")).unwrap();
-        std::fs::write(
-            folder.join(".git/info/attributes"),
-            "*.txt filter=late diff=late\n",
-        )
-        .unwrap();
-        std::fs::write(folder.join(".gitattributes"), "*.txt filter=late\n").unwrap();
-        assert!(plain(&["config", "diff.late.textconv", &trap])
-            .status
-            .success());
-        std::fs::write(folder.join("a.txt"), "changed\n").unwrap();
-        for args in [
-            &["diff", "--no-ext-diff", "HEAD", "--"][..],
-            &["diff", "--name-only", "HEAD", "--"],
-            &["status", "--porcelain"],
-            &["cat-file", "--filters", "HEAD:a.txt"],
-        ] {
-            let output = view.command().args(args).output().unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-        }
-        assert!(
-            !witness.exists(),
-            "a program the repository configured ran in the view"
-        );
-        // The old way runs it.
-        let _ = old_way
-            .args(["diff", "--name-only", "HEAD", "--"])
-            .output()
-            .unwrap();
-        assert!(
-            witness.exists(),
-            "the late driver never runs: the test proves nothing"
-        );
-    }
-
-    /// The view is made where the jail cannot write: under the app's data
-    /// folder, beside (not inside) the runtime's home and its runtime, owner
-    /// only, and gone after use. A FIFO planted as `info/exclude` is not
-    /// waited on.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_view_lives_outside_every_write_root_of_the_jail() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let folder = base.join("repo");
-        std::fs::create_dir_all(&folder).unwrap();
-        let ok = Command::new("git")
-            .arg("-C")
-            .arg(&folder)
-            .args(["init", "-q"])
-            .status();
-        if !ok.is_ok_and(|status| status.success()) {
-            return;
-        }
-        let fifo = std::ffi::CString::new(
-            folder
-                .join(".git/info/exclude")
-                .to_string_lossy()
-                .into_owned(),
-        )
-        .unwrap();
-        let _ = std::fs::remove_file(folder.join(".git/info/exclude"));
-        // SAFETY: mkfifo on a NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
-        // A data folder like the app's: not under any temporary folder.
-        let data = tempfile::Builder::new()
-            .prefix("view-data-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-            .unwrap();
-        let data = data.path().canonicalize().unwrap();
-        let opened = {
-            let (folder, data) = (folder.clone(), data.clone());
-            let (send, receive) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let view = View::open(&folder, false, &data);
-                let _ = send.send(view.map(|view| view.dir.clone()));
-            });
-            receive
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .expect("opening a view waited on a FIFO")
-        };
-        let view_dir = opened.expect("a view");
-        let roots = crate::hermes_bridge::sandbox_write_roots(
-            &data.join("hermes"),
-            &data.join("hermes-runtime"),
-        );
-        for root in &roots {
-            assert!(
-                !view_dir.starts_with(root),
-                "{} is under {}",
-                view_dir.display(),
-                root.display()
-            );
-        }
-        assert!(view_dir.starts_with(data.join("code-git-views")));
-        let mode = std::fs::metadata(data.join("code-git-views"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o700);
-        assert!(!view_dir.exists(), "the view is removed after use");
-    }
-
-    #[test]
-    fn the_global_ignore_file_is_the_configured_one_or_gits_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let xdg = base.join("xdg");
-        std::fs::create_dir_all(xdg.join("git")).unwrap();
-        std::fs::write(xdg.join("git/ignore"), ".idea/\n").unwrap();
-        let empty = base.join("empty.gitconfig");
-        std::fs::write(&empty, "").unwrap();
-        // Nothing configured: git's default under the XDG folder.
-        assert_eq!(
-            excludes_from(Some(&empty), Some(&xdg)).as_deref(),
-            Some(".idea/\n")
-        );
-        // Configured: that file.
-        std::fs::write(base.join("mine.ignore"), ".env\n.venv/\n").unwrap();
-        let config = base.join("mine.gitconfig");
-        std::fs::write(
-            &config,
-            format!(
-                "[core]\n\texcludesFile = {}\n",
-                base.join("mine.ignore").display()
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            excludes_from(Some(&config), Some(&xdg)).as_deref(),
-            Some(".env\n.venv/\n")
-        );
-    }
-
-    /// A repository whose configuration starts a program on every read
-    /// (`core.fsmonitor`) and on every file it hashes (a clean filter): git
-    /// run the plain way starts both, git run through this module neither.
-    #[cfg(unix)]
-    #[test]
-    fn no_program_the_repository_configures_ever_runs() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap().join("repo");
-        std::fs::create_dir_all(&folder).unwrap();
-        let plain = |args: &[&str]| {
-            Command::new("git")
-                .arg("-C")
-                .arg(&folder)
-                .args([
-                    "-c",
-                    "user.email=t@example.org",
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        if !plain(&["init", "-q"]).status.success() {
-            return;
-        }
-        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
-        assert!(plain(&["add", "."]).status.success());
-        assert!(plain(&["commit", "-qm", "start"]).status.success());
-        let witness = dir.path().join("witness");
-        let trap = dir.path().join("trap.sh");
-        std::fs::write(
-            &trap,
-            format!("#!/bin/sh\necho ran >> '{}'\ncat\n", witness.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&trap, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let trap = trap.to_string_lossy().into_owned();
-        assert!(plain(&["config", "core.fsmonitor", &trap]).status.success());
-        // Drivers whose names a `-c key=value` would misread: `=`, a dot,
-        // brackets, a space.
-        let drivers = ["trap", "a=b", "x.y", "br[k]", "sp ace"];
-        for driver in drivers {
-            for key in ["clean", "smudge"] {
-                let name = format!("filter.{driver}.{key}");
-                assert!(plain(&["config", &name, &trap]).status.success(), "{name}");
-            }
-        }
-        std::fs::write(
-            folder.join(".gitattributes"),
-            "a.txt filter=a=b\nb.txt filter=x.y\nc.txt filter=br[k]\nd.txt filter=trap\n",
-        )
-        .unwrap();
-        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
-            std::fs::write(folder.join(name), "changed\n").unwrap();
-        }
-        // A view never reads the repository's configuration: no driver,
-        // the space one included, exists there.
-        let views =
-            [true, false].map(|global| View::open(&folder, global, &base_data(&dir)).unwrap());
-        for driver in drivers {
-            let name = format!("filter.{driver}.clean");
-            for view in &views {
-                let output = view
-                    .command()
-                    .args(["config", "--get", &name])
-                    .output()
-                    .unwrap();
-                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "", "{name}");
-            }
-        }
-
-        // Through this module: reads, a diff, the ignored files, a filtered
-        // read of a blob. Nothing runs.
-        for view in &views {
-            for args in [
-                &["rev-parse", "--show-toplevel"][..],
-                &[
-                    "ls-files",
-                    "-z",
-                    "--others",
-                    "--ignored",
-                    "--exclude-standard",
-                ],
-                &["diff", "--name-only", "-z", "--no-ext-diff", "HEAD", "--"],
-                &["cat-file", "--filters", "HEAD:a.txt"],
-            ] {
-                let output = view.command().args(args).output().unwrap();
-                assert!(output.status.success(), "{args:?}: {output:?}");
-            }
-        }
-        assert!(!witness.exists(), "a program of the repository ran");
-
-        // The trap is real: plain git starts it, and the old way of passing
-        // the overrides (`-c filter.a=b.clean=`) leaves the `a=b` driver on.
-        let old_way = Command::new("git")
-            .arg("-C")
-            .arg(&folder)
-            .args([
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "filter.a=b.clean=",
-                "-c",
-                "filter.a=b.smudge=",
-            ])
-            .args(["cat-file", "--filters", "HEAD:a.txt"])
-            .output()
-            .unwrap();
-        assert!(old_way.status.success());
-        assert!(
-            witness.exists(),
-            "the `-c` way runs the `a=b` driver: the test proves nothing"
-        );
-        std::fs::remove_file(&witness).unwrap();
-        let _ = plain(&["status", "--porcelain"]);
-        assert!(
-            witness.exists(),
-            "the trap never fires: the test proves nothing"
-        );
-    }
-}
+#[path = "repo_git_tests.rs"]
+mod tests;

@@ -104,26 +104,44 @@ pub(super) fn walk(folder: &Path, limit: usize) -> Result<BTreeSet<String>, AppE
 /// own over the working tree, run from the folder so paths are relative to
 /// it and limited to it): the person's global configuration (their ignore
 /// rules, their line endings), but nothing the repository's configuration
-/// or index says is ever trusted (the agent writes both).
+/// or index says is ever trusted (the agent writes both). One view serves
+/// every command of a listing (it costs about a second on a large
+/// repository), made on first use.
 pub(super) struct Git<'a> {
     pub folder: &'a Path,
     /// The app's data folder, where a view is made (outside the jail).
     pub data: &'a Path,
+    view: std::cell::OnceCell<Option<crate::code::repo_git::View>>,
 }
 
-impl Git<'_> {
+impl<'a> Git<'a> {
+    pub fn new(folder: &'a Path, data: &'a Path) -> Self {
+        Self {
+            folder,
+            data,
+            view: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn view(&self) -> Result<&crate::code::repo_git::View, AppError> {
+        self.view
+            .get_or_init(|| crate::code::repo_git::View::open(self.folder, true, self.data))
+            .as_ref()
+            .ok_or_else(|| {
+                AppError::new(
+                    "code_review_git_failed",
+                    "This repository cannot be read safely.",
+                )
+            })
+    }
+
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
         self.run_capped(args, crate::code::repo_git::DEFAULT_OUTPUT_BYTES)
     }
 
     /// [`Git::run`], git killed past `max_output` bytes of output.
     fn run_capped(&self, args: &[&str], max_output: u64) -> Result<Vec<u8>, AppError> {
-        let Some(view) = crate::code::repo_git::View::open(self.folder, true, self.data) else {
-            return Err(AppError::new(
-                "code_review_git_failed",
-                "This repository cannot be read safely.",
-            ));
-        };
+        let view = self.view()?;
         // Never into a submodule: its own configuration would be read.
         let args: Vec<&str> = if args.first() == Some(&"diff") {
             let mut with = vec!["diff", "--ignore-submodules=all"];
@@ -210,16 +228,15 @@ impl Git<'_> {
         }
         // A filter driver (Git LFS, for one) is never run here, so a file
         // routed to one cannot be put back as the person sees it: refused
-        // rather than written as what the repository stores. Which files
-        // are routed is read by the app from the attributes files
-        // (`code::attributes`): a view reads attributes from the empty tree,
-        // so git's `check-attr` there would answer that none is.
-        let filtered = crate::code::repo_git::locate(self.folder).is_some_and(|location| {
-            crate::code::attributes::Attributes::of(&location, self.folder)
-                .filter_of(name)
-                .is_some()
-        });
-        if filtered {
+        // rather than written as what the repository stores. Git says which
+        // files are routed (`View::filtered`: `check-attr`, which reads
+        // attributes and runs nothing), from the commit's attributes and
+        // the working tree's.
+        let filtered = self
+            .view()?
+            .filtered(&[name.to_string()])
+            .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
+        if !filtered.is_empty() {
             return Err(AppError::new(
                 "code_review_filtered",
                 "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",

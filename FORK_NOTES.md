@@ -3232,6 +3232,24 @@ version 1 continue sur ses copies.
   fichier filtré, les preuves du conseil le nomment dans `<filtered_files>`
   au lieu de le comparer.
 
+### Neuvième passe (2026-11-01)
+
+- **Attributs lus par git** : `code/attributes.rs` supprimé. `View::filtered`
+  appelle `git check-attr --stdin -z filter`, deux fois : une avec
+  `--source <commit>`, une sur l'arbre de travail avec `info/attributes`,
+  le fichier global et `core.ignorecase` de la plateforme.
+- **Ancienne revue** : une vue par listage (`tree::Git::new`, vue en
+  cache) ; un fichier filtré est listé `notRevertible: "filtered"` au lieu
+  de faire échouer la liste.
+- **Conseil** : fichiers filtrés marqués `skip-worktree` dans l'index de la
+  vue (pas d'argument par fichier).
+- **Première étape amorcée** par un pack des objets du commit
+  (`Store::seed_from_head`) : 40 000 fichiers 3,5 s (au lieu de 46,2 s),
+  100 000 fichiers 13,7 s (au lieu de 65,4 s). Ligne « Preparing the
+  timeline for this folder » dans le compositeur après 3 s.
+- **Dossiers reconstruits** : seul le dossier qui contient un fichier suivi
+  est suivi (négation ancrée).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

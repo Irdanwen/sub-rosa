@@ -222,7 +222,11 @@ export function CodeReviewPanel({
                     title={
                       change.revertible
                         ? undefined
-                        : t("No copy of this file was kept, so it cannot be reverted here.")
+                        : change.notRevertible === "filtered"
+                          ? t(
+                              "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
+                            )
+                          : t("No copy of this file was kept, so it cannot be reverted here.")
                     }
                     onClick={() =>
                       confirming === change.path

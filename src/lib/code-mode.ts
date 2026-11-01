@@ -59,6 +59,8 @@ export type FileChange = {
   binary: boolean;
   revertible: boolean;
   truncated: boolean;
+  /** Why it cannot be reverted here, when that is not a missing copy. */
+  notRevertible?: "filtered" | "too_large" | null;
 };
 
 export type CodeReviewChanges = {
@@ -74,12 +76,42 @@ function changed(sessionId: string) {
   window.dispatchEvent(new CustomEvent(CODE_MODE_CHANGED_EVENT, { detail: sessionId }));
 }
 
+/* The folder whose Code mode start has taken longer than a moment: its
+ * first step hashes the whole folder (tens of seconds on a large one), and
+ * the composer says so rather than waiting in silence. */
+const PREPARING_AFTER_MS = 3000;
+let preparingFolder: string | null = null;
+const preparingListeners = new Set<() => void>();
+
+function setPreparing(folder: string | null) {
+  if (preparingFolder === folder) return;
+  preparingFolder = folder;
+  for (const listener of preparingListeners) listener();
+}
+
+/** The folder whose Code mode is still being prepared after a moment. */
+export function useCodeModePreparing(): string | null {
+  return useSyncExternalStore(
+    (listener) => {
+      preparingListeners.add(listener);
+      return () => preparingListeners.delete(listener);
+    },
+    () => preparingFolder,
+  );
+}
+
 export async function startCodeMode(sessionId: string, folder: string): Promise<CodeReviewStatus> {
-  const status = await invoke<CodeReviewStatus>("code_review_start", {
-    request: { sessionId, folder },
-  });
-  changed(sessionId);
-  return status;
+  const slow = setTimeout(() => setPreparing(folder), PREPARING_AFTER_MS);
+  try {
+    const status = await invoke<CodeReviewStatus>("code_review_start", {
+      request: { sessionId, folder },
+    });
+    changed(sessionId);
+    return status;
+  } finally {
+    clearTimeout(slow);
+    setPreparing(null);
+  }
 }
 
 /** Turns Code mode off. The record goes; the folder is left as it is. */

@@ -432,10 +432,7 @@ fn a_core_worktree_the_agent_wrote_never_reaches_the_review() {
         return;
     };
     let data = base.join("data");
-    let git = super::tree::Git {
-        folder: &folder,
-        data: &data,
-    };
+    let git = super::tree::Git::new(&folder, &data);
     let names = git.changed_since("HEAD").unwrap();
     assert!(
         names.iter().all(|name| !name.contains("id_ed25519")),
@@ -542,10 +539,7 @@ fn a_file_routed_to_a_filter_is_never_put_back_as_its_pointer() {
     assert!(git(&["commit", "-qm", "start"]));
     let head = crate::code::repo_git::head_of(&folder).unwrap();
     let data = base.join("data");
-    let repo = super::tree::Git {
-        folder: &folder,
-        data: &data,
-    };
+    let repo = super::tree::Git::new(&folder, &data);
     let refused = repo.file_at(&head, "art/cover.psd").unwrap_err();
     assert_eq!(refused.code, "code_review_filtered");
     assert_eq!(
@@ -558,4 +552,80 @@ fn a_file_routed_to_a_filter_is_never_put_back_as_its_pointer() {
         repo.file_at(&head, "notes.txt").unwrap().as_deref(),
         Some(&b"n\n"[..])
     );
+}
+
+/// In a repository whose files go through Git LFS, the legacy review's list
+/// never fails as a whole: a filtered file the person or the agent touched
+/// is listed, not revertible, with its reason, and Revert refuses it with
+/// `code_review_filtered` rather than writing back the pointer.
+#[test]
+fn a_filtered_file_is_listed_not_reverted_and_never_fails_the_list() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    write(folder, ".gitattributes", b"*.PSD filter=lfs\n");
+    write(
+        folder,
+        "cover.psd",
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n",
+    );
+    write(folder, "notes.txt", b"n\n");
+    // Stored as written (a person's global Git LFS `process` would
+    // otherwise turn the pointer into a pointer of the pointer).
+    assert!(git(
+        folder,
+        &[
+            "-c",
+            "filter.lfs.clean=cat",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.required=false",
+            "add",
+            "."
+        ]
+    ));
+    assert!(git(folder, &["commit", "-qm", "start"]));
+    let review = review::start(&bench.store, folder).unwrap();
+    // Touched after the review started (its time is to the second).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write(folder, "cover.psd", b"REAL IMAGE BYTES\n");
+    write(folder, "notes.txt", b"changed\n");
+    let (changes, _) = review::changes(&bench.store, &review).expect("the list");
+    let cover = changes
+        .iter()
+        .find(|change| change.path == "cover.psd")
+        .expect("listed");
+    assert!(!cover.revertible, "{cover:?}");
+    assert_eq!(cover.not_revertible, Some("filtered"));
+    assert!(changes.iter().any(|change| change.path == "notes.txt"));
+    let refused = review::revert(&bench.store, &review, "cover.psd").unwrap_err();
+    assert_eq!(refused.code, "code_review_filtered");
+    assert_eq!(read(folder, "cover.psd"), "REAL IMAGE BYTES\n");
+}
+
+/// The legacy review lists every file in one view of the repository (a view
+/// costs about a second on a large one), not one or two per file.
+#[test]
+fn a_listing_opens_one_view() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    for index in 0..5 {
+        write(folder, &format!("f{index}.txt"), b"a\n");
+    }
+    assert!(git(folder, &["add", "."]) && git(folder, &["commit", "-qm", "start"]));
+    let review = review::start(&bench.store, folder).unwrap();
+    for index in 0..5 {
+        write(folder, &format!("f{index}.txt"), b"b\n");
+    }
+    let before = crate::code::repo_git::VIEWS_OPENED.with(std::cell::Cell::get);
+    let (changes, _) = review::changes(&bench.store, &review).unwrap();
+    let opened = crate::code::repo_git::VIEWS_OPENED.with(std::cell::Cell::get) - before;
+    assert_eq!(changes.len(), 5);
+    assert_eq!(opened, 1, "views opened for one listing");
 }

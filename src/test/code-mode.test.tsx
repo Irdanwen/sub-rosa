@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 import { CodeModeControls, NewChatCodeModeToggle } from "../components/agent/CodeModeControls";
-import { withModeContext } from "../components/agent/ComposerModes";
+import { ComposerModes, withModeContext } from "../components/agent/ComposerModes";
 import { CodeReviewPanel } from "../components/agent/CodeReviewPanel";
 import { forgetSessionWorkingDir } from "../lib/agent-session-working-dir";
 import {
@@ -224,6 +224,37 @@ describe("a new chat", () => {
     const code = await screen.findByRole("button", { name: "Code" });
     expect(code.getAttribute("aria-pressed")).toBe("false");
     expect(code.getAttribute("title")).toBe("The folder is too large.");
+  });
+});
+
+describe("a slow first step", () => {
+  it("says the timeline is being prepared after a moment, and stops saying it", async () => {
+    vi.useFakeTimers();
+    try {
+      setCodeModeDraft(FOLDER);
+      let finish: (value: CodeReviewStatus) => void = () => undefined;
+      const fallback = mocks.invoke.getMockImplementation();
+      mocks.invoke.mockImplementation((command: string, args?: unknown) => {
+        if (command === "code_review_start") {
+          return new Promise<CodeReviewStatus>((resolve) => {
+            finish = resolve;
+          });
+        }
+        return fallback?.(command, args);
+      });
+      render(<ComposerModes draft="" />);
+      const started = adoptCodeModeDraft("s6", FOLDER);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(screen.queryByText("Preparing the timeline for this folder")).toBeNull();
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(screen.getByRole("status").textContent).toBe("Preparing the timeline for this folder");
+      finish(ON);
+      await started;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.queryByText("Preparing the timeline for this folder")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

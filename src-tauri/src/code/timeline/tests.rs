@@ -129,7 +129,8 @@ fn a_repository_is_never_written_and_never_lends_its_objects() {
         .unwrap()
         .path()
         .join("git/objects");
-    assert!(shadow_objects.join(&blob[..2]).join(&blob[2..]).exists());
+    // (In the pack the first snapshot copied from the commit.)
+    assert!(store.has_object_for_test(&blob));
     assert!(!shadow_objects.join("info/alternates").exists());
 
     write(folder, "lib.rs", b"pub fn a() {}\npub fn b() {}\n");
@@ -1611,4 +1612,84 @@ fn an_orphan_index_lock_of_the_store_is_cleared_and_a_slow_first_snapshot_says_s
     let tree = store.snapshot().expect("the orphan lock was cleared");
     assert!(store.file_at(&tree, "f0.txt").unwrap().is_some());
     assert!(!store.dir().join("index.lock").exists());
+}
+
+/// A first snapshot of a folder in a repository starts from the commit's
+/// objects: packed in a view and written once into a kept pack of the
+/// store, so `add` writes only what differs from the commit (here the new
+/// file), and the person's repository is left as it was.
+#[test]
+fn a_first_snapshot_starts_from_the_commits_objects() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "kept.txt", b"in the commit\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "start"]).is_some());
+    write(folder, "new.txt", b"not in the commit\n");
+    let committed = git(folder, &["rev-parse", "HEAD:kept.txt"]).unwrap();
+    let objects_before = git(folder, &["count-objects", "-v"]).unwrap();
+    let store = Store::open(&bench.root, folder).unwrap();
+    let tree = store.snapshot().unwrap();
+    let store_objects = store.dir().join("git/objects");
+    // The commit's blob came in the pack, not written loose by `add`.
+    assert!(
+        !store_objects
+            .join(&committed[..2])
+            .join(&committed[2..])
+            .exists(),
+        "add wrote the commit's blob again"
+    );
+    let packs: Vec<_> = std::fs::read_dir(store_objects.join("pack"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".keep"))
+        .collect();
+    assert_eq!(packs.len(), 1, "one kept pack");
+    assert_eq!(
+        store.file_at(&tree, "kept.txt").unwrap().as_deref(),
+        Some(&b"in the commit\n"[..])
+    );
+    assert_eq!(
+        store.file_at(&tree, "new.txt").unwrap().as_deref(),
+        Some(&b"not in the commit\n"[..])
+    );
+    assert_eq!(
+        git(folder, &["count-objects", "-v"]).unwrap(),
+        objects_before
+    );
+}
+
+/// The rebuilt folders stay out in a repository too, except the one folder
+/// that holds a tracked file: `tools/build/` (tracked script) is followed,
+/// new files in it included, while `web/build/` (never tracked, not
+/// ignored) stays out.
+#[test]
+fn only_the_tracked_rebuilt_folder_is_followed() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "tools/build/script.sh", b"echo build\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "start"]).is_some());
+    write(folder, "tools/build/new.txt", b"new beside the script\n");
+    write(folder, "web/build/out.js", b"generated\n");
+    let store = Store::open(&bench.root, folder).unwrap();
+    let tree = store.snapshot().unwrap();
+    assert!(store
+        .file_at(&tree, "tools/build/script.sh")
+        .unwrap()
+        .is_some());
+    assert!(store
+        .file_at(&tree, "tools/build/new.txt")
+        .unwrap()
+        .is_some());
+    assert!(
+        store.file_at(&tree, "web/build/out.js").unwrap().is_none(),
+        "an untracked rebuilt folder was followed"
+    );
 }

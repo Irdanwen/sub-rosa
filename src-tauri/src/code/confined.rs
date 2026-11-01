@@ -547,6 +547,8 @@ mod unix {
                 let Ok(part) = CString::new(leaf.as_bytes()) else {
                     continue;
                 };
+                // Gone since the listing (an automatic `gc` of the
+                // repository): skipped, like any entry that is no file.
                 if kind_at(&self.fd, &part)? != Kind::File {
                     continue;
                 }
@@ -563,7 +565,9 @@ mod unix {
                 };
                 if done != 0 {
                     let error = last_error();
-                    if error.raw_os_error() == Some(libc::EEXIST) {
+                    // Already there, or gone between the check and the
+                    // link (a `gc` repacking loose objects): skipped.
+                    if matches!(error.raw_os_error(), Some(libc::EEXIST | libc::ENOENT)) {
                         continue;
                     }
                     return Err(error);
@@ -902,7 +906,11 @@ mod portable {
                 }
                 match std::fs::hard_link(entry.path(), into.join(&leaf)) {
                     Ok(()) => linked += 1,
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound
+                        ) => {}
                     Err(error) => return Err(error),
                 }
             }

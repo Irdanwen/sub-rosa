@@ -23,8 +23,6 @@ pub mod event;
 pub mod hermes_adapter;
 
 #[cfg(desktop)]
-pub mod attributes;
-#[cfg(desktop)]
 pub mod cli;
 #[cfg(desktop)]
 pub mod commands;

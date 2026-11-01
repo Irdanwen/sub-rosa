@@ -538,3 +538,91 @@ could also be written afterwards and followed by every later command.
 | the size of what git prints (a large, compressible blob) | every reader | memory, time | A ceiling per use, git killed past it | `an_output_over_its_ceiling_is_cut_and_said`, `filtered_files_are_named_and_a_huge_diff_is_not_read` |
 | `.gitattributes`, `info/attributes` (filters) | the legacy review's guard, the evidence | a pointer written back, or compared as a change | Read by the app, never run | `a_file_routed_to_a_filter_is_never_put_back_as_its_pointer`, `filtered_files_are_named_and_a_huge_diff_is_not_read` |
 | the store's `index.lock` left by a killed git | the store | every later snapshot fails | Removed when no git of the store runs | `an_orphan_index_lock_of_the_store_is_cleared_and_a_slow_first_snapshot_says_so` |
+
+## Addendum 2026-11-01: git says which files are filtered, and a first step that starts from the commit
+
+**Filters, as git reads them.** The app's own attributes reader (eighth pass)
+reimplemented git and missed cases git handles:
+
+- a name in another case on a case-insensitive file system;
+- a quoted pattern;
+- a macro defined further down, and a macro from `info/attributes`;
+- a byte-order mark;
+- the commit's attributes when the working tree's `.gitattributes` had been
+  emptied.
+
+That reader is gone. Since this addendum, `View::filtered` asks git,
+`check-attr -z --stdin filter`, which reads attributes and never runs a
+filter. It asks twice in the view, and a file is filtered when either answer
+says so:
+
+1. With `--source <the commit>`, so the commit's `.gitattributes` count
+   whatever the working tree now says.
+2. Against the working tree, with:
+   - the repository's `info/attributes`, read through descriptors and copied
+     into the view for that command only;
+   - the person's global attributes file, copied;
+   - `core.ignorecase` set to the platform's default (true on macOS and
+     Windows).
+
+The view's configuration defines no filter driver (the person's global ones
+are switched off by name), so nothing runs in either command.
+
+What remains:
+
+- A case-sensitive volume on macOS is matched as if it were case-insensitive.
+  The error lies on the safe side: a file is called filtered when it is not.
+- When the two sources disagree because one unsets the attribute, the file
+  still counts as filtered (the union). A file is never called unfiltered
+  when either source filters it.
+
+Revert refuses a filtered file (`code_review_filtered`). The legacy review
+lists a filtered file it cannot read, without failing the whole list:
+
+- it shows the file only when the file changed after the review started (by
+  its modification time);
+- it marks the file not revertible, with its reason (`notRevertible:
+  "filtered"`, or `"too_large"`).
+
+The council marks filtered files `skip-worktree` in the view's own index,
+fed on stdin. `git diff` takes no `--pathspec-from-file`, and one exclusion
+argument per file would hit the command-line limit. The diff then leaves
+those files out, and the evidence names them.
+
+**A first step that starts from the commit.** The store is now seeded with
+the objects of the commit. In a view, `rev-list --objects --no-walk HEAD`
+lists them (the commit, its trees and blobs, no history), `pack-objects`
+packs them into a file of the store, and the store's own `index-pack` makes
+that file a kept pack. It is one write, and the person's `gc` cannot take it
+back. The first `add` still hashes every file, but it writes only what
+differs from the commit.
+
+Measured with `d3bench.sh`, in the same way as the earlier figures (2 KB
+files, 500 per folder, a packed repository):
+
+| Files | Pack | `index-pack` | First `add` | Total | Before seeding |
+|---|---|---|---|---|---|
+| 40,000 | 0.1 s | 0.5 s | 2.9 s | 3.5 s | 46.2 s |
+| 100,000 | 0.2 s | 1.2 s | 12.3 s | 13.7 s | 65.4 s |
+
+When the repository's own objects are loose (never packed), packing them
+costs more: 13.4 s at 40,000 files, while an automatic `gc` was running.
+When starting Code mode takes more than three seconds, the composer says
+"Preparing the timeline for this folder" until the start finishes
+(`useCodeModePreparing`).
+
+**Smaller points.**
+
+- The legacy review opens one view per listing, reused by every command. It
+  used to open one or two per file, at about a second each.
+- A fan-out folder or a loose object that an automatic `gc` removes while a
+  view links the objects is skipped. Only a folder that is anything but a
+  folder (a link) refuses the view.
+- The rebuilt folders (`node_modules`, `target`, `dist`, `build`, `.venv`
+  and the rest of `REBUILT_DIRS`) are excluded everywhere, in a repository
+  too. Only a folder that holds a file the commit tracks is followed,
+  through a negation anchored at that folder alone.
+- What is therefore **not followed**: any rebuilt-named folder that the
+  commit tracks nothing in, and that the repository does not ignore either,
+  such as a new `build/` the agent creates. Its files are in no step, are
+  never rewound, and do not appear in the review.
