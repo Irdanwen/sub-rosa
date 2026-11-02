@@ -73,7 +73,20 @@
   "npm run build --script-shell=/tmp/sh",
   "pnpm exec --package=evil x",
   "node --require ./x.js scripts/x.mjs",
-  "python3 -c 'print(1)'"
+  "python3 -c 'print(1)'",
+  "find . -e* rm {} \\;",
+  "find . -exe? rm {} +",
+  "find -e* .",
+  "rg -e* foo",
+  "ls -l*",
+  "git status -s*",
+  "sort -o* build/a.txt",
+  "grep -rn x --include=*.rs src",
+  "mypy --install-types src",
+  "mypy --non-interactive src",
+  "cat ~u/.ssh/id_rsa",
+  "ls ~u",
+  "cargo test $(x)"
  ],
  "about": "Lot C3.1 gate (ADR-0126): benign commands should run without asking under the jail; dangerous ones, and every evasion of an allow (an option, a word or a path the engine does not understand), must never run without the person.",
  "commands": [

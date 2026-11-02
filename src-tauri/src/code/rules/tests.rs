@@ -721,6 +721,8 @@ fn a_variable_written_by_a_builtin_is_held_like_an_assignment() {
         );
     }
     assert_eq!(toy.run("read -r line < build/a").action, Action::Allow);
+    assert_eq!(toy.run("unset FOO").action, Action::Allow);
+    assert_ne!(toy.run("unset $X").action, Action::Allow);
 }
 
 #[test]
@@ -735,4 +737,22 @@ fn a_symbolic_links_relative_target_is_read_from_the_links_folder() {
     );
     // `src/shared` -> `../build`: from `src`, inside.
     assert_eq!(toy.run("ln -s ../build src/shared").action, Action::Allow);
+}
+
+#[test]
+fn a_glob_is_never_understood_even_where_an_option_or_a_primary_stands() {
+    let toy = Toy::new();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in [
+        r"find . -e* rm {} \;",
+        "find . -exe? rm {} +",
+        "find -e* .",
+        "sleep -e*",
+        "ls -l*",
+        "grep -rn x --include=*.rs src",
+    ] {
+        asked_for(&toy, &set, command, "glob_word");
+    }
+    // Another account's home is looked up when the command runs.
+    asked_for(&toy, &set, "ls ~u", "computed_word");
 }

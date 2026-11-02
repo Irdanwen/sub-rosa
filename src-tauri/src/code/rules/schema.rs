@@ -748,7 +748,7 @@ pub const SCHEMAS: &[Schema] = &[
     operands("sleep"),
     operands("exit"),
     operands("return"),
-    s("xxd", "bEipsuCcrl0123456789", "glos", &[], &["-r"]),
+    s("xxd", "bEipsuCcl0123456789", "glos", &[], &["-r"]),
     s(
         "md5sum",
         "bctwz",
@@ -807,7 +807,7 @@ pub const SCHEMAS: &[Schema] = &[
     ),
     s(
         "rg",
-        "abcFhHiIlnNopqsSuUvVwx0z.",
+        "abcFhHiIlnNopqsSuUvVwx0.",
         "ABCefgtTmMjEdr",
         &[
             "hidden",
@@ -893,7 +893,7 @@ pub const SCHEMAS: &[Schema] = &[
     ),
     s(
         "ag",
-        "aAcfhHiklLnoQrsSuUvwz0",
+        "aAchHiklLnoQrsSuUvw0",
         "ABCGgm",
         &[
             "hidden",
@@ -1085,7 +1085,7 @@ pub const SCHEMAS: &[Schema] = &[
     s(
         "git diff",
         "pusRabwWzMCBDl0123456789",
-        "UO",
+        "U",
         DIFF_LONG,
         GIT_DIFF_DANGER,
     ),
@@ -1429,9 +1429,9 @@ pub const SCHEMAS: &[Schema] = &[
     ),
     s(
         "git help",
-        "aigmw",
+        "ag",
         "",
-        &["all", "guides", "info", "man", "web"],
+        &["all", "guides"],
         &["-w", "--web", "-m", "--man", "-i", "--info"],
     ),
     // --- Version control, writing (under the jail) --------------------------
@@ -1875,8 +1875,6 @@ pub const SCHEMAS: &[Schema] = &[
             "disallow-untyped-defs",
             "warn-unused-ignores",
             "no-error-summary",
-            "install-types",
-            "non-interactive",
             "explicit-package-bases",
             "namespace-packages",
             "cache-dir=",
@@ -2357,10 +2355,10 @@ fn free_words(words: &[Word], floors: &mut Vec<Floor>) {
     for word in words {
         match word {
             Word::Dyn(_) => floors.push(Floor::new("computed_word", word.shown())),
-            Word::Glob(text) if !text.starts_with('-') => {
-                floors.push(Floor::new("glob_word", text.clone()));
-            }
-            _ => {}
+            // A glob is never understood, an option-looking one included
+            // (`-e*` may expand to `-exec`).
+            Word::Glob(text) => floors.push(Floor::new("glob_word", text.clone())),
+            Word::Lit(_) => {}
         }
     }
 }
@@ -2378,6 +2376,11 @@ fn long_option<'a>(schema: &'a Schema, name: &str, dash: &str) -> Result<&'a str
         .filter(|entry| dash == "-" || !entry.starts_with('-'))
         .filter(|entry| dash != "-" || entry.len() > 1 || schema.mode == Mode::SingleDash)
         .collect();
+    // A dangerous option first, by its name or by an abbreviation of it:
+    // the harmless list never overrides the dangerous one.
+    if danger_names.iter().any(|danger| danger.starts_with(name)) {
+        return Err(Floor::new("option_danger", shown));
+    }
     if let Some(entry) = schema.long.iter().find(|entry| bare(entry) == name) {
         return Ok(entry);
     }
@@ -2387,11 +2390,6 @@ fn long_option<'a>(schema: &'a Schema, name: &str, dash: &str) -> Result<&'a str
         .copied()
         .filter(|entry| bare(entry).starts_with(name))
         .collect();
-    // A dangerous option, by its name or by an abbreviation of it (an exact
-    // harmless name, found above, wins as getopt_long has it).
-    if danger_names.iter().any(|danger| danger.starts_with(name)) {
-        return Err(Floor::new("option_danger", shown));
-    }
     match safe.as_slice() {
         // An abbreviation of one option only, as getopt_long reads it (Go's
         // flags take no abbreviation).
@@ -2411,11 +2409,11 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
                 floors.push(Floor::new("computed_word", word.shown()));
                 continue;
             }
-            Word::Glob(text) if !text.starts_with('-') || operands_only => {
+            Word::Glob(text) => {
                 floors.push(Floor::new("glob_word", text.clone()));
                 continue;
             }
-            Word::Glob(text) | Word::Lit(text) => text.as_str(),
+            Word::Lit(text) => text.as_str(),
         };
         if operands_only || text == "-" || !text.starts_with('-') {
             if schema.mode == Mode::Program && !operands_only {
@@ -2496,6 +2494,10 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
 }
 
 fn find(words: &[Word], floors: &mut Vec<Floor>) {
+    // A computed word or a glob anywhere in `find`'s words: a starting
+    // point no one resolved, or a primary it may become (`-e*` is `-exec`
+    // once the disk has a file named so).
+    free_words(words, floors);
     let mut i = 0;
     // The starting points.
     while let Some(word) = words.get(i) {
@@ -2503,19 +2505,11 @@ fn find(words: &[Word], floors: &mut Vec<Floor>) {
         if text.starts_with('-') || text == "(" || text == "!" {
             break;
         }
-        if matches!(word, Word::Dyn(_)) {
-            floors.push(Floor::new("computed_word", text));
-        }
         i += 1;
     }
     while let Some(word) = words.get(i) {
         i += 1;
-        let Some(text) = word.lit() else {
-            if !matches!(word, Word::Glob(_)) {
-                floors.push(Floor::new("computed_word", word.shown()));
-            }
-            continue;
-        };
+        let Some(text) = word.lit() else { continue };
         if FIND_DANGER.contains(&text) {
             floors.push(Floor::new("option_danger", text));
             if text.starts_with("-exec") || text.starts_with("-ok") {
@@ -2529,14 +2523,7 @@ fn find(words: &[Word], floors: &mut Vec<Floor>) {
             continue;
         }
         match FIND_PRIMARIES.iter().find(|(name, _)| *name == text) {
-            Some((_, takes)) => {
-                for _ in 0..*takes {
-                    if let Some(Word::Dyn(_)) = words.get(i) {
-                        floors.push(Floor::new("computed_word", words[i].shown()));
-                    }
-                    i += 1;
-                }
-            }
+            Some((_, takes)) => i += takes,
             None => floors.push(Floor::new("option_unknown", text)),
         }
     }
@@ -2549,7 +2536,14 @@ pub fn options_in_pattern(words: &[Word], pattern: &str) -> Option<String> {
     let written: Vec<&str> = pattern.split(' ').collect();
     let mut after_dashes = false;
     for word in words.iter().skip(1) {
-        let Some(text) = word.lit() else { continue };
+        let Some(text) = word.lit() else {
+            // A computed word or a glob where options are read is an
+            // option the rule does not list.
+            if after_dashes {
+                continue;
+            }
+            return Some(word.shown().to_string());
+        };
         if text == "--" {
             after_dashes = true;
             continue;
@@ -2559,4 +2553,73 @@ pub fn options_in_pattern(words: &[Word], pattern: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dangerous list is read before the harmless one: a name in both
+    /// is dangerous.
+    #[test]
+    fn the_dangerous_list_is_read_first() {
+        let schema = Schema {
+            command: "tool",
+            flags: "",
+            valued: "",
+            long: &["install-types", "pre"],
+            danger: &["--install-types", "--pre-glob"],
+            mode: Mode::Standard,
+        };
+        assert!(long_option(&schema, "install-types", "--").is_err());
+        // `--pre` abbreviates `--pre-glob` as much as it names `pre`.
+        assert!(long_option(&schema, "pre", "--").is_err());
+    }
+
+    /// No option is both harmless and dangerous for one command: the
+    /// engine reads the dangerous list first, and a name in both would
+    /// say the schema was written carelessly.
+    #[test]
+    fn no_option_is_both_harmless_and_dangerous() {
+        let mut both = Vec::new();
+        for schema in SCHEMAS {
+            for danger in schema.danger {
+                if danger.ends_with('<') {
+                    // `-e<`: only the attached form of a valued option.
+                    continue;
+                }
+                let long = danger.strip_prefix("--").or_else(|| {
+                    (schema.mode == Mode::SingleDash).then(|| danger.trim_start_matches('-'))
+                });
+                match long {
+                    Some(name) => {
+                        if schema
+                            .long
+                            .iter()
+                            .any(|entry| entry.trim_end_matches(['=', '?']) == name)
+                        {
+                            both.push(format!("{}: {danger}", schema.command));
+                        }
+                    }
+                    None => {
+                        let short = danger.trim_start_matches(['-', '+']);
+                        let mut chars = short.chars();
+                        if let (Some(c), None) = (chars.next(), chars.next()) {
+                            if schema.flags.contains(c) || schema.valued.contains(c) {
+                                both.push(format!("{}: {danger}", schema.command));
+                            }
+                        } else if schema.long.contains(danger) {
+                            both.push(format!("{}: {danger}", schema.command));
+                        }
+                    }
+                }
+            }
+        }
+        for danger in FIND_DANGER {
+            if FIND_PRIMARIES.iter().any(|(name, _)| name == danger) {
+                both.push(format!("find: {danger}"));
+            }
+        }
+        assert!(both.is_empty(), "harmless and dangerous at once: {both:#?}");
+    }
 }

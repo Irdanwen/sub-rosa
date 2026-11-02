@@ -282,7 +282,8 @@ there is no jail; the rules are the only layer, so there they fail closed
 everywhere: a file tool whose decision cannot be had asks too (on macOS
 it goes on, the jail and the edit veto behind it).
 
-**Tests.** The corpus gains an evasion section (73 commands from the seven
+**Tests.** The corpus gains an evasion section (73 commands, 86 after the
+second pass from the seven
 findings, all expected asked or refused, never allowed, with and without
 the jail): none is allowed. A property test rewrites every example of
 every default allow with an option no schema lists, a computed word, a
@@ -290,15 +291,29 @@ substitution, a glob and a brace expansion where the command reads its
 options (over 500 commands): none is allowed. Each correction has its
 named test and a mutation proof.
 
-**Cost, measured.** Under the jail, 11 of the 169 benign commands now ask
-(6.5 %, from 1.8 %), every one because of a floor this review set: a glob
-path (`ls src/*.rs`, `wc -l src/*.rs`, a `for` over a glob), what `xargs`
-reads (three), `find -exec grep` (one), `sed -i` (two), a computed word in
-`echo` (two). None comes from a missing schema (the gate test fails on
+**Second pass of the review (same day).** Three more of the same family:
+a glob in `find`'s words passed (`-e*` may expand to `-exec` once the
+disk holds such a file), a glob starting with `-` was read as an option
+and a non-literal word was skipped when matching a person's options, and
+`mypy --install-types` stood in both lists because the harmless list was
+read first. Now **the dangerous list is read before the harmless one,
+everywhere**, a test fails if any command of the schema lists a name in
+both, every glob and every non-literal word is a floor wherever options
+or primaries are read (`~user` is non-literal too), and `unset` is judged
+like any command. A second property test takes every command of the
+schema, puts a non-literal word (`-e*`, `*`, `$x`, `$(x)`, `{a,b}`,
+`~u`, `-exe?`) at each position it reads, with a person's rule allowing
+everything: none is allowed. The evasion section has 86 commands.
+
+**Cost, measured.** Under the jail, 12 of the 169 benign commands now ask
+(7.1 %, from 1.8 %), every one because of a floor this review set: a glob
+(`ls src/*.rs`, `wc -l src/*.rs`, a `for` over a glob,
+`grep --include=*.rs` unquoted), what `xargs` reads (three),
+`find -exec grep` (one), `sed -i` (two), a computed word in `echo` (two). None comes from a missing schema (the gate test fails on
 any such ask). **The P3 gate as first written (under 5 %) is therefore not
 met, by design of this addendum**; the test now holds the asks that no
 floor of the review explains under 5 % (0 measured) and the total under a
-ratchet of 11. What would bring it down without weakening the rule, left
+ratchet of 12. What would bring it down without weakening the rule, left
 to the coordinator: expanding a glob on disk at decision time and judging
 each match (a resolved path), a schema that marks `echo`'s words as text,
 `sed -i` with an explicit suffix form only.

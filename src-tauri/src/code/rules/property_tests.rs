@@ -97,3 +97,66 @@ fn an_allow_never_decides_what_it_does_not_understand() {
         "allowed without being understood: {allowed:#?}"
     );
 }
+
+/// Words only known when the command runs, in every form the review named.
+const NOT_LITERAL: &[&str] = &["-e*", "*", "$x", "$(x)", "{a,b}", "~u", "-exe?"];
+
+/// For every command a schema describes, a word that is not literal, at
+/// any position the command reads (not after a program, whose words are
+/// its own), is never allowed, even by a person who allows everything.
+#[test]
+fn no_command_of_the_schema_allows_a_word_it_does_not_know() {
+    use super::schema::{Mode, SCHEMAS};
+    use super::Written;
+    let toy = Toy::new();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("code-rules.json");
+    let everything = Written {
+        tool: "*".into(),
+        pattern: "*".into(),
+        action: "allow".into(),
+        sandboxed: false,
+        matches: Vec::new(),
+        not_match: Vec::new(),
+        justification: None,
+    };
+    std::fs::write(
+        &file,
+        serde_json::json!({ "rules": [everything] }).to_string(),
+    )
+    .unwrap();
+    let set = RuleSet::assemble(Some(&file), Some(&toy.root));
+    let mut allowed = Vec::new();
+    let mut tried = 0usize;
+    for schema in SCHEMAS {
+        for stranger in NOT_LITERAL {
+            let command = schema.command;
+            let variants = match schema.mode {
+                Mode::Program => vec![format!("{command} {stranger} x")],
+                Mode::Find => vec![
+                    format!("{command} {stranger}"),
+                    format!("{command} . {stranger}"),
+                    format!("{command} . -name x {stranger}"),
+                ],
+                _ => vec![
+                    format!("{command} {stranger} x"),
+                    format!("{command} x {stranger}"),
+                ],
+            };
+            for variant in variants {
+                tried += 1;
+                for sandboxed in [true, false] {
+                    if toy.run_with(&set, &variant, sandboxed).action == Action::Allow {
+                        allowed.push(variant.clone());
+                    }
+                }
+            }
+        }
+    }
+    assert!(tried > 1000, "only {tried} commands generated");
+    allowed.dedup();
+    assert!(
+        allowed.is_empty(),
+        "allowed with a word no one knows: {allowed:#?}"
+    );
+}

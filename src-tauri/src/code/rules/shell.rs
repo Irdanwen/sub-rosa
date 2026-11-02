@@ -510,6 +510,19 @@ impl<'s> Walk<'s> {
                 }
                 self.assignments(&assignments);
             }
+            // `unset NAME...`: a command like any other, judged by its words.
+            "unset_command" => {
+                let words: Vec<Word> = Self::named_children(node)
+                    .into_iter()
+                    .map(|child| {
+                        self.harvest(child);
+                        self.word(child)
+                    })
+                    .collect();
+                let mut all = vec![Word::Lit("unset".to_string())];
+                all.extend(words);
+                self.run(all, Vec::new(), Vec::new());
+            }
             "function_definition" => {
                 self.push_floor_sub(Floor::new("function", ""));
             }
@@ -710,6 +723,11 @@ impl<'s> Walk<'s> {
                 if has_wildcard(text) {
                     return Word::Glob(unescape(text));
                 }
+                // `~user`: another account's home, looked up when the
+                // command runs.
+                if text.starts_with('~') && text != "~" && !text.starts_with("~/") {
+                    return Word::unknown(text);
+                }
                 Word::Lit(unescape(text))
             }
             "number" if Self::named_children(node).is_empty() => Word::Lit(text.to_string()),
@@ -755,7 +773,7 @@ impl<'s> Walk<'s> {
                 slash: false,
                 anchor: matches!(text, "$(pwd)" | "`pwd`").then(|| ".".to_string()),
             }),
-            "regex" => Word::Lit(text.to_string()),
+            "regex" | "variable_name" => Word::Lit(text.to_string()),
             "extglob_pattern" => Word::Glob(text.to_string()),
             _ => Word::unknown(text),
         }
@@ -1270,6 +1288,18 @@ impl<'s> Walk<'s> {
             });
             i += 1;
         }
+        // A glob that looks like a primary may become one (`-e*` is
+        // `-exec` once the disk has such a file): never resolved.
+        for word in &words {
+            if let Word::Glob(text) = word {
+                if text.starts_with('-') {
+                    paths.push(PathUse {
+                        word: word.clone(),
+                        write: false,
+                    });
+                }
+            }
+        }
         let mut inner_commands = Vec::new();
         while i < words.len() {
             let text = words[i].lit().unwrap_or_default();
@@ -1690,10 +1720,8 @@ fn variable_targets(name: &str, words: &[Word]) -> Vec<Floor> {
                 if c == 'a' && name == "read" || c == 'v' && name == "printf" {
                     match value {
                         Some(word) => targets.push(word),
-                        None if !attached.is_empty() => {
-                            if dangerous_variable(attached) {
-                                floors.push(Floor::new("env_var", attached));
-                            }
+                        None if !attached.is_empty() && dangerous_variable(attached) => {
+                            floors.push(Floor::new("env_var", attached));
                         }
                         None => {}
                     }

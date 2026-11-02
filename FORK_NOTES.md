@@ -3972,8 +3972,8 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   dangereuses nommées, mots calculés, jokers et entrée de xargs en
   plancher) ; `paths.rs` résout les liens composant par composant avant
   `..` ; une commande sans schéma n'est comprise que si la règle de la
-  personne écrit ses options. Section « evasions » du corpus (73) et test
-  de propriété. Sous Windows, échec fermé aussi pour les outils de fichiers.
+  personne écrit ses options. Section « evasions » du corpus (86) et deux
+  tests de propriété ; la liste dangereuse est lue avant la liste sûre. Sous Windows, échec fermé aussi pour les outils de fichiers.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
