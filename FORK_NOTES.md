@@ -3966,6 +3966,14 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   (300 commandes) dans `code::rules::corpus_tests` ; générateur gardé hors
   dépôt (`.worktrees/_pilot/rules/make_corpus.py`).
 - Pas de migration : le numéro 084 réservé reste inutilisé.
+- **Revue de sécurité (2026-11-02, addendum d'ADR-0126)** : un « autoriser »
+  ne décide que ce que le moteur comprend entièrement. `rules/schema.rs`
+  (options sans danger par commande, abréviations getopt_long, options
+  dangereuses nommées, mots calculés, jokers et entrée de xargs en
+  plancher) ; `paths.rs` résout les liens composant par composant avant
+  `..` ; une commande sans schéma n'est comprise que si la règle de la
+  personne écrit ses options. Section « evasions » du corpus (73) et test
+  de propriété. Sous Windows, échec fermé aussi pour les outils de fichiers.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

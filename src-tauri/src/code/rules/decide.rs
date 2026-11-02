@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::paths::{place, Place};
 use super::shell::{self, Sub, Word};
-use super::{arity, Action, RuleSet, Source};
+use super::{arity, schema, Action, RuleSet, Source};
 
 /// Where the call runs.
 #[derive(Clone, Debug)]
@@ -277,7 +277,7 @@ fn judge_path(
         }
         Place::Outside(shown) => {
             let subject = shown.to_string_lossy().into_owned();
-            let real = super::paths::real(&super::paths::absolute(raw, cwd, &ctx.home));
+            let real = super::paths::resolve(raw, cwd, &ctx.home);
             verdict.rule(set, ctx.sandboxed, "external_directory", &subject, || {
                 folder_pattern(&subject, &real)
             });
@@ -293,9 +293,41 @@ fn judge_sub(set: &RuleSet, ctx: &Context, sub: &Sub) -> Verdict {
     if !sub.words.is_empty() {
         let subject = sub.subject();
         let (words, literal) = sub.literal_words();
-        verdict.rule(set, ctx.sandboxed, "terminal", &subject, || {
-            arity::proposal(&words, &literal)
-        });
+        // An allow decides only a command understood in full: its schema's
+        // floors (a computed word, a glob, a dangerous or unknown option)
+        // hold whatever the rules say.
+        let (understanding, described) = schema::check(&sub.words);
+        for floor in understanding {
+            verdict.floor(floor.code, floor.detail);
+        }
+        // The command's own words, up to its arity, are literal: a computed
+        // word anywhere is already a floor of `schema::check`.
+        let propose = || {
+            if described {
+                arity::proposal(&words, &literal)
+            } else {
+                schemaless_proposal(&sub.words, &words, &literal)
+            }
+        };
+        match set.last_match("terminal", &subject, ctx.sandboxed) {
+            // A command no schema describes: its options must be written in
+            // the rule that allows it.
+            Some(rule) if rule.action == Action::Allow && !described => {
+                if let Some(option) = schema::options_in_pattern(&sub.words, &rule.pattern) {
+                    verdict.propose("terminal", propose(), &subject);
+                    verdict.raise(
+                        Action::Ask,
+                        Reason {
+                            code: "option_not_in_rule",
+                            detail: option,
+                            rule: Some(rule.shown()),
+                            source: Some(rule.source),
+                        },
+                    );
+                }
+            }
+            _ => verdict.rule(set, ctx.sandboxed, "terminal", &subject, propose),
+        }
         // A command run from a folder out of the project.
         if let Some(cwd) = &sub.cwd {
             if let Place::Outside(_) =
@@ -322,6 +354,8 @@ fn judge_sub(set: &RuleSet, ctx: &Context, sub: &Sub) -> Verdict {
                 sub.cwd.as_deref(),
                 path.write || sub.writes,
             ),
+            // A glob is never a resolved path.
+            Word::Glob(text) => verdict.floor("unresolved_path", text.clone()),
             Word::Dyn(dynamic) => match &dynamic.anchor {
                 Some(anchor) => judge_path(
                     &mut verdict,
@@ -336,6 +370,31 @@ fn judge_sub(set: &RuleSet, ctx: &Context, sub: &Sub) -> Verdict {
         }
     }
     verdict
+}
+
+/// What "always" proposes for a command no schema describes: its name and
+/// the options it starts with, then ` *` (`curl -s *`), so the kept rule
+/// spells every option it lets through; the exact command when an option
+/// comes after an operand, or a word is computed.
+fn schemaless_proposal(sub: &[Word], words: &[String], literal: &[bool]) -> String {
+    let options: Vec<&String> = words
+        .iter()
+        .skip(1)
+        .take_while(|word| word.starts_with('-') && *word != "--")
+        .collect();
+    if options.is_empty() {
+        return arity::proposal(words, literal);
+    }
+    let rest = &words[1 + options.len()..];
+    let later_option = rest.iter().any(|word| word.starts_with('-'));
+    if later_option || literal.iter().any(|known| !known) || sub.is_empty() {
+        return arity::escape(&words.join(" "));
+    }
+    let head: Vec<String> = std::iter::once(&words[0])
+        .chain(options)
+        .map(|word| arity::escape(word))
+        .collect();
+    format!("{} *", head.join(" "))
 }
 
 fn key(text: &str) -> String {

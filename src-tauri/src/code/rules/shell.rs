@@ -35,6 +35,11 @@ pub enum Word {
     /// Computed when the command runs (a variable, a substitution, a brace
     /// or arithmetic expansion).
     Dyn(Dynamic),
+    /// Written with a wildcard the shell expands (`*.rs`, `src/?`): what it
+    /// names is only known when the command runs, so it is never a
+    /// resolved path, and one that starts with the wildcard may even
+    /// become an option.
+    Glob(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,14 +58,14 @@ impl Word {
     pub fn lit(&self) -> Option<&str> {
         match self {
             Self::Lit(text) => Some(text),
-            Self::Dyn(_) => None,
+            Self::Dyn(_) | Self::Glob(_) => None,
         }
     }
 
     #[must_use]
     pub fn shown(&self) -> &str {
         match self {
-            Self::Lit(text) => text,
+            Self::Lit(text) | Self::Glob(text) => text,
             Self::Dyn(dynamic) => &dynamic.source,
         }
     }
@@ -83,7 +88,7 @@ pub struct Floor {
 }
 
 impl Floor {
-    fn new(code: &'static str, detail: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, detail: impl Into<String>) -> Self {
         Self {
             code,
             detail: detail.into(),
@@ -234,7 +239,34 @@ const WRITERS: &[&str] = &[
 /// Commands that never read their words as paths.
 const NO_PATHS: &[&str] = &[
     "echo", "printf", "true", "false", "test", "[", "sleep", "seq", "expr", "exit", "return",
-    "kill", "date", "which", "type", "command", "git",
+    "kill", "date", "which", "type", "command",
+];
+
+/// Git's subcommands that change nothing under `.git` or in the folder.
+const GIT_READING: &[&str] = &[
+    "status",
+    "diff",
+    "log",
+    "show",
+    "rev-parse",
+    "ls-files",
+    "ls-tree",
+    "blame",
+    "describe",
+    "grep",
+    "shortlog",
+    "reflog",
+    "cat-file",
+    "merge-base",
+    "name-rev",
+    "for-each-ref",
+    "check-ignore",
+    "count-objects",
+    "rev-list",
+    "diff-tree",
+    "help",
+    "--version",
+    "version",
 ];
 
 /// Shells whose `-c` script is read as bash.
@@ -303,6 +335,19 @@ fn dangerous_variable(name: &str) -> bool {
         "RUSTC",
         "CARGO_BUILD_RUSTC_WRAPPER",
         "CARGO_HOME",
+        "CDPATH",
+        "GLOBIGNORE",
+        "EXECIGNORE",
+        "PS0",
+        "PS1",
+        "PS2",
+        "PS3",
+        "BASH_XTRACEFD",
+        "BASH_LOADABLES_PATH",
+        "BASH_COMPAT",
+        "INPUTRC",
+        "HISTFILE",
+        "TERMINFO",
     ];
     const PREFIXES: &[&str] = &[
         "LD_",
@@ -440,14 +485,28 @@ impl<'s> Walk<'s> {
                 self.assignments(&children);
             }
             "declaration_command" => {
-                let assignments: Vec<Node> = Self::named_children(node)
-                    .into_iter()
-                    .filter(|child| child.kind() == "variable_assignment")
-                    .collect();
+                let mut floors = Vec::new();
+                let mut assignments = Vec::new();
                 for child in Self::named_children(node) {
-                    if child.kind() != "variable_assignment" {
-                        self.harvest(child);
+                    match child.kind() {
+                        "variable_assignment" => assignments.push(child),
+                        "variable_name" => {}
+                        "word" => {
+                            // `declare -n ref=PATH`: a name that writes another.
+                            let text = self.text(child);
+                            if text.starts_with('-') && text.contains('n') {
+                                floors.push(Floor::new("nameref", text));
+                            }
+                        }
+                        // `export "$X=1"`, `declare $X`: a computed target.
+                        _ => {
+                            self.harvest(child);
+                            floors.push(Floor::new("computed_variable", self.text(child)));
+                        }
                     }
+                }
+                if !floors.is_empty() {
+                    self.push(Vec::new(), Vec::new(), floors, false);
                 }
                 self.assignments(&assignments);
             }
@@ -648,6 +707,9 @@ impl<'s> Walk<'s> {
                 if text.contains('{') && (text.contains(',') || text.contains("..")) {
                     return Word::unknown(text);
                 }
+                if has_wildcard(text) {
+                    return Word::Glob(unescape(text));
+                }
                 Word::Lit(unescape(text))
             }
             "number" if Self::named_children(node).is_empty() => Word::Lit(text.to_string()),
@@ -662,6 +724,21 @@ impl<'s> Walk<'s> {
             },
             "string" | "translated_string" => self.string(node),
             "concatenation" => {
+                // A brace expansion (`{a,b}`, `{--pre,sh}`), which the
+                // grammar splits into pieces: several words, decided at run
+                // time.
+                let unquoted_brace = Self::named_children(node).iter().any(|child| {
+                    !matches!(
+                        child.kind(),
+                        "string" | "raw_string" | "ansi_c_string" | "translated_string"
+                    ) && self.text(*child).contains(['{', '}'])
+                });
+                if unquoted_brace
+                    && text.contains('{')
+                    && (text.contains(',') || text.contains(".."))
+                {
+                    return Word::unknown(text);
+                }
                 let parts: Vec<Word> = Self::named_children(node)
                     .into_iter()
                     .map(|child| self.word(child))
@@ -678,7 +755,8 @@ impl<'s> Walk<'s> {
                 slash: false,
                 anchor: matches!(text, "$(pwd)" | "`pwd`").then(|| ".".to_string()),
             }),
-            "regex" | "extglob_pattern" => Word::Lit(text.to_string()),
+            "regex" => Word::Lit(text.to_string()),
+            "extglob_pattern" => Word::Glob(text.to_string()),
             _ => Word::unknown(text),
         }
     }
@@ -725,6 +803,9 @@ impl<'s> Walk<'s> {
     fn joined(&self, source: &str, parts: &[Word]) -> Word {
         if parts.iter().all(|part| part.lit().is_some()) {
             return Word::Lit(parts.iter().filter_map(Word::lit).collect());
+        }
+        if parts.iter().all(|part| !matches!(part, Word::Dyn(_))) {
+            return Word::Glob(parts.iter().map(Word::shown).collect());
         }
         let slash = parts
             .iter()
@@ -850,6 +931,10 @@ impl<'s> Walk<'s> {
             }
             "xargs" => self.xargs(&words, paths, floors),
             "watch" => self.watch(&words, paths, floors),
+            "read" | "mapfile" | "readarray" | "getopts" | "printf" => {
+                floors.extend(variable_targets(&name, &words));
+                self.generic(&name, words, paths, floors);
+            }
             "eval" => {
                 floors.push(Floor::new("eval", ""));
                 self.push(words, paths, floors, false);
@@ -988,7 +1073,11 @@ impl<'s> Walk<'s> {
                     floors.push(Floor::new("env_chdir", ""));
                     i += 1;
                 }
-                _ if text.starts_with('-') => i += 1,
+                // An option env has but no rule reads: not understood.
+                _ if text.starts_with('-') => {
+                    floors.push(Floor::new("option_unknown", text));
+                    i += 1;
+                }
                 _ => match text.split_once('=') {
                     Some((name, _)) if !name.is_empty() && !name.contains('/') => {
                         if dangerous_variable(name) {
@@ -1004,12 +1093,8 @@ impl<'s> Walk<'s> {
         if words.get(i).is_some_and(|word| word.lit().is_none()) {
             floors.push(Floor::new("computed_name", words[i].shown()));
         }
-        self.nest(
-            words[i.min(words.len())..].to_vec(),
-            paths,
-            floors,
-            &words[..1],
-        );
+        // With no command left, env is judged as written, options and all.
+        self.nest(words[i.min(words.len())..].to_vec(), paths, floors, words);
     }
 
     fn xargs(&mut self, words: &[Word], mut paths: Vec<PathUse>, floors: Vec<Floor>) {
@@ -1037,8 +1122,11 @@ impl<'s> Walk<'s> {
         if inner.is_empty() {
             inner.push(Word::Lit("echo".to_string()));
         }
-        // What xargs adds is read from its input: not known.
+        // What xargs adds is read from its input: not known, so the command
+        // it runs is never understood in full.
         inner.push(Word::unknown("{input}"));
+        let mut floors = floors;
+        floors.push(Floor::new("xargs_input", ""));
         self.nest(inner, paths, floors, &words[..1]);
     }
 
@@ -1317,7 +1405,33 @@ impl<'s> Walk<'s> {
         mut paths: Vec<PathUse>,
         floors: Vec<Floor>,
     ) -> Sub {
-        let writes = WRITERS.contains(&name);
+        let writes = WRITERS.contains(&name)
+            || (name == "git"
+                && words
+                    .get(1)
+                    .and_then(Word::lit)
+                    .is_none_or(|sub| !GIT_READING.contains(&sub)));
+        // `ln -s target link`: a relative target is read from the link's
+        // folder, whenever the link is used.
+        let link_folder = (name == "ln").then(|| {
+            let operands: Vec<&Word> = words
+                .iter()
+                .skip(1)
+                .filter(|word| !word.shown().starts_with('-'))
+                .collect();
+            match operands.as_slice() {
+                [_, link] => {
+                    let link = link.shown();
+                    if link.ends_with('/') {
+                        link.trim_end_matches('/').to_string()
+                    } else {
+                        link.rsplit_once('/')
+                            .map_or_else(|| ".".to_string(), |(dir, _)| dir.to_string())
+                    }
+                }
+                _ => ".".to_string(),
+            }
+        });
         // A program named by its path: `./build.sh`, `bin/x`, `/opt/y/z`.
         if let Some(raw) = words.first().and_then(Word::lit).map(str::to_string) {
             if raw.contains('/') && program_name(&raw) == raw {
@@ -1381,6 +1495,11 @@ impl<'s> Walk<'s> {
                             && symbolic
                             && !(text.starts_with('/') || text.starts_with('~'))
                         {
+                            let folder = link_folder.clone().unwrap_or_else(|| ".".to_string());
+                            paths.push(PathUse {
+                                word: Word::Lit(format!("{folder}/{text}")),
+                                write: false,
+                            });
                             continue;
                         }
                         if name == "dd" {
@@ -1400,6 +1519,20 @@ impl<'s> Walk<'s> {
                                 write: writes,
                             });
                         }
+                    }
+                    Word::Glob(text) => {
+                        if !after_dashes && text.starts_with('-') {
+                            continue;
+                        }
+                        operands += 1;
+                        if operands == 1 && pattern_first {
+                            continue;
+                        }
+                        // A glob names paths no one resolved.
+                        paths.push(PathUse {
+                            word: word.clone(),
+                            write: writes,
+                        });
                     }
                     Word::Dyn(dynamic) => {
                         operands += 1;
@@ -1429,6 +1562,22 @@ impl<'s> Walk<'s> {
 // ---------------------------------------------------------------------------
 // Small readers
 // ---------------------------------------------------------------------------
+
+/// Whether an unquoted word holds a wildcard the shell expands (`*`, `?`,
+/// `[`), not escaped.
+fn has_wildcard(text: &str) -> bool {
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '*' | '?' | '[' => return true,
+            _ => {}
+        }
+    }
+    false
+}
 
 /// A bare word's escapes: `\;` is `;`, `\ ` a space.
 fn unescape(text: &str) -> String {
@@ -1495,6 +1644,80 @@ fn ansi_c(text: &str) -> Option<String> {
         });
     }
     Some(out)
+}
+
+/// The variables a builtin writes (`read NAME`, `mapfile NAME`, `getopts
+/// spec NAME`, `printf -v NAME`): a dangerous or computed one is a floor,
+/// and so is `mapfile -C`, which runs a command.
+fn variable_targets(name: &str, words: &[Word]) -> Vec<Floor> {
+    let mut floors = Vec::new();
+    let mut targets: Vec<&Word> = Vec::new();
+    let valued: &str = match name {
+        "read" => "adinNptu",
+        "mapfile" | "readarray" => "dnOsuCc",
+        "printf" => "v",
+        _ => "",
+    };
+    let mut i = 1;
+    let mut operands: Vec<&Word> = Vec::new();
+    let mut options_done = false;
+    while let Some(word) = words.get(i) {
+        i += 1;
+        let text = word.shown();
+        if options_done || !text.starts_with('-') || text == "-" || !matches!(word, Word::Lit(_)) {
+            if name == "printf" {
+                break;
+            }
+            operands.push(word);
+            continue;
+        }
+        if text == "--" {
+            options_done = true;
+            continue;
+        }
+        for (at, c) in text.chars().skip(1).enumerate() {
+            if (name == "mapfile" || name == "readarray") && c == 'C' {
+                floors.push(Floor::new("variable_callback", text));
+            }
+            if valued.contains(c) {
+                let attached = &text[at + 2..];
+                let value = if attached.is_empty() {
+                    i += 1;
+                    words.get(i - 1)
+                } else {
+                    None
+                };
+                if c == 'a' && name == "read" || c == 'v' && name == "printf" {
+                    match value {
+                        Some(word) => targets.push(word),
+                        None if !attached.is_empty() => {
+                            if dangerous_variable(attached) {
+                                floors.push(Floor::new("env_var", attached));
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                break;
+            }
+        }
+    }
+    match name {
+        "read" => targets.extend(operands),
+        "mapfile" | "readarray" => targets.extend(operands.first().copied()),
+        "getopts" => targets.extend(operands.get(1).copied()),
+        _ => {}
+    }
+    for target in targets {
+        match target {
+            Word::Lit(variable) if dangerous_variable(variable) => {
+                floors.push(Floor::new("env_var", variable.clone()));
+            }
+            Word::Lit(_) => {}
+            other => floors.push(Floor::new("computed_variable", other.shown())),
+        }
+    }
+    floors
 }
 
 /// The variable a plain expansion names: `$X` and `${X}`, not `${X:-y}`.

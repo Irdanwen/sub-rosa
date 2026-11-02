@@ -233,3 +233,22 @@ fn a_session_no_run_follows_is_not_ruled() {
     );
     assert_eq!(answers[0], Value::Null, "{answers:?}");
 }
+
+/// On Windows no jail stands behind the rules: a file tool fails closed
+/// too.
+#[test]
+fn without_a_jail_the_file_tools_fail_closed_too() {
+    let Some(toy) = Toy::new("rules-plugin-windows") else {
+        return;
+    };
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
+    drop(dead);
+    let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    let answers = toy.decide(
+        "plugin.sys.platform = 'win32'",
+        &[("read_file", serde_json::json!({"path": path}))],
+        Some(&url),
+    );
+    assert_eq!(answers[0]["action"], "approve", "{answers:?}");
+}

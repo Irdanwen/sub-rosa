@@ -1791,6 +1791,13 @@ RULE_KEY = re.compile(r"[0-9a-f]{16}")
 MAX_RULE_SHOWN = 2000
 
 
+def _fails_closed(tool_name: str) -> bool:
+    """Whether a call the rules could not judge asks the person: always
+    for a call that runs something; for the file tools too on Windows,
+    where no jail stands behind the rules (they are the only layer)."""
+    return tool_name in RUNS_TOOLS or sys.platform.startswith("win")
+
+
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
     """What `/rules/decide` is asked about this call; None when no rule
     speaks about it (`process` only when it writes to a process)."""
@@ -1864,7 +1871,7 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     subject = str(body.get("command") or body.get("text") or "\n".join(body.get("paths") or []))
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
-        return unverified(name, subject) if name in RUNS_TOOLS else None
+        return unverified(name, subject) if _fails_closed(name) else None
     if answer.get("tracked") is False:
         return None
     action = answer.get("action")
@@ -1942,9 +1949,9 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     except Exception as error:  # noqa: BLE001 - said, and a command is asked
         _warn("the code rules failed (%s)", error)
         name = str(tool_name or "")
-        if name in RUNS_TOOLS:
+        if name in RULES_TOOLS and _fails_closed(name):
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
-            subject = args.get("command") or args.get("code") or args.get("data") or ""
+            subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
             return unverified(name, str(subject))
         return None
 

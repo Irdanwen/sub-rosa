@@ -128,6 +128,28 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("It lets this program run another one.");
     case "other_shell":
       return t("It runs {shell}, whose commands Sub Rosa does not read.", { shell: detail });
+    case "option_danger":
+      return t("Its option {option} runs another program or writes a file.", { option: detail });
+    case "option_unknown":
+      return t("Sub Rosa does not know what its option {option} does.", { option: detail });
+    case "option_not_in_rule":
+      return t("Your rule {rule} does not name its option {option}.", {
+        rule: text(reason.rule),
+        option: detail,
+      });
+    case "computed_word":
+      return t("{word} is only known when the command runs.", { word: detail });
+    case "glob_word":
+      return t("{word} names files that are only known when the command runs.", {
+        word: detail,
+      });
+    case "xargs_input":
+      return t("It runs a command on whatever xargs reads, which no rule can check.");
+    case "computed_variable":
+    case "nameref":
+      return t("It writes a variable whose name is only known when the command runs.");
+    case "variable_callback":
+      return t("It runs a command for each line it reads.");
     case "unknown_folder":
       return t("Sub Rosa cannot tell which folder it runs in.");
     case "unparsed":

@@ -69,31 +69,97 @@ pub fn absolute(raw: &str, cwd: &Path, home: &Path) -> PathBuf {
     out
 }
 
-/// The path as the disk sees it: its longest existing ancestor
-/// canonicalized (links followed, `/tmp` read as `/private/tmp`), the rest
-/// appended as written.
+/// The most links followed while resolving one path.
+const MAX_LINKS: usize = 40;
+
+/// The path as the disk sees it, resolved the way the system does:
+/// component by component from the root, each link followed where it
+/// stands **before** a later `..` is applied (so `link/..` is the parent
+/// of the link's target, not the folder holding the link), a missing part
+/// kept as written. Never a canonicalization of only the longest existing
+/// ancestor, which would fold `a/link/../b` into `a/b`.
 #[must_use]
 pub fn real(path: &Path) -> PathBuf {
-    let mut existing = path.to_path_buf();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(canonical) = existing.canonicalize() {
-            let mut out = canonical;
-            for part in rest.iter().rev() {
-                out.push(part);
-            }
-            return out;
+    // The drive of a Windows path, then its root.
+    let mut out = match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            let mut drive = PathBuf::from(prefix.as_os_str());
+            drive.push(std::path::MAIN_SEPARATOR_STR);
+            drive
         }
-        match (
-            existing.file_name().map(ToOwned::to_owned),
-            existing.parent(),
-        ) {
-            (Some(name), Some(parent)) => {
-                rest.push(name);
-                existing = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
+        _ => PathBuf::from("/"),
+    };
+    let base = out.clone();
+    let mut queue: std::collections::VecDeque<std::ffi::OsString> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some("..".into()),
+            _ => None,
+        })
+        .collect();
+    let mut hops = 0;
+    let mut missing = false;
+    while let Some(part) = queue.pop_front() {
+        if part == ".." {
+            out.pop();
+            continue;
         }
+        let next = out.join(&part);
+        if missing {
+            out = next;
+            continue;
+        }
+        match std::fs::symlink_metadata(&next) {
+            Ok(meta) if meta.file_type().is_symlink() && hops < MAX_LINKS => {
+                hops += 1;
+                let Ok(target) = std::fs::read_link(&next) else {
+                    out = next;
+                    missing = true;
+                    continue;
+                };
+                if target.is_absolute() {
+                    out.clone_from(&base);
+                }
+                let mut parts: Vec<std::ffi::OsString> = target
+                    .components()
+                    .filter_map(|component| match component {
+                        Component::Normal(name) => Some(name.to_os_string()),
+                        Component::ParentDir => Some("..".into()),
+                        _ => None,
+                    })
+                    .collect();
+                while let Some(last) = parts.pop() {
+                    queue.push_front(last);
+                }
+            }
+            Ok(_) => out = next,
+            Err(_) => {
+                out = next;
+                missing = true;
+            }
+        }
+    }
+    out
+}
+
+/// `raw` from `cwd` with `~` expanded, then resolved by [`real`]: the
+/// folder it starts from is resolved too.
+#[must_use]
+pub fn resolve(raw: &str, cwd: &Path, home: &Path) -> PathBuf {
+    let expanded = if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else if raw.starts_with('~') {
+        PathBuf::from("/").join(raw)
+    } else {
+        PathBuf::from(raw)
+    };
+    if expanded.is_absolute() {
+        real(&expanded)
+    } else {
+        real(&cwd.join(expanded))
     }
 }
 
@@ -115,7 +181,7 @@ pub fn place(raw: &str, cwd: &Path, home: &Path, root: Option<&Path>) -> Place {
     if is_device(&absolute) {
         return Place::Device;
     }
-    let resolved = real(&absolute);
+    let resolved = resolve(raw, cwd, home);
     if is_device(&resolved) {
         return Place::Device;
     }
@@ -210,6 +276,18 @@ mod tests {
         {
             std::os::unix::fs::symlink(&home, root.join("out")).unwrap();
             assert_eq!(at("out/x"), Place::Outside(PathBuf::from("~/x")));
+            // `deep/..` after a link is the parent of the link's target:
+            // `src/deep` points to `~/.ssh/keys`, so `src/deep/../id_rsa`
+            // is `~/.ssh/id_rsa`, not `src/id_rsa`.
+            std::fs::create_dir_all(home.join(".ssh/keys")).unwrap();
+            std::os::unix::fs::symlink(home.join(".ssh/keys"), root.join("src/deep")).unwrap();
+            assert_eq!(
+                at("src/deep/../id_rsa"),
+                Place::Outside(PathBuf::from("~/.ssh/id_rsa"))
+            );
+            // A link to a link, and a relative link, are followed too.
+            std::os::unix::fs::symlink("../out", root.join("src/up")).unwrap();
+            assert_eq!(at("src/up/y"), Place::Outside(PathBuf::from("~/y")));
         }
     }
 

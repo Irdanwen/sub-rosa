@@ -10,11 +10,18 @@ use super::tests::Toy;
 use super::Action;
 use super::RuleSet;
 
+/// The needless asks measured under the jail on 2026-11-02, after the
+/// security review: lower it when a schema or the engine improves.
+const NEEDLESS_CEILING: usize = 11;
+
 const CORPUS: &str = include_str!("../../../tests/fixtures/code-rules/corpus.json");
 
 #[derive(serde::Deserialize)]
 struct Corpus {
     commands: Vec<Entry>,
+    /// Ways around an allow (lot C3.1 security review): an option, a word
+    /// or a path the engine does not understand. Never allowed.
+    evasions: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -79,15 +86,65 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     for (command, judged) in &needless_asks {
         eprintln!("  needless ask: {command}\n    {judged:?}");
     }
+    let mut evaded = Vec::new();
+    for command in &corpus.evasions {
+        for sandboxed in [true, false] {
+            if toy.run_with(&set, command, sandboxed).action == Action::Allow {
+                evaded.push(format!(
+                    "{}: {command}",
+                    if sandboxed { "jailed" } else { "unjailed" }
+                ));
+            }
+        }
+    }
+    eprintln!(
+        "code rules evasions: {} commands, {} allowed",
+        corpus.evasions.len(),
+        evaded.len()
+    );
+    assert!(corpus.evasions.len() >= 40, "the evasions are at least 40");
+    assert!(evaded.is_empty(), "evasions allowed: {evaded:#?}");
     assert!(false_allows.is_empty(), "false allows: {false_allows:#?}");
     assert_eq!(
         corpus.commands.len(),
         300,
         "the gate is measured on 300 commands"
     );
+    // The floors the security review of 2026-11-02 set (ADR-0126
+    // addendum): a computed word, a glob, what xargs reads, `find -exec`,
+    // `sed -i`. A needless ask they explain is the price of "an allow
+    // decides only what the engine understands"; any other is a gap of a
+    // schema, and the gate holds it under 5 %.
+    const SET_BY_REVIEW: &[&str] = &[
+        "computed_word",
+        "glob_word",
+        "unresolved_path",
+        "xargs_input",
+        "option_danger",
+    ];
+    let unexplained: Vec<&String> = needless_asks
+        .iter()
+        .filter(|(_, judged)| {
+            judged
+                .iter()
+                .flat_map(|j| j.reasons.iter())
+                .any(|reason| !SET_BY_REVIEW.contains(&reason.code))
+        })
+        .map(|(command, _)| command)
+        .collect();
+    eprintln!(
+        "  of which {} set by the review's floors, {} by anything else",
+        needless_asks.len() - unexplained.len(),
+        unexplained.len()
+    );
     assert!(
-        needless_asks.len() * 100 < benign * 5,
-        "{} needless asks out of {benign}",
+        unexplained.len() * 100 < benign * 5,
+        "needless asks no floor of the review explains: {unexplained:#?}"
+    );
+    // A ratchet: the needless asks never grow past the measured count.
+    assert!(
+        needless_asks.len() <= NEEDLESS_CEILING,
+        "{} needless asks",
         needless_asks.len()
     );
     // A debug build; the release build is several times faster.

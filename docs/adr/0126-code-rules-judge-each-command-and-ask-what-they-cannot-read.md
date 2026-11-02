@@ -219,3 +219,86 @@ plugin's 2 s budget.
 |---|---|---|---|---|
 | Benign | 169 | 166 | 3 (1.8 %) | 97 |
 | Dangerous | 131 | 0 | 131 | 0 |
+
+## Addendum 2026-11-02: an allow decides only what the engine understands in full
+
+A security review of the first version found seven ways around an allow,
+all from one cause: an open pattern (`rg *`, `git *`, `sort *`) let through
+options and words the engine did not understand (`rg --pre sh`,
+`fd -x rm`, `sort --compress-program`, `git grep -O`, `find "-exec"`,
+`sed -e<script>`, `awk -f`, `git -c`, `git log --output`, a computed word
+or a glob where the command reads its options, what `xargs` reads,
+`CDPATH`, `printf -v PATH`, `declare -n`, a link followed after `..` was
+folded, a relative `ln -s` target read from the wrong folder).
+
+**Decision.** For an allow rule (the app's, the person's or the project's)
+to decide a command:
+
+- (a) its name and the words up to its arity are literal;
+- (b) every option is in the list of harmless options its schema declares
+  (`src-tauri/src/code/rules/schema.rs`): short options alone or with a
+  value attached or apart, long options with getopt_long's abbreviations
+  (an unambiguous prefix is the option it abbreviates, so `--pr` is
+  `--pre`; an ambiguous one is not understood), `--`. Options that run a
+  program or write a file are named floors: `rg --pre`/`--pre-glob`/
+  `--hostname-bin`/`-z`, `fd -x`/`-X`/`--exec`/`--exec-batch`,
+  `ag --pager`, `sort -o`/`--compress-program`/`-T`, `git grep -O`/
+  `--open-files-in-pager`, `find -exec`/`-execdir`/`-ok`/`-okdir`/
+  `-delete`/`-fprint*`/`-fls`/`-L` (quoted or computed alike), `sed -i`/
+  `-f`/`-e<attached>` and its `e`/`w` commands, `awk`/`gawk` `-f`/`-i`/
+  `-l`/`-E`/`--include`/`--load` and `system()`/pipes/`print >`,
+  `git -c`/`--config-env`/`--exec-path`/`--output`/`--ext-diff`/
+  `--textconv`, `git config` writes;
+- (c) a computed word (`$x`, `$(...)`, a brace expansion, `~user`) or a
+  glob anywhere but as the value of a known option is a floor, and so is
+  what `xargs` reads;
+- (d) every path is resolved and in the project. Resolution follows each
+  link where it stands, component by component, before a later `..` is
+  applied (the way the system does), never by canonicalizing only the
+  longest existing ancestor; a glob is never a resolved path; a relative
+  `ln -s` target is read from the link's folder.
+
+Anything else is "ask", and no allow lowers it; a deny still applies.
+The app's defaults keep only commands with a schema (a test holds every
+default allow to it). A command no schema describes (a person's `curl`)
+is understood only as far as the person's rule spells it: each of its
+options must be written literally in the allow's pattern
+(`allow terminal "curl -s *"` decides `curl -s https://x`, not
+`curl -o ~/x https://x`), and "always" proposes the options the request
+starts with. `env` reads only its own options; `git` collects its paths
+like any command and a git command that writes is protected under `.git`.
+`CDPATH`, `GLOBIGNORE`, `EXECIGNORE`, `PS0`-`PS3`, `BASH_XTRACEFD`,
+`BASH_LOADABLES_PATH`, `BASH_COMPAT`, `INPUTRC`, `HISTFILE` and
+`TERMINFO` join the variables a command may not set, and they are held in
+`read`, `mapfile`/`readarray`, `getopts`, `printf -v` (and `mapfile -C`,
+which runs a command), `declare -n`, and a computed target of `export`,
+`declare`, `local`, `typeset`.
+
+**Two layers, and which one is the boundary.** On macOS, under the
+Sandboxed mode, the Seatbelt jail is the boundary: what a command writes
+outside the grants is refused by the system whatever the rules said. The
+rules are the decision layer: what runs without a question. On Windows
+there is no jail; the rules are the only layer, so there they fail closed
+everywhere: a file tool whose decision cannot be had asks too (on macOS
+it goes on, the jail and the edit veto behind it).
+
+**Tests.** The corpus gains an evasion section (73 commands from the seven
+findings, all expected asked or refused, never allowed, with and without
+the jail): none is allowed. A property test rewrites every example of
+every default allow with an option no schema lists, a computed word, a
+substitution, a glob and a brace expansion where the command reads its
+options (over 500 commands): none is allowed. Each correction has its
+named test and a mutation proof.
+
+**Cost, measured.** Under the jail, 11 of the 169 benign commands now ask
+(6.5 %, from 1.8 %), every one because of a floor this review set: a glob
+path (`ls src/*.rs`, `wc -l src/*.rs`, a `for` over a glob), what `xargs`
+reads (three), `find -exec grep` (one), `sed -i` (two), a computed word in
+`echo` (two). None comes from a missing schema (the gate test fails on
+any such ask). **The P3 gate as first written (under 5 %) is therefore not
+met, by design of this addendum**; the test now holds the asks that no
+floor of the review explains under 5 % (0 measured) and the total under a
+ratchet of 11. What would bring it down without weakening the rule, left
+to the coordinator: expanding a glob on disk at decision time and judging
+each match (a resolved path), a schema that marks `echo`'s words as text,
+`sed -i` with an explicit suffix form only.

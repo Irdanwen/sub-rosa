@@ -44,12 +44,15 @@ pub mod decide;
 pub mod defaults;
 pub mod glob;
 pub mod paths;
+pub mod schema;
 pub mod shell;
 
 #[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
 mod plugin_tests;
+#[cfg(test)]
+mod property_tests;
 #[cfg(test)]
 mod tests;
 

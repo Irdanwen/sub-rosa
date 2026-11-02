@@ -115,6 +115,26 @@ describe("a code rule's approval", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it("names the option or the word an allow could not vouch for", () => {
+    const card = {
+      tool: "terminal",
+      command: "rg --pre sh foo; ls *",
+      subcommands: [
+        {
+          text: "rg --pre sh foo",
+          action: "ask",
+          reasons: [{ code: "option_danger", detail: "--pre" }],
+        },
+        { text: "ls *", action: "ask", reasons: [{ code: "glob_word", detail: "*" }] },
+      ],
+      proposals: [],
+      keepable: false,
+    };
+    const text = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(card)) ?? "";
+    expect(text).toContain("Its option --pre runs another program or writes a file.");
+    expect(text).toContain("* names files that are only known when the command runs.");
+  });
+
   it("says what always means on a rule's card", () => {
     expect(approvalAlwaysNote("<terminal> (plugin approval rule)")).toContain(
       "rules shown above in your settings",

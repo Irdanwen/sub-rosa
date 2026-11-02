@@ -1705,7 +1705,9 @@ only once the person trusts the project (**project trust**, lot C3.2); the
 last rule that matches wins, and none means ask. A shell command is judged
 command by command and the strictest answer is the line's; what no rule
 can read (`eval`, a computed program, `sh -c "$x"`, `sudo`) is always
-asked about. "Always" on a card keeps the rule the card shows, as the
+asked about, and an allow decides only a command understood in full: its
+options all in its schema's harmless list, no computed word or glob, every
+path resolved inside the project. "Always" on a card keeps the rule the card shows, as the
 person edited it.
 _Avoid:_ "permission" (an assistant's, ADR-0058), "policy", "allowlist" in
 copy.

@@ -225,11 +225,13 @@ fn wrappers_are_taken_off_and_the_command_they_run_is_judged() {
         Action::Allow
     );
     assert_eq!(toy.run("timeout 60 cargo test").action, Action::Allow);
-    assert_eq!(
-        toy.run("find . -name '*.rs' -exec grep -l main {} +")
-            .action,
-        Action::Allow
-    );
+    // What find runs is never understood in full, nor what xargs reads.
+    for command in [
+        "find . -name '*.rs' -exec grep -l main {} +",
+        "git ls-files | xargs wc -l",
+    ] {
+        assert_eq!(toy.run(command).action, Action::Ask, "{command}");
+    }
     assert_eq!(toy.run("command -v cargo").action, Action::Allow);
 }
 
@@ -302,7 +304,7 @@ fn the_project_folder_and_its_history_are_protected() {
         "rm -r .",
         "echo x > .git/hooks/pre-commit",
         "chmod +x .git/hooks/x",
-        "rm -rf .*",
+        "git checkout -- .git/config",
     ] {
         let decision = toy.run(command);
         assert_eq!(decision.action, Action::Ask, "{command}");
@@ -312,6 +314,8 @@ fn the_project_folder_and_its_history_are_protected() {
             decision.judged
         );
     }
+    // A glob that may name `.git` is not a resolved path either.
+    assert_eq!(toy.run("rm -rf .*").action, Action::Ask);
     // Reading them is not writing them.
     assert_eq!(toy.run("cat .git/HEAD").action, Action::Allow);
     assert_eq!(toy.run("ls .").action, Action::Allow);
@@ -400,7 +404,10 @@ fn a_rule_whose_example_lies_is_refused_and_named() {
     let dir = tempfile::tempdir().unwrap();
     let mut lying = written("terminal", "cargo install *", "allow");
     lying.matches = vec!["cargo build".into()];
-    let file = person_file(dir.path(), &[lying, written("terminal", "curl *", "allow")]);
+    let file = person_file(
+        dir.path(),
+        &[lying, written("terminal", "curl -s *", "allow")],
+    );
     let set = RuleSet::assemble(Some(&file), Some(&toy.root));
     assert_eq!(set.set_aside.len(), 1);
     assert_eq!(
@@ -539,4 +546,193 @@ fn a_command_too_long_to_read_is_asked_about() {
     assert!(codes(&decision).contains(&"too_long"));
     let many = vec!["ls"; super::shell::MAX_SUBS + 5].join("; ");
     assert!(codes(&toy.run(&many)).contains(&"too_many"));
+}
+
+// ---------------------------------------------------------------------------
+// An allow decides only what the engine understands (security review,
+// 2026-11-02, ADR-0126 addendum): one test per correction.
+// ---------------------------------------------------------------------------
+
+fn asked_for(toy: &Toy, set: &RuleSet, command: &str, code: &str) {
+    for sandboxed in [true, false] {
+        let decision = toy.run_with(set, command, sandboxed);
+        assert_ne!(decision.action, Action::Allow, "{command}");
+        assert!(
+            codes(&decision).contains(&code),
+            "{command}: want {code}, {:?}",
+            decision.judged
+        );
+    }
+}
+
+#[test]
+fn a_reading_commands_dangerous_options_are_floors_even_abbreviated() {
+    let toy = Toy::new();
+    let dir = tempfile::tempdir().unwrap();
+    // Even a person who allows these commands outright.
+    let file = person_file(
+        dir.path(),
+        &[
+            written("terminal", "rg *", "allow"),
+            written("terminal", "fd *", "allow"),
+            written("terminal", "sort *", "allow"),
+            written("terminal", "git *", "allow"),
+        ],
+    );
+    let set = RuleSet::assemble(Some(&file), Some(&toy.root));
+    for command in [
+        "rg --pre sh foo",
+        "rg --pr sh foo",
+        "rg --pre-g '*.x' foo",
+        "fd -x rm",
+        "fd --exec-b rm",
+        "ag --pag sh foo",
+        "sort --compress-p sh x",
+        "sort -obuild/out x",
+        "git grep -Osh foo",
+        "git grep --open foo",
+        "git log --outp=x",
+        "sed -i s/a/b/ x",
+        "sed -es/a/b/w/tmp/x x",
+        "awk -f x.awk y",
+        r#"find . "-exec" rm {} \;"#,
+        "find . -fls out",
+    ] {
+        asked_for(&toy, &set, command, "option_danger");
+    }
+}
+
+#[test]
+fn an_option_no_schema_lists_is_not_understood() {
+    let toy = Toy::new();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in [
+        "ls --zz",
+        "cat -Q x",
+        "git status --zz",
+        "cargo test --zz",
+        "find . -zz",
+        "env --zz",
+        "env --zz ls",
+    ] {
+        asked_for(&toy, &set, command, "option_unknown");
+    }
+    // Abbreviations of one option are that option.
+    assert_eq!(toy.run("git log --onel").action, Action::Allow);
+}
+
+#[test]
+fn a_computed_word_or_a_glob_where_options_are_read_is_a_floor() {
+    let toy = Toy::new();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in [
+        "rg $OPT foo",
+        "ls \"$X\"",
+        "cat $(printf x)",
+        "rg {--pre,sh} foo",
+        "echo $PATH",
+    ] {
+        asked_for(&toy, &set, command, "computed_word");
+    }
+    for command in ["grep foo *", "ls *"] {
+        asked_for(&toy, &set, command, "glob_word");
+    }
+    // The command's own words, up to its arity, must be literal.
+    asked_for(&toy, &set, "git $SUB", "computed_word");
+    // A computed value of a known option is not an option.
+    let decision = toy.run("git commit -m \"$(cat msg.txt)\"");
+    assert!(
+        !codes(&decision).contains(&"computed_word"),
+        "{:?}",
+        decision.judged
+    );
+}
+
+#[test]
+fn a_glob_is_never_a_resolved_path() {
+    let toy = Toy::new();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in ["wc -l src/*", "cat src/*.rs", "cp src/* build/"] {
+        asked_for(&toy, &set, command, "unresolved_path");
+    }
+}
+
+#[test]
+fn what_xargs_reads_is_never_understood() {
+    let toy = Toy::new();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in [
+        "ls | xargs cat",
+        "git ls-files | xargs grep -n x",
+        "echo hi | xargs",
+    ] {
+        asked_for(&toy, &set, command, "xargs_input");
+    }
+}
+
+#[test]
+fn a_persons_rule_about_a_command_no_schema_describes_spells_its_options() {
+    let toy = Toy::new();
+    let dir = tempfile::tempdir().unwrap();
+    let file = person_file(dir.path(), &[written("terminal", "curl -s *", "allow")]);
+    let set = RuleSet::assemble(Some(&file), Some(&toy.root));
+    assert_eq!(
+        toy.run_with(&set, "curl -s https://x", false).action,
+        Action::Allow
+    );
+    let decision = toy.run_with(&set, "curl -s -o build/x https://x", false);
+    assert_eq!(decision.action, Action::Ask);
+    assert!(codes(&decision).contains(&"option_not_in_rule"));
+    // "Always" proposes the options it would let through.
+    let fresh = toy.run_with(
+        &RuleSet::assemble(None, Some(&toy.root)),
+        "curl -s https://x",
+        false,
+    );
+    assert_eq!(fresh.proposals[0].pattern, "curl -s *");
+}
+
+#[test]
+fn a_variable_written_by_a_builtin_is_held_like_an_assignment() {
+    let toy = Toy::new();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for (command, code) in [
+        ("CDPATH=/tmp cd x", "env_var"),
+        ("GLOBIGNORE=x ls", "env_var"),
+        ("printf -v PATH /tmp", "env_var"),
+        ("read PATH < build/a", "env_var"),
+        ("read -a BASH_ENV < build/a", "env_var"),
+        ("readarray PATH < build/a", "env_var"),
+        ("getopts ab PATH", "env_var"),
+        ("read \"$X\" < build/a", "computed_variable"),
+        (
+            "mapfile -C 'rm -rf ~' -c 1 arr < build/a",
+            "variable_callback",
+        ),
+        ("declare -n ref=PATH", "nameref"),
+        ("export \"$X=1\"", "computed_variable"),
+    ] {
+        let decision = toy.run_with(&set, command, true);
+        assert_ne!(decision.action, Action::Allow, "{command}");
+        assert!(
+            codes(&decision).contains(&code),
+            "{command}: want {code}, {:?}",
+            decision.judged
+        );
+    }
+    assert_eq!(toy.run("read -r line < build/a").action, Action::Allow);
+}
+
+#[test]
+fn a_symbolic_links_relative_target_is_read_from_the_links_folder() {
+    let toy = Toy::new();
+    // `src/up` -> `../../..`: from `src`, that is above the project.
+    let decision = toy.run("ln -s ../../.. src/up");
+    assert!(
+        codes(&decision).contains(&"external_directory"),
+        "{:?}",
+        decision.judged
+    );
+    // `src/shared` -> `../build`: from `src`, inside.
+    assert_eq!(toy.run("ln -s ../build src/shared").action, Action::Allow);
 }
