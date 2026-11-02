@@ -3496,6 +3496,36 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Vingt-quatrième passe (2026-11-02, audit 23)
+
+- **Rewind, trois règles** (addendum ADR-0124) :
+  - (1) instantané strict lu par son `Result` ;
+  - (2) comparaison au moment d'écrire, par échange atomique
+    (`confined::Root::replace`, `RENAME_SWAP` / `RENAME_EXCHANGE`) ;
+  - (3) conservation dans le magasin avant toute destruction
+    (`kept_in_store`, épinglé `runs/<run>/kept-<n>`) ;
+  - rien de mis de côté n'est supprimé avant d'être relu, inchangé, à la
+    fin du rewind (`Aside::settle`) : un `open` doublé par l'échange
+    (2 pertes sur 500 sans cela) est rattrapé.
+  - Le rewind est sa propre étape (`timeline/rewind.rs`), ses blobs sont lus
+    par un seul `cat-file --batch`, et la casse est traitée comme un seul
+    fichier.
+- **Index alimenté par la marche** (`shadow_walked.rs`) : git ne parcourt
+  plus le dossier, `check-ignore` filtre la liste, il n'y a plus ni motif
+  ni regroupement. `after_complaint`, `complains_beyond`, `add_all`,
+  `add_newly_ignored` et le budget `NEW_FILES_CAP` sont supprimés. Au-delà
+  de 400 000 entrées, la marche rend l'instantané `Failed`.
+- Échéance posée avant le verrou du magasin (`guard_until`), `gc`
+  quotidien sans le verrou, `is_idle` en `spawn_blocking`.
+- Test instable des éventails corrigé, mutations sur une copie
+  (`_pilot/timeline/mut24.py`).
+- Fichiers upstream touchés : `src/locales/*.json` (une phrase).
+- Mesures (charge ≈ 8) :
+  - rewind de 1 000 fichiers : 2,0 s et 32 gits (avant : 45,6 s) ;
+  - 20 000 dossiers verrouillés sous `src/` : 1,3 s par instantané (avant :
+    14,0 s) ;
+  - 40 000 à la racine : 2,5 s (avant : 11,7 s par git, puis `Failed`).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

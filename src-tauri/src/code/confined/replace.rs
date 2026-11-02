@@ -1,0 +1,636 @@
+//! Replacing an entry so that what stood there is never lost (ADR-0124,
+//! the rewind's third invariant).
+//!
+//! What the app puts at a name is written beside it first, then exchanged
+//! with the entry in place in one step (`renameatx_np(RENAME_SWAP)` on
+//! macOS and iOS, `renameat2(RENAME_EXCHANGE)` on Linux): the entry that
+//! stood there is then under the temporary name, whole, whatever wrote it
+//! and whenever. It is read there, through the folder's descriptor, and
+//! handed to the caller's `judge` (which keeps a copy of it in the store
+//! when it is not already there), and only then removed, or exchanged back
+//! when the judge says so. A removal moves the entry aside the same way.
+//! Nothing at the name is ever overwritten in place, and nothing set aside
+//! is removed before the judge has seen it.
+//!
+//! The limit: a process that holds the old file open and writes into it
+//! after it was read here writes into an inode that is no longer at the
+//! name. What it held when it was set aside is kept; what it writes later
+//! is out of reach.
+
+use super::Mode;
+
+/// What the app puts at a name.
+#[derive(Clone, Copy, Debug)]
+pub enum New<'a> {
+    File { bytes: &'a [u8], mode: Mode },
+    Link(&'a [u8]),
+    Missing,
+}
+
+/// What stood at a name, read where it was set aside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Old {
+    Missing,
+    File(Vec<u8>),
+    Link(Vec<u8>),
+    Folder,
+    /// A fifo, a device, a socket: never read, never removed.
+    Other,
+    /// Larger than what is read: never removed.
+    TooLarge,
+}
+
+impl Old {
+    /// Whether it may be removed once judged (its content was read whole).
+    #[must_use]
+    pub fn can_go(&self) -> bool {
+        matches!(self, Self::Missing | Self::File(_) | Self::Link(_))
+    }
+}
+
+/// What the caller decides about what stood at a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The new entry stays; what stood there may go.
+    Keep,
+    /// What stood there goes back in place.
+    Undo,
+}
+
+#[cfg(unix)]
+mod unix_replace {
+    use std::ffi::CStr;
+    use std::io::Read as _;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+
+    use super::super::unix::{
+        cstring, file_mode_at, kind_at, last_error, rename_at, unlink_at, Root, Walked,
+    };
+    use super::super::{temporary_name, Kind, Refusal};
+    use super::{New, Old, Replaced, Verdict};
+
+    /// Exchanges two names of one folder in one step.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn exchange(dir: &OwnedFd, a: &CStr, b: &CStr) -> std::io::Result<()> {
+        // SAFETY: renameatx_np within one directory descriptor we own, on
+        // NUL-terminated names.
+        let done = unsafe {
+            libc::renameatx_np(
+                dir.as_raw_fd(),
+                a.as_ptr(),
+                dir.as_raw_fd(),
+                b.as_ptr(),
+                libc::RENAME_SWAP,
+            )
+        };
+        if done != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn exchange(dir: &OwnedFd, a: &CStr, b: &CStr) -> std::io::Result<()> {
+        // SAFETY: renameat2 within one directory descriptor we own.
+        let done = unsafe {
+            libc::renameat2(
+                dir.as_raw_fd(),
+                a.as_ptr(),
+                dir.as_raw_fd(),
+                b.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        if done != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    /// Without an exchange in the kernel: the entry in place is moved
+    /// aside first (one rename, nothing of it lost), then the new one is
+    /// moved in. An entry made at the name between the two renames would
+    /// be replaced: the honest limit of this fallback.
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    fn exchange(dir: &OwnedFd, a: &CStr, b: &CStr) -> std::io::Result<()> {
+        let aside = std::ffi::CString::new(format!("{}.x", b.to_string_lossy()))
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        rename_at(dir, b, &aside)?;
+        if let Err(error) = rename_at(dir, a, b) {
+            let _ = rename_at(dir, &aside, b);
+            return Err(error);
+        }
+        rename_at(dir, &aside, a)
+    }
+
+    /// Moves `a` to `b` only when nothing is at `b`.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn rename_new(dir: &OwnedFd, a: &CStr, b: &CStr) -> std::io::Result<()> {
+        // SAFETY: as in `exchange`.
+        let done = unsafe {
+            libc::renameatx_np(
+                dir.as_raw_fd(),
+                a.as_ptr(),
+                dir.as_raw_fd(),
+                b.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        if done != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rename_new(dir: &OwnedFd, a: &CStr, b: &CStr) -> std::io::Result<()> {
+        // SAFETY: as in `exchange`.
+        let done = unsafe {
+            libc::renameat2(
+                dir.as_raw_fd(),
+                a.as_ptr(),
+                dir.as_raw_fd(),
+                b.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if done != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    /// A hard link, which never replaces, then the old name removed.
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    fn rename_new(dir: &OwnedFd, a: &CStr, b: &CStr) -> std::io::Result<()> {
+        // SAFETY: linkat within one directory descriptor we own, the entry
+        // itself linked (no follow).
+        if unsafe { libc::linkat(dir.as_raw_fd(), a.as_ptr(), dir.as_raw_fd(), b.as_ptr(), 0) } != 0
+        {
+            return Err(last_error());
+        }
+        unlink_at(dir, a, false)
+    }
+
+    /// What is at `name` in `dir`, read whole (up to `max` bytes), never
+    /// followed, never waited on.
+    fn read_entry(dir: &OwnedFd, name: &CStr, max: u64) -> Old {
+        match kind_at(dir, name) {
+            Ok(Kind::Missing) => Old::Missing,
+            Ok(Kind::Folder) => Old::Folder,
+            Ok(Kind::Link) => {
+                let mut buffer = vec![0u8; 4096];
+                // SAFETY: readlinkat into a buffer we own, of its length.
+                let read = unsafe {
+                    libc::readlinkat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    )
+                };
+                match usize::try_from(read) {
+                    Ok(read) => {
+                        buffer.truncate(read);
+                        Old::Link(buffer)
+                    }
+                    Err(_) => Old::Other,
+                }
+            }
+            Ok(Kind::File) => {
+                // SAFETY: openat for reading on a descriptor we own, never
+                // through a link, never blocking on a fifo.
+                let fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                    )
+                };
+                if fd < 0 {
+                    return Old::Other;
+                }
+                // SAFETY: fd is a fresh descriptor nobody else owns.
+                let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                let mut bytes = Vec::new();
+                if file
+                    .take(max.saturating_add(1))
+                    .read_to_end(&mut bytes)
+                    .is_err()
+                {
+                    return Old::Other;
+                }
+                if bytes.len() as u64 > max {
+                    return Old::TooLarge;
+                }
+                Old::File(bytes)
+            }
+            _ => Old::Other,
+        }
+    }
+
+    /// Writes `new` (not `Missing`) at the free name `side` of `dir`.
+    fn make(dir: &OwnedFd, last: &CStr, side: &CStr, new: &New<'_>) -> std::io::Result<()> {
+        use std::io::Write as _;
+        match new {
+            New::Link(target) => {
+                let target = std::ffi::CString::new(target.to_vec())
+                    .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+                // SAFETY: symlinkat into a descriptor we own.
+                if unsafe { libc::symlinkat(target.as_ptr(), dir.as_raw_fd(), side.as_ptr()) } != 0
+                {
+                    return Err(last_error());
+                }
+                Ok(())
+            }
+            New::File { bytes, mode } => {
+                let target = mode.resolve(file_mode_at(dir, last));
+                let create = target.unwrap_or_else(|| mode.create());
+                // SAFETY: openat creating a new file (O_EXCL), never through
+                // a link; the kernel applies the umask.
+                let fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        side.as_ptr(),
+                        libc::O_WRONLY
+                            | libc::O_CREAT
+                            | libc::O_EXCL
+                            | libc::O_NOFOLLOW
+                            | libc::O_CLOEXEC,
+                        libc::c_uint::from(u16::try_from(create).unwrap_or(0o600)),
+                    )
+                };
+                if fd < 0 {
+                    return Err(last_error());
+                }
+                // SAFETY: fd is a fresh descriptor nobody else owns.
+                let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                if let Some(exact) = target {
+                    let exact = libc::mode_t::try_from(exact).unwrap_or(0o644);
+                    // SAFETY: fchmod on the descriptor of the file just made.
+                    if unsafe { libc::fchmod(file.as_raw_fd(), exact) } != 0 {
+                        return Err(last_error());
+                    }
+                }
+                file.write_all(bytes)
+            }
+            New::Missing => Ok(()),
+        }
+    }
+
+    fn is_errno(error: &std::io::Error, code: i32) -> bool {
+        error.raw_os_error() == Some(code)
+    }
+
+    impl Root {
+        /// Renames `from` to `to`, two spellings of one name in one folder
+        /// (a change of case on a file system that ignores case): the entry
+        /// itself, never followed.
+        pub fn rename_case(&self, from: &str, to: &str) -> Result<(), Refusal> {
+            if from.rsplit_once('/').map(|(folder, _)| folder)
+                != to.rsplit_once('/').map(|(folder, _)| folder)
+            {
+                return Err(Refusal::NotInside);
+            }
+            let Some(Walked { parent, last, .. }) = self.walk(from, false)? else {
+                return Err(Refusal::NotInside);
+            };
+            let leaf = cstring(to.rsplit('/').next().unwrap_or(to))?;
+            rename_at(&parent, &last, &leaf)?;
+            Ok(())
+        }
+
+        /// Puts `new` at `name` without ever losing what stood there: see
+        /// the module. `judge` sees every entry this sets aside (the first
+        /// time, what stood at the name); an entry it cannot read whole (a
+        /// folder, a fifo, past `max`) always goes back. Nothing set aside is
+        /// removed here: it is returned ([`Aside`]), to be read again and
+        /// removed only by [`Aside::settle`], so a write that reached it
+        /// late (a process that opened it just before the exchange) is seen
+        /// too.
+        pub fn replace(
+            &self,
+            name: &str,
+            new: &New<'_>,
+            max: u64,
+            mut judge: impl FnMut(&Old) -> Verdict,
+        ) -> Result<Replaced, Refusal> {
+            let removing = matches!(new, New::Missing);
+            let ours = match new {
+                New::File { bytes, .. } => Old::File(bytes.to_vec()),
+                New::Link(target) => Old::Link(target.to_vec()),
+                New::Missing => Old::Missing,
+            };
+            let Some(Walked {
+                chain,
+                parent,
+                last,
+            }) = self.walk(name, !removing)?
+            else {
+                return Ok(Replaced::bare(judge(&Old::Missing) == Verdict::Keep));
+            };
+            if kind_at(&parent, &last)? == Kind::Folder {
+                return Err(Refusal::FolderInTheWay);
+            }
+            let side = cstring(&temporary_name(&last.to_string_lossy()))?;
+            // An entry that cannot be read whole only ever goes back.
+            let decide = |old: &Old, judge: &mut dyn FnMut(&Old) -> Verdict| {
+                let verdict = judge(old);
+                if old.can_go() {
+                    verdict
+                } else {
+                    Verdict::Undo
+                }
+            };
+            let aside = |parent: OwnedFd, held: Old, chain| Aside {
+                parent,
+                side: side.clone(),
+                last: last.clone(),
+                held,
+                ours: ours.clone(),
+                removal: removing,
+                chain,
+            };
+            if removing {
+                match rename_at(&parent, &last, &side) {
+                    Err(error) if is_errno(&error, libc::ENOENT) => {
+                        return Ok(Replaced::bare(judge(&Old::Missing) == Verdict::Keep));
+                    }
+                    Err(error) => return Err(error.into()),
+                    Ok(()) => {}
+                }
+                let old = read_entry(&parent, &side, max);
+                if decide(&old, &mut judge) == Verdict::Keep {
+                    return Ok(Replaced {
+                        stands: true,
+                        aside: Some(aside(parent, old, chain)),
+                    });
+                }
+                return match rename_new(&parent, &side, &last) {
+                    Ok(()) => Ok(Replaced::bare(false)),
+                    // Made again meanwhile: that one stands; what was set
+                    // aside was judged (and kept), and is settled later.
+                    Err(error) if is_errno(&error, libc::EEXIST) => Ok(Replaced {
+                        stands: false,
+                        aside: Some(aside(parent, old, Vec::new())),
+                    }),
+                    Err(error) => Err(error.into()),
+                };
+            }
+            if let Err(error) = make(&parent, &last, &side, new) {
+                let _ = unlink_at(&parent, &side, false);
+                return Err(error.into());
+            }
+            // In place: exchanged with what stands there, or moved where
+            // nothing stands. A name made or removed meanwhile is tried
+            // again.
+            let mut old = None;
+            for _ in 0..4 {
+                match exchange(&parent, &side, &last) {
+                    Ok(()) => {
+                        old = Some(read_entry(&parent, &side, max));
+                        break;
+                    }
+                    Err(error) if is_errno(&error, libc::ENOENT) => {
+                        match rename_new(&parent, &side, &last) {
+                            Ok(()) => {
+                                old = Some(Old::Missing);
+                                break;
+                            }
+                            Err(error) if is_errno(&error, libc::EEXIST) => {}
+                            Err(error) => {
+                                let _ = unlink_at(&parent, &side, false);
+                                return Err(error.into());
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = unlink_at(&parent, &side, false);
+                        return Err(error.into());
+                    }
+                }
+            }
+            let Some(old) = old else {
+                let _ = unlink_at(&parent, &side, false);
+                return Err(Refusal::Io(std::io::Error::from(
+                    std::io::ErrorKind::WouldBlock,
+                )));
+            };
+            if decide(&old, &mut judge) == Verdict::Keep {
+                if old == Old::Missing {
+                    return Ok(Replaced::bare(true));
+                }
+                return Ok(Replaced {
+                    stands: true,
+                    aside: Some(aside(parent, old, Vec::new())),
+                });
+            }
+            // What stood there goes back. What is then set aside is ours,
+            // or a write that landed on ours meanwhile: that write is the
+            // newest, so it is judged (kept) and put back in place, and
+            // what was put back a moment ago is set aside again.
+            if old == Old::Missing {
+                match rename_at(&parent, &last, &side) {
+                    Err(error) if is_errno(&error, libc::ENOENT) => {
+                        return Ok(Replaced::bare(false))
+                    }
+                    Err(error) => return Err(error.into()),
+                    Ok(()) => {}
+                }
+                let now = read_entry(&parent, &side, max);
+                if now == ours {
+                    return Ok(Replaced {
+                        stands: false,
+                        aside: Some(aside(parent, now, Vec::new())),
+                    });
+                }
+                let _ = judge(&now);
+                return match rename_new(&parent, &side, &last) {
+                    Ok(()) => Ok(Replaced::bare(false)),
+                    Err(error) if is_errno(&error, libc::EEXIST) => Ok(Replaced {
+                        stands: false,
+                        aside: Some(aside(parent, now, Vec::new())),
+                    }),
+                    Err(error) => Err(error.into()),
+                };
+            }
+            exchange(&parent, &side, &last)?;
+            let now = read_entry(&parent, &side, max);
+            if now == ours {
+                return Ok(Replaced {
+                    stands: false,
+                    aside: Some(aside(parent, now, Vec::new())),
+                });
+            }
+            let _ = judge(&now);
+            exchange(&parent, &side, &last)?;
+            let again = read_entry(&parent, &side, max);
+            if again != old {
+                let _ = judge(&again);
+            }
+            Ok(Replaced {
+                stands: false,
+                aside: Some(aside(parent, again, Vec::new())),
+            })
+        }
+    }
+
+    /// An entry a replace set aside, still under its temporary name: what
+    /// it held when last read. It is removed only by [`Aside::settle`].
+    /// Dropped unsettled, it stays where it is (a stray file, never a loss).
+    pub struct Aside {
+        parent: OwnedFd,
+        side: std::ffi::CString,
+        last: std::ffi::CString,
+        held: Old,
+        ours: Old,
+        removal: bool,
+        /// The folders on the way (a removal empties them).
+        chain: Vec<(OwnedFd, std::ffi::CString)>,
+    }
+
+    impl Aside {
+        /// Reads the entry again: unchanged, it goes (and the folders a
+        /// removal emptied). Changed since it was set aside, a write reached
+        /// it late: `judge` sees it (and keeps it), and it is put back in
+        /// place as the newest, what stood there set aside in turn and
+        /// settled the same way. Returns whether a late write was put back
+        /// (what the replace put at the name no longer stands).
+        pub fn settle(
+            mut self,
+            max: u64,
+            mut judge: impl FnMut(&Old) -> Verdict,
+        ) -> Result<bool, Refusal> {
+            let mut put_back = false;
+            for _ in 0..4 {
+                let now = read_entry(&self.parent, &self.side, max);
+                if now == self.held {
+                    if now.can_go() && now != Old::Missing {
+                        unlink_at(&self.parent, &self.side, false)?;
+                    }
+                    if self.removal && !put_back {
+                        let parent = self.parent;
+                        drop(parent);
+                        for (holder, child) in self.chain.iter().rev() {
+                            if unlink_at(holder, child, true).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    return Ok(put_back);
+                }
+                let _ = judge(&now);
+                if !now.can_go() {
+                    return Ok(put_back);
+                }
+                put_back = true;
+                match exchange(&self.parent, &self.side, &self.last) {
+                    Ok(()) => {}
+                    Err(error) if is_errno(&error, libc::ENOENT) => {
+                        rename_new(&self.parent, &self.side, &self.last)?;
+                        return Ok(true);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                let displaced = read_entry(&self.parent, &self.side, max);
+                if displaced != self.ours && displaced != self.held {
+                    let _ = judge(&displaced);
+                }
+                self.held = displaced;
+            }
+            // Still changing: left where it is, nothing lost.
+            Ok(put_back)
+        }
+    }
+}
+
+/// What a replace did: whether the new entry stands, and what it set aside
+/// (to settle).
+pub struct Replaced {
+    pub stands: bool,
+    pub aside: Option<Aside>,
+}
+
+impl Replaced {
+    fn bare(stands: bool) -> Self {
+        Self {
+            stands,
+            aside: None,
+        }
+    }
+}
+
+#[cfg(unix)]
+pub use unix_replace::Aside;
+
+/// Nothing is ever set aside without descriptors.
+#[cfg(not(unix))]
+pub struct Aside;
+
+#[cfg(not(unix))]
+impl Aside {
+    pub fn settle(self, _max: u64, _judge: impl FnMut(&Old) -> Verdict) -> Result<bool, Refusal> {
+        Ok(false)
+    }
+}
+
+#[cfg(not(unix))]
+mod portable_replace {
+    use super::super::portable::{kind_of, Root};
+    use super::super::{Kind, Read, Refusal};
+    use super::{New, Old, Replaced, Verdict};
+
+    impl Root {
+        /// Renames `from` to `to` (a change of case).
+        pub fn rename_case(&self, from: &str, to: &str) -> Result<(), Refusal> {
+            let from = self.place(from, false)?.ok_or(Refusal::NotInside)?;
+            let to = self.place(to, false)?.ok_or(Refusal::NotInside)?;
+            std::fs::rename(from, to)?;
+            Ok(())
+        }
+
+        /// Without descriptors (Windows): what stands at `name` is read and
+        /// judged first, then replaced. A write between the two is lost: the
+        /// honest limit of this platform, where no exchange is offered.
+        pub fn replace(
+            &self,
+            name: &str,
+            new: &New<'_>,
+            max: u64,
+            mut judge: impl FnMut(&Old) -> Verdict,
+        ) -> Result<Replaced, Refusal> {
+            let old = match self.place(name, false)? {
+                None => Old::Missing,
+                Some(path) => match kind_of(&path) {
+                    Kind::Missing => Old::Missing,
+                    Kind::Folder => return Err(Refusal::FolderInTheWay),
+                    Kind::Link => std::fs::read_link(&path).map_or(Old::Other, |target| {
+                        Old::Link(target.to_string_lossy().into_owned().into_bytes())
+                    }),
+                    Kind::File => match self.read_file(name, max)? {
+                        Read::Bytes(bytes) => Old::File(bytes),
+                        Read::TooLarge => Old::TooLarge,
+                        Read::Missing => Old::Missing,
+                        Read::NotAFile => Old::Other,
+                    },
+                    Kind::Other => Old::Other,
+                },
+            };
+            let verdict = judge(&old);
+            if verdict == Verdict::Undo || !old.can_go() {
+                return Ok(Replaced::bare(false));
+            }
+            match new {
+                New::Missing => {
+                    self.remove(name)?;
+                }
+                New::File { bytes, mode } => self.write_file(name, bytes, *mode)?,
+                New::Link(target) => self.write_link(
+                    name,
+                    std::ffi::OsStr::new(&String::from_utf8_lossy(target).into_owned()),
+                )?,
+            }
+            Ok(Replaced::bare(true))
+        }
+    }
+}

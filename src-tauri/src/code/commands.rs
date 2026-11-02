@@ -90,7 +90,15 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
             // Woken by a step, or once a minute to see whether the run has
             // gone quiet: a turn ended and nothing said for IDLE_AFTER.
             let woke = tokio::time::timeout(IDLE_CHECK, run.changed()).await;
-            if woke.is_err() && run.is_idle(IDLE_AFTER) {
+            // Read off the async runtime: it takes the run's state, which a
+            // snapshot or a rewind may hold for a while.
+            let quiet = woke.is_err() && {
+                let asked = run.clone();
+                blocking(move || Ok(asked.is_idle(IDLE_AFTER)))
+                    .await
+                    .unwrap_or(false)
+            };
+            if quiet {
                 // What changed meanwhile is recorded and written before the
                 // run is let go, so following it again from its rows finds
                 // every step.

@@ -1781,3 +1781,120 @@ The other findings of the audit:
   - The comparison costs 0.63 s on a rewind of 1,000 files. The rest of
     such a rewind is dominated by the existing restore, which reads each
     blob with a git process of its own.
+
+## Addendum 2026-11-02: a rewind never destroys what the store does not have; the index is fed by the walk
+
+The audit of the addendum "a rewind stands on a fresh snapshot and
+compares before it writes" rated it 6/10. It found two high defects:
+
+- **A write during a rewind was overwritten, unnamed.** Every file was
+  compared first, then written one `git cat-file` at a time, so the k-th
+  file waited about k × 45 ms.
+- **Grouping hid readable siblings.** 257 `chmod 000` under `src/` made all
+  of `src/` irreversible.
+
+Both are closed at their cause by a change of structure.
+
+### The rewind's three rules
+
+Each rule is written as an invariant and tested alone, the other barriers
+switched off by a test flag.
+
+1. **A fresh, strict snapshot.** The rewind takes its own snapshot and
+   reads that snapshot's result. On an error it is refused
+   (`code_timeline_unseen`) and touches nothing. No label decides this:
+   `Failed` in `left_out` is a separate barrier (`not_seen`), so one wrong
+   label can no longer bring down two barriers.
+2. **Compare at the moment of writing.** Each file is written beside its
+   name, then exchanged with what stands there in one step:
+   `renameatx_np(RENAME_SWAP)` on macOS and iOS,
+   `renameat2(RENAME_EXCHANGE)` on Linux. Elsewhere the entry is first
+   moved aside, then the new one moved in, which is the stated limit there.
+   On Windows, the entry is read, then replaced. What was set aside is then
+   read through the folder's descriptor and compared with the store's
+   version of it in the fresh snapshot. If it is anything else, it is
+   exchanged back and named `changed_since`. If a write landed on the new
+   file meanwhile, that write is the newest and goes back in place.
+3. **Keep before destroying.** Whatever the rewind sets aside that the
+   store does not already have is written into the store (`hash-object -w`)
+   before it can be removed. It is pinned with the rewind
+   (`runs/<run>/kept-<step>`) and named in `kept_in_store`. Nothing that
+   cannot be read whole (a folder, a fifo, past 256 MiB) is ever removed: it
+   goes back. A removal moves the entry aside the same way, so a rewind
+   destroys no content the store does not have.
+
+Nothing set aside is removed at once. Every such entry is read again once
+every file is written (`Aside::settle`), and removed only if it is
+unchanged. A write that reached it meanwhile is kept, put back in place as
+the newest, and named. This catches an `open` the exchange overtook: the
+old file was found, then truncated and written once it was set aside. A
+property test found that case 2 times in 500 before the settle; since then
+it finds none.
+
+The limit, stated: a process that holds the old file open and writes into
+it after it was settled writes into an inode no longer at the name. What it
+held until then is kept; what it writes later is out of reach.
+
+The blobs a rewind writes are read by one `git cat-file --batch` (per
+256 MiB), under the store's Seatbelt profile like every git of the store.
+The rewind is a step of its own, built from its own list of writes, never
+from a snapshot taken after them. So a snapshot that fails then changes
+nothing (the audit's I), and a rewind is undone by another. A change of
+case alone, on a file system that ignores case, is one file: written where
+it stands, then renamed.
+
+Measured on a loaded machine (load average 8 to 10), a rewind of 1,000
+files takes 2.0 s and runs 32 gits. The audit measured 45.6 s and 1,000
+gits. The rewind still holds the run's state from its snapshot to its step,
+about 2 s here: a beginning or an end waits that long, by design, since
+they must not compare trees out of order.
+
+### The index fed by the walk
+
+Git no longer walks the folder for a snapshot:
+
+- The app walks it once (`Root::survey`, through descriptors), and gives
+  `update-index --add --remove --replace -z --stdin` every file it met
+  that the index tracks or that no rule ignores.
+- What the rules ignore is decided by `git check-ignore` over that same
+  list, the store's own rules included. The frozen exclusion list alone was
+  not chosen: it holds only what was ignored at the start, and it would
+  drop the person's rules for files created since. A file ignored since the
+  start is recorded when the rules are frozen.
+- An entry the walk did not meet leaves the index.
+- A folder that cannot be read is never gone into and never grouped. What
+  it held keeps its last recorded version, and it is named on its own; the
+  steps show at most 50 names, then "and N more".
+- Readable siblings are always recorded and reversible.
+- No ignore pattern is ever written for a folder, so twenty thousand of
+  them cost git nothing.
+
+Measured (`measure_a_snapshot_with_locked_folders`):
+
+| Locked folders | Before | After, per snapshot |
+|---|---|---|
+| 20,000 under `src/` | 14.0 s | 1.3 s |
+| 40,000 at the top | 11.7 s per git (snapshot `Failed`) | 2.5 s |
+
+**A walk past 400,000 entries fails the snapshot.** The same holds for a
+walk past its deadline, or one something moved under. The review is
+then blocked and the rewind refused. That is safe, and it is a cheap
+block for an agent: a loop of `mkdir` is enough. It is visible as a step
+that says `Failed`, and as the rewind's refusal.
+
+### The snapshot's deadline
+
+The deadline starts before the store's guard is waited for. The wait is
+bounded by it, and past it the snapshot is `Failed`. The daily `gc`
+prunes nothing younger than a week, so it runs without the guard. The
+prune of everything unpinned (`now`, only on a store no process follows)
+holds the guard, and a snapshot waits for it within its deadline. The
+code service asks whether a run is idle off the async runtime.
+
+### Smaller points
+
+- `not_seen` takes every path the fresh snapshot named (`Large`, `Whole`,
+  `NotAdded` and the rest), not only what a later snapshot may record.
+- The flaky layout test picks fan-out names no object has.
+- The gate's mutations run on a copy of the worktree, never on the
+  worktree itself.

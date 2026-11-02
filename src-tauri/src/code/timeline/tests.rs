@@ -1183,9 +1183,9 @@ fn a_link_in_the_repository_never_carries_a_secret_into_the_store() {
     }
 }
 
-/// A FIFO where git reads (`.gitignore`) would hold a snapshot, and the
-/// store's lock, for ever: the snapshot fails within its limit, the lock is
-/// free, and once the FIFO is gone everything works again.
+/// A FIFO where git reads (`.gitignore`) never holds a snapshot, nor the
+/// store's lock: the snapshot ends within its limit, the lock is free, and
+/// once the FIFO is gone everything works again.
 #[cfg(unix)]
 #[test]
 fn a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang() {
@@ -1205,19 +1205,18 @@ fn a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang() {
     .unwrap();
     // SAFETY: mkfifo on a NUL-terminated path.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    // A new file: its ignore rules are read (the FIFO among them).
+    write(&bench.folder, "b.txt", b"b\n");
     let started = std::time::Instant::now();
     let failed = run.begin(CallBegin {
         call_id: "c1".into(),
         tool_name: "terminal".into(),
         ..CallBegin::default()
     });
-    // In time, and said: the snapshot that timed out is a `Complained` on
-    // the folder, the call followed all the same (22nd pass).
+    // In time: git never walks the folder (the walk skips a FIFO, never
+    // opens one), and an ignore file that is one fails the snapshot within
+    // its limit, said, rather than holding it.
     assert!(failed.is_ok(), "{failed:?}");
-    assert!(run
-        .left_out()
-        .iter()
-        .any(|left| left.path == "." && left.why == super::LeftOutWhy::Failed));
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "{:?}",
@@ -1225,10 +1224,12 @@ fn a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang() {
     );
     std::fs::remove_file(bench.folder.join(".gitignore")).unwrap();
     write(&bench.folder, "a.txt", b"changed\n");
-    // The call whose beginning failed ends: its change is uncertain.
     let step = end_call(&run, "c1").expect("a step");
     let recorded = run.steps().into_iter().find(|s| s.n == step).unwrap();
-    assert_eq!(recorded.uncertain, vec!["a.txt"]);
+    assert!(
+        recorded.files.contains(&"a.txt".to_string()),
+        "{recorded:?}"
+    );
     assert!(
         run.rewind(0, true).is_ok(),
         "the store's lock was left held"

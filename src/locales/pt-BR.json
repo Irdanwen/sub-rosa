@@ -5319,6 +5319,7 @@
   "The first time, macOS asks to allow Screen Recording. Allow it in System Settings, then share again.": "Na primeira vez, o macOS pede para permitir a Gravação de Tela. Permita em Ajustes do Sistema e compartilhe de novo.",
   "The folder could not be read just now, so nothing was put back. Try again in a moment.": "Não foi possível ler a pasta agora, então nada foi restaurado. Tente de novo em instantes.",
   "The folder goes. Its notes can stay in your library, or go with it.": "A pasta será removida. As notas dela podem ficar na sua biblioteca ou ir junto.",
+  "The folder holds more than a snapshot looks at, or it changed under the walk. The step was not recorded.": "A pasta contém mais do que uma captura examina, ou mudou durante a varredura. A etapa não foi registrada.",
   "The full output is no longer kept on this computer.": "A saída completa não está mais guardada neste computador.",
   "The full reasoning, including what this app deliberately does not protect against, is in the threat model.": "O raciocínio completo, incluindo aquilo contra o que este app deliberadamente não protege, está no modelo de ameaças.",
   "The gallery could not be opened.": "Não foi possível abrir a galeria.",

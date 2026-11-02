@@ -353,98 +353,9 @@ fn a_folder_that_cannot_be_gone_through_is_named_beside_a_decoy() {
     assert_eq!(late.attribution, Attribution::Background, "{late:?}");
 }
 
-/// A listing that writes on git's error stream (here `diff-files`, on a
-/// folder it cannot go through) counts as a complaint nothing explains.
-#[test]
-fn a_listing_that_complains_is_unexplained() {
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    store.snapshot().unwrap();
-    let _modes = Modes(vec![(root.join("src"), 0o755)]);
-    mode(&root.join("src"), 0o600);
-    let mut unexplained = false;
-    store
-        .listing(&["diff-files", "-z", "--name-only"], &mut unexplained)
-        .unwrap();
-    assert!(unexplained);
-}
-
-/// A complaint is said whole: naming one cause (one unreadable file) does
-/// not account for another (a second one, unnamed).
-#[test]
-fn naming_part_of_a_complaint_does_not_account_for_the_rest() {
-    use super::shadow::checked::Checked;
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    store.snapshot().unwrap();
-    write(&root, "z.rs", b"decoy\n");
-    write(&root, "y.rs", b"hidden\n");
-    let _modes = Modes(vec![(root.join("z.rs"), 0o644), (root.join("y.rs"), 0o644)]);
-    mode(&root.join("z.rs"), 0o000);
-    mode(&root.join("y.rs"), 0o000);
-    let named = |paths: &[&str]| Checked {
-        left_out: paths
-            .iter()
-            .map(|path| LeftOut {
-                path: (*path).to_string(),
-                why: LeftOutWhy::NotAdded,
-            })
-            .collect(),
-        nested: std::collections::BTreeSet::new(),
-    };
-    assert!(store.complains_beyond(&named(&["z.rs"]), &[], &[]).unwrap());
-    assert!(!store
-        .complains_beyond(&named(&["z.rs", "y.rs"]), &[], &[])
-        .unwrap());
-}
-
-/// In a snapshot: when one cause is named and another is not (a cause no
-/// listing sees, stood for by a test hook), the snapshot still says that
-/// git complained.
-#[test]
-fn a_snapshot_says_a_complaint_its_names_do_not_cover() {
-    use super::shadow::checked::TEST_UNNAMED;
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            TEST_UNNAMED.with(|unnamed| *unnamed.borrow_mut() = None);
-        }
-    }
-    let _reset = Reset;
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_partly_named", store.clone()).unwrap();
-    begin_call(&run, "c1", "terminal", &[]);
-    write(&root, "z.rs", b"decoy\n");
-    write(&root, "y.rs", b"hidden\n");
-    let _modes = Modes(vec![(root.join("z.rs"), 0o644), (root.join("y.rs"), 0o644)]);
-    mode(&root.join("z.rs"), 0o000);
-    mode(&root.join("y.rs"), 0o000);
-    write(&root, "lib.rs", b"fn two() {}\n");
-    TEST_UNNAMED.with(|unnamed| *unnamed.borrow_mut() = Some("y.rs".to_string()));
-    end_call(&run, "c1").expect("a step");
-    let left = run.left_out();
-    assert!(left.iter().any(|item| item.path == "z.rs"), "{left:?}");
-    assert!(
-        left.contains(&LeftOut {
-            path: ".".to_string(),
-            why: LeftOutWhy::Complained
-        }),
-        "{left:?}"
-    );
-}
-
-/// The survey before an add, cut at its cap, says the snapshot is
-/// incomplete: never a silent stop.
+/// The walk before a snapshot, cut at its cap, fails the snapshot (the
+/// step says `Failed`): never a silent stop, never a partial list taken
+/// for the whole.
 #[test]
 fn a_cut_walk_is_said() {
     use super::shadow::checked::TEST_SURVEY_CAP;
@@ -471,7 +382,7 @@ fn a_cut_walk_is_said() {
     assert!(
         run.left_out().contains(&LeftOut {
             path: ".".to_string(),
-            why: LeftOutWhy::OverCap
+            why: LeftOutWhy::Failed
         }),
         "{:?}",
         run.left_out()
@@ -649,8 +560,8 @@ fn a_change_under_a_folder_that_stays_unreadable_makes_its_step_uncertain() {
     }
 }
 
-/// Security review 2: the search for `.git` entries, cut at its cap, says
-/// the snapshot is incomplete.
+/// Security review 2: the search for `.git` entries, cut at its cap, fails
+/// the snapshot (the walk is the add's own list now).
 #[test]
 fn a_cut_search_for_git_entries_is_said() {
     use super::shadow::checked::TEST_SURVEY_CAP;
@@ -669,14 +580,11 @@ fn a_cut_search_for_git_entries_is_said() {
     store.snapshot().unwrap();
     let frozen = store.freeze("run-git-search").unwrap();
     TEST_SURVEY_CAP.with(|cap| cap.set(Some(1)));
-    let taken = store.snapshot_frozen(&frozen).unwrap();
-    assert!(
-        taken.left_out.contains(&LeftOut {
-            path: ".".to_string(),
-            why: LeftOutWhy::OverCap
-        }),
-        "{:?}",
-        taken.left_out
+    // Cut, the walk fails the snapshot: never a partial list.
+    let taken = store.snapshot_frozen(&frozen);
+    assert_eq!(
+        taken.map(|taken| taken.left_out).unwrap_err().code,
+        "code_timeline_walk_cut"
     );
 }
 
@@ -997,93 +905,6 @@ fn a_large_file_named_with_a_newline_hides_nothing() {
     );
 }
 
-/// Git dying (exit 128) is a fault injected by a test only
-/// (`TEST_ADD_DIES`, compiled out of every other build).
-fn add_dies(folder: &Path, times: u32) {
-    super::shadow::checked::TEST_ADD_DIES
-        .lock()
-        .unwrap()
-        .insert(folder.to_path_buf(), times);
-}
-
-/// D5 (a): git dies once; the add is retried with the folders found
-/// again, and the step is recorded as usual.
-#[test]
-fn a_single_death_of_git_is_retried_and_the_step_recorded() {
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_dies_once", store.clone()).unwrap();
-    begin_call(&run, "c1", "terminal", &[]);
-    write(&root, "lib.rs", b"fn c1() {}\n");
-    add_dies(&root, 1);
-    let step = audit_step(&run, end_call(&run, "c1")).expect("recorded");
-    add_dies(&root, 0);
-    assert!(step.files.contains(&"lib.rs".to_string()), "{step:?}");
-    assert!(
-        !run.left_out()
-            .iter()
-            .any(|left| left.why == LeftOutWhy::Complained),
-        "{:?}",
-        run.left_out()
-    );
-}
-
-/// D5 (b) and (c): git dies every time; the step says `Complained` on the
-/// folder (nothing it observed is certain), and once git works again the
-/// next steps record everything, the late part uncertain.
-#[test]
-fn a_git_that_keeps_dying_is_said_and_blinds_nothing_after() {
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_dies", store.clone()).unwrap();
-    begin_call(&run, "c1", "terminal", &[]);
-    write(&root, "lib.rs", b"fn c1() {}\n");
-    add_dies(&root, u32::MAX);
-    let ended = end_call(&run, "c1");
-    add_dies(&root, 0);
-    let n = ended.expect("a step, even with nothing recorded");
-    let step = audit_step(&run, Some(n)).unwrap();
-    for file in &step.files {
-        assert!(step.uncertain.contains(file), "{step:?}");
-    }
-    let complained = LeftOut {
-        path: ".".to_string(),
-        why: LeftOutWhy::Complained,
-    };
-    assert!(run.left_out().contains(&complained), "{:?}", run.left_out());
-    assert!(
-        run.reasons()[&n]
-            .iter()
-            .any(|why| why.path == "." && why.why == LeftOutWhy::Complained),
-        "{:?}",
-        run.reasons()
-    );
-    begin_call(&run, "c2", "terminal", &[]);
-    write(&root, "c2.rs", b"x\n");
-    let next = audit_step(&run, end_call(&run, "c2")).expect("recorded");
-    assert!(next.files.contains(&"c2.rs".to_string()), "{next:?}");
-    // What git could not record before is recorded late (at c2's start),
-    // uncertain and never the person's.
-    let late = run
-        .steps()
-        .into_iter()
-        .find(|step| step.files.contains(&"lib.rs".to_string()))
-        .expect("lib.rs is recorded");
-    assert_ne!(late.attribution, Attribution::Hand, "{late:?}");
-    assert!(late.uncertain.contains(&"lib.rs".to_string()), "{late:?}");
-    assert!(
-        !run.left_out().contains(&complained),
-        "{:?}",
-        run.left_out()
-    );
-}
-
 /// Review 2: a folder that cannot be gone through and whose name no
 /// ignore line can hold is left out of the add by a literal pathspec: the
 /// rest is recorded and the folder named, git saying nothing unexplained.
@@ -1115,38 +936,6 @@ fn an_inexpressible_unreadable_folder_is_left_out_by_pathspec() {
     assert!(
         !left.iter().any(|item| item.why == LeftOutWhy::Complained),
         "{left:?}"
-    );
-}
-
-/// Review 2, the fault seam on that same path: with such a folder, if git
-/// dies anyway, the step says `Complained` on the folder, never recorded.
-#[test]
-fn a_git_dying_beside_an_inexpressible_folder_is_said() {
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_odd_dies", store.clone()).unwrap();
-    let odd = "x\n*";
-    write(&root, &format!("{odd}/f"), b"f\n");
-    let _m = Modes(vec![(root.join(odd), 0o755)]);
-    mode(&root.join(odd), 0o600);
-    begin_call(&run, "c1", "terminal", &[]);
-    write(&root, "lib.rs", b"fn c1() {}\n");
-    add_dies(&root, u32::MAX);
-    let ended = end_call(&run, "c1");
-    add_dies(&root, 0);
-    let n = ended.expect("a step");
-    let step = audit_step(&run, Some(n)).unwrap();
-    assert!(!step.files.contains(&"lib.rs".to_string()), "{step:?}");
-    assert!(
-        run.left_out().contains(&LeftOut {
-            path: ".".to_string(),
-            why: LeftOutWhy::Complained
-        }),
-        "{:?}",
-        run.left_out()
     );
 }
 

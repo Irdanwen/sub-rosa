@@ -27,6 +27,7 @@
 mod attribution;
 pub mod lock;
 pub mod maintain;
+mod rewind;
 pub mod shadow;
 mod watch;
 
@@ -206,6 +207,11 @@ pub struct RewindReport {
     /// in the snapshot the rewind took: changed since, left as they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_since: Vec<String>,
+    /// Files a content was set aside from that the store did not have: a
+    /// copy of it was written into the store first, pinned with the rewind
+    /// (`runs/<run>/kept-<step>`), so nothing is lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_in_store: Vec<String>,
 }
 
 /// Why a rewind keeps a file instead of undoing it.
@@ -997,6 +1003,13 @@ impl RunTimeline {
     /// The folder now, its snapshot's start recorded only once it has
     /// succeeded: a beginning shares only a snapshot that exists.
     fn snapshot(&self, state: &mut State) -> Result<String, AppError> {
+        self.snapshot_as(state, false)
+    }
+
+    /// [`Self::snapshot`]; `strict`: a snapshot that fails is an error,
+    /// returned as it is and leaving the state untouched, never a step that
+    /// says so (a rewind reads it so: its first invariant).
+    fn snapshot_as(&self, state: &mut State, strict: bool) -> Result<String, AppError> {
         let started = Instant::now();
         // Never back to the rules of the moment: without its frozen list a
         // step is not taken (the call's changes are then uncertain).
@@ -1009,6 +1022,7 @@ impl RunTimeline {
         // it was, uncertain like any fresh miss.
         let (taken, shared) = match self.store.snapshot_frozen(&frozen) {
             Ok(taken) => (taken, true),
+            Err(error) if strict => return Err(error),
             Err(error) => {
                 tracing::warn!(code = %error.code, "timeline: a snapshot could not be taken");
                 (
@@ -1502,180 +1516,6 @@ impl RunTimeline {
         }
         None
     }
-
-    /// Returns the folder to step `to`: every file that differs from that
-    /// step's tree is put back (written, or removed when the step did not
-    /// have it), except the files changed after it by hand, which keep the
-    /// person's last version, and, unless `include_uncertain`, the files
-    /// whose change after it is uncertain, which keep theirs too.
-    pub fn rewind(&self, to: u32, include_uncertain: bool) -> Result<RewindReport, AppError> {
-        let mut state = self.lock_state();
-        // What the person changed since the last step is recorded first, so
-        // it is marked as theirs and kept; a call that never ended is ended.
-        self.observe_locked(&mut state)?;
-        if let Some(refusal) = self.rewind_refusal() {
-            return Err(refusal);
-        }
-        // First invariant: a rewind stands on a snapshot taken now, whole.
-        // One that failed saw nothing: the tree it leaves is the last one
-        // taken, maybe long ago, and diffing a target against it would
-        // undo what no snapshot ever captured.
-        if state
-            .left_out
-            .iter()
-            .any(|left| left.why == LeftOutWhy::Failed)
-        {
-            return Err(AppError::new(
-                "code_timeline_unseen",
-                "The folder could not be read just now, so nothing was put back. Try again in a moment.",
-            ));
-        }
-        // Maintenance never unpins a run while it is being rewound.
-        let _rewinding = lock::begin_rewind(&self.run_id);
-        let target = self
-            .lock_view()
-            .steps
-            .iter()
-            .find(|step| step.n == to)
-            .cloned();
-        // The steps as they stand (the writers are this rewind, under the
-        // state): read once.
-        let steps = self.lock_view().steps.clone();
-        let Some(target) = target else {
-            return Err(AppError::new(
-                "code_timeline_no_step",
-                "This run has no such step.",
-            ));
-        };
-        if !self.store.has_tree(&target.tree) {
-            return Err(AppError::new(
-                "code_timeline_step_gone",
-                "This step is no longer kept: the timeline dropped it to stay within its size limit.",
-            ));
-        }
-        let changes = self.store.diff(&target.tree, &state.last_tree)?;
-        let mut report = RewindReport {
-            to,
-            background_alive: self.is_followed().then(|| self.background_alive()),
-            nested_repositories: self.store.nested(),
-            not_seen: state
-                .left_out
-                .iter()
-                .filter(|left| left.why.unrecorded() || left.why == LeftOutWhy::InsideGit)
-                .cloned()
-                .collect(),
-            ..RewindReport::default()
-        };
-        // Each file goes back to the target, or to the last version the
-        // person (or an uncertain writer) left after it.
-        let mut sources: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for name in changes.keys() {
-            // What the rewind could not see is left as it is, and said
-            // (`not_seen`), never also restored.
-            if report
-                .not_seen
-                .iter()
-                .any(|left| left.why != LeftOutWhy::Complained && is_under(name, &left.path))
-            {
-                continue;
-            }
-            let keeper = steps
-                .iter()
-                .rev()
-                .filter(|step| step.n > to && step.files.iter().any(|f| f == name))
-                .filter_map(|step| {
-                    keep_reason(step, name, include_uncertain).map(|why| (why, step))
-                })
-                .next();
-            match keeper {
-                None => sources
-                    .entry(target.tree.clone())
-                    .or_default()
-                    .push(name.clone()),
-                Some((why, step)) => {
-                    match why {
-                        Keep::Hand => report.kept_by_hand.push(name.clone()),
-                        Keep::Uncertain => report.kept_uncertain.push(name.clone()),
-                    }
-                    if step.tree != state.last_tree {
-                        sources
-                            .entry(step.tree.clone())
-                            .or_default()
-                            .push(name.clone());
-                    }
-                }
-            }
-        }
-        for (tree, names) in &sources {
-            // A kept file already as its keeper left it is not rewritten.
-            let names: Vec<String> = if *tree == target.tree {
-                names.clone()
-            } else {
-                let then = self.store.entries(tree, names)?;
-                let now = self.store.entries(&state.last_tree, names)?;
-                names
-                    .iter()
-                    .filter(|name| then.get(*name) != now.get(*name))
-                    .cloned()
-                    .collect()
-            };
-            // Second invariant, standing on nothing else: a file is
-            // touched (written, removed, made again) only while what the
-            // disk holds is exactly the store's version of it in the
-            // snapshot just taken. Anything else changed since: it is left
-            // as it is, and said.
-            let now = self.store.entries(&state.last_tree, &names)?;
-            let (names, changed): (Vec<String>, Vec<String>) = names
-                .into_iter()
-                .partition(|name| self.store.disk_matches(name, now.get(name)));
-            report.changed_since.extend(changed);
-            if names.is_empty() {
-                continue;
-            }
-            let done = self.store.restore(tree, &names)?;
-            if *tree == target.tree {
-                report.restored.extend(done.written);
-                report.removed.extend(done.removed);
-            }
-            report.refused.extend(done.refused);
-            report.gone.extend(done.gone);
-        }
-        let tree = self.snapshot(&mut state)?;
-        if tree != state.last_tree {
-            let files: Vec<String> = self
-                .store
-                .diff(&state.last_tree, &tree)?
-                .into_keys()
-                .collect();
-            let before = state.last_tree.clone();
-            let n = state.next_n;
-            self.record(
-                &mut state,
-                Step {
-                    n,
-                    attribution: Attribution::Rewind,
-                    tool_call_id: None,
-                    tool_name: None,
-                    args_digest: None,
-                    strategy: None,
-                    tree: tree.clone(),
-                    before_tree: Some(before),
-                    files,
-                    uncertain: Vec::new(),
-                    rewound_to: Some(to),
-                    cost_usd: None,
-                    at: now(),
-                },
-                None,
-            );
-            report.step = Some(n);
-            state.last_tree = tree;
-        }
-        // What the rewind wrote is not the person's: the watcher's reports
-        // of it are dropped.
-        self.lock_attributor().forget_seen();
-        Ok(report)
-    }
 }
 
 /// The store root under a data folder.
@@ -1695,3 +1535,6 @@ mod complaint_tests;
 
 #[cfg(test)]
 mod view_tests;
+
+#[cfg(test)]
+mod rewind_tests;

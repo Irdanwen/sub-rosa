@@ -174,6 +174,11 @@ pub struct Survey {
     pub not_utf8: bool,
     /// The walk stopped at its cap or its deadline.
     pub cut: bool,
+    /// Every file and link met (git records nothing else), as the disk
+    /// names them.
+    pub files: Vec<String>,
+    /// Folders `skip` named: never gone into.
+    pub skipped: Vec<String>,
 }
 
 /// What a walk does after an entry.
@@ -208,6 +213,9 @@ fn random_suffix() -> String {
 #[cfg(unix)]
 pub use unix::{Root, Staged, Stager};
 
+mod replace;
+pub use replace::{Aside, New, Old, Replaced, Verdict};
+
 #[cfg(unix)]
 mod unix {
     use std::ffi::{CStr, CString, OsStr};
@@ -221,11 +229,11 @@ mod unix {
         components, random_suffix, temporary_name, Found, Kind, Mode, Read, Refusal, Survey, Visit,
     };
 
-    fn last_error() -> std::io::Error {
+    pub(super) fn last_error() -> std::io::Error {
         std::io::Error::last_os_error()
     }
 
-    fn cstring(part: &str) -> Result<CString, Refusal> {
+    pub(super) fn cstring(part: &str) -> Result<CString, Refusal> {
         CString::new(part).map_err(|_| Refusal::NotInside)
     }
 
@@ -267,7 +275,7 @@ mod unix {
 
     /// The permission bits of a regular file at `name` (not followed), if
     /// that is what is there.
-    fn file_mode_at(dir: &OwnedFd, name: &CStr) -> Option<u32> {
+    pub(super) fn file_mode_at(dir: &OwnedFd, name: &CStr) -> Option<u32> {
         // SAFETY: fstatat into a zeroed stat buffer we own, not following
         // a link.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
@@ -284,7 +292,7 @@ mod unix {
             .then(|| u32::from(stat.st_mode) & 0o7777)
     }
 
-    fn kind_at(dir: &OwnedFd, name: &CStr) -> std::io::Result<Kind> {
+    pub(super) fn kind_at(dir: &OwnedFd, name: &CStr) -> std::io::Result<Kind> {
         // SAFETY: fstatat into a zeroed stat buffer we own, not following
         // a link.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
@@ -311,7 +319,7 @@ mod unix {
         })
     }
 
-    fn unlink_at(dir: &OwnedFd, name: &CStr, folder: bool) -> std::io::Result<()> {
+    pub(super) fn unlink_at(dir: &OwnedFd, name: &CStr, folder: bool) -> std::io::Result<()> {
         let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
         // SAFETY: unlinkat on a descriptor we own and a NUL-terminated name.
         if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } != 0 {
@@ -320,7 +328,7 @@ mod unix {
         Ok(())
     }
 
-    fn rename_at(dir: &OwnedFd, from: &CStr, to: &CStr) -> std::io::Result<()> {
+    pub(super) fn rename_at(dir: &OwnedFd, from: &CStr, to: &CStr) -> std::io::Result<()> {
         // SAFETY: renameat within one directory descriptor we own.
         if unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) }
             != 0
@@ -332,10 +340,10 @@ mod unix {
 
     /// The way to a name: the folders opened on it (each with the name of
     /// the next), the folder that holds the name, and the name.
-    struct Walked {
-        chain: Vec<(OwnedFd, CString)>,
-        parent: OwnedFd,
-        last: CString,
+    pub(super) struct Walked {
+        pub(super) chain: Vec<(OwnedFd, CString)>,
+        pub(super) parent: OwnedFd,
+        pub(super) last: CString,
     }
 
     /// A folder held open: everything inside it is reached from its
@@ -376,7 +384,7 @@ mod unix {
         /// one without following a link, with the last component's name.
         /// `create` makes the missing folders. `None` when a folder on the
         /// way is missing and `create` is false.
-        fn walk(&self, name: &str, create: bool) -> Result<Option<Walked>, Refusal> {
+        pub(super) fn walk(&self, name: &str, create: bool) -> Result<Option<Walked>, Refusal> {
             let parts = components(name).ok_or(Refusal::NotInside)?;
             let (last, folders) = parts.split_last().ok_or(Refusal::NotInside)?;
             // The chain of (parent, child name) opened, for removing the
@@ -897,12 +905,22 @@ mod unix {
                     let Ok(part) = CString::new(raw) else {
                         continue;
                     };
-                    let folder = match kind {
-                        libc::DT_DIR => true,
-                        libc::DT_UNKNOWN => stat_at(&dir, &part).0 == Kind::Folder,
-                        _ => false,
+                    let kind = match kind {
+                        libc::DT_DIR => Kind::Folder,
+                        libc::DT_REG => Kind::File,
+                        libc::DT_LNK => Kind::Link,
+                        libc::DT_UNKNOWN => stat_at(&dir, &part).0,
+                        _ => Kind::Other,
                     };
-                    if !folder || skip(&name) {
+                    if matches!(kind, Kind::File | Kind::Link) {
+                        survey.files.push(name);
+                        continue;
+                    }
+                    if kind != Kind::Folder {
+                        continue;
+                    }
+                    if skip(&name) {
+                        survey.skipped.push(name);
                         continue;
                     }
                     // Opened only to know whether it can be read and gone
@@ -1263,7 +1281,7 @@ mod unix {
         }
     }
 
-    fn refusal_of(error: std::io::Error) -> Refusal {
+    pub(super) fn refusal_of(error: std::io::Error) -> Refusal {
         match error.raw_os_error() {
             Some(code) if code == libc::ELOOP || code == libc::ENOTDIR => Refusal::LinkOnTheWay,
             _ => Refusal::Io(error),
@@ -1325,7 +1343,7 @@ mod portable {
         }
     }
 
-    fn kind_of(path: &Path) -> Kind {
+    pub(super) fn kind_of(path: &Path) -> Kind {
         match std::fs::symlink_metadata(path) {
             Err(_) => Kind::Missing,
             Ok(meta) if meta.file_type().is_symlink() => Kind::Link,
@@ -1349,7 +1367,7 @@ mod portable {
             &self.path
         }
 
-        fn place(&self, name: &str, create: bool) -> Result<Option<PathBuf>, Refusal> {
+        pub(super) fn place(&self, name: &str, create: bool) -> Result<Option<PathBuf>, Refusal> {
             let parts = components(name).ok_or(Refusal::NotInside)?;
             let (last, folders) = parts.split_last().ok_or(Refusal::NotInside)?;
             let mut path = self.path.clone();
@@ -1510,8 +1528,14 @@ mod portable {
                         survey.git_entries.push(name);
                         continue;
                     }
-                    let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                    if folder && !skip(&name) {
+                    let Ok(kind) = entry.file_type() else {
+                        continue;
+                    };
+                    if kind.is_file() || kind.is_symlink() {
+                        survey.files.push(name);
+                    } else if kind.is_dir() && skip(&name) {
+                        survey.skipped.push(name);
+                    } else if kind.is_dir() {
                         pending.push((entry.path(), name));
                     }
                 }

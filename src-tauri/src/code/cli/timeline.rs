@@ -488,7 +488,7 @@ mod tests {
         );
     }
 
-    /// A call whose snapshot git could not take (git dying, injected) still
+    /// A call whose snapshot could not be taken (injected) still
     /// sends a `step.recorded` line with no file, saying why and what was
     /// not recorded; the next one, once git works, says which files are
     /// uncertain. Every line reads back as a `CodeEventLine`.
@@ -519,17 +519,24 @@ mod tests {
             tool_name: None,
             background: None,
         };
-        let dies = |times: u32| {
-            crate::code::timeline::shadow::checked::TEST_ADD_DIES
+        let fails = |on: bool| {
+            let mut faults = crate::code::timeline::shadow::checked::TEST_SNAPSHOT_FAULT
                 .lock()
-                .unwrap()
-                .insert(folder.clone(), times);
+                .unwrap();
+            if on {
+                faults.insert(
+                    folder.clone(),
+                    crate::code::timeline::shadow::checked::SnapshotFault::Fails,
+                );
+            } else {
+                faults.remove(&folder);
+            }
         };
         attached.run.begin(begin("c1")).unwrap();
         std::fs::write(folder.join("a.txt"), "changed\n").unwrap();
-        dies(u32::MAX);
+        fails(true);
         let ended = attached.run.end(end("c1"));
-        dies(0);
+        fails(false);
         ended.unwrap().expect("a step with no file");
         let first = attached.flush(0.0).await;
         attached.run.begin(begin("c2")).unwrap();
@@ -561,7 +568,7 @@ mod tests {
         assert!(
             empty["uncertain_because"]
                 .as_array()
-                .is_some_and(|why| why.iter().any(|item| item["why"] == "complained")),
+                .is_some_and(|why| why.iter().any(|item| item["why"] == "failed")),
             "{empty}"
         );
         assert!(

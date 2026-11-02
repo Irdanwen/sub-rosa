@@ -5319,6 +5319,7 @@
   "The first time, macOS asks to allow Screen Recording. Allow it in System Settings, then share again.": "The first time, macOS asks to allow Screen Recording. Allow it in System Settings, then share again.",
   "The folder could not be read just now, so nothing was put back. Try again in a moment.": "The folder could not be read just now, so nothing was put back. Try again in a moment.",
   "The folder goes. Its notes can stay in your library, or go with it.": "The folder goes. Its notes can stay in your library, or go with it.",
+  "The folder holds more than a snapshot looks at, or it changed under the walk. The step was not recorded.": "The folder holds more than a snapshot looks at, or it changed under the walk. The step was not recorded.",
   "The full output is no longer kept on this computer.": "The full output is no longer kept on this computer.",
   "The full reasoning, including what this app deliberately does not protect against, is in the threat model.": "The full reasoning, including what this app deliberately does not protect against, is in the threat model.",
   "The gallery could not be opened.": "The gallery could not be opened.",

@@ -379,6 +379,7 @@
   "The file could not be found.",
   "The file could not be opened. Choose it again.",
   "The folder could not be read just now, so nothing was put back. Try again in a moment.",
+  "The folder holds more than a snapshot looks at, or it changed under the walk. The step was not recorded.",
   "The GitHub CLI is installed but not logged in. Run `gh auth login` first.",
   "The GitHub CLI is not available on this device.",
   "The GitHub CLI is not installed on this machine.",

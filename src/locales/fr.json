@@ -5319,6 +5319,7 @@
   "The first time, macOS asks to allow Screen Recording. Allow it in System Settings, then share again.": "La première fois, macOS demande d’autoriser l’enregistrement de l’écran. Autorisez-le dans Réglages Système, puis partagez à nouveau.",
   "The folder could not be read just now, so nothing was put back. Try again in a moment.": "Le dossier n’a pas pu être lu à l’instant, rien n’a donc été remis en place. Réessayez dans un moment.",
   "The folder goes. Its notes can stay in your library, or go with it.": "Le dossier disparaît. Ses notes peuvent rester dans votre bibliothèque, ou partir avec lui.",
+  "The folder holds more than a snapshot looks at, or it changed under the walk. The step was not recorded.": "Le dossier contient plus que ce qu’une capture examine, ou il a changé pendant le parcours. L’étape n’a pas été enregistrée.",
   "The full output is no longer kept on this computer.": "La sortie complète n'est plus conservée sur cet ordinateur.",
   "The full reasoning, including what this app deliberately does not protect against, is in the threat model.": "Le raisonnement complet, y compris ce contre quoi cette app ne protège volontairement pas, est dans le modèle de menace.",
   "The gallery could not be opened.": "La galerie n'a pas pu être ouverte.",

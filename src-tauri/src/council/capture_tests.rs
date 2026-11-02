@@ -400,8 +400,8 @@ async fn a_patch_holding_a_closing_tag_closes_nothing() {
     assert!(!evidence.contains("hidden"), "{evidence}");
 }
 
-/// audit14 t9 flood: a folder ignored since the bind, past what one capture
-/// looks into, is named in the evidence, never dropped.
+/// audit14 t9 flood: a folder ignored since the bind is in the capture, file
+/// by file, however many (the walk lists them), never dropped.
 #[tokio::test]
 async fn a_flooded_folder_is_named_in_the_evidence() {
     use crate::code::timeline::shadow::frozen::TEST_FILES_CAP;
@@ -431,11 +431,9 @@ async fn a_flooded_folder_is_named_in_the_evidence() {
     bench.write(".gitignore", "junk/\n");
     let compared = super::compare(&folder, &data, "m1", &base).expect("compared");
     let evidence = super::super::evidence::render_for_test(compared);
-    assert!(evidence.contains("<not_in_the_capture>"), "{evidence}");
-    assert!(
-        evidence.contains("junk  (a folder ignored since"),
-        "{evidence}"
-    );
+    // Ignored since the bind, however many: in the capture, the payload
+    // included.
+    assert!(evidence.contains("junk/payload.sh"), "{evidence}");
 }
 
 /// D3: a file left out at the bind whose name was made in NFD (macOS) is
