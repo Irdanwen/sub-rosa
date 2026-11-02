@@ -311,7 +311,7 @@ fn objects_a_gc_removes_while_a_view_opens_are_skipped() {
     assert!(mirror_folder(&objects, "ab", &into).is_ok());
     // A loose object listed, then gone before its link.
     let blob = plain_git(&folder, &["rev-parse", "HEAD:a.txt"]).unwrap();
-    let fan = objects.folder(&blob[..2]).unwrap();
+    let fan = objects.folder(&blob[..2]).unwrap().unwrap();
     let target = into.join(&blob[..2]);
     std::fs::create_dir_all(&target).unwrap();
     let doomed = folder

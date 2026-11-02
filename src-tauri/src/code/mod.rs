@@ -10,6 +10,9 @@
 //!   plugin reports each call's beginning and end to.
 //! - `confined` (desktop): writes inside a folder the agent can also write,
 //!   through descriptors, never carried out of it by a link.
+//! - `structure` (desktop): the code service's tree-sitter side, the edit
+//!   veto's parse and the `subrosa_code` MCP server's structural search,
+//!   rewrite and definitions (ADR-0125 addendum).
 //! - `repo_git` (desktop): git on the person's repository, running nothing
 //!   it configures.
 //! - `runs` (desktop): the `code_runs` and `code_run_steps` rows.
@@ -38,6 +41,8 @@ pub mod repo_git;
 pub mod runs;
 #[cfg(desktop)]
 pub mod service;
+#[cfg(desktop)]
+pub mod structure;
 #[cfg(desktop)]
 pub mod timeline;
 #[cfg(desktop)]

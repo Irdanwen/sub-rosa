@@ -8,8 +8,14 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 const MAX_HEAD_BYTES: usize = 16 * 1024;
-pub(super) const MAX_BODY_BYTES: usize = 256 * 1024;
-const READ_DEADLINE: Duration = Duration::from_secs(10);
+// The edit veto sends a file before and after its edit (`/structure/parse`).
+// Read only once the request's token was checked (`read_body`).
+pub(super) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// The body a request without a token may send (a ticket).
+pub(super) const MAX_UNAUTHENTICATED_BODY: usize = 4 * 1024;
+/// A connection that has not said who it is within this is dropped.
+const HEAD_DEADLINE: Duration = Duration::from_secs(2);
+const BODY_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(super) struct Request {
     pub method: String,
@@ -34,13 +40,26 @@ pub(super) enum ReadError {
     Io,
 }
 
-pub(super) async fn read_request(stream: &mut TcpStream) -> Result<Request, ReadError> {
-    tokio::time::timeout(READ_DEADLINE, read_inner(stream))
+/// Reads a request's line and headers, and only them: the caller decides
+/// from the headers whether the body is worth reading ([`read_body`]).
+pub(super) async fn read_head(stream: &mut TcpStream) -> Result<Request, ReadError> {
+    tokio::time::timeout(HEAD_DEADLINE, head_inner(stream))
         .await
         .unwrap_or(Err(ReadError::Io))
 }
 
-async fn read_inner(stream: &mut TcpStream) -> Result<Request, ReadError> {
+/// Reads the body the head announced, at most `limit` bytes.
+pub(super) async fn read_body(
+    stream: &mut TcpStream,
+    request: &mut Request,
+    limit: usize,
+) -> Result<(), ReadError> {
+    tokio::time::timeout(BODY_DEADLINE, body_inner(stream, request, limit))
+        .await
+        .unwrap_or(Err(ReadError::Io))
+}
+
+async fn head_inner(stream: &mut TcpStream) -> Result<Request, ReadError> {
     let mut buffer = Vec::with_capacity(2048);
     let head_end = loop {
         let mut chunk = [0u8; 4096];
@@ -78,32 +97,40 @@ async fn read_inner(stream: &mut TcpStream) -> Result<Request, ReadError> {
             .ok_or(ReadError::Malformed("a header has no colon"))?;
         headers.push((name.trim().to_string(), value.trim().to_string()));
     }
-    let length = headers
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
-        .map(|(_, value)| value.parse::<usize>())
-        .transpose()
-        .map_err(|_| ReadError::Malformed("the content length is not a number"))?
-        .unwrap_or(0);
-    if length > MAX_BODY_BYTES {
-        return Err(ReadError::TooLarge);
-    }
-    let mut body = buffer[head_end + 4..].to_vec();
-    while body.len() < length {
-        let mut chunk = vec![0u8; (length - body.len()).min(16 * 1024)];
-        let read = stream.read(&mut chunk).await.map_err(|_| ReadError::Io)?;
-        if read == 0 {
-            return Err(ReadError::Malformed("the body ended early"));
-        }
-        body.extend_from_slice(&chunk[..read]);
-    }
-    body.truncate(length);
+    // What came after the head in the same reads: the body's first bytes.
+    let body = buffer[head_end + 4..].to_vec();
     Ok(Request {
         method,
         path,
         headers,
         body,
     })
+}
+
+async fn body_inner(
+    stream: &mut TcpStream,
+    request: &mut Request,
+    limit: usize,
+) -> Result<(), ReadError> {
+    let length = request
+        .header("content-length")
+        .map(str::parse::<usize>)
+        .transpose()
+        .map_err(|_| ReadError::Malformed("the content length is not a number"))?
+        .unwrap_or(0);
+    if length > limit.min(MAX_BODY_BYTES) {
+        return Err(ReadError::TooLarge);
+    }
+    while request.body.len() < length {
+        let mut chunk = vec![0u8; (length - request.body.len()).min(16 * 1024)];
+        let read = stream.read(&mut chunk).await.map_err(|_| ReadError::Io)?;
+        if read == 0 {
+            return Err(ReadError::Malformed("the body ended early"));
+        }
+        request.body.extend_from_slice(&chunk[..read]);
+    }
+    request.body.truncate(length);
+    Ok(())
 }
 
 pub(super) async fn write_json(
@@ -119,6 +146,7 @@ pub(super) async fn write_json(
         403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let head = format!(

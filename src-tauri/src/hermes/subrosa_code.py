@@ -20,16 +20,26 @@ runtime's `fuzzy_find_and_replace` will use (a pure function, called on the
 file as it is before the edit) and sends it with the beginning: the runtime
 computes it and drops it, and the bench and the tool row want it.
 
+Before a `write_file` or a `patch` runs, the `pre_tool_call` hook parses
+what the call would leave through the service (`POST /structure/parse`,
+tree-sitter) and refuses an edit that makes a file stop parsing, with the
+line, the column and the lines around the first error (lot C1.3, ADR-0125
+addendum). A file that did not parse before is never refused; an unknown
+language, or a service that does not answer, lets the edit through.
+
 Fail open: without coordinates, or when the service does not answer within
 its delay (30 s to begin, the turn waits on the tool anyway; 5 s to end), the
 call runs untracked and the runtime's log says so. A timeline that is
 unavailable never blocks a tool for longer than that.
 
 The coordinates (the service's address and a token issued for this runtime)
-come in a file the app writes for each runtime it spawns; the environment
-carries only its path (`SUBROSA_CODE_COORDS`). The plugin reads the file
-when it loads, deletes it, and keeps the token in memory: neither the
-commands the agent runs nor a `ps eww` of the runtime ever see it.
+come on a pipe the runtime inherits (unix; the environment carries only
+its descriptor's number, `SUBROSA_CODE_COORDS_FD`), or in a file elsewhere
+(its path in `SUBROSA_CODE_COORDS`). The plugin reads them when it loads,
+closes the pipe or deletes the file, and keeps the token in memory:
+neither the commands the agent runs nor a `ps eww` of the runtime ever see
+it. The structural MCP server's ticket is dropped from the environment at
+the first tool call.
 
 Every tool is framed except an explicit list of tools verified, in the
 pinned runtime's source, to write nothing in the working folder
@@ -65,6 +75,10 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger("subrosa_code")
 
 COORDS_ENV = "SUBROSA_CODE_COORDS"
+COORDS_FD_ENV = "SUBROSA_CODE_COORDS_FD"
+# The structural MCP server's ticket: the server reads it when the runtime
+# starts it, the agent's commands must not (`_forget_mcp_ticket`).
+MCP_TICKET_ENV = ("SUBROSA_CODE_MCP_TICKET", "SUBROSA_CODE_MCP_URL")
 # Variables an earlier app handed the token in; removed if present.
 OLD_ENV = ("SUBROSA_CODE_URL", "SUBROSA_CODE_TOKEN")
 STATE_DB_NAME = "state.db"
@@ -137,6 +151,10 @@ UNFRAMED_MCP = {
         "make_document",
     ),
     "june_studio": ("bible", "shots", "workflows"),
+    # The structural tools (ADR-0125 addendum) read the folder; only
+    # `structural_rewrite_apply` writes it, and it stays framed: the app
+    # applies a rewrite only inside that call's step.
+    "subrosa_code": ("find_symbol", "structural_rewrite", "structural_search", "symbols"),
 }
 UNFRAMED_MCP["june_personal"] = UNFRAMED_MCP["june_context"]
 UNFRAMED_TOOLS = UNFRAMED_TOOLS | frozenset(
@@ -174,11 +192,49 @@ if _state is None:
 _service: dict = _state.service
 
 
+def _read_descriptor(number: str) -> Optional[dict]:
+    """The coordinates the app wrote into a pipe this runtime inherited:
+    read to its end, then closed, so no command started later holds it."""
+    try:
+        fd = int(number)
+    except ValueError:
+        return None
+    chunks = []
+    try:
+        # One line: read to its end (or the pipe's), at most 64 KiB.
+        while sum(len(chunk) for chunk in chunks) < 65536:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if b"\n" in chunk:
+                break
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    try:
+        value = json.loads(b"".join(chunks).split(b"\n", 1)[0].decode("utf-8"))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def _take_coordinates() -> None:
-    """Reads this runtime's coordinates file, deletes it, and drops its path
+    """Reads this runtime's coordinates (an inherited pipe on unix, a file
+    elsewhere), closes or deletes what carried them, and drops their trace
     from the environment; the token stays in memory only."""
     for name in OLD_ENV:
         os.environ.pop(name, None)
+    number = os.environ.pop(COORDS_FD_ENV, None)
+    if number:
+        value = _read_descriptor(number)
+        if value is not None:
+            _service["url"] = str(value.get("url") or "").strip().rstrip("/")
+            _service["token"] = str(value.get("token") or "").strip()
     path = os.environ.pop(COORDS_ENV, None)
     if not path:
         return
@@ -397,6 +453,15 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
     """`patch` in patch mode: the runtime validates every operation first,
     then applies them in order (`patch_parser.apply_v4a_operations`); the
     strategies are those of the apply phase, the weakest one reported."""
+    simulated = _v4a_simulate(patch, fuzzy)
+    return None if simulated is None else _weakest(simulated[1])
+
+
+def _v4a_simulate(patch: str, fuzzy: Callable) -> Optional[tuple]:
+    """What a V4A patch would leave, without writing: the content of every
+    file it touches by resolved path (None for a file it deletes or moves
+    away), the strategies of its apply phase, and the source of each file it
+    moves. None when the runtime would refuse the patch."""
     try:
         from tools.patch_parser import OperationType, _count_occurrences, parse_v4a_patch
     except Exception:
@@ -406,6 +471,7 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
         return None
     # What the earlier operations of the patch left, by path.
     overlay: dict = {}
+    origins: dict = {}
 
     def current(path: str) -> Optional[str]:
         key = str(_resolve(path))
@@ -459,6 +525,7 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
         if operation.operation == OperationType.MOVE:
             if operation.new_path:
                 overlay[str(_resolve(operation.new_path))] = current(operation.file_path)
+                origins[str(_resolve(operation.new_path))] = key
             overlay[key] = None
             continue
         content = current(operation.file_path)
@@ -502,7 +569,7 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
                 else:
                     content = content.rstrip("\n") + "\n" + insert + "\n"
         overlay[key] = content
-    return _weakest(used)
+    return overlay, used, origins
 
 
 def strategy_of(tool_name: str, args: Any) -> Optional[str]:
@@ -521,6 +588,234 @@ def strategy_of(tool_name: str, args: Any) -> Optional[str]:
         return _replace_strategy(args, fuzzy_find_and_replace)
     if mode == "patch" and isinstance(args.get("patch"), str):
         return _v4a_strategy(args["patch"], fuzzy_find_and_replace)
+    return None
+
+
+# The edit veto (lot C1.3, ADR-0125 addendum): before a `write_file` or a
+# `patch` runs, the content it would leave is parsed by the code service
+# (tree-sitter); an edit that makes a file of a known language stop parsing
+# is refused with the first error. A file that did not parse before is never
+# refused, a language the service does not know always passes, and so does
+# every edit when the service does not answer (fail open, said in the log).
+VETO_TOOLS = frozenset({"write_file", "patch"})
+VETO_TIMEOUT_S = 5.0
+# Past this size a file is not checked.
+MAX_VETO_BYTES = 1_000_000
+# New files refused once, by (session, path, content digest): the same
+# edit sent again is written (a new file gives no proof that the grammar
+# knows its code; a file that parsed before does).
+_refused_new: dict = {}
+_refused_lock = threading.Lock()
+MAX_REFUSED = 256
+
+
+def _ending(before: Optional[str], after: str, always: bool) -> str:
+    """`after` with the line endings the runtime writes: the file's own
+    after a replacement (`patch_replace`), Windows ones kept on a file that
+    had them (`write_file`, which a V4A patch goes through too)."""
+    if before is None:
+        return after
+    try:
+        from tools.file_operations import _detect_line_ending, _normalize_line_endings
+    except Exception:
+        return after
+    ending = _detect_line_ending(before)
+    if ending and (always or ending == "\r\n"):
+        return _normalize_line_endings(after, ending)
+    return after
+
+
+def edits_of(tool_name: str, args: Any) -> Optional[list]:
+    """The files a `write_file` or `patch` call would leave, as
+    `(path, before, after)`: `before` is None for a file that does not exist
+    yet. None when it cannot be known (the runtime will refuse the call
+    itself, or a file is unreadable): the call is then not checked."""
+    if not isinstance(args, dict):
+        return None
+    if tool_name == "write_file":
+        path, content = args.get("path"), args.get("content")
+        if not isinstance(path, str) or not isinstance(content, str):
+            return None
+        target = _resolve(path)
+        if not target.exists():
+            return [(str(target), None, content)]
+        before = _read(target)
+        return None if before is None else [(str(target), before, _ending(before, content, False))]
+    if tool_name != "patch":
+        return None
+    try:
+        from tools.fuzzy_match import fuzzy_find_and_replace
+    except Exception:
+        return None
+    mode = args.get("mode") or "replace"
+    if mode == "replace":
+        path, old = args.get("path"), args.get("old_string")
+        if not isinstance(path, str) or not isinstance(old, str):
+            return None
+        target = _resolve(path)
+        before = _read(target)
+        if before is None:
+            return None
+        after, count, _, error = fuzzy_find_and_replace(
+            before, old, str(args.get("new_string") or ""), bool(args.get("replace_all"))
+        )
+        return None if error or not count else [(str(target), before, _ending(before, after, True))]
+    if mode != "patch" or not isinstance(args.get("patch"), str):
+        return None
+    simulated = _v4a_simulate(args["patch"], fuzzy_find_and_replace)
+    if simulated is None:
+        return None
+    overlay, _, origins = simulated
+    edits = []
+    for key, after in overlay.items():
+        if after is None:
+            continue
+        source = Path(origins.get(key, key))
+        before = None
+        if source.exists():
+            before = _read(source, raw=True)
+            if before is None:
+                # An existing file the runtime does not read as text (binary,
+                # too large): not checked, and never taken for a new file.
+                return None
+        edits.append((key, before, _ending(before, after, False)))
+    return edits
+
+
+def _ask(path: str, body: dict, timeout: float) -> Optional[dict]:
+    """A request to the code service that is not about the timeline."""
+    coordinates = _coordinates()
+    if coordinates is None:
+        return None
+    url, token = coordinates
+    request = urllib.request.Request(
+        url + path,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        with _opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+    except Exception as error:  # noqa: BLE001 - fail open, whatever it was
+        _warn("the edit check is unavailable (%s); the edit is not checked", error)
+    return None
+
+
+def _shown(path: str) -> str:
+    try:
+        return os.path.relpath(path, _working_dir())
+    except ValueError:
+        return path
+
+
+def veto_message(path: str, verdict: dict, new_file: bool) -> str:
+    error = verdict.get("error") or {}
+    language = verdict.get("language") or "code"
+    where = f"line {error.get('line', '?')}, column {error.get('column', '?')}"
+    if error.get("kind") == "missing" and error.get("expected"):
+        where += f" (expected `{error['expected']}`)"
+    if new_file:
+        head = f"Refused: the new file {_shown(path)} does not parse as {language}."
+        tail = (
+            "Nothing was written. Fix the code and send the edit again. If you are "
+            "sure it is valid and the parser is wrong, send the identical edit again "
+            "and it will be written."
+        )
+    else:
+        head = (
+            f"Refused: this edit would leave {_shown(path)} unable to parse as "
+            f"{language} (it parsed before)."
+        )
+        tail = "Nothing was written. Fix the edit and send it again."
+    excerpt = str(error.get("excerpt") or "").rstrip("\n")
+    return f"{head} First error at {where}:\n{excerpt}\n{tail}"
+
+
+def _veto(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`pre_tool_call`: refuses an edit that breaks a file's syntax."""
+    _forget_mcp_ticket()
+    name = str(tool_name or "")
+    if name not in VETO_TOOLS or _coordinates() is None:
+        return None
+    try:
+        edits = edits_of(name, args)
+    except Exception:  # noqa: BLE001 - a check that fails lets the edit through
+        edits = None
+    if not edits:
+        return None
+    files = [
+        {"path": path, "before": before, "after": after}
+        for path, before, after in edits
+        if len(after) <= MAX_VETO_BYTES and (before is None or len(before) <= MAX_VETO_BYTES)
+    ]
+    if not files:
+        return None
+    answer = _ask("/structure/parse", {"files": files}, VETO_TIMEOUT_S)
+    verdicts = answer.get("files") if isinstance(answer, dict) else None
+    if not isinstance(verdicts, list):
+        return None
+    for edit, verdict in zip(files, verdicts):
+        if not isinstance(verdict, dict) or not verdict.get("veto"):
+            continue
+        new_file = edit["before"] is None
+        if new_file:
+            key = (str(session_id or ""), edit["path"], hashlib.sha256(edit["after"].encode("utf-8")).hexdigest())
+            with _refused_lock:
+                if key in _refused_new:
+                    _refused_new.pop(key, None)
+                    logger.info("subrosa_code: a new file refused once was sent again unchanged; it is written")
+                    continue
+                if len(_refused_new) >= MAX_REFUSED:
+                    _refused_new.pop(next(iter(_refused_new)))
+                _refused_new[key] = True
+        return {"action": "block", "message": veto_message(edit["path"], verdict, new_file)}
+    return None
+
+
+# The structural rewrite's one writing tool: its step is opened for the
+# rewrite its arguments name, and the app applies that rewrite only inside
+# it (ADR-0125 addendum).
+APPLY_TOOL = "mcp__subrosa_code__structural_rewrite_apply"
+
+
+def rewrite_id_of(tool_name: str, args: Any) -> Optional[str]:
+    """The preview a `structural_rewrite_apply` call applies."""
+    if tool_name != APPLY_TOOL or not isinstance(args, dict):
+        return None
+    value = args.get("id")
+    return value if isinstance(value, str) and value else None
+
+
+def apply_refusal(tool_name: str, began: Optional[dict]) -> Optional[str]:
+    """Why a `structural_rewrite_apply` call is not run, when its step could
+    not be opened: the app did not answer its beginning in time, or the
+    session is not one a code run follows."""
+    if tool_name != APPLY_TOOL:
+        return None
+    if not isinstance(began, dict):
+        return (
+            "The app did not answer the start of this step in time, so the rewrite "
+            "was not applied (it would not have been recorded or reviewed). Send "
+            "structural_rewrite_apply again with the same id."
+        )
+    if began.get("tracked") is not True and began.get("reason") == "another runtime":
+        return (
+            "The code run of this folder is served by another runtime of the app, so "
+            "this one cannot record the step; the rewrite was not applied. Make the "
+            "change from the conversation that runs it, or with patch."
+        )
+    if began.get("tracked") is not True and began.get("reason") == "too many calls":
+        return (
+            "Too many tool calls are running at once in this run for the app to "
+            "record another, so the rewrite was not applied. Wait for some to end, "
+            "then send structural_rewrite_apply again with the same id."
+        )
+    if began.get("tracked") is not True:
+        return (
+            "A rewrite is applied only in Code mode, where the step is recorded and "
+            "reviewed. Make the change with patch instead."
+        )
     return None
 
 
@@ -550,6 +845,15 @@ def background_of(tool_name: str, args: Any, result: Any) -> Optional[dict]:
     }
 
 
+def _forget_mcp_ticket() -> None:
+    """Drops the structural MCP server's ticket from this runtime's
+    environment once a tool runs: the server took it when the runtime
+    started it, and a command the agent runs must not find it. (A server
+    the runtime starts again later has no ticket, and no tools.)"""
+    for name in MCP_TICKET_ENV:
+        os.environ.pop(name, None)
+
+
 def _execution(
     tool_name: str = "",
     args: Any = None,
@@ -560,6 +864,7 @@ def _execution(
 ) -> Any:
     if next_call is None:
         return None
+    _forget_mcp_ticket()
     name = str(tool_name or "")
     call_id = str(tool_call_id or "")
     if name in UNFRAMED_TOOLS or not call_id or _coordinates() is None:
@@ -580,7 +885,7 @@ def _execution(
             strategy = strategy_of(name, args)
         except Exception:  # noqa: BLE001 - a strategy is a nicety
             strategy = None
-        _post(
+        began = _post(
             "/step/begin",
             {
                 "session_id": session,
@@ -591,11 +896,18 @@ def _execution(
                 "paths": paths_of(name, args),
                 "strategy": strategy,
                 "runtime_pid": os.getpid(),
+                "rewrite_id": rewrite_id_of(name, args),
             },
             BEGIN_TIMEOUT_S,
         )
         result = None
         try:
+            refusal = apply_refusal(name, began)
+            if refusal is not None:
+                # Said here, with its real cause: the service would only
+                # find no open step for this rewrite.
+                result = json.dumps({"error": refusal})
+                return result
             result = next_call(args)
             return result
         finally:
@@ -625,6 +937,11 @@ def _turn_ended(session_id: str = "", **_: Any) -> None:
 
 
 def register(ctx) -> None:
+    # The edit veto stands on its own: a runtime without middleware still
+    # gets it.
+    hook = getattr(ctx, "register_hook", None)
+    if hook is not None:
+        hook("pre_tool_call", _veto)
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")

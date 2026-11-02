@@ -3550,3 +3550,95 @@ identifiants réels du catalogue : `family-cases.json`, relu par
   « Edit format chosen per model family » de `docs/parity/code.md` reste
   `partial` tant qu'une passe plus large ne tranche pas (et V4A n'a pas été
   mesuré : aucun modèle GPT au banc).
+
+## Le veto tree-sitter et les outils structurels (2026-10-24, addendum d'ADR-0125)
+
+Lots C1.3 (seconde moitié : le veto) et C1.5 (les outils structurels du MCP
+`subrosa_code` ; `run_checks` et le formateur viennent avec leur propre lot).
+Le côté arbre syntaxique du service de code vit dans
+`src-tauri/src/code/structure/` (desktop seulement) : `parse.rs` (la première
+erreur, ligne, colonne, extrait), `search.rs` (recherche et réécriture
+ast-grep, aperçu puis application, et `write_all`, le seul endroit qui
+écrit), `symbols.rs` (définitions par genre de nœud), `walk.rs` (le
+parcours qui respecte `.gitignore`, jamais `.git`, jamais un lien), `mcp.rs`
+(l'entrée de `config.yaml`), `mod.rs` (les routes `/structure/*`, les tickets
+et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
+`pre_tool_call` (`_veto`, `edits_of`) ; le serveur MCP est
+`src-tauri/src/hermes/subrosa_code_mcp.py`.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/Cargo.toml`, `Cargo.lock` | `ast-grep-core` et `ast-grep-language` 0.51 (MIT, neuf grammaires par features, le reste éteint), `ignore` et `globset` 0.4, cible non mobile | Réappliquer |
+| `src-tauri/src/hermes_bridge/builtin_mcp.rs` | l'entrée `subrosa_code` à côté du serveur studio, le script écrit par `write_browser_script`, le test des routines exclut ce serveur | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | le CLI écrit le script dans `<data>/code-cli/mcp/` et ajoute l'entrée (`render_code_config` prend l'entrée), test mis à jour | Réappliquer |
+| `src-tauri/src/code/toolchain.rs` | `apply_runtime_env` donne le ticket du dossier (`code::structure::apply_env`) | Réappliquer |
+| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | deux ports bornés avant `accept` : celui des plugins (16 connexions, leurs jetons seulement) et celui des outils structurels (24 connexions, dont 4 pour les réclamations, 503 au-delà) ; en-têtes en 2 s depuis `accept`, jeton vérifié avant le corps ; jeton du plugin sur un tube hérité (`SUBROSA_CODE_COORDS_FD`, fd ≥ 200, une ligne ; fichier seulement hors unix) ; chaque jeton lié à son lancement (`SUBROSA_CODE_SPAWN`, dossier, pid de l'enfant et date de démarrage, `spawned`) et un run au lancement de son premier début (`may_act`, reprise quand ce runtime est mort, `forget_run_spawn` à la fermeture des orphelins) ; `/step/begin` reçoit `rewrite_id` et ouvre la fenêtre d'application, `/step/end` la ferme (par son lancement seulement) | Réappliquer |
+| `src-tauri/src/code/confined.rs` | lecture confinée bornée (`read_file`), sous-dossier et liste par descripteurs (`folder`, `entries`), `mode`, écriture en deux temps (`Stager` qui partage un descripteur par dossier, `Staged::commit`), `raise_open_file_limit` | Réappliquer |
+| `src-tauri/src/code/timeline.rs` | `RunTimeline::while_call_open` (travail sous le verrou du run, seulement tant que cet appel est ouvert), `open_calls`, et `end_locked(…, received)` : une fenêtre fermée sans sa fin rend incertains tous ses fichiers ; tests adaptés dans `timeline/tests.rs` et `tests/code_timeline.rs` (runtime mort : gardé sauf si demandé) | Réappliquer |
+| `src-tauri/src/lib.rs`, `src-tauri/src/code/cli/mod.rs` | `confined::raise_open_file_limit()` au démarrage (desktop seulement, et le CLI) | Réappliquer |
+| `src-tauri/src/hermes/subrosa_code.py` | `UNFRAMED_MCP["subrosa_code"]` : les quatre outils de lecture ; lecture du jeton sur le tube (`_read_descriptor`, `COORDS_FD_ENV`) ; `_forget_mcp_ticket` au premier appel d'outil ; `rewrite_id_of` et `apply_refusal` (causes : pas de réponse, autre runtime, trop d'appels, hors Code mode) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs`, `hermes_bridge/headless.rs` | `hermes dashboard` lancé par `crate::code::service::spawn(&mut cmd)` au lieu de `cmd.spawn()` : le service note le pid et la date de démarrage de l'enfant, et ferme sa copie du tube, aussi quand le lancement échoue (le fichier est au plafond de son cliquet : aucune ligne de plus) | Réappliquer |
+| `src-tauri/src/code/commands.rs`, `code/cli/timeline.rs` | `service::forget_run_spawn` après `close_orphans` | Réappliquer |
+| `scripts/i18n/rust-sentences.mjs`, `src/test/i18n-rust.test.ts` | exemption des codes `code_structure_*` (messages pour l'agent) | Réappliquer |
+| `src-tauri/src/code/prompts/code.md`, `prompts/mod.rs`, `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | une ligne sur `structural_search` ; `code-prompt-v2` | Réappliquer |
+
+### Pièges
+
+- **`ast-grep-language` panique sur une langue dont la feature est éteinte**
+  (`unimplemented!`) : rien hors de `structure/lang.rs` ne construit un
+  `SupportLang`, et ajouter une langue veut dire ajouter sa feature.
+- **Les outils MCP s'appellent `mcp__subrosa_code__<outil>`** (deux
+  soulignés) dans le runtime, donc dans le `tool_name` du plugin. Tous sauf
+  `structural_rewrite_apply` n'écrivent rien et peuvent rejoindre
+  `UNFRAMED_TOOLS` ; l'application doit rester encadrée, c'est ce qui en fait
+  une étape de la timeline.
+- **Le ticket se réclame autant de fois que le runtime relance son
+  serveur** : la dernière réclamation gagne, le jeton d'avant est révoqué.
+  Ce qui protège l'écriture, c'est la fenêtre d'étape : le plugin envoie au
+  début de l'appel `mcp__subrosa_code__structural_rewrite_apply` l'`id` de
+  l'aperçu qu'il applique (`rewrite_id` de `/step/begin`) ; la fenêtre ne
+  s'ouvre que si la session est suivie par un run, pour cet id seulement
+  (`structure::open_apply`), et sert une fois (`take_apply`) ; l'écriture se
+  fait sous le verrou de ce run tant que cet appel est ouvert
+  (`RunTimeline::while_call_open`). Ne pas mettre le jeton dans un fichier.
+- **Un fichier déjà cassé n'est jamais refusé**, un fichier nouveau l'est une
+  fois (la même modification renvoyée passe). Ne pas durcir l'un ou l'autre
+  sans mesurer : la grammaire Bash ne parse pas tout le Bash de ce dépôt.
+- **Tout passe par les descripteurs** (`walk::Folder` sur `code::confined`,
+  enrichi de `read_file`, `folder`, `entries`, `mode` et `stage`/`commit`) :
+  ne jamais rouvrir un fichier du dossier par son chemin dans ce module.
+- **Application tout ou rien** : tous les remplaçants écrits à côté, puis
+  chaque fichier relu et comparé à l'aperçu, puis les `renameat` ; un échec
+  au milieu remet les fichiers déjà renommés. Seul un arrêt brutal entre
+  deux renommages laisse un état partiel.
+- **Bornes** : 20 s par requête (parcours et parses), une requête qui
+  parcourt à la fois par dossier, 64 Mio d'aperçus gardés au total ; deux
+  ports, chacun borné avant `accept` (plugins 16, outils 24 dont 4
+  réclamations), en-têtes en 2 s, jeton vérifié avant le corps. Sous une
+  inondation du port des plugins, le début passe (30 s) et la fin se perd
+  (5 s) : une fenêtre fermée autrement que par sa fin (fin de tour,
+  runtime mort, expiration) rend incertains tous ses fichiers, nommés
+  compris (`end_locked`, `received`), donc jamais annulés à tort ; le veto
+  échoue ouvert pendant l'inondation.
+- **Jeton du plugin sur un tube hérité** (unix) : `SUBROSA_CODE_COORDS_FD`
+  donne le numéro, le plugin lit puis ferme, aucune commande ne l'hérite
+  (`close_fds` par défaut). Windows garde le fichier. Chaque jeton est lié
+  à son lancement (`SUBROSA_CODE_SPAWN`) et un run au lancement de son
+  premier début. Le ticket du MCP est retiré de l'environnement du runtime
+  au premier appel d'outil. Le parcours
+  garde des noms et rouvre chaque dossier depuis la racine ; une ouverture
+  qui échoue marque `truncated`. L'app relève `RLIMIT_NOFILE` au démarrage
+  (jusqu'à 10 240).
+- **JSONC** : `tsconfig*.json`, `jsconfig*.json`, `.vscode/`,
+  `.devcontainer/` et tout JSON qui avait des commentaires ou des virgules
+  finales ne sont pas soumis au veto JSON strict. `typeof import("x")` en
+  argument de type est masqué avant le parse (trou de la grammaire
+  TypeScript épinglée, seule cause de faux refus sur 200 commits).
+- **Collecteur i18n** : les messages `code_structure_*` sont pour l'agent
+  seul, exemptés explicitement dans `scripts/i18n/rust-sentences.mjs`.
+- **Mesures gratuites** : `the_cost_of_the_edit_veto` (coût du veto sur 200
+  fichiers du dépôt) et `a_real_runtime_offers_the_structural_tools` (le
+  runtime installé, sous son jail, offre les cinq outils), tous deux ignorés
+  par défaut ; chiffres dans `docs/hermes-code-surface.md`.

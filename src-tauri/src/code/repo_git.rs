@@ -299,9 +299,13 @@ fn open_git_folder(toplevel: &Path, path: &Path) -> Option<crate::code::confined
     match path.strip_prefix(toplevel) {
         Ok(inside) => {
             let inside = inside.to_str()?.replace('\\', "/");
+            // A refusal and a missing folder both leave nothing to open
+            // here: every caller treats `None` as a refused layout.
             crate::code::confined::Root::open(toplevel)
                 .ok()?
                 .folder(&inside)
+                .ok()
+                .flatten()
         }
         Err(_) => crate::code::confined::Root::open(path).ok(),
     }
@@ -323,11 +327,10 @@ fn layout_refusal(common: &crate::code::confined::Root) -> Option<Refusal> {
         return Some(Refusal::Objects);
     }
     for top in ["objects", "refs"] {
-        let Some(root) = common.folder(top) else {
-            if top == "refs" && common.kind("refs").ok()? == Kind::Missing {
-                continue;
-            }
-            return Some(Refusal::Link);
+        let root = match common.folder(top) {
+            Ok(Some(root)) => root,
+            Ok(None) if top == "refs" && common.kind("refs").ok()? == Kind::Missing => continue,
+            Ok(None) | Err(_) => return Some(Refusal::Link),
         };
         let mut linked = false;
         let walked = root.visit(|found| {
@@ -903,7 +906,10 @@ pub struct View {
 fn mirror_objects(location: &Location, into: &Path) -> std::io::Result<()> {
     let refused = || std::io::Error::other("the repository's objects cannot be read safely");
     let common = open_git_folder(&location.toplevel, &location.common_dir).ok_or_else(refused)?;
-    let objects = common.folder("objects").ok_or_else(refused)?;
+    let objects = common
+        .folder("objects")
+        .map_err(|_| refused())?
+        .ok_or_else(refused)?;
     for name in objects.names()? {
         mirror_folder(&objects, &name, into)?;
     }
@@ -923,13 +929,16 @@ fn mirror_folder(
     if !fan_out && name != "pack" {
         return Ok(());
     }
-    let Some(source) = objects.folder(name) else {
-        if objects.kind(name).ok() == Some(crate::code::confined::Kind::Missing) {
+    let source = match objects.folder(name) {
+        Ok(Some(source)) => source,
+        Ok(None) if objects.kind(name).ok() == Some(crate::code::confined::Kind::Missing) => {
             return Ok(());
         }
-        return Err(std::io::Error::other(
-            "the repository's objects cannot be read safely",
-        ));
+        Ok(None) | Err(_) => {
+            return Err(std::io::Error::other(
+                "the repository's objects cannot be read safely",
+            ))
+        }
     };
     let target = into.join(name);
     std::fs::create_dir_all(&target)?;

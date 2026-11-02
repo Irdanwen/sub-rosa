@@ -126,8 +126,12 @@ fn manifest(folder: &Path, frozen: &Frozen) -> (Vec<Stamp>, bool) {
     use crate::code::confined::{Kind, Root, Visit};
     let mut entries = Vec::new();
     let mut cut = false;
+    // A folder on the way refused (a link, or anything but a folder) leaves
+    // its files unstamped: the manifest then says it is incomplete rather
+    // than passing the gap for a folder with nothing in it.
+    let mut refused = false;
     let Ok(root) = Root::open(folder) else {
-        return (entries, cut);
+        return (entries, true);
     };
     // Each folder holding frozen files is listed once (its descriptor
     // opened without following a link).
@@ -140,7 +144,10 @@ fn manifest(folder: &Path, frozen: &Frozen) -> (Vec<Stamp>, bool) {
         let holder = if parent.is_empty() {
             Root::open(folder).ok()
         } else {
-            root.folder(parent)
+            root.folder(parent).unwrap_or_else(|_| {
+                refused = true;
+                None
+            })
         };
         let Some(holder) = holder else {
             continue;
@@ -176,8 +183,13 @@ fn manifest(folder: &Path, frozen: &Frozen) -> (Vec<Stamp>, bool) {
         if cut || crate::code::timeline::shadow::is_rebuilt(leaf) {
             continue;
         }
-        let Some(inside) = root.folder(whole) else {
-            continue;
+        let inside = match root.folder(whole) {
+            Ok(Some(inside)) => inside,
+            Ok(None) => continue,
+            Err(_) => {
+                refused = true;
+                continue;
+            }
         };
         let _ = inside.visit(|found| {
             if entries.len() >= MANIFEST_CAP {
@@ -199,7 +211,7 @@ fn manifest(folder: &Path, frozen: &Frozen) -> (Vec<Stamp>, bool) {
             Visit::Descend
         });
     }
-    (entries, cut)
+    (entries, cut || refused)
 }
 
 /// Captures the folder for the mandate `mandate`: the base the verdict
@@ -403,15 +415,25 @@ fn appeared(store: &Store, base: &str, path: &str) -> Appeared {
     let mut files = Vec::new();
     let mut cut = false;
     let mut read: u64 = 0;
-    let Some(root) = Root::open(store.folder())
-        .ok()
-        .and_then(|root| root.folder(path))
-    else {
-        return Appeared {
-            path: path.to_string(),
-            files,
-            cut,
-        };
+    let root = match Root::open(store.folder()).map(|root| root.folder(path)) {
+        Ok(Ok(Some(root))) => root,
+        // Gone since: nothing to list.
+        Ok(Ok(None)) => {
+            return Appeared {
+                path: path.to_string(),
+                files,
+                cut,
+            }
+        }
+        // Refused (a link on the way, or the store unreadable): the
+        // listing says it is incomplete rather than empty.
+        Ok(Err(_)) | Err(_) => {
+            return Appeared {
+                path: path.to_string(),
+                files,
+                cut: true,
+            }
+        }
     };
     let mut found_files = Vec::new();
     let _ = root.visit(|found| {

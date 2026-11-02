@@ -1263,14 +1263,13 @@ async fn start_hermes_bridge_inner(
         cmd.process_group(0);
     }
 
-    let mut child = cmd.spawn().map_err(|error| {
+    // ADR-0125: the code service learns its process; its language servers.
+    let mut child = crate::code::service::spawn(&mut cmd).map_err(|error| {
         AppError::new(
             "hermes_bridge_start_failed",
             format!("Could not start the built-in agent runtime. {error}"),
         )
     })?;
-    // ADR-0125: the folder's language servers, installed in the background
-    // under this runtime's own jail, so the first edit does not wait on npm.
     crate::code::toolchain::start_preinstall(
         &hermes_home,
         custom_working_dir.as_deref(),

@@ -121,6 +121,16 @@ pub(super) fn render_mcp_servers_config(
         // Connectors ride the same interpreter and coordinates file
         // (ADR-0092 addendum).
         entries.push_str(&super::connectors_mcp::entry(config));
+        // The code tools ride the same interpreter; their script sits beside
+        // the browser's (`write_browser_script`), and their access comes from
+        // the runtime's own ticket, not from the coordinates file.
+        entries.push_str(&crate::code::structure::mcp::entry(
+            &config.command,
+            &sibling(
+                &config.script_path,
+                crate::code::structure::mcp::SCRIPT_NAME,
+            ),
+        ));
     }
     if entries.is_empty() {
         return "mcp_servers: {}\n".to_string();
@@ -254,13 +264,22 @@ fn render_media_mcp_entry(config: &JuneMediaMcpConfig) -> String {
     )
 }
 
-/// Writes the browser relay next to the studio script it shares a directory
-/// and an interpreter with.
+/// Writes the browser relay, and the code tools' server (lot C1.5), next to
+/// the studio script they share a directory and an interpreter with.
 pub(super) fn write_browser_script(mcp_dir: &Path) -> std::io::Result<()> {
     std::fs::write(
         mcp_dir.join(JUNE_BROWSER_MCP_SCRIPT_NAME),
         JUNE_BROWSER_MCP_SCRIPT,
-    )
+    )?;
+    crate::code::structure::mcp::write_script(mcp_dir).map(|_| ())
+}
+
+/// `name` in the folder of `script`.
+fn sibling(script: &Path, name: &str) -> PathBuf {
+    script
+        .parent()
+        .map(|dir| dir.join(name))
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// The browser's timeout covers a consent card the person may take minutes
@@ -334,6 +353,18 @@ mod tests {
         assert!(block.contains("  june_browser:\n"));
         assert!(block.contains("/data/hermes-mcp/june_browser_mcp.py"));
         assert!(block.contains("/data/hermes-mcp/coords.json"));
+        // The code tools beside it, their ticket taken from the runtime's
+        // own environment.
+        let parsed: serde_json::Value = serde_yaml::from_str(&block).unwrap();
+        let code = &parsed["mcp_servers"]["subrosa_code"];
+        assert_eq!(
+            code["args"],
+            serde_json::json!(["/data/hermes-mcp/subrosa_code_mcp.py"])
+        );
+        assert_eq!(
+            code["env"]["SUBROSA_CODE_MCP_TICKET"],
+            "${SUBROSA_CODE_MCP_TICKET}"
+        );
     }
 
     #[test]
@@ -383,15 +414,17 @@ mod tests {
             format!("mcp-{PERSONAL_DATA_MCP_SERVER_NAME}")
         );
 
-        // A routine keeps every built-in server but this one, so a server
-        // added later cannot drop out of routines unnoticed.
+        // A routine keeps every built-in server but this one and the code
+        // tools (a routine has no working folder), so a server added later
+        // cannot drop out of routines unnoticed.
         let cron = cron_toolsets(&["web", "todo"]);
         assert!(cron.starts_with("web, todo, "));
         let listed: Vec<&str> = cron.split(", ").collect();
         for name in servers.keys() {
             assert_eq!(
                 listed.contains(&name.as_str()),
-                name != PERSONAL_DATA_MCP_SERVER_NAME,
+                name != PERSONAL_DATA_MCP_SERVER_NAME
+                    && name != crate::code::structure::mcp::SERVER_NAME,
                 "{name} in the routines' servers"
             );
         }

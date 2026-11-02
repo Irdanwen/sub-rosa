@@ -53,7 +53,7 @@ use crate::domain::types::AppError;
 
 /// The version of every text in this module. `src/lib/code-mode.ts` holds the
 /// same string, and `src/test/code-prompts.test.ts` keeps the two equal.
-pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v1";
+pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v2";
 
 /// The notes every family gets.
 const CODE_MD: &str = include_str!("code.md");

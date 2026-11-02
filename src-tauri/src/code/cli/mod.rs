@@ -21,6 +21,7 @@ pub use run::default_data_dir;
 /// process exit code: 0 completed, 1 failed, 2 usage, 3 budget reached,
 /// 130 interrupted.
 pub fn main_with_args(args: Vec<String>) -> i32 {
+    crate::code::confined::raise_open_file_limit();
     match args::parse(args) {
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());

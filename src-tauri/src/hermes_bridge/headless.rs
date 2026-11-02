@@ -227,10 +227,24 @@ pub(crate) async fn start_runtime(
     std::fs::create_dir_all(hermes_home.join("workspace"))
         .map_err(|error| AppError::new("hermes_bridge_home_failed", error.to_string()))?;
     let command = runtime_command(options.data_dir)?;
+    // The code tools' server (lot C1.5), in a folder the jail cannot write.
+    let code_mcp =
+        crate::code::structure::mcp::write_script(&options.data_dir.join(CODE_CLI_DIR).join("mcp"))
+            .map(|script| {
+                crate::code::structure::mcp::entry(
+                    &super::hermes_python_command(&command.to_string_lossy()),
+                    &script,
+                )
+            })
+            .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     std::fs::write(
         hermes_home.join(super::HERMES_CONFIG_FILE),
-        render_code_config(options.model, options.proxy_port, options.proxy_token)
-            + &crate::code::toolchain::lsp_config_block(&hermes_home),
+        render_code_config(
+            options.model,
+            options.proxy_port,
+            options.proxy_token,
+            &code_mcp,
+        ) + &crate::code::toolchain::lsp_config_block(&hermes_home),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;
@@ -298,7 +312,8 @@ pub(crate) async fn start_runtime(
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
-    let child = cmd.spawn().map_err(|error| {
+    // The code service learns this runtime's process (ADR-0125 addendum).
+    let child = crate::code::service::spawn(&mut cmd).map_err(|error| {
         AppError::new(
             "hermes_bridge_start_failed",
             format!("Could not start the agent runtime. {error}"),
@@ -534,14 +549,14 @@ fn write_sandbox_profile_for_cli(
 
 /// The app's config with the code run's toolsets and the coding posture.
 /// Pure so the rendered YAML can be asserted.
-fn render_code_config(model: &str, proxy_port: u16, proxy_token: &str) -> String {
+fn render_code_config(model: &str, proxy_port: u16, proxy_token: &str, code_mcp: &str) -> String {
     let base_url = format!("http://127.0.0.1:{proxy_port}/v1");
     let config = super::render_hermes_config(
         model,
         &base_url,
         proxy_token,
         // The sandboxed cron toolsets alone: the app's MCP servers are not
-        // registered in this home.
+        // registered in this home (the code tools' server is, below).
         &super::CRON_SANDBOXED_TOOLSETS.join(", "),
         &[],
         None,
@@ -552,6 +567,7 @@ fn render_code_config(model: &str, proxy_port: u16, proxy_token: &str) -> String
     )
     .replacen(super::RUNTIME_DISABLED_TOOLSETS, CODE_DISABLED_TOOLSETS, 1)
     .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1);
+    let config = crate::code::structure::mcp::with_server(&config, code_mcp);
     config + &super::guard::config_block(crate::protected_mode::restrictions().memory_off)
 }
 
@@ -680,7 +696,11 @@ mod tests {
 
     #[test]
     fn the_code_config_keeps_the_app_config_and_narrows_the_toolsets() {
-        let config = render_code_config("kimi-k2-7-code", 4321, "tok");
+        let entry = crate::code::structure::mcp::entry(
+            "/venv/bin/python3",
+            Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
+        );
+        let config = render_code_config("kimi-k2-7-code", 4321, "tok", &entry);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
         assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -698,8 +718,14 @@ mod tests {
         // held off so the timeline is the one record (ADR-0124).
         assert!(plugins.iter().any(|p| p == "subrosa_code"));
         assert_eq!(parsed["checkpoints"]["enabled"], false);
-        // No MCP server of the app: they read the app's database.
-        assert!(parsed["mcp_servers"].as_mapping().unwrap().is_empty());
+        // No MCP server of the app (they read the app's database), only the
+        // code tools' (lot C1.5).
+        let servers = parsed["mcp_servers"].as_mapping().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            parsed["mcp_servers"]["subrosa_code"]["command"],
+            "/venv/bin/python3"
+        );
         assert!(!config.contains("june_context"));
     }
 

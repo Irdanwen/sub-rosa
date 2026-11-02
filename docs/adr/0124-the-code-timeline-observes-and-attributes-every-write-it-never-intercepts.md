@@ -1239,3 +1239,16 @@ A security review of the 2026-11-10 addendum found three defects.
    excluded folder and warns about one it cannot read. That would bring
    back a `Complained` at every step for a folder that stays unreadable
    (2026-11-10), so the ignore files stay for expressible names.
+
+## Addendum 2026-10-25: what "every step is reversible" means exactly
+
+The P1 gate says every step of the test suite is reversible. Exactly: a
+step is reversible **by default** for every call whose end the app received
+(with the exceptions this record already lists: a file changed by hand
+since is kept, a large untracked or ignored file is outside the timeline),
+and **on request** (`includeUncertain`) for a call whose end was lost (its
+turn ended, its runtime went, or it lived past the window limit): the
+files of such a step may hold what the person wrote while the end was
+lost, so they are uncertain, kept by a default rewind (ADR-0125 addendum).
+The interface offers that request with the rewind rail (C2.3).
+
