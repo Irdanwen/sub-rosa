@@ -1252,3 +1252,268 @@ files of such a step may hold what the person wrote while the end was
 lost, so they are uncertain, kept by a default rewind (ADR-0125 addendum).
 The interface offers that request with the rewind rail (C2.3).
 
+
+## Addendum 2026-10-31: the run's guards (lot C1.6)
+
+The timeline still observes and never intercepts (decision 1). The same
+plugin and the same service now carry a second, separate concern that does
+refuse calls: the run's guards. They live apart from the timeline
+(`src-tauri/src/code/guard/`, the plugin's second file `guards.py`, the
+service's `/guard/*` routes), are registered per run under the session it
+follows, and exist for a plan run too, which has no timeline.
+
+**What the pinned runtime already did (Hermes 0.19, commit `3ef6bbd2`, read
+in `agent/tool_guardrails.py`, `agent/tool_executor.py`,
+`tools/tool_result_storage.py`, `tui_gateway/server.py`).**
+
+- Loop guardrails (`tool_loop_guardrails`): over a whole turn, **not in a
+  row**, identical calls that *fail*, failures of one tool whatever the
+  arguments, and read-only calls (`read_file`, `search_files`, web reads)
+  that return the *same result*. A count is reset only by a success of the
+  same call (`tool_guardrails.py`, `after_call`), never by another call in
+  between.
+  Warnings are on by default; the hard stops (refuse the call and end the
+  turn with a controlled answer, `guardrail_block`) are opt-in, at 5, 8 and
+  5. Nothing counts identical calls that succeed: the same command run again
+  and again, the same file written again, which is what a model in a loop
+  mostly does. A call a plugin refuses is not counted by them either.
+- Large results (`tool_result_storage`): above 100,000 characters for one
+  result, or 200,000 for a turn's (less for a small window), the full text is
+  written to `$TMPDIR/hermes-results/<call id made safe>.txt` and the model
+  gets a preview and the path. The path is only in the tool message; the
+  gateway's `tool.complete` is emitted before the file is written.
+- No budget of any kind per run; `session.steer` adds text to the next tool
+  result without stopping the turn.
+
+**Decisions.**
+
+1. **The runtime's guardrails keep the values it ships: warnings on, hard
+   stops off.** Every runtime the app or the CLI starts gets
+   `tool_loop_guardrails` written out at those values (`hard_stop_enabled:
+   false`, 2/3/2 to warn, 5/8/5 to stop), so a runtime update does not
+   change them unseen. A first version of this lot switched the hard stops
+   on at 2; an audit reproduced what that does: counted over the turn,
+   "run the tests, fix, run the tests" was stopped at the third run of the
+   failing tests (the patches in between do not reset the count), and an
+   ordinary chat that read the same page or search twice was stopped too.
+   The repetition worth refusing is identical calls in a row, decision 2.
+   Tested on the runtime's own parser and controller, installed or vendored
+   (`the_runtime_keeps_its_hard_stops_off_and_test_fix_test_runs`).
+2. **What the runtime misses, the plugin asks the app.** Before every call of
+   a session a run follows, `pre_tool_call` sends the tool and a hash of its
+   arguments, normalized as the runtime's guardrails normalize them, to
+   `/guard/check`. The third call **in a row** with the same tool and
+   arguments in one turn of one session is refused: its result is a message
+   telling the agent it was not run and what to do instead, and a
+   `loop.detected` event goes to the run. In a row, as opencode's
+   `doom_loop` counts: "run the tests, fix, run the tests" repeats a command
+   that the change in between made worth running. Waiting on a background
+   process (`process`) and asking the person (`clarify`) never count. A
+   delegated child counts its own calls. If the agent goes on, the fifth
+   identical call asks the driver to stop the turn: the CLI interrupts it
+   (`run.finished` `failed`, "kept repeating"); the app shows the card and
+   leaves the stop to the person until the run bar of C2.5. A session no run
+   follows (an ordinary chat) is answered "allow" at once and keeps decision
+   1 only.
+3. **Refuse, do not ask.** opencode asks the person before a fourth
+   identical call. Here the call is refused and the agent told why. The
+   runtime's approval gate holds the agent thread and turns silence into a
+   refusal after `approvals.timeout` (60 s); the CLI has no one to ask; and a
+   refusal costs nothing while a question stops the work. The person who
+   wants the repetition says so in the next message.
+4. **The budget ends a turn with an answer, not in the middle of a call.**
+   Once a run's spending reaches its budget, every call is refused with the
+   instruction to conclude now with what is done and what is left
+   (`WRAP_UP_MESSAGE`), the CLI also steers the agent at once
+   (`session.steer`), and a `budget.reached` event is written. The turn ends
+   on the agent's answer, which `run.finished` carries as `remaining`. If the
+   agent keeps calling tools (three refused calls), takes three more
+   completions, or 180 seconds, the CLI interrupts the turn. The app does
+   the same from Rust, for every run it follows whether or not its chat is
+   on screen: when the guard's news calls for it (the budget just reached:
+   steer; three refused completions, three completions past the budget, or
+   the fifth identical call in a row: stop), the app opens its own client on
+   each of its runtimes' gateways, finds the live session whose stored id is
+   the run's (`session.active_list`, `session_key`), and sends
+   `session.steer` then `session.interrupt` (`code/guard/act.rs`). The run's
+   own session is looked for as it last reported, then its parents, then
+   the session the run follows: a compression gives the live session a new
+   stored id whose parent is the old one; of two live sessions with one
+   stored id the one with a turn under way is chosen; none found is logged.
+   `session.interrupt` also drops a message the person sent while the turn
+   ran (the runtime clears its queue): the plugin reads, in the runtime's
+   own process, whether the gateway holds one for the session
+   (`tui_gateway.server._sessions`, `queued_prompt`) and reports it with
+   each call and completion; only when one waited does the stop add a card
+   telling the person to send it again. Resending it ourselves was left out:
+   the queued text cannot be read without attaching to the session (the
+   gateway's `session.activate` takes over its transport), and a resend
+   racing the queue's own drain could run it twice. The
+   window only shows the cards, which the guard keeps (its last ten pieces
+   of news) for a window that opens the chat later. Refusals are counted
+   by completion (the runtime's request id), not by call: the completion
+   that crosses the budget with three reads at once is one refusal, so the
+   agent still gets its chance to conclude. Each turn of the run's own
+   session starts those counts over, noticed at its first completion (the
+   request id `<turn>:api:<n>` the plugin reports with the usage, which
+   comes before any call is checked) or its first call; the budget and what
+   was spent stay. A delegated child's completions (the runtime's
+   `subagent` platform) and the runtime's background review's (the fork
+   `agent/background_review.py` starts every few turns with the session id
+   and platform of the agent it reviews; the plugin knows it by the thread
+   tool whitelist that fork alone sets) neither start a turn nor count
+   toward stopping one. The run budget
+   is therefore exceeded by the wrap-up's completions at most (three), plus
+   what was in flight, not by one completion as before; CONTEXT.md says so.
+5. **The CLI meters on the `/v1` rail.** On the default `/router` rail the
+   backend withdraws `stream_options` (a router market refuses it,
+   `june-api/crates/providers/src/venice.rs`), so a streamed completion
+   brings no usage and nothing can be metered. The CLI starts a backend of
+   its own, so it points it at the `/v1` rail
+   (`settings::catalog_base_url_of`): every completion's usage and the
+   operator's cost come back. The router's choice of the cheapest market for
+   each request is lost for those runs (they are served by the Carpe Diem
+   market). A completion read to its end that still carries no usage stops
+   the run at once, as an unpriced one does (`budget_unenforceable`),
+   instead of running unmetered; a stream cut halfway (an interrupt, a lost
+   connection) does not accuse the rail and only makes the cost incomplete
+   (`usage_missing_streams` apart from `unmetered_streams` in the ledger). The app cannot do this per run: one sidecar serves
+   every chat, its rail is the person's setting, and choosing it per request
+   would mean a change in `june-api`, which this lot does not make.
+6. **The app prices its runs from the completions' token counts, or
+   estimates them, and says which.** One app
+   process serves every chat, so its ledger of what the operator billed
+   (`carpe_diem::cache_stats`) cannot be split by run. The plugin's
+   `post_api_request` reports each completion's tokens, as the runtime
+   normalized them from the stream's usage, with its session; the app prices
+   them with the operator's own table (`carpe_diem_text_pricing`, the one the
+   usage panel uses, read every 15 minutes), cached prompt tokens at the cache
+   rate. On the `/router` rail a completion has no usage: the plugin then
+   estimates its tokens, four characters to a token, from the request's
+   messages (`pre_api_request`'s `request_char_count`) and its tool schemas
+   (measured in the hook's `request` view of the call: about 47,000
+   characters, two thirds of a coding request), and the answer's text,
+   reasoning when the provider returns it, and tool call arguments; what
+   the previous request of the same session sent is counted as served from
+   the operator's cache (a conversation resends its prefix) and priced at
+   the cache rate, "previous" meaning the last request that came back, so a
+   retry of a failed one is not counted as cached by itself; and it reports the completion as not metered; the
+   app's `usage` event says `estimated: true`, the budget shows "≈", and a
+   card says the amount is not what was billed. A completion with neither
+   usage nor estimate is said once: the budget is not applied. When the
+   price table cannot be read, that is not a model without a price: the
+   completion waits for the table (by model, bounded), a card says prices
+   are unavailable, and a read is retried after 30 seconds. A model the
+   table does not price is said once and does not stop the
+   run (the CLI, which reads the operator's own cost, still stops on an
+   unpriced completion). The budget and what was spent are on the run's row
+   (`code_runs.budget_usd`, `spent_usd`). The default is **$2.00**: a handful
+   of bench tasks at their measured cost (ADR-0122: $0.18 to $0.50 each on
+   kimi-k2-7-code), short of a runaway on a large model. It is set beside
+   Code mode's buttons until the run bar of C2.5 holds it.
+7. **A kept output is found by its call, and read confined.** The plugin
+   reads the conversation the runtime is about to send (`pre_api_request`,
+   and `post_llm_call` at the end of a turn) for results it replaced with
+   `<persisted-output>`, and reports each once: `tool.output_saved` (call id,
+   path, length). The app shows the file from the tool row ("See the full
+   output"): the name is rebuilt from the call id with the runtime's own rule
+   (`_safe_result_filename`, tested on its outputs), never taken from text;
+   the folder and the file are opened without following a link; only a
+   regular file is read, and at most 1 MiB of it. The folder is the
+   runtime's `$TMPDIR`, which it inherits from the app, not its home; on
+   Windows the runtime uses `HERMES_HOME/cache/terminal` instead
+   (`LocalEnvironment.get_temp_dir`), and the app reads it there.
+8. **Fail open, as the timeline does.** Without the service, or past 2
+   seconds, a call runs; decision 1 remains.
+
+**Calibrated once, free.** The played backend logged what the runtime
+sends for the paid budget run's task (`calibrate` scenario, same model id,
+same prompt): 24,096 characters of messages and 47,057 of tool schemas on
+the first request, 17,788 tokens estimated. The operator counted 17,995 for
+that request in the paid run, then 18,253, 18,457 and 18,720 for the next
+three, against 17,966, 18,144 and 18,322 estimated: the tokens are
+estimated 1 to 2 % low. Without the schemas the first estimate was 6,024,
+two thirds short. The cache is estimated too: the paid run had 98 % of its
+later prompts cached, and pricing every prompt token at the full input rate
+made the estimate up to about four times the bill, so the default $2 stopped
+an ordinary run of some fifty steps (about $0.60 billed). With the previous
+request counted as cached, the auditor's simulation of that run
+(kimi-k2-7-code prices, the prompt growing 2,000 tokens a step) is estimated
+at $0.605 against $0.591 billed, 2.4 % over (tested to stay under 30 %). What
+the estimate still leaves out: reasoning a provider bills but does not
+return, a cache the operator did not hit, and the gap between four
+characters and the model's own tokenizer.
+
+**Not done here.** The budget sits beside Code mode's buttons until C2.5
+gives the run a bar; on the default rail the app's figure is an estimate; a
+terminal output longer than
+50,000 characters still loses its middle before any of this sees it (C2.4);
+a live tool row learns that its output was kept only in Code mode, where the
+guards' news arrives.
+
+**Measured.** Free first: `tests/code_guards_cli.rs` drives `subrosa-code
+run` with the real runtime, jail and plugins against a played model
+(`tests/fixtures/code_guard_backend.py`, which reports a price per completion
+as the operator does), in six scenarios: refused at the third identical
+call and changing course; refused and going on, stopped at the fifth; the
+budget reached and the agent concluding with what is left; the budget
+reached and the agent ignoring it, stopped after three refusals; a rail
+that streams no usage, the run stopped at once with `budget_unenforceable`;
+and five long results in one turn, the largest kept and reported with its
+path.
+
+Then one paid confirmation each, with the cheapest models that call tools
+(2026-10-31, `openai-gpt-oss-120b` and `deepseek-v4-flash-0731`): asked to
+run `echo ping` six times, the first model ran it twice, was refused the
+third time (`loop.detected`, count 3) and answered that the guard stopped
+it; with a budget of $0.002 the second wrote three of ten files, the budget
+was reached while the third was being written, no call started after it,
+and the turn ended on the agent's own account of what was left
+(`run.finished.remaining`, exit 3, $0.0026 metered). The four paid runs of
+the lot together moved the account's available credits from 81.14 to 80.16
+(0.98 credits, other use of the key included). After the second pass the CLI chose the
+`/v1` rail by itself (no wrapper): the same $0.002 run on
+`deepseek-v4-flash-0731` was metered ($0.0034, six `usage` lines), reached
+its budget and ended on the agent's account of what was left, for 0.34
+credits.
+
+**What Carpe Diem would need to provide** for the real amount on `/router`:
+on a streamed `/router/chat/completions`, a last chunk with `usage`
+(`prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens`)
+and the operator's own `carpe_cost_usdc_micro`, whatever market served the
+request, whether or not the client sent `stream_options` (the router strips
+it before a market that refuses it and adds the usage from its own metering,
+which it already has: every request is in the usage ledger with its cost);
+and the same fields in the body of a buffered response. With that, the
+app's estimate and the CLI's `/v1` detour go.
+
+## Addendum 2026-11-02: the run's guards are the first gate of the plugin's one `pre_tool_call`, and their routes are bound like a step's
+
+The run's guards (addendum 2026-10-31, lot C1.6) were written beside the
+edit veto and the checks' gate (ADR-0125 addenda), each lot with a
+`pre_tool_call` of its own. Merged, the plugin registers one hook, three
+gates in turn, each in a `try` of its own so one that raises never silences
+the next: the guards (`guards.py`, `check_call`), then the veto, then the
+checks' gate. The guards come first because they refuse a call whatever its
+tool: neither a parse (`/structure/parse`) nor the person's confirmation of
+a check (an `approve` directive the runtime turns into a question) is spent
+on a call that will not run, the checks' gate leaves nothing pending for
+it, and the guards hear every call, an edit the veto refuses included, so a
+refused edit repeated is still a repetition. Each keeps its lot's failure
+mode: the guards fail open (an error lets the call through, the runtime's
+own guardrails remain), the veto fails open, the checks' gate fails closed
+for a run of a check.
+
+The `/guard/*` routes are served on the plugins' port, bounded like every
+plugin route, and go through `may_act`: when a timeline follows the
+session, only the spawn that serves that run, in its folder, is heard (a
+call's check is a beginning and may take over a run whose runtime is gone;
+a usage or an output report is not); when only a guard follows it (a plan
+run, or a run whose timeline did not start), the run is bound by its id to
+the first spawn that acts on it, with no folder to compare. Any other
+runtime is answered `tracked: false` and `allow`: its calls are not this
+run's.
+
+The plugin's log said a failing service once a minute, whatever the
+reason; with the guards asking first, their warning silenced the veto's
+("the edit is not checked"). It is now once a minute per reason.

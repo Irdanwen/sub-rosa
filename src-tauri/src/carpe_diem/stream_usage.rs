@@ -47,7 +47,7 @@ impl StreamUsageTap {
         if let Some(usage) = usage {
             super::cache_stats::record(usage);
         }
-        self.settle(usage.is_some());
+        self.settle(usage.is_some(), true);
     }
 
     /// The usage found, once the body has been read to its end.
@@ -58,10 +58,10 @@ impl StreamUsageTap {
         self.usage
     }
 
-    fn settle(&mut self, metered: bool) {
+    fn settle(&mut self, metered: bool, complete: bool) {
         if !self.settled {
             self.settled = true;
-            super::cache_stats::stream_closed(metered);
+            super::cache_stats::stream_ended(metered, complete);
         }
     }
 
@@ -85,7 +85,7 @@ impl Drop for StreamUsageTap {
     /// A stream dropped before its end (the runtime hung up, the connection
     /// failed) was never metered.
     fn drop(&mut self) {
-        self.settle(false);
+        self.settle(false, false);
     }
 }
 
@@ -191,6 +191,17 @@ mod tests {
         tap.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
         drop(tap);
         assert!(super::super::cache_stats::snapshot().unmetered_streams > before);
+    }
+
+    /// A stream read to its end without a usage frame is the upstream's
+    /// doing (a rail that streams none), told apart from a cut one.
+    #[test]
+    fn a_stream_read_to_its_end_without_usage_is_counted_apart() {
+        let before = super::super::cache_stats::snapshot().usage_missing_streams;
+        let mut tap = usage_tap_for(200, TurnUsage::default(), "text/event-stream").expect("tap");
+        tap.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n");
+        tap.record();
+        assert!(super::super::cache_stats::snapshot().usage_missing_streams > before);
     }
 
     /// A price of zero is a price (a free model); no price field is none.

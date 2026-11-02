@@ -2,7 +2,11 @@
 
 Installed by the app as a Hermes user plugin (`$HERMES_HOME/plugins/
 subrosa_code/`) and enabled in the `config.yaml` the app writes, beside
-`subrosa_guard`. It observes; it never decides what a tool may do.
+`subrosa_guard`. The step timeline observes; it never decides what a tool
+may do. Three gates may refuse a call, in this order, all in the plugin's
+one `pre_tool_call`: the run's guards (`guards.py` beside it, lot C1.6: a
+repetition, or any call once the run reached its budget), the edit veto,
+then the checks' gate (both described below).
 
 Every tool call that may change the working folder runs inside the runtime's
 `tool_execution` middleware, which wraps the execution itself (the agent-loop
@@ -100,7 +104,9 @@ MAX_LINEAGE = 16
 BEGIN_TIMEOUT_S = 30.0
 END_TIMEOUT_S = 5.0
 TURN_TIMEOUT_S = 2.0
-# How often a failing service is said again in the log.
+# How often a failing service is said again in the log, reason by reason:
+# three gates ask the service before a call, and the first one's warning
+# must not silence why the others did not decide (the edit not checked).
 WARN_EVERY_S = 60.0
 # The largest file the strategy is recomputed on.
 MAX_STRATEGY_BYTES = 4 * 1024 * 1024
@@ -188,7 +194,7 @@ V4A_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete|Move) File: (.+?)(?: -> (.+
 _active: set = set()
 _active_lock = threading.Lock()
 _lineage_cache: dict = {}
-_last_warning = 0.0
+_last_warning: dict = {}
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # The service's coordinates, read from their file at load. They live in a
 # private module of their own, not in this one: the runtime can load its
@@ -276,10 +282,12 @@ def _home() -> Path:
 
 
 def _warn(message: str, *args: Any) -> None:
-    global _last_warning
     now = time.monotonic()
-    if now - _last_warning >= WARN_EVERY_S:
-        _last_warning = now
+    last = _last_warning.get(message)
+    if last is None or now - last >= WARN_EVERY_S:
+        if last is None and len(_last_warning) >= 64:
+            _last_warning.clear()
+        _last_warning[message] = now
         logger.warning("subrosa_code: " + message, *args)
 
 
@@ -943,6 +951,27 @@ def _turn_ended(session_id: str = "", **_: Any) -> None:
     if not session or _coordinates() is None:
         return
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
+
+
+GUARDS_FILE = "guards.py"
+
+
+def _load_guards():
+    """The run's guards (`guards.py` beside this file, lot C1.6), loaded by
+    path: the runtime imports this plugin as a package, a test as a file."""
+    try:
+        import importlib.util
+
+        path = Path(__file__).with_name(GUARDS_FILE)
+        spec = importlib.util.spec_from_file_location("_subrosa_code_guards", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as error:  # noqa: BLE001 - the timeline works without them
+        logger.warning("subrosa_code: the run's guards did not load (%s)", error)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1742,13 +1771,35 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
     }
 
 
+# The run's guards (`guards.py`), once `register` loaded them.
+_guards = None
+
+
 def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
-    """The plugin's one `pre_tool_call`: the edit veto (`write_file`,
-    `patch`), then the checks' gate (`run_checks`, and a `terminal` command
-    that reruns a refused check). They answer disjoint tools; each is run
-    on its own, so one that raises never silences the other. The veto fails
-    open, the gate never lets a run of a check through unresolved: a gate
-    that raised blocks the call."""
+    """The plugin's one `pre_tool_call`, three gates in turn, each on its
+    own, so one that raises never silences the next:
+
+    1. the run's guards (lot C1.6): a call repeated a third time in a turn,
+       or any call once the run reached its budget. First, because they
+       refuse the call whatever the tool: neither the parse of an edit nor
+       a check's approval (which asks the person) is spent on a call that
+       will not run, and they hear every call, an edit the veto then
+       refuses included, so a refused edit repeated is still a repetition.
+       They fail open: an error lets the call through, and the runtime's
+       own loop guardrails remain.
+    2. the edit veto (`write_file`, `patch`), which fails open;
+    3. the checks' gate (`run_checks`, and a `terminal` command that reruns
+       a refused check), which never lets a run of a check through
+       unresolved: a gate that raised blocks the call."""
+    guards = _guards
+    if guards is not None:
+        try:
+            verdict = guards.check_call(tool_name=tool_name, **kwargs)
+        except Exception as error:  # noqa: BLE001 - the guards fail open
+            _warn("the run's guards failed (%s); the call is not guarded", error)
+            verdict = None
+        if verdict is not None:
+            return verdict
     try:
         verdict = _veto(tool_name=tool_name, **kwargs)
     except Exception as error:  # noqa: BLE001 - the veto fails open
@@ -1769,10 +1820,17 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
 
 
 def register(ctx) -> None:
+    global _guards
+    # The run's guards (C1.6) register their observers (usage, kept
+    # outputs); their check of a call is the first gate of the one
+    # `pre_tool_call` below, never a hook of its own.
+    _guards = _load_guards()
+    if _guards is not None:
+        _guards.install(ctx, _post, lineage)
     register_hook = getattr(ctx, "register_hook", None)
     # The one `pre_tool_call` first, before anything can return early: the
-    # edit veto stands on its own, and without the middleware that resolves
-    # a call's checks, the gate refuses every run.
+    # run's guards and the edit veto stand on their own, and without the
+    # middleware that resolves a call's checks, the gate refuses every run.
     if register_hook is not None:
         register_hook("pre_tool_call", _pre_tool_call)
     register_middleware = getattr(ctx, "register_middleware", None)

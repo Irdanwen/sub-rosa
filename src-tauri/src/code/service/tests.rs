@@ -1025,6 +1025,85 @@ fn a_plugin_acts_only_on_the_run_of_its_own_runtime() {
     run.close();
 }
 
+/// The run's guards' routes are bound like a step: with a timeline, only
+/// the spawn that serves the run (runtime B on the same folder, or a
+/// runtime on another folder, is answered untracked and `allow`, its calls
+/// are not this run's); without one (a plan run), the run is bound by its
+/// id to the first spawn whose call is checked.
+#[test]
+fn the_guards_hear_only_the_runtime_that_serves_the_run() {
+    use crate::code::guard::{Driver, RunGuard};
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (folder, elsewhere) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let spawn = |folder: &Path, home: &str| {
+        std::fs::create_dir_all(base.join(home)).unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let coords = super::hand_off_for(&base.join(home), service, &id).unwrap();
+        super::bind_spawn_folder(&id, folder);
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
+        value["token"].as_str().unwrap().to_string()
+    };
+    let token_a = spawn(&folder, "home-a");
+    let token_b = spawn(&folder, "home-b");
+    let token_c = spawn(&elsewhere, "home-c");
+    let guard = |path: &str, token: &str, session: &str| {
+        let body = match path {
+            "/guard/check" => format!(
+                r#"{{"session_id":"{session}","tool_name":"terminal","signature":"s","turn_id":"t"}}"#
+            ),
+            "/guard/usage" => format!(r#"{{"session_id":"{session}","model":"m"}}"#),
+            _ => format!(r#"{{"session_id":"{session}","tool_call_id":"c","path":"/x"}}"#),
+        };
+        post(service.port, path, Some(token), "", &body).1["tracked"].clone()
+    };
+    let (yes, no) = (serde_json::json!(true), serde_json::json!(false));
+
+    // A build run: the timeline and the guard follow the session.
+    let run = run_in(&folder, &base.join("store"), "run_guard_bound");
+    register("session-guard-bound", run.clone());
+    crate::code::guard::register(
+        "session-guard-bound",
+        Arc::new(RunGuard::new(
+            "run_guard_bound",
+            Driver::Cli,
+            Some(1.0),
+            0.0,
+        )),
+    );
+    assert_eq!(guard("/guard/check", &token_c, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/check", &token_a, "session-guard-bound"), yes);
+    assert_eq!(guard("/guard/check", &token_b, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/usage", &token_b, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/output", &token_b, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/usage", &token_a, "session-guard-bound"), yes);
+    assert_eq!(guard("/guard/output", &token_a, "session-guard-bound"), yes);
+    // The app's own token acts for any run.
+    assert_eq!(
+        guard("/guard/check", &service.token, "session-guard-bound"),
+        yes
+    );
+    crate::code::guard::unregister("session-guard-bound");
+    unregister("session-guard-bound");
+    run.close();
+
+    // A plan run: a guard and no timeline.
+    crate::code::guard::register(
+        "session-guard-plan",
+        Arc::new(RunGuard::new("run_guard_plan", Driver::Cli, Some(1.0), 0.0)),
+    );
+    assert_eq!(guard("/guard/check", &token_c, "session-guard-plan"), yes);
+    assert_eq!(guard("/guard/check", &token_a, "session-guard-plan"), no);
+    assert_eq!(guard("/guard/usage", &token_a, "session-guard-plan"), no);
+    assert_eq!(guard("/guard/check", &token_c, "session-guard-plan"), yes);
+    crate::code::guard::unregister("session-guard-plan");
+    super::forget_run_spawn("run_guard_plan");
+}
+
 /// The agent floods the plugins' port itself, from a command it runs: the
 /// beginning of its call got through, its end does not (the plugin's real
 /// delays). The person then edits the very file the call names. The window

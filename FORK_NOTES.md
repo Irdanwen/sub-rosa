@@ -3818,3 +3818,118 @@ de code répond `/checks/detect` et `/checks/format` pour une session suivie.
   son profil Seatbelt), hors du budget du formateur. Il chronomètre
   maintenant `_after_edit` (question au service et deux passes), toujours
   sous 5,2 s.
+
+## Les garde-fous du run (2026-10-31, lot C1.6, addendum d'ADR-0124)
+
+Trois garde-fous pour un run de code, dans l'app comme dans `subrosa-code` :
+une répétition refusée, un plafond en dollars qui termine le tour sur une
+réponse, et la sortie complète d'un outil que Hermes a gardée dans un fichier.
+Tout vit dans `src-tauri/src/code/guard/` (règles, routes `/guard/*` du
+service de code, commandes desktop `code_run_guard`, `code_run_set_budget`,
+`code_full_output`), dans le second fichier du plugin `subrosa_code`
+(`src-tauri/src/hermes/subrosa_code_guards.py`, installé comme `guards.py`
+à côté de `__init__.py`), et côté app dans `src/lib/code/guards.ts`,
+`src/components/code/{RunGuards,FullOutput}.tsx` et
+`src/styles/code-guards.css`. Le contrat `CodeEvent` gagne `loop.detected`,
+`budget.reached`, `tool.output_saved` et le champ `remaining` de
+`run.finished` (ajouts dans le schéma 1, fixture complétée sans rien
+modifier). Pas de migration : `code_runs.budget_usd` et `spent_usd`
+existaient. Banc gratuit : `src-tauri/tests/code_guards_cli.rs` (ignoré,
+modèle joué par `tests/fixtures/code_guard_backend.py`).
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/components/agent/AgentWorkspace.tsx` | Les lignes d'outil (`AgentToolDisclosure`, `AgentToolPartRow`, leurs icônes et le chrono) sortent dans `src/components/agent/AgentToolRow.tsx`, qui ajoute « Voir la sortie complète » ; huit imports d’icônes partent avec elles | Réappliquer (déplacer, ne pas recopier) |
+| `src-tauri/src/lib.rs` | `code::guard::commands::code_run_guard`, `code_run_set_budget`, `code_full_output` dans la liste desktop | Réappliquer |
+| `src-tauri/src/hermes_bridge/guard.rs` | `config_block` ajoute `crate::code::guard::CONFIG_BLOCK` (`tool_loop_guardrails` aux valeurs amont, arrêts durs coupés) ; le test du rendu le suit | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::guard::` | Réappliquer |
+| `src-tauri/src/carpe_diem/{cache_stats,stream_usage}.rs` | `usage_missing_streams` : un flux lu jusqu'au bout sans usage (rail sans usage) compté à part d'un flux coupé | Réappliquer |
+| `file-size-ratchet.json` | Cliquet d'`AgentWorkspace.tsx` abaissé à 11 721 | Réappliquer |
+
+### Pièges
+
+- **Hermes compte les échecs identiques, pas les succès identiques** : ses
+  garde-fous (`agent/tool_guardrails.py`) ne voient ni la même commande qui
+  réussit dix fois, ni un appel qu'un plugin a refusé. D'où la règle de
+  l'app, consécutive (« test, correction, test » n'est pas une boucle).
+- **Un plugin ne peut pas terminer un tour** : il refuse l'appel ; le CLI
+  et l'app interrompent (`session.interrupt`) et orientent (`session.steer`).
+  Dans l'app c'est Rust (`code/guard/act.rs`) qui le fait, par son propre
+  client gateway, conversation affichée ou non (la session vivante se
+  retrouve par `session_key` dans `session.active_list`).
+- **Après une compression, la session vivante change d'id** : l'app cherche
+  la chaîne de la session du run (dernier id rapporté, ses parents, la
+  racine) dans `session.active_list`, préfère celle « working », et
+  journalise une session introuvable (et une passerelle en échec à part).
+  `session.interrupt` vide le message en file de la personne : le plugin lit
+  `queued_prompt` dans `tui_gateway.server` (même processus) et une carte
+  ne le dit que si un message attendait vraiment.
+- **La relecture de fond de Hermes** (`background_review.py`, tous les ~10
+  tours) partage l'id et la plateforme de la session : le plugin la
+  reconnaît au `_thread_tool_whitelist` qu'elle seule pose, et l'exclut
+  comme un sous-agent (ni nouveau tour, ni complétion comptée).
+- **L'estimation compte le cache** : ce que la requête précédente de la
+  session envoyait est compté comme lu du cache, au tarif du cache (sinon le
+  plafond de 2 $ arrêtait un run ordinaire).
+- **Les refus après le budget se comptent par complétion** (l'`api_request_id`
+  de `pre_tool_call`), pas par appel : trois lectures en parallèle font un
+  refus.
+- **`session.steer` arrive comme « out-of-band user message »** collé au
+  prochain résultat d'outil : c'est voulu, l'agent le lit avant sa prochaine
+  complétion.
+- **Le fichier gardé est sous le `$TMPDIR` de l'app**, hérité par le runtime,
+  pas sous son home : le nom se recalcule depuis l'id d'appel (règle
+  `_safe_result_filename`, testée), jamais depuis le texte.
+- **Le prix de l'app est une estimation** (jetons × table de l'opérateur,
+  comme le panneau d'usage) ; le CLI lit le coût facturé par l'opérateur.
+  Un modèle sans prix n'arrête pas un run de l'app ; il arrête le CLI.
+- **Les cartes n'existent qu'en Code mode** : une conversation ordinaire n'a
+  pas de run suivi, le service répond « allow » et seuls les garde-fous de
+  Hermes s'appliquent.
+- **Sur le rail `/router` (défaut), le flux n'a pas d'usage** : le backend
+  retire `stream_options`. Le CLI pointe donc son propre backend sur `/v1`
+  (`catalog_base_url_of`, routage au meilleur prix perdu pour ces runs) et
+  s'arrête à la première complétion sans usage ; l'app, dont le sidecar sert
+  toutes les conversations, estime (caractères / 4, affiché « ≈ », marqué
+  `estimated`). Ce que Carpe Diem devrait fournir : addendum d'ADR-0124.
+- **Les arrêts durs de Hermes restent coupés** (valeurs amont écrites) :
+  allumés, ils arrêtaient « tester, corriger, retester » (compte sur le tour,
+  remis à zéro seulement par un succès du même appel).
+- **`hermes-guards/` est une copie vendorisée** de quatre fichiers du runtime
+  épinglé (MANIFEST sha256, vérifiée contre l'installé) : les tests du garde
+  tournent en CI sans le runtime.
+
+### Fusion avec le plan Code (2026-11-02, addendum d'ADR-0124)
+
+- **Un seul `pre_tool_call`** dans `subrosa_code.py` : les garde-fous du run
+  d'abord (`guards.check_call`, ils refusent l'appel quel que soit l'outil :
+  ni parse ni approbation d'un check dépensés pour un appel qui ne tournera
+  pas, et une modification refusée par le veto puis répétée reste une
+  répétition), puis le veto, puis la garde des checks, chacun dans son
+  `try`. Garde-fous et veto échouent ouverts, la garde des checks fermée
+  pour `run_checks`. `guards.py` n'enregistre plus de `pre_tool_call` (le
+  test du plugin le vérifie) ; ses observateurs (`pre_api_request`,
+  `post_api_request`, `post_llm_call`) restent les siens.
+- **Routes `/guard/*`** : port des plugins (borné à 16) et `may_act` comme
+  une étape (`/guard/check` compte comme un début, l'usage et la sortie
+  gardée non). Sans timeline (run en mode plan, timeline qui n'a pas
+  démarré), le run est lié par son id au premier lancement qui agit dessus
+  (`service::may_act_on`, sans dossier à comparer). Un autre runtime reçoit
+  `tracked: false`, `allow`.
+- **Un journal par raison** (`_warn`) : la limite d'un avertissement par
+  minute était commune à tout le plugin ; les garde-fous passant les
+  premiers, leur « service indisponible » taisait « the edit is not
+  checked » du veto (`the_plugin_vetoes_a_breaking_edit_and_fails_open`
+  tombait, cause mesurée dans son journal). La limite est maintenant par
+  message.
+- **`/guard/nothing` reste un 404** : seules les trois routes du garde
+  (`check`, `usage`, `output`) passent par sa liaison.
+- **Aucun nom de niveau module en double** dans les quatre scripts Python du
+  plugin et des MCP (script `ast` de la fusion ; seuls restent des
+  re-liages voulus : `UNFRAMED_TOOLS | …`, `_state` sous son propre test,
+  `import urllib.error` puis `urllib.request`).
+- Fixture `code-events.v1.json` : union, les cas des checks passent après
+  ceux des garde-fous (leur `seq` suit leur rang, contenu inchangé).
+  `OPEN_CEILING` 36 (compte réel de la matrice réunie).

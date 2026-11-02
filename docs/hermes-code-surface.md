@@ -41,7 +41,8 @@ discusses (`lsp`, `checkpoints`, `tool_output`, `tool_loop_guardrails`,
 `approvals.timeout`) runs at the Hermes default.** Since C1.3
 ([ADR-0125](adr/0125-feedback-after-an-edit-runs-in-the-jail.md)) the `lsp`
 key is written explicitly, and the runtime gets a toolchain environment (see
-section 2, "Since C1.3").
+section 2, "Since C1.3"). Since C1.6 `tool_loop_guardrails` is written too,
+at the runtime's own values, hard stops off (see "Since C1.6" below).
 
 `build_sandbox_profile` renders `(allow default)` then `(deny file-write*)`,
 and re-grants writes to: `$HERMES_HOME`, the runtime dir, `/private/tmp`,
@@ -348,6 +349,19 @@ keeping a terminal output longer than 50,000 characters is **Porter**
 (the plugin's `transform_terminal_output` hook sees the bounded output only,
 so a full copy needs the command run through something that tees it, or a
 higher `tool_output.max_bytes`).
+
+**Since C1.6** (ADR-0124 addendum 2026-10-31): the plugin's `guards.py`
+reads the conversation at `pre_api_request` and `post_llm_call` for results
+replaced with `<persisted-output>` and reports each call id and path once
+(`/guard/output`, a `tool.output_saved` event). The app rebuilds the file name
+from the call id with the runtime's `_safe_result_filename` rule (tested on
+its outputs) and reads `$TMPDIR/hermes-results/<name>` confined, at most
+1 MiB, from the tool row's "See the full output". `$TMPDIR` is the app's,
+inherited by the runtime; the file is not under the runtime's home. Measured
+with a played model: five 45,000-character terminal results in one turn go
+over the 200,000-character turn budget and the largest is kept (layer 3);
+results of 270,000 characters each are kept one by one (layer 2). The
+terminal's 50,000-character cut still loses the middle (C2.4).
 
 ## 5. Plugins: `hermes_cli/plugins.py`
 
@@ -712,7 +726,26 @@ claims again; the last claim wins).
   `tool_loop_guardrails`): warnings on by default after 2 identical failures,
   3 failures of one tool, 2 idempotent no-progress calls; hard stops opt-in
   (5, 8, 5). Blocked calls report `error_type="guardrail_block"`. C1.6's doom
-  loop card can start from these.
+  loop card can start from these. **Since C1.6** the block is written out at
+  these values, hard stops off. Its counts run over the whole turn, not in a
+  row, and a count is reset only by a success of the same call: with hard
+  stops at 2, "run the tests, fix, run the tests" was stopped at the third
+  run of the failing tests, and a chat reading the same page twice was
+  stopped (reproduced by the C1.6 audit). The app's own rule counts
+  identical calls in a row: the plugin's `pre_tool_call` asks the app
+  (`/guard/check`), which refuses the third identical call in a row of a
+  run's session, and every call once the run budget is reached. A
+  guardrail block is reported from `post_tool_call`. A plugin cannot end a
+  turn; the CLI and the app interrupt it (`session.interrupt`) and steer
+  the agent to conclude (`session.steer`, which lands on the next tool
+  result as an "out-of-band user message"). Measured with a played model
+  (`src-tauri/tests/code_guards_cli.rs`) and once each with paid models
+  (ADR-0124 addendum 2026-10-31). On the `/router` rail the stream carries
+  no usage: the CLI meters on `/v1`, the app estimates from characters,
+  tool schemas included (`request` in `pre_api_request`; about 47,000
+  characters of the 71,000 a coding request sends). Hermes' `session.active_list`
+  gives each live session's stored id as `session_key`, which is how the
+  app finds the runtime session to steer or stop from Rust.
 - **Fail-closed write gate:** `write_file` refuses JSON, YAML and TOML content
   that does not parse, before touching disk (new in 0.19). Python only gets a
   post-write report. C1.3's tree-sitter veto covers the other languages
@@ -748,7 +781,7 @@ claims again; the last claim wins).
 | ACP loses clarify, sudo, secret, subagents, output_risk, compress, branch, wake-up; shares `os.environ`; refuses approvals after 60 s | Confirmed; ACP has `fork_session` and `/compact` as partial substitutes; `HERMES_INTERACTIVE` fixed, `HERMES_SESSION_ID` still global; 60 s hard-coded | Gateway stays the contract |
 | Only ACP refuses approvals after 60 s | The gateway also refuses after 60 s by default, but `approvals.timeout` is configurable | Render `approvals.timeout`; parking a turn is still impossible |
 | `session.branch` and `/undo` give a conversation rewind per step | Branch copies the whole history (no message parameter); undo removes whole user turns | C2.3's conversation rewind is per turn, not per step |
-| Doom-loop detection is missing | `tool_loop_guardrails` exists (warnings on) | C1.6 can build its card on it |
+| Doom-loop detection is missing | `tool_loop_guardrails` exists (warnings on) | C1.6 can build its card on it (done: hard stops on, plus the app's rule for identical calls that succeed) |
 | Streamed shell output | Only background processes stream (`agent.terminal.output`); foreground output comes at completion | Terminal panel (P2) needs background runs or its own streaming |
 | `tool.output_risk` covers injection in results | Only web, browser and MCP output | C8.1 must scan repository reads itself |
 

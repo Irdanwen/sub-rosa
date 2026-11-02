@@ -119,6 +119,30 @@ pub async fn set_status(
     Ok(())
 }
 
+/// The run's budget (the run guards, C1.6).
+pub async fn set_budget(pool: &SqlitePool, id: &str, budget_usd: f64) -> Result<(), AppError> {
+    query("UPDATE code_runs SET budget_usd = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(budget_usd)
+        .bind(now())
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
+/// What the run has spent so far, as its guard counted it (C1.6).
+pub async fn set_spent(pool: &SqlitePool, id: &str, spent_usd: f64) -> Result<(), AppError> {
+    query("UPDATE code_runs SET spent_usd = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(spent_usd)
+        .bind(now())
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
 fn run_from(row: &sqlx_sqlite::SqliteRow) -> CodeRun {
     CodeRun {
         id: row.get("id"),

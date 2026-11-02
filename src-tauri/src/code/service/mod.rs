@@ -44,6 +44,8 @@
 //! Later lots add their routes here; there is one service, not one per lot.
 //! The structural routes (`/structure/*`, lots C1.3 and C1.5) live in
 //! `code::structure`, with tokens of their own bound to one folder.
+//! The run's guards' routes (`/guard/*`, lot C1.6) live in `code::guard`,
+//! on the plugins' port and behind [`may_act`] like a step's.
 
 mod http;
 
@@ -417,7 +419,22 @@ enum Verdict {
 /// it is gone is asked of the system (`ps`, bounded) with no lock held and
 /// off the service's thread.
 async fn may_act(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) -> bool {
-    match verdict(request, own, run, begins) {
+    may_act_on(request, own, &run.run_id, Some(run.folder()), begins).await
+}
+
+/// [`may_act`] for a run known by its id, and by its folder when it has
+/// one: a run's guards (`code::guard`) follow a plan run, or a run whose
+/// timeline did not start, that no [`RunTimeline`] carries. Without a
+/// folder, the spawn's folder is not compared; the run is still served by
+/// the one spawn that first acted on it.
+async fn may_act_on(
+    request: &http::Request,
+    own: &str,
+    run_id: &str,
+    folder: Option<&Path>,
+    begins: bool,
+) -> bool {
+    match verdict(request, own, run_id, folder, begins) {
         Verdict::Allowed => true,
         Verdict::Refused => false,
         Verdict::Ask {
@@ -431,7 +448,7 @@ async fn may_act(request: &http::Request, own: &str, run: &RunTimeline, begins: 
             if alive {
                 return false;
             }
-            take_over(&run.run_id, &serving, spawn)
+            take_over(run_id, &serving, spawn)
         }
     }
 }
@@ -447,23 +464,31 @@ fn take_over(run_id: &str, serving: &str, spawn: String) -> bool {
     true
 }
 
-fn verdict(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) -> Verdict {
+fn verdict(
+    request: &http::Request,
+    own: &str,
+    run_id: &str,
+    folder: Option<&Path>,
+    begins: bool,
+) -> Verdict {
     let Some(spawn) = spawn_of(request, own) else {
         return Verdict::Refused;
     };
     let Some(spawn) = spawn else {
         return Verdict::Allowed;
     };
-    let Ok(folder) = run.folder().canonicalize() else {
-        return Verdict::Refused;
+    let folder = match folder.map(Path::canonicalize) {
+        Some(Ok(folder)) => Some(folder),
+        Some(Err(_)) => return Verdict::Refused,
+        None => None,
     };
     let mut spawns = lock(&SPAWNS);
     let entry = spawns.entry(spawn.clone()).or_default();
-    if entry.folder.as_ref() != Some(&folder) {
+    if folder.is_some() && entry.folder != folder {
         return Verdict::Refused;
     }
     let mut runs = lock(&RUN_SPAWNS);
-    match runs.get(&run.run_id) {
+    match runs.get(run_id) {
         Some(serving) if *serving == spawn => Verdict::Allowed,
         Some(serving) if begins => Verdict::Ask {
             serving: serving.clone(),
@@ -472,7 +497,7 @@ fn verdict(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) 
         },
         Some(_) => Verdict::Refused,
         None if begins => {
-            runs.insert(run.run_id.clone(), spawn);
+            runs.insert(run_id.to_string(), spawn);
             Verdict::Allowed
         }
         // An end or a turn's end of a run no beginning claimed yet.
@@ -887,6 +912,14 @@ struct TurnEnd {
     lineage: Vec<String>,
 }
 
+/// Who a guard's question comes from (every `/guard/*` body names it).
+#[derive(Deserialize)]
+struct Asker {
+    session_id: String,
+    #[serde(default)]
+    lineage: Vec<String>,
+}
+
 #[derive(Deserialize)]
 struct Background {
     #[serde(default)]
@@ -1035,6 +1068,37 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Ok(answer) => (200, answer),
                 Err(_) => (500, json!({"error": "the folder was not read"})),
             }
+        }
+        // The run's guards (`code::guard`, lot C1.6): on the plugins' port
+        // like every plugin route, and under the same spawn-bound tokens.
+        // A call's check is its beginning (it may take over a run whose
+        // runtime is gone); a usage or an output report is not.
+        ("POST", path @ ("/guard/check" | "/guard/usage" | "/guard/output")) => {
+            let Ok(asker) = serde_json::from_slice::<Asker>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "a guard's question names its session"}),
+                );
+            };
+            let lineage = lineage_of(&asker.session_id, &asker.lineage);
+            let begins = path == "/guard/check";
+            let allowed = match lookup(&lineage) {
+                Some(run) => may_act(request, own_token, &run, begins).await,
+                None => match crate::code::guard::run_following(&lineage) {
+                    Some(run_id) => may_act_on(request, own_token, &run_id, None, begins).await,
+                    // Nothing follows the session: the guard answers so.
+                    None => true,
+                },
+            };
+            if !allowed {
+                return (
+                    200,
+                    json!({"tracked": false, "action": "allow", "reason": "another runtime"}),
+                );
+            }
+            crate::code::guard::route(&request.method, path, &request.body)
+                .await
+                .unwrap_or_else(|| (404, json!({"error": "no such route"})))
         }
         _ => (404, json!({"error": "no such route"})),
     }

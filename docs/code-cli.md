@@ -79,23 +79,48 @@ What a run spent is what Carpe Diem metered on every completion that went
 through the run's own proxy, plus what earlier invocations of the run spent.
 A `usage` line reports it as it moves, and the run's state file records it at
 the same moment, so a run killed outright resumes from what it had spent.
-Once it reaches the budget the turn is interrupted and the run ends with
-`budget_exceeded`.
+Once it reaches the budget, a `budget.reached` line is written, the agent is
+told to conclude (`session.steer`) and every tool call it makes is refused
+with the same instruction, so the turn ends on its answer, which
+`run.finished` carries as `remaining` (what it says is left to do); the run
+ends with `budget_exceeded`. An agent that keeps calling tools (three refused
+calls), takes three more completions or 180 seconds is interrupted (ADR-0124
+addendum 2026-10-31).
 
 The budget is a stop line, not a guaranteed ceiling. A completion is metered
 when it ends, so the run sees the line only after the completion that crossed
 it, and whatever else was in flight then is billed as well: the run can end
-over the budget by what was in flight. A completion cut before its usage
-arrived (an interrupt, a lost connection, a killed process) may still be
+over the budget by what was in flight and by the wrap-up's answer. A
+completion cut before its usage arrived (an interrupt, a lost connection, a
+killed process) may still be
 billed by the operator; the run cannot know how much, and `run.finished` then
 carries `cost_incomplete: true`. A run killed with `kill -9` writes no
 `run.finished` at all and loses the completion it was in.
+
+The run's backend is pointed at the `/v1` rail even when the app's base URL
+is the default `/router`: the router streams no usage, so nothing could be
+metered (the router's choice of the cheapest market is lost for the run). A
+completion read to its end without a usage frame stops the run at once, like
+one without a price (`budget_unenforceable`); a stream cut halfway only makes
+the cost incomplete.
 
 A completion that comes without the operator's price stops the run: the
 budget could not be enforced on it. A free model is priced (at zero) and
 runs. Only streamed completions can tell the two apart; a buffered one always
 reads as priced, because the backend writes its cost header as 0 when the
 operator sent none (Hermes streams every turn).
+
+### The run's guards
+
+The same plugin refuses a repetition: the third call in a row with the same
+tool and the same arguments in a turn is not run, the agent is told why, and
+a `loop.detected` line is written (`stopped: false`). If the agent goes on,
+the fifth stops the turn (`stopped: true`, `run.finished` `failed`). The
+runtime's own guardrails keep the values it ships (warnings, no hard stop);
+if one is switched on and refuses a call, `loop.detected` carries its code as
+`rule`. When the runtime keeps a
+result too long for the model in a file, a `tool.output_saved` line gives the
+call and the file's path.
 
 ## Output
 

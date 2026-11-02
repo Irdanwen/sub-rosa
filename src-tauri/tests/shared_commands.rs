@@ -47,6 +47,9 @@ fn platform_specific(name: &str) -> bool {
         "code::commands::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",
+        // The run's guards: its budget and a call's kept output, for a
+        // runtime only the desktop runs (lot C1.6).
+        "code::guard::",
         // The person's lasting confirmations of a folder's checks (C1.5).
         "code::checks::",
         // A browser extension reaches the desktop app through native

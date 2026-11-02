@@ -21,6 +21,8 @@
 //!   write jail, for the app's runtime and the CLI's (ADR-0125).
 //! - `prompts` (desktop): what the agent is told about a code task, by model
 //!   family, for the app's Code mode and the CLI alike.
+//! - `guard` (desktop): the run's guards (C1.6): a repeated call refused,
+//!   the run budget's wrap-up, and where a too long output was kept.
 //! - `checks` (desktop): the tests, lints and formatters a working folder
 //!   declares, detected for the `subrosa_checks` MCP server and the
 //!   formatter the plugin runs after an edit (lots C1.3 and C1.5).
@@ -36,6 +38,8 @@ pub mod cli;
 pub mod commands;
 #[cfg(desktop)]
 pub mod confined;
+#[cfg(desktop)]
+pub mod guard;
 #[cfg(desktop)]
 pub mod plugin;
 #[cfg(desktop)]

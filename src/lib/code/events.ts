@@ -33,6 +33,9 @@ export const CODE_EVENT_TYPES = [
   "step.recorded",
   "usage",
   "error",
+  "loop.detected",
+  "budget.reached",
+  "tool.output_saved",
 ] as const;
 
 export type CodeEventType = (typeof CODE_EVENT_TYPES)[number];
@@ -110,6 +113,8 @@ export type CodeEvent =
       /** `cost_usd` leaves out a completion the operator may have billed. */
       cost_incomplete?: boolean;
       turns: number;
+      /** What the agent said is left to do, when the budget stopped the run. */
+      remaining?: string;
     }
   | { type: "turn.started"; turn_id: string }
   | { type: "turn.finished"; turn_id: string; status: TurnStatus }
@@ -177,8 +182,26 @@ export type CodeEvent =
       cached_tokens: number;
       cost_usd?: number;
       budget_usd?: number;
+      /** An estimate from characters: the rail reported no usage (C1.6). */
+      estimated?: boolean;
     }
-  | { type: "error"; message: string; code?: string; recoverable: boolean };
+  | { type: "error"; message: string; code?: string; recoverable: boolean }
+  /** The run's guards refused a repeated call (C1.6). */
+  | {
+      type: "loop.detected";
+      call_id?: string;
+      tool: string;
+      /** The identical calls in a row, the refused one included. */
+      count: number;
+      /** `identical_calls` (the app's rule) or the engine guardrail's code. */
+      rule: string;
+      /** The agent kept repeating after it was told, and the turn was stopped. */
+      stopped: boolean;
+    }
+  /** The run reached its budget: no more tools, the agent concludes (C1.6). */
+  | { type: "budget.reached"; cost_usd: number; budget_usd: number }
+  /** A tool's whole output, kept by the engine in a file (C1.6). */
+  | { type: "tool.output_saved"; call_id: string; path: string; chars?: number };
 
 /** One line of a run's event stream. */
 export type CodeEventLine = CodeEvent & {
@@ -222,6 +245,7 @@ const SHAPES: Record<CodeEventType, Shape> = {
     cost_usd: opt("number"),
     cost_incomplete: opt("boolean"),
     turns: req("number"),
+    remaining: opt("string"),
   },
   "turn.started": { turn_id: req("string") },
   "turn.finished": { turn_id: req("string"), status: req("string", TURN_STATUSES) },
@@ -282,8 +306,18 @@ const SHAPES: Record<CodeEventType, Shape> = {
     cached_tokens: req("number"),
     cost_usd: opt("number"),
     budget_usd: opt("number"),
+    estimated: opt("boolean"),
   },
   error: { message: req("string"), code: opt("string"), recoverable: req("boolean") },
+  "loop.detected": {
+    call_id: opt("string"),
+    tool: req("string"),
+    count: req("number"),
+    rule: req("string"),
+    stopped: req("boolean"),
+  },
+  "budget.reached": { cost_usd: req("number"), budget_usd: req("number") },
+  "tool.output_saved": { call_id: req("string"), path: req("string"), chars: opt("number") },
 };
 
 const ENVELOPE: Shape = {
