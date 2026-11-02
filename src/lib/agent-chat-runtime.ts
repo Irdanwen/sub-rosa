@@ -25,6 +25,11 @@ import { displayedUserMessageText } from "./issue-report-prompt";
 import { displayedSkillInvocationText } from "./skill-slash-commands";
 import { STEER_EVENT_TYPE, steeringPartText } from "./hermes-session-steer";
 import { parseHermesMode } from "./hermes-control-plane";
+import {
+  checkApprovalAllowsAlways,
+  checkApprovalDescription,
+  rememberCheckRule,
+} from "./code/check-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -877,17 +882,23 @@ function appendLiveHermesEvents(
       currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
       currentAssistant.status = "running";
       const payload = event.payload as Record<string, unknown> | undefined;
+      const approvalId =
+        stringValue(payload?.request_id) ??
+        stringValue(payload?.id) ??
+        `approval:${event.receivedAt}`;
+      // A check's rule, so the person's "always" can be kept by the app.
+      rememberCheckRule(event.session_id, approvalId, payload?.pattern_key, payload?.description);
       upsertApprovalPart(currentAssistant.parts, {
-        id:
-          stringValue(payload?.request_id) ??
-          stringValue(payload?.id) ??
-          `approval:${event.receivedAt}`,
+        id: approvalId,
         command: stringValue(payload?.command, true) ?? "",
-        description:
+        description: checkApprovalDescription(
           stringValue(payload?.description, true) ?? "Hermes needs approval before continuing.",
+        ),
         sessionId: event.session_id,
         allowPermanent:
-          payload?.allow_permanent !== false && !isConnectorApproval(payload?.command),
+          payload?.allow_permanent !== false &&
+          !isConnectorApproval(payload?.command) &&
+          checkApprovalAllowsAlways(payload?.description),
         status: "pending",
       });
       continue;
@@ -901,9 +912,10 @@ function appendLiveHermesEvents(
           stringValue(payload?.id) ??
           `approval:${event.receivedAt}`,
         command: stringValue(payload?.command, true) ?? "",
-        description: stringValue(payload?.description, true) ?? "",
+        description: checkApprovalDescription(stringValue(payload?.description, true) ?? ""),
         sessionId: event.session_id,
-        allowPermanent: payload?.allow_permanent !== false,
+        allowPermanent:
+          payload?.allow_permanent !== false && checkApprovalAllowsAlways(payload?.description),
         choice: approvalChoiceValue(payload?.choice),
         status: "resolved",
       });

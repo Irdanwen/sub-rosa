@@ -141,7 +141,7 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
         Some(dir) => {
             let data = crate::app_paths::app_data_dir(app)
                 .map_err(|error| AppError::new("council_failed", error.to_string()))?;
-            evidence::gather(dir, cycle.base_commit.as_deref(), &cycle.created_at, &data).await
+            evidence::gather(dir, cycle.base_commit.as_deref(), mandate_id, &data).await
         }
         None => evidence::Evidence {
             text: String::new(),
@@ -149,12 +149,19 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
             truncated: false,
         },
     };
-    if gathered.text.trim().is_empty() {
+    // No folder evidence (none gathered, or no capture to compare with):
+    // the agent's reply is judged instead, the reason kept in front of it.
+    let without_folder = matches!(gathered.kind, "uncaptured" | "capture_failed");
+    if gathered.text.trim().is_empty() || without_folder {
         // Read from the row rather than carried in: a verdict re-driven after
         // a relaunch (`resume_unfinished`) arrives here with no arguments but
         // the same work to judge.
         if let Some(reply) = repos.council_verdict_reply(mandate_id, round).await? {
+            let note = std::mem::take(&mut gathered.text);
             gathered = evidence::from_reply(&reply);
+            if !note.trim().is_empty() {
+                gathered.text = format!("{note}\n\n{}", gathered.text);
+            }
         }
     }
 
@@ -287,10 +294,11 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
         }
     }
 
-    // Empty evidence is empty evidence, whichever path produced it. A repo in
-    // which nothing changed reads as "git" and shows nothing, and a seat that
+    // Empty evidence is empty evidence, whichever path produced it. A folder
+    // in which nothing changed reads as "capture" and shows nothing, and a seat that
     // marks a criterion satisfied against nothing has invented the pass.
-    let no_evidence = gathered.text.trim().is_empty();
+    let no_evidence =
+        gathered.text.trim().is_empty() || matches!(gathered.kind, "uncaptured" | "capture_failed");
     let criteria = reconcile(&mandate, &conformance, &findings, no_evidence);
     let summary = write_summary(&roster, &criteria, &findings, &reused, &lost_seats).await;
     let body = CouncilVerdictBody {
@@ -310,6 +318,17 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
             .set_council_mandate_status(mandate_id, "settled")
             .await?
         {
+            // The sitting ended: its capture's retention starts now.
+            if let (Some(dir), Ok(data)) = (
+                cycle.working_dir.clone(),
+                crate::app_paths::app_data_dir(app),
+            ) {
+                let mandate = mandate_id.to_string();
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::capture::settle(std::path::Path::new(&dir), &data, &mandate, true);
+                })
+                .await;
+            }
             super::emit(app, &cycle);
         }
     }

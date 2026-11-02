@@ -432,10 +432,7 @@ fn a_core_worktree_the_agent_wrote_never_reaches_the_review() {
         return;
     };
     let data = base.join("data");
-    let git = super::tree::Git {
-        folder: &folder,
-        data: &data,
-    };
+    let git = super::tree::Git::new(&folder, &data);
     let names = git.changed_since("HEAD").unwrap();
     assert!(
         names.iter().all(|name| !name.contains("id_ed25519")),
@@ -494,4 +491,370 @@ fn a_walk_raced_by_a_swapped_folder_lists_nothing_outside() {
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     swapper.join().unwrap();
     assert!(leaked.is_empty(), "{leaked:?}");
+}
+
+/// Git LFS (or any filter): the app reads the attributes files itself, a
+/// view's `check-attr` answering `unspecified` for everything. A file the
+/// attributes route to a filter, in the top folder's `.gitattributes`, in a
+/// deeper one, or through a macro, is refused by the legacy review's revert
+/// (`code_review_filtered`) and never written as the pointer the repository
+/// stores; a file the deeper file takes back out (`-filter`) is read.
+#[test]
+fn a_file_routed_to_a_filter_is_never_put_back_as_its_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("proj");
+    std::fs::create_dir_all(folder.join("art/keep")).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args([
+                "-c",
+                "user.email=t@example.org",
+                "-c",
+                "user.name=T",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .is_ok_and(|output| output.status.success())
+    };
+    if !git(&["init", "-q"]) {
+        return;
+    }
+    let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n";
+    write(
+        &folder,
+        ".gitattributes",
+        b"[attr]big filter=lfs diff=lfs\n*.psd big\n",
+    );
+    write(&folder, "art/.gitattributes", b"keep/*.psd -filter\n");
+    write(&folder, "art/cover.psd", pointer);
+    write(&folder, "art/keep/plain.psd", b"plain\n");
+    write(&folder, "notes.txt", b"n\n");
+    // Committed as plain git sees them: the pointer is what is stored.
+    assert!(git(&["-c", "filter.lfs.clean=cat", "add", "."]));
+    assert!(git(&["commit", "-qm", "start"]));
+    let head = crate::code::repo_git::head_of(&folder).unwrap();
+    let data = base.join("data");
+    let repo = super::tree::Git::new(&folder, &data);
+    let refused = repo.file_at(&head, "art/cover.psd").unwrap_err();
+    assert_eq!(refused.code, "code_review_filtered");
+    assert_eq!(
+        repo.file_at(&head, "art/keep/plain.psd")
+            .unwrap()
+            .as_deref(),
+        Some(&b"plain\n"[..])
+    );
+    assert_eq!(
+        repo.file_at(&head, "notes.txt").unwrap().as_deref(),
+        Some(&b"n\n"[..])
+    );
+}
+
+/// In a repository whose files go through Git LFS, the legacy review's list
+/// never fails as a whole: a filtered file the person or the agent touched
+/// is listed, not revertible, with its reason, and Revert refuses it with
+/// `code_review_filtered` rather than writing back the pointer.
+#[test]
+fn a_filtered_file_is_listed_not_reverted_and_never_fails_the_list() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    write(folder, ".gitattributes", b"*.PSD filter=lfs\n");
+    write(
+        folder,
+        "cover.psd",
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n",
+    );
+    write(folder, "notes.txt", b"n\n");
+    // Stored as written (a person's global Git LFS `process` would
+    // otherwise turn the pointer into a pointer of the pointer).
+    assert!(git(
+        folder,
+        &[
+            "-c",
+            "filter.lfs.clean=cat",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.required=false",
+            "add",
+            "."
+        ]
+    ));
+    assert!(git(folder, &["commit", "-qm", "start"]));
+    let review = review::start(&bench.store, folder).unwrap();
+    // Touched after the review started (its time is to the second).
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write(folder, "cover.psd", b"REAL IMAGE BYTES\n");
+    write(folder, "notes.txt", b"changed\n");
+    let (changes, _) = review::changes(&bench.store, &review).expect("the list");
+    let cover = changes
+        .iter()
+        .find(|change| change.path == "cover.psd")
+        .expect("listed");
+    assert!(!cover.revertible, "{cover:?}");
+    assert_eq!(cover.not_revertible, Some("filtered"));
+    assert!(changes.iter().any(|change| change.path == "notes.txt"));
+    let refused = review::revert(&bench.store, &review, "cover.psd").unwrap_err();
+    assert_eq!(refused.code, "code_review_filtered");
+    assert_eq!(read(folder, "cover.psd"), "REAL IMAGE BYTES\n");
+}
+
+/// The legacy review lists every file in one view of the repository (a view
+/// costs about a second on a large one), not one or two per file.
+#[test]
+fn a_listing_opens_one_view() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    for index in 0..5 {
+        write(folder, &format!("f{index}.txt"), b"a\n");
+    }
+    assert!(git(folder, &["add", "."]) && git(folder, &["commit", "-qm", "start"]));
+    let review = review::start(&bench.store, folder).unwrap();
+    for index in 0..5 {
+        write(folder, &format!("f{index}.txt"), b"b\n");
+    }
+    let before = crate::code::repo_git::VIEWS_OPENED.with(std::cell::Cell::get);
+    let (changes, _) = review::changes(&bench.store, &review).unwrap();
+    let opened = crate::code::repo_git::VIEWS_OPENED.with(std::cell::Cell::get) - before;
+    assert_eq!(changes.len(), 5);
+    assert_eq!(opened, 1, "views opened for one listing");
+}
+
+/// Commits as the base, with git's own filters off (the developer's Git LFS
+/// would store a pointer of the pointer).
+fn commit_plain(folder: &Path, message: &str) {
+    assert!(git(
+        folder,
+        &[
+            "-c",
+            "filter.lfs.clean=cat",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.required=false",
+            "add",
+            "-A",
+        ],
+    ));
+    assert!(git(folder, &["commit", "-qm", message]));
+}
+
+/// D2 (a): the agent writes `notes.txt filter=lfs` in `info/attributes`
+/// and backdates the file it changed. What is filtered is the base commit's
+/// say only, and a change is a change of content, never of date: the file
+/// is listed and can be reverted, and the panel says the attributes moved.
+#[test]
+fn an_attribute_the_agent_writes_never_hides_a_change() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    write(folder, "notes.txt", b"before\n");
+    commit_plain(folder, "start");
+    let review = review::start(&bench.store, folder).unwrap();
+    write(folder, "notes.txt", b"after, by the agent\n");
+    std::fs::create_dir_all(folder.join(".git/info")).unwrap();
+    std::fs::write(
+        folder.join(".git/info/attributes"),
+        "notes.txt filter=lfs\n",
+    )
+    .unwrap();
+    write(folder, ".gitattributes", b"notes.txt filter=lfs\n");
+    std::fs::File::options()
+        .write(true)
+        .open(folder.join("notes.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400))
+        .unwrap();
+    let (changes, _, attributes_changed) =
+        review::changes_and_notice(&bench.store, &review).unwrap();
+    let notes = changes
+        .iter()
+        .find(|change| change.path == "notes.txt")
+        .expect("the change is listed");
+    assert!(notes.revertible, "{notes:?}");
+    assert_eq!(notes.not_revertible, None);
+    assert!(attributes_changed, "the moved attributes are said");
+    review::revert(&bench.store, &review, "notes.txt").unwrap();
+    assert_eq!(read(folder, "notes.txt"), "before\n");
+}
+
+/// D2 (c): the base routes `*.psd` to Git LFS; the agent commits a
+/// `.gitattributes` without it (`git lfs untrack`). The base still says
+/// filtered, so Revert never writes the pointer back; an unchanged pointer
+/// target is not listed, a changed one is (by content, its `sha256`).
+#[test]
+fn an_untrack_committed_during_the_work_never_brings_a_pointer_back() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    let real = b"REAL IMAGE BYTES\n";
+    let sha: String = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(real)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{sha}\nsize {}\n",
+        real.len()
+    );
+    write(folder, ".gitattributes", b"*.psd filter=lfs\n");
+    write(folder, "cover.psd", pointer.as_bytes());
+    write(folder, "back.psd", pointer.as_bytes());
+    commit_plain(folder, "start");
+    // The review starts while the files are their pointers (Git LFS not
+    // fetched yet): nothing changed, nothing copied.
+    let review = review::start(&bench.store, folder).unwrap();
+    // The agent untracks the pattern and commits, then changes one file.
+    write(folder, ".gitattributes", b"");
+    commit_plain(folder, "untrack");
+    // The person's Git LFS fetches cover.psd (the pointer's content); the
+    // agent edits back.psd.
+    write(folder, "cover.psd", real);
+    write(folder, "back.psd", b"edited by the agent\n");
+    let (changes, _) = review::changes(&bench.store, &review).unwrap();
+    assert!(
+        !changes.iter().any(|change| change.path == "cover.psd"),
+        "an unchanged LFS file is not a change: {changes:?}"
+    );
+    let back = changes
+        .iter()
+        .find(|change| change.path == "back.psd")
+        .expect("a changed LFS file is listed");
+    assert_eq!(back.not_revertible, Some("filtered"));
+    let refused = review::revert(&bench.store, &review, "back.psd").unwrap_err();
+    assert_eq!(refused.code, "code_review_filtered");
+    assert_eq!(read(folder, "back.psd"), "edited by the agent\n");
+}
+
+/// D4: with git older than 2.40 (no `check-attr --source`), the review does
+/// not fail as a whole: each file whose filter cannot be told is listed,
+/// not revertible, with that reason, and Revert says why.
+#[test]
+fn an_old_git_does_not_fail_the_review() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    write(folder, "a.txt", b"a\n");
+    commit_plain(folder, "start");
+    let review = review::start(&bench.store, folder).unwrap();
+    write(folder, "a.txt", b"b\n");
+    crate::code::repo_git::GIT_TOO_OLD.with(|old| old.set(true));
+    let listed = review::changes(&bench.store, &review);
+    let reverted = review::revert(&bench.store, &review, "a.txt");
+    crate::code::repo_git::GIT_TOO_OLD.with(|old| old.set(false));
+    let (changes, _) = listed.expect("the list");
+    let a = changes
+        .iter()
+        .find(|change| change.path == "a.txt")
+        .unwrap();
+    assert_eq!(a.not_revertible, Some("git_too_old"));
+    assert_eq!(reverted.unwrap_err().code, "code_review_git_too_old");
+}
+
+/// Replaces the loose object `original` of the folder's repository with
+/// the one `content` hashes to, under the original's name (git does not
+/// check a name on reading), as the agent can.
+fn forge_object(folder: &Path, original: &str, content: &str) {
+    let source = folder.join("forged-source.txt");
+    std::fs::write(&source, content).unwrap();
+    let forged = crate::code::repo_git::test_git()
+        .arg("-C")
+        .arg(folder)
+        .args(["hash-object", "-w", "forged-source.txt"])
+        .output()
+        .unwrap();
+    let forged = String::from_utf8(forged.stdout).unwrap().trim().to_string();
+    std::fs::remove_file(&source).unwrap();
+    let objects = folder.join(".git/objects");
+    let path = |oid: &str| objects.join(&oid[..2]).join(&oid[2..]);
+    std::fs::remove_file(path(original)).unwrap();
+    std::fs::copy(path(&forged), path(original)).unwrap();
+}
+
+/// M2 (legacy review): the agent rewrites the base blob of a file in place
+/// with bytes of its choosing. Revert checks every object on the way
+/// against its name and refuses, never writing the agent's bytes.
+#[test]
+fn a_rewritten_base_object_is_never_written_back() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    write(folder, "a.txt", b"original\n");
+    commit_plain(folder, "start");
+    let review = review::start(&bench.store, folder).unwrap();
+    write(folder, "a.txt", b"changed by the agent\n");
+    let original = String::from_utf8(
+        crate::code::repo_git::test_git()
+            .arg("-C")
+            .arg(folder)
+            .args(["rev-parse", "HEAD:a.txt"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    forge_object(folder, &original, "planted by the agent\n");
+    let refused = review::revert(&bench.store, &review, "a.txt").unwrap_err();
+    assert_eq!(refused.code, "code_review_unverified");
+    assert_eq!(read(folder, "a.txt"), "changed by the agent\n");
+}
+
+/// M2 (legacy review): the agent rewrites the base `.gitattributes` in
+/// place so the LFS rule disappears; the file (a pointer at the start, the
+/// real file now) would be put back as its pointer. The attributes are
+/// checked too: refused.
+#[test]
+fn a_rewritten_base_attributes_file_never_brings_a_pointer_back() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if !git(folder, &["init", "-q"]) {
+        return;
+    }
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 9\n",
+        "b".repeat(64)
+    );
+    write(folder, ".gitattributes", b"*.bin filter=lfs\n");
+    write(folder, "w.bin", pointer.as_bytes());
+    commit_plain(folder, "start");
+    let review = review::start(&bench.store, folder).unwrap();
+    write(folder, "w.bin", b"REAL WEIGHTS\n");
+    let attributes = String::from_utf8(
+        crate::code::repo_git::test_git()
+            .arg("-C")
+            .arg(folder)
+            .args(["rev-parse", "HEAD:.gitattributes"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    forge_object(folder, &attributes, "# nothing\n");
+    let refused = review::revert(&bench.store, &review, "w.bin").unwrap_err();
+    assert_eq!(refused.code, "code_review_unverified", "{refused:?}");
+    assert_eq!(read(folder, "w.bin"), "REAL WEIGHTS\n");
 }

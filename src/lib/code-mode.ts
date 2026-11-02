@@ -11,13 +11,34 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { messageFromError } from "./errors";
+import { t } from "./i18n";
+
+/** Why a folder's repository is not read, when the app refused it. */
+export type RepositoryNotice = "unsafe_layout" | "reftable";
 
 export type CodeReviewStatus = {
   active: boolean;
   folder?: string | null;
   base?: "git" | "snapshot" | null;
   startedAt?: string | null;
+  repositoryNotice?: RepositoryNotice | null;
 };
+
+/** The one line the review and the council show when the folder's
+ * repository was refused and the comparison fell back to the files. */
+export function repositoryNoticeText(notice: RepositoryNotice | null | undefined): string | null {
+  if (notice === "reftable") {
+    return t(
+      "This repository keeps its references in a format Sub Rosa does not read, so changes are compared with a copy of the folder instead of git.",
+    );
+  }
+  if (notice === "unsafe_layout") {
+    return t(
+      "This folder's git repository points outside the folder, so Sub Rosa does not read it: changes are compared with a copy of the folder instead.",
+    );
+  }
+  return null;
+}
 
 export type FileChange = {
   path: string;
@@ -29,12 +50,27 @@ export type FileChange = {
   binary: boolean;
   revertible: boolean;
   truncated: boolean;
+  /** Why it cannot be reverted here, when that is not a missing copy. */
+  notRevertible?: "filtered" | "too_large" | "git_too_old" | null;
 };
 
 export type CodeReviewChanges = {
   status: CodeReviewStatus;
   changes: FileChange[];
   truncated: boolean;
+  /** The attributes files differ from the commit the review started on. */
+  attributesChanged?: boolean;
+  /** What the snapshot of the folder now could not record, and why. */
+  leftOut?: CodeReviewLeftOut[];
+  /** The person's global git settings could not be read in full. */
+  globalConfigUnread?: boolean;
+  /** Repositories nested in the folder: nothing inside them is compared. */
+  nestedRepositories?: string[];
+};
+
+export type CodeReviewLeftOut = {
+  path: string;
+  why: "whole" | "over_cap" | "not_added" | "large" | "complained" | "nested" | "inside_git";
 };
 
 export const CODE_MODE_CHANGED_EVENT = "subrosa:code-mode-changed";
@@ -44,12 +80,54 @@ function changed(sessionId: string) {
   window.dispatchEvent(new CustomEvent(CODE_MODE_CHANGED_EVENT, { detail: sessionId }));
 }
 
-export async function startCodeMode(sessionId: string, folder: string): Promise<CodeReviewStatus> {
-  const status = await invoke<CodeReviewStatus>("code_review_start", {
-    request: { sessionId, folder },
-  });
-  changed(sessionId);
-  return status;
+/* The chats whose Code mode start has taken longer than a moment: its
+ * first step hashes the folder (tens of seconds on a large one), and that
+ * chat's composer says so rather than waiting in silence. A new chat has no
+ * id in its composer yet, so a start made for it (from the draft) is shown
+ * by the new-chat composer. */
+const PREPARING_AFTER_MS = 3000;
+const preparing = new Map<string, { fromDraft: boolean }>();
+let preparingVersion = 0;
+const preparingListeners = new Set<() => void>();
+
+function preparingChanged() {
+  preparingVersion += 1;
+  for (const listener of preparingListeners) listener();
+}
+
+/** Whether this chat's Code mode is still being prepared after a moment
+ * (`chatId` absent: the new chat about to start). */
+export function useCodeModePreparing(chatId?: string | null): boolean {
+  useSyncExternalStore(
+    (listener) => {
+      preparingListeners.add(listener);
+      return () => preparingListeners.delete(listener);
+    },
+    () => preparingVersion,
+  );
+  if (chatId) return preparing.has(chatId);
+  return [...preparing.values()].some((entry) => entry.fromDraft);
+}
+
+export async function startCodeMode(
+  sessionId: string,
+  folder: string,
+  options: { fromDraft?: boolean } = {},
+): Promise<CodeReviewStatus> {
+  const slow = setTimeout(() => {
+    preparing.set(sessionId, { fromDraft: Boolean(options.fromDraft) });
+    preparingChanged();
+  }, PREPARING_AFTER_MS);
+  try {
+    const status = await invoke<CodeReviewStatus>("code_review_start", {
+      request: { sessionId, folder },
+    });
+    changed(sessionId);
+    return status;
+  } finally {
+    clearTimeout(slow);
+    if (preparing.delete(sessionId)) preparingChanged();
+  }
 }
 
 /** Turns Code mode off. The record goes; the folder is left as it is. */
@@ -116,7 +194,7 @@ export function useCodeMode(sessionId: string | null | undefined) {
 
 /** The version of the Code mode prompt; equal to `CODE_PROMPT_VERSION` in
  * `src-tauri/src/code/prompts/mod.rs` (tested). */
-export const CODE_PROMPT_VERSION = "code-prompt-v1";
+export const CODE_PROMPT_VERSION = "code-prompt-v3";
 
 /** What `code_prompt_block` answers: the block, and what it was built for. */
 export type CodePrompt = {
@@ -234,7 +312,7 @@ export async function adoptCodeModeDraft(
   setCodeModeDraft(null);
   if (!chosen || !folder) return;
   try {
-    await startCodeMode(sessionId, folder);
+    await startCodeMode(sessionId, folder, { fromDraft: true });
   } catch (cause) {
     draftFailures.set(sessionId, messageFromError(cause));
     changed(sessionId);

@@ -41,29 +41,6 @@ pub(super) fn build_sandbox_profile(
     }
     out.push_str(")\n\n");
 
-    // June's own config sync (the Rust host, unsandboxed) rewrites config.yaml
-    // at every spawn, but the *sandboxed runtime* also persists it in-session
-    // through Hermes' `save_config` whenever an admin surface mutates skills,
-    // toolsets, or MCP servers. That write is atomic: a `.config_<random>.tmp`
-    // is streamed then `os.replace`d onto config.yaml, which needs write+unlink
-    // on the target and the temp. The temp already lives under a write root
-    // ($HERMES_HOME), but spell out both the config file and its random-suffixed
-    // temp prefix explicitly so the grant is auditable and survives any future
-    // tightening of the broad roots. Nothing outside $HERMES_HOME is widened.
-    out.push_str(";; Hermes' own config.yaml: the jailed runtime persists admin changes\n");
-    out.push_str(";; through save_config (atomic temp + os.replace). Grant the file and its\n");
-    out.push_str(";; random-suffixed atomic temp; everything else stays under the write jail.\n");
-    out.push_str("(allow file-write*\n");
-    out.push_str(&format!(
-        "  (literal {})\n",
-        sbpl_quote(&config_write_path.to_string_lossy())
-    ));
-    out.push_str(&format!(
-        "  (regex #\"^{}.*$\")\n",
-        sbpl_regex_escape(&config_temp_prefix.to_string_lossy())
-    ));
-    out.push_str(")\n\n");
-
     if let Some(working_dir) = working_dir {
         // The one user-directory grant, and it exists only because
         // `validate_working_dir` accepted this exact canonical path (the
@@ -175,9 +152,63 @@ pub(super) fn build_sandbox_profile(
             sbpl_quote(&home.join(relative).to_string_lossy())
         ));
     }
+    out.push_str(")\n\n");
+
+    // ADR-0125 addendum (F2): the files the runtime reads its permissions
+    // from are the app's to write, never the jail's. Measured on the pinned
+    // runtime: an allowlist entry `"*"` or `approvals.mode: off` planted in
+    // config.yaml (read live, and the allowlist reloaded at every session),
+    // or `HERMES_YOLO_MODE=1` planted in `.env` (read at start), each let a
+    // command the runtime classifies as dangerous run without asking. The
+    // guard's ledger decides connector rules and the plugins folder holds
+    // code the runtime loads. Last, so no write root above re-opens them;
+    // the app writes them all from outside the jail before each spawn.
+    let hermes_home = config_write_path.parent().unwrap_or(config_write_path);
+    out.push_str(";; The runtime's sources of authorizations: written by the app, never\n");
+    out.push_str(";; by the jail (config.yaml, .env and their atomic temps, the guard's\n");
+    out.push_str(";; ledger, the plugins). The last matching rule wins.\n");
+    out.push_str("(deny file-write*\n");
+    out.push_str(&format!(
+        "  (literal {})\n",
+        sbpl_quote(&config_write_path.to_string_lossy())
+    ));
+    out.push_str(&format!(
+        "  (regex #\"^{}.*$\")\n",
+        sbpl_regex_escape(&config_temp_prefix.to_string_lossy())
+    ));
+    for name in AUTHORIZATION_FILES {
+        out.push_str(&format!(
+            "  (literal {})\n",
+            sbpl_quote(&hermes_home.join(name).to_string_lossy())
+        ));
+    }
+    for prefix in AUTHORIZATION_TEMP_PREFIXES {
+        out.push_str(&format!(
+            "  (regex #\"^{}.*$\")\n",
+            sbpl_regex_escape(&hermes_home.join(prefix).to_string_lossy())
+        ));
+    }
+    for name in AUTHORIZATION_DIRS {
+        out.push_str(&format!(
+            "  (subpath {})\n",
+            sbpl_quote(&hermes_home.join(name).to_string_lossy())
+        ));
+    }
     out.push_str(")\n");
     out
 }
+
+/// Files of the runtime's home it reads permissions from, besides
+/// `config.yaml` (ADR-0125 addendum, F2): its `.env` (read at start, it can
+/// set `HERMES_YOLO_MODE`) and the guard plugin's ledger.
+#[cfg(target_os = "macos")]
+const AUTHORIZATION_FILES: &[&str] = &[".env", "subrosa-guard.json"];
+/// The atomic temps the runtime writes `.env` through (`.env_<random>.tmp`).
+#[cfg(target_os = "macos")]
+const AUTHORIZATION_TEMP_PREFIXES: &[&str] = &[".env_"];
+/// Code the runtime loads: its plugins, installed by the app at each start.
+#[cfg(target_os = "macos")]
+const AUTHORIZATION_DIRS: &[&str] = &["plugins"];
 
 /// Quotes a string as an SBPL literal: wrap in double quotes, backslash-escape
 /// embedded quotes and backslashes. Spaces (e.g. "Application Support") are

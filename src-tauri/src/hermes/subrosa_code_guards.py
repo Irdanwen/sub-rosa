@@ -4,7 +4,9 @@ Installed beside the plugin's `__init__.py` as `guards.py` and loaded by it.
 The timeline half only observes; this half may refuse a call, and the app
 decides when (`src-tauri/src/code/guard/`):
 
-- `pre_tool_call`: before every call, the app hears its tool and a hash of
+- `check_call`, the first gate of the plugin's one `pre_tool_call` (the
+  timeline half registers it, then asks the edit veto and the checks'
+  gate): before every call, the app hears its tool and a hash of
   its arguments, normalized the way the runtime's own loop guardrails
   normalize them (sorted keys, compact JSON), and answers whether it runs.
   It refuses the third identical call in a row of a turn, and every call
@@ -133,7 +135,7 @@ def _with_lineage(session: str, body: dict) -> dict:
     return body
 
 
-def _pre_tool_call(
+def check_call(
     tool_name: str = "",
     args: Any = None,
     session_id: str = "",
@@ -350,14 +352,15 @@ def _report_kept(session_id: str = "", conversation_history: Any = None, **_: An
 
 
 def install(ctx, post: Callable, lineage: Callable) -> None:
-    """Registers the guards' hooks; `post` and `lineage` are the timeline
-    half's (the service's address and token stay there)."""
+    """Registers the guards' observers; `post` and `lineage` are the
+    timeline half's (the service's address and token stay there). Their
+    check of a call is not a hook: the timeline half calls `check_call`
+    first in its one `pre_tool_call`."""
     global _post, _lineage
     _post, _lineage = post, lineage
     register_hook = getattr(ctx, "register_hook", None)
     if register_hook is None:
         return
-    register_hook("pre_tool_call", _pre_tool_call)
     register_hook("post_api_request", _post_api_request)
     register_hook("pre_api_request", _pre_api_request)
     register_hook("post_llm_call", _report_kept)

@@ -157,14 +157,28 @@ impl RunLock {
             .truncate(false)
             .open(&path)
             .map_err(|error| error.to_string())?;
-        // SAFETY: flock(2) on a descriptor this function owns; it reads and
-        // writes no memory.
-        #[allow(unsafe_code)]
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        if !locked {
+        // A lock just released can read as held for an instant: a process
+        // spawned at that moment carries a copy of the descriptor from its
+        // fork until its `exec` (the timeline's lock, `timeline::lock`, has
+        // the measurement). So a lock is called held by another run only
+        // once it stayed held for the same patience.
+        let deadline = std::time::Instant::now() + crate::code::timeline::lock::TRANSIENT;
+        loop {
+            // SAFETY: flock(2) on a descriptor this function owns; it reads
+            // and writes no memory.
+            #[allow(unsafe_code)]
+            let locked =
+                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+            if locked {
+                break;
+            }
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
                 return Err(format!("The run lock could not be taken: {error}"));
+            }
+            if std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
             }
             let holder = fs::read_to_string(&path)
                 .ok()
@@ -292,5 +306,39 @@ mod tests {
         // A file left by a crashed run, whatever pid it names, is no lock.
         fs::write(data.path().join("code-cli/run.lock"), "999999999").unwrap();
         assert!(RunLock::acquire(data.path()).is_ok());
+    }
+
+    /// The cause of the lock read as held just after its release: a process
+    /// spawned at that moment holds a copy of the descriptor until its
+    /// `exec`. Re-acquiring while four threads spawn processes never fails.
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_released_while_processes_spawn_is_taken_again() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let data = tempfile::tempdir().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = std::process::Command::new("true").output();
+                    }
+                })
+            })
+            .collect();
+        let mut refused = 0;
+        for _ in 0..300 {
+            match RunLock::acquire(data.path()) {
+                Ok(hold) => drop(hold),
+                Err(_) => refused += 1,
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+        assert_eq!(refused, 0);
     }
 }

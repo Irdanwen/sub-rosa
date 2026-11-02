@@ -226,6 +226,9 @@ type MainWindowSendEventImp = unsafe extern "C-unwind" fn(
 
 pub fn run() {
     diagnostics::mark("run");
+    // The code service works through descriptors (ADR-0125 addendum).
+    #[cfg(desktop)]
+    code::confined::raise_open_file_limit();
     providers::load_local_env();
     let context = tauri::generate_context!();
     let mut builder = tauri::Builder::default();
@@ -720,6 +723,7 @@ pub fn run() {
             code::guard::commands::code_full_output,
             code::commands::code_timeline_turn_ended,
             code::prompts::code_prompt_block,
+            code::checks::trust::code_trust_confirm,
             browser_extension::browser_extension_status,
             browser_extension::browser_extension_connect,
             browser_extension::browser_extension_cancel_pairing,

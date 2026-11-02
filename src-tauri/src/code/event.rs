@@ -37,6 +37,18 @@ pub struct CodeEventLine {
     pub event: CodeEvent,
 }
 
+/// Why a step is uncertain, as `step.recorded` says it: a path its snapshot
+/// could not record, or one an earlier snapshot missed and this step
+/// recorded late (`caught_up`). `why` is one of `whole`, `over_cap`,
+/// `not_added`, `large`, `complained`, `nested`, `inside_git` (the
+/// timeline's `LeftOutWhy`, snake_case).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepUncertainty {
+    pub path: String,
+    pub why: String,
+    pub caught_up: bool,
+}
+
 /// What can happen in a run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -156,6 +168,11 @@ pub enum CodeEvent {
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<String>,
+        /// The engine's key for what is asked (Hermes' `pattern_key`, such
+        /// as `plugin_rule:subrosa_checks:<fingerprint>`): what a standing
+        /// policy decides on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
     },
     #[serde(rename = "approval.resolved")]
     ApprovalResolved {
@@ -179,6 +196,14 @@ pub enum CodeEvent {
         /// a consumer that does not know it ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attribution: Option<String>,
+        /// Of `files`, those a rewind keeps unless asked to include them,
+        /// and why the step is uncertain (a path its snapshot could not
+        /// record, or one an earlier snapshot missed and this step recorded
+        /// late). Added within schema 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uncertain: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uncertain_because: Vec<StepUncertainty>,
     },
     /// Cumulative metering of the run, as the operator reported it.
     #[serde(rename = "usage")]
@@ -363,6 +388,10 @@ pub struct EditDetail {
     /// The formatter that ran on the file afterwards, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formatter: Option<String>,
+    /// Why that formatter failed, when it did: the file is as the edit
+    /// wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatter_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<Diagnostic>,
     pub added: u32,
@@ -507,6 +536,7 @@ pub(crate) mod tests {
         let edit = EditDetail {
             strategy: Some("exact".into()),
             formatter: Some("rustfmt".into()),
+            formatter_error: None,
             diagnostics: vec![Diagnostic {
                 severity: DiagnosticSeverity::Warning,
                 message: "unused import `TransactionBehavior`".into(),
@@ -634,6 +664,7 @@ pub(crate) mod tests {
                     "always".into(),
                     "deny".into(),
                 ],
+                rule: None,
             },
             CodeEvent::ApprovalResolved {
                 request_id: "ap-1".into(),
@@ -646,6 +677,7 @@ pub(crate) mod tests {
                 command: None,
                 description: Some("Which branch?".into()),
                 choices: Vec::new(),
+                rule: None,
             },
             CodeEvent::ApprovalResolved {
                 request_id: "cl-1".into(),
@@ -681,6 +713,8 @@ pub(crate) mod tests {
                 call_id: Some("call-2".into()),
                 files: vec!["src/db/migrations.rs".into()],
                 attribution: Some("tool".into()),
+                uncertain: Vec::new(),
+                uncertain_because: Vec::new(),
             },
             CodeEvent::Usage {
                 input_tokens: 48_210,
@@ -752,6 +786,38 @@ pub(crate) mod tests {
                 cost_usd: Some(0.0175),
                 budget_usd: Some(2.0),
                 estimated: true,
+            },
+            // Optional fields later lots added, kept apart so the cases
+            // above stay what a v1 consumer was first given.
+            CodeEvent::ToolCompleted {
+                call_id: "call-9".into(),
+                name: "write_file".into(),
+                kind: ToolKind::Edit,
+                ok: true,
+                detail: ToolDetail {
+                    path: Some("src/lib.rs".into()),
+                    edit: Some(EditDetail {
+                        formatter: Some("rustfmt".into()),
+                        formatter_error: Some(
+                            "rustfmt: error[E0425]: cannot find value `x`".into(),
+                        ),
+                        added: 1,
+                        removed: 0,
+                        ..EditDetail::default()
+                    }),
+                    ..ToolDetail::default()
+                },
+                summary: None,
+                error: None,
+                duration_ms: None,
+            },
+            CodeEvent::ApprovalRequested {
+                request_id: "ap-2".into(),
+                kind: ApprovalKind::Command,
+                command: Some("<mcp__subrosa_checks__run_checks> (plugin approval rule)".into()),
+                description: Some("subrosa-check-approval {}".into()),
+                choices: vec!["once".into(), "always".into(), "deny".into()],
+                rule: Some("plugin_rule:subrosa_checks:0123456789abcdef".into()),
             },
         ]
     }

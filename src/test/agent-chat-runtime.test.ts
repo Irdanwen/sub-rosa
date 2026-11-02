@@ -723,6 +723,36 @@ describe("Agent chat runtime", () => {
     ]);
   });
 
+  it("offers no always on a check whose recipe Make runs did not fit", () => {
+    const request = (origin: Record<string, unknown>) =>
+      buildAgentChatTurns(
+        [],
+        [],
+        [
+          {
+            type: "approval.request",
+            session_id: "runtime-session",
+            receivedAt: "2026-06-04T10:00:00.000Z",
+            payload: {
+              request_id: "approval-1",
+              command: "<mcp__subrosa_checks__run_checks> (plugin approval rule)",
+              description: `subrosa-check-approval ${JSON.stringify({
+                kind: "check",
+                id: "make:test",
+                command: "make test",
+                folder: "/w",
+                origin: { code: "make_target", name: "test", detail: "Makefile", ...origin },
+              })}`,
+              allow_permanent: true,
+            },
+          },
+        ],
+      )[0]?.parts[0] as { allowPermanent?: boolean } | undefined;
+    expect(request({ cut: true })?.allowPermanent).toBe(false);
+    expect(request({ unresolved: true })?.allowPermanent).toBe(false);
+    expect(request({})?.allowPermanent).toBe(true);
+  });
+
   it("preserves whitespace-only message deltas", () => {
     const turns = buildAgentChatTurns(
       [],

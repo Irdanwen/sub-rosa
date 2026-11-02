@@ -45,6 +45,24 @@ export function sessionUnrestricted(sessionId: string | undefined): boolean {
   return readStore()[sessionId] === true;
 }
 
+/** The stored session each runtime session id belongs to: a card shows the
+ * runtime's id, the mode is recorded under the stored one. */
+const storedByRuntime = new Map<string, string>();
+
+/** Notes the runtime session ids the gateways use, by stored session id. */
+export function rememberRuntimeSessions(runtimeByStored: Record<string, string>) {
+  for (const [stored, runtime] of Object.entries(runtimeByStored)) {
+    storedByRuntime.set(runtime, stored);
+  }
+}
+
+/** Whether the session a runtime session id (or a stored one) belongs to
+ * opted into Unrestricted. */
+export function runtimeSessionUnrestricted(sessionId: string | undefined): boolean {
+  if (!sessionId) return false;
+  return sessionUnrestricted(storedByRuntime.get(sessionId) ?? sessionId);
+}
+
 export function rememberSessionMode(sessionId: string, unrestricted: boolean) {
   const store = readStore();
   if (unrestricted) {

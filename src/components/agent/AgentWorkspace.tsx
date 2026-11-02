@@ -8,6 +8,7 @@ import {
   accountConversationGet,
 } from "../../lib/account";
 import { intlLocale, t } from "../../lib/i18n";
+import { approvalAlwaysNote } from "../../lib/code/check-approval";
 import {
   advanceHeroGreeting,
   shuffleAgentShortcuts,
@@ -9918,9 +9919,7 @@ function ApprovalPart({
               {t(
                 "Approve once allows only this request. This session allows matching requests until the session ends.",
               )}{" "}
-              {part.allowPermanent
-                ? `${t("Always allows matching requests in future sessions.")} `
-                : null}
+              {part.allowPermanent ? `${approvalAlwaysNote(part.command, part.sessionId)} ` : null}
               {t("Deny blocks the request.")}
             </p>
           </div>

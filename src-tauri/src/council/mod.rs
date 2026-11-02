@@ -25,6 +25,7 @@
 //! `/v1/chat/completions` through the sidecar, the seam `agent_lite`, memory
 //! extraction and `longform` already use (ADR-0027).
 
+pub mod capture;
 pub mod deliberate;
 pub mod evidence;
 pub mod mandate;
@@ -690,11 +691,17 @@ pub async fn council_bind_session(
     session_model: Option<String>,
 ) -> Result<CouncilMandateDto, AppError> {
     let repos = crate::commands::repositories(&app).await?;
-    // The folder's HEAD, captured now. A verdict that diffs against a later
-    // base cannot see what this session committed, and one that diffs against
-    // the wrong base looks like an answer.
+    // The folder, captured now by the app in its own store (raw bytes,
+    // outside the jail), and recorded as the sitting's base. A verdict that
+    // compares with a later base cannot see what this session did, and one
+    // that compares with something the agent can write (its repository's
+    // HEAD, its objects) looks like an answer.
     let base_commit = match working_dir.as_deref() {
-        Some(dir) => evidence::head_commit(dir).await,
+        Some(dir) => {
+            let data = crate::app_paths::app_data_dir(&app)
+                .map_err(|error| AppError::new("council_failed", error.to_string()))?;
+            evidence::capture(dir, &data, &mandate_id).await
+        }
         None => None,
     };
     let updated = repos
@@ -761,6 +768,17 @@ pub async fn council_retake(app: AppHandle, mandate_id: String) -> Result<Retake
         .set_council_mandate_round(&mandate_id, next_round, "executing")
         .await?
         .ok_or_else(|| AppError::new("council_gone", "That cycle is no longer here."))?;
+    // Open again: its capture is not pruned while the retake runs.
+    if let (Some(dir), Ok(data)) = (
+        updated.working_dir.clone(),
+        crate::app_paths::app_data_dir(&app),
+    ) {
+        let mandate = mandate_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            capture::settle(std::path::Path::new(&dir), &data, &mandate, false);
+        })
+        .await;
+    }
     emit(&app, &updated);
     Ok(Retake {
         cycle: updated,

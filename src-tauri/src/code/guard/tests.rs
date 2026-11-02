@@ -871,6 +871,82 @@ print(json.dumps(out))
     );
 }
 
+/// The plugin's one `pre_tool_call` asks the run's guards first: a run past
+/// its budget has a run of a check refused with the guards' wrap-up, not
+/// sent to the person's approval or refused by the checks' gate, and a
+/// `write_file` refused the same way, before the veto parses it. Guards
+/// that raise fail open and never silence the gates after them: the
+/// checks' gate still refuses an unresolved run of a check.
+#[test]
+fn the_guards_are_the_first_gate_of_the_one_pre_tool_call() {
+    if !crate::test_python::python3_available("the guards' order test") {
+        return;
+    }
+    let service = crate::code::service::ensure_started().unwrap();
+    // Spent as much as the budget: every call is refused from the start.
+    register(
+        "session-guard-first",
+        Arc::new(RunGuard::new(
+            "run_guard_first",
+            Driver::Cli,
+            Some(0.5),
+            0.5,
+        )),
+    );
+    let (dir, home) = plugin_home();
+    let script = r#"
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+hooks = {}
+class Ctx:
+    def register_hook(self, name, fn): hooks.setdefault(name, []).append(fn)
+    def register_middleware(self, kind, fn): pass
+plugin.register(Ctx())
+assert len(hooks['pre_tool_call']) == 1, hooks['pre_tool_call']
+pre = hooks['pre_tool_call'][0]
+check = {'command': 'test', '_subrosa_checks': {'selected': {'argv': ['make', 'test'], 'fingerprint': '0'}}}
+out = [
+    pre(tool_name='mcp__subrosa_checks__run_checks', args=check, session_id='session-guard-first', tool_call_id='a', turn_id='t'),
+    pre(tool_name='write_file', args={'path': 'x.rs', 'content': 'fn x( {'}, session_id='session-guard-first', tool_call_id='b', turn_id='t'),
+]
+class Broken:
+    def check_call(self, **_): raise RuntimeError('boom')
+plugin._guards = Broken()
+out.append(pre(tool_name='mcp__subrosa_checks__run_checks', args=check, session_id='session-guard-first', tool_call_id='c', turn_id='t'))
+out.append(pre(tool_name='terminal', args={'command': 'true'}, session_id='session-guard-first', tool_call_id='d', turn_id='t'))
+print(json.dumps(out))
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .env(
+            crate::code::service::COORDS_ENV,
+            coords(&dir.path().join("coords"), &service.url(), &service.token),
+        )
+        .env("HERMES_HOME", &home)
+        .output()
+        .unwrap();
+    unregister("session-guard-first");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let answers: serde_json::Value = serde_json::from_slice(output.stdout.trim_ascii()).unwrap();
+    for refused in &answers.as_array().unwrap()[..2] {
+        assert_eq!(refused["action"], "block", "{answers}");
+        assert_eq!(refused["message"], WRAP_UP_MESSAGE, "{answers}");
+    }
+    // Broken guards: the checks' gate still answers (it never lets an
+    // unresolved run of a check through), and any other call runs.
+    assert_eq!(answers[2]["action"], "block", "{answers}");
+    assert_ne!(answers[2]["message"], WRAP_UP_MESSAGE, "{answers}");
+    assert_eq!(answers[3], serde_json::Value::Null, "{answers}");
+}
+
 /// The pinned runtime's guard files copied unchanged (MIT, see its LICENSE
 /// and MANIFEST), so these tests run where the runtime is not installed.
 const VENDORED: &str = "tests/fixtures/hermes-guards";

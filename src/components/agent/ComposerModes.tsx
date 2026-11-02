@@ -4,7 +4,7 @@ import { IconFlashcards } from "central-icons/IconFlashcards";
 import { IconGraduateCap } from "central-icons/IconGraduateCap";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../../lib/i18n";
-import { withCodeContext, withCodeDraftContext } from "../../lib/code-mode";
+import { useCodeModePreparing, withCodeContext, withCodeDraftContext } from "../../lib/code-mode";
 import { sessionWorkingDir } from "../../lib/agent-session-working-dir";
 import { useIsTemporaryChat, useTemporaryDraft } from "../../lib/temporary-chat";
 import {
@@ -62,6 +62,7 @@ export function ComposerModes({
   const [reviewOpen, setReviewOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [cards, setCards] = useState({ total: 0, due: 0 });
+  const preparing = useCodeModePreparing(chatId);
 
   const refreshCards = useCallback(() => {
     void studyStats()
@@ -151,6 +152,11 @@ export function ComposerModes({
   if (temporary && cards.total === 0) return null;
   return (
     <div className="composer-modes">
+      {preparing ? (
+        <span className="composer-mode-note" role="status">
+          {t("Preparing the timeline for this folder")}
+        </span>
+      ) : null}
       {temporary ? null : (
         <>
           <button

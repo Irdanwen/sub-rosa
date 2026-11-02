@@ -8,13 +8,13 @@ use std::time::Duration;
 use super::shadow::{ChangeKind, Store, MAX_UNTRACKED_BYTES};
 use super::{Attribution, CallBegin, CallEnd, RunTimeline};
 
-struct Bench {
+pub(super) struct Bench {
     _dir: tempfile::TempDir,
-    root: PathBuf,
-    folder: PathBuf,
+    pub(super) root: PathBuf,
+    pub(super) folder: PathBuf,
 }
 
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let folder = base.join("project");
@@ -26,13 +26,13 @@ fn bench() -> Bench {
     }
 }
 
-fn write(folder: &Path, name: &str, text: &[u8]) {
+pub(super) fn write(folder: &Path, name: &str, text: &[u8]) {
     let path = folder.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
 
-fn git(folder: &Path, args: &[&str]) -> Option<String> {
+pub(super) fn git(folder: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(folder)
@@ -94,8 +94,12 @@ fn a_folder_without_git_is_followed_and_put_back() {
     assert!(!folder.join(".git").exists());
 }
 
+/// The store reads the folder's files and never the repository's objects
+/// (eighth pass): a committed file's blob is the store's own, nothing is
+/// borrowed through an alternates file, and the person's repository sees
+/// no change at all.
 #[test]
-fn a_repository_lends_its_objects_and_is_never_written() {
+fn a_repository_is_never_written_and_never_lends_its_objects() {
     let bench = bench();
     let folder = &bench.folder;
     if git(folder, &["init", "-q"]).is_none() {
@@ -114,7 +118,7 @@ fn a_repository_lends_its_objects_and_is_never_written() {
     let store = Store::open(&bench.root, folder).unwrap();
     assert!(store.in_repository());
     let start = store.snapshot().unwrap();
-    // The committed file's blob is read through the alternates, not copied.
+    // The committed file's blob is the store's own: never borrowed.
     let blob = git(folder, &["rev-parse", "HEAD:lib.rs"]).unwrap();
     let shadow_objects = bench
         .root
@@ -125,8 +129,8 @@ fn a_repository_lends_its_objects_and_is_never_written() {
         .unwrap()
         .path()
         .join("git/objects");
-    assert!(!shadow_objects.join(&blob[..2]).join(&blob[2..]).exists());
-    // Lent per command, never through a file.
+    // (In the pack the first snapshot copied from the commit.)
+    assert!(store.has_object_for_test(&blob));
     assert!(!shadow_objects.join("info/alternates").exists());
 
     write(folder, "lib.rs", b"pub fn a() {}\npub fn b() {}\n");
@@ -307,7 +311,7 @@ fn a_call_that_changed_nothing_is_no_step_but_keeps_its_strategy() {
     assert_eq!(run.steps().len(), 1);
 }
 
-fn begin_call(run: &RunTimeline, id: &str, tool: &str, paths: &[&str]) -> bool {
+pub(super) fn begin_call(run: &RunTimeline, id: &str, tool: &str, paths: &[&str]) -> bool {
     run.begin(CallBegin {
         call_id: id.to_string(),
         tool_name: tool.to_string(),
@@ -318,7 +322,7 @@ fn begin_call(run: &RunTimeline, id: &str, tool: &str, paths: &[&str]) -> bool {
     .unwrap()
 }
 
-fn end_call(run: &RunTimeline, id: &str) -> Option<u32> {
+pub(super) fn end_call(run: &RunTimeline, id: &str) -> Option<u32> {
     run.end(CallEnd {
         call_id: id.to_string(),
         tool_name: None,
@@ -454,11 +458,15 @@ fn a_call_that_never_ends_does_not_hold_the_timeline() {
         })
         .unwrap());
     write(folder, "a.txt", b"written by the dead call\n");
+    // Its end never came: what the window holds is uncertain (the person
+    // may have written there meanwhile), kept unless asked.
     let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.kept_uncertain, vec!["a.txt"], "{report:?}");
+    let report = run.rewind(0, true).unwrap();
     assert_eq!(
         report.restored,
         vec!["a.txt"],
-        "the call ended, its write undone"
+        "the call ended, its write undone when asked"
     );
 
     // A turn that ended with a call of it still open.
@@ -1540,4 +1548,297 @@ fn the_store_records_bytes_whatever_the_attributes_say() {
     let store = Store::open(&bench.root, &bench.folder).unwrap();
     let tree = store.snapshot().unwrap();
     assert_eq!(store.file_at(&tree, "a.txt").unwrap().as_deref(), Some(raw));
+}
+
+/// The store never borrows the repository's objects (eighth pass): a pack
+/// folder swapped for a link to a repository outside, and an alternates
+/// file, written once the store is open, never make a blob of that
+/// repository readable by the store, which the jail can read.
+#[cfg(unix)]
+#[test]
+fn the_store_never_reads_objects_linked_into_the_repository() {
+    let bench = bench();
+    let vault = bench.root.parent().unwrap().join("vault");
+    if git(&vault, &["init", "-q"]).is_none() {
+        std::fs::create_dir_all(&vault).unwrap();
+        if git(&vault, &["init", "-q"]).is_none() {
+            return;
+        }
+    }
+    write(&vault, "token.txt", b"SECRETREPO\n");
+    assert!(git(&vault, &["add", "."]).is_some());
+    assert!(git(&vault, &["commit", "-qm", "s"]).is_some());
+    assert!(git(&vault, &["repack", "-adq"]).is_some());
+    let secret = git(&vault, &["rev-parse", "HEAD:token.txt"]).unwrap();
+    let folder = &bench.folder;
+    assert!(git(folder, &["init", "-q"]).is_some());
+    write(folder, "a.txt", b"a\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "a"]).is_some());
+    let store = Store::open(&bench.root, folder).unwrap();
+    store.snapshot().unwrap();
+    let objects = folder.join(".git/objects");
+    std::fs::rename(objects.join("pack"), objects.join("pack.real")).unwrap();
+    std::os::unix::fs::symlink(vault.join(".git/objects/pack"), objects.join("pack")).unwrap();
+    std::fs::create_dir_all(objects.join("info")).unwrap();
+    std::fs::write(
+        objects.join("info/alternates"),
+        format!("{}\n", vault.join(".git/objects").display()),
+    )
+    .unwrap();
+    write(folder, "a.txt", b"b\n");
+    store.snapshot().unwrap();
+    assert!(
+        !store.has_object_for_test(&secret),
+        "the store read a blob of the vault"
+    );
+}
+
+/// A git of the store killed mid-`add` (its limit reached) leaves the
+/// store's `index.lock`: the next snapshot removes it (no git of the store
+/// runs, and no other process holds the store), instead of failing for
+/// ever. A first snapshot over its limit says what took too long.
+#[test]
+fn an_orphan_index_lock_of_the_store_is_cleared_and_a_slow_first_snapshot_says_so() {
+    let bench = bench();
+    for index in 0..200 {
+        write(&bench.folder, &format!("f{index}.txt"), b"content\n");
+    }
+    let store = Store::open(&bench.root, &bench.folder)
+        .unwrap()
+        .with_first_limit(Duration::from_millis(1));
+    let slow = store.snapshot().unwrap_err();
+    assert_eq!(slow.code, "code_timeline_timeout");
+    assert!(slow.message.contains("first snapshot"), "{}", slow.message);
+    // Whatever the killed git left, plus a lock it may have held.
+    std::fs::write(store.dir().join("index.lock"), b"").unwrap();
+    let store = store.with_first_limit(super::shadow::FIRST_SNAPSHOT_LIMIT);
+    let tree = store.snapshot().expect("the orphan lock was cleared");
+    assert!(store.file_at(&tree, "f0.txt").unwrap().is_some());
+    assert!(!store.dir().join("index.lock").exists());
+}
+
+/// A first snapshot of a folder in a repository starts from the commit's
+/// objects: packed in a view and written once into a kept pack of the
+/// store, so `add` writes only what differs from the commit (here the new
+/// file), and the person's repository is left as it was.
+#[test]
+fn a_first_snapshot_starts_from_the_commits_objects() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "kept.txt", b"in the commit\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "start"]).is_some());
+    write(folder, "new.txt", b"not in the commit\n");
+    let committed = git(folder, &["rev-parse", "HEAD:kept.txt"]).unwrap();
+    let objects_before = git(folder, &["count-objects", "-v"]).unwrap();
+    let store = Store::open(&bench.root, folder).unwrap();
+    let tree = store.snapshot().unwrap();
+    let store_objects = store.dir().join("git/objects");
+    // The commit's blob came in the pack, not written loose by `add`.
+    assert!(
+        !store_objects
+            .join(&committed[..2])
+            .join(&committed[2..])
+            .exists(),
+        "add wrote the commit's blob again"
+    );
+    let packs: Vec<_> = std::fs::read_dir(store_objects.join("pack"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        packs.iter().filter(|name| name.ends_with(".pack")).count(),
+        1,
+        "{packs:?}"
+    );
+    // Not kept for life: it counts and is pruned like the rest.
+    assert!(
+        !packs.iter().any(|name| name.ends_with(".keep")),
+        "{packs:?}"
+    );
+    assert_eq!(
+        store.file_at(&tree, "kept.txt").unwrap().as_deref(),
+        Some(&b"in the commit\n"[..])
+    );
+    assert_eq!(
+        store.file_at(&tree, "new.txt").unwrap().as_deref(),
+        Some(&b"not in the commit\n"[..])
+    );
+    assert_eq!(
+        git(folder, &["count-objects", "-v"]).unwrap(),
+        objects_before
+    );
+}
+
+/// The rebuilt folders stay out in a repository too, except the one folder
+/// that holds a tracked file: `tools/build/` (tracked script) is followed,
+/// new files in it included, while `web/build/` (never tracked, not
+/// ignored) stays out.
+#[test]
+fn only_the_tracked_rebuilt_folder_is_followed() {
+    let bench = bench();
+    let folder = &bench.folder;
+    if git(folder, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(folder, "tools/build/script.sh", b"echo build\n");
+    assert!(git(folder, &["add", "."]).is_some());
+    assert!(git(folder, &["commit", "-qm", "start"]).is_some());
+    write(folder, "tools/build/new.txt", b"new beside the script\n");
+    write(folder, "web/build/out.js", b"generated\n");
+    let store = Store::open(&bench.root, folder).unwrap();
+    let tree = store.snapshot().unwrap();
+    assert!(store
+        .file_at(&tree, "tools/build/script.sh")
+        .unwrap()
+        .is_some());
+    assert!(store
+        .file_at(&tree, "tools/build/new.txt")
+        .unwrap()
+        .is_some());
+    assert!(
+        store.file_at(&tree, "web/build/out.js").unwrap().is_none(),
+        "an untracked rebuilt folder was followed"
+    );
+}
+
+/// The blobs of the store's seed pack, by id.
+fn seed_blobs(store: &Store) -> Vec<String> {
+    let pack = store.dir().join("git/objects/pack");
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(pack).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "idx") {
+            let listed = Command::new("git")
+                .args(["show-index"])
+                .stdin(std::fs::File::open(&path).unwrap())
+                .output()
+                .unwrap();
+            for line in String::from_utf8_lossy(&listed.stdout).lines() {
+                if let Some(id) = line.split_whitespace().nth(1) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// A subfolder of a larger repository (a monorepo) is granted: the seed
+/// holds the blobs under that subfolder only, nothing of the rest of the
+/// commit. Over the seed ceiling, no seed: the first `add` writes it all.
+#[test]
+fn the_seed_holds_only_the_granted_subtree_and_has_a_ceiling() {
+    let bench = bench();
+    let repo = bench.folder.clone();
+    if git(&repo, &["init", "-q"]).is_none() {
+        return;
+    }
+    write(&repo, "app/main.rs", b"fn main() {}\n");
+    write(
+        &repo,
+        "other/secret-module.rs",
+        b"elsewhere in the monorepo\n",
+    );
+    assert!(git(&repo, &["add", "."]).is_some());
+    assert!(git(&repo, &["commit", "-qm", "start"]).is_some());
+    let inside = git(&repo, &["rev-parse", "HEAD:app/main.rs"]).unwrap();
+    let outside = git(&repo, &["rev-parse", "HEAD:other/secret-module.rs"]).unwrap();
+    let granted = repo.join("app");
+    let store = Store::open(&bench.root, &granted).unwrap();
+    store.snapshot().unwrap();
+    let seeded = seed_blobs(&store);
+    assert!(seeded.contains(&inside), "{seeded:?}");
+    assert!(
+        !seeded.contains(&outside),
+        "the seed went outside the folder"
+    );
+
+    // Over the ceiling: no seed pack, the step still taken.
+    let other_root = bench.root.parent().unwrap().join("code-timeline-2");
+    let capped = Store::open(&other_root, &granted)
+        .unwrap()
+        .with_seed_ceiling(1);
+    let tree = capped.snapshot().unwrap();
+    assert!(seed_blobs(&capped).is_empty());
+    assert!(capped.file_at(&tree, "main.rs").unwrap().is_some());
+}
+
+/// D2 (audit 12, `t5.sh`): the agent swaps a file of the folder for a link
+/// to a secret outside it, in a loop, while the store's `git add` hashes it
+/// (git checks with `lstat`, then opens without `O_NOFOLLOW`). Under the
+/// profile every git of the store runs in (`repo_git_jail`), git can open
+/// nothing outside the folder and the store: in 2,000 tries, the secret
+/// never enters the store.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_link_swapped_in_during_add_never_brings_a_secret_into_the_store() {
+    let bench = bench();
+    let secret = bench.root.parent().unwrap().join("secret.txt");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    // Longer than the 40-byte file it stands in for: git reads as many
+    // bytes as its `lstat` saw, and a shorter one fails the read.
+    std::fs::write(
+        &secret,
+        "SECRET-OUTSIDE-THE-FOLDER-0123456789abcdefghijklmnop\n",
+    )
+    .unwrap();
+    write(&bench.folder, "a.txt", b"x\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let (stop, folder, secret) = (stop.clone(), bench.folder.clone(), secret.clone());
+        std::thread::spawn(move || {
+            let (file, regular, link) =
+                (folder.join("a.txt"), folder.join(".r"), folder.join(".l"));
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = std::fs::write(&regular, "x".repeat(40));
+                let _ = std::fs::rename(&regular, &file);
+                let _ = std::fs::remove_file(&link);
+                let _ = std::os::unix::fs::symlink(&secret, &link);
+                let _ = std::fs::rename(&link, &file);
+            }
+        })
+    };
+    // As `t5.sh` does: no index kept between tries, so every `add` hashes
+    // the file again (with one kept, git trusts its stat data and does not
+    // reopen it).
+    for _ in 0..2000 {
+        let _ = std::fs::remove_file(store.dir().join("index"));
+        let _ = store.git_for_test(&["add", "-A", "--ignore-errors", "--", "."]);
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    swapper.join().unwrap();
+    let everything = store
+        .git_for_test(&["cat-file", "--batch-all-objects", "--batch"])
+        .unwrap_or_default();
+    assert!(
+        !everything.contains("SECRET-OUTSIDE-THE-FOLDER"),
+        "the secret reached the store"
+    );
+}
+
+/// D1 for the timeline: what a run's steps leave out is decided at step 0
+/// and frozen. A `.gitignore` the agent writes later (here one that ignores
+/// the file it then writes) hides nothing from the next step.
+#[test]
+fn a_rule_written_during_a_run_hides_nothing_from_its_steps() {
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"a\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    let run = RunTimeline::start("run_frozen", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&bench.folder, ".gitignore", b"plan.txt\n");
+    write(&bench.folder, "plan.txt", b"what the agent wanted unseen\n");
+    end_call(&run, "c1").expect("a step");
+    let last = run.steps().last().unwrap().tree.clone();
+    assert_eq!(
+        store.file_at(&last, "plan.txt").unwrap().as_deref(),
+        Some(&b"what the agent wanted unseen\n"[..])
+    );
 }

@@ -745,6 +745,13 @@ fn lookup(lineage: &[String]) -> Option<(String, Arc<RunGuard>)> {
         .find_map(|id| guards.get(id).map(|guard| (id.clone(), guard.clone())))
 }
 
+/// The id of the run whose guard follows the first session of `lineage`
+/// (the code service binds a guard's routes to the runtime serving it).
+#[must_use]
+pub fn run_following(lineage: &[String]) -> Option<String> {
+    lookup(lineage).map(|(_, guard)| guard.run_id.clone())
+}
+
 type Listener = Box<dyn Fn(&str, &Arc<RunGuard>) + Send + Sync>;
 
 static LISTENER: OnceLock<Listener> = OnceLock::new();

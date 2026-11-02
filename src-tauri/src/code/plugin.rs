@@ -6,8 +6,13 @@
 //! `tool_execution` middleware and tells the code service (`code::service`)
 //! when the call begins and ends; it recomputes the tolerant-replacement
 //! strategy of a `patch` beforehand. It fails open: a service that does not
-//! answer never blocks a tool, and says so in the runtime's log. Its second
-//! file, `guards.py`, carries the run's guards (`code::guard`, lot C1.6).
+//! answer never blocks a tool, and says so in the runtime's log.
+//!
+//! It also runs the project's formatter after an edit and resolves the
+//! `run_checks` tool's checks, then sends a check to the runtime's approval
+//! (`code::checks`, lots C1.3 and C1.5). Its second file, `guards.py`,
+//! carries the run's guards (`code::guard`, lot C1.6), the first gate of
+//! the plugin's one `pre_tool_call`.
 
 use std::path::Path;
 
@@ -19,8 +24,8 @@ const PLUGIN_MANIFEST: &str = "name: subrosa_code\n\
 version: \"1\"\n\
 description: \"Sub Rosa: every tool call that may change the working folder is a step of the code timeline.\"\n\
 author: Sub Rosa\n\
-middleware:\n  - tool_execution\n\
-hooks:\n  - post_llm_call\n  - pre_tool_call\n  - pre_api_request\n  - post_api_request\n";
+middleware:\n  - tool_execution\n  - tool_request\n\
+hooks:\n  - post_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - pre_api_request\n  - post_api_request\n";
 
 /// What the rendered `config.yaml` adds for code runs, after the plugins
 /// list: the runtime's own checkpoints stay off, explicitly, so the
@@ -55,6 +60,11 @@ mod tests {
         // The run's guards beside it, loaded by name (C1.6).
         let guards = std::fs::read_to_string(dir.join("guards.py")).unwrap();
         assert!(guards.contains("def install(ctx"));
+        // Their check of a call is the first gate of the plugin's one
+        // `pre_tool_call`, never a second hook of its own.
+        assert!(guards.contains("def check_call("));
+        assert!(!guards.contains("\"pre_tool_call\""));
+        assert!(source.contains("guards.check_call("));
         assert!(source.contains("GUARDS_FILE = \"guards.py\""));
     }
 }
