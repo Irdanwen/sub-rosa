@@ -1263,14 +1263,13 @@ async fn start_hermes_bridge_inner(
         cmd.process_group(0);
     }
 
-    let mut child = cmd.spawn().map_err(|error| {
+    // ADR-0125: the code service learns its process; its language servers.
+    let mut child = crate::code::service::spawn(&mut cmd).map_err(|error| {
         AppError::new(
             "hermes_bridge_start_failed",
             format!("Could not start the built-in agent runtime. {error}"),
         )
     })?;
-    // ADR-0125: the folder's language servers, installed in the background
-    // under this runtime's own jail, so the first edit does not wait on npm.
     crate::code::toolchain::start_preinstall(
         &hermes_home,
         custom_working_dir.as_deref(),
@@ -6667,7 +6666,7 @@ fn env_flag_enabled(name: &str) -> bool {
 /// arbitrary directory — a project-dir feature would need an explicit, validated
 /// grant instead.
 #[cfg(target_os = "macos")]
-fn sandbox_write_roots(hermes_home: &Path, runtime_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn sandbox_write_roots(hermes_home: &Path, runtime_dir: &Path) -> Vec<PathBuf> {
     let mut roots = vec![
         hermes_home.to_path_buf(),
         runtime_dir.to_path_buf(),

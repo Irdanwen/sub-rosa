@@ -23,6 +23,7 @@ describe("the Rust sentence extractor", () => {
       'tr!(\n    "Wrapped onto the next line",\n)',
       'AppError::new("assignment_not_found", "That assignment no longer exists.")',
       'AppError::new("x", "no_speech")',
+      'AppError::new("code_structure_outside", "A message for the agent only.")',
       '/// crate::tr!("A doc comment is not a sentence")',
       '    // tr!("Neither is a comment")',
       'format!("{} is ready", title)',

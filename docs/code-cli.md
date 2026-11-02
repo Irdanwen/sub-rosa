@@ -124,7 +124,10 @@ A real run, abridged (the `schema`, `run_id` and `at` of each line left out):
 A build run keeps a step timeline (ADR-0124). Each tool call that changed the
 folder is a `step.recorded` line right after its `tool.completed`; what changed
 between calls is a step too, attributed to a background process the run
-started (`"attribution":"background"`) or to the person (`"hand"`). A
+started (`"attribution":"background"`) or to the person (`"hand"`). A step
+whose files a rewind keeps unless asked lists them in `uncertain`, and says
+why in `uncertain_because` (a path its snapshot could not record, or one an
+earlier snapshot missed and this step recorded late, `caught_up`). A
 `patch`'s `tool.completed` carries the replacement strategy the runtime used
 (`detail.edit.strategy`). From a real run (abridged):
 
@@ -206,7 +209,7 @@ the code notes for the run's model family from `src-tauri/src/code/prompts/`
 the edit format the family was trained on (V4A `patch` for the GPT and Codex
 models, search and replace for the others) and end on when to stop; a plan
 run gets a plan ending instead. Their first line names the version and the
-family, `<!-- Sub Rosa code-prompt-v2, family kimi, edits replace -->`, so a
+family, `<!-- Sub Rosa code-prompt-v3, family kimi, edits replace -->`, so a
 bench result can be traced to the prompt that produced it.
 
 ## What it does not do yet

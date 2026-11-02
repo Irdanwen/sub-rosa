@@ -239,6 +239,7 @@ pub(crate) async fn stop_app_run(app: &AppHandle, session_id: &str, run_id: Opti
         let observed = run.clone();
         let _ = blocking(move || {
             observed.close_orphans()?;
+            service::forget_run_spawn(&observed.run_id);
             observed.observe()
         })
         .await;
@@ -274,6 +275,12 @@ pub struct CodeTimeline {
     pub steps: Vec<Step>,
     /// Whether the app follows the run right now.
     pub live: bool,
+    /// While it is followed: why its steps are uncertain, by step number,
+    /// and what its last snapshot could not record (kept in memory only).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reasons: std::collections::BTreeMap<u32, Vec<crate::code::timeline::Uncertainty>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<crate::code::timeline::LeftOut>,
 }
 
 async fn find_run(
@@ -304,6 +311,8 @@ pub async fn code_timeline_list(
             run: None,
             steps: Vec::new(),
             live: false,
+            reasons: std::collections::BTreeMap::new(),
+            left_out: Vec::new(),
         });
     };
     let live = service::run_by_id(&run.id);
@@ -316,6 +325,14 @@ pub async fn code_timeline_list(
     };
     Ok(CodeTimeline {
         live: live.is_some(),
+        reasons: live
+            .as_ref()
+            .map(|timeline| timeline.reasons())
+            .unwrap_or_default(),
+        left_out: live
+            .as_ref()
+            .map(|timeline| timeline.left_out())
+            .unwrap_or_default(),
         run: Some(run),
         steps,
     })

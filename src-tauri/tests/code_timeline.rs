@@ -379,7 +379,11 @@ fn a_call_that_began_and_never_ended_never_blocks_a_rewind() {
     assert_eq!(run.rewind(0, false).unwrap_err().code, "code_timeline_busy");
     runtime.kill().unwrap();
     runtime.wait().unwrap();
+    // The window closed without its end: what it holds is uncertain (the
+    // person may have written there meanwhile), kept unless asked.
     let report = run.rewind(0, false).unwrap();
+    assert_eq!(report.kept_uncertain, vec!["a.txt"], "{report:?}");
+    let report = run.rewind(0, true).unwrap();
     assert_eq!(report.restored, vec!["a.txt"]);
     assert_eq!(
         std::fs::read_to_string(folder.join("a.txt")).unwrap(),

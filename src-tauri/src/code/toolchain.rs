@@ -218,7 +218,8 @@ pub(crate) fn toolchain_env(
 pub(crate) const FOLDER_ENV: &str = "SUBROSA_CODE_FOLDER";
 
 /// Sets the toolchain environment on a runtime spawn, after
-/// `apply_isolated_hermes_env`.
+/// `apply_isolated_hermes_env`, and the folder's ticket for the
+/// `subrosa_code` MCP server (`code::structure::apply_env`).
 pub(crate) fn apply_runtime_env(cmd: &mut Command, hermes_home: &Path, working_dir: Option<&Path>) {
     for (key, value) in runtime_env(hermes_home, working_dir) {
         cmd.env(key, value);
@@ -238,6 +239,8 @@ pub(crate) fn apply_runtime_env(cmd: &mut Command, hermes_home: &Path, working_d
         };
         cmd.env("HERMES_ENVIRONMENT_HINT", hint);
     }
+    // The structural MCP server's ticket for this folder (code::structure).
+    crate::code::structure::apply_env(cmd, working_dir);
 }
 
 /// [`toolchain_env`] for this machine.

@@ -108,6 +108,10 @@ semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"
+# SHA-1, to check a git object of the person's repository against its name
+# before the legacy review writes it back (git does not on reading). Already
+# in the tree through `uuid`.
+sha1_smol = "1.0"
 # The protected mode PIN (ADR-0084): scrypt hashes it, subtle compares in
 # constant time. Both are already in the lockfile through `age`, so no new
 # crate is fetched; scrypt's password-hash front end stays off.
@@ -145,6 +149,7 @@ urlencoding = "2"
 # lockfile through reqwest, so no new crate is fetched.
 url = "2"
 uuid = { version = "1.11", features = ["serde", "v4", "v5", "v7"] }
+unicode-normalization = "0.1.25"
 zeroize = { version = "1", features = ["derive"] }
 tauri-plugin-clipboard-manager = "2.3.2"
 tauri-plugin-haptics = "2.3.2"
@@ -170,6 +175,25 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 # A project's rust-toolchain.toml, read by the code checks (C1.3): already in
 # the lockfile through tauri's build tooling. MIT or Apache-2.0.
 toml = "0.8"
+# The code service's structural tools and edit veto (lots C1.3 and C1.5,
+# ADR-0125 addendum): ast-grep's matcher over tree-sitter, MIT, with only the
+# grammars the tools name (every other language of the crate is left out of
+# the binary). `ignore` and `globset` (Unlicense OR MIT, already in
+# ast-grep-language's tree) walk a folder the way git sees it.
+ast-grep-core = "0.51"
+ast-grep-language = { version = "0.51", default-features = false, features = [
+  "tree-sitter-bash",
+  "tree-sitter-css",
+  "tree-sitter-go",
+  "tree-sitter-html",
+  "tree-sitter-javascript",
+  "tree-sitter-json",
+  "tree-sitter-python",
+  "tree-sitter-rust",
+  "tree-sitter-typescript",
+] }
+ignore = "0.4"
+globset = "0.4"
 # The agent browser speaks DevTools over a pipe on fds 3 and 4 rather than a
 # loopback port (`agent_browser/pipe.rs`): `dup2` in the child before exec.
 # Already in the lockfile through tokio and every system crate.

@@ -44,8 +44,8 @@ Competitor cells: `yes`, `partial`, `no`.
 | Edit format chosen per model family | no | yes | yes | partial | C1.4 |
 | Formatter after an edit | partial | yes | no | partial | C1.3, ADR-0125 (runs after an edit, untouched files left as written, project formatters confirmed first; not shown to the person before C2.1, not measured on the bench) |
 | Language server diagnostics after an edit | partial | yes | no | partial | C2.1, ADR-0125 |
-| An edit that does not parse is refused | no | no | no | partial | C1.3 |
-| Structural search and rewrite | no | no | no | todo | C1.5 |
+| An edit that does not parse is refused | no | no | no | done | C1.3, ADR-0125 (addendum: tree-sitter veto at `pre_tool_call`) |
+| Structural search and rewrite | no | no | no | done | C1.5, ADR-0125 (addendum: `subrosa_code` MCP server) |
 
 ## Review and rewind
 
@@ -54,8 +54,8 @@ Competitor cells: `yes`, `partial`, `no`.
 | Diff in the conversation | yes | yes | yes | todo | C2.1 |
 | Keep or revert a file | partial | no | no | done | ADR-0090 |
 | Keep or revert a hunk | partial | no | no | todo | C2.2 |
-| Checkpoints per step and rewind | yes | yes | no | partial | ADR-0124 (steps and rewind recorded; the rail is C2.3) |
-| Undo what the shell wrote | no | yes | no | done | ADR-0124 |
+| Checkpoints per step and rewind | yes | yes | no | partial | ADR-0124 (steps and rewind recorded; the rail is C2.3; until then no interface shows a rewind's `backgroundAlive` or its `keptUncertain`) |
+| Undo what the shell wrote | no | yes | no | done | ADR-0124 (every write in the folder is recorded or named: a file or folder the snapshot cannot read is named, its step uncertain, and a rewind says it left it as it is, tested down to a folder in `0o600` beside an unreadable decoy; writes under `.git` are neither observed nor undone; on Windows and Linux git runs without the Seatbelt profile; a `.git` folder that is no repository is named, never read; rewind through the CLI today, the app's rail comes with C2.3) |
 
 ## Safety
 

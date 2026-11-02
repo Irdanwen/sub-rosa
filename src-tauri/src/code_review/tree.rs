@@ -3,7 +3,7 @@
 //! folder's files otherwise. Both feed the same review (`review.rs`).
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use sha2::Digest as _;
 
@@ -55,81 +55,112 @@ pub(super) fn relative_name(path: &Path) -> Option<String> {
 /// What a regular file holds now, or `None` when there is no regular file
 /// there (missing, a folder, a link, or too large to read).
 pub(super) fn read_current(folder: &Path, name: &str) -> Option<Vec<u8>> {
-    let path = folder.join(name);
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
-        return None;
-    }
-    std::fs::read(path).ok()
+    // Through descriptors: a link on the way or at the name (to a key
+    // outside the folder) is never followed, a FIFO never waited on.
+    let bytes = crate::code::confined::Root::open(folder)
+        .ok()?
+        .read(name, MAX_FILE_BYTES + 1)?;
+    (bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes)
 }
 
 /// Every regular file under `folder`, skipping links and rebuilt folders.
-/// Errors when the folder holds more than `limit` files.
+/// Errors when the folder holds more than `limit` files. Listed through
+/// descriptors (`confined::Root::visit`): a folder swapped for a link to
+/// somewhere else during the walk is never entered, so no name reported
+/// stands for a file outside the folder.
 pub(super) fn walk(folder: &Path, limit: usize) -> Result<BTreeSet<String>, AppError> {
+    use crate::code::confined::{Kind, Root, Visit};
     let mut files = BTreeSet::new();
-    let mut pending: Vec<PathBuf> = vec![PathBuf::new()];
-    while let Some(relative) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(folder.join(&relative)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(text) = name.to_str() else { continue };
-            if SKIP_DIRS.contains(&text) {
-                continue;
+    let mut too_many = false;
+    let Ok(root) = Root::open(folder) else {
+        return Ok(files);
+    };
+    let _ = root.visit(|found| {
+        if SKIP_DIRS.contains(&found.leaf()) {
+            return Visit::Skip;
+        }
+        if found.kind == Kind::File {
+            if let Some(name) = relative_name(Path::new(&found.name)) {
+                files.insert(name);
             }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let child = relative.join(&name);
-            if kind.is_dir() {
-                pending.push(child);
-            } else if kind.is_file() {
-                if let Some(name) = relative_name(&child) {
-                    files.insert(name);
-                }
-                if files.len() > limit {
-                    return Err(AppError::new(
-                        "code_review_too_large",
-                        "This folder has too many files to follow without git. Pick a smaller folder or make it a git repository.",
-                    ));
-                }
+            if files.len() > limit {
+                too_many = true;
+                return Visit::Stop;
             }
         }
+        Visit::Descend
+    });
+    if too_many {
+        return Err(AppError::new(
+            "code_review_too_large",
+            "This folder has too many files to follow without git. Pick a smaller folder or make it a git repository.",
+        ));
     }
     Ok(files)
 }
 
-/// Git, run in the working folder so paths are relative to it and limited
-/// to it, through `code::repo_git`: the person's own configuration (their
-/// ignore rules, their line endings), but no program the repository's
-/// configuration names ever runs (the agent can write `.git/config`).
+/// Git on the folder's repository, always in a view of it
+/// (`repo_git::View`: an index, a configuration and a `HEAD` of the app's
+/// own over the working tree, run from the folder so paths are relative to
+/// it and limited to it): the person's global configuration (their ignore
+/// rules, their line endings), but nothing the repository's configuration
+/// or index says is ever trusted (the agent writes both). One view serves
+/// every command of a listing (it costs about a second on a large
+/// repository), made on first use.
 pub(super) struct Git<'a> {
     pub folder: &'a Path,
+    /// The app's data folder, where a view is made (outside the jail).
+    pub data: &'a Path,
+    view: std::cell::OnceCell<Option<crate::code::repo_git::View>>,
 }
 
-impl Git<'_> {
-    fn run(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
-        // A diff against the working tree and a filtered read may run a
-        // filter: they run in a view that defines none (`repo_git::View`).
-        let filtering = matches!(args.first(), Some(&("diff" | "cat-file")));
-        let view = filtering
-            .then(|| crate::code::repo_git::View::open(self.folder, true))
-            .flatten();
-        let mut command = match &view {
-            Some(view) => view.command(),
-            None if filtering => {
-                return Err(AppError::new(
+impl<'a> Git<'a> {
+    pub fn new(folder: &'a Path, data: &'a Path) -> Self {
+        Self {
+            folder,
+            data,
+            view: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn view(&self) -> Result<&crate::code::repo_git::View, AppError> {
+        self.view
+            .get_or_init(|| crate::code::repo_git::View::open(self.folder, true, self.data))
+            .as_ref()
+            .ok_or_else(|| {
+                AppError::new(
                     "code_review_git_failed",
                     "This repository cannot be read safely.",
-                ))
-            }
-            None => crate::code::repo_git::command(self.folder),
+                )
+            })
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
+        self.run_capped(args, crate::code::repo_git::DEFAULT_OUTPUT_BYTES)
+    }
+
+    /// [`Git::run`], git killed past `max_output` bytes of output.
+    fn run_capped(&self, args: &[&str], max_output: u64) -> Result<Vec<u8>, AppError> {
+        let view = self.view()?;
+        // Never into a submodule: its own configuration would be read.
+        let args: Vec<&str> = if args.first() == Some(&"diff") {
+            let mut with = vec!["diff", "--ignore-submodules=all"];
+            with.extend(&args[1..]);
+            with
+        } else {
+            args.to_vec()
         };
-        let output = command
-            .args(args)
-            .output()
-            .map_err(|error| AppError::new("code_review_git_failed", error.to_string()))?;
+        let output = crate::code::repo_git::output_capped(view.command().args(&args), max_output)
+            .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::FileTooLarge {
+                AppError::new(
+                    "code_review_output_too_large",
+                    "This is too large to read here.",
+                )
+            } else {
+                AppError::new("code_review_git_failed", error.to_string())
+            }
+        })?;
         if !output.status.success() {
             return Err(AppError::new(
                 "code_review_git_failed",
@@ -139,16 +170,11 @@ impl Git<'_> {
         Ok(output.stdout)
     }
 
-    /// The commit the folder is on, when it is in a repository that has one.
+    /// The commit the folder is on, when it is in a repository that has one
+    /// (resolved by the app, `repo_git::head_of`).
     #[cfg(test)]
     pub fn head(&self) -> Option<String> {
-        let inside = self.run(&["rev-parse", "--is-inside-work-tree"]).ok()?;
-        if String::from_utf8_lossy(&inside).trim() != "true" {
-            return None;
-        }
-        let head = self.run(&["rev-parse", "--verify", "HEAD^{commit}"]).ok()?;
-        let head = String::from_utf8_lossy(&head).trim().to_string();
-        (head.len() >= 40 && head.chars().all(|c| c.is_ascii_hexdigit())).then_some(head)
+        crate::code::repo_git::head_of(self.folder)
     }
 
     fn names(&self, args: &[&str]) -> Result<BTreeSet<String>, AppError> {
@@ -173,43 +199,158 @@ impl Git<'_> {
             "--no-textconv",
             head,
             "--",
+            ".",
         ])?;
-        names.extend(self.names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
+        names.extend(self.names(&[
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+        ])?);
         Ok(names)
     }
 
-    /// The file as `head` has it, or `None` when `head` has no such file.
-    pub fn file_at(&self, head: &str, name: &str) -> Result<Option<Vec<u8>>, AppError> {
+    /// What `head` (the review's base) holds at `name`, read without ever
+    /// running a filter.
+    pub fn base_entry(&self, head: &str, name: &str) -> Result<BaseEntry, AppError> {
         let listed = self.run(&["ls-tree", "-z", head, "--", name])?;
-        if listed.is_empty() {
-            return Ok(None);
-        }
+        let listed = String::from_utf8_lossy(&listed);
+        let Some((meta, _)) = listed.split_once('\t') else {
+            return Ok(BaseEntry::Absent);
+        };
+        let mut fields = meta.split(' ');
         // A folder or a submodule at that path is not a file to restore.
-        if listed
-            .split(|byte| *byte == b' ')
-            .nth(1)
-            .is_none_or(|kind| kind != b"blob")
-        {
-            return Ok(None);
-        }
+        let (_, Some("blob"), Some(oid)) = (fields.next(), fields.next(), fields.next()) else {
+            return Ok(BaseEntry::Absent);
+        };
         // A filter driver (Git LFS, for one) is never run here, so a file
-        // routed to one cannot be put back as the person sees it: refused
-        // rather than written as what the repository stores.
-        let attribute = self.run(&["check-attr", "-z", "filter", "--", name])?;
-        let value = attribute
-            .split(|byte| *byte == 0)
-            .nth(2)
-            .map(|value| String::from_utf8_lossy(value).into_owned())
-            .unwrap_or_default();
-        if !matches!(value.as_str(), "" | "unspecified" | "unset") {
-            return Err(AppError::new(
-                "code_review_filtered",
-                "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
-            ));
+        // routed to one cannot be put back as the person sees it. Which
+        // files are routed is the base commit's say (`View::filtered`:
+        // `check-attr --source`), never the working tree's.
+        let filtered = match self.view()?.filtered(&[name.to_string()], head) {
+            Ok(filtered) => filtered,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                return Ok(BaseEntry::Unknown);
+            }
+            Err(error) => return Err(AppError::new("code_review_git_failed", error.to_string())),
+        };
+        if !filtered.is_empty() {
+            let pointer = self
+                .run_capped(&["cat-file", "blob", oid], 1024)
+                .ok()
+                .and_then(|bytes| crate::code::repo_git::lfs_pointer(&bytes));
+            return Ok(BaseEntry::Filtered { pointer });
         }
         let spec = format!("{head}:./{name}");
-        self.run(&["cat-file", "--filters", &spec]).map(Some)
+        match self.run_capped(&["cat-file", "--filters", &spec], MAX_FILE_BYTES) {
+            Ok(bytes) => Ok(BaseEntry::Content(bytes)),
+            Err(error) if error.code == "code_review_output_too_large" => Ok(BaseEntry::TooLarge {
+                oid: oid.to_string(),
+            }),
+            Err(error) => Err(error),
+        }
     }
+
+    /// The file as `head` has it, or `None` when `head` has no such file.
+    /// A file the base routes to a filter, too large to read, or whose
+    /// filter cannot be told (git older than 2.40) is refused.
+    #[cfg(test)]
+    pub fn file_at(&self, head: &str, name: &str) -> Result<Option<Vec<u8>>, AppError> {
+        match self.base_entry(head, name)? {
+            BaseEntry::Absent => Ok(None),
+            BaseEntry::Content(bytes) => Ok(Some(bytes)),
+            BaseEntry::Filtered { .. } => Err(filtered_refusal()),
+            BaseEntry::TooLarge { .. } => Err(AppError::new(
+                "code_review_output_too_large",
+                "This is too large to read here.",
+            )),
+            BaseEntry::Unknown => Err(too_old()),
+        }
+    }
+
+    /// What the base commit holds at `name`, every object on the way
+    /// checked against its name (`View::verified_entry`); refused when one
+    /// does not match.
+    pub fn verified_entry(
+        &self,
+        head: &str,
+        name: &str,
+    ) -> Result<crate::code::repo_git::VerifiedEntry, AppError> {
+        self.view()?.verified_entry(head, name).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                AppError::new(
+                    "code_review_unverified",
+                    "This file's starting content in the repository does not match what git recorded, so it is not put back here. Put it back with git once you have checked it.",
+                )
+            } else {
+                AppError::new("code_review_git_failed", error.to_string())
+            }
+        })
+    }
+
+    /// Whether the attributes files differ from `base`
+    /// (`View::attributes_changed`); false when no view can be made.
+    pub fn attributes_changed(&self, base: &str) -> bool {
+        self.view().is_ok_and(|view| view.attributes_changed(base))
+    }
+
+    /// Whether the folder's file has the content of the blob `oid`, hashed
+    /// by git in a stream (`hash-object --no-filters`, the file opened
+    /// through descriptors): for a file too large to read here.
+    pub fn same_as_blob(&self, name: &str, oid: &str) -> bool {
+        let Some(file) = crate::code::confined::Root::open(self.folder)
+            .ok()
+            .and_then(|root| root.file(name))
+        else {
+            return false;
+        };
+        let Ok(view) = self.view() else {
+            return false;
+        };
+        crate::code::repo_git::output_from_file(
+            view.command()
+                .args(["hash-object", "--no-filters", "--stdin"]),
+            file,
+            crate::code::repo_git::GIT_LIMIT,
+            1024,
+        )
+        .ok()
+        .filter(|output| output.status.success())
+        .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == oid)
+    }
+}
+
+/// What a review's base holds at a name.
+pub(super) enum BaseEntry {
+    Absent,
+    Content(Vec<u8>),
+    /// Routed to a filter by the base commit's attributes; its Git LFS
+    /// pointer (`sha256`, size) when it is one.
+    Filtered {
+        pointer: Option<(String, u64)>,
+    },
+    /// Too large to read here: compared by its blob id.
+    TooLarge {
+        oid: String,
+    },
+    /// Whether a filter applies cannot be told (git older than 2.40).
+    Unknown,
+}
+
+pub(super) fn filtered_refusal() -> AppError {
+    AppError::new(
+        "code_review_filtered",
+        "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
+    )
+}
+
+pub(super) fn too_old() -> AppError {
+    AppError::new(
+        "code_review_git_too_old",
+        "Telling which files go through a filter needs git 2.40 or later. Update git to revert this file here.",
+    )
 }
 
 #[cfg(test)]

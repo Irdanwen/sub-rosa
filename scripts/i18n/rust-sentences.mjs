@@ -9,7 +9,12 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const ERROR = /AppError::new\(\s*"[a-z_0-9]+"\s*,\s*"((?:[^"\\]|\\.)*)"\s*[,)]/g;
+const ERROR = /AppError::new\(\s*"([a-z_0-9]+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*[,)]/g;
+// Errors whose message is for the agent, never for a person: the code
+// service's structural tools answer the `subrosa_code` MCP server, which
+// hands the message to the model (ADR-0125 addendum). They stay English and
+// out of the screen catalog, by their code's prefix.
+const AGENT_ONLY_CODES = ["code_structure_"];
 const TR = /\btr!\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]/g;
 
 function unescapeRust(text) {
@@ -24,7 +29,8 @@ export function sentencesIn(raw) {
     .join("\n");
   const found = new Set();
   for (const match of source.matchAll(ERROR)) {
-    const text = unescapeRust(match[1]);
+    if (AGENT_ONLY_CODES.some((prefix) => match[1].startsWith(prefix))) continue;
+    const text = unescapeRust(match[2]);
     // Codes echoed as messages ("no_speech") are not sentences.
     if (/\s/.test(text) && /[A-Za-z]{2,}/.test(text)) found.add(text);
   }

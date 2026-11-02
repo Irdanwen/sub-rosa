@@ -37,6 +37,18 @@ pub struct CodeEventLine {
     pub event: CodeEvent,
 }
 
+/// Why a step is uncertain, as `step.recorded` says it: a path its snapshot
+/// could not record, or one an earlier snapshot missed and this step
+/// recorded late (`caught_up`). `why` is one of `whole`, `over_cap`,
+/// `not_added`, `large`, `complained`, `nested`, `inside_git` (the
+/// timeline's `LeftOutWhy`, snake_case).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepUncertainty {
+    pub path: String,
+    pub why: String,
+    pub caught_up: bool,
+}
+
 /// What can happen in a run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -180,6 +192,14 @@ pub enum CodeEvent {
         /// a consumer that does not know it ignores it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attribution: Option<String>,
+        /// Of `files`, those a rewind keeps unless asked to include them,
+        /// and why the step is uncertain (a path its snapshot could not
+        /// record, or one an earlier snapshot missed and this step recorded
+        /// late). Added within schema 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uncertain: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uncertain_because: Vec<StepUncertainty>,
     },
     /// Cumulative metering of the run, as the operator reported it.
     #[serde(rename = "usage")]
@@ -642,6 +662,8 @@ pub(crate) mod tests {
                 call_id: Some("call-2".into()),
                 files: vec!["src/db/migrations.rs".into()],
                 attribution: Some("tool".into()),
+                uncertain: Vec::new(),
+                uncertain_because: Vec::new(),
             },
             CodeEvent::Usage {
                 input_tokens: 48_210,

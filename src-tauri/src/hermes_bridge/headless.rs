@@ -239,21 +239,24 @@ pub(crate) async fn start_runtime(
     std::fs::create_dir_all(hermes_home.join("workspace"))
         .map_err(|error| AppError::new("hermes_bridge_home_failed", error.to_string()))?;
     let command = runtime_command(options.data_dir)?;
-    // The checks server (C1.5), beside the CLI's profile and outside the
-    // home, so a run cannot rewrite what its runtime spawns next time.
-    let checks_script =
-        crate::code::checks::mcp::install(&options.data_dir.join(CODE_CLI_DIR).join("mcp"))
-            .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
-    let checks_entry = crate::code::checks::mcp::entry(
-        &super::hermes_python_command(&command.to_string_lossy()),
-        &checks_script,
-    );
+    // The code tools' server and the checks server (lot C1.5), beside the
+    // CLI's profile and outside the home, in a folder the jail cannot
+    // write, so a run cannot rewrite what its runtime spawns next time.
+    let mcp_dir = options.data_dir.join(CODE_CLI_DIR).join("mcp");
+    let python = super::hermes_python_command(&command.to_string_lossy());
+    let code_mcp = crate::code::structure::mcp::write_script(&mcp_dir)
+        .map(|script| crate::code::structure::mcp::entry(&python, &script))
+        .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
+    let checks_entry = crate::code::checks::mcp::install(&mcp_dir)
+        .map(|script| crate::code::checks::mcp::entry(&python, &script))
+        .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     std::fs::write(
         hermes_home.join(super::HERMES_CONFIG_FILE),
         render_code_config(
             options.model,
             options.proxy_port,
             options.proxy_token,
+            &code_mcp,
             &checks_entry,
         ) + &crate::code::toolchain::lsp_config_block(&hermes_home),
     )
@@ -324,7 +327,8 @@ pub(crate) async fn start_runtime(
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
-    let child = cmd.spawn().map_err(|error| {
+    // The code service learns this runtime's process (ADR-0125 addendum).
+    let child = crate::code::service::spawn(&mut cmd).map_err(|error| {
         AppError::new(
             "hermes_bridge_start_failed",
             format!("Could not start the agent runtime. {error}"),
@@ -443,7 +447,111 @@ fn cli_sandbox_profile(
         "(deny file-write* (subpath {}))\n",
         super::sbpl_quote(&runtime.to_string_lossy())
     ));
+    // The step timeline's stores and git's views of the repository run git
+    // outside the jail with the configuration they hold: never written by
+    // the agent, even when a temporary root spans the data folder.
+    if let Some(data) = runtime.parent() {
+        profile.push_str(";; The code timeline's stores and git views: never written.\n");
+        profile.push_str("(deny file-write*\n");
+        for name in ["code-timeline", "code-git-views"] {
+            profile.push_str(&format!(
+                "  (subpath {})\n",
+                super::sbpl_quote(&data.join(name).to_string_lossy())
+            ));
+        }
+        profile.push_str(")\n");
+    }
     profile
+}
+
+/// A path made absolute (against the current folder) and resolved as far
+/// as it exists: its deepest existing ancestor canonicalized, the rest added
+/// back. `/tmp/new` is `/private/tmp/new` before it is made, `data` is
+/// `<current folder>/data`. `None` when nothing resolves (a `..` past what
+/// exists, a current folder that is gone): the caller refuses.
+#[must_use]
+pub(crate) fn resolve_as_far_as_it_exists(path: &Path) -> Option<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut rest = Vec::new();
+    let mut existing = absolute.as_path();
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(existing) {
+            let mut resolved = canonical;
+            for part in rest.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
+        }
+        match existing.components().next_back()? {
+            std::path::Component::Normal(name) => rest.push(name.to_os_string()),
+            std::path::Component::CurDir => {}
+            // A `..` over a folder that does not exist yet means nothing
+            // that can be checked.
+            _ => return None,
+        }
+        existing = existing.parent()?;
+    }
+}
+
+/// The data folder a run may keep its step timeline in, resolved, or why
+/// not: under a write root of the jail (`/tmp`, `$TMPDIR`), in the working
+/// folder or equal to it (both the agent's to write, so the timeline's
+/// stores would be the agent's to rewrite), or not resolvable at all.
+pub(crate) fn checked_data_dir(
+    data_dir: &Path,
+    working_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let Some(data) = resolve_as_far_as_it_exists(data_dir) else {
+        return Err(format!(
+            "The data folder {} cannot be resolved. Pass an absolute --data-dir.",
+            data_dir.display()
+        ));
+    };
+    if let Some(root) = data_dir_jail_root(&data) {
+        return Err(format!(
+            "The data folder {} is inside {}, a folder the agent's jail can write: the step timeline kept there would be the agent's to rewrite. Pass a --data-dir outside it.",
+            data.display(),
+            root.display()
+        ));
+    }
+    if let Some(working) = working_dir.and_then(resolve_as_far_as_it_exists) {
+        if data.starts_with(&working) {
+            return Err(format!(
+                "The data folder {} is inside the working folder {}, which the agent writes: the step timeline kept there would be the agent's to rewrite. Pass a --data-dir outside it.",
+                data.display(),
+                working.display()
+            ));
+        }
+    }
+    Ok(data)
+}
+
+/// The write root of the jail a data folder lies under, if any (a
+/// `--data-dir` under `/tmp` or `$TMPDIR`): the CLI refuses it, since the
+/// timeline's stores would then be the agent's to rewrite. `data_dir` is
+/// resolved first (`resolve_as_far_as_it_exists`); one that does not
+/// resolve is named under the root folder, so it is refused.
+#[cfg(target_os = "macos")]
+pub(crate) fn data_dir_jail_root(data_dir: &Path) -> Option<PathBuf> {
+    let Some(data) = resolve_as_far_as_it_exists(data_dir) else {
+        return Some(PathBuf::from("/"));
+    };
+    super::sandbox_write_roots(
+        &data.join(CODE_CLI_DIR).join("hermes"),
+        &data.join("hermes-runtime"),
+    )
+    .into_iter()
+    .filter(|root| !root.starts_with(&data))
+    .find(|root| data.starts_with(root))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn data_dir_jail_root(_data_dir: &Path) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -455,12 +563,13 @@ fn write_sandbox_profile_for_cli(
 }
 
 /// The app's config with the code run's toolsets and the coding posture,
-/// and the checks server's `checks_entry` as its one MCP server. Pure so
-/// the rendered YAML can be asserted.
+/// and the code run's two MCP servers: the code tools' `code_mcp` and the
+/// checks' `checks_entry`. Pure so the rendered YAML can be asserted.
 fn render_code_config(
     model: &str,
     proxy_port: u16,
     proxy_token: &str,
+    code_mcp: &str,
     checks_entry: &str,
 ) -> String {
     let base_url = format!("http://127.0.0.1:{proxy_port}/v1");
@@ -469,7 +578,7 @@ fn render_code_config(
         &base_url,
         proxy_token,
         // The sandboxed cron toolsets alone: the app's MCP servers are not
-        // registered in this home.
+        // registered in this home (the code tools' server is, below).
         &super::CRON_SANDBOXED_TOOLSETS.join(", "),
         &[],
         None,
@@ -479,12 +588,9 @@ fn render_code_config(
         None,
     )
     .replacen(super::RUNTIME_DISABLED_TOOLSETS, CODE_DISABLED_TOOLSETS, 1)
-    .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1)
-    .replacen(
-        "mcp_servers: {}\n",
-        &format!("mcp_servers:\n{checks_entry}"),
-        1,
-    );
+    .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1);
+    let config =
+        crate::code::structure::mcp::with_server(&config, &format!("{code_mcp}{checks_entry}"));
     config + &super::guard::config_block(crate::protected_mode::restrictions().memory_off)
 }
 
@@ -633,11 +739,15 @@ mod tests {
 
     #[test]
     fn the_code_config_keeps_the_app_config_and_narrows_the_toolsets() {
-        let entry = crate::code::checks::mcp::entry(
+        let checks = crate::code::checks::mcp::entry(
             "/runtime/venv/bin/python3",
             Path::new("/data/code-cli/mcp/subrosa_checks_mcp.py"),
         );
-        let config = render_code_config("kimi-k2-7-code", 4321, "tok", &entry);
+        let entry = crate::code::structure::mcp::entry(
+            "/venv/bin/python3",
+            Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
+        );
+        let config = render_code_config("kimi-k2-7-code", 4321, "tok", &entry, &checks);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
         assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -656,9 +766,14 @@ mod tests {
         assert!(plugins.iter().any(|p| p == "subrosa_code"));
         assert_eq!(parsed["checkpoints"]["enabled"], false);
         // No MCP server of the app (they read the app's database): only the
-        // checks server, which passes the toolchain environment through.
+        // code tools' (lot C1.5) and the checks server, which passes the
+        // toolchain environment through.
         let servers = parsed["mcp_servers"].as_mapping().unwrap();
-        assert_eq!(servers.len(), 1);
+        assert_eq!(servers.len(), 2);
+        assert_eq!(
+            parsed["mcp_servers"]["subrosa_code"]["command"],
+            "/venv/bin/python3"
+        );
         let checks = &parsed["mcp_servers"]["subrosa_checks"];
         assert_eq!(checks["command"], "/runtime/venv/bin/python3");
         assert_eq!(
@@ -835,6 +950,88 @@ mod tests {
             try_write(false, &scratch),
             "plan run could not write its home"
         );
+        // The timeline's stores and git's views, even under $TMPDIR, never.
+        for name in ["code-timeline", "code-git-views"] {
+            let dir = data.path().canonicalize().unwrap().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(
+                !try_write(true, &dir.join("config")),
+                "a code run wrote {name}"
+            );
+        }
+    }
+
+    /// A data folder under a write root of the jail (`/tmp`, `$TMPDIR`) is
+    /// refused by the CLI; one elsewhere is not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_data_folder_under_a_jail_root_is_named() {
+        let under = tempfile::tempdir().unwrap();
+        assert!(data_dir_jail_root(under.path()).is_some());
+        // Not made yet, and named through the `/tmp` link: still under the
+        // jail's `/private/tmp`.
+        assert!(data_dir_jail_root(Path::new("/tmp/subrosa-not-made-yet/data")).is_some());
+        let not_made = under.path().join("not").join("made");
+        assert!(data_dir_jail_root(&not_made).is_some());
+        let elsewhere = tempfile::Builder::new()
+            .prefix("data-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        assert_eq!(data_dir_jail_root(elsewhere.path()), None);
+    }
+
+    #[test]
+    fn a_path_is_resolved_as_far_as_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        assert_eq!(
+            resolve_as_far_as_it_exists(&dir.path().join("a/b")),
+            Some(base.join("a/b"))
+        );
+        assert_eq!(
+            resolve_as_far_as_it_exists(Path::new("relative-data")),
+            Some(
+                std::env::current_dir()
+                    .unwrap()
+                    .canonicalize()
+                    .unwrap()
+                    .join("relative-data")
+            )
+        );
+        assert_eq!(
+            resolve_as_far_as_it_exists(&dir.path().join("gone/../x")),
+            None
+        );
+    }
+
+    /// The working folder is the agent's to write: a data folder in it, or
+    /// equal to it, is refused, made yet or not, named relatively or not.
+    #[test]
+    fn a_data_folder_in_the_working_folder_is_refused() {
+        let outside = tempfile::Builder::new()
+            .prefix("data-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let working = outside.path().join("work");
+        std::fs::create_dir_all(&working).unwrap();
+        for data in [
+            working.clone(),
+            working.join("data"),
+            working.join("not/made/yet"),
+            working.join("./data"),
+        ] {
+            assert!(
+                checked_data_dir(&data, Some(&working)).is_err(),
+                "{} was accepted",
+                data.display()
+            );
+        }
+        let beside = outside.path().join("data");
+        assert_eq!(
+            checked_data_dir(&beside, Some(&working)).unwrap(),
+            outside.path().canonicalize().unwrap().join("data")
+        );
+        assert!(checked_data_dir(&outside.path().join("gone/../x"), Some(&working)).is_err());
     }
 
     #[test]

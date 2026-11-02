@@ -351,16 +351,27 @@ fn a_failed_missing_or_slow_formatter_never_breaks_the_edit() {
 
     // A biome that takes 3 s a run, on a file that exists: it runs on the
     // text before the edit (3 s), then on the text after, which no longer
-    // fits. The whole call, timed from outside, stays within the one 5 s
-    // budget instead of two.
+    // fits. The formatting of the call (the question to the service and
+    // both passes, timed around `_after_edit`) stays within the one 5 s
+    // budget instead of two. The step's beginning and end are not in it:
+    // each is a timeline snapshot, git under its Seatbelt profile (about
+    // 0.4 s apiece here), bounded by their own timeouts.
     toy.write("slow.ts", "const s = 1;\n");
     let slow_bin = toy.folder.parent().unwrap().join("slow-bin");
     wrapper(&slow_bin, "biome", "/bin/sleep 3\nexec /bin/cat");
     let script = format!(
         "{WRITE_TOOL}\
-         start = time.monotonic()\n\
+         spent = []\n\
+         after_edit = plugin._after_edit\n\
+         def timed(*args):\n\
+         \x20   start = time.monotonic()\n\
+         \x20   try:\n\
+         \x20       return after_edit(*args)\n\
+         \x20   finally:\n\
+         \x20       spent.append(time.monotonic() - start)\n\
+         plugin._after_edit = timed\n\
          slow = write('slow.ts', 'const s = 1;\\nconst t = 2;\\n', 'call_slow')\n\
-         print(json.dumps({{'slow': slow, 'seconds': time.monotonic() - start}}))\n"
+         print(json.dumps({{'slow': slow, 'seconds': sum(spent), 'frames': len(spent)}}))\n"
     );
     let slow: serde_json::Value =
         serde_json::from_str(toy.python(&script, Some(&path_with(&slow_bin))).trim()).unwrap();
@@ -371,8 +382,9 @@ fn a_failed_missing_or_slow_formatter_never_breaks_the_edit() {
             .contains("longer than 5 s"),
         "{slow}"
     );
+    assert_eq!(slow["frames"], 1, "{slow}");
     let seconds = slow["seconds"].as_f64().unwrap();
-    assert!(seconds < 5.2, "the call took {seconds} s");
+    assert!(seconds < 5.2, "the formatting took {seconds} s");
 
     // Biome configured but not installed: the result is the tool's own,
     // byte for byte.

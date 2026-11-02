@@ -842,3 +842,48 @@ fn the_runtime_lives_with_its_authorizations_read_only() {
     let _ = dashboard.wait();
     assert!(served, "the dashboard never answered under the profile");
 }
+
+/// The code service reads the working folder outside the jail (ADR-0125
+/// addendum): a hard link the jail made there to a file it may not write
+/// would hand the service that file. Under the real profile, the jail can
+/// make none: neither to a file of the person's outside every grant nor to
+/// a system file.
+#[test]
+fn the_jail_cannot_hard_link_a_file_from_outside_into_the_folder() {
+    let Some(jail) = Jail::new(None) else {
+        return;
+    };
+    let caches = jail.home.join("Library/Caches");
+    if !caches.is_dir() {
+        return;
+    }
+    let outside = tempfile::Builder::new()
+        .prefix("subrosa-hardlink-")
+        .tempdir_in(&caches)
+        .unwrap();
+    let mine = outside.path().join("mine.txt");
+    std::fs::write(&mine, "the person's\n").unwrap();
+    for (source, name) in [(mine.as_path(), "mine"), (Path::new("/etc/hosts"), "hosts")] {
+        let link = jail.work.join(name);
+        let output = jail
+            .command(
+                Path::new("/bin/ln"),
+                &[&source.to_string_lossy(), &link.to_string_lossy()],
+                &jail.work,
+            )
+            .output()
+            .unwrap();
+        eprintln!(
+            "ln {} -> {name}: {:?} {}",
+            source.display(),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        assert!(
+            !output.status.success(),
+            "the jail hard-linked {}",
+            source.display()
+        );
+        assert!(!link.exists());
+    }
+}
