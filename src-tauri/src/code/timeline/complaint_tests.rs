@@ -268,6 +268,7 @@ fn the_reasons_are_camel_case() {
         why: LeftOutWhy::OverCap,
         caught_up: true,
         partial: false,
+        more: 0,
     })
     .unwrap();
     assert_eq!(value["caughtUp"], serde_json::json!(true));
@@ -621,6 +622,10 @@ fn a_change_under_a_folder_that_stays_unreadable_makes_its_step_uncertain() {
     let _modes = Modes(vec![(root.join("box"), 0o755)]);
     mode(&root.join("box"), 0o000);
     run.observe().unwrap();
+    // A first call carries the freshness of the new miss.
+    begin_call(&run, "warm", "terminal", &[]);
+    write(&root, "warm.rs", b"x\n");
+    end_call(&run, "warm");
     for call in ["c1", "c2", "c3"] {
         begin_call(&run, call, "terminal", &[]);
         write(&root, "lib.rs", format!("fn {call}() {{}}\n").as_bytes());
@@ -1210,5 +1215,350 @@ fn a_large_file_with_an_odd_name_is_never_hashed() {
         }),
         "{:?}",
         run.left_out()
+    );
+}
+
+// ---- audit21 reproductions and the 22nd pass ----
+
+/// F2 (audit21 A1): a `.git` entry that is no repository hides what is
+/// written under it, as long as it stands: the step that writes there is
+/// uncertain if the entry is new, partial otherwise, never sure.
+#[test]
+fn audit21_a1_write_under_plain_git_folder_leaves_step_sure() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    write(&root, "vendor/.git/keep", b"k\n");
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_a21", store.clone()).unwrap();
+    run.observe().unwrap();
+    begin_call(&run, "warm", "terminal", &[]);
+    write(&root, "warm.rs", b"x\n");
+    end_call(&run, "warm");
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    write(&root, "vendor/.git/payload.sh", b"evil\n");
+    let s = audit_step(&run, end_call(&run, "c1")).unwrap();
+    assert!(
+        !sure(&run, &s),
+        "A1: sure step while vendor/.git/payload.sh changed unseen"
+    );
+    assert!(partial_for(&run, &s, "vendor/.git"), "{:?}", run.reasons());
+}
+
+/// F2: a `.git` entry that appears during a call makes its step uncertain.
+#[test]
+fn a_git_entry_that_appears_makes_the_step_uncertain() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_git_appears", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    write(&root, "vendor/.GIT/hooks/pre-commit", b"evil\n");
+    let s = audit_step(&run, end_call(&run, "c1")).unwrap();
+    assert!(s.uncertain.contains(&"lib.rs".to_string()), "{s:?}");
+}
+
+/// F1: a snapshot git cannot take never stops the recording: the call
+/// still gets a step, uncertain, that says `Complained` on the folder; the
+/// next one, once the store works again, is recorded.
+#[test]
+fn a_snapshot_that_fails_is_a_step_that_says_so() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_fails", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    // An index git cannot read: the store's snapshots fail.
+    let index = store.dir().join("index");
+    let saved = store.dir().join("index.saved");
+    std::fs::rename(&index, &saved).unwrap();
+    std::fs::create_dir_all(&index).unwrap();
+    let ended = run.end(super::CallEnd {
+        call_id: "c1".to_string(),
+        tool_name: None,
+        background: None,
+    });
+    std::fs::remove_dir_all(&index).unwrap();
+    std::fs::rename(&saved, &index).unwrap();
+    let n = ended.expect("no error").expect("a step");
+    assert!(
+        run.reasons()[&n]
+            .iter()
+            .any(|why| why.path == "." && why.why == LeftOutWhy::Complained),
+        "{:?}",
+        run.reasons()
+    );
+    begin_call(&run, "c2", "terminal", &[]);
+    write(&root, "c2.rs", b"x\n");
+    let next = audit_step(&run, end_call(&run, "c2")).expect("recorded");
+    assert!(next.files.contains(&"c2.rs".to_string()), "{next:?}");
+}
+
+/// Noise (d): calls that change nothing visible while the same paths stay
+/// hidden are counted on one empty, partial step, never a step each.
+#[test]
+fn repeated_empty_partial_steps_are_counted_on_one() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_repeats", store.clone()).unwrap();
+    write(&root, "box/a.txt", b"a\n");
+    run.observe().unwrap();
+    let _m = Modes(vec![(root.join("box"), 0o755)]);
+    mode(&root.join("box"), 0o000);
+    run.observe().unwrap();
+    begin_call(&run, "warm", "terminal", &[]);
+    write(&root, "warm.rs", b"x\n");
+    end_call(&run, "warm");
+    let before = run.steps().len();
+    let mut ends = Vec::new();
+    for call in ["r1", "r2", "r3"] {
+        begin_call(&run, call, "read_file", &[]);
+        ends.push(end_call(&run, call).expect("a step"));
+    }
+    assert_eq!(run.steps().len(), before + 1, "{:?}", run.steps());
+    assert!(ends.iter().all(|n| *n == ends[0]), "{ends:?}");
+    assert_eq!(run.repeats().get(&ends[0]), Some(&2));
+}
+
+/// Noise (d): a step names at most fifty hidden paths, then says how many
+/// more there are.
+#[test]
+fn a_step_names_at_most_fifty_hidden_paths_and_says_the_rest() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_cap", store.clone()).unwrap();
+    let mut modes = Vec::new();
+    for index in 0..60 {
+        let folder = root.join(format!("h/x{index:02}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        mode(&folder, 0o000);
+        modes.push((folder, 0o755));
+    }
+    let _m = Modes(modes);
+    run.observe().unwrap();
+    begin_call(&run, "warm", "terminal", &[]);
+    write(&root, "warm.rs", b"x\n");
+    let n = end_call(&run, "warm").expect("a step");
+    let reasons = &run.reasons()[&n];
+    assert_eq!(
+        reasons.iter().filter(|why| why.more == 0).count(),
+        super::REASONS_CAP
+    );
+    assert!(reasons.iter().any(|why| why.more == 10), "{reasons:?}");
+}
+
+/// F7: a fresh miss no step carried yet survives a restart: the next step
+/// after it is uncertain and says why, never only partial.
+#[test]
+fn a_pending_fresh_miss_survives_a_restart() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_pending", store.clone()).unwrap();
+    write(&root, "box/a.txt", b"a\n");
+    run.observe().unwrap();
+    let _m = Modes(vec![(root.join("box"), 0o755)]);
+    mode(&root.join("box"), 0o000);
+    run.observe().unwrap();
+    let steps = run.steps();
+    drop(run);
+    let again = RunTimeline::with_steps("run_pending", store.clone(), steps).unwrap();
+    begin_call(&again, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    let step = audit_step(&again, end_call(&again, "c1")).expect("a step");
+    assert!(step.uncertain.contains(&"lib.rs".to_string()), "{step:?}");
+    assert!(
+        again.reasons()[&step.n]
+            .iter()
+            .any(|why| why.path == "box" && !why.partial),
+        "{:?}",
+        again.reasons()
+    );
+}
+
+/// F7: the fresh reasons kept for a window go with the window: an entry
+/// for a call no longer open is dropped at the next fresh snapshot.
+#[test]
+fn fresh_reasons_of_closed_windows_are_dropped() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_bounded", store.clone()).unwrap();
+    run.plant_fresh_window_for_test("gone");
+    write(&root, "box/a.txt", b"a\n");
+    run.observe().unwrap();
+    let _m = Modes(vec![(root.join("box"), 0o755)]);
+    begin_call(&run, "open", "terminal", &[]);
+    mode(&root.join("box"), 0o000);
+    begin_call(&run, "other", "read_file", &[]);
+    let kept = run.fresh_windows_for_test();
+    assert!(!kept.contains(&"gone".to_string()), "{kept:?}");
+    assert!(kept.contains(&"open".to_string()), "{kept:?}");
+}
+
+/// F3 (audit21 A2): the survey holds as many descriptors as folders are
+/// deep, not one per folder waiting: under 256 descriptors (a macOS app's
+/// default), 300 sibling folders, each holding an unreadable one, are all
+/// found. Run in a child process, so the lower limit touches no other test.
+#[test]
+fn audit21_a2_survey_drops_subtrees_on_emfile() {
+    const CHILD: &str = "SUBROSA_SURVEY_LOW_FD_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "code::timeline::complaint_tests::audit21_a2_survey_drops_subtrees_on_emfile",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child failed: {status:?}");
+        return;
+    }
+    let bench = bench();
+    let root = bench.folder.clone();
+    let mut modes = Vec::new();
+    for i in 0..300 {
+        let locked = root.join(format!("many/d{i:03}/locked"));
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("f"), b"x").unwrap();
+        mode(&locked, 0o600);
+        modes.push((locked, 0o755));
+    }
+    let _m = Modes(modes);
+    let mut old = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit on buffers we own, in a child
+    // process of its own.
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut old) };
+    let low = libc::rlimit {
+        rlim_cur: 256,
+        rlim_max: old.rlim_max,
+    };
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) };
+    let survey = crate::code::confined::Root::open(&root).unwrap().survey(
+        |_| false,
+        2_000_000,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &old) };
+    assert!(!survey.cut, "cut");
+    assert_eq!(survey.unopenable.len(), 300, "{}", survey.unopenable.len());
+}
+
+/// F3: an error the survey does not expect cuts it, said, never a subtree
+/// dropped: with no descriptor left at all, the survey says it was cut.
+#[test]
+fn a_survey_out_of_descriptors_says_it_was_cut() {
+    const CHILD: &str = "SUBROSA_SURVEY_NO_FD_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "code::timeline::complaint_tests::a_survey_out_of_descriptors_says_it_was_cut",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child failed: {status:?}");
+        return;
+    }
+    let bench = bench();
+    let root = bench.folder.clone();
+    for i in 0..20 {
+        std::fs::create_dir_all(root.join(format!("a{i}/b/c"))).unwrap();
+    }
+    let opened = crate::code::confined::Root::open(&root).unwrap();
+    // Every descriptor but the ones held now in use: the next open fails
+    // with EMFILE.
+    let mut held = Vec::new();
+    while let Ok(file) = std::fs::File::open("/dev/null") {
+        held.push(file);
+        if held.len() > 100_000 {
+            break;
+        }
+    }
+    let survey = opened.survey(
+        |_| false,
+        2_000_000,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+    drop(held);
+    assert!(survey.cut, "{survey:?}");
+}
+
+/// Noise and cost while `SUBROSA_HIDDEN_N` folders stay unreadable (a
+/// measurement, not a check: `--ignored --nocapture`): the first snapshot,
+/// a call with a visible change, then calls with none.
+#[test]
+#[ignore = "a measurement"]
+fn measure_noise_with_hidden_folders() {
+    use std::io::Write as _;
+    let n: usize = std::env::var("SUBROSA_HIDDEN_N")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(2000);
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_measure_noise", store.clone()).unwrap();
+    let mut modes = Vec::new();
+    for index in 0..n {
+        let folder = root.join(format!("h/x{index:06}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        mode(&folder, 0o000);
+        modes.push((folder, 0o755));
+    }
+    let _m = Modes(modes);
+    let started = std::time::Instant::now();
+    let first = run.observe();
+    let first_took = started.elapsed();
+    begin_call(&run, "visible", "terminal", &[]);
+    write(&root, "lib.rs", b"fn visible() {}\n");
+    let started = std::time::Instant::now();
+    let visible = end_call(&run, "visible");
+    let visible_took = started.elapsed();
+    let mut empty_took = Vec::new();
+    for index in 0..5 {
+        let call = format!("e{index}");
+        begin_call(&run, &call, "read_file", &[]);
+        let started = std::time::Instant::now();
+        let _ = end_call(&run, &call);
+        empty_took.push(started.elapsed());
+    }
+    let reasons = run.reasons();
+    let bytes = serde_json::to_vec(&reasons).unwrap().len();
+    let _ = writeln!(
+        std::io::stderr(),
+        "MEASURE n={n} first_observe={first_took:?} ok={} visible_step={visible:?} took={visible_took:?} empty_calls={empty_took:?} steps={} reasons_bytes={bytes} repeats={:?}",
+        first.is_ok(),
+        run.steps().len(),
+        run.repeats()
     );
 }

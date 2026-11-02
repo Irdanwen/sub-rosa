@@ -674,15 +674,26 @@ fn run_capped(
     // reader stops and says so, and git is killed below (a blob of tens of
     // megabytes that compresses to nothing would otherwise be read whole).
     let too_large = Arc::new(AtomicBool::new(false));
-    let read_capped = |stream: Option<Box<dyn std::io::Read + Send>>, max: u64| {
+    // Git's error stream is never a reason to stop it: the app takes no
+    // name from it, only whether it said something (ADR-0124), so past its
+    // ceiling it is read on and dropped (twenty thousand folders git cannot
+    // open make megabytes of warnings, and failing the snapshot on them
+    // would blind the timeline).
+    let read_capped = |stream: Option<Box<dyn std::io::Read + Send>>, max: u64, stops: bool| {
         let too_large = Arc::clone(&too_large);
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if let Some(stream) = stream {
-                let _ = stream.take(max.saturating_add(1)).read_to_end(&mut bytes);
+            if let Some(mut stream) = stream {
+                let _ = (&mut stream)
+                    .take(max.saturating_add(1))
+                    .read_to_end(&mut bytes);
                 if bytes.len() as u64 > max {
-                    too_large.store(true, Ordering::SeqCst);
                     bytes.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+                    if stops {
+                        too_large.store(true, Ordering::SeqCst);
+                    } else {
+                        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+                    }
                 }
             }
             bytes
@@ -691,10 +702,12 @@ fn run_capped(
     let reading_out = read_capped(
         out.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
         max_output,
+        true,
     );
     let reading_err = read_capped(
         err.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
         MAX_ERROR_BYTES,
+        false,
     );
     let deadline = std::time::Instant::now() + limit;
     let mut pause = std::time::Duration::from_millis(1);

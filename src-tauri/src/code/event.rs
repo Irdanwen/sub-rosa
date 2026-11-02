@@ -51,6 +51,15 @@ pub struct StepUncertainty {
     /// uncertain: the files it shows were seen and stay restorable.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// The step names at most fifty hidden paths: this entry (`path` `.`)
+    /// says how many more.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// What can happen in a run.
@@ -214,6 +223,10 @@ pub enum CodeEvent {
         /// schema 1.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         left_out: Vec<StepUncertainty>,
+        /// When the snapshot behind this step left out the same as the one
+        /// behind an earlier step, that step's id, and `left_out` is empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_out_as: Option<String>,
     },
     /// Cumulative metering of the run, as the operator reported it.
     #[serde(rename = "usage")]
@@ -726,6 +739,7 @@ pub(crate) mod tests {
                 uncertain: Vec::new(),
                 uncertain_because: Vec::new(),
                 left_out: Vec::new(),
+                left_out_as: None,
             },
             CodeEvent::Usage {
                 input_tokens: 48_210,
@@ -844,19 +858,23 @@ pub(crate) mod tests {
                         why: "complained".into(),
                         caught_up: false,
                         partial: false,
+                        more: 0,
                     },
                     StepUncertainty {
                         path: "box".into(),
                         why: "not_added".into(),
                         caught_up: false,
                         partial: true,
+                        more: 0,
                     },
                 ],
+                left_out_as: None,
                 left_out: vec![StepUncertainty {
                     path: "box".into(),
                     why: "not_added".into(),
                     caught_up: false,
                     partial: false,
+                    more: 0,
                 }],
             },
         ]

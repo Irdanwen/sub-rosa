@@ -808,6 +808,14 @@ mod unix {
         /// `.git` (any case, never gone into). A folder `skip` names is not
         /// gone into. Past `cap` entries or `deadline`, the walk stops and
         /// says it was cut.
+        ///
+        /// It holds no descriptor per folder waiting its turn: it keeps
+        /// their names and opens each again from the root when it comes,
+        /// one folder at a time on the way down, so its descriptors are as
+        /// many as the folders are deep. Any error it does not expect (no
+        /// descriptor left, an input error) cuts it: it is said, never a
+        /// subtree dropped in silence. Only a name gone, turned into
+        /// something else or into a link since it was listed is passed over.
         pub fn survey(
             &self,
             skip: impl Fn(&str) -> bool,
@@ -815,18 +823,54 @@ mod unix {
             deadline: std::time::Instant,
         ) -> Survey {
             let mut survey = Survey::default();
-            let Ok(start) = self.fd.try_clone() else {
-                survey.cut = true;
-                return survey;
-            };
-            let mut pending: Vec<(OwnedFd, String)> = vec![(start, String::new())];
+            let mut pending: Vec<String> = vec![String::new()];
             let mut seen = 0usize;
-            while let Some((dir, prefix)) = pending.pop() {
-                let Ok(entries) = entries_of(&dir) else {
-                    if !prefix.is_empty() {
-                        survey.unopenable.push(prefix);
-                    }
-                    continue;
+            // What an error opening or listing a folder means.
+            enum Failure {
+                Unreadable,
+                Gone,
+                Cut,
+            }
+            let failure = |error: &std::io::Error| match error.raw_os_error() {
+                Some(libc::EACCES | libc::EPERM) => Failure::Unreadable,
+                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => Failure::Gone,
+                _ => Failure::Cut,
+            };
+            while let Some(prefix) = pending.pop() {
+                let opened = if prefix.is_empty() {
+                    self.fd.try_clone()
+                } else {
+                    self.open_from_root(&prefix)
+                };
+                let dir = match opened {
+                    Ok(dir) => dir,
+                    Err(error) => match failure(&error) {
+                        Failure::Unreadable => {
+                            survey.unopenable.push(prefix);
+                            continue;
+                        }
+                        Failure::Gone => continue,
+                        Failure::Cut => {
+                            survey.cut = true;
+                            return survey;
+                        }
+                    },
+                };
+                let entries = match entries_of(&dir) {
+                    Ok(entries) => entries,
+                    Err(error) => match failure(&error) {
+                        Failure::Unreadable => {
+                            if !prefix.is_empty() {
+                                survey.unopenable.push(prefix);
+                            }
+                            continue;
+                        }
+                        Failure::Gone => continue,
+                        Failure::Cut => {
+                            survey.cut = true;
+                            return survey;
+                        }
+                    },
                 };
                 for (raw, kind) in entries {
                     seen += 1;
@@ -858,19 +902,39 @@ mod unix {
                     if !folder || skip(&name) {
                         continue;
                     }
+                    // Opened only to know whether it can be read and gone
+                    // through, then closed: it is opened again, from the
+                    // root, when its turn comes.
                     match open_dir_at(&dir, &part) {
                         Ok(child) if !searchable(&child) => survey.unopenable.push(name),
-                        Ok(child) => pending.push((child, name)),
-                        Err(error)
-                            if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM)) =>
-                        {
-                            survey.unopenable.push(name);
-                        }
-                        Err(_) => {}
+                        Ok(_) => pending.push(name),
+                        Err(error) => match failure(&error) {
+                            Failure::Unreadable => survey.unopenable.push(name),
+                            Failure::Gone => {}
+                            Failure::Cut => {
+                                survey.cut = true;
+                                return survey;
+                            }
+                        },
                     }
                 }
             }
             survey
+        }
+
+        /// The folder `name` (relative, `/`-separated) opened from the root
+        /// one component at a time, never following a link; only the last
+        /// descriptor is kept.
+        fn open_from_root(&self, name: &str) -> std::io::Result<OwnedFd> {
+            let parts = super::components(name)
+                .ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENOENT))?;
+            let mut current = self.fd.try_clone()?;
+            for part in parts {
+                let part = CString::new(part)
+                    .map_err(|_| std::io::Error::from_raw_os_error(libc::ENOENT))?;
+                current = open_dir_at(&current, &part)?;
+            }
+            Ok(current)
         }
 
         /// Every entry under the root, each folder listed from a descriptor

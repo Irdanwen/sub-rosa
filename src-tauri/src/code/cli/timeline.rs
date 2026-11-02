@@ -34,6 +34,9 @@ pub(super) struct CliTimeline {
     session_id: Option<String>,
     /// What the run had spent when a step last took its cost.
     costed_at: f64,
+    /// The last `left_out` the stream carried, and the step that carried
+    /// it: a step whose list is the same names that step instead.
+    sent_left_out: Option<(Arc<Vec<crate::code::timeline::LeftOut>>, String)>,
 }
 
 /// How long a run waits for its folder's lock (another process's
@@ -116,6 +119,7 @@ pub(super) async fn attach(
         data_dir: Some(data_dir.to_path_buf()),
         session_id,
         costed_at: spent_usd,
+        sent_left_out: None,
     };
     // Step 0 is written, not reported: it changed nothing.
     timeline.flush(spent_usd).await;
@@ -169,19 +173,6 @@ impl CliTimeline {
                 .and_then(|why| why.as_str().map(str::to_string))
                 .unwrap_or_default()
         };
-        // What the last snapshot could not record goes out with every step
-        // of this flush: on the CLI it is the only place it is said.
-        let left_out: Vec<StepUncertainty> = self
-            .run
-            .left_out()
-            .into_iter()
-            .map(|left| StepUncertainty {
-                path: left.path,
-                why: why_of(left.why),
-                caught_up: false,
-                partial: false,
-            })
-            .collect();
         for mut step in self.run.drain() {
             if matches!(
                 step.attribution,
@@ -196,6 +187,30 @@ impl CliTimeline {
                 eprintln!("A step of the timeline was not saved: {}", error.message);
             }
             if step.attribution != Attribution::Start {
+                // What the snapshot behind THIS step could not record, sent
+                // when it changed; otherwise the step that last sent it.
+                let behind = self.run.left_out_of(step.n).unwrap_or_default();
+                let (left_out, left_out_as) = match &self.sent_left_out {
+                    Some((sent, step_id)) if **sent == *behind => {
+                        (Vec::new(), Some(step_id.clone()))
+                    }
+                    _ => {
+                        let list: Vec<StepUncertainty> = behind
+                            .iter()
+                            .map(|left| StepUncertainty {
+                                path: left.path.clone(),
+                                why: why_of(left.why),
+                                caught_up: false,
+                                partial: false,
+                                more: 0,
+                            })
+                            .collect();
+                        if !behind.is_empty() {
+                            self.sent_left_out = Some((Arc::clone(&behind), step.step_id()));
+                        }
+                        (list, None)
+                    }
+                };
                 events.push(CodeEvent::StepRecorded {
                     step_id: step.step_id(),
                     call_id: step.tool_call_id.clone(),
@@ -212,11 +227,13 @@ impl CliTimeline {
                                     why: why_of(reason.why),
                                     caught_up: reason.caught_up,
                                     partial: reason.partial,
+                                    more: reason.more,
                                 })
                                 .collect()
                         })
                         .unwrap_or_default(),
-                    left_out: left_out.clone(),
+                    left_out,
+                    left_out_as,
                 });
             }
         }
@@ -528,6 +545,86 @@ mod tests {
                 .is_some_and(|files| files.iter().any(|file| file == "a.txt")),
             "{late}"
         );
+        attached.finish("completed", 0.0).await;
+    }
+
+    /// F5: each `step.recorded` line carries what the snapshot behind ITS
+    /// step left out, sent when it changes and named by step otherwise,
+    /// even when several steps go out in one flush.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_step_carries_what_its_own_snapshot_left_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(folder.join("box")).unwrap();
+        std::fs::write(folder.join("box/a.txt"), "a\n").unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let mut attached = attach(&data, &state, &folder, 0.0).await.unwrap();
+        let call = |id: &str, file: &str| {
+            attached
+                .run
+                .begin(timeline::CallBegin {
+                    call_id: id.to_string(),
+                    tool_name: "terminal".to_string(),
+                    session_id: "s".to_string(),
+                    ..timeline::CallBegin::default()
+                })
+                .unwrap();
+            std::fs::write(folder.join(file), "x\n").unwrap();
+            attached
+                .run
+                .end(timeline::CallEnd {
+                    call_id: id.to_string(),
+                    tool_name: None,
+                    background: None,
+                })
+                .unwrap()
+                .expect("a step");
+        };
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        call("c1", "one.rs");
+        call("c2", "two.rs");
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        call("c3", "three.rs");
+        let events = attached.flush(0.0).await;
+        let steps: Vec<serde_json::Value> = events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .filter(|event| event["type"] == "step.recorded")
+            .collect();
+        let of = |file: &str| {
+            steps
+                .iter()
+                .find(|step| {
+                    step["files"]
+                        .as_array()
+                        .is_some_and(|files| files.iter().any(|name| name == file))
+                })
+                .unwrap_or_else(|| panic!("{file}: {steps:?}"))
+                .clone()
+        };
+        let one = of("one.rs");
+        let two = of("two.rs");
+        let three = of("three.rs");
+        assert!(
+            one["left_out"]
+                .as_array()
+                .is_some_and(|left| left.iter().any(|item| item["path"] == "box")),
+            "{one}"
+        );
+        assert_eq!(two["left_out_as"], one["step_id"], "{two}");
+        assert!(three.get("left_out").is_none(), "{three}");
+        assert!(three.get("left_out_as").is_none(), "{three}");
         attached.finish("completed", 0.0).await;
     }
 }

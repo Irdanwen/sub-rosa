@@ -952,13 +952,19 @@ fn a_failed_snapshot_is_never_shared() {
     let asked = std::time::Instant::now();
     let git = run.store().dir().join("git");
     std::fs::rename(&git, git.with_extension("off")).unwrap();
+    // A snapshot that fails no longer stops the call (22nd pass): it says
+    // so (`Complained` on the folder), and is never shared.
     assert!(run
         .begin(CallBegin {
             call_id: "broken".into(),
             tool_name: "terminal".into(),
             ..CallBegin::default()
         })
-        .is_err());
+        .is_ok());
+    assert!(run
+        .left_out()
+        .iter()
+        .any(|left| left.path == "." && left.why == super::LeftOutWhy::Complained));
     std::fs::rename(git.with_extension("off"), &git).unwrap();
     write(
         &bench.folder,
@@ -1205,7 +1211,13 @@ fn a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang() {
         tool_name: "terminal".into(),
         ..CallBegin::default()
     });
-    assert_eq!(failed.unwrap_err().code, "code_timeline_timeout");
+    // In time, and said: the snapshot that timed out is a `Complained` on
+    // the folder, the call followed all the same (22nd pass).
+    assert!(failed.is_ok(), "{failed:?}");
+    assert!(run
+        .left_out()
+        .iter()
+        .any(|left| left.path == "." && left.why == super::LeftOutWhy::Complained));
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "{:?}",

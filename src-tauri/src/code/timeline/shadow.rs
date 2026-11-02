@@ -176,6 +176,10 @@ pub struct Store {
     /// An index of its own instead of the store's (a council's capture,
     /// `Store::with_index`).
     index: Option<PathBuf>,
+    /// While a snapshot runs: an ignore file naming the folders its walk
+    /// found it cannot read, given to every git that walks the folder
+    /// (`core.excludesFile`), so none of them opens one.
+    unreadable: Arc<Mutex<Option<PathBuf>>>,
 }
 
 type Repo = crate::code::repo_git::Location;
@@ -363,6 +367,7 @@ impl Store {
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
+            unreadable: Arc::default(),
         };
         // The nested repositories recorded before (another process, an
         // earlier launch): known before the first snapshot here.
@@ -396,6 +401,7 @@ impl Store {
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
+            unreadable: Arc::default(),
         }
         .with_nested_on_file())
     }
@@ -429,6 +435,16 @@ impl Store {
             .env("GIT_INDEX_FILE", self.index_path())
             .env("GIT_LITERAL_PATHSPECS", "1")
             .current_dir(&self.folder);
+        if let Some(ignore) = self
+            .unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            command
+                .arg("-c")
+                .arg(format!("core.excludesFile={}", ignore.display()));
+        }
         command
     }
 
@@ -761,14 +777,17 @@ impl Store {
         let mut nested = self.find_nested()?;
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
-        let odd_large = self.exclude_new_large(limit).map_err(first_too_long)?;
-        // Before the add, one walk of the folder (`Store::survey`): the
-        // folders that cannot be read are left out of the add by an ignore
-        // file (git, unable to stat what is in a folder it can list but not
-        // go through, would otherwise die and record nothing), and the
-        // `.git` entries git never records are found.
+        // First, one walk of the folder (`Store::survey`): the folders that
+        // cannot be read are left out of every git that walks the folder
+        // from here on (an ignore file, `Store::shadow`), so none opens
+        // one (git, unable to stat what is in a folder it can list but not
+        // go through, would otherwise die and record nothing, and twenty
+        // thousand of them make megabytes of warnings), and the `.git`
+        // entries git never records are found.
         let deadline = std::time::Instant::now() + limit;
         let mut survey = self.survey(&nested, frozen, deadline);
+        let _walked = self.leave_out_unreadable(&survey)?;
+        let odd_large = self.exclude_new_large(limit).map_err(first_too_long)?;
         // A file that cannot be read is skipped (`--ignore-errors`): the
         // tree holds everything else. What git skipped is never taken from
         // what it SAYS (a file name can be made to read like any complaint):
@@ -785,6 +804,7 @@ impl Store {
         // found again.
         if matches!(&added, Ok(output) if output.status.code() == Some(128)) {
             survey = self.survey(&nested, frozen, deadline);
+            self.leave_out_unreadable(&survey)?.keep();
             added = self.add_all(&survey, &odd_large, limit);
         }
         let mut left_out = Vec::new();

@@ -51,6 +51,8 @@ export type StepUncertainty = {
   caught_up: boolean;
   /** The step is partial (this path stayed hidden), its files restorable. */
   partial?: boolean;
+  /** On the last entry (`path` `.`): how many more hidden paths, past fifty. */
+  more?: number;
 };
 
 export type Engine = "hermes" | "claude_code" | "opencode";
@@ -193,6 +195,8 @@ export type CodeEvent =
       uncertain_because?: StepUncertainty[];
       /** What the snapshot behind the step could not record. */
       left_out?: StepUncertainty[];
+      /** The earlier step whose `left_out` this step's is (then not repeated). */
+      left_out_as?: string;
     }
   | {
       type: "usage";
@@ -321,6 +325,7 @@ const SHAPES: Record<CodeEventType, Shape> = {
     uncertain: opt("array"),
     uncertain_because: opt("array"),
     left_out: opt("array"),
+    left_out_as: opt("string"),
   },
   usage: {
     input_tokens: req("number"),

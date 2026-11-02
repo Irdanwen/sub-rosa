@@ -1641,3 +1641,69 @@ run's.
 The plugin's log said a failing service once a minute, whatever the
 reason; with the guards asking first, their warning silenced the veto's
 ("the edit is not checked"). It is now once a minute per reason.
+
+## Addendum 2026-11-02: a `.git` entry and a nested repository are misses; a failed snapshot is a step; the noise is bounded
+
+The audit of the addendum "a hidden folder makes a step partial, never
+sure; git dying is proven" rated it 6/10. It reproduced the following
+defects; each is closed at its cause.
+
+- **A `.git` entry left a step sure.** The addendum "a hidden folder
+  makes a step partial" says no step is sure while a `.git` entry
+  persists, but the code counted only paths a snapshot could not record.
+  A `.git` entry that is no repository (`InsideGit`), and every nested
+  repository the store knows, now count among the misses:
+  - while it stands, every step is partial and names it;
+  - when it appears, the steps open at that moment are uncertain;
+  - when it goes, nothing is caught up, since what was in it was never
+    the timeline's.
+- **Twenty thousand unreadable folders blinded the timeline.** Git's
+  warnings about them filled the 1 MiB ceiling on its error stream, and
+  every snapshot failed. Two changes close this:
+  - The walk now runs before any git that walks the folder. Its ignore
+    file goes to every command of the snapshot (`Store::shadow`,
+    `core.excludesFile`), the large-file listing included.
+  - Git's error stream is read up to its ceiling and drained past it,
+    never a reason to stop git: the app takes nothing but its being empty
+    or not.
+
+  A snapshot that fails anyway (a store git cannot use, a FIFO, a time
+  limit) no longer stops the recording. It becomes a step that says
+  `Complained` on the folder, with the tree left as it was, uncertain like
+  any fresh miss. A missing frozen list still refuses, as before.
+- **The walk dropped subtrees when descriptors ran out.** It held one
+  descriptor per folder waiting its turn, and a macOS app has 256. It now
+  keeps names and opens each folder again from the root, so it holds as
+  many descriptors as folders are deep. An error it does not expect
+  (`EMFILE` among them) cuts it, which is said. Only a name gone, turned
+  into something else, or turned into a link is passed over. The limit is
+  raised at start in the app (`lib.rs`) and in the CLI (`cli/mod.rs`).
+- **The noise is bounded.**
+  - Calls that change nothing visible while the same paths stay hidden
+    are counted on one empty, partial step (`RunTimeline::repeats`), not a
+    step each.
+  - A step names at most fifty paths (fresh or hidden), then one entry
+    says how many more (`Uncertainty::more`); the full list is the
+    snapshot's `left_out`.
+  - On the CLI, a step sends `left_out` only when it changed, and
+    otherwise names the step that sent it (`left_out_as`).
+  - The lookups in `record` use sets.
+  - Measured with folders in `0o000`, before (audit) and after (see the
+    FORK_NOTES of this pass for the figures).
+- **The CLI's `left_out` belongs to each step.** It is what the snapshot
+  behind that step left out, kept when the step is recorded. It is no
+  longer the last snapshot's at flush time.
+- **The freshness survives.** A fresh miss no step carried yet is kept in
+  the store with what the run missed (`missed/<run>`), so after a restart
+  the next step still carries it, uncertain. Any step carries what is
+  pending, a call's included. The reasons kept per window go with the
+  window, and only open calls keep any.
+- **A limit of git, stated (F6).** Git's index compares a file's times at
+  the second unless built with `USE_NSEC`. A rewrite of the same size,
+  inside the same second as the previous add, made between the add's
+  `lstat` and its writing of the index, with its modification time put
+  back, can be missed by that add. The next add whose stat differs records
+  it, uncertain if a miss was fresh meanwhile and otherwise attributed to
+  that later step. Closing this would mean refreshing the whole index with
+  a forced rehash at every step (the cost of a first snapshot each time),
+  so it is documented rather than closed.

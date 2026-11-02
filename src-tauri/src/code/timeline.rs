@@ -236,8 +236,20 @@ struct State {
     /// When the last snapshot of the folder started, so beginnings that
     /// waited for it share it rather than take their own.
     snapshot_at: Option<Instant>,
-    /// What the last snapshot could not record (`Store::snapshot_frozen`).
-    left_out: Vec<LeftOut>,
+    /// What the last snapshot could not record (`Store::snapshot_frozen`),
+    /// shared with the steps it stands behind (`step_left_out`).
+    left_out: Arc<Vec<LeftOut>>,
+    /// What the snapshot behind each step of this session could not
+    /// record (the same list shared while it does not change).
+    step_left_out: BTreeMap<u32, Arc<Vec<LeftOut>>>,
+    /// The last step recorded when it was an empty, partial step of a call
+    /// (nothing visible changed, something stayed hidden), with the hidden
+    /// set it named: a next one just like it is counted on it, not
+    /// recorded again (`repeats`).
+    last_empty: Option<(u32, Vec<String>)>,
+    /// How many calls each empty, partial step stands for, beyond the one
+    /// that made it.
+    repeats: BTreeMap<u32, u32>,
     /// Of it, what a later snapshot may record (a folder past the cap, a
     /// file git could not read), by path.
     missed: BTreeMap<String, LeftOutWhy>,
@@ -281,7 +293,20 @@ pub struct Uncertainty {
     /// a rewind restores them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// The step names at most [`REASONS_CAP`] hidden paths: this entry, the
+    /// last, says how many more there are (`path` is then `.`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
 }
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// How many hidden paths a step names; past it, one entry says how many
+/// more (the full list is the snapshot's `left_out`).
+pub const REASONS_CAP: usize = 50;
 
 /// What a run's snapshots missed and caught up, kept in its store
 /// (`Store::keep_missed`).
@@ -289,6 +314,10 @@ pub struct Uncertainty {
 struct KeptMissed {
     missed: BTreeMap<String, LeftOutWhy>,
     caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
+    /// Fresh misses no step carried yet: after a restart, the next step
+    /// still carries them (uncertain), never only partial.
+    #[serde(default)]
+    fresh_pending: BTreeMap<String, LeftOutWhy>,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -405,7 +434,10 @@ impl RunTimeline {
             begins: HashMap::new(),
             ended: VecDeque::new(),
             snapshot_at: None,
-            left_out: Vec::new(),
+            left_out: Arc::new(Vec::new()),
+            step_left_out: BTreeMap::new(),
+            last_empty: None,
+            repeats: BTreeMap::new(),
             missed: BTreeMap::new(),
             fresh: BTreeSet::new(),
             fresh_pending: BTreeMap::new(),
@@ -421,6 +453,7 @@ impl RunTimeline {
             .and_then(|bytes| serde_json::from_slice::<KeptMissed>(&bytes).ok())
         {
             state.missed = kept.missed;
+            state.fresh_pending = kept.fresh_pending;
             state.caught_up = kept.caught_up;
         }
         Ok(Self {
@@ -588,11 +621,15 @@ impl RunTimeline {
     /// Keeps what this run's snapshots missed in its store (best effort:
     /// a failure is logged, and only the session keeps it).
     fn keep_missed(&self, state: &State) {
-        let bytes = if state.missed.is_empty() && state.caught_up.is_empty() {
+        let bytes = if state.missed.is_empty()
+            && state.caught_up.is_empty()
+            && state.fresh_pending.is_empty()
+        {
             Vec::new()
         } else {
             serde_json::to_vec(&KeptMissed {
                 missed: state.missed.clone(),
+                fresh_pending: state.fresh_pending.clone(),
                 caught_up: state.caught_up.clone(),
             })
             .unwrap_or_default()
@@ -602,10 +639,38 @@ impl RunTimeline {
         }
     }
 
+    /// The calls whose window keeps fresh reasons (tests only).
+    #[cfg(test)]
+    pub(crate) fn fresh_windows_for_test(&self) -> Vec<String> {
+        self.lock_state().fresh_windows.keys().cloned().collect()
+    }
+
+    /// Plants fresh reasons for a call that is not open (tests only).
+    #[cfg(test)]
+    pub(crate) fn plant_fresh_window_for_test(&self, call: &str) {
+        self.lock_state()
+            .fresh_windows
+            .insert(call.to_string(), Vec::new());
+    }
+
     /// What the last snapshot of this run could not record.
     #[must_use]
     pub fn left_out(&self) -> Vec<LeftOut> {
-        self.lock_state().left_out.clone()
+        self.lock_state().left_out.as_ref().clone()
+    }
+
+    /// What the snapshot behind step `n` could not record (shared, while
+    /// it did not change, with the steps before).
+    #[must_use]
+    pub fn left_out_of(&self, n: u32) -> Option<Arc<Vec<LeftOut>>> {
+        self.lock_state().step_left_out.get(&n).cloned()
+    }
+
+    /// How many more calls each empty, partial step stands for (calls that
+    /// changed nothing visible while the same paths stayed hidden).
+    #[must_use]
+    pub fn repeats(&self) -> BTreeMap<u32, u32> {
+        self.lock_state().repeats.clone()
     }
 
     /// Why the steps of this session are uncertain, by step number.
@@ -664,9 +729,20 @@ impl RunTimeline {
             Attribution::Tool | Attribution::Background | Attribution::Hand
         ) {
             let fresh: Vec<Uncertainty> = match carried {
-                Some(carried) => {
+                Some(mut carried) => {
                     for reason in &carried {
                         state.fresh_pending.remove(&reason.path);
+                    }
+                    // What no step carried yet goes with this one too (a
+                    // miss found between calls, or before a restart).
+                    for (path, why) in std::mem::take(&mut state.fresh_pending) {
+                        carried.push(Uncertainty {
+                            path,
+                            why,
+                            caught_up: false,
+                            partial: false,
+                            more: 0,
+                        });
                     }
                     carried
                 }
@@ -677,28 +753,42 @@ impl RunTimeline {
                         why,
                         caught_up: false,
                         partial: false,
+                        more: 0,
                     })
                     .collect(),
             };
             if !fresh.is_empty() {
                 // The step carries fresh misses: all of it is uncertain.
-                for file in &step.files {
-                    if !step.uncertain.contains(file) {
-                        step.uncertain.push(file.clone());
-                    }
-                }
+                step.uncertain = step.files.clone();
             }
+            let named: std::collections::HashSet<String> =
+                fresh.iter().map(|reason| reason.path.clone()).collect();
             reasons.extend(fresh);
             // What stays hidden through the step: it is partial, never sure.
             for (path, why) in &state.missed {
-                if !reasons.iter().any(|reason| reason.path == *path) {
+                if !named.contains(path) {
                     reasons.push(Uncertainty {
                         path: path.clone(),
                         why: *why,
                         caught_up: false,
                         partial: true,
+                        more: 0,
                     });
                 }
+            }
+            // At most `REASONS_CAP` paths named, then how many more (the full
+            // list is the snapshot's `left_out`).
+            if reasons.len() > REASONS_CAP {
+                let more = reasons.len() - REASONS_CAP;
+                let partial = reasons[REASONS_CAP..].iter().all(|reason| reason.partial);
+                reasons.truncate(REASONS_CAP);
+                reasons.push(Uncertainty {
+                    path: ".".to_string(),
+                    why: LeftOutWhy::NotAdded,
+                    caught_up: false,
+                    partial,
+                    more: u32::try_from(more).unwrap_or(u32::MAX),
+                });
             }
         }
         let caught: Vec<(String, LeftOutWhy)> = state
@@ -707,10 +797,11 @@ impl RunTimeline {
             .filter(|(prefix, _)| step.files.iter().any(|file| is_under(file, prefix)))
             .map(|(prefix, (why, _))| (prefix.clone(), *why))
             .collect();
+        let mut uncertain: BTreeSet<String> = step.uncertain.iter().cloned().collect();
         for (prefix, why) in caught {
             state.caught_up.remove(&prefix);
             for file in &step.files {
-                if is_under(file, &prefix) && !step.uncertain.contains(file) {
+                if is_under(file, &prefix) && uncertain.insert(file.clone()) {
                     step.uncertain.push(file.clone());
                 }
             }
@@ -719,12 +810,17 @@ impl RunTimeline {
                 why,
                 caught_up: true,
                 partial: false,
+                more: 0,
             });
         }
         if !reasons.is_empty() {
             state.reasons.insert(step.n, reasons);
             self.keep_missed(state);
         }
+        state
+            .step_left_out
+            .insert(step.n, Arc::clone(&state.left_out));
+        state.last_empty = None;
         if let Err(error) = self
             .store
             .pin(&format!("runs/{}/{}", self.run_id, step.n), &step.tree)
@@ -857,8 +953,30 @@ impl RunTimeline {
             .store
             .frozen(&frozen_key(&self.run_id))
             .ok_or_else(unfrozen)?;
-        let taken = self.store.snapshot_frozen(&frozen)?;
-        state.snapshot_at = Some(started);
+        // A snapshot git could not take never stops the recording: it is a
+        // step that says so (`Complained` on the folder), the tree left as
+        // it was, uncertain like any fresh miss.
+        let (taken, shared) = match self.store.snapshot_frozen(&frozen) {
+            Ok(taken) => (taken, true),
+            Err(error) => {
+                tracing::warn!(code = %error.code, "timeline: a snapshot could not be taken");
+                (
+                    shadow::Taken {
+                        tree: state.last_tree.clone(),
+                        left_out: vec![LeftOut {
+                            path: ".".to_string(),
+                            why: LeftOutWhy::Complained,
+                        }],
+                        unnested: Vec::new(),
+                    },
+                    false,
+                )
+            }
+        };
+        // A failed snapshot is never shared with a later beginning.
+        if shared {
+            state.snapshot_at = Some(started);
+        }
         if !taken.left_out.is_empty() {
             tracing::warn!(
                 count = taken.left_out.len(),
@@ -867,12 +985,19 @@ impl RunTimeline {
         }
         // What the last snapshot missed and this one no longer misses was
         // recorded late: the step that names it is uncertain.
-        let missed: BTreeMap<String, LeftOutWhy> = taken
+        // A `.git` entry git never records, and a nested repository, hide
+        // what is in them as long as they stand: misses that persist (the
+        // steps are partial), fresh when they appear, never caught up when
+        // they go (what was in them was never the timeline's).
+        let mut missed: BTreeMap<String, LeftOutWhy> = taken
             .left_out
             .iter()
-            .filter(|left| left.why.unrecorded())
+            .filter(|left| left.why.unrecorded() || left.why == LeftOutWhy::InsideGit)
             .map(|left| (left.path.clone(), left.why))
             .collect();
+        for repository in self.store.nested() {
+            missed.entry(repository).or_insert(LeftOutWhy::Nested);
+        }
         state.caught_up.retain(|_, (_, age)| {
             *age += 1;
             *age < 2
@@ -894,6 +1019,7 @@ impl RunTimeline {
                     why: left.why,
                     caught_up: false,
                     partial: false,
+                    more: 0,
                 })
                 .collect();
             for reason in &reasons {
@@ -901,17 +1027,24 @@ impl RunTimeline {
             }
             // Every call open now may have made it: each one's step is
             // uncertain and says why, not only the one this snapshot ends.
-            for call in self.lock_attributor().open_calls() {
+            // Only open calls keep an entry (at most the open windows).
+            let open: BTreeSet<String> = self.lock_attributor().open_calls().into_iter().collect();
+            state.fresh_windows.retain(|call, _| open.contains(call));
+            for call in open {
                 let carried = state.fresh_windows.entry(call).or_default();
+                let known: std::collections::HashSet<String> =
+                    carried.iter().map(|reason| reason.path.clone()).collect();
                 for reason in &reasons {
-                    if !carried.contains(reason) {
+                    if !known.contains(&reason.path) {
                         carried.push(reason.clone());
                     }
                 }
             }
         }
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
-            if !state.missed.contains_key(&path) {
+            if !state.missed.contains_key(&path)
+                && !matches!(why, LeftOutWhy::InsideGit | LeftOutWhy::Nested)
+            {
                 state.caught_up.insert(path, (why, 0));
             }
         }
@@ -922,7 +1055,9 @@ impl RunTimeline {
                 .caught_up
                 .insert(folder.clone(), (LeftOutWhy::Nested, 0));
         }
-        state.left_out = taken.left_out;
+        if *state.left_out != taken.left_out {
+            state.left_out = Arc::new(taken.left_out);
+        }
         self.keep_missed(state);
         Ok(taken.tree)
     }
@@ -1136,6 +1271,7 @@ impl RunTimeline {
             }
         }
         if !self.lock_attributor().is_open(&call.call_id) {
+            state.fresh_windows.remove(&call.call_id);
             return Ok(None);
         }
         let tree = self.snapshot(state)?;
@@ -1175,11 +1311,35 @@ impl RunTimeline {
                         why: *why,
                         caught_up: false,
                         partial: false,
+                        more: 0,
                     });
                 }
             }
         }
         let saw_fresh = !carried.is_empty();
+        // Nothing visible changed and nothing is fresh, the same paths still
+        // hidden as at the last such step: this call is counted on it
+        // rather than recorded again (the noise an agent could make).
+        let hidden: Vec<String> = state.missed.keys().cloned().collect();
+        if window
+            .as_ref()
+            .is_some_and(|window| window.files.is_empty())
+            && !saw_fresh
+            && !hidden.is_empty()
+        {
+            if let Some((n, last_hidden)) = &state.last_empty {
+                if *last_hidden == hidden {
+                    let n = *n;
+                    *state.repeats.entry(n).or_insert(0) += 1;
+                    return Ok(Some(n));
+                }
+            }
+        }
+        let empty_partial = window
+            .as_ref()
+            .is_some_and(|window| window.files.is_empty())
+            && !saw_fresh
+            && !hidden.is_empty();
         let window = match window {
             Some(window) if !window.files.is_empty() => window,
             // Nothing visible changed, but something hidden may have: a
@@ -1228,6 +1388,9 @@ impl RunTimeline {
             },
             Some(carried),
         );
+        if empty_partial {
+            state.last_empty = Some((n, hidden));
+        }
         Ok(Some(n))
     }
 

@@ -70,6 +70,38 @@ fn survey_cap() -> usize {
     SURVEY_CAP
 }
 
+/// The walk's ignore file, given to every git of the store while it lives
+/// ([`Store::leave_out_unreadable`]); removed when it goes.
+pub(super) struct Unreadable<'a> {
+    store: &'a Store,
+    keep: bool,
+}
+
+impl Unreadable<'_> {
+    /// Leaves the file in place for the guard taken before (a second walk
+    /// rewrote it).
+    pub(super) fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for Unreadable<'_> {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        if let Some(path) = self
+            .store
+            .unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// What [`Store::after_complaint`] found.
 #[derive(Debug, Default)]
 pub(crate) struct Checked {
@@ -189,6 +221,33 @@ impl Store {
         )
     }
 
+    /// Writes the ignore file of the folders the walk found it cannot read
+    /// and gives it to every git of this store until the returned guard
+    /// goes (`Store::shadow`). A name no ignore line can hold is not
+    /// written: the add leaves it out by pathspec (`Store::add_all`).
+    pub(super) fn leave_out_unreadable(
+        &self,
+        survey: &crate::code::confined::Survey,
+    ) -> Result<Unreadable<'_>, AppError> {
+        let path = self.index_path().with_extension("walked");
+        let mut patterns = String::new();
+        for folder in &survey.unopenable {
+            if let Some(pattern) = super::exclude_pattern(folder, true) {
+                patterns.push_str(&pattern);
+                patterns.push('\n');
+            }
+        }
+        std::fs::write(&path, patterns).map_err(super::failed)?;
+        *self
+            .unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path);
+        Ok(Unreadable {
+            store: self,
+            keep: false,
+        })
+    }
+
     /// `add -A`, the folders that cannot be read left out by an ignore
     /// file (`core.excludesFile`, the store's own rules untouched). A name
     /// no ignore line can hold is not written there: git may then die on
@@ -205,25 +264,19 @@ impl Store {
         if let Some(output) = test_add_dies(&self.folder) {
             return Ok(output);
         }
-        // A folder whose name an ignore line can hold is left out by one
-        // (git then does not even open it); any other path (a folder or a
-        // large file whose name holds a control character) by an excluding
-        // pathspec, NUL-separated, literal.
-        let mut patterns = String::new();
+        // A folder whose name an ignore line can hold is left out by the
+        // walk's ignore file (`Store::leave_out_unreadable`: git then does
+        // not even open it); any other path (a folder or a large file whose
+        // name holds a control character) by an excluding pathspec,
+        // NUL-separated, literal.
         let mut specs: Vec<u8> = b".".to_vec();
         specs.push(0);
         let mut by_spec = false;
         for folder in &survey.unopenable {
-            match super::exclude_pattern(folder, true) {
-                Some(pattern) => {
-                    patterns.push_str(&pattern);
-                    patterns.push('\n');
-                }
-                None => {
-                    specs.extend_from_slice(format!(":(exclude,literal,top){folder}").as_bytes());
-                    specs.push(0);
-                    by_spec = true;
-                }
+            if super::exclude_pattern(folder, true).is_none() {
+                specs.extend_from_slice(format!(":(exclude,literal,top){folder}").as_bytes());
+                specs.push(0);
+                by_spec = true;
             }
         }
         for file in odd_files {
@@ -231,15 +284,8 @@ impl Store {
             specs.push(0);
             by_spec = true;
         }
-        let ignore = self.index_path().with_extension("unreadable");
         let mut command = self.shadow();
-        if !patterns.is_empty() {
-            std::fs::write(&ignore, &patterns).map_err(super::failed)?;
-            command
-                .arg("-c")
-                .arg(format!("core.excludesFile={}", ignore.display()));
-        }
-        let output = if by_spec {
+        if by_spec {
             command.env_remove("GIT_LITERAL_PATHSPECS").args([
                 "add",
                 "-A",
@@ -251,9 +297,7 @@ impl Store {
         } else {
             command.args(["add", "-A", "--ignore-errors", "--", "."]);
             super::run_within(&mut command, None, limit)
-        };
-        let _ = std::fs::remove_file(&ignore);
-        output
+        }
     }
 
     /// The `.git` entries the survey found that git never records: all but

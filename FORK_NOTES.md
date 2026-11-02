@@ -3437,6 +3437,31 @@ version 1 continue sur ses copies.
   `events.ts` : `uncertain`, `uncertain_because`, `left_out`.
 - Addenda de l'ADR-0124 redatés à la date réelle de leur commit.
 
+### Vingt-deuxième passe (2026-11-02, audit 21)
+
+- Fusion de `feat/code-plan` (798dab002) commitée seule (e4d1071ee),
+  addenda de l'ADR-0124 rangés par date.
+- `InsideGit` et les dépôts imbriqués comptent comme manques persistants
+  (étape partielle, incertaine s'ils apparaissent, jamais rattrapés).
+- La marche passe en premier ; son fichier d'ignore va à tout git de
+  l'instantané (`Store::shadow`) ; stderr lu jusqu'au plafond puis vidé,
+  jamais une erreur (`repo_git::run_capped`) ; un instantané qui échoue
+  devient une étape `Complained` sur `.`.
+- `Root::survey` garde des noms et rouvre depuis la racine (descripteurs =
+  profondeur) ; toute erreur inattendue coupe la marche, dite.
+- Bruit : étapes vides et partielles comptées sur une seule
+  (`RunTimeline::repeats`), raisons plafonnées à 50 (`more`), `left_out`
+  du flux CLI propre à chaque étape et envoyé une fois (`left_out_as`) ;
+  `fresh_pending` persisté avec `missed/<run>`.
+- Mesures (dossiers en `0o000`, par appel sans changement visible ;
+  avant = audit 21) :
+
+| Dossiers | Avant | Après | Raisons, avant → après |
+|---|---|---|---|
+| 2 000 | 0,55 s | 0,49 s | ~140 Ko par étape → 6,5 Ko au total |
+| 6 000 | 1,2 s | 1,47 s | ~425 Ko par étape → 6,5 Ko au total |
+| 20 000 | instantané en échec | 12,7 s (enregistré) | → 6,5 Ko au total |
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

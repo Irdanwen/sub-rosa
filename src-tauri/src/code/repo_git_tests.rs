@@ -1033,3 +1033,28 @@ fn no_program_the_repository_configures_ever_runs() {
         "the trap never fires: the test proves nothing"
     );
 }
+
+/// Git's error stream never stops it (ADR-0124, 2026-11-02): twenty
+/// thousand folders git cannot open make megabytes of warnings, read on and
+/// dropped past the ceiling, the command's output kept.
+#[cfg(unix)]
+#[test]
+fn a_large_error_stream_never_stops_the_command() {
+    let mut command = std::process::Command::new("/bin/sh");
+    // It writes past the ceiling, then lives on: a ceiling that stopped it
+    // would kill it while it waits.
+    command.args([
+        "-c",
+        "yes warning | head -c 3000000 1>&2; sleep 1; echo done",
+    ]);
+    let output = super::output_within(
+        &mut command,
+        None,
+        std::time::Duration::from_secs(30),
+        1024 * 1024,
+    )
+    .expect("the command's output");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"done\n");
+    assert!(!output.stderr.is_empty());
+}
