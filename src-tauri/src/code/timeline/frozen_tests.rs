@@ -1,5 +1,6 @@
 //! What a snapshot leaves out, frozen at the start, and what it says when it
-//! cannot record something (ADR-0124, addenda of 2026-11-05 and 2026-11-06).
+//! cannot record something (ADR-0124, addenda "frozen file by file" and "what a snapshot cannot record is
+//! said", 2026-11-01).
 
 use super::shadow::frozen::{LeftOut, LeftOutWhy, TEST_BEFORE_ADD, TEST_FILES_CAP};
 use super::shadow::Store;
@@ -419,9 +420,7 @@ fn a_call_that_catches_up_a_missed_folder_is_uncertain_for_it() {
     let step = run.steps().into_iter().find(|step| step.n == n).unwrap();
     assert!(step.files.contains(&"junk/f0".to_string()), "{step:?}");
     assert!(step.uncertain.contains(&"junk/f0".to_string()), "{step:?}");
-    // `lib.rs` is uncertain too: the folder past the cap was still missed
-    // at this call's beginning, a miss with no print is fresh at every
-    // snapshot, and its freshness waits for the next step (20th pass).
+    assert!(!step.uncertain.contains(&"lib.rs".to_string()), "{step:?}");
     assert!(
         run.reasons()[&n]
             .iter()

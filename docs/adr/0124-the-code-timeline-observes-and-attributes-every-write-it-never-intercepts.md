@@ -381,7 +381,7 @@ each audit).
     `STILL_ACTIVE`; a background process whose pid is unknown counts as
     alive for thirty minutes, not for the rest of the run.
 
-## Addendum 2026-10-25: an inventory of what git reads, and views for everything
+## Addendum 2026-10-26: an inventory of what git reads, and views for everything
 
 Seven audits found seven vectors of one family: git, run by the app outside
 the jail, trusted something in the person's repository that the agent can
@@ -627,7 +627,7 @@ When starting Code mode takes more than three seconds, the composer says
   such as a new `build/` the agent creates. Its files are in no step, are
   never rewound, and do not appear in the review.
 
-## Addendum 2026-11-02: filtered is the base commit's say, decided by content; a seed of the granted subtree
+## Addendum 2026-11-01: filtered is the base commit's say, decided by content; a seed of the granted subtree
 
 **What counts as filtered, and who decides.** Which files go through a
 filter is decided by the commit the work started from (the review's base,
@@ -703,13 +703,13 @@ returning `attributes_changed`).
   repository's objects borrowed in place under the per-command check when
   another volume forbids links (`EXDEV`).
 
-## Addendum 2026-11-03: the base is the app's capture; no security decision reads an unchecked byte the agent writes
+## Addendum 2026-11-01: the base is the app's capture; no security decision reads an unchecked byte the agent writes
 
 **The rule.** No security decision reads a byte the agent can write unless
 the app has hashed it again first. The base of every comparison is the
 app's own capture of the folder.
 
-**Why.** The addendum of 2026-11-02 promised that "what counts as filtered"
+**Why.** The addendum "filtered is the base commit's say" (2026-11-01) promised that "what counts as filtered"
 was the base commit's say. That promise was false, and it is withdrawn. The
 base commit was read from the person's object store, and git does not check
 an object against its name when it reads it. Measured with git 2.50:
@@ -781,7 +781,7 @@ never writes a byte.
 - **F6.** The BOM-normalised attributes tree of the tenth pass is gone: it
   served the list only, and the decision now reads checked blobs.
 
-## Addendum 2026-11-04: git under its own profile; what a capture leaves out is decided once
+## Addendum 2026-11-01: git under its own profile; what a capture leaves out is decided once
 
 **Git under its own Seatbelt profile.** The store's `git add`, run outside
 the jail, checks a file with `lstat` and then opens it without `O_NOFOLLOW`.
@@ -856,7 +856,7 @@ reading the agent's `.gitattributes`, arrived in git 2.42; `check-attr
 --source` arrived in 2.40. Below 2.42 the council makes no capture. The
 sitting records why (`uncaptured:` and the reason), and the verdict says so.
 
-F2 of the 2026-11-03 addendum is corrected: the council does not use
+F2 of the addendum "the base is the app's capture" (2026-11-01) is corrected: the council does not use
 `check-attr`, but it does need 2.42.
 
 **A capture that fails at the verdict** has its own kind (`capture_failed`)
@@ -871,9 +871,9 @@ front of it. No criterion can be satisfied without folder evidence.
 - over the ceiling, once no run can go, the oldest sitting goes;
 - the frozen list of a pruned run goes with its steps.
 
-## Addendum 2026-11-05: frozen file by file; the app's git reads no global configuration of the person
+## Addendum 2026-11-01: frozen file by file; the app's git reads no global configuration of the person
 
-An independent audit of the 2026-11-04 addendum found three ways around it,
+An independent audit of the addendum "git under its own profile" (2026-11-01) found three ways around it,
 and four weak points. Each is closed at its cause.
 
 **What is left out is frozen file by file.** `git ls-files --directory`
@@ -941,9 +941,9 @@ ignore everywhere (`.env`, `.idea/`) entered the store. Now:
   nor by the ceiling. The exception is a sitting abandoned for 90 days
   (`maintain::COUNCIL_ABANDONED`), whose capture goes.
 
-## Addendum 2026-11-06: what a snapshot cannot record is said, never dropped
+## Addendum 2026-11-01: what a snapshot cannot record is said, never dropped
 
-The audit of the 2026-11-05 addendum found one cause behind four defects:
+The audit of the addendum "frozen file by file" (2026-11-01) found one cause behind four defects:
 `add_newly_ignored` failed open. What it could not record, it dropped
 without a word. Each defect is now closed at that cause.
 
@@ -998,13 +998,13 @@ attributes the evidence's own markup carries are still escaped.
   (`global_config_unread`), not only the council. In what a model reads, the
   home folder is written `~`.
 - **Windows** has no `st_ctime` that the app reads (`Found::status_changed`
-  is `None` there). The 2026-11-05 guarantee therefore does not hold on
+  is `None` there). The change-time guarantee of the addendum "frozen file by file" therefore does not hold on
   Windows: a same-size rewrite with its modification time put back goes
   unnoticed there.
 
-## Addendum 2026-11-07: an unreadable file, a late catch-up and an uncommitted repository are said
+## Addendum 2026-11-01: an unreadable file, a late catch-up and an uncommitted repository are said
 
-The audit of the 2026-11-06 addendum found three more silences.
+The audit of the addendum "what a snapshot cannot record is said" (2026-11-01) found three more silences.
 
 **A file git cannot read is named, even a tracked one.** The agent may
 change a tracked file and then make it unreadable (`chmod 000`), which its
@@ -1051,7 +1051,7 @@ read. The council keeps its walk through descriptors.
 - **The review panel** says how many entries it did not list beyond the
   first 50.
 
-## Addendum 2026-11-08: no name is ever taken from git's error text
+## Addendum 2026-11-01: no name is ever taken from git's error text
 
 **The rule.** The app never takes a file name from what git prints on its
 error stream. A name is the agent's to choose, and it can be made to read
@@ -1065,7 +1065,7 @@ makes the step uncertain at the least. It never tells WHAT. The app reads
 WHAT from the store's own state, in NUL-separated output, and checks every
 claim on the disk (`Store::after_complaint`, `shadow_checked.rs`).
 
-**This corrects two promises of the 2026-11-07 addendum.**
+**This corrects two promises of the addendum "an unreadable file, a late catch-up and an uncommitted repository are said" (2026-11-01).**
 
 1. *"`unable to index file 'X'` becomes a `NotAdded` entry for `X`."* That
    name came from the error text. After an add that complained, the
@@ -1113,7 +1113,7 @@ The same audit found two more defects, both fixed.
   the snapshot says so (`LeftOutWhy::Complained`).
 - **`CodeTimeline`** is camelCase throughout (`Uncertainty.caughtUp`).
 
-## Addendum 2026-11-09: a complaint is accounted for whole; what the timeline does not watch
+## Addendum 2026-11-01: a complaint is accounted for whole; what the timeline does not watch
 
 **A folder that can be listed but not gone through.** The audit set a
 folder to `0o600`, so its names can be read but none of them stat'ed, and
@@ -1170,7 +1170,7 @@ next to the working-folder note of
 includes its repository's `.git`, and what is written there outlives a
 rewind.
 
-## Addendum 2026-11-10: a `.git` folder that is no repository is named; a lasting miss stays quiet
+## Addendum 2026-11-02: a `.git` folder that is no repository is named; a lasting miss stays quiet
 
 - **A `.git` folder that is no repository.** Git records nothing under a
   `.git` entry, whatever its case, wherever it sits. It does so even when
@@ -1183,7 +1183,7 @@ rewind.
   `.git` entries are not named: the person's own (when the folder is the
   top of their repository) and those of known nested repositories. Each
   `InsideGit` entry is reported by the step, the review, the council and a
-  rewind (`not_seen`). This narrows the 2026-11-09 note on writes under
+  rewind (`not_seen`). This narrows the note on writes under
   `.git` without contradicting it: the content is still neither observed
   nor undone, but the folder is now said.
 - **Named folders leave the listings.** Once a folder that cannot be read
@@ -1196,13 +1196,13 @@ rewind.
 - **Only a new miss makes a step uncertain.** A path missed at this
   snapshot and already missed at the one before (a folder unreadable for
   hours) no longer makes every step uncertain. What it hides is recorded
-  late when it becomes readable, and is uncertain then (the 2026-11-07
-  catch-up). A miss that is new since the last snapshot still makes its
+  late when it becomes readable, and is uncertain then (the catch-up of the addendum "an unreadable file, a late
+  catch-up and an uncommitted repository are said"). A miss that is new since the last snapshot still makes its
   step uncertain.
 
-## Addendum 2026-11-11: a miss is new when what it hides changes; no name writes an ignore pattern
+## Addendum 2026-11-02: a miss is new when what it hides changes; no name writes an ignore pattern
 
-A security review of the 2026-11-10 addendum found three defects.
+A security review of the addendum "a `.git` folder that is no repository is named" (2026-11-02) found three defects.
 
 1. **"New" was decided by path alone.** A folder that stays unreadable
    while the agent writes under it (a folder in `0o300` lets an existing
@@ -1213,7 +1213,8 @@ A security review of the 2026-11-10 addendum found three defects.
    holds under it, each read without following a link or opening
    anything. A change to any of them makes the miss new again.
    - **A folder in `0o000` or `0o600`.** Superseded by the addendum of
-     2026-11-12: see there for what remains true.
+     "rules at the cause for what a snapshot misses" (2026-11-02): see
+     there for what remains true.
    - **A miss whose content cannot be told.** That covers a folder past the
      cap and an unexplained `Complained`, which stay new at every snapshot
      where they persist.
@@ -1238,11 +1239,13 @@ A security review of the 2026-11-10 addendum found three defects.
    copy of the index). For the walk of untracked files, git still opens an
    excluded folder and warns about one it cannot read. That would bring
    back a `Complained` at every step for a folder that stays unreadable
-   (2026-11-10), so the ignore files stay for expressible names.
+   (addendum "a `.git` folder that is no repository is named"), so the
+   ignore files stay for expressible names.
 
-## Addendum 2026-11-12: rules at the cause for what a snapshot misses
+## Addendum 2026-11-02: rules at the cause for what a snapshot misses
 
-An independent audit of the 2026-11-11 addendum rated it 3.5/10. Its
+An independent audit of the addendum "a miss is new when what it hides
+changes" (2026-11-02) rated it 3.5/10. Its
 claim that "nothing can be written in [a folder in `0o000` or `0o600`]
 without a `chmod`" was false. Writing in such a folder can go through:
 
@@ -1280,7 +1283,8 @@ The rules are now these.
 3. **Git no longer dies on a folder it cannot go through.** Before the
    add, one confined walk (`confined::Root::survey`) finds the folders the
    app cannot open, list or go through. It also finds every `.git` entry
-   (the 2026-11-10 search, now in the same walk) and reads names with the
+   (the search of the addendum "a `.git` folder that is no repository is
+   named", now in the same walk) and reads names with the
    kinds `readdir` gives, without a stat per entry. The add leaves those
    folders out by an ignore file (`core.excludesFile`). If git still dies
    (exit 128), the folders are found again and the add is retried. If it
@@ -1300,3 +1304,63 @@ The previous addendum also gave a wrong reason, now corrected. A name no
 ignore line can hold leaves the complaint unexplained because
 `complains_beyond` refuses the same name and answers that something is
 unexplained. It is not because git warns about the folder.
+
+## Addendum 2026-11-02: a hidden folder makes a step partial, never sure; git dying is proven
+
+A security review of the addendum "rules at the cause for what a snapshot
+misses" found that a hidden folder cannot have a sound print. Suppose a
+file is hard-linked out of the folder before its mode changes, into a temp
+folder the jail may write. A later call rewrites it through the link, with
+no live process and no open descriptor, and the folder's own stat does not
+move. Measured: `a_change_under_a_folder_that_stays_unreadable_makes_its_step_uncertain`
+writes through such a link. `Store::miss_print` is removed, and with it the
+rule that a live background process voids every print.
+
+**Uncertain and partial are now two marks.**
+
+- **Uncertain** (`Step::uncertain`) concerns the files a step shows: the
+  step may not have made them. A miss that is new since the last snapshot
+  makes uncertain every file of the calls open at that moment, as before.
+  Their reasons are kept per open window (`State::fresh_windows`), so
+  each window's step is uncertain and says why, even when another
+  window's step has already said it.
+- **Partial** (`Uncertainty::partial`, in the step's reasons) concerns what
+  the step does not show. While a miss persists (a folder that cannot be
+  read, a `.git` entry, a complaint git made that nothing explains), no
+  step is sure: every step names what stayed hidden through it. A call
+  that changes nothing visible still gets a step with no file, partial,
+  that says so. Being partial does not make the step's visible files
+  uncertain: they were seen and captured.
+- **Rewind.** A rewind restores a partial step's visible files like any
+  other, and leaves the hidden paths as they are. It names them in
+  `not_seen`, as before. Once a hidden path is readable again, what it
+  held is recorded late (caught up), uncertain, never the person's.
+
+**The add leaves out by pathspec what no ignore line can hold.** A folder
+that cannot be gone through, or a large file, may have a name with a
+control character, which no gitignore line can hold. The add leaves such a
+path out by a literal excluding pathspec (`:(exclude,literal,top)`, passed
+NUL-separated through `--pathspec-from-file`). The listings after a
+complaint and the check that runs the add again do the same. A large file
+with such a name is therefore never hashed, and it is named `Large`.
+
+**Git dying is proven with an injected fault.** A seam exists in tests
+only: `TEST_ADD_DIES`, compiled out of every other build. It makes the
+add exit with 128 without writing anything, once or every time. Three
+behaviours are proven:
+
+- a single death is retried with the folders found again, and the step is
+  recorded;
+- repeated deaths give a step that says `Complained` on the folder, with
+  nothing recorded;
+- once git works again, what it missed is recorded late, uncertain, never
+  the person's.
+
+The same seam covers the path where a folder's name can only be left out
+by pathspec.
+
+**The CLI stream carries it all.** Each `step.recorded` line carries
+`uncertain`, `uncertain_because` (with `partial` when it applies) and the
+snapshot's `left_out`. A step with no file is emitted like any other. A
+test of `flush` checks it, and the shared contract fixture gained one case
+(append only). The app's panel waits for the rail (C2.3).

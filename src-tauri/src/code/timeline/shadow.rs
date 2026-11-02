@@ -460,16 +460,6 @@ impl Store {
         stdout_of(self.git_output_inner(args, configure, limit)?)
     }
 
-    /// Runs shadow git and returns its output whatever its exit, retrying
-    /// while another process holds the index.
-    pub(super) fn git_output_within(
-        &self,
-        args: &[&str],
-        limit: Duration,
-    ) -> Result<Output, AppError> {
-        self.git_output_inner(args, |_| {}, limit)
-    }
-
     fn git_output_inner(
         &self,
         args: &[&str],
@@ -678,7 +668,10 @@ impl Store {
 
     /// Untracked files over the threshold, found since the last snapshot,
     /// join the exclusions before `add` could hash them.
-    fn exclude_new_large(&self, limit: Duration) -> Result<(), AppError> {
+    /// Returns the large files whose name holds a control character: no
+    /// ignore line can hold such a name, so the add leaves them out by an
+    /// excluding pathspec instead (`Store::add_all`), never hashing them.
+    fn exclude_new_large(&self, limit: Duration) -> Result<Vec<String>, AppError> {
         let others = self.git_within(
             &["ls-files", "-z", "--others", "--exclude-standard"],
             |_| {},
@@ -686,17 +679,19 @@ impl Store {
         )?;
         let mut large = self.large_files();
         let mut found = false;
+        let mut odd = Vec::new();
         for name in split_nul(&others) {
             let Ok(metadata) = std::fs::symlink_metadata(self.folder.join(name)) else {
                 continue;
             };
-            // A name with a control character is refused: no ignore line
-            // can hold it (the file is then hashed like any other).
-            if metadata.is_file()
-                && metadata.len() > MAX_UNTRACKED_BYTES
-                && !name.chars().any(char::is_control)
-                && large.insert(name.to_string())
-            {
+            if !metadata.is_file() || metadata.len() <= MAX_UNTRACKED_BYTES {
+                continue;
+            }
+            // A name with a control character is never kept in the list
+            // (no ignore line can hold it): left out of the add by pathspec.
+            if name.chars().any(char::is_control) {
+                odd.push(name.to_string());
+            } else if large.insert(name.to_string()) {
                 found = true;
             }
         }
@@ -704,7 +699,7 @@ impl Store {
             write_list(&self.dir.join(LARGE_FILE), &large)?;
             self.write_excludes()?;
         }
-        Ok(())
+        Ok(odd)
     }
 
     /// The folder's current state, as a tree.
@@ -766,7 +761,7 @@ impl Store {
         let mut nested = self.find_nested()?;
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
-        self.exclude_new_large(limit).map_err(first_too_long)?;
+        let odd_large = self.exclude_new_large(limit).map_err(first_too_long)?;
         // Before the add, one walk of the folder (`Store::survey`): the
         // folders that cannot be read are left out of the add by an ignore
         // file (git, unable to stat what is in a folder it can list but not
@@ -785,12 +780,12 @@ impl Store {
         // The index as it was: a hard link keeps it, since git replaces the
         // index by a rename rather than writing it in place.
         let _ = std::fs::hard_link(self.index_path(), &before);
-        let mut added = self.add_all(&survey, limit);
+        let mut added = self.add_all(&survey, &odd_large, limit);
         // Git died (exit 128: nothing written): once more, with the folders
         // found again.
         if matches!(&added, Ok(output) if output.status.code() == Some(128)) {
             survey = self.survey(&nested, frozen, deadline);
-            added = self.add_all(&survey, limit);
+            added = self.add_all(&survey, &odd_large, limit);
         }
         let mut left_out = Vec::new();
         let (complained, died) = match added {
@@ -811,7 +806,8 @@ impl Store {
             });
         }
         if complained {
-            let checked = self.after_complaint(&before, frozen, &nested, &survey.unopenable);
+            let checked =
+                self.after_complaint(&before, frozen, &nested, &survey.unopenable, &odd_large);
             let _ = std::fs::remove_file(&before);
             let checked = checked?;
             nested.extend(checked.nested);
@@ -824,6 +820,12 @@ impl Store {
                     why: frozen::LeftOutWhy::NotAdded,
                 });
             }
+        }
+        for name in &odd_large {
+            left_out.push(frozen::LeftOut {
+                path: name.clone(),
+                why: frozen::LeftOutWhy::Large,
+            });
         }
         if survey.cut {
             left_out.push(frozen::LeftOut {

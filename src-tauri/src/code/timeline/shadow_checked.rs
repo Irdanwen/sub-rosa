@@ -1,6 +1,6 @@
 //! What a snapshot did not record when git complained, read from the
 //! store's own state and from the disk, never from git's words (ADR-0124,
-//! addendum of 2026-11-08).
+//! addendum "no name is ever taken from git's error text", 2026-11-01).
 //!
 //! A file name can be made to read like any complaint git prints (a folder
 //! named `x'` then a newline then `error: 'src`, a file whose name carries
@@ -32,6 +32,34 @@ thread_local! {
     /// (a cause none of them sees).
     pub(crate) static TEST_UNNAMED: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// How many `add`s of a folder git dies on (exit 128, nothing written), for
+/// a test: `u32::MAX` for every one. Keyed by folder, since a snapshot runs
+/// on whatever thread the caller uses.
+#[cfg(test)]
+pub(crate) static TEST_ADD_DIES: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, u32>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(test)]
+fn test_add_dies(folder: &Path) -> Option<std::process::Output> {
+    use std::os::unix::process::ExitStatusExt as _;
+    let mut dies = TEST_ADD_DIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let left = dies.get_mut(folder)?;
+    if *left == 0 {
+        return None;
+    }
+    if *left != u32::MAX {
+        *left -= 1;
+    }
+    Some(std::process::Output {
+        status: std::process::ExitStatus::from_raw(128 << 8),
+        stdout: Vec::new(),
+        stderr: b"fatal: injected by a test\n".to_vec(),
+    })
 }
 
 fn survey_cap() -> usize {
@@ -132,52 +160,6 @@ impl Store {
             .is_some_and(|kind| kind != Kind::Missing)
     }
 
-    /// What a missed path looks like from outside, to tell whether it
-    /// changed while it stayed missed, or `None` when that cannot be told
-    /// (the miss is then new at every snapshot). Only a folder that cannot
-    /// be gone through (no search permission for the app: `0o000`,
-    /// `0o600`) has a print: its own stat (size, times, inode, mode). No
-    /// name in it can be looked up, so nothing in it can be listed; writing
-    /// in it takes a descriptor opened before, a hard link made before, a
-    /// mapping, or a `chmod`, which moves the folder's change time. Those
-    /// held from before are a background process's: while one the run
-    /// follows is alive, every miss is new (`RunTimeline::snapshot`). A
-    /// folder that can be gone through but not listed (`0o300`), a file,
-    /// a folder past the cap, an unexplained complaint: no print.
-    pub(crate) fn miss_print(&self, left: &LeftOut) -> Option<String> {
-        if left.why != LeftOutWhy::NotAdded || left.path.chars().any(char::is_control) {
-            return None;
-        }
-        let path = self.folder.join(&left.path);
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.is_dir() {
-            return None;
-        }
-        match std::fs::symlink_metadata(path.join(".")) {
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
-            _ => return None,
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            Some(format!(
-                "{} {} {} {} {} {} {}",
-                meta.size(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ctime(),
-                meta.ctime_nsec(),
-                meta.ino(),
-                meta.mode()
-            ))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = meta;
-            None
-        }
-    }
-
     /// One walk of the folder before an add ([`Root::survey`]): the folders
     /// that cannot be read and the `.git` entries, the rebuilt folders, the
     /// nested repositories and what was left out at the start not gone
@@ -214,25 +196,62 @@ impl Store {
     pub(super) fn add_all(
         &self,
         survey: &crate::code::confined::Survey,
+        odd_files: &[String],
         limit: std::time::Duration,
     ) -> Result<std::process::Output, AppError> {
-        let ignore = self.index_path().with_extension("unreadable");
+        // A fault a test injects: git dying (128) without writing anything.
+        // Compiled out of every build but the tests.
+        #[cfg(test)]
+        if let Some(output) = test_add_dies(&self.folder) {
+            return Ok(output);
+        }
+        // A folder whose name an ignore line can hold is left out by one
+        // (git then does not even open it); any other path (a folder or a
+        // large file whose name holds a control character) by an excluding
+        // pathspec, NUL-separated, literal.
         let mut patterns = String::new();
+        let mut specs: Vec<u8> = b".".to_vec();
+        specs.push(0);
+        let mut by_spec = false;
         for folder in &survey.unopenable {
-            if let Some(pattern) = super::exclude_pattern(folder, true) {
-                patterns.push_str(&pattern);
-                patterns.push('\n');
+            match super::exclude_pattern(folder, true) {
+                Some(pattern) => {
+                    patterns.push_str(&pattern);
+                    patterns.push('\n');
+                }
+                None => {
+                    specs.extend_from_slice(format!(":(exclude,literal,top){folder}").as_bytes());
+                    specs.push(0);
+                    by_spec = true;
+                }
             }
         }
-        if patterns.is_empty() {
-            return self.git_output_within(&["add", "-A", "--ignore-errors", "--", "."], limit);
+        for file in odd_files {
+            specs.extend_from_slice(format!(":(exclude,literal,top){file}").as_bytes());
+            specs.push(0);
+            by_spec = true;
         }
-        std::fs::write(&ignore, patterns).map_err(super::failed)?;
-        let setting = format!("core.excludesFile={}", ignore.display());
-        let output = self.git_output_within(
-            &["-c", &setting, "add", "-A", "--ignore-errors", "--", "."],
-            limit,
-        );
+        let ignore = self.index_path().with_extension("unreadable");
+        let mut command = self.shadow();
+        if !patterns.is_empty() {
+            std::fs::write(&ignore, &patterns).map_err(super::failed)?;
+            command
+                .arg("-c")
+                .arg(format!("core.excludesFile={}", ignore.display()));
+        }
+        let output = if by_spec {
+            command.env_remove("GIT_LITERAL_PATHSPECS").args([
+                "add",
+                "-A",
+                "--ignore-errors",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]);
+            super::run_within(&mut command, Some(&specs), limit)
+        } else {
+            command.args(["add", "-A", "--ignore-errors", "--", "."]);
+            super::run_within(&mut command, None, limit)
+        };
         let _ = std::fs::remove_file(&ignore);
         output
     }
@@ -309,6 +328,7 @@ impl Store {
         frozen: Option<&Frozen>,
         nested: &BTreeSet<String>,
         unopenable: &[String],
+        odd_files: &[String],
     ) -> Result<Checked, AppError> {
         let _ = frozen;
         let unopenable: Vec<String> = unopenable.to_vec();
@@ -342,23 +362,25 @@ impl Store {
         // new, and a word from git still means something unexplained.
         let named_folders = self.index_path().with_extension("named");
         let mut patterns = String::new();
+        // A name no gitignore line can hold (a control character) is left
+        // out by an excluding pathspec instead, NUL-free on the command
+        // line (one argument per name), literal.
+        let mut by_spec: Vec<String> = Vec::new();
         for folder in &unopenable {
-            // A name no gitignore line can hold (a control character) is
-            // not written there, and the complaint stays unexplained (the
-            // check that runs the add again, `complains_beyond`, refuses
-            // the same name and says so too).
             match super::exclude_pattern(folder, true) {
                 Some(pattern) => {
                     patterns.push_str(&pattern);
                     patterns.push('\n');
                 }
-                None => unexplained = true,
+                None => by_spec.push(folder.clone()),
             }
         }
         std::fs::write(&named_folders, patterns).map_err(super::failed)?;
         let checked_result = self.after_complaint_listed(
             nested,
             &unopenable,
+            &by_spec,
+            odd_files,
             &named_folders,
             &mut unexplained,
             &mut checked,
@@ -370,10 +392,13 @@ impl Store {
 
     /// The listings of [`Store::after_complaint`], the named folders left
     /// out (`named_folders`, an ignore file).
+    #[allow(clippy::too_many_arguments)]
     fn after_complaint_listed(
         &self,
         nested: &BTreeSet<String>,
         unopenable: &[String],
+        by_spec: &[String],
+        odd_files: &[String],
         named_folders: &Path,
         unexplained: &mut bool,
         checked: &mut Checked,
@@ -396,6 +421,11 @@ impl Store {
             "--exclude-standard".into(),
         ];
         others.push(format!("--exclude-from={}", named_folders.display()));
+        others.push("--".into());
+        others.push(".".into());
+        for path in by_spec.iter().chain(odd_files) {
+            others.push(format!(":(exclude,literal,top){path}"));
+        }
         for folder in unopenable {
             checked.left_out.push(LeftOut {
                 path: folder.clone(),
@@ -414,7 +444,7 @@ impl Store {
             }
         }
         let others: Vec<&str> = others.iter().map(String::as_str).collect();
-        let left = self.listing(&others, unexplained)?;
+        let left = self.listing_in(&others, unexplained, true)?;
         for raw in nul_entries(&left) {
             let bare = shown(raw.strip_suffix(b"/").unwrap_or(raw));
             // A test stands for a cause no listing names.
@@ -422,7 +452,7 @@ impl Store {
             if TEST_UNNAMED.with(|unnamed| unnamed.borrow().as_deref() == Some(bare.as_str())) {
                 continue;
             }
-            if under_unopenable(&bare) || nested.contains(&bare) {
+            if under_unopenable(&bare) || nested.contains(&bare) || odd_files.contains(&bare) {
                 continue;
             }
             if raw.ends_with(b"/") && self.holds_git(&bare) {
@@ -446,7 +476,7 @@ impl Store {
         // runs again, on a copy of the index, with everything named left
         // out; any word from git then is something nothing named explains.
         if !*unexplained {
-            *unexplained = self.complains_beyond(checked, unopenable)?;
+            *unexplained = self.complains_beyond(checked, unopenable, odd_files)?;
         }
         if *unexplained {
             checked.left_out.push(LeftOut {
@@ -459,6 +489,7 @@ impl Store {
 
     /// Runs `args` (a listing) and returns its output; any word on git's
     /// error stream sets `unexplained` (its content is never read).
+    #[cfg(test)]
     pub(crate) fn listing(
         &self,
         args: &[&str],
@@ -497,6 +528,7 @@ impl Store {
         &self,
         checked: &Checked,
         unopenable: &[String],
+        odd_files: &[String],
     ) -> Result<bool, AppError> {
         let scratch = self.index_path().with_extension("check");
         let _ = std::fs::remove_file(&scratch);
@@ -516,11 +548,16 @@ impl Store {
             .map(String::as_str)
             .chain(checked.nested.iter().map(String::as_str))
             .collect();
-        for left in &checked.left_out {
-            if left.why == LeftOutWhy::Complained || folders.contains(&left.path.as_str()) {
-                continue;
-            }
-            specs.extend_from_slice(format!(":(exclude,literal,top){}", left.path).as_bytes());
+        let files = checked
+            .left_out
+            .iter()
+            .filter(|left| {
+                left.why != LeftOutWhy::Complained && !folders.contains(&left.path.as_str())
+            })
+            .map(|left| left.path.as_str())
+            .chain(odd_files.iter().map(String::as_str));
+        for path in files {
+            specs.extend_from_slice(format!(":(exclude,literal,top){path}").as_bytes());
             specs.push(0);
         }
         let ignore = self.index_path().with_extension("check-ignore");
@@ -531,10 +568,10 @@ impl Store {
                     patterns.push_str(&pattern);
                     patterns.push('\n');
                 }
-                // Not expressible: the complaint is not accounted for.
+                // Not expressible as an ignore line: an excluding pathspec.
                 None => {
-                    let _ = std::fs::remove_file(&scratch);
-                    return Ok(true);
+                    specs.extend_from_slice(format!(":(exclude,literal,top){folder}").as_bytes());
+                    specs.push(0);
                 }
             }
         }

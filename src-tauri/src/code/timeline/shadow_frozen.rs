@@ -1,5 +1,5 @@
-//! What a capture leaves out, decided once and frozen (ADR-0124, addendum of
-//! 2026-11-04).
+//! What a capture leaves out, decided once and frozen (ADR-0124, addendum
+//! "git under its own profile", 2026-11-01).
 //!
 //! A snapshot leaves out what the repository ignores. Those rules are files
 //! the agent writes: a `.gitignore` in any folder (one saying `*` hides its
@@ -18,7 +18,7 @@
 //! the folder: under `core.precomposeunicode` git names a file in NFC, as
 //! the index holds it, where a walk on macOS returns the bytes the file was
 //! made with (NFD, often), which no pathspec would then match (ADR-0124,
-//! addendum of 2026-11-06). And nothing is ever dropped in silence: what a
+//! addendum "what a snapshot cannot record is said", 2026-11-01). And nothing is ever dropped in silence: what a
 //! snapshot cannot record is returned as [`LeftOut`], and said.
 
 use std::collections::BTreeSet;

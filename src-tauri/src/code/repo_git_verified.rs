@@ -1,5 +1,5 @@
 //! Reading a file of a commit when a decision depends on it (ADR-0124,
-//! addendum of 2026-11-03): git does not check an object against its name
+//! addendum "the base is the app's capture", 2026-11-01): git does not check an object against its name
 //! when it reads one, and the person's object store is the agent's to write
 //! (a loose object rewritten in place reads as the original). So every
 //! object on the way, the commit, each tree down to the file, and the blob,

@@ -47,6 +47,10 @@ pub struct StepUncertainty {
     pub path: String,
     pub why: String,
     pub caught_up: bool,
+    /// The step is partial (this path stayed hidden through it), not
+    /// uncertain: the files it shows were seen and stay restorable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// What can happen in a run.
@@ -687,6 +691,35 @@ pub(crate) mod tests {
                 cost_usd: Some(2.01),
                 cost_incomplete: true,
                 turns: 1,
+            },
+            // Added with the timeline's 20th pass: a step whose snapshot
+            // could not record everything, and why.
+            CodeEvent::StepRecorded {
+                step_id: "step-4".into(),
+                call_id: Some("call-3".into()),
+                files: vec!["lib.rs".into()],
+                attribution: Some("tool".into()),
+                uncertain: vec!["lib.rs".into()],
+                uncertain_because: vec![
+                    StepUncertainty {
+                        path: ".".into(),
+                        why: "complained".into(),
+                        caught_up: false,
+                        partial: false,
+                    },
+                    StepUncertainty {
+                        path: "box".into(),
+                        why: "not_added".into(),
+                        caught_up: false,
+                        partial: true,
+                    },
+                ],
+                left_out: vec![StepUncertainty {
+                    path: "box".into(),
+                    why: "not_added".into(),
+                    caught_up: false,
+                    partial: false,
+                }],
             },
         ]
     }

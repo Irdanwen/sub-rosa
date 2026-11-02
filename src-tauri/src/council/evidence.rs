@@ -5,7 +5,7 @@
 //! in the working folder, gathered here, and every seat is told to quote from
 //! it.
 //!
-//! **The base is the app's own capture** (ADR-0124, addendum of 2026-11-03).
+//! **The base is the app's own capture** (ADR-0124, addendum "the base is the app's capture", 2026-11-01).
 //! When the agent takes the mandate, the app records the folder in its shadow
 //! store (`code::timeline::Store`: a walk of the folder's raw bytes, outside
 //! every root of the jail), pinned for this sitting. The verdict records the

@@ -179,6 +179,7 @@ impl CliTimeline {
                 path: left.path,
                 why: why_of(left.why),
                 caught_up: false,
+                partial: false,
             })
             .collect();
         for mut step in self.run.drain() {
@@ -210,6 +211,7 @@ impl CliTimeline {
                                     path: reason.path.clone(),
                                     why: why_of(reason.why),
                                     caught_up: reason.caught_up,
+                                    partial: reason.partial,
                                 })
                                 .collect()
                         })
@@ -426,5 +428,105 @@ mod tests {
             !timeline::lock::held_here(store.dir()),
             "the lock went with the failed start"
         );
+    }
+
+    /// A call whose snapshot git could not take (git dying, injected) still
+    /// sends a `step.recorded` line with no file, saying why and what was
+    /// not recorded; the next one, once git works, says which files are
+    /// uncertain. Every line reads back as a `CodeEventLine`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_step_with_no_file_reaches_the_stream_with_its_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let mut attached = attach(&data, &state, &folder, 0.0).await.unwrap();
+        let begin = |id: &str| timeline::CallBegin {
+            call_id: id.to_string(),
+            tool_name: "terminal".to_string(),
+            session_id: "s".to_string(),
+            ..timeline::CallBegin::default()
+        };
+        let end = |id: &str| timeline::CallEnd {
+            call_id: id.to_string(),
+            tool_name: None,
+            background: None,
+        };
+        let dies = |times: u32| {
+            crate::code::timeline::shadow::checked::TEST_ADD_DIES
+                .lock()
+                .unwrap()
+                .insert(folder.clone(), times);
+        };
+        attached.run.begin(begin("c1")).unwrap();
+        std::fs::write(folder.join("a.txt"), "changed\n").unwrap();
+        dies(u32::MAX);
+        let ended = attached.run.end(end("c1"));
+        dies(0);
+        ended.unwrap().expect("a step with no file");
+        let first = attached.flush(0.0).await;
+        attached.run.begin(begin("c2")).unwrap();
+        std::fs::write(folder.join("b.txt"), "b\n").unwrap();
+        attached.run.end(end("c2")).unwrap().expect("a step");
+        let second = attached.flush(0.0).await;
+        let lines: Vec<serde_json::Value> = first
+            .iter()
+            .chain(second.iter())
+            .enumerate()
+            .map(|(seq, event)| {
+                let line = crate::code::event::CodeEventLine {
+                    schema: crate::code::event::CODE_EVENT_SCHEMA_VERSION,
+                    run_id: state.run_id.clone(),
+                    seq: seq as u64 + 1,
+                    at: "2026-11-02T00:00:00.000Z".into(),
+                    event: event.clone(),
+                };
+                let text = serde_json::to_string(&line).unwrap();
+                let back: crate::code::event::CodeEventLine = serde_json::from_str(&text).unwrap();
+                assert_eq!(back, line);
+                serde_json::from_str(&text).unwrap()
+            })
+            .collect();
+        let empty = lines
+            .iter()
+            .find(|line| line["type"] == "step.recorded" && line["files"] == serde_json::json!([]))
+            .expect("the step with no file is in the stream");
+        assert!(
+            empty["uncertain_because"]
+                .as_array()
+                .is_some_and(|why| why.iter().any(|item| item["why"] == "complained")),
+            "{empty}"
+        );
+        assert!(
+            empty["left_out"]
+                .as_array()
+                .is_some_and(|left| left.iter().any(|item| item["path"] == ".")),
+            "{empty}"
+        );
+        let late = lines
+            .iter()
+            .find(|line| {
+                line["type"] == "step.recorded"
+                    && line["files"]
+                        .as_array()
+                        .is_some_and(|files| files.iter().any(|file| file == "a.txt"))
+            })
+            .expect("the late change is in the stream");
+        assert!(
+            late["uncertain"]
+                .as_array()
+                .is_some_and(|files| files.iter().any(|file| file == "a.txt")),
+            "{late}"
+        );
+        attached.finish("completed", 0.0).await;
     }
 }

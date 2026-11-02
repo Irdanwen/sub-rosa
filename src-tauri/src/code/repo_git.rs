@@ -1,5 +1,5 @@
 //! Git on the person's repository, read only and never running what the
-//! repository configures (ADR-0124, addenda of 2026-10-24 and 2026-10-25).
+//! repository configures (ADR-0124, addenda of 2026-10-24 and 2026-10-26).
 //!
 //! The working folder is writable by the agent, its `.git` included: the
 //! configuration (which names programs git starts and can move the working

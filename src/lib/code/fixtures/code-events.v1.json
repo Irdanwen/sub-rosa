@@ -304,6 +304,38 @@
       "status": "budget_exceeded",
       "turns": 1,
       "type": "run.finished"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "attribution": "tool",
+      "call_id": "call-3",
+      "files": ["lib.rs"],
+      "left_out": [
+        {
+          "caught_up": false,
+          "path": "box",
+          "why": "not_added"
+        }
+      ],
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 25,
+      "step_id": "step-4",
+      "type": "step.recorded",
+      "uncertain": ["lib.rs"],
+      "uncertain_because": [
+        {
+          "caught_up": false,
+          "path": ".",
+          "why": "complained"
+        },
+        {
+          "caught_up": false,
+          "partial": true,
+          "path": "box",
+          "why": "not_added"
+        }
+      ]
     }
   ],
   "schema": 1,

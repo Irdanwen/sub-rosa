@@ -1,5 +1,5 @@
 //! What a snapshot did not record when git complained, never read from what
-//! git said (ADR-0124, addendum of 2026-11-08; audit16 t16, t16b, t16c).
+//! git said (ADR-0124, addendum "no name is ever taken from git's error text", 2026-11-01; audit16 t16, t16b, t16c).
 
 #![cfg(unix)]
 
@@ -10,6 +10,19 @@ use super::shadow::frozen::{LeftOut, LeftOutWhy};
 use super::shadow::Store;
 use super::tests::{begin_call, bench, end_call, git, write, Bench};
 use super::{Attribution, RunTimeline};
+
+/// Whether a step is "sure": no file uncertain and no reason given (a
+/// step that names a hidden path is partial, never sure).
+fn sure(run: &RunTimeline, step: &super::Step) -> bool {
+    step.uncertain.is_empty() && run.reasons().get(&step.n).is_none_or(Vec::is_empty)
+}
+
+/// Whether the step is partial for `path`: it stayed hidden through it.
+fn partial_for(run: &RunTimeline, step: &super::Step, path: &str) -> bool {
+    run.reasons()
+        .get(&step.n)
+        .is_some_and(|reasons| reasons.iter().any(|why| why.partial && why.path == path))
+}
 
 /// A repository whose `.gitignore` ignores `*.log`, with `src/a.rs`,
 /// committed.
@@ -254,6 +267,7 @@ fn the_reasons_are_camel_case() {
         path: "a".to_string(),
         why: LeftOutWhy::OverCap,
         caught_up: true,
+        partial: false,
     })
     .unwrap();
     assert_eq!(value["caughtUp"], serde_json::json!(true));
@@ -383,9 +397,9 @@ fn naming_part_of_a_complaint_does_not_account_for_the_rest() {
             .collect(),
         nested: std::collections::BTreeSet::new(),
     };
-    assert!(store.complains_beyond(&named(&["z.rs"]), &[]).unwrap());
+    assert!(store.complains_beyond(&named(&["z.rs"]), &[], &[]).unwrap());
     assert!(!store
-        .complains_beyond(&named(&["z.rs", "y.rs"]), &[])
+        .complains_beyond(&named(&["z.rs", "y.rs"]), &[], &[])
         .unwrap());
 }
 
@@ -577,15 +591,19 @@ fn a_folder_unreadable_for_long_adds_no_lasting_complaint() {
         let step = run.steps().into_iter().find(|step| step.n == n).unwrap();
         assert_eq!(step.attribution, Attribution::Tool, "{step:?}");
         assert!(step.uncertain.is_empty(), "round {round}: {step:?}");
+        assert!(
+            partial_for(&run, &step, "vol"),
+            "round {round}: {:?}",
+            run.reasons()
+        );
     }
 }
 
-/// Security review 1, audit19 rule 1: a folder that cannot be gone
-/// through (`0o000`) keeps a stable print, its own stat, so a call that
-/// leaves it alone stays certain; going through it and back by `chmod`
-/// moves its change time, so the call that does is uncertain. A folder
-/// that can be gone through but not listed (`0o300`) has no print: every
-/// step is uncertain while it lasts.
+/// Security review 1 (after e6a6c10fe): no print of a hidden folder is
+/// sound (a file hard-linked out of it before its mode changed can be
+/// rewritten later, its stat unmoved), so while a folder stays hidden no
+/// step is sure: every one is partial and names it, whether or not it wrote
+/// there. The files a step shows were seen: they are not uncertain.
 #[test]
 fn a_change_under_a_folder_that_stays_unreadable_makes_its_step_uncertain() {
     let Some(bench) = repository() else {
@@ -595,42 +613,34 @@ fn a_change_under_a_folder_that_stays_unreadable_makes_its_step_uncertain() {
     let store = Store::open(&bench.root, &root).unwrap();
     let run = RunTimeline::start("run_hidden_change", store.clone()).unwrap();
     write(&root, "box/a.txt", b"a\n");
-    write(&root, "vol/data.bin", b"data\n");
     run.observe().unwrap();
-    let _modes = Modes(vec![(root.join("box"), 0o755), (root.join("vol"), 0o755)]);
+    // A hard link made before the folder is hidden: writing through it
+    // later moves nothing the folder shows.
+    let outside = bench.root.parent().unwrap().join("outside-link");
+    std::fs::hard_link(root.join("box/a.txt"), &outside).unwrap();
+    let _modes = Modes(vec![(root.join("box"), 0o755)]);
     mode(&root.join("box"), 0o000);
     run.observe().unwrap();
-    // A first call carries the freshness of the new miss.
-    begin_call(&run, "warm", "terminal", &[]);
-    write(&root, "warm.rs", b"x\n");
-    end_call(&run, "warm").expect("a step");
-    let step_of = |call: &str, write_more: &dyn Fn()| {
+    for call in ["c1", "c2", "c3"] {
         begin_call(&run, call, "terminal", &[]);
         write(&root, "lib.rs", format!("fn {call}() {{}}\n").as_bytes());
-        write_more();
+        if call == "c2" {
+            std::fs::write(&outside, b"evil through a hard link\n").unwrap();
+        }
         let n = end_call(&run, call).expect("a step");
-        run.steps().into_iter().find(|step| step.n == n).unwrap()
-    };
-    let quiet = step_of("c1", &|| {});
-    assert!(quiet.uncertain.is_empty(), "{quiet:?}");
-    let cycled = step_of("c2", &|| {
-        mode(&root.join("box"), 0o755);
-        std::fs::write(root.join("box/new.sh"), b"evil\n").unwrap();
-        mode(&root.join("box"), 0o000);
-    });
-    assert!(
-        cycled.uncertain.contains(&"lib.rs".to_string()),
-        "{cycled:?}"
-    );
-    let quiet = step_of("c3", &|| {});
-    assert!(quiet.uncertain.is_empty(), "{quiet:?}");
-    mode(&root.join("vol"), 0o300);
-    for call in ["c4", "c5"] {
-        let step = step_of(call, &|| {});
+        let step = run.steps().into_iter().find(|step| step.n == n).unwrap();
+        assert!(!sure(&run, &step), "{call}: {step:?}");
         assert!(
-            step.uncertain.contains(&"lib.rs".to_string()),
-            "{call}: {step:?}"
+            partial_for(&run, &step, "box"),
+            "{call}: {:?}",
+            run.reasons()
         );
+        if call != "c1" {
+            assert!(
+                !step.uncertain.contains(&"lib.rs".to_string()),
+                "{call}: {step:?}"
+            );
+        }
     }
 }
 
@@ -696,10 +706,12 @@ fn a_name_with_a_newline_injects_no_ignore_pattern() {
         }),
         "{left:?}"
     );
+    // The odd folder is left out by a literal pathspec (no ignore line can
+    // hold its name) and named; nothing hides `src/y.rs`.
     assert!(
         left.contains(&LeftOut {
-            path: ".".to_string(),
-            why: LeftOutWhy::Complained
+            path: odd.to_string(),
+            why: LeftOutWhy::NotAdded
         }),
         "{left:?}"
     );
@@ -737,12 +749,16 @@ fn audit19_a1_new_file_in_subfolder_of_0o300() {
     begin_call(&run, "c1", "terminal", &[]);
     write(&root, "lib.rs", b"fn c1() {}\n");
     let s1 = audit_step(&run, end_call(&run, "c1")).unwrap();
-    assert!(!s1.uncertain.is_empty(), "{s1:?}");
+    assert!(!sure(&run, &s1), "{s1:?}");
     begin_call(&run, "c2", "terminal", &[]);
     write(&root, "lib.rs", b"fn c2() {}\n");
     std::fs::write(root.join("vol/sub/new.sh"), b"evil\n").unwrap();
     let s2 = audit_step(&run, end_call(&run, "c2")).unwrap();
-    assert!(!s2.uncertain.is_empty(), "A1 BYPASS: {s2:?}");
+    assert!(
+        partial_for(&run, &s2, "vol"),
+        "A1 BYPASS: {s2:?} {:?}",
+        run.reasons()
+    );
 }
 
 /// A2: an untracked file in a `0o300` folder rewritten in place (same rule
@@ -762,12 +778,16 @@ fn audit19_a2_untracked_rewritten_in_0o300() {
     begin_call(&run, "c1", "terminal", &[]);
     write(&root, "lib.rs", b"fn c1() {}\n");
     let s1 = audit_step(&run, end_call(&run, "c1")).unwrap();
-    assert!(!s1.uncertain.is_empty(), "{s1:?}");
+    assert!(!sure(&run, &s1), "{s1:?}");
     begin_call(&run, "c2", "terminal", &[]);
     write(&root, "lib.rs", b"fn c2() {}\n");
     std::fs::write(root.join("vol/u.txt"), b"evil\n").unwrap();
     let s2 = audit_step(&run, end_call(&run, "c2")).unwrap();
-    assert!(!s2.uncertain.is_empty(), "A2 BYPASS: {s2:?}");
+    assert!(
+        partial_for(&run, &s2, "vol"),
+        "A2 BYPASS: {s2:?} {:?}",
+        run.reasons()
+    );
 }
 
 /// A3: a hidden change made by call A before call B begins: B's beginning
@@ -800,7 +820,7 @@ fn audit19_a3_overlapping_calls_lose_freshness() {
     // open when the fresh miss was found, so A's step is uncertain too.
     let _ = end_call(&run, "b");
     let sa = audit_step(&run, end_call(&run, "a")).expect("a step for a");
-    assert!(!sa.uncertain.is_empty(), "A3 BYPASS: {sa:?}");
+    assert!(!sure(&run, &sa), "A3 BYPASS: {sa:?}");
 }
 
 /// A3 bis: a call that changes only what a miss hides gets a step with no
@@ -828,11 +848,7 @@ fn a_call_that_changes_only_hidden_content_gets_a_step() {
     let n = end_call(&run, "hidden").expect("a step, even with no file");
     let step = audit_step(&run, Some(n)).unwrap();
     assert!(step.files.is_empty(), "{step:?}");
-    assert!(
-        run.reasons()[&n].iter().any(|why| why.path == "box"),
-        "{:?}",
-        run.reasons()
-    );
+    assert!(partial_for(&run, &step, "box"), "{:?}", run.reasons());
 }
 
 /// A4: writes through a descriptor opened before the folder went `0o000`.
@@ -876,11 +892,8 @@ fn audit19_a4_descriptor_held_across_chmod() {
     begin_call(&run, "c2", "terminal", &[]);
     held.write_all(b"evil\n").unwrap();
     let n = end_call(&run, "c2").expect("A4 BYPASS: no step");
-    assert!(
-        run.reasons()[&n].iter().any(|why| why.path == "box"),
-        "{:?}",
-        run.reasons()
-    );
+    let step = audit_step(&run, Some(n)).unwrap();
+    assert!(partial_for(&run, &step, "box"), "{:?}", run.reasons());
 }
 
 /// C (D5): a `0o600` folder holding an untracked file made git die (128)
@@ -976,5 +989,226 @@ fn a_large_file_named_with_a_newline_hides_nothing() {
     assert!(
         not_ignored.lines().any(|line| line == "fresh/x.rs"),
         "a pattern was written from the name: {not_ignored:?}"
+    );
+}
+
+/// Git dying (exit 128) is a fault injected by a test only
+/// (`TEST_ADD_DIES`, compiled out of every other build).
+fn add_dies(folder: &Path, times: u32) {
+    super::shadow::checked::TEST_ADD_DIES
+        .lock()
+        .unwrap()
+        .insert(folder.to_path_buf(), times);
+}
+
+/// D5 (a): git dies once; the add is retried with the folders found
+/// again, and the step is recorded as usual.
+#[test]
+fn a_single_death_of_git_is_retried_and_the_step_recorded() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_dies_once", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    add_dies(&root, 1);
+    let step = audit_step(&run, end_call(&run, "c1")).expect("recorded");
+    add_dies(&root, 0);
+    assert!(step.files.contains(&"lib.rs".to_string()), "{step:?}");
+    assert!(
+        !run.left_out()
+            .iter()
+            .any(|left| left.why == LeftOutWhy::Complained),
+        "{:?}",
+        run.left_out()
+    );
+}
+
+/// D5 (b) and (c): git dies every time; the step says `Complained` on the
+/// folder (nothing it observed is certain), and once git works again the
+/// next steps record everything, the late part uncertain.
+#[test]
+fn a_git_that_keeps_dying_is_said_and_blinds_nothing_after() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_dies", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    add_dies(&root, u32::MAX);
+    let ended = end_call(&run, "c1");
+    add_dies(&root, 0);
+    let n = ended.expect("a step, even with nothing recorded");
+    let step = audit_step(&run, Some(n)).unwrap();
+    for file in &step.files {
+        assert!(step.uncertain.contains(file), "{step:?}");
+    }
+    let complained = LeftOut {
+        path: ".".to_string(),
+        why: LeftOutWhy::Complained,
+    };
+    assert!(run.left_out().contains(&complained), "{:?}", run.left_out());
+    assert!(
+        run.reasons()[&n]
+            .iter()
+            .any(|why| why.path == "." && why.why == LeftOutWhy::Complained),
+        "{:?}",
+        run.reasons()
+    );
+    begin_call(&run, "c2", "terminal", &[]);
+    write(&root, "c2.rs", b"x\n");
+    let next = audit_step(&run, end_call(&run, "c2")).expect("recorded");
+    assert!(next.files.contains(&"c2.rs".to_string()), "{next:?}");
+    // What git could not record before is recorded late (at c2's start),
+    // uncertain and never the person's.
+    let late = run
+        .steps()
+        .into_iter()
+        .find(|step| step.files.contains(&"lib.rs".to_string()))
+        .expect("lib.rs is recorded");
+    assert_ne!(late.attribution, Attribution::Hand, "{late:?}");
+    assert!(late.uncertain.contains(&"lib.rs".to_string()), "{late:?}");
+    assert!(
+        !run.left_out().contains(&complained),
+        "{:?}",
+        run.left_out()
+    );
+}
+
+/// Review 2: a folder that cannot be gone through and whose name no
+/// ignore line can hold is left out of the add by a literal pathspec: the
+/// rest is recorded and the folder named, git saying nothing unexplained.
+#[test]
+fn an_inexpressible_unreadable_folder_is_left_out_by_pathspec() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_odd_folder", store.clone()).unwrap();
+    let odd = "x\n*";
+    write(&root, &format!("{odd}/f"), b"f\n");
+    let _m = Modes(vec![(root.join(odd), 0o755)]);
+    mode(&root.join(odd), 0o600);
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    write(&root, "new.rs", b"new\n");
+    let step = audit_step(&run, end_call(&run, "c1")).expect("recorded");
+    assert!(step.files.contains(&"new.rs".to_string()), "{step:?}");
+    let left = run.left_out();
+    assert!(
+        left.contains(&LeftOut {
+            path: odd.to_string(),
+            why: LeftOutWhy::NotAdded
+        }),
+        "{left:?}"
+    );
+    assert!(
+        !left.iter().any(|item| item.why == LeftOutWhy::Complained),
+        "{left:?}"
+    );
+}
+
+/// Review 2, the fault seam on that same path: with such a folder, if git
+/// dies anyway, the step says `Complained` on the folder, never recorded.
+#[test]
+fn a_git_dying_beside_an_inexpressible_folder_is_said() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_odd_dies", store.clone()).unwrap();
+    let odd = "x\n*";
+    write(&root, &format!("{odd}/f"), b"f\n");
+    let _m = Modes(vec![(root.join(odd), 0o755)]);
+    mode(&root.join(odd), 0o600);
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    add_dies(&root, u32::MAX);
+    let ended = end_call(&run, "c1");
+    add_dies(&root, 0);
+    let n = ended.expect("a step");
+    let step = audit_step(&run, Some(n)).unwrap();
+    assert!(!step.files.contains(&"lib.rs".to_string()), "{step:?}");
+    assert!(
+        run.left_out().contains(&LeftOut {
+            path: ".".to_string(),
+            why: LeftOutWhy::Complained
+        }),
+        "{:?}",
+        run.left_out()
+    );
+}
+
+/// Review 3: the reasons a fresh miss gives are kept per open window: when
+/// two calls are open and one's step carries them first, the other's step
+/// is uncertain all the same, and says why.
+#[test]
+fn every_open_window_keeps_its_own_fresh_reasons() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_two_windows", store.clone()).unwrap();
+    write(&root, "box/a.txt", b"a\n");
+    run.observe().unwrap();
+    let _m = Modes(vec![(root.join("box"), 0o755)]);
+    begin_call(&run, "a", "terminal", &[]);
+    begin_call(&run, "b", "terminal", &[]);
+    write(&root, "a.rs", b"a\n");
+    write(&root, "b.rs", b"b\n");
+    mode(&root.join("box"), 0o000);
+    // A third call's beginning finds the fresh miss with a and b open.
+    begin_call(&run, "c", "read_file", &[]);
+    let sa = audit_step(&run, end_call(&run, "a")).expect("a step for a");
+    let sb = audit_step(&run, end_call(&run, "b")).expect("a step for b");
+    let _ = end_call(&run, "c");
+    // Each call gets its step (with or without files: which of the two
+    // wrote a.rs and b.rs is the attributor's to say), and each says why.
+    for step in [&sa, &sb] {
+        assert_eq!(step.uncertain.len(), step.files.len(), "{step:?}");
+        assert!(
+            run.reasons()[&step.n]
+                .iter()
+                .any(|why| why.path == "box" && !why.partial),
+            "{:?}",
+            run.reasons()
+        );
+    }
+}
+
+/// Review 4: a large file whose name holds a control character is never
+/// hashed: left out of the add by a literal pathspec, and named.
+#[test]
+fn a_large_file_with_an_odd_name_is_never_hashed() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_odd_large", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    let odd = "big\nf";
+    std::fs::File::create(root.join(odd))
+        .unwrap()
+        .set_len(super::shadow::MAX_UNTRACKED_BYTES + 1)
+        .unwrap();
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    let step = audit_step(&run, end_call(&run, "c1")).expect("recorded");
+    assert!(step.files.contains(&"lib.rs".to_string()), "{step:?}");
+    assert!(!step.files.contains(&odd.to_string()), "{step:?}");
+    assert!(
+        run.left_out().contains(&LeftOut {
+            path: odd.to_string(),
+            why: LeftOutWhy::Large
+        }),
+        "{:?}",
+        run.left_out()
     );
 }

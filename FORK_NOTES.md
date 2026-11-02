@@ -3187,7 +3187,7 @@ version 1 continue sur ses copies.
   canonicalisé, échec fermé) et refusé dans le dossier de travail ou égal à
   lui (`headless::checked_data_dir`).
 
-### Septième passe (2026-10-25)
+### Septième passe (2026-10-26)
 
 - **Changement de méthode : inventaire** de tout ce que git lit et que l'agent
   peut écrire (tableau dans l'addendum « inventory » d'ADR-0124, un test par
@@ -3250,7 +3250,7 @@ version 1 continue sur ses copies.
 - **Dossiers reconstruits** : seul le dossier qui contient un fichier suivi
   est suivi (négation ancrée).
 
-### Dixième passe (2026-11-02)
+### Dixième passe (2026-11-01)
 
 - **« Filtré » = attributs du commit de base seulement**
   (`View::filtered(names, base)` : `check-attr --source <base>` plus le
@@ -3273,7 +3273,7 @@ version 1 continue sur ses copies.
   (`version https://git-lfs.github.com/spec/v1`) exemptée comme marqueur de
   format (`FORMAT_MARKERS`), pas l'hôte.
 
-### Onzième passe (2026-11-03)
+### Onzième passe (2026-11-01)
 
 - **Le conseil compare le dossier à la capture de l'app** :
   `evidence::capture` au `council_bind_session` (snapshot du magasin
@@ -3287,7 +3287,7 @@ version 1 continue sur ses copies.
 - Notice du panneau de verdict et commande `code_repository_notice`
   retirées ; exemption egress réduite à la ligne de pointeur LFS.
 
-### Douzième passe (2026-11-04)
+### Douzième passe (2026-11-01)
 
 - **Git sous profil Seatbelt** (`repo_git_jail.rs`) : `base()` lance
   `sandbox-exec -p <profil> <git réel>` (binaire trouvé par `git
@@ -3303,7 +3303,7 @@ version 1 continue sur ses copies.
   conseil gardées 14 jours et comptées dans le plafond (`maintain`).
 - `Found` (parcours confiné) porte la taille et l'inode.
 
-### Treizième passe (2026-11-05)
+### Treizième passe (2026-11-01)
 
 - **Gel au fichier** (`shadow_frozen.rs`) : `Frozen { files, whole }` ; un
   dossier entièrement ignoré est déplié fichier par fichier (parcours
@@ -3322,7 +3322,7 @@ version 1 continue sur ses copies.
   séance n'est élaguée qu'après sa fin (marqueur `.ended`), ou abandonnée
   depuis 90 jours.
 
-### Quatorzième passe (2026-11-06)
+### Quatorzième passe (2026-11-01)
 
 - `add_newly_ignored` échoue fermé : listes de fichiers par `git ls-files
   --others` (NFC), plafond global (100 000) et échéance par instantané,
@@ -3344,7 +3344,7 @@ version 1 continue sur ses copies.
 |---|---|---|
 | `src-tauri/Cargo.toml` | `unicode-normalization` 0.1.25 (déjà dans le lockfile) | Réappliquer |
 
-### Quinzième passe (2026-11-07)
+### Quinzième passe (2026-11-01)
 
 - `add -A --ignore-errors` lu (`shadow::add_errors`) : « unable to index
   file » devient `NotAdded`, « does not have a commit checked out » un
@@ -3358,7 +3358,7 @@ version 1 continue sur ses copies.
 - Preuves : notes, laissés de côté, secrets, dépôts apparus et ignorés
   modifiés avant le stat et le patch.
 
-### Seizième passe (2026-11-08)
+### Seizième passe (2026-11-01)
 
 - **Aucun nom tiré du texte d'erreur de git** : `add_errors` supprimé ;
   `Store::after_complaint` (`shadow_checked.rs`) relit `diff-files -z`,
@@ -3373,7 +3373,7 @@ version 1 continue sur ses copies.
   lu sur le disque ; `not_seen` jamais restauré ; rattrapage sans
   changement expiré ; noms en octets ; `Uncertainty` en camelCase.
 
-### Dix-septième passe (2026-11-09)
+### Dix-septième passe (2026-11-01)
 
 - Dossier `0o600` (listable, non traversable) rangé parmi les illisibles
   (`fstatat(".")`), toute plainte des listings = `Complained`, et
@@ -3384,7 +3384,7 @@ version 1 continue sur ses copies.
 - `docs/parity/code.md` : limites de « Undo what the shell wrote » dites ;
   ADR-0124 : ce qui est écrit sous `.git` n'est ni observé ni annulé.
 
-### Dix-huitième passe (2026-11-10)
+### Dix-huitième passe (2026-11-02)
 
 - `Store::git_folders` : un `.git` (toute casse) qui n'est ni celui de la
   personne ni d'un dépôt imbriqué connu est nommé `InsideGit` (étape,
@@ -3396,7 +3396,7 @@ version 1 continue sur ses copies.
 - `docs/parity/code.md` : rewind par la CLI aujourd'hui, rail avec C2.3 ;
   valeurs de `why` complètes (`event.rs`, `CodeReviewLeftOut`).
 
-### Revue de sécurité après fusion (2026-11-11)
+### Revue de sécurité après fusion (2026-11-02)
 
 - Fraîcheur d'un manque par contenu (`Store::miss_print` : stat du chemin
   et des entrées de l'index dessous ; `OverCap`/`Complained` toujours
@@ -3408,7 +3408,7 @@ version 1 continue sur ses copies.
   suivies, fichiers d'ignore gardés pour le parcours (mesuré : un
   pathspec d'exclusion n'empêche pas l'avertissement de git).
 
-### Vingtième passe (2026-11-12, audit 19)
+### Vingtième passe (2026-11-02, audit 19)
 
 - Empreinte stable seulement pour un dossier non traversable (son stat) ;
   traversable non listable, fichier, nom non UTF-8, processus
@@ -3421,6 +3421,21 @@ version 1 continue sur ses copies.
   128 → nouvelle marche et réessai, puis `Complained` sur `.`.
 - `large.lst` / `nested.lst` séparés par NUL, contrôles refusés ; la CLI
   émet `left_out` avec chaque étape.
+
+### Vingt et unième passe (2026-11-02)
+
+- `miss_print` supprimé (un lien dur fait avant le chmod contourne toute
+  empreinte) : un manque persistant rend chaque étape PARTIELLE
+  (`Uncertainty::partial`, fichiers visibles restaurables), un manque
+  nouveau rend incertaines les étapes ouvertes, raisons gardées par
+  fenêtre (`State::fresh_windows`).
+- Noms inexprimables (dossier illisible, gros fichier à caractère de
+  contrôle) exclus de l'add par pathspec NUL littéral ; gros fichier jamais
+  haché.
+- Seam de test `TEST_ADD_DIES` (`#[cfg(test)]`) : 128 une fois / toujours ;
+  test du `flush` CLI ; fixture `code-events.v1.json` : un cas ajouté ;
+  `events.ts` : `uncertain`, `uncertain_because`, `left_out`.
+- Addenda de l'ADR-0124 redatés à la date réelle de leur commit.
 
 ## Le banc de code (2026-10-24, ADR-0122)
 
