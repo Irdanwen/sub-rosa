@@ -48,6 +48,7 @@ pub mod schema;
 pub mod schema_table;
 pub mod schema_table_run;
 pub mod shell;
+pub mod shell_readers;
 
 #[cfg(test)]
 mod corpus_tests;
