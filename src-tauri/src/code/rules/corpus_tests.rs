@@ -147,6 +147,8 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
         "{} needless asks",
         needless_asks.len()
     );
-    // A debug build; the release build is several times faster.
-    assert!(p95 < Duration::from_millis(50), "p95 {p95:?}");
+    // A debug build, often beside two thousand other tests: the figure is
+    // reported above (ADR-0126, Measurements); the bound only catches an
+    // engine gone pathological, well under the plugin's 2 s budget.
+    assert!(p95 < Duration::from_millis(500), "p95 {p95:?}");
 }
