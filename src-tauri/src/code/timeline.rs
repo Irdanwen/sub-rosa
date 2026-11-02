@@ -252,6 +252,13 @@ struct State {
     /// alone does not make every step uncertain, and what it hides is
     /// caught up, uncertain, when it is recorded.
     fresh: BTreeSet<String>,
+    /// Fresh misses no step has carried yet: the next step recorded is
+    /// uncertain and says why, and a call that changed only what the
+    /// misses hide still gets a step (with no file), never nothing.
+    fresh_pending: BTreeMap<String, LeftOutWhy>,
+    /// The calls whose window was open at a snapshot that found a fresh
+    /// miss: their step is uncertain, whichever snapshot ends them.
+    fresh_windows: BTreeSet<String>,
     /// What an earlier snapshot missed and a later one recorded, until a
     /// step names it: that step is uncertain for those files (they were
     /// written before it, by whoever). With how many snapshots ago it was
@@ -403,6 +410,8 @@ impl RunTimeline {
             missed: BTreeMap::new(),
             prints: BTreeMap::new(),
             fresh: BTreeSet::new(),
+            fresh_pending: BTreeMap::new(),
+            fresh_windows: BTreeSet::new(),
             caught_up: BTreeMap::new(),
             reasons: BTreeMap::new(),
         };
@@ -653,16 +662,19 @@ impl RunTimeline {
         let mut reasons: Vec<Uncertainty> = Vec::new();
         if matches!(
             step.attribution,
-            Attribution::Tool | Attribution::Background
-        ) {
-            for left in state
-                .left_out
-                .iter()
-                .filter(|left| left.why.unrecorded() && state.fresh.contains(&left.path))
-            {
+            Attribution::Tool | Attribution::Background | Attribution::Hand
+        ) && !state.fresh_pending.is_empty()
+        {
+            // The step carries the fresh misses: all of it is uncertain.
+            for file in &step.files {
+                if !step.uncertain.contains(file) {
+                    step.uncertain.push(file.clone());
+                }
+            }
+            for (path, why) in std::mem::take(&mut state.fresh_pending) {
                 reasons.push(Uncertainty {
-                    path: left.path.clone(),
-                    why: left.why,
+                    path,
+                    why,
                     caught_up: false,
                 });
             }
@@ -743,7 +755,9 @@ impl RunTimeline {
             for name in changes.keys() {
                 // Recorded late (an earlier snapshot missed it): whoever
                 // wrote it, it is not known to be the person.
-                let who = if state.caught_up.keys().any(|prefix| is_under(name, prefix)) {
+                let who = if !state.fresh_pending.is_empty()
+                    || state.caught_up.keys().any(|prefix| is_under(name, prefix))
+                {
                     Between::Background(None)
                 } else {
                     attributor.between(name)
@@ -820,11 +834,22 @@ impl RunTimeline {
             *age += 1;
             *age < 2
         });
+        // A background process the run follows, still alive, may write
+        // through what it held before (an open descriptor, a hard link, a
+        // mapping): while one is, no miss has a stable print.
+        let background = self.lock_attributor().has_live_owners();
         let prints: BTreeMap<String, Option<String>> = taken
             .left_out
             .iter()
             .filter(|left| left.why.unrecorded())
-            .map(|left| (left.path.clone(), self.store.miss_print(left)))
+            .map(|left| {
+                let print = if background {
+                    None
+                } else {
+                    self.store.miss_print(left)
+                };
+                (left.path.clone(), print)
+            })
             .collect();
         state.fresh = prints
             .iter()
@@ -836,6 +861,20 @@ impl RunTimeline {
             .map(|(path, _)| path.clone())
             .collect();
         state.prints = prints;
+        if !state.fresh.is_empty() {
+            for left in taken
+                .left_out
+                .iter()
+                .filter(|left| state.fresh.contains(&left.path))
+            {
+                state.fresh_pending.insert(left.path.clone(), left.why);
+            }
+            // Every call open now may have made it: each one's step is
+            // uncertain, not only the one this snapshot ends.
+            for call in self.lock_attributor().open_calls() {
+                state.fresh_windows.insert(call);
+            }
+        }
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
             if !state.missed.contains_key(&path) {
                 state.caught_up.insert(path, (why, 0));
@@ -1073,18 +1112,28 @@ impl RunTimeline {
         };
         state.last_tree = tree.clone();
         let begin = state.begins.remove(&call.call_id).unwrap_or_default();
-        let Some(window) = window.filter(|w| !w.files.is_empty()) else {
-            // Keep the strategy for the event that reports the call.
-            if begin.strategy.is_some() {
-                state.begins.insert(call.call_id.clone(), begin);
+        // A fresh miss seen while this call was open (at its end or at any
+        // snapshot in between): the call may have made it.
+        let saw_fresh = state.fresh_windows.remove(&call.call_id) || !state.fresh.is_empty();
+        let window = match window {
+            Some(window) if !window.files.is_empty() => window,
+            // Nothing visible changed, but something the misses hide may
+            // have: a step with no file, uncertain, that says why.
+            Some(window) if saw_fresh && !state.fresh_pending.is_empty() => window,
+            _ => {
+                // Keep the strategy for the event that reports the call.
+                if begin.strategy.is_some() {
+                    state.begins.insert(call.call_id.clone(), begin);
+                }
+                return Ok(None);
             }
-            return Ok(None);
         };
         let n = state.next_n;
         // A snapshot that could not record everything (a folder past what
-        // one snapshot looks into, a file git refused) makes the whole step
-        // uncertain: a file it missed is recorded later, by another step.
-        let uncertain = if !state.fresh.is_empty() {
+        // one snapshot looks into, a file git refused, something under a
+        // folder that stays unreadable) makes the whole step uncertain: a
+        // file it missed is recorded later, by another step.
+        let uncertain = if saw_fresh {
             window.files.iter().cloned().collect()
         } else {
             window

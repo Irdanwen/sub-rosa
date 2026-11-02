@@ -1212,8 +1212,8 @@ A security review of the 2026-11-10 addendum found three defects.
    of the missed path, and for a folder the stat of every entry the index
    holds under it, each read without following a link or opening
    anything. A change to any of them makes the miss new again.
-   - **A folder in `0o000` or `0o600`.** Nothing can be written in it
-     without a `chmod`, and a `chmod` moves the folder's change time.
+   - **A folder in `0o000` or `0o600`.** Superseded by the addendum of
+     2026-11-12: see there for what remains true.
    - **A miss whose content cannot be told.** That covers a folder past the
      cap and an unexplained `Complained`, which stay new at every snapshot
      where they persist.
@@ -1239,3 +1239,64 @@ A security review of the 2026-11-10 addendum found three defects.
    excluded folder and warns about one it cannot read. That would bring
    back a `Complained` at every step for a folder that stays unreadable
    (2026-11-10), so the ignore files stay for expressible names.
+
+## Addendum 2026-11-12: rules at the cause for what a snapshot misses
+
+An independent audit of the 2026-11-11 addendum rated it 3.5/10. Its
+claim that "nothing can be written in [a folder in `0o000` or `0o600`]
+without a `chmod`" was false. Writing in such a folder can go through:
+
+- a descriptor opened before its mode changed;
+- a hard link made before;
+- a mapping (`mmap`) made before.
+
+A `chmod` does move the folder's change time, but these three do not.
+The rules are now these.
+
+1. **A stable print only for a folder that cannot be gone through.** A
+   folder the app has no search permission on (`0o000`, `0o600`) is the
+   only miss with a print, and the print is its own stat
+   (`Store::miss_print`). A file can be written in it in three ways, and
+   none of them comes from a process the run does not follow:
+   - with a `chmod`, which moves the print;
+   - through what a process held from before (descriptors, hard links,
+     mappings), and such a process is a background one;
+   - from inside the agent's own call, whose window the freshness marks.
+
+   So while a background process the run follows is alive, no miss has a
+   print. A folder that can be gone through but not listed (`0o300`), a
+   file, a name that is not UTF-8, a folder past the cap and an
+   unexplained complaint have no print either. Each is new at every
+   snapshot, and every step while it lasts is uncertain. No index read
+   enters the print, so an index that cannot be read cannot make it look
+   stable.
+2. **Freshness is carried, never lost.** A snapshot that finds a fresh
+   miss marks every call open at that moment, not only the one it ends.
+   The freshness waits until a step carries it: the next step recorded,
+   which is uncertain and says why. Between calls, that step is a
+   background step, never the person's. A call that changes only what a
+   miss hides gets a step with no file, uncertain, and the reason (the CLI
+   emits it like any step).
+3. **Git no longer dies on a folder it cannot go through.** Before the
+   add, one confined walk (`confined::Root::survey`) finds the folders the
+   app cannot open, list or go through. It also finds every `.git` entry
+   (the 2026-11-10 search, now in the same walk) and reads names with the
+   kinds `readdir` gives, without a stat per entry. The add leaves those
+   folders out by an ignore file (`core.excludesFile`). If git still dies
+   (exit 128), the folders are found again and the add is retried. If it
+   still dies, the snapshot carries `Complained` on `.`, so every file
+   observed is uncertain and every open call's step says why. The CLI
+   stream carries each step with `uncertain_because` and the snapshot's
+   `left_out`. The app's panel for them waits for the rail (C2.3). A
+   folder past the walk's cap or deadline is `OverCap` on `.`.
+4. **No name writes a pattern.** The store's lists of large files and
+   nested repositories are NUL-separated (`large.lst`, `nested.lst`), and
+   a name with a control character is refused on insertion. A gitignore
+   line cannot hold such a name: an ignore file the app writes never
+   receives it, and the add that cannot leave it out is reported as
+   above.
+
+The previous addendum also gave a wrong reason, now corrected. A name no
+ignore line can hold leaves the complaint unexplained because
+`complains_beyond` refuses the same name and answers that something is
+unexplained. It is not because git warns about the folder.

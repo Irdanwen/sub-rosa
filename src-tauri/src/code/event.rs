@@ -195,6 +195,12 @@ pub enum CodeEvent {
         uncertain: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uncertain_because: Vec<StepUncertainty>,
+        /// What the snapshot behind the step could not record (`caught_up`
+        /// is false): a folder that cannot be read, a `.git` entry, a
+        /// complaint git made that nothing named explains. Added within
+        /// schema 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<StepUncertainty>,
     },
     /// Cumulative metering of the run, as the operator reported it.
     #[serde(rename = "usage")]
@@ -652,6 +658,7 @@ pub(crate) mod tests {
                 attribution: Some("tool".into()),
                 uncertain: Vec::new(),
                 uncertain_because: Vec::new(),
+                left_out: Vec::new(),
             },
             CodeEvent::Usage {
                 input_tokens: 48_210,

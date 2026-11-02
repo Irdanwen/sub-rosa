@@ -163,6 +163,24 @@ impl CliTimeline {
     pub(super) async fn flush(&mut self, spent_usd: f64) -> Vec<CodeEvent> {
         let mut events = Vec::new();
         let reasons = self.run.reasons();
+        let why_of = |why: crate::code::timeline::LeftOutWhy| {
+            serde_json::to_value(why)
+                .ok()
+                .and_then(|why| why.as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        // What the last snapshot could not record goes out with every step
+        // of this flush: on the CLI it is the only place it is said.
+        let left_out: Vec<StepUncertainty> = self
+            .run
+            .left_out()
+            .into_iter()
+            .map(|left| StepUncertainty {
+                path: left.path,
+                why: why_of(left.why),
+                caught_up: false,
+            })
+            .collect();
         for mut step in self.run.drain() {
             if matches!(
                 step.attribution,
@@ -190,15 +208,13 @@ impl CliTimeline {
                                 .iter()
                                 .map(|reason| StepUncertainty {
                                     path: reason.path.clone(),
-                                    why: serde_json::to_value(reason.why)
-                                        .ok()
-                                        .and_then(|why| why.as_str().map(str::to_string))
-                                        .unwrap_or_default(),
+                                    why: why_of(reason.why),
                                     caught_up: reason.caught_up,
                                 })
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    left_out: left_out.clone(),
                 });
             }
         }

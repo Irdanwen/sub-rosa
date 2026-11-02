@@ -151,6 +151,20 @@ pub fn nfc(name: &str) -> String {
     }
 }
 
+/// What one walk of a folder found that the timeline cannot record
+/// ([`Root::survey`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Survey {
+    /// Folders that cannot be opened, listed or gone through.
+    pub unopenable: Vec<String>,
+    /// Entries named `.git` in any case (never gone into, never read).
+    pub git_entries: Vec<String>,
+    /// A name that is not UTF-8 was met (it cannot be named exactly).
+    pub not_utf8: bool,
+    /// The walk stopped at its cap or its deadline.
+    pub cut: bool,
+}
+
 /// What a walk does after an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visit {
@@ -192,7 +206,7 @@ mod unix {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
-    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Visit};
+    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Survey, Visit};
 
     fn last_error() -> std::io::Error {
         std::io::Error::last_os_error()
@@ -713,6 +727,44 @@ mod unix {
         )
     }
 
+    /// The names directly inside the folder `dir` holds open, as bytes,
+    /// with the kind `readdir` gives (`DT_*`; `DT_UNKNOWN` when the file
+    /// system does not say), so a walk need not stat each one.
+    fn entries_of(dir: &OwnedFd) -> std::io::Result<Vec<(Vec<u8>, u8)>> {
+        let fd = dir.try_clone()?;
+        let raw = std::os::fd::IntoRawFd::into_raw_fd(fd);
+        // SAFETY: fdopendir takes over a descriptor we duplicated; the
+        // stream is closed below, which closes it.
+        let stream = unsafe { libc::fdopendir(raw) };
+        if stream.is_null() {
+            // SAFETY: fdopendir failed, so the descriptor is still ours.
+            unsafe { libc::close(raw) };
+            return Err(last_error());
+        }
+        // SAFETY: rewinddir on the stream just opened.
+        unsafe { libc::rewinddir(stream) };
+        let mut entries = Vec::new();
+        loop {
+            // SAFETY: readdir on an open stream; the entry is read before
+            // the next call.
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            // SAFETY: d_name is NUL-terminated within the entry.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            // SAFETY: the entry is valid until the next readdir.
+            let kind = unsafe { (*entry).d_type };
+            entries.push((name.to_vec(), kind));
+        }
+        // SAFETY: closes the stream fdopendir opened.
+        unsafe { libc::closedir(stream) };
+        Ok(entries)
+    }
+
     /// The names directly inside the folder `dir` holds open.
     fn names_of(dir: &OwnedFd) -> std::io::Result<Vec<String>> {
         let fd = dir.try_clone()?;
@@ -750,32 +802,40 @@ mod unix {
     }
 
     impl Root {
-        /// The folders under the root that cannot be opened, listed or
-        /// gone through (their permissions refuse it: `0o000`, or `0o600`
-        /// which lists the names but stats none of them), relative to the
-        /// root, walked from descriptors without following a link; a folder
-        /// `skip` names is not gone into. Past `cap` entries the walk stops,
-        /// and says it was cut (`true`).
-        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> (Vec<String>, bool) {
-            let mut out = Vec::new();
+        /// One walk from descriptors, without following a link and without
+        /// a stat per entry when `readdir` gives the kind: the folders that
+        /// cannot be opened, listed or gone through, and the entries named
+        /// `.git` (any case, never gone into). A folder `skip` names is not
+        /// gone into. Past `cap` entries or `deadline`, the walk stops and
+        /// says it was cut.
+        pub fn survey(
+            &self,
+            skip: impl Fn(&str) -> bool,
+            cap: usize,
+            deadline: std::time::Instant,
+        ) -> Survey {
+            let mut survey = Survey::default();
             let Ok(start) = self.fd.try_clone() else {
-                return (out, true);
+                survey.cut = true;
+                return survey;
             };
             let mut pending: Vec<(OwnedFd, String)> = vec![(start, String::new())];
             let mut seen = 0usize;
             while let Some((dir, prefix)) = pending.pop() {
-                let Ok(names) = names_of(&dir) else {
+                let Ok(entries) = entries_of(&dir) else {
                     if !prefix.is_empty() {
-                        out.push(prefix);
+                        survey.unopenable.push(prefix);
                     }
                     continue;
                 };
-                for leaf in names {
+                for (raw, kind) in entries {
                     seen += 1;
-                    if seen > cap {
-                        return (out, true);
+                    if seen > cap || std::time::Instant::now() >= deadline {
+                        survey.cut = true;
+                        return survey;
                     }
-                    let Ok(part) = CString::new(leaf.as_bytes()) else {
+                    let Ok(leaf) = String::from_utf8(raw.clone()) else {
+                        survey.not_utf8 = true;
                         continue;
                     };
                     let name = if prefix.is_empty() {
@@ -783,25 +843,34 @@ mod unix {
                     } else {
                         format!("{prefix}/{leaf}")
                     };
-                    if stat_at(&dir, &part).0 != Kind::Folder || skip(&name) {
+                    if leaf.eq_ignore_ascii_case(".git") {
+                        survey.git_entries.push(name);
+                        continue;
+                    }
+                    let Ok(part) = CString::new(raw) else {
+                        continue;
+                    };
+                    let folder = match kind {
+                        libc::DT_DIR => true,
+                        libc::DT_UNKNOWN => stat_at(&dir, &part).0 == Kind::Folder,
+                        _ => false,
+                    };
+                    if !folder || skip(&name) {
                         continue;
                     }
                     match open_dir_at(&dir, &part) {
-                        // Opened (it can be read) but not gone through: its
-                        // entries cannot be stat'ed, so nothing in it can
-                        // be added.
-                        Ok(child) if !searchable(&child) => out.push(name),
+                        Ok(child) if !searchable(&child) => survey.unopenable.push(name),
                         Ok(child) => pending.push((child, name)),
                         Err(error)
                             if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM)) =>
                         {
-                            out.push(name);
+                            survey.unopenable.push(name);
                         }
                         Err(_) => {}
                     }
                 }
             }
-            (out, false)
+            survey
         }
 
         /// Every entry under the root, each folder listed from a descriptor
@@ -902,7 +971,7 @@ mod portable {
     use std::fs::File;
     use std::path::{Path, PathBuf};
 
-    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Visit};
+    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Survey, Visit};
 
     pub struct Root {
         path: PathBuf,
@@ -1063,37 +1132,48 @@ mod portable {
                 .collect())
         }
 
-        pub fn unopenable(&self, skip: impl Fn(&str) -> bool, cap: usize) -> (Vec<String>, bool) {
-            let mut out = Vec::new();
+        pub fn survey(
+            &self,
+            skip: impl Fn(&str) -> bool,
+            cap: usize,
+            deadline: std::time::Instant,
+        ) -> Survey {
+            let mut survey = Survey::default();
             let mut pending = vec![(self.path.clone(), String::new())];
             let mut seen = 0usize;
             while let Some((dir, prefix)) = pending.pop() {
-                let entries = match std::fs::read_dir(&dir) {
-                    Ok(entries) => entries,
-                    Err(_) => {
-                        if !prefix.is_empty() {
-                            out.push(prefix);
-                        }
-                        continue;
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    if !prefix.is_empty() {
+                        survey.unopenable.push(prefix);
                     }
+                    continue;
                 };
                 for entry in entries.flatten() {
                     seen += 1;
-                    if seen > cap {
-                        return (out, true);
+                    if seen > cap || std::time::Instant::now() >= deadline {
+                        survey.cut = true;
+                        return survey;
                     }
-                    let leaf = entry.file_name().to_string_lossy().into_owned();
+                    let Ok(leaf) = entry.file_name().into_string() else {
+                        survey.not_utf8 = true;
+                        continue;
+                    };
                     let name = if prefix.is_empty() {
-                        leaf
+                        leaf.clone()
                     } else {
                         format!("{prefix}/{leaf}")
                     };
-                    if kind_of(&entry.path()) == Kind::Folder && !skip(&name) {
+                    if leaf.eq_ignore_ascii_case(".git") {
+                        survey.git_entries.push(name);
+                        continue;
+                    }
+                    let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                    if folder && !skip(&name) {
                         pending.push((entry.path(), name));
                     }
                 }
             }
-            (out, false)
+            survey
         }
 
         pub fn visit(&self, mut each: impl FnMut(&Found) -> Visit) -> std::io::Result<()> {

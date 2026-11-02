@@ -19,13 +19,14 @@ use super::frozen::{Frozen, LeftOut, LeftOutWhy};
 use super::{relative_name, Store, REBUILT_DIRS};
 use crate::domain::types::AppError;
 
-/// How many entries the walk for unreadable folders looks at.
-const WALK_CAP: usize = 200_000;
+/// How many entries the survey before an add looks at (it reads names and
+/// the kinds `readdir` gives, not a stat per entry).
+const SURVEY_CAP: usize = 2_000_000;
 
 #[cfg(test)]
 thread_local! {
-    /// A lower cap on that walk, for a test.
-    pub(crate) static TEST_WALK_CAP: std::cell::Cell<Option<usize>> =
+    /// A lower cap on the survey, for a test.
+    pub(crate) static TEST_SURVEY_CAP: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
     /// A path the listings read after a complaint do not name, for a test
     /// (a cause none of them sees).
@@ -33,31 +34,12 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// How many entries the search for `.git` entries looks at: its own
-/// budget, far above the walks' (it only reads names and kinds).
-const GIT_SEARCH_CAP: usize = 2_000_000;
-
-#[cfg(test)]
-thread_local! {
-    /// A lower cap on that search, for a test.
-    pub(crate) static TEST_GIT_SEARCH_CAP: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-fn git_search_cap() -> usize {
+fn survey_cap() -> usize {
     #[cfg(test)]
-    if let Some(cap) = TEST_GIT_SEARCH_CAP.with(std::cell::Cell::get) {
+    if let Some(cap) = TEST_SURVEY_CAP.with(std::cell::Cell::get) {
         return cap;
     }
-    GIT_SEARCH_CAP
-}
-
-fn walk_cap() -> usize {
-    #[cfg(test)]
-    if let Some(cap) = TEST_WALK_CAP.with(std::cell::Cell::get) {
-        return cap;
-    }
-    WALK_CAP
+    SURVEY_CAP
 }
 
 /// What [`Store::after_complaint`] found.
@@ -151,126 +133,134 @@ impl Store {
     }
 
     /// What a missed path looks like from outside, to tell whether it
-    /// changed while it stayed missed: the stat (size, times, inode) of the
-    /// path and, for a folder, of every entry the index holds under it,
-    /// each read without following a link and without opening anything (a
-    /// folder in `0o300` lets a file in it be written without its own
-    /// times moving; the file's do). `None` for what cannot be told: a
-    /// folder past the cap, an unexplained complaint.
+    /// changed while it stayed missed, or `None` when that cannot be told
+    /// (the miss is then new at every snapshot). Only a folder that cannot
+    /// be gone through (no search permission for the app: `0o000`,
+    /// `0o600`) has a print: its own stat (size, times, inode, mode). No
+    /// name in it can be looked up, so nothing in it can be listed; writing
+    /// in it takes a descriptor opened before, a hard link made before, a
+    /// mapping, or a `chmod`, which moves the folder's change time. Those
+    /// held from before are a background process's: while one the run
+    /// follows is alive, every miss is new (`RunTimeline::snapshot`). A
+    /// folder that can be gone through but not listed (`0o300`), a file,
+    /// a folder past the cap, an unexplained complaint: no print.
     pub(crate) fn miss_print(&self, left: &LeftOut) -> Option<String> {
-        if left.why != LeftOutWhy::NotAdded {
+        if left.why != LeftOutWhy::NotAdded || left.path.chars().any(char::is_control) {
             return None;
         }
-        let stamp = |path: &Path| -> String {
-            match std::fs::symlink_metadata(path) {
-                Ok(meta) => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt as _;
-                        format!(
-                            "{} {} {} {} {} {} {}",
-                            meta.size(),
-                            meta.mtime(),
-                            meta.mtime_nsec(),
-                            meta.ctime(),
-                            meta.ctime_nsec(),
-                            meta.ino(),
-                            meta.mode()
-                        )
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        format!("{} {:?}", meta.len(), meta.modified().ok())
-                    }
-                }
-                Err(error) => format!("error {:?}", error.kind()),
-            }
-        };
-        let mut text = format!("{}\n", stamp(&self.folder.join(&left.path)));
-        let prefix = format!("{}/", left.path);
-        if let Ok(staged) = self.staged() {
-            for (_, name) in staged {
-                if name.starts_with(&prefix) {
-                    text.push_str(&name);
-                    text.push(' ');
-                    text.push_str(&stamp(&self.folder.join(&name)));
-                    text.push('\n');
-                }
-            }
+        let path = self.folder.join(&left.path);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_dir() {
+            return None;
         }
-        Some(super::sha_hex(text.as_bytes()))
+        match std::fs::symlink_metadata(path.join(".")) {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+            _ => return None,
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(format!(
+                "{} {} {} {} {} {} {}",
+                meta.size(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.ino(),
+                meta.mode()
+            ))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
     }
 
-    /// The `.git` entries (any case) inside the folder other than the
-    /// person's own repository's and the nested repositories': git never
-    /// records anything under one, so what the agent writes there is
-    /// neither recorded nor undone. Each is named (`InsideGit`), never
-    /// read. Found by a walk through descriptors (rebuilt folders, nested
-    /// repositories and what was left out at the start skipped), at most
-    /// [`GIT_SEARCH_CAP`] entries; past them, or on an error, the search
-    /// says it is incomplete (`OverCap` or `Complained` on the folder).
-    pub(super) fn git_folders(
+    /// One walk of the folder before an add ([`Root::survey`]): the folders
+    /// that cannot be read and the `.git` entries, the rebuilt folders, the
+    /// nested repositories and what was left out at the start not gone
+    /// into, within [`SURVEY_CAP`] entries and `deadline`.
+    pub(super) fn survey(
         &self,
         nested: &BTreeSet<String>,
         frozen: Option<&Frozen>,
-    ) -> Vec<LeftOut> {
-        use crate::code::confined::{Root, Visit};
-        let mut found = Vec::new();
+        deadline: std::time::Instant,
+    ) -> crate::code::confined::Survey {
+        use crate::code::confined::{Root, Survey};
         let Ok(root) = Root::open(&self.folder) else {
-            return found;
+            return Survey {
+                cut: true,
+                ..Survey::default()
+            };
         };
-        // The folder is the top of the person's repository: its own `.git`
-        // is theirs.
+        root.survey(
+            |name| {
+                let leaf = name.rsplit('/').next().unwrap_or(name);
+                REBUILT_DIRS.contains(&leaf)
+                    || nested.contains(name)
+                    || frozen.is_some_and(|frozen| frozen.covers(name))
+            },
+            survey_cap(),
+            deadline,
+        )
+    }
+
+    /// `add -A`, the folders that cannot be read left out by an ignore
+    /// file (`core.excludesFile`, the store's own rules untouched). A name
+    /// no ignore line can hold is not written there: git may then die on
+    /// it, which the snapshot says.
+    pub(super) fn add_all(
+        &self,
+        survey: &crate::code::confined::Survey,
+        limit: std::time::Duration,
+    ) -> Result<std::process::Output, AppError> {
+        let ignore = self.index_path().with_extension("unreadable");
+        let mut patterns = String::new();
+        for folder in &survey.unopenable {
+            if let Some(pattern) = super::exclude_pattern(folder, true) {
+                patterns.push_str(&pattern);
+                patterns.push('\n');
+            }
+        }
+        if patterns.is_empty() {
+            return self.git_output_within(&["add", "-A", "--ignore-errors", "--", "."], limit);
+        }
+        std::fs::write(&ignore, patterns).map_err(super::failed)?;
+        let setting = format!("core.excludesFile={}", ignore.display());
+        let output = self.git_output_within(
+            &["-c", &setting, "add", "-A", "--ignore-errors", "--", "."],
+            limit,
+        );
+        let _ = std::fs::remove_file(&ignore);
+        output
+    }
+
+    /// The `.git` entries the survey found that git never records: all but
+    /// the person's own (when the folder is the top of their repository)
+    /// and those of known nested repositories; each named, never read.
+    pub(super) fn git_entries_left_out(
+        &self,
+        survey: &crate::code::confined::Survey,
+        nested: &BTreeSet<String>,
+    ) -> Vec<LeftOut> {
         let own_top = self
             .repo
             .as_ref()
             .is_some_and(|repo| repo.toplevel == self.folder);
-        let cap = git_search_cap();
-        let mut seen = 0usize;
-        let mut cut = false;
-        let walked = root.visit(|entry| {
-            seen += 1;
-            if seen > cap {
-                cut = true;
-                return Visit::Stop;
-            }
-            let leaf = entry.leaf();
-            if leaf.eq_ignore_ascii_case(".git") {
-                let parent = entry.name.rsplit_once('/').map(|(parent, _)| parent);
-                let theirs = match parent {
-                    None => own_top,
-                    Some(parent) => nested.contains(parent),
-                };
-                if !theirs {
-                    found.push(LeftOut {
-                        path: entry.name.clone(),
-                        why: LeftOutWhy::InsideGit,
-                    });
-                }
-                return Visit::Skip;
-            }
-            if REBUILT_DIRS.contains(&leaf)
-                || nested.contains(&entry.name)
-                || frozen.is_some_and(|frozen| frozen.covers(&entry.name))
-            {
-                return Visit::Skip;
-            }
-            Visit::Descend
-        });
-        // A search that did not see everything says so: the step and the
-        // review are then incomplete, never silently whole.
-        if cut {
-            found.push(LeftOut {
-                path: ".".to_string(),
-                why: LeftOutWhy::OverCap,
-            });
-        } else if walked.is_err() {
-            found.push(LeftOut {
-                path: ".".to_string(),
-                why: LeftOutWhy::Complained,
-            });
-        }
-        found
+        survey
+            .git_entries
+            .iter()
+            .filter(|name| match name.rsplit_once('/') {
+                None => !own_top,
+                Some((parent, _)) => !nested.contains(parent),
+            })
+            .map(|name| LeftOut {
+                path: name.clone(),
+                why: LeftOutWhy::InsideGit,
+            })
+            .collect()
     }
 
     /// The ignored paths now, as bytes (git lists a folder ignored whole as
@@ -318,22 +308,14 @@ impl Store {
         before: &Path,
         frozen: Option<&Frozen>,
         nested: &BTreeSet<String>,
+        unopenable: &[String],
     ) -> Result<Checked, AppError> {
-        use crate::code::confined::Root;
+        let _ = frozen;
+        let unopenable: Vec<String> = unopenable.to_vec();
         let mut checked = Checked::default();
-        let skip = |name: &str| {
-            let leaf = name.rsplit('/').next().unwrap_or(name);
-            leaf == ".git"
-                || REBUILT_DIRS.contains(&leaf)
-                || nested.contains(name)
-                || frozen.is_some_and(|frozen| frozen.covers(name))
-        };
-        let (unopenable, cut) = Root::open(&self.folder)
-            .map(|root| root.unopenable(skip, walk_cap()))
-            .unwrap_or_else(|_| (Vec::new(), true));
         // Something git or the app could not account for: said, whatever
         // else is named.
-        let mut unexplained = cut;
+        let mut unexplained = false;
         if !unopenable.is_empty() && before.exists() {
             let mut command = self.shadow();
             command
@@ -362,8 +344,9 @@ impl Store {
         let mut patterns = String::new();
         for folder in &unopenable {
             // A name no gitignore line can hold (a control character) is
-            // not written there: what git then says about it stays
-            // unexplained.
+            // not written there, and the complaint stays unexplained (the
+            // check that runs the add again, `complains_beyond`, refuses
+            // the same name and says so too).
             match super::exclude_pattern(folder, true) {
                 Some(pattern) => {
                     patterns.push_str(&pattern);

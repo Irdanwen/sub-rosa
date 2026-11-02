@@ -26,7 +26,6 @@
 //!   bounded.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -258,7 +257,36 @@ fn find_repo(folder: &Path) -> Option<Repo> {
 }
 
 /// The file listing the repositories nested in the folder.
-const NESTED_FILE: &str = "nested.txt";
+/// The nested repositories, NUL-separated (a name may hold a newline).
+const NESTED_FILE: &str = "nested.lst";
+/// The large untracked files, NUL-separated.
+const LARGE_FILE: &str = "large.lst";
+
+/// A list kept in the store, NUL-separated; a name with a control
+/// character is never kept there (no ignore line could hold it).
+fn read_list(path: &Path) -> BTreeSet<String> {
+    std::fs::read(path)
+        .map(|bytes| {
+            split_nul(&bytes)
+                .filter(|name| !name.chars().any(char::is_control))
+                .filter(|name| relative_name(Path::new(name)).is_some())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_list(path: &Path, names: &BTreeSet<String>) -> Result<(), AppError> {
+    let mut bytes = Vec::new();
+    for name in names {
+        if name.chars().any(char::is_control) {
+            continue;
+        }
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+    }
+    std::fs::write(path, bytes).map_err(failed)
+}
 
 /// Whether `name` is one of `repositories` or inside one.
 fn is_inside_any(name: &str, repositories: &BTreeSet<String>) -> bool {
@@ -645,9 +673,7 @@ impl Store {
     }
 
     fn large_files(&self) -> BTreeSet<String> {
-        std::fs::read_to_string(self.dir.join("large.txt"))
-            .map(|text| text.lines().map(str::to_string).collect())
-            .unwrap_or_default()
+        read_list(&self.dir.join(LARGE_FILE))
     }
 
     /// Untracked files over the threshold, found since the last snapshot,
@@ -664,18 +690,18 @@ impl Store {
             let Ok(metadata) = std::fs::symlink_metadata(self.folder.join(name)) else {
                 continue;
             };
+            // A name with a control character is refused: no ignore line
+            // can hold it (the file is then hashed like any other).
             if metadata.is_file()
                 && metadata.len() > MAX_UNTRACKED_BYTES
+                && !name.chars().any(char::is_control)
                 && large.insert(name.to_string())
             {
                 found = true;
             }
         }
         if found {
-            let mut file = std::fs::File::create(self.dir.join("large.txt")).map_err(failed)?;
-            for name in &large {
-                writeln!(file, "{name}").map_err(failed)?;
-            }
+            write_list(&self.dir.join(LARGE_FILE), &large)?;
             self.write_excludes()?;
         }
         Ok(())
@@ -741,6 +767,13 @@ impl Store {
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
         self.exclude_new_large(limit).map_err(first_too_long)?;
+        // Before the add, one walk of the folder (`Store::survey`): the
+        // folders that cannot be read are left out of the add by an ignore
+        // file (git, unable to stat what is in a folder it can list but not
+        // go through, would otherwise die and record nothing), and the
+        // `.git` entries git never records are found.
+        let deadline = std::time::Instant::now() + limit;
+        let mut survey = self.survey(&nested, frozen, deadline);
         // A file that cannot be read is skipped (`--ignore-errors`): the
         // tree holds everything else. What git skipped is never taken from
         // what it SAYS (a file name can be made to read like any complaint):
@@ -752,23 +785,68 @@ impl Store {
         // The index as it was: a hard link keeps it, since git replaces the
         // index by a rename rather than writing it in place.
         let _ = std::fs::hard_link(self.index_path(), &before);
-        let added = self.git_output_within(&["add", "-A", "--ignore-errors", "--", "."], limit);
+        let mut added = self.add_all(&survey, limit);
+        // Git died (exit 128: nothing written): once more, with the folders
+        // found again.
+        if matches!(&added, Ok(output) if output.status.code() == Some(128)) {
+            survey = self.survey(&nested, frozen, deadline);
+            added = self.add_all(&survey, limit);
+        }
         let mut left_out = Vec::new();
-        let complained = match added {
-            Ok(output) => !output.status.success() || !output.stderr.is_empty(),
+        let (complained, died) = match added {
+            Ok(output) => (
+                !output.status.success() || !output.stderr.is_empty(),
+                output.status.code() == Some(128),
+            ),
             Err(error) => {
                 let _ = std::fs::remove_file(&before);
                 return Err(first_too_long(error));
             }
         };
+        if died {
+            // Still dead: nothing of this snapshot is known to be recorded.
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::Complained,
+            });
+        }
         if complained {
-            let checked = self.after_complaint(&before, frozen, &nested);
+            let checked = self.after_complaint(&before, frozen, &nested, &survey.unopenable);
             let _ = std::fs::remove_file(&before);
             let checked = checked?;
             nested.extend(checked.nested);
             left_out.extend(checked.left_out);
         } else {
             let _ = std::fs::remove_file(&before);
+            for folder in &survey.unopenable {
+                left_out.push(frozen::LeftOut {
+                    path: folder.clone(),
+                    why: frozen::LeftOutWhy::NotAdded,
+                });
+            }
+        }
+        if survey.cut {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::OverCap,
+            });
+        }
+        if survey.not_utf8 {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::Complained,
+            });
+        }
+        // A repository whose name holds a control character cannot be left
+        // out by any ignore line: named, never kept in the list.
+        for name in nested
+            .iter()
+            .filter(|name| name.chars().any(char::is_control))
+        {
+            left_out.push(frozen::LeftOut {
+                path: name.clone(),
+                why: frozen::LeftOutWhy::NotAdded,
+            });
         }
         if let Some(frozen) = frozen {
             let newly = self.add_newly_ignored(frozen, limit)?;
@@ -794,7 +872,7 @@ impl Store {
         }
         // What git never records: a `.git` entry that is no repository the
         // app knows (`d/.git/hook` in a plain folder), named.
-        left_out.extend(self.git_folders(&nested, frozen));
+        left_out.extend(self.git_entries_left_out(&survey, &nested));
         let unnested = nested_before.difference(&nested).cloned().collect();
         Ok(frozen::Taken {
             tree,
@@ -1005,6 +1083,13 @@ impl Store {
     /// when the store is opened), and excludes each repository from the
     /// next `add` when the list changed.
     fn keep_nested(&self, nested: &BTreeSet<String>) -> Result<(), AppError> {
+        // A name with a control character is never kept (no ignore line
+        // can hold it): the snapshot names it instead.
+        let nested: &BTreeSet<String> = &nested
+            .iter()
+            .filter(|name| !name.chars().any(char::is_control))
+            .cloned()
+            .collect();
         *self
             .nested
             .lock()
@@ -1012,25 +1097,13 @@ impl Store {
         if self.nested_on_file() == *nested {
             return Ok(());
         }
-        let mut text = String::new();
-        for name in nested {
-            text.push_str(name);
-            text.push('\n');
-        }
-        std::fs::write(self.dir.join(NESTED_FILE), text).map_err(failed)?;
+        write_list(&self.dir.join(NESTED_FILE), nested)?;
         self.write_excludes()
     }
 
     /// The nested repositories the store last recorded.
     fn nested_on_file(&self) -> BTreeSet<String> {
-        std::fs::read_to_string(self.dir.join(NESTED_FILE))
-            .map(|text| {
-                text.lines()
-                    .filter(|line| relative_name(Path::new(line)).is_some())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
+        read_list(&self.dir.join(NESTED_FILE))
     }
 
     /// The repositories nested in the folder at the last snapshot: the

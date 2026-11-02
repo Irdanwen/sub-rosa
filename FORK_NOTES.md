@@ -3408,6 +3408,20 @@ version 1 continue sur ses copies.
   suivies, fichiers d'ignore gardés pour le parcours (mesuré : un
   pathspec d'exclusion n'empêche pas l'avertissement de git).
 
+### Vingtième passe (2026-11-12, audit 19)
+
+- Empreinte stable seulement pour un dossier non traversable (son stat) ;
+  traversable non listable, fichier, nom non UTF-8, processus
+  d'arrière-plan suivi vivant : toujours « neuf ».
+- `State::fresh_pending` / `fresh_windows` : toutes les fenêtres ouvertes
+  marquées, fraîcheur portée par la prochaine étape, étape sans fichier
+  si l'appel n'a changé que du caché.
+- `confined::Root::survey` avant l'add (non ouvrables + `.git`, sans
+  fstatat quand `readdir` donne le type) ; dossiers exclus de l'add ;
+  128 → nouvelle marche et réessai, puis `Complained` sur `.`.
+- `large.lst` / `nested.lst` séparés par NUL, contrôles refusés ; la CLI
+  émet `left_out` avec chaque étape.
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`
