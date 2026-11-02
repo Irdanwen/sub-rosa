@@ -489,6 +489,9 @@ fn verdict(request: &http::Request, own: &str, run: &RunTimeline, begins: bool) 
 /// under `hermes_home`. The spawn is named in [`SPAWN_ENV`]. A helper
 /// spawn gets nothing.
 pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
+    // The person's lasting confirmations of checks, beside the home and
+    // outside the jail (`code::checks::trust`).
+    crate::code::checks::trust::use_home(hermes_home);
     command
         .env_remove(COORDS_ENV)
         .env_remove(COORDS_FD_ENV)
@@ -1007,6 +1010,30 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Ok(Ok(())) => (200, json!({"tracked": true})),
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the turn was not recorded"})),
+            }
+        }
+        // The project's checks and formatters (`code::checks`): read from
+        // the run's folder, never run here.
+        ("POST", route @ ("/checks/detect" | "/checks/format")) => {
+            let Ok(body) = serde_json::from_slice::<crate::code::checks::Ask>(&request.body) else {
+                return (400, json!({"error": "a question names its session"}));
+            };
+            let Some(run) = lookup(&lineage_of(&body.session_id, &body.lineage)) else {
+                return (200, json!({"tracked": false}));
+            };
+            // The same spawn-bound tokens as a step: only the plugin of the
+            // runtime that serves this run, in its folder.
+            if !may_act(request, own_token, &run, false).await {
+                return (200, json!({"tracked": false, "reason": "another runtime"}));
+            }
+            let route = route.to_string();
+            match tokio::task::spawn_blocking(move || {
+                crate::code::checks::answer(&route, run.folder(), &body)
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the folder was not read"})),
             }
         }
         _ => (404, json!({"error": "no such route"})),

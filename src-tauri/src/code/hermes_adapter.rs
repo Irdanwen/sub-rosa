@@ -384,6 +384,10 @@ impl HermesAdapter {
                         .collect()
                 })
                 .unwrap_or_default(),
+            rule: payload
+                .get("pattern_key")
+                .and_then(non_empty_str)
+                .map(str::to_string),
         }
     }
 }
@@ -494,10 +498,15 @@ fn edit_detail(payload: &Value, result: &Value) -> EditDetail {
             .get("strategy")
             .and_then(non_empty_str)
             .map(str::to_string),
+        // The code plugin's formatter after the edit (C1.3).
         formatter: result
             .get("formatter")
             .and_then(non_empty_str)
             .map(str::to_string),
+        formatter_error: result
+            .get("formatter_error")
+            .and_then(non_empty_str)
+            .map(|text| clip_start(text, SUMMARY_MAX_CHARS).0),
         diagnostics,
         added,
         removed,
@@ -912,8 +921,25 @@ mod tests {
                 command: Some("rm -rf build".into()),
                 description: Some("Delete the build directory".into()),
                 choices: Vec::new(),
+                rule: None,
             }]
         );
+        // A plugin's approval carries its rule, which a standing policy
+        // reads (the code CLI's `--approvals checks`).
+        let plugin = adapter.adapt(&json!({
+            "type": "approval.request",
+            "payload": {
+                "command": "<mcp__subrosa_checks__run_checks> (plugin approval rule)",
+                "description": "subrosa-check-approval {}",
+                "pattern_key": "plugin_rule:subrosa_checks:0123456789abcdef",
+                "choices": ["once", "session", "always", "deny"]
+            }
+        }));
+        assert!(matches!(
+            &plugin[0],
+            CodeEvent::ApprovalRequested { rule: Some(rule), .. }
+                if rule == "plugin_rule:subrosa_checks:0123456789abcdef"
+        ));
         let secret = adapt_all(&mut adapter, &fixture("secret-request-response"));
         let rendered = serde_json::to_string(&secret).unwrap();
         assert!(secret.iter().any(|e| matches!(
@@ -1196,6 +1222,45 @@ mod tests {
             ]
         );
         assert_eq!(edit.strategy, None);
+    }
+
+    #[test]
+    fn an_edit_says_which_formatter_ran_after_it_and_why_it_failed() {
+        let mut adapter = HermesAdapter::new();
+        let complete = |result: Value| {
+            json!({
+                "type": "tool.complete",
+                "payload": {"tool_id": "w2", "name": "write_file", "args": {"path": "a.ts"}, "result": result}
+            })
+        };
+        let events = adapter.adapt(&complete(json!({
+            "bytes_written": 3,
+            "formatter": "biome",
+            "format": "formatted by biome; the file changed, read it again before patching it"
+        })));
+        let CodeEvent::ToolCompleted { detail, ok, .. } = &events[0] else {
+            panic!("unexpected {events:?}");
+        };
+        assert!(ok);
+        let edit = detail.edit.as_ref().unwrap();
+        assert_eq!(edit.formatter.as_deref(), Some("biome"));
+        assert_eq!(edit.formatter_error, None);
+        let events = adapter.adapt(&complete(json!({
+            "bytes_written": 3,
+            "formatter": "biome",
+            "formatter_error": "biome: expected `}` but instead the file ends",
+            "format": "formatter failed: biome: expected `}` but instead the file ends"
+        })));
+        let CodeEvent::ToolCompleted { detail, ok, .. } = &events[0] else {
+            panic!("unexpected {events:?}");
+        };
+        // The edit stands: a formatter that failed is not a failed call.
+        assert!(ok);
+        let edit = detail.edit.as_ref().unwrap();
+        assert_eq!(
+            edit.formatter_error.as_deref(),
+            Some("biome: expected `}` but instead the file ends")
+        );
     }
 
     #[test]

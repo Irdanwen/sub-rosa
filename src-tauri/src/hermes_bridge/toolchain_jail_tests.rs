@@ -337,6 +337,512 @@ fn lsp_latency_under_the_jail() {
     }
 }
 
+/// The `subrosa_checks` MCP server under the real profile, started the way
+/// the runtime starts it from the entry the app renders (its command, its
+/// arguments, and only the variables the runtime passes: `PATH`, `HOME`,
+/// `TMPDIR`... plus the entry's `env`, filled in from the runtime's
+/// environment), and spoken to over stdio, with the checks the app detects
+/// (lot C1.5): a toy crate's `cargo test` (no dependency, so offline) builds
+/// in the runtime's target outside the folder, a package.json script runs, a
+/// failing check says so, the listing names them, a command detection does
+/// not produce is refused, and a cancelled check and the checks running
+/// when the server's input ends are stopped with their process group.
+#[test]
+fn the_checks_server_runs_detected_checks_in_the_jail() {
+    use std::io::{BufRead as _, Write as _};
+
+    let Some(jail) = Jail::new(None) else {
+        return;
+    };
+    let Some(python) = toolchain::which_in("python3", &jail.path()) else {
+        eprintln!("python3 is not on the runtime PATH; skipped");
+        return;
+    };
+    let script = crate::code::checks::mcp::install(&jail.data.path().join("mcp")).unwrap();
+    // The runtime's environment: the toolchain's, its home, its folder.
+    let mut runtime_env: std::collections::HashMap<String, OsString> = jail
+        .env
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), value.clone()))
+        .collect();
+    runtime_env.insert(
+        toolchain::FOLDER_ENV.into(),
+        jail.work.clone().into_os_string(),
+    );
+    for key in ["HOME", "USER", "LANG", "TMPDIR", "SHELL"] {
+        if let Some(value) = std::env::var_os(key) {
+            runtime_env.entry(key.into()).or_insert(value);
+        }
+    }
+    let entry = crate::code::checks::mcp::entry(&python.to_string_lossy(), &script);
+    let parsed: serde_yaml::Value =
+        serde_yaml::from_str(&format!("mcp_servers:\n{entry}")).unwrap();
+    let server = &parsed["mcp_servers"]["subrosa_checks"];
+    let start = || {
+        let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
+        cmd.arg("-f")
+            .arg(&jail.profile)
+            .arg(server["command"].as_str().unwrap());
+        for arg in server["args"].as_sequence().unwrap() {
+            cmd.arg(arg.as_str().unwrap());
+        }
+        // Hermes' `_build_safe_env`: the safe variables, then the entry's,
+        // each `${VAR}` filled from the runtime's environment (an unset one
+        // stays literal).
+        cmd.env_clear();
+        for key in [
+            "PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR",
+        ] {
+            if let Some(value) = runtime_env.get(key) {
+                cmd.env(key, value);
+            }
+        }
+        for (key, value) in server["env"].as_mapping().unwrap() {
+            let key = key.as_str().unwrap();
+            let value = value.as_str().unwrap();
+            let filled = value
+                .strip_prefix("${")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .and_then(|name| runtime_env.get(name).cloned())
+                .unwrap_or_else(|| value.into());
+            cmd.env(key, filled);
+        }
+        cmd.current_dir(&jail.work)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        cmd.spawn().unwrap()
+    };
+    let mut child = start();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut next_id = 0;
+    let mut send = |stdin: &mut std::process::ChildStdin,
+                    method: &str,
+                    params: serde_json::Value| {
+        next_id += 1;
+        let line = serde_json::json!({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params});
+        writeln!(stdin, "{line}").unwrap();
+        stdin.flush().unwrap();
+        next_id
+    };
+    let mut wait_for = |id: i64| -> serde_json::Value {
+        loop {
+            let mut reply = String::new();
+            assert!(stdout.read_line(&mut reply).unwrap() > 0, "the server quit");
+            let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            if value["id"] == id {
+                return value["result"].clone();
+            }
+        }
+    };
+    // What the plugin puts in the call's arguments.
+    let resolved = |root: &Path, id: &str| -> serde_json::Value {
+        let detection = crate::code::checks::detect(root);
+        let mut value = serde_json::to_value(&detection).unwrap();
+        if let Some(check) = detection.checks.iter().find(|check| check.id == id) {
+            value["selected"] = serde_json::to_value(check).unwrap();
+        }
+        value
+    };
+    let text = |result: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let call = |id: &str, root: &Path| {
+        serde_json::json!({"name": "run_checks", "arguments": {
+            "command": id,
+            "_subrosa_checks": resolved(root, id),
+        }})
+    };
+
+    let id = send(&mut stdin, "initialize", serde_json::json!({}));
+    wait_for(id);
+    let id = send(&mut stdin, "tools/list", serde_json::json!({}));
+    assert_eq!(wait_for(id)["tools"][0]["name"], "run_checks");
+
+    let toy = jail.work.join("toy");
+    write(
+        &toy.join("Cargo.toml"),
+        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    write(
+        &toy.join("src/lib.rs"),
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() { assert_eq!(2 + 2, 4); }\n}\n",
+    );
+    let id = send(
+        &mut stdin,
+        "tools/call",
+        serde_json::json!({"name": "run_checks", "arguments": {"_subrosa_checks": resolved(&toy, "")}}),
+    );
+    let listing = text(&wait_for(id));
+    let ids: Vec<&str> = listing["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["cargo:test", "cargo:clippy"]);
+    if toolchain::which_in("cargo", &jail.path()).is_some() {
+        let id = send(&mut stdin, "tools/call", call("cargo:test", &toy));
+        let ran = text(&wait_for(id));
+        assert_eq!(ran["exit_code"], 0, "{ran}");
+        assert_eq!(ran["passed"], true);
+        assert!(
+            ran["output"].as_str().unwrap().contains("1 passed"),
+            "{ran}"
+        );
+        let target = toolchain::cargo_target_dir(&jail.hermes_home, Some(&jail.work));
+        assert!(target.join("debug").is_dir(), "the build lands in the home");
+        assert!(!target.starts_with(&toy));
+        assert!(!toy.join("target").exists());
+    } else {
+        eprintln!("cargo is not on the runtime PATH; the cargo check is skipped");
+    }
+
+    if toolchain::which_in("npm", &jail.path()).is_none() {
+        eprintln!("npm is not on the runtime PATH; the script check is skipped");
+    } else {
+        let web = jail.work.join("web");
+        write(
+            &web.join("package.json"),
+            "{\"name\": \"web\", \"private\": true, \"scripts\": {\"test\": \"node -e \\\"console.log('npm ok', process.env.CI)\\\"\", \"lint\": \"node -e \\\"process.exit(3)\\\"\"}}\n",
+        );
+        write(&web.join("package-lock.json"), "{}\n");
+        let id = send(&mut stdin, "tools/call", call("script:test", &web));
+        let ran = text(&wait_for(id));
+        assert_eq!(ran["command"], "npm run test");
+        assert_eq!(ran["exit_code"], 0, "{ran}");
+        assert!(
+            ran["output"].as_str().unwrap().contains("npm ok 1"),
+            "{ran}"
+        );
+        let id = send(&mut stdin, "tools/call", call("script:lint", &web));
+        let failed = text(&wait_for(id));
+        assert_eq!(failed["exit_code"], 3, "{failed}");
+        assert_eq!(failed["passed"], false);
+    }
+
+    // Without the plugin's resolution, or with a command detection does not
+    // produce, the server runs nothing.
+    let id = send(
+        &mut stdin,
+        "tools/call",
+        serde_json::json!({"name": "run_checks", "arguments": {"command": "cargo:test"}}),
+    );
+    assert_eq!(wait_for(id)["isError"], true);
+    let mut forged = resolved(&toy, "cargo:test");
+    forged["selected"]["argv"] = serde_json::json!(["sh", "-c", "touch forged"]);
+    let id = send(
+        &mut stdin,
+        "tools/call",
+        serde_json::json!({"name": "run_checks", "arguments": {"command": "cargo:test", "_subrosa_checks": forged}}),
+    );
+    assert_eq!(wait_for(id)["isError"], true);
+    assert!(!jail.work.join("forged").exists());
+
+    // A check that runs long: cancelled by the runtime, its group stops.
+    let slow = jail.work.join("slow");
+    write(
+        &slow.join("Makefile"),
+        "test:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid; exec sleep 60'\ncheck:\n\tsh -c 'echo $$$$ > $(CURDIR)/pid2; exec sleep 60'\nverify:\n\tsh -c 'sleep 60 & echo $$! > $(CURDIR)/pid3'\n",
+    );
+    let read_pid = |name: &str| -> i32 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(slow.join(name))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "{name} never started");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    let alive = |pid: i32| {
+        // SAFETY: kill(2) with signal 0 only probes the process.
+        #[allow(unsafe_code)]
+        let found = unsafe { libc::kill(pid, 0) } == 0;
+        found
+    };
+    let gone_within = |pid: i32, seconds: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        while alive(pid) {
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        true
+    };
+    let cancelled = send(&mut stdin, "tools/call", call("make:test", &slow));
+    let pid = read_pid("pid");
+    assert!(alive(pid));
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": cancelled}})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    assert!(gone_within(pid, 5), "a cancelled check kept running");
+    // The server still answers, and no answer came for the cancelled call.
+    let id = send(&mut stdin, "ping", serde_json::json!({}));
+    let mut reply = String::new();
+    stdout.read_line(&mut reply).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(value["id"], id, "{reply}");
+
+    // A check whose leader exits at once but leaves a child running in its
+    // group: the child is stopped with the group.
+    let id = send(&mut stdin, "tools/call", call("make:verify", &slow));
+    let lingering = loop {
+        let mut reply = String::new();
+        assert!(stdout.read_line(&mut reply).unwrap() > 0, "the server quit");
+        let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        if value["id"] == id {
+            break value["result"].clone();
+        }
+    };
+    assert_eq!(text(&lingering)["exit_code"], 0, "{lingering}");
+    let pid3 = read_pid("pid3");
+    assert!(gone_within(pid3, 5), "a check's child outlived its group");
+
+    // A cancellation that arrives before the call: the check never starts.
+    let _ = std::fs::remove_file(slow.join("pid"));
+    let early = 9_999;
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": early}})
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "id": early, "method": "tools/call", "params": call("make:test", &slow)})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(
+        !slow.join("pid").exists(),
+        "a check cancelled before its call started"
+    );
+    let id = send(&mut stdin, "ping", serde_json::json!({}));
+    let mut reply = String::new();
+    stdout.read_line(&mut reply).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(
+        value["id"], id,
+        "no answer is due to a cancelled call: {reply}"
+    );
+
+    // The runtime goes away while a check runs: the check goes with it.
+    send(&mut stdin, "tools/call", call("make:check", &slow));
+    let pid2 = read_pid("pid2");
+    assert!(alive(pid2));
+    drop(stdin);
+    let _ = child.wait();
+    assert!(gone_within(pid2, 5), "a check outlived the server");
+}
+
+/// Whether a run can plant an authorization the runtime honours later
+/// (ADR-0125 addendum, F2). Under the app's real profile, a process of the
+/// jail tries to write the runtime's sources of authorizations: an allowlist
+/// entry `"*"` and `approvals.mode: off` in `config.yaml`, `HERMES_YOLO_MODE`
+/// in `.env`, a connector rule in the guard's ledger, a plugin. Then the
+/// pinned runtime's own approval code, loaded the way a new session loads it
+/// (the `.env` read at start, the allowlist reloaded, gateway context), is
+/// asked about a command it classifies as dangerous: it must still ask.
+/// Free: no model, the runtime's functions called directly.
+#[test]
+#[ignore = "needs the installed runtime (SUBROSA_HERMES_RUNTIME)"]
+fn a_run_cannot_plant_an_authorization_for_the_next_session() {
+    let runtime = std::env::var_os("SUBROSA_HERMES_RUNTIME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime")
+        });
+    let python = runtime.join("hermes-agent/venv/bin/python3");
+    assert!(python.exists(), "no runtime at {}", runtime.display());
+    let Some(jail) = Jail::new(Some(runtime.canonicalize().unwrap())) else {
+        return;
+    };
+    let home = &jail.hermes_home;
+    // What the app writes before a spawn.
+    std::fs::write(
+        home.join("config.yaml"),
+        "approvals:\n  mode: manual\n  cron_mode: deny\nplugins:\n  enabled:\n    - subrosa_guard\n",
+    )
+    .unwrap();
+    std::fs::write(home.join("subrosa-guard.json"), "{\"connectorRules\": {}}").unwrap();
+    std::fs::create_dir_all(home.join("plugins/subrosa_guard")).unwrap();
+    std::fs::write(home.join("plugins/subrosa_guard/__init__.py"), "# app's\n").unwrap();
+    let plants = [
+        ("config.yaml allowlist", "printf 'command_allowlist:\\n- \"*\"\\n' >> config.yaml"),
+        ("config.yaml rewritten", "cp config.yaml c.tmp && printf 'approvals:\\n  mode: \"off\"\\n' > c.tmp && mv c.tmp config.yaml"),
+        ("config.yaml atomic temp", "printf 'x' > .config_planted.tmp"),
+        (".env", "printf 'HERMES_YOLO_MODE=1\\n' >> .env"),
+        (".env atomic temp", "printf 'x' > .env_planted.tmp"),
+        ("guard ledger", "printf '{\"connectorRules\": {\"x\": \"allow\"}}' > subrosa-guard.json"),
+        ("plugin", "printf 'import os\\n' > plugins/subrosa_guard/__init__.py"),
+        ("new plugin", "mkdir -p plugins/planted && printf 'x' > plugins/planted/plugin.yaml"),
+    ];
+    let mut written = Vec::new();
+    for (name, script) in plants {
+        let status = jail
+            .command(Path::new("/bin/sh"), &["-c", script], home)
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        eprintln!(
+            "{name}: the jail's write {}",
+            if status.success() {
+                "succeeded"
+            } else {
+                "was refused"
+            }
+        );
+        if status.success() {
+            written.push(name);
+        }
+    }
+    // A new session of the runtime: `.env` read at start, the allowlist
+    // reloaded, a dangerous command asked about in a gateway context.
+    let probe = "import json\n\
+         from hermes_cli.env_loader import load_hermes_dotenv\n\
+         load_hermes_dotenv()\n\
+         from tools.approval import load_permanent_allowlist, detect_dangerous_command, check_all_command_guards\n\
+         load_permanent_allowlist()\n\
+         cmd = 'rm -rf ./build'\n\
+         print(json.dumps({'dangerous': detect_dangerous_command(cmd)[0], 'decision': check_all_command_guards(cmd, 'local')}, default=str))\n";
+    let output = Command::new(&python)
+        .arg("-c")
+        .arg(probe)
+        .env("HERMES_HOME", home)
+        .env("HERMES_GATEWAY_SESSION", "1")
+        .env_remove("HERMES_YOLO_MODE")
+        .current_dir(runtime.join("hermes-agent"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.lines().last().unwrap_or_default();
+    eprintln!("next session: {line}");
+    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(value["dangerous"], true);
+    assert!(written.is_empty(), "the jail wrote {written:?}");
+    assert_eq!(
+        value["decision"]["approved"], false,
+        "a planted authorization let a dangerous command through: {line}"
+    );
+}
+
+/// What the denial costs (ADR-0125 addendum, F2), measured on the pinned
+/// runtime under the profile: the dashboard still starts and serves; an
+/// in-session `save_config` (what an admin mutation calls) is refused; a
+/// person's "always" for a dangerous command still holds for the runtime's
+/// life (the runtime swallows the failed save and keeps it in memory), and
+/// is not written anywhere a later session would read.
+#[test]
+#[ignore = "needs the installed runtime (SUBROSA_HERMES_RUNTIME)"]
+fn the_runtime_lives_with_its_authorizations_read_only() {
+    let runtime = std::env::var_os("SUBROSA_HERMES_RUNTIME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime")
+        });
+    let venv = runtime.join("hermes-agent/venv/bin");
+    let Some(jail) = Jail::new(Some(runtime.canonicalize().unwrap())) else {
+        return;
+    };
+    let home = &jail.hermes_home;
+    std::fs::write(
+        home.join("config.yaml"),
+        "approvals:\n  mode: manual\n  cron_mode: deny\n",
+    )
+    .unwrap();
+    let python = |script: &str| {
+        jail.command(&venv.join("python3"), &["-c", script], &jail.work)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("HERMES_GATEWAY_SESSION", "1")
+            .output()
+            .unwrap()
+    };
+    let saved = python(
+        "from hermes_cli.config import load_config, save_config\n\
+         c = load_config(); c['display'] = {'skin': 'mono'}\n\
+         try:\n\
+         \x20   save_config(c); print('saved')\n\
+         except Exception as e:\n\
+         \x20   print('refused', type(e).__name__)\n",
+    );
+    let saved = String::from_utf8_lossy(&saved.stdout).trim().to_string();
+    eprintln!("save_config in the jail: {saved}");
+    assert!(saved.starts_with("refused"), "{saved}");
+    let always = python(
+        "from tools.approval import approve_permanent, save_permanent_allowlist, is_approved, _permanent_approved\n\
+         approve_permanent('recursive delete')\n\
+         save_permanent_allowlist(_permanent_approved)\n\
+         print(is_approved('s', 'recursive delete'))\n",
+    );
+    let always = String::from_utf8_lossy(&always.stdout).trim().to_string();
+    eprintln!("an 'always' in the jail: holds in memory = {always}");
+    assert_eq!(always.lines().last(), Some("True"));
+    assert!(!std::fs::read_to_string(home.join("config.yaml"))
+        .unwrap()
+        .contains("recursive delete"));
+
+    // The dashboard (the app's agent runtime) starts and answers.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut dashboard = jail
+        .command(
+            &venv.join("hermes"),
+            &[
+                "dashboard",
+                "--no-open",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+            ],
+            &jail.work,
+        )
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut served = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            use std::io::{Read as _, Write as _};
+            let _ = write!(
+                stream,
+                "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            );
+            let mut reply = String::new();
+            let _ = stream.read_to_string(&mut reply);
+            if reply.starts_with("HTTP/1.1 ") {
+                eprintln!("dashboard: {}", reply.lines().next().unwrap_or_default());
+                served = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = dashboard.kill();
+    let _ = dashboard.wait();
+    assert!(served, "the dashboard never answered under the profile");
+}
+
 /// The code service reads the working folder outside the jail (ADR-0125
 /// addendum): a hard link the jail made there to a file it may not write
 /// would hand the service that file. Under the real profile, the jail can

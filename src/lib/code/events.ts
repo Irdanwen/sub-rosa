@@ -66,6 +66,8 @@ export type EditDetail = {
   /** How the old text was found; Hermes v0.19 does not report it yet. */
   strategy?: string;
   formatter?: string;
+  /** Why the formatter failed; the file is as the edit wrote it. */
+  formatter_error?: string;
   diagnostics?: Diagnostic[];
   added: number;
   removed: number;
@@ -150,6 +152,8 @@ export type CodeEvent =
       command?: string;
       description?: string;
       choices?: string[];
+      /** The engine's key for what is asked (Hermes' `pattern_key`). */
+      rule?: string;
     }
   | {
       type: "approval.resolved";
@@ -258,6 +262,7 @@ const SHAPES: Record<CodeEventType, Shape> = {
     command: opt("string"),
     description: opt("string"),
     choices: opt("array"),
+    rule: opt("string"),
   },
   "approval.resolved": {
     request_id: req("string"),
@@ -319,6 +324,7 @@ const LINES_SHAPE: Shape = { start: req("number"), end: req("number") };
 const EDIT_SHAPE: Shape = {
   strategy: opt("string"),
   formatter: opt("string"),
+  formatter_error: opt("string"),
   diagnostics: opt("array"),
   added: req("number"),
   removed: req("number"),

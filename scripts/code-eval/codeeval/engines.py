@@ -81,6 +81,31 @@ def _stop(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
+def run_command(binary: Path, work: Path, model: str, budget_usd: float, data_dir: Path) -> list:
+    """The `subrosa-code run` of one task. A task's folder is trusted by
+    construction (the bench made it): its detected checks and formatters run
+    without asking (`--approvals checks`), anything else the runtime flags is
+    denied (ADR-0122 addendum)."""
+    return [
+        str(binary),
+        "run",
+        "--dir",
+        str(work),
+        "--model",
+        model,
+        "--mode",
+        "build",
+        "--budget",
+        f"{budget_usd:.4f}",
+        "--data-dir",
+        str(data_dir),
+        "--approvals",
+        "checks",
+        "--prompt-file",
+        "-",
+    ]
+
+
 class SubrosaEngine:
     name = "subrosa"
 
@@ -104,22 +129,7 @@ class SubrosaEngine:
         june = target_dir() / "debug" / "june"
         if june.exists() and "SUBROSA_JUNE_API_BIN" not in env:
             env["SUBROSA_JUNE_API_BIN"] = str(june)
-        cmd = [
-            str(self.binary),
-            "run",
-            "--dir",
-            str(work),
-            "--model",
-            self.model,
-            "--mode",
-            "build",
-            "--budget",
-            f"{self.budget_usd:.4f}",
-            "--data-dir",
-            str(job_data_dir(slot)),
-            "--prompt-file",
-            "-",
-        ]
+        cmd = run_command(self.binary, work, self.model, self.budget_usd, job_data_dir(slot))
         started = time.time()
         with events_path.open("w") as out, (logs / "stderr.log").open("w") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env, text=True)

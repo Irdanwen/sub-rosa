@@ -34,6 +34,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Long objective (`/goal`) | yes | no | no | done | ADR-0016 |
 | Steer during the turn, queue | yes | yes | partial | done | ADR-0016 |
 | Doom loop detection | partial | yes | no | todo | C1.6 |
+| The project's tests and lint, rerun on request and confirmed once per folder | no | no | no | partial | C1.5, ADR-0125 (run_checks: detected, confirmed by fingerprint, run in the jail; not shown in the Code surface before C2.1, not measured on the bench) |
 
 ## Editing code
 
@@ -41,7 +42,7 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Tolerant replacement | yes | yes | yes | hidden | C0.1, C2.1 |
 | Edit format chosen per model family | no | yes | yes | partial | C1.4 |
-| Formatter after an edit | partial | yes | no | todo | C1.3 |
+| Formatter after an edit | partial | yes | no | partial | C1.3, ADR-0125 (runs after an edit, untouched files left as written, project formatters confirmed first; not shown to the person before C2.1, not measured on the bench) |
 | Language server diagnostics after an edit | partial | yes | no | partial | C2.1, ADR-0125 |
 | An edit that does not parse is refused | no | no | no | done | C1.3, ADR-0125 (addendum: tree-sitter veto at `pre_tool_call`) |
 | Structural search and rewrite | no | no | no | done | C1.5, ADR-0125 (addendum: `subrosa_code` MCP server) |

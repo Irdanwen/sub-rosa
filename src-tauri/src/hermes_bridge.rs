@@ -339,20 +339,20 @@ const AGENT_CLI_STATE_DIRS: &[&str] = &[
 /// through randomly suffixed temp names (`.claude.json.<hash>` + rename).
 const AGENT_CLI_STATE_FILE_PREFIXES: &[&str] = &[".claude.json"];
 
-/// The single Hermes config file the sandboxed runtime owns, relative to
-/// `$HERMES_HOME`. June's native admin surfaces (skill toggle, MCP add,
-/// catalog install, skill config) all persist through Hermes' `save_config`,
-/// which lives inside the jailed runtime process, so the jail must let the
-/// runtime rewrite its own config or every admin mutation fails with a 500.
+/// The Hermes config file, relative to `$HERMES_HOME`. The app writes it
+/// before every spawn; the jail is denied it by name (ADR-0125 addendum,
+/// F2), because the runtime reads its approvals from it. Admin surfaces that
+/// persist through Hermes' `save_config` therefore fail in a sandboxed
+/// runtime until the app writes for them (a follow-up of that addendum).
 const HERMES_CONFIG_FILE: &str = "config.yaml";
 
 /// `save_config` writes `config.yaml` atomically: it streams a temp file then
-/// `os.replace()`s it onto the real path. The replace needs write+unlink on the
-/// target and the temp, and the temp is named with a random suffix
-/// (`.config_<random>.tmp`), so it must be granted via a prefix regex rather
-/// than a literal — exactly like `AGENT_CLI_STATE_FILE_PREFIXES` does for
-/// Claude Code's `.claude.json.<hash>` atomic writes. The prefix is relative to
-/// `$HERMES_HOME`; the trailing wildcard covers the random suffix.
+/// `os.replace()`s it onto the real path. The temp is named with a random
+/// suffix (`.config_<random>.tmp`), so the profile names it by a prefix regex
+/// rather than a literal, to deny it to the jail with the file itself
+/// (ADR-0125 addendum, F2). The prefix is relative to `$HERMES_HOME`; the
+/// trailing wildcard covers the random suffix. The app never writes through
+/// it: it writes `config.yaml` directly, from outside the jail.
 const HERMES_CONFIG_ATOMIC_TEMP_PREFIX: &str = ".config_";
 
 const ISOLATED_HERMES_ENV_VARS: &[&str] = &[
@@ -6692,16 +6692,16 @@ pub(crate) fn sandbox_write_roots(hermes_home: &Path, runtime_dir: &Path) -> Vec
     canonical
 }
 
-/// The Hermes config file the jailed runtime persists through `save_config`,
-/// as an absolute path under `$HERMES_HOME`. Returned separately from the broad
-/// write roots so the grant is auditable and scoped to exactly this one file.
+/// The Hermes config file, as an absolute path under `$HERMES_HOME`: the
+/// profile denies it to the jail by name, after the broad write roots
+/// (ADR-0125 addendum, F2), so only the app writes it.
 #[cfg(target_os = "macos")]
 fn sandbox_config_write_path(hermes_home: &Path) -> PathBuf {
     hermes_home.join(HERMES_CONFIG_FILE)
 }
 
 /// Absolute atomic-temp prefix for `config.yaml` writes under `$HERMES_HOME`
-/// (e.g. `…/hermes/.config_`). Granted as a regex prefix so the random suffix
+/// (e.g. `…/hermes/.config_`). Denied as a regex prefix so the random suffix
 /// in `.config_<random>.tmp` is covered.
 #[cfg(target_os = "macos")]
 fn sandbox_config_temp_prefix(hermes_home: &Path) -> PathBuf {
@@ -6832,7 +6832,7 @@ fn sync_june_studio_mcp(
     let script_path = mcp_dir.join(JUNE_STUDIO_MCP_SCRIPT_NAME);
     fs::write(&script_path, JUNE_STUDIO_MCP_SCRIPT)
         .map_err(|error| AppError::new("june_studio_mcp_failed", error.to_string()))?;
-    builtin_mcp::write_browser_script(&mcp_dir)
+    builtin_mcp::write_studio_side_scripts(&mcp_dir)
         .map_err(|error| AppError::new("june_studio_mcp_failed", error.to_string()))?;
 
     Ok(JuneStudioMcpConfig {
@@ -10230,13 +10230,13 @@ mod tests {
         assert!(
             profile.contains("(subpath \"/Users/test/Library/Application Support/june/hermes\")")
         );
-        // The sandboxed runtime owns config.yaml: it must be able to persist
-        // admin mutations through save_config's atomic temp + os.replace.
+        // config.yaml is the app's (ADR-0125 addendum, F2): denied to the
+        // jail by name, after every grant, its atomic temp included.
         assert!(profile.contains(
             "(literal \"/Users/test/Library/Application Support/june/hermes/config.yaml\")"
         ));
-        // The atomic temp is granted via a prefix regex (random suffix), with
-        // the path's dots escaped so the grant can't widen.
+        // The atomic temp is denied via a prefix regex (random suffix), with
+        // the path's dots escaped so the rule matches only it.
         assert!(profile.contains(
             "(regex #\"^/Users/test/Library/Application Support/june/hermes/\\.config_.*$\")"
         ));
@@ -10247,8 +10247,8 @@ mod tests {
             .expect("grant present");
         assert!(deny_at < grant_at);
         let config_grant_at = profile
-            .find(";; Hermes' own config.yaml: the jailed runtime persists admin changes")
-            .expect("config grant present");
+            .find(";; The runtime's sources of authorizations: written by the app, never")
+            .expect("config deny present");
         assert!(deny_at < config_grant_at);
 
         // Credential stores stay unreadable even though reads are otherwise open.
@@ -10368,21 +10368,21 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        // Allowed: the sandboxed runtime persists its own config.yaml through
-        // save_config — a directly written file must succeed.
+        // Denied (ADR-0125 addendum, F2): config.yaml is the app's. A run that
+        // rewrote it could switch the runtime's approvals off.
         let config = workspace.join("config.yaml");
         let out = run(&format!("echo cfg > {}", sbpl_shell_quote(&config)));
         assert!(
-            out.status.success() && config.exists(),
-            "direct config write should be allowed: {}",
+            !out.status.success() && !config.exists(),
+            "a direct config write must be denied: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        std::fs::remove_file(&config).expect("reset config");
+        std::fs::write(&config, "app\n").expect("the app writes it");
 
-        // Allowed: the real save_config path — stream a random-suffixed
-        // `.config_<random>.tmp` then os.replace (mv) it onto config.yaml. This
-        // is the exact operation the jail denied before, breaking every admin
-        // mutation with an HTTP 500.
+        // Denied: the save_config path too, a random-suffixed
+        // `.config_<random>.tmp` then os.replace (mv) onto config.yaml. An
+        // in-session admin mutation now fails in a sandboxed runtime: the
+        // app owns the file (ADR-0125 addendum).
         let config_tmp = workspace.join(".config_vsc99h39.tmp");
         let out = run(&format!(
             "echo cfg > {tmp} && mv {tmp} {config}",
@@ -10390,8 +10390,8 @@ mod tests {
             config = sbpl_shell_quote(&config),
         ));
         assert!(
-            out.status.success() && config.exists(),
-            "atomic config replacement should be allowed: {}",
+            !out.status.success() && std::fs::read_to_string(&config).unwrap() == "app\n",
+            "atomic config replacement must be denied: {}",
             String::from_utf8_lossy(&out.stderr)
         );
 

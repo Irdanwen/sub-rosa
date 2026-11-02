@@ -7,6 +7,10 @@
 //! when the call begins and ends; it recomputes the tolerant-replacement
 //! strategy of a `patch` beforehand. It fails open: a service that does not
 //! answer never blocks a tool, and says so in the runtime's log.
+//!
+//! It also runs the project's formatter after an edit and resolves the
+//! `run_checks` tool's checks, then sends a check to the runtime's approval
+//! (`code::checks`, lots C1.3 and C1.5).
 
 use std::path::Path;
 
@@ -16,7 +20,7 @@ const PLUGIN_MANIFEST: &str = "name: subrosa_code\n\
 version: \"1\"\n\
 description: \"Sub Rosa: every tool call that may change the working folder is a step of the code timeline.\"\n\
 author: Sub Rosa\n\
-middleware:\n  - tool_execution\n";
+middleware:\n  - tool_execution\n  - tool_request\n";
 
 /// What the rendered `config.yaml` adds for code runs, after the plugins
 /// list: the runtime's own checkpoints stay off, explicitly, so the

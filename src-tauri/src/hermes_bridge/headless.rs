@@ -166,6 +166,18 @@ pub(crate) struct HeadlessOptions<'a> {
     pub model: &'a str,
     pub proxy_port: u16,
     pub proxy_token: &'a str,
+    /// Whether the folder's checks are offered (`run_checks`): not to a run
+    /// that refuses every approval, where a refused check is the policy's
+    /// answer and not the person's (`--approvals deny`).
+    pub offer_checks: bool,
+}
+
+/// Takes the checks server's working folder away from a runtime that is not
+/// offered the checks: the server then lists no tool.
+fn offer_checks(cmd: &mut Command, offer: bool) {
+    if !offer {
+        cmd.env_remove(crate::code::toolchain::FOLDER_ENV);
+    }
 }
 
 /// A running headless runtime. Dropping it reaps the whole process group.
@@ -227,16 +239,17 @@ pub(crate) async fn start_runtime(
     std::fs::create_dir_all(hermes_home.join("workspace"))
         .map_err(|error| AppError::new("hermes_bridge_home_failed", error.to_string()))?;
     let command = runtime_command(options.data_dir)?;
-    // The code tools' server (lot C1.5), in a folder the jail cannot write.
-    let code_mcp =
-        crate::code::structure::mcp::write_script(&options.data_dir.join(CODE_CLI_DIR).join("mcp"))
-            .map(|script| {
-                crate::code::structure::mcp::entry(
-                    &super::hermes_python_command(&command.to_string_lossy()),
-                    &script,
-                )
-            })
-            .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
+    // The code tools' server and the checks server (lot C1.5), beside the
+    // CLI's profile and outside the home, in a folder the jail cannot
+    // write, so a run cannot rewrite what its runtime spawns next time.
+    let mcp_dir = options.data_dir.join(CODE_CLI_DIR).join("mcp");
+    let python = super::hermes_python_command(&command.to_string_lossy());
+    let code_mcp = crate::code::structure::mcp::write_script(&mcp_dir)
+        .map(|script| crate::code::structure::mcp::entry(&python, &script))
+        .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
+    let checks_entry = crate::code::checks::mcp::install(&mcp_dir)
+        .map(|script| crate::code::checks::mcp::entry(&python, &script))
+        .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     std::fs::write(
         hermes_home.join(super::HERMES_CONFIG_FILE),
         render_code_config(
@@ -244,6 +257,7 @@ pub(crate) async fn start_runtime(
             options.proxy_port,
             options.proxy_token,
             &code_mcp,
+            &checks_entry,
         ) + &crate::code::toolchain::lsp_config_block(&hermes_home),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
@@ -301,6 +315,7 @@ pub(crate) async fn start_runtime(
     super::apply_isolated_hermes_env(&mut cmd, &hermes_home, &token, hint.as_deref());
     // The app's toolchain environment (ADR-0125): same PATH, caches, target.
     crate::code::toolchain::apply_runtime_env(&mut cmd, &hermes_home, Some(options.working_dir));
+    offer_checks(&mut cmd, options.offer_checks);
     // The app's venv is read-only to a code run (see `cli_sandbox_profile`):
     // no `.pyc` written beside its sources. And no desktop-only tool (the
     // in-app terminal reader) on a runtime no window drives.
@@ -547,9 +562,16 @@ fn write_sandbox_profile_for_cli(
     None
 }
 
-/// The app's config with the code run's toolsets and the coding posture.
-/// Pure so the rendered YAML can be asserted.
-fn render_code_config(model: &str, proxy_port: u16, proxy_token: &str, code_mcp: &str) -> String {
+/// The app's config with the code run's toolsets and the coding posture,
+/// and the code run's two MCP servers: the code tools' `code_mcp` and the
+/// checks' `checks_entry`. Pure so the rendered YAML can be asserted.
+fn render_code_config(
+    model: &str,
+    proxy_port: u16,
+    proxy_token: &str,
+    code_mcp: &str,
+    checks_entry: &str,
+) -> String {
     let base_url = format!("http://127.0.0.1:{proxy_port}/v1");
     let config = super::render_hermes_config(
         model,
@@ -567,7 +589,8 @@ fn render_code_config(model: &str, proxy_port: u16, proxy_token: &str, code_mcp:
     )
     .replacen(super::RUNTIME_DISABLED_TOOLSETS, CODE_DISABLED_TOOLSETS, 1)
     .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1);
-    let config = crate::code::structure::mcp::with_server(&config, code_mcp);
+    let config =
+        crate::code::structure::mcp::with_server(&config, &format!("{code_mcp}{checks_entry}"));
     config + &super::guard::config_block(crate::protected_mode::restrictions().memory_off)
 }
 
@@ -694,13 +717,37 @@ async fn handle_connection(
 mod tests {
     use super::*;
 
+    /// A run not offered the checks gives the checks server no working
+    /// folder, so the server lists no tool.
+    #[test]
+    fn a_run_not_offered_the_checks_hides_the_folder_from_their_server() {
+        let folder = crate::code::toolchain::FOLDER_ENV;
+        let value = |cmd: &Command| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == folder)
+                .map(|(_, value)| value.is_some())
+        };
+        let mut offered = Command::new("/usr/bin/true");
+        offered.env(folder, "/work");
+        offer_checks(&mut offered, true);
+        assert_eq!(value(&offered), Some(true));
+        let mut denied = Command::new("/usr/bin/true");
+        denied.env(folder, "/work");
+        offer_checks(&mut denied, false);
+        assert_eq!(value(&denied), Some(false));
+    }
+
     #[test]
     fn the_code_config_keeps_the_app_config_and_narrows_the_toolsets() {
+        let checks = crate::code::checks::mcp::entry(
+            "/runtime/venv/bin/python3",
+            Path::new("/data/code-cli/mcp/subrosa_checks_mcp.py"),
+        );
         let entry = crate::code::structure::mcp::entry(
             "/venv/bin/python3",
             Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
         );
-        let config = render_code_config("kimi-k2-7-code", 4321, "tok", &entry);
+        let config = render_code_config("kimi-k2-7-code", 4321, "tok", &entry, &checks);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
         assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -718,14 +765,23 @@ mod tests {
         // held off so the timeline is the one record (ADR-0124).
         assert!(plugins.iter().any(|p| p == "subrosa_code"));
         assert_eq!(parsed["checkpoints"]["enabled"], false);
-        // No MCP server of the app (they read the app's database), only the
-        // code tools' (lot C1.5).
+        // No MCP server of the app (they read the app's database): only the
+        // code tools' (lot C1.5) and the checks server, which passes the
+        // toolchain environment through.
         let servers = parsed["mcp_servers"].as_mapping().unwrap();
-        assert_eq!(servers.len(), 1);
+        assert_eq!(servers.len(), 2);
         assert_eq!(
             parsed["mcp_servers"]["subrosa_code"]["command"],
             "/venv/bin/python3"
         );
+        let checks = &parsed["mcp_servers"]["subrosa_checks"];
+        assert_eq!(checks["command"], "/runtime/venv/bin/python3");
+        assert_eq!(
+            checks["args"][0],
+            "/data/code-cli/mcp/subrosa_checks_mcp.py"
+        );
+        assert_eq!(checks["env"]["CARGO_TARGET_DIR"], "${CARGO_TARGET_DIR}");
+        assert_eq!(checks["env"]["npm_config_cache"], "${npm_config_cache}");
         assert!(!config.contains("june_context"));
     }
 
@@ -816,6 +872,7 @@ mod tests {
                 model: "m",
                 proxy_port: 1,
                 proxy_token: "t",
+                offer_checks: true,
             };
             let path = write_sandbox_profile_for_cli(&options, &home).unwrap();
             assert!(

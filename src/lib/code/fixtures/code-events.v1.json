@@ -304,6 +304,39 @@
       "status": "budget_exceeded",
       "turns": 1,
       "type": "run.finished"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "call_id": "call-9",
+      "detail": {
+        "edit": {
+          "added": 1,
+          "formatter": "rustfmt",
+          "formatter_error": "rustfmt: error[E0425]: cannot find value `x`",
+          "removed": 0
+        },
+        "path": "src/lib.rs"
+      },
+      "kind": "edit",
+      "name": "write_file",
+      "ok": true,
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 25,
+      "type": "tool.completed"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "choices": ["once", "always", "deny"],
+      "command": "<mcp__subrosa_checks__run_checks> (plugin approval rule)",
+      "description": "subrosa-check-approval {}",
+      "kind": "command",
+      "request_id": "ap-2",
+      "rule": "plugin_rule:subrosa_checks:0123456789abcdef",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 26,
+      "type": "approval.requested"
     }
   ],
   "schema": 1,
