@@ -45,7 +45,8 @@
 //! The structural routes (`/structure/*`, lots C1.3 and C1.5) live in
 //! `code::structure`, with tokens of their own bound to one folder.
 //! The run's guards' routes (`/guard/*`, lot C1.6) live in `code::guard`,
-//! on the plugins' port and behind [`may_act`] like a step's.
+//! on the plugins' port and behind [`may_act`] like a step's. So does the
+//! code rules' question (`/rules/decide`, lot C3.1, `code::rules`).
 
 mod http;
 
@@ -197,6 +198,25 @@ fn runs_tools(command: &std::process::Command) -> bool {
     command.get_args().any(|arg| arg == "dashboard")
 }
 
+/// Whether a spawn runs under the write jail: the app wraps the runtime in
+/// `sandbox-exec` when it jails it, and only then (`hermes_bridge`,
+/// `headless`).
+fn runs_jailed(command: &std::process::Command) -> bool {
+    command.get_program() == std::ffi::OsStr::new("/usr/bin/sandbox-exec")
+}
+
+/// The jail and the folder of the spawn a request's token was handed to;
+/// the app's own token is neither jailed nor bound.
+fn spawn_facts(request: &http::Request, own: &str) -> (bool, Option<PathBuf>) {
+    match spawn_of(request, own).flatten() {
+        Some(spawn) => lock(&SPAWNS)
+            .get(&spawn)
+            .map(|known| (known.jailed, known.folder.clone()))
+            .unwrap_or_default(),
+        None => (false, None),
+    }
+}
+
 /// The variable that names a spawn (not a secret: a token is needed too).
 pub const SPAWN_ENV: &str = "SUBROSA_CODE_SPAWN";
 /// The variable that names the inherited descriptor the token comes on.
@@ -208,6 +228,10 @@ pub const COORDS_FD_ENV: &str = "SUBROSA_CODE_COORDS_FD";
 #[derive(Clone, Default)]
 struct Spawn {
     folder: Option<PathBuf>,
+    /// Whether the runtime was started under the write jail (its program
+    /// is `sandbox-exec`): the code rules allow builds and tests there
+    /// only (ADR-0126).
+    jailed: bool,
     /// The runtime's process, as the app spawned it (`spawned`), and when
     /// that process started: a pid the system gave again to another
     /// process is not this runtime.
@@ -517,6 +541,8 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
     // The person's lasting confirmations of checks, beside the home and
     // outside the jail (`code::checks::trust`).
     crate::code::checks::trust::use_home(hermes_home);
+    // The person's code rules, beside them (`code::rules`).
+    crate::code::rules::use_home(hermes_home);
     command
         .env_remove(COORDS_ENV)
         .env_remove(COORDS_FD_ENV)
@@ -531,6 +557,7 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
         return;
     };
     let spawn = uuid::Uuid::new_v4().simple().to_string();
+    lock(&SPAWNS).entry(spawn.clone()).or_default().jailed = runs_jailed(command);
     #[cfg(unix)]
     let handed = hand_over_pipe(command, coordinates, &spawn).map(|()| None::<PathBuf>);
     #[cfg(not(unix))]
@@ -1099,6 +1126,49 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             crate::code::guard::route(&request.method, path, &request.body)
                 .await
                 .unwrap_or_else(|| (404, json!({"error": "no such route"})))
+        }
+        // The code rules (`code::rules`, lot C3.1): on the plugins' port
+        // and behind the same spawn-bound tokens as a guard's check, which
+        // also comes right before a call. A runtime that may not act on
+        // the run is answered "ask": the rules fail closed.
+        ("POST", "/rules/decide") => {
+            let Ok(ask) = serde_json::from_slice::<crate::code::rules::Ask>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "a rule's question names its session and tool"}),
+                );
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let (allowed, folder) = match lookup(&lineage) {
+                Some(run) => (
+                    may_act(request, own_token, &run, true).await,
+                    Some(run.folder().to_path_buf()),
+                ),
+                None => match crate::code::guard::run_following(&lineage) {
+                    Some(run_id) => (
+                        may_act_on(request, own_token, &run_id, None, true).await,
+                        None,
+                    ),
+                    // No run follows the session: no code rule applies.
+                    None => return (200, json!({"tracked": false})),
+                },
+            };
+            if !allowed {
+                return (
+                    200,
+                    json!({"tracked": true, "action": "ask", "reason": "another runtime"}),
+                );
+            }
+            let (jailed, spawn_folder) = spawn_facts(request, own_token);
+            let root = folder.or(spawn_folder);
+            match tokio::task::spawn_blocking(move || {
+                crate::code::rules::answer(&ask, root.as_deref(), jailed)
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the rules were not read"})),
+            }
         }
         _ => (404, json!({"error": "no such route"})),
     }

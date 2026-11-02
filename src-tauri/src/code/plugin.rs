@@ -12,7 +12,9 @@
 //! `run_checks` tool's checks, then sends a check to the runtime's approval
 //! (`code::checks`, lots C1.3 and C1.5). Its second file, `guards.py`,
 //! carries the run's guards (`code::guard`, lot C1.6), the first gate of
-//! the plugin's one `pre_tool_call`.
+//! the plugin's one `pre_tool_call`. Its last gate asks the code rules
+//! (`code::rules`, lot C3.1) before a command, a code run or a path out of
+//! the project.
 
 use std::path::Path;
 
@@ -66,5 +68,14 @@ mod tests {
         assert!(!guards.contains("\"pre_tool_call\""));
         assert!(source.contains("guards.check_call("));
         assert!(source.contains("GUARDS_FILE = \"guards.py\""));
+        // The code rules are the last gate of that one hook (C3.1).
+        let gates = source.find("def _pre_tool_call(").unwrap();
+        let rules = source[gates..]
+            .find("_rules_gate(tool_name=tool_name")
+            .unwrap();
+        let checks = source[gates..]
+            .find("_checks_gate(tool_name=tool_name")
+            .unwrap();
+        assert!(checks < rules, "the rules come after the checks' gate");
     }
 }

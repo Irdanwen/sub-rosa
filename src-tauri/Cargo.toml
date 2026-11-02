@@ -194,6 +194,12 @@ ast-grep-language = { version = "0.51", default-features = false, features = [
 ] }
 ignore = "0.4"
 globset = "0.4"
+# The code rules (lot C3.1, ADR-0126): a shell command split into the
+# commands it runs, each judged on its own. The same tree-sitter and bash
+# grammar ast-grep-language already builds (MIT), named directly for their
+# parser and tree cursor; nothing new is compiled.
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25"
 # The agent browser speaks DevTools over a pipe on fds 3 and 4 rather than a
 # loopback port (`agent_browser/pipe.rs`): `dup2` in the child before exec.
 # Already in the lockfile through tokio and every system crate.

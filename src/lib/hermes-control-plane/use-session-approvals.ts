@@ -9,6 +9,7 @@
 import { useState } from "react";
 import type { AgentApprovalChoice } from "../agent-chat-runtime";
 import { keepCheckAnswer } from "../code/check-approval";
+import { keepRuleAnswer, runtimeChoice } from "../code/rule-approval";
 import { messageFromError } from "../errors";
 import { pendingActionStore } from "../hermes-pending-actions";
 import { t } from "../i18n";
@@ -79,7 +80,9 @@ export function useSessionApprovals({
       const gateway = await ensureHermesGateway(unrestricted);
       await gateway.request("approval.respond", {
         session_id: sessionId,
-        choice,
+        // A code rule's "always" is kept by the app as the card shows it;
+        // the runtime approves this request once.
+        choice: runtimeChoice(sessionId, requestId, choice),
       });
       pushLiveEvent(liveEventKey, {
         type: "approval.response",
@@ -91,6 +94,14 @@ export function useSessionApprovals({
       void keepCheckAnswer(sessionId, requestId, choice).catch((err: unknown) => {
         setError(
           t("Sub Rosa could not keep this check confirmed: {reason}", {
+            reason: messageFromError(err),
+          }),
+          { sessionId },
+        );
+      });
+      void keepRuleAnswer(sessionId, requestId, choice).catch((err: unknown) => {
+        setError(
+          t("Sub Rosa could not keep this rule: {reason}", {
             reason: messageFromError(err),
           }),
           { sessionId },

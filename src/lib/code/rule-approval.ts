@@ -1,0 +1,301 @@
+// What the person reads when a code rule asks before a call (lot C3.1,
+// ADR-0126). The runtime's `subrosa_code` plugin sends a short code followed
+// by the card as JSON; this turns it into sentences in the person's
+// language. Any other description is left to the other readers.
+//
+// "Always" on such a card keeps the rules the card proposes, as the person
+// edited them, in the person's settings (`code_rules_keep`, a file outside
+// the runtime's jail). The runtime itself is told "once": the next request a
+// kept rule covers is allowed by the rule, never by the runtime's memory of
+// an answer, so an edited rule means exactly what the person left on the
+// card.
+
+import { invoke } from "@tauri-apps/api/core";
+import { t } from "../i18n";
+
+/** The prefix the plugin's rule approvals start with
+ * (`RULE_APPROVAL_CODE` in `src-tauri/src/hermes/subrosa_code.py`). */
+export const RULE_APPROVAL_CODE = "subrosa-rule-approval ";
+
+/** The runtime's key for a rule approval. */
+const RULE_KEY = /^plugin_rule:subrosa_rule:[0-9a-f]{16}$/;
+
+export type RuleProposal = { tool: string; pattern: string; subject: string };
+
+type Reason = { code?: unknown; detail?: unknown; rule?: unknown; source?: unknown };
+type Judged = { text?: unknown; action?: unknown; reasons?: unknown };
+type RuleCard = {
+  tool?: unknown;
+  command?: unknown;
+  subcommands?: unknown;
+  proposals?: unknown;
+  keepable?: unknown;
+  sandboxed?: unknown;
+  project_rules?: unknown;
+  set_aside?: unknown;
+};
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function parseCard(description: unknown): RuleCard | null {
+  if (typeof description !== "string" || !description.startsWith(RULE_APPROVAL_CODE)) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(description.slice(RULE_APPROVAL_CODE.length));
+    return parsed && typeof parsed === "object" ? (parsed as RuleCard) : {};
+  } catch {
+    return {};
+  }
+}
+
+function proposalsOf(card: RuleCard): RuleProposal[] {
+  if (!Array.isArray(card.proposals)) return [];
+  return card.proposals
+    .map((raw: unknown) => {
+      const item = (raw ?? {}) as Record<string, unknown>;
+      return { tool: text(item.tool), pattern: text(item.pattern), subject: text(item.subject) };
+    })
+    .filter((proposal) => proposal.tool && proposal.pattern);
+}
+
+function keepable(card: RuleCard): boolean {
+  return card.keepable === true && proposalsOf(card).length > 0;
+}
+
+/** Why one command was asked about, in a sentence. */
+export function ruleReasonText(reason: Reason, command: string): string {
+  const detail = text(reason.detail);
+  switch (reason.code) {
+    case "no_rule":
+      return t("No rule covers {command} yet.", { command: command || detail });
+    case "rule":
+      return reason.source === "person"
+        ? t("Your rule {rule} asks first for {command}.", { rule: text(reason.rule), command })
+        : t("Sub Rosa asks first for {command}.", { command: command || detail });
+    case "external_directory":
+      return t("{path} is outside this project.", { path: detail });
+    case "unresolved_path":
+      return t("Sub Rosa cannot tell where {word} points before the command runs.", {
+        word: detail,
+      });
+    case "protected_path":
+      return t(
+        "{path} is the project folder itself or its history (.git), which the timeline cannot undo.",
+        { path: detail },
+      );
+    case "eval":
+      return t("It runs text as a command (eval), which no rule can check.");
+    case "shell_dynamic":
+      return t("A shell runs a script that is only known when the command runs.");
+    case "shell_stdin":
+      return t("A shell reads its commands from its input, which no rule can check.");
+    case "source":
+      return t("It runs the commands of another file (source).");
+    case "alias":
+      return t("It defines an alias, which changes what later commands run.");
+    case "function":
+      return t("It defines a function, which no rule can check.");
+    case "trap":
+    case "builtin_change":
+      return t("It changes how the shell runs later commands.");
+    case "computed_name":
+      return t("The program it runs ({name}) is only known when the command runs.", {
+        name: detail,
+      });
+    case "privilege":
+      return t("It asks for administrator rights ({name}).", { name: detail });
+    case "env_var":
+      return t("It sets {name}, which changes which programs run or what they load.", {
+        name: detail,
+      });
+    case "env_split":
+    case "env_chdir":
+      return t("It changes how env runs the command, which no rule can check.");
+    case "git_config":
+    case "git_exec_path":
+      return t(
+        "It changes git's settings for this command, which can make git run another program.",
+      );
+    case "sed_exec":
+      return t("Its sed script can write files or run commands.");
+    case "awk_exec":
+      return t("Its awk program can write files or run commands.");
+    case "tar_exec":
+    case "rsync_exec":
+      return t("It lets this program run another one.");
+    case "other_shell":
+      return t("It runs {shell}, whose commands Sub Rosa does not read.", { shell: detail });
+    case "unknown_folder":
+      return t("Sub Rosa cannot tell which folder it runs in.");
+    case "unparsed":
+      return t("Sub Rosa cannot read this command in full.");
+    case "too_long":
+    case "too_many":
+    case "too_deep":
+      return t("This command is too long or too nested for Sub Rosa to read.");
+    case "unverified":
+      return t("Sub Rosa could not check this request against your rules.");
+    default:
+      return t("No rule can decide this request.");
+  }
+}
+
+function headline(card: RuleCard): string {
+  const command = text(card.command);
+  switch (card.tool) {
+    case "terminal":
+      return t("The agent asks to run {command}.", { command });
+    case "execute_code":
+      return t("The agent asks to run this code: {command}", { command });
+    case "process":
+      return t("The agent asks to type into a running program: {command}", { command });
+    case "read_file":
+    case "search_files":
+      return t("The agent asks to read {path}.", { path: command });
+    case "write_file":
+    case "patch":
+      return t("The agent asks to change {path}.", { path: command });
+    default:
+      return t("The agent asks to use a tool your rules do not cover.");
+  }
+}
+
+/** The description to show for a rule approval; null for any other. */
+export function ruleApprovalDescription(description: unknown): string | null {
+  const card = parseCard(description);
+  if (card === null) return null;
+  const sentences = [headline(card)];
+  const judged = Array.isArray(card.subcommands) ? (card.subcommands as Judged[]) : [];
+  for (const sub of judged) {
+    const reasons = Array.isArray(sub.reasons) ? (sub.reasons as Reason[]) : [];
+    for (const reason of reasons) {
+      sentences.push(ruleReasonText(reason, text(sub.text)));
+    }
+  }
+  if (typeof card.project_rules === "string") {
+    sentences.push(t("This project's own rules file is not read until you trust the project."));
+  }
+  if (typeof card.set_aside === "number" && card.set_aside > 0) {
+    sentences.push(
+      card.set_aside === 1
+        ? t("Sub Rosa set aside one of your rules because one of its examples is wrong.")
+        : t("Sub Rosa set aside {count} of your rules because their examples are wrong.", {
+            count: card.set_aside,
+          }),
+    );
+  }
+  return [...new Set(sentences)].join(" ");
+}
+
+/** Whether "always" may be offered: for a rule approval, only when every
+ * reason it asks is one a rule answers. */
+export function ruleApprovalAllowsAlways(description: unknown): boolean {
+  const card = parseCard(description);
+  return card === null || keepable(card);
+}
+
+type Pending = { proposals: RuleProposal[]; sandboxed: boolean; keepable: boolean };
+
+/** Rule approvals by session and request: what the card proposes, and the
+ * person's edits. */
+const pending = new Map<string, Pending>();
+const edits = new Map<string, string[]>();
+
+function pendingKey(sessionId: string | undefined, requestId: string): string {
+  return `${sessionId ?? ""}\u0000${requestId}`;
+}
+
+/** Notes an approval the runtime asks for, when it is a code rule's. */
+export function rememberRuleApproval(
+  sessionId: string | undefined,
+  requestId: string,
+  rule: unknown,
+  description: unknown,
+): void {
+  if (typeof rule !== "string" || !RULE_KEY.test(rule)) return;
+  const card = parseCard(description);
+  if (card === null) return;
+  pending.set(pendingKey(sessionId, requestId), {
+    proposals: proposalsOf(card),
+    sandboxed: card.sandboxed !== false,
+    keepable: keepable(card),
+  });
+  if (pending.size > 256) {
+    const first = pending.keys().next().value;
+    if (first !== undefined) {
+      pending.delete(first);
+      edits.delete(first);
+    }
+  }
+}
+
+/** The rule approval behind a card, if it is one. */
+export function ruleApprovalFor(
+  sessionId: string | undefined,
+  requestId: string,
+): Pending | undefined {
+  return pending.get(pendingKey(sessionId, requestId));
+}
+
+/** The person changed the rule a card will keep. */
+export function setRuleEdit(
+  sessionId: string | undefined,
+  requestId: string,
+  index: number,
+  pattern: string,
+): void {
+  const key = pendingKey(sessionId, requestId);
+  const asked = pending.get(key);
+  if (!asked) return;
+  const current = edits.get(key) ?? asked.proposals.map((proposal) => proposal.pattern);
+  current[index] = pattern;
+  edits.set(key, current);
+}
+
+/** The rules "always" keeps for a card, as the person left them. */
+export function rulesToKeep(sessionId: string | undefined, requestId: string): RuleProposal[] {
+  const key = pendingKey(sessionId, requestId);
+  const asked = pending.get(key);
+  if (!asked) return [];
+  const edited = edits.get(key);
+  return asked.proposals.map((proposal, index) => ({
+    ...proposal,
+    pattern: (edited?.[index] ?? proposal.pattern).trim(),
+  }));
+}
+
+/** What the runtime is told: "always" on a rule's card is "once" there,
+ * since the app keeps the rule itself. */
+export function runtimeChoice(
+  sessionId: string | undefined,
+  requestId: string,
+  choice: string,
+): string {
+  const asked = pending.get(pendingKey(sessionId, requestId));
+  return asked && choice === "always" ? "once" : choice;
+}
+
+/** The person answered `choice`: an "always" on a rule's card keeps its
+ * rules in the person's settings. A refusal is thrown, for the window to
+ * say. */
+export async function keepRuleAnswer(
+  sessionId: string | undefined,
+  requestId: string,
+  choice: string,
+): Promise<void> {
+  const key = pendingKey(sessionId, requestId);
+  const asked = pending.get(key);
+  if (!asked) return;
+  const rules = rulesToKeep(sessionId, requestId);
+  pending.delete(key);
+  edits.delete(key);
+  if (choice !== "always" || !asked.keepable) return;
+  await invoke("code_rules_keep", { rules });
+}
+
+/** The label the runtime gives a rule approval's target. */
+export const RULE_APPROVAL_TARGET =
+  /^<(terminal|execute_code|process|write_file|patch|read_file|search_files)> \(plugin approval rule\)$/;

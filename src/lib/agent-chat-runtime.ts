@@ -30,6 +30,11 @@ import {
   checkApprovalDescription,
   rememberCheckRule,
 } from "./code/check-approval";
+import {
+  rememberRuleApproval,
+  ruleApprovalAllowsAlways,
+  ruleApprovalDescription,
+} from "./code/rule-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -888,17 +893,25 @@ function appendLiveHermesEvents(
         `approval:${event.receivedAt}`;
       // A check's rule, so the person's "always" can be kept by the app.
       rememberCheckRule(event.session_id, approvalId, payload?.pattern_key, payload?.description);
+      // A code rule's card, so its "always" keeps the rules it shows.
+      rememberRuleApproval(
+        event.session_id,
+        approvalId,
+        payload?.pattern_key,
+        payload?.description,
+      );
+      const asked =
+        stringValue(payload?.description, true) ?? "Hermes needs approval before continuing.";
       upsertApprovalPart(currentAssistant.parts, {
         id: approvalId,
         command: stringValue(payload?.command, true) ?? "",
-        description: checkApprovalDescription(
-          stringValue(payload?.description, true) ?? "Hermes needs approval before continuing.",
-        ),
+        description: ruleApprovalDescription(asked) ?? checkApprovalDescription(asked),
         sessionId: event.session_id,
         allowPermanent:
           payload?.allow_permanent !== false &&
           !isConnectorApproval(payload?.command) &&
-          checkApprovalAllowsAlways(payload?.description),
+          checkApprovalAllowsAlways(payload?.description) &&
+          ruleApprovalAllowsAlways(payload?.description),
         status: "pending",
       });
       continue;
@@ -912,10 +925,14 @@ function appendLiveHermesEvents(
           stringValue(payload?.id) ??
           `approval:${event.receivedAt}`,
         command: stringValue(payload?.command, true) ?? "",
-        description: checkApprovalDescription(stringValue(payload?.description, true) ?? ""),
+        description:
+          ruleApprovalDescription(payload?.description) ??
+          checkApprovalDescription(stringValue(payload?.description, true) ?? ""),
         sessionId: event.session_id,
         allowPermanent:
-          payload?.allow_permanent !== false && checkApprovalAllowsAlways(payload?.description),
+          payload?.allow_permanent !== false &&
+          checkApprovalAllowsAlways(payload?.description) &&
+          ruleApprovalAllowsAlways(payload?.description),
         choice: approvalChoiceValue(payload?.choice),
         status: "resolved",
       });

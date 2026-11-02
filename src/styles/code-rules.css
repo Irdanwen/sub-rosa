@@ -1,0 +1,56 @@
+/* A code rule's approval card (lot C3.1): the rules "always" keeps, each
+ * editable before it is confirmed, and the label of a run without the jail. */
+
+.code-rule-unsandboxed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--warning);
+  font-size: var(--fs-sm);
+}
+
+.code-rule-editor {
+  display: grid;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.code-rule-editor legend {
+  padding: 0 var(--sp-1);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-rule-row {
+  display: grid;
+  gap: var(--sp-1);
+}
+
+.code-rule-tool {
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-rule-input {
+  min-height: var(--control-md);
+  border: 1px solid var(--input);
+  border-radius: var(--r-md);
+  padding: 0 var(--sp-2);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+.code-rule-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.code-rule-hint {
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}

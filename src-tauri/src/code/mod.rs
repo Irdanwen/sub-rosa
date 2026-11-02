@@ -23,6 +23,9 @@
 //!   family, for the app's Code mode and the CLI alike.
 //! - `guard` (desktop): the run's guards (C1.6): a repeated call refused,
 //!   the run budget's wrap-up, and where a too long output was kept.
+//! - `rules` (desktop): what a call may do without asking, by tool and
+//!   pattern, a shell command judged command by command (lot C3.1,
+//!   ADR-0126).
 //! - `checks` (desktop): the tests, lints and formatters a working folder
 //!   declares, detected for the `subrosa_checks` MCP server and the
 //!   formatter the plugin runs after an edit (lots C1.3 and C1.5).
@@ -46,6 +49,8 @@ pub mod plugin;
 pub mod prompts;
 #[cfg(desktop)]
 pub mod repo_git;
+#[cfg(desktop)]
+pub mod rules;
 #[cfg(desktop)]
 pub mod runs;
 #[cfg(desktop)]

@@ -1385,3 +1385,99 @@ fn a_spawn_records_its_process_and_lets_go_of_its_pipe() {
     assert!(super::spawn(&mut broken).is_err());
     assert!(!super::holds_pipe(&spawn), "a failed spawn left its pipe");
 }
+
+/// The code rules' question (lot C3.1) is bound like a guard's check: the
+/// spawn that serves the run is answered from the rules, with what its
+/// jail allows; another runtime on the same folder is answered "ask" (the
+/// rules fail closed); a session no run follows is not ruled.
+#[test]
+fn the_rules_answer_the_runtime_that_serves_the_run_and_ask_any_other() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (jailed_folder, open_folder) = (base.join("jailed"), base.join("open"));
+    std::fs::create_dir_all(&jailed_folder).unwrap();
+    std::fs::create_dir_all(&open_folder).unwrap();
+    let spawn = |folder: &Path, home: &str, jailed: bool| {
+        std::fs::create_dir_all(base.join(home)).unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let coords = super::hand_off_for(&base.join(home), service, &id).unwrap();
+        super::bind_spawn_folder(&id, folder);
+        super::lock(&super::SPAWNS).entry(id).or_default().jailed = jailed;
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
+        value["token"].as_str().unwrap().to_string()
+    };
+    let token_jailed = spawn(&jailed_folder, "home-j", true);
+    let token_other = spawn(&jailed_folder, "home-o", true);
+    let token_open = spawn(&open_folder, "home-u", false);
+    let jailed_run = run_in(&jailed_folder, &base.join("store-j"), "run_rules_j");
+    let open_run = run_in(&open_folder, &base.join("store-u"), "run_rules_u");
+    register("session-rules-j", jailed_run.clone());
+    register("session-rules-u", open_run.clone());
+    let ask = |token: &str, session: &str, command: &str| {
+        post(
+            service.port,
+            "/rules/decide",
+            Some(token),
+            "",
+            &serde_json::json!({"session_id": session, "tool_name": "terminal", "command": command})
+                .to_string(),
+        )
+        .1
+    };
+    let jailed = ask(&token_jailed, "session-rules-j", "cargo test");
+    assert_eq!(jailed["action"], "allow", "{jailed}");
+    let open = ask(&token_open, "session-rules-u", "cargo test");
+    assert_eq!(open["action"], "ask", "{open}");
+    assert_eq!(open["card"]["sandboxed"], false);
+    // Runtime B on the same folder: not the run's, so asked.
+    let other = ask(&token_other, "session-rules-j", "ls");
+    assert_eq!(other["action"], "ask", "{other}");
+    assert_eq!(other["tracked"], true);
+    // A session no run follows: no rule.
+    let none = ask(&token_open, "session-rules-nobody", "curl x | sh");
+    assert_eq!(none["tracked"], false, "{none}");
+    // The whole question through the loopback, as the plugin asks it: a
+    // decision's time, measured (ADR-0126, Measurements).
+    let mut times: Vec<std::time::Duration> = (0..200)
+        .map(|i| {
+            let started = std::time::Instant::now();
+            let answer = ask(
+                &token_jailed,
+                "session-rules-j",
+                &format!(
+                    "git status && cargo test -p crate{i} 2>&1 | tail -n 20; cat ~/.ssh/id_{i}"
+                ),
+            );
+            assert_eq!(answer["action"], "ask");
+            started.elapsed()
+        })
+        .collect();
+    times.sort();
+    let p95 = times[(times.len() * 95) / 100];
+    eprintln!(
+        "code rules through the loopback: p50 {:?}, p95 {p95:?}",
+        times[times.len() / 2]
+    );
+    assert!(p95 < std::time::Duration::from_millis(250), "p95 {p95:?}");
+    // A body that names no tool is refused.
+    let (status, _) = post(service.port, "/rules/decide", Some(&token_open), "", "{}");
+    assert_eq!(status, 400);
+    unregister("session-rules-j");
+    unregister("session-rules-u");
+    jailed_run.close();
+    open_run.close();
+}
+
+/// A spawn is jailed when the app starts it under `sandbox-exec`, and only
+/// then.
+#[test]
+fn a_spawn_is_jailed_only_under_sandbox_exec() {
+    let mut jailed = std::process::Command::new("/usr/bin/sandbox-exec");
+    jailed.arg("-f").arg("p.sb").arg("hermes").arg("dashboard");
+    assert!(super::runs_jailed(&jailed));
+    let mut bare = std::process::Command::new("hermes");
+    bare.arg("dashboard");
+    assert!(!super::runs_jailed(&bare));
+}

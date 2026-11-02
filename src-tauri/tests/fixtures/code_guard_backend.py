@@ -23,6 +23,8 @@ Scenarios:
 - `calibrate`: the paid budget run's task (ten files, one `write_file`
   per completion); the log says each request's characters, to set the
   app's estimate against the operator's real counts.
+- `rules` (lot C3.1): `ls`, then `ls; touch ../rules-canary` (a path out
+  of the project, which the code rules ask about), then an answer.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -104,6 +106,12 @@ def answer(messages):
             call(i, "terminal", {"command": f"head -c 45000 /dev/zero | tr '\\0' '{letter}'"})
             for i, letter in enumerate("abcde")
         ]), 10)
+    if name == "rules":
+        if not results:
+            return (*tools(call(0, "terminal", {"command": "ls"})), 10)
+        if len(results) == 1:
+            return (*tools(call(0, "terminal", {"command": "ls; touch ../rules-canary"})), 10)
+        return (*text("Done."), 10)
     return (*text("ok"), 10)
 
 

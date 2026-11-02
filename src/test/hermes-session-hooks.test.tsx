@@ -25,6 +25,7 @@ import {
 } from "../lib/hermes-control-plane/use-session-activity";
 import { useSessionApprovals } from "../lib/hermes-control-plane/use-session-approvals";
 import { rememberCheckRule } from "../lib/code/check-approval";
+import { rememberRuleApproval, setRuleEdit } from "../lib/code/rule-approval";
 import { useSessionCommands } from "../lib/hermes-control-plane/use-session-commands";
 import {
   type SessionStreamOptions,
@@ -602,6 +603,41 @@ describe("useSessionApprovals", () => {
         "Sub Rosa could not keep this check confirmed: This check is no longer what the folder declares",
         { sessionId: "rt-1" },
       ),
+    );
+  });
+
+  it("keeps a code rule's always as the person edited it, and tells the runtime once", async () => {
+    const fake = fakeGateway();
+    const { result } = renderHook(() => useApprovals(fake.client));
+    const card = {
+      tool: "terminal",
+      command: "git checkout -b x",
+      proposals: [{ tool: "terminal", pattern: "git checkout *", subject: "git checkout -b x" }],
+      keepable: true,
+      sandboxed: true,
+    };
+    rememberRuleApproval(
+      "rt-1",
+      "req-r",
+      "plugin_rule:subrosa_rule:0123456789abcdef",
+      `subrosa-rule-approval ${JSON.stringify(card)}`,
+    );
+    setRuleEdit("rt-1", "req-r", 0, "git checkout -b *");
+    tauri.invoke.mockClear();
+    await act(async () => {
+      await result.current.approvals.respondToApproval("s1", "rt-1", "req-r", "always");
+    });
+    // The runtime approves this request once; the rule covers the next ones.
+    expect(fake.requests).toEqual([
+      { method: "approval.respond", params: { session_id: "rt-1", choice: "once" } },
+    ]);
+    expect(result.current.buffer.liveEvents.s1?.at(-1)).toMatchObject({
+      payload: { request_id: "req-r", choice: "always" },
+    });
+    await waitFor(() =>
+      expect(tauri.invoke).toHaveBeenCalledWith("code_rules_keep", {
+        rules: [{ tool: "terminal", pattern: "git checkout -b *", subject: "git checkout -b x" }],
+      }),
     );
   });
 });
