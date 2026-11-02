@@ -8,17 +8,19 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 import { CodeModeControls, NewChatCodeModeToggle } from "../components/agent/CodeModeControls";
-import { withModeContext } from "../components/agent/ComposerModes";
+import { ComposerModes, withModeContext } from "../components/agent/ComposerModes";
 import { CodeReviewPanel } from "../components/agent/CodeReviewPanel";
 import { forgetSessionWorkingDir } from "../lib/agent-session-working-dir";
 import {
   adoptCodeModeDraft,
+  type CodeReviewChanges,
   type CodeReviewStatus,
   codeModeDraftFor,
   codeModeStartFailure,
   diffLineKind,
   type FileChange,
   setCodeModeDraft,
+  startCodeMode,
   withCodeContext,
 } from "../lib/code-mode";
 
@@ -33,6 +35,7 @@ const ON: CodeReviewStatus = {
 let status: CodeReviewStatus = { active: false };
 let changes: FileChange[] = [];
 const calls: [string, unknown][] = [];
+let extra: Partial<CodeReviewChanges> = {};
 
 function change(path: string, extra: Partial<FileChange> = {}): FileChange {
   return {
@@ -49,6 +52,7 @@ function change(path: string, extra: Partial<FileChange> = {}): FileChange {
 }
 
 beforeEach(() => {
+  extra = {};
   setCodeModeDraft(null);
   status = { active: false };
   changes = [];
@@ -80,7 +84,7 @@ beforeEach(() => {
           status = { active: false };
           return undefined;
         case "code_review_changes":
-          return { status, changes, truncated: false };
+          return { status, changes, truncated: false, ...extra };
         case "code_review_keep":
         case "code_review_revert":
           changes = changes.filter((c) => c.path !== args.request?.path);
@@ -227,6 +231,75 @@ describe("a new chat", () => {
   });
 });
 
+describe("a slow first step", () => {
+  it("says the timeline is being prepared after a moment, and stops saying it", async () => {
+    vi.useFakeTimers();
+    try {
+      setCodeModeDraft(FOLDER);
+      let finish: (value: CodeReviewStatus) => void = () => undefined;
+      const fallback = mocks.invoke.getMockImplementation();
+      mocks.invoke.mockImplementation((command: string, args?: unknown) => {
+        if (command === "code_review_start") {
+          return new Promise<CodeReviewStatus>((resolve) => {
+            finish = resolve;
+          });
+        }
+        return fallback?.(command, args);
+      });
+      render(<ComposerModes draft="" />);
+      const started = adoptCodeModeDraft("s6", FOLDER);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(screen.queryByText("Preparing the timeline for this folder")).toBeNull();
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(screen.getByRole("status").textContent).toBe("Preparing the timeline for this folder");
+      finish(ON);
+      await started;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.queryByText("Preparing the timeline for this folder")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is said in the chat being prepared only, not in another one", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish: (value: CodeReviewStatus) => void = () => undefined;
+      const fallback = mocks.invoke.getMockImplementation();
+      mocks.invoke.mockImplementation((command: string, args?: unknown) => {
+        if (command === "code_review_start") {
+          return new Promise<CodeReviewStatus>((resolve) => {
+            finish = resolve;
+          });
+        }
+        return fallback?.(command, args);
+      });
+      render(
+        <>
+          <div data-testid="one">
+            <ComposerModes chatId="s7" draft="" />
+          </div>
+          <div data-testid="other">
+            <ComposerModes chatId="s8" draft="" />
+          </div>
+        </>,
+      );
+      const started = startCodeMode("s7", FOLDER);
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(screen.getByTestId("one").textContent).toContain(
+        "Preparing the timeline for this folder",
+      );
+      expect(screen.getByTestId("other").textContent).not.toContain(
+        "Preparing the timeline for this folder",
+      );
+      finish(ON);
+      await started;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("the review panel", () => {
   it("keeps, and reverts only after a second tap", async () => {
     status = ON;
@@ -270,5 +343,65 @@ describe("the review panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn Code mode off" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(calls).toContainEqual(["code_review_stop", { request: { sessionId: "s1" } }]);
+  });
+
+  it("names what the comparison does not hold, and unread global settings", async () => {
+    status = ON;
+    changes = [change("src/a.rs")];
+    extra = {
+      leftOut: [
+        { path: "cache", why: "whole" },
+        { path: "junk", why: "over_cap" },
+      ],
+      globalConfigUnread: true,
+    };
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={() => {}} />);
+    expect(
+      await screen.findByText(
+        "These are not in the comparison, so a change in them is not listed:",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("cache")).toBeTruthy();
+    expect(screen.getByText("junk")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Some of your global git settings could not be read, so files you ignore everywhere may be listed here.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says when the list of what is left out is cut, and names nested repositories", async () => {
+    status = ON;
+    changes = [change("src/a.rs")];
+    extra = {
+      leftOut: Array.from({ length: 53 }, (_, index) => ({
+        path: `junk${index}`,
+        why: "not_added" as const,
+      })),
+      nestedRepositories: ["sub"],
+    };
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={() => {}} />);
+    expect(await screen.findByText("And 3 more, not listed here.")).toBeTruthy();
+    expect(screen.queryByText("junk52")).toBeNull();
+    expect(
+      screen.getByText(
+        "These folders are git repositories of their own, so nothing inside them is compared:",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("sub")).toBeTruthy();
+  });
+
+  it("says what a .git folder that is no repository means", async () => {
+    status = ON;
+    changes = [change("src/a.rs")];
+    extra = { leftOut: [{ path: "d/.git", why: "inside_git" }] };
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={() => {}} />);
+    expect(await screen.findByText("d/.git")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
+        { exact: false },
+      ),
+    ).toBeTruthy();
   });
 });

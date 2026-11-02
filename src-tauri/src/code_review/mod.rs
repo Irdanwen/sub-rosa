@@ -72,6 +72,10 @@ pub struct CodeReviewStatus {
     /// `git` or `snapshot`.
     pub base: Option<&'static str>,
     pub started_at: Option<String>,
+    /// Why the folder's repository is not read, when one is there and the
+    /// app refused it (`repo_git::Refusal::code`): the review then compares
+    /// with a copy of the folder, and says so.
+    pub repository_notice: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +85,16 @@ pub struct CodeReviewChanges {
     pub changes: Vec<FileChange>,
     /// The list was cut (too many files changed, or too many to walk).
     pub truncated: bool,
+    /// The attributes files differ from the base commit (the review says
+    /// so: which files are filtered is read from that commit only).
+    pub attributes_changed: bool,
+    /// What the snapshot of the folder now could not record, named.
+    pub left_out: Vec<crate::code::timeline::LeftOut>,
+    /// The person's global git configuration could not be read in full:
+    /// files they ignore everywhere may be listed.
+    pub global_config_unread: bool,
+    /// Repositories nested in the folder: nothing inside them is compared.
+    pub nested_repositories: Vec<String>,
 }
 
 const INACTIVE: CodeReviewStatus = CodeReviewStatus {
@@ -88,6 +102,7 @@ const INACTIVE: CodeReviewStatus = CodeReviewStatus {
     folder: None,
     base: None,
     started_at: None,
+    repository_notice: None,
 };
 
 /// A review as recorded: on copies (version 1) or on the timeline.
@@ -121,6 +136,8 @@ fn status_of(record: &Record) -> CodeReviewStatus {
         folder: Some(folder.to_string_lossy().into_owned()),
         base: Some(base),
         started_at: Some(started_at.clone()),
+        repository_notice: crate::code::repo_git::refusal(folder)
+            .map(crate::code::repo_git::Refusal::code),
     }
 }
 
@@ -297,20 +314,44 @@ pub async fn code_review_changes(
             status: INACTIVE,
             changes: Vec::new(),
             truncated: false,
+            attributes_changed: false,
+            left_out: Vec::new(),
+            global_config_unread: false,
+            nested_repositories: Vec::new(),
         });
     };
     let status = status_of(&record);
-    let (changes, truncated) = match record {
-        Record::Legacy(review) => blocking(move || review::changes(&store, &review)).await?,
+    // The timeline's review compares the folder's own bytes: no attribute
+    // decides anything there.
+    let (changes, truncated, attributes_changed, left_out, nested_repositories) = match record {
+        Record::Legacy(review) => {
+            let (changes, cut, attributes) =
+                blocking(move || review::changes_and_notice(&store, &review)).await?;
+            (changes, cut, attributes, Vec::new(), Vec::new())
+        }
         Record::Timeline(review) => {
             let timeline = timeline_store(&app, &review.folder).await?;
-            blocking(move || timeline_review::changes(&timeline, &review)).await?
+            let listed = blocking(move || timeline_review::changes(&timeline, &review)).await?;
+            (
+                listed.changes,
+                listed.cut,
+                false,
+                listed.left_out,
+                listed.nested,
+            )
         }
     };
+    let global_config_unread = !blocking(|| Ok(crate::code::repo_git::global_problems()))
+        .await?
+        .is_empty();
     Ok(CodeReviewChanges {
         status,
         changes,
         truncated,
+        attributes_changed,
+        left_out,
+        global_config_unread,
+        nested_repositories,
     })
 }
 

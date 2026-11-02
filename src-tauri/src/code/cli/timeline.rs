@@ -12,7 +12,7 @@ use sqlx_sqlite::SqlitePool;
 
 use super::args::TimelineArgs;
 use super::state::{RunLock, RunState};
-use crate::code::event::{CodeEvent, EditDetail, RunMode};
+use crate::code::event::{CodeEvent, EditDetail, RunMode, StepUncertainty};
 use crate::code::runs::{self, NewRun, Source};
 use crate::code::service;
 use crate::code::timeline::{self, Attribution, RunTimeline, Store};
@@ -162,6 +162,7 @@ impl CliTimeline {
     /// goes to the first step of an engine's own.
     pub(super) async fn flush(&mut self, spent_usd: f64) -> Vec<CodeEvent> {
         let mut events = Vec::new();
+        let reasons = self.run.reasons();
         for mut step in self.run.drain() {
             if matches!(
                 step.attribution,
@@ -181,6 +182,23 @@ impl CliTimeline {
                     call_id: step.tool_call_id.clone(),
                     files: step.files.clone(),
                     attribution: Some(step.attribution.as_str().to_string()),
+                    uncertain: step.uncertain.clone(),
+                    uncertain_because: reasons
+                        .get(&step.n)
+                        .map(|reasons| {
+                            reasons
+                                .iter()
+                                .map(|reason| StepUncertainty {
+                                    path: reason.path.clone(),
+                                    why: serde_json::to_value(reason.why)
+                                        .ok()
+                                        .and_then(|why| why.as_str().map(str::to_string))
+                                        .unwrap_or_default(),
+                                    caught_up: reason.caught_up,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 });
             }
         }

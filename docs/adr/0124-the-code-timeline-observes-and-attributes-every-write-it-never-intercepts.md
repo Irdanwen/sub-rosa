@@ -153,12 +153,12 @@ middleware wraps each execution, agent-loop tools included, so it can.
   unacceptable for the chat: a tool should never wait on the app's
   bookkeeping.
 
-## Addendum 2026-10-24: what three independent audits found, and the rules since
+## Addendum 2026-10-24: what independent audits found, and the rules since
 
-Three audits of the first implementation, and a security review, found the
-defects these rules close. The decisions above stand; these rules sharpen
-them (this addendum was revised before the branch merged, after each
-audit).
+Independent audits of the first implementation, and a security review,
+found the defects these rules close. The decisions above stand; these rules
+sharpen them (this addendum was revised before the branch merged, after
+each audit).
 
 1. **A rewind keeps every change it is not sure of.** Decision 3's own
    consequence (a write the person makes while a background process lives is
@@ -196,8 +196,18 @@ audit).
    background process no longer stops a rewind (an earlier version refused
    it, which blocked every rewind while a dev server ran): what such a
    process wrote is uncertain, the rewind reports `backgroundAlive`, and the
-   interface says so. Windows, where the runtime has no write jail, checks
-   the path and then writes.
+   interface says so (from C2.3; `null` for a rewind of a run no process
+   follows, whose processes are not known there). Windows, where the
+   runtime has no write jail, checks the path and then writes.
+   **Modes:** a rewritten file keeps the mode it has in place (a `.env` at
+   0600 stays 0600); a rewind takes only the execute bit from the tree, set
+   or cleared from the mode in place; a new file is 0666, or 0777 when the
+   tree says executable, less the umask; the legacy revert keeps the mode in
+   place. A temporary's name is cut to stay within 255 bytes; it is created
+   at its final mode before a byte is written; setuid, setgid and sticky
+   bits are never carried over. git records only the execute bit, so a file
+   deleted and then restored by a rewind is born again at the default mode
+   (0666 or 0777 less the umask), not at the mode it had.
 4. **No call holds the timeline.** The plugin always sends a call's end
    once it sent its beginning, and the end of every turn it sees
    (`POST /turn/end`, from `post_llm_call`, which the runtime sends only for
@@ -229,8 +239,54 @@ audit).
    lets it go only once a turn has ended and the runtime has said nothing
    for ten minutes (no beginning, end or turn end); a stale call is ended by
    that check. An open chat costs no watcher and holds no lock.
-7. **Git on the person's repository runs nothing it configures.** Every
-   command aimed at it (`code::repo_git`) overrides each setting that starts
+7. **No git the app or the CLI runs outside the jail runs anything a
+   repository configures.** This holds for every such command, the shadow
+   store's included (decision 2's "git runs without the person's global or
+   system configuration" is enforced by the same factory). There is one
+   factory (`code::repo_git`: `command`, `isolated`, `bare` and `bare_in`
+   for the store's own folder, the latter switching off every filter
+   driver the store's configuration or the global one defines, as `command`
+   does): system and global configuration ignored (the person's
+   global ignore file is read apart, rule 8), and every command killed,
+   with its whole process group, past its limit (30 seconds; ten minutes for
+   a store's `gc`), so a FIFO planted where git reads (a `.gitignore`, a
+   `.gitattributes`) fails a snapshot instead of holding it and the store's
+   lock for ever; what such a failed beginning was followed by is
+   uncertain, never by hand. **The working tree of every git the app runs
+   comes from the granted folder, never from the repository's
+   configuration** (sixth pass): the agent can write `core.worktree ~` into
+   `.git/config` and index `.ssh/id_ed25519`, and a diff over that working
+   tree copied the key into the council's evidence. The app finds the
+   repository itself (`repo_git::locate`: the nearest folder upward with a
+   `.git` entry, a folder or a `gitdir:` file, its `commondir` read without
+   following a link) and sets `GIT_DIR` and `GIT_WORK_TREE` explicitly on
+   `command`, `isolated` and every view, which overrides `core.worktree`;
+   and every diff, status or listing of the person's repository passes
+   `-- .` run from the granted folder, so a granted subfolder's evidence
+   stops at the subfolder. A repository nested in the folder is opaque:
+   `add` would go into one whose gitlink sits in the index and run what its
+   own configuration names, and record file by file one that was a tracked
+   folder before the agent ran `git init` in it; no configuration stops
+   either. So before each `add` the store finds every nested repository
+   from its `.git` entry (on the way to any name its index holds, read
+   through descriptors), takes its entries and any gitlink out of the index
+   and excludes it, and drops any gitlink `add` made after it. The list is
+   kept in the store (`nested.txt`), so a store reopened knows it before its
+   first snapshot. A nested repository is in no tree written from the
+   snapshot that finds it on (a tree written before it became one keeps
+   the files it had then), never restored into (nor is any name under a
+   folder that holds a `.git` entry at the rewind), and named in the
+   rewind's report (`nestedRepositories`). Files of the person's repository the app
+   reads (an index, an `info/exclude`), and files of the folder it reads for
+   the review or for the council's evidence, are read without following a
+   link (on the way or at the name) and without waiting on a FIFO: a link to
+   a key outside never brings the key into a store the jail can read, nor
+   to the reviewing models. A walk of the folder (the legacy review without
+   git, the council's evidence without git) lists it through descriptors,
+   each folder opened from its parent without following a link
+   (`confined::Root::visit`), so a folder swapped for a link during the
+   walk is never entered and no name reported stands for a file outside.
+   Every command aimed at the person's repository overrides each setting that starts
    a program (`core.fsmonitor`, hooks, `core.sshCommand`, transports) in the
    command's own scope, through `GIT_CONFIG_COUNT` and its numbered key and
    value variables. Overriding filter drivers by name leaves a race (a
@@ -246,9 +302,27 @@ audit).
    is ignored and the working tree's attributes are read, but no driver
    exists for them to name) and `core.attributesFile` on `/dev/null`. The
    other commands (rev-parse, ls-files, check-attr, config) start no filter.
-   A file routed to a filter driver is not put back by the legacy review.
+   No command ever goes into a submodule (`diff.ignoreSubmodules=all` and
+   `status.submoduleSummary=false` on every one, `--ignore-submodules=all`
+   on each diff and status, `submodule.recurse=false`): git would run a
+   child git there with the submodule's own configuration and attributes,
+   which the agent can write. The view is made under the app's data folder
+   (`code-git-views/`, owner only), which no write root of the jail spans,
+   never in a temporary folder; it is removed after its command, and views
+   a dead process left are removed later. Its index and `info/exclude` are
+   copied only when they are regular files, read without following a link
+   or waiting on a FIFO. A file routed to a filter driver is not put back by
+   the legacy review.
 8. **The person's global ignore file applies** to the store, read once.
-9. **One ceiling over the stores that may be pruned.** A maintenance pass
+9. **The stores are never the agent's to write.** The CLI resolves its
+   `--data-dir` before making anything in it (made absolute, its deepest
+   existing ancestor canonicalized and the rest added back, so `/tmp/new`
+   is `/private/tmp/new`; refused when nothing resolves) and refuses one
+   under a write root of the jail (`/tmp`, `$TMPDIR`) or in the working
+   folder or equal to it, and its
+   profile denies writing `code-timeline/` and `code-git-views/` by name,
+   after every grant, as it does the app's runtime.
+10. **One ceiling over the stores that may be pruned.** A maintenance pass
    runs when a run starts and ends, in the app and in the CLI alike; while
    the stores it may prune weigh more than 2 GiB together it drops the
    oldest run's steps wherever they are, never a run a process follows or
@@ -257,12 +331,12 @@ audit).
    only packed: neither is pruned nor counted. The pass holds one store's
    lock at a time, for that store's own work. The app's
    `code_timeline_store_size` command says what the stores weigh.
-10. **Borrowed content is copied in.** The repository's objects are lent per
+11. **Borrowed content is copied in.** The repository's objects are lent per
     command (`GIT_ALTERNATE_OBJECT_DIRECTORIES`), so the store can tell what
     it holds itself; at step 0 and at every step, a blob of a changed file
     the store only borrows is copied into a kept pack of its own. A file
     whose content is gone anyway is reported (`gone`).
-11. **The token never travels in an environment.** For each agent runtime
+12. **The token never travels in an environment.** For each agent runtime
     it spawns (`hermes dashboard`, the process that runs tools), the app
     writes a file of its own, owner only, under the runtime's home: the
     address and a token issued for that spawn. The environment carries only
@@ -278,7 +352,7 @@ audit).
     there is replaced by a real folder). What the plugin read survives a
     reload of the plugins (`discover_and_load(force=True)`): it is kept in a
     private module outside the reloaded one.
-12. **Every tool is framed but the ones that cannot write**, an explicit
+13. **Every tool is framed but the ones that cannot write**, an explicit
     list verified in the pinned runtime's source (`read_file`,
     `search_files`, `session_search`, `clarify`, `todo`, `memory`,
     `skills_list`, `skill_view`, `read_terminal`, `web_search`,
@@ -295,7 +369,7 @@ audit).
     this repository's own working tree (3,871 tracked files, its ignored
     `node_modules` beside them); a beginning alone 33 and 59 ms; an
     unframed call nothing.
-13. **The recomputed strategy is the runtime's**, read the way the runtime
+14. **The recomputed strategy is the runtime's**, read the way the runtime
     reads and, for a V4A patch, validated and applied in its order, the
     context-hint fallback included. A test compares the two on a corpus, against the installed pinned runtime when
     there is one and always against the files of the pinned source vendored
@@ -303,9 +377,868 @@ audit).
     sha256 of each file checked against the installed runtime, the commit
     checked against the one the app pins), so it runs in CI, on Python 3.12
     (`actions/setup-python`; below 3.10 the test fails, it never skips).
-14. **Windows.** A process is alive while its handle's exit code is
+15. **Windows.** A process is alive while its handle's exit code is
     `STILL_ACTIVE`; a background process whose pid is unknown counts as
     alive for thirty minutes, not for the rest of the run.
+
+## Addendum 2026-10-25: an inventory of what git reads, and views for everything
+
+Seven audits found seven vectors of one family: git, run by the app outside
+the jail, trusted something in the person's repository that the agent can
+write. Patching each vector by name kept leaving the next one. So the method
+changed: list everything git reads that the agent can write, decide for each
+what the app does, and remove the ways in that are not needed.
+
+**The rule since.** No git command the app or the CLI runs outside the jail
+reads the person's configuration, index or refs. Every command on the
+person's repository runs in a view (`repo_git::View`), whose configuration,
+`HEAD` and index the app writes. The index is rebuilt from the commit by
+`read-tree`, which refuses a name with `..`, an absolute one or one entering
+`.git`. The commit is resolved by the app from the refs files
+(`repo_git::head_of`). Only the objects are borrowed. The shadow store never
+seeds itself from the person's index: its first snapshot hashes the folder
+itself (measured on this repository, 3,683 tracked files: 0.79 s instead of
+0.03 s, once per store). `command` and `isolated`, which ran git with the
+repository's own configuration minus a list of overrides, are gone.
+Every command has `GIT_DIR` set: a view, the store, or a path under the null
+device, which cannot be a folder. So "`GIT_DIR` and `GIT_WORK_TREE` explicit
+everywhere" now holds without exception. Git never discovers a repository by
+itself, and a repository the app will not read (`locate` is `None`) fails
+closed: the review and the council treat the folder as one without git.
+
+**Why rebuild the view's index rather than validate the person's.**
+Validating names (`ls-files -z` checked against `relative_name`) closes `..`.
+It leaves the rest of what an index carries that the agent chooses: stat data
+that makes git skip reading a file, `skip-worktree` and `assume-unchanged`
+flags that hide a change from the evidence, a split index naming a shared
+index elsewhere, untracked-cache and fsmonitor extensions. Rebuilding drops
+all of them at once. The cost is that the first diff in a view hashes every
+tracked file (measured here: 1.4 s for 3,683 files, then 0.06 s), so the
+council runs its three commands in one view. A file the person staged but
+never committed is listed as new, not as a diff, which is the same evidence.
+
+**The inventory.** Each row lists an input the agent can write, what git did
+with it, the risk, what the app does now, and the test that holds it. A row
+without a test is one where the input no longer reaches any git the app
+runs.
+
+| Input the agent can write | Read by | Risk | What the app does | Test |
+|---|---|---|---|---|
+| `.git` entry: a folder, a `gitdir:` file, a link | `locate` (app) | git dir and working tree elsewhere | A link or non-UTF-8 file is refused. A `gitdir:` outside the working tree is accepted only for a linked worktree (its `gitdir` names this `.git` back) or a submodule (under an enclosing `.git/modules/`) | `no_repository_layout_moves_the_working_tree_out` (v1 to v3), `an_unreadable_git_entry_fails_closed`, `a_linked_worktree_reads_the_common_folders_exclusions` |
+| `commondir` | `locate` (app) | objects and excludes of another repository | Accepted only as a linked worktree's (`<common>/worktrees/<name>`) | `no_repository_layout_moves_the_working_tree_out` (v4) |
+| `.git/config`, `config.worktree`, `include`/`includeIf`, `core.worktree`, `core.bare`, filters, `core.fsmonitor`, hooks path, `core.sshCommand`, textconv, `diff.external`, `core.excludesFile`, `core.attributesFile` | was git, through `command`/`isolated` | runs a program, moves the working tree, reads a file outside as ignore rules | Never read by git: the view writes its own configuration. The app reads only an `objectformat` line, as text, for an unborn branch | `no_repository_layout_moves_the_working_tree_out` (v5, v6, v9), `a_core_worktree_the_agent_wrote_never_moves_the_working_tree`, `no_program_the_repository_configures_ever_runs`, `a_driver_added_after_the_listing_never_runs_in_a_view` |
+| index: names (`..`, absolute, `.git`) | was copied into the view and used to seed the store | a diff reads a file outside; the store hashes it | Never read. The view's index comes from `read-tree HEAD`; the store starts empty | `a_forged_index_name_that_climbs_out_reads_no_file_outside`, `the_store_never_seeds_from_the_persons_index` |
+| index: gitlinks, flags, stat data, extensions (split, untracked cache, fsmonitor, sparse) | as above | hides changes, routes into a submodule, names a file elsewhere | Never read (same as above) | same two tests (the view's index carries none of them) |
+| `HEAD`, loose refs, `packed-refs` | was `rev-parse` | a symref through a link or out of the folder | Resolved by the app: `ref:` only to a plain `refs/...` name in the common folder, followed four times at most, every file read without following a link | `refs_and_alternates_never_lead_outside` |
+| `refs/replace/` | git on every object read | one object read as another | `GIT_NO_REPLACE_OBJECTS`, and a view has no refs of the repository's | none needed: the view's refs are its own |
+| objects (trees with any name) | `read-tree`, diff, `cat-file` | a tree naming `..` or `.git` | `read-tree` refuses the name and the view is `None` | `a_tree_with_a_name_out_of_the_folder_opens_no_view` |
+| `objects/info/alternates` | git, through the borrowed objects | objects of any repository it names | The repository is refused | `refs_and_alternates_never_lead_outside` |
+| `info/attributes` | git in the repository's git dir | routes files to a filter | Never read: the view's git dir is its own | `a_driver_added_after_the_listing_never_runs_in_a_view` |
+| `info/exclude` | copied into the view; read by the store | none beyond what is listed; a link or FIFO | Copied from the common folder (where git keeps it for a linked worktree) only as a regular file, never followed or waited on | `a_view_lives_outside_every_write_root_of_the_jail` (FIFO), `a_link_in_the_repository_never_carries_a_secret_into_the_store`, `a_linked_worktree_reads_the_common_folders_exclusions` |
+| `info/grafts`, `shallow` | history walks | different history | Never read (the view's git dir is its own), and no command here walks history | none needed |
+| hooks | git, on index writes | runs a program | `core.hooksPath` on the null device; the view has no hooks | `a_tracked_folder_that_becomes_a_repository_is_left_alone` |
+| `.gitattributes` in the tree | the view, the store's `add` | filters, `ident`, `eol` rewriting what is recorded | `GIT_ATTR_SOURCE` on the empty tree and `core.attributesFile` on the null device, in views and in the store | `the_store_records_bytes_whatever_the_attributes_say`, `a_filter_defined_in_the_store_configuration_never_runs` |
+| `.gitignore` in the tree | listings | none: decides only which names inside are listed | Read as git reads it | none needed |
+| `.gitmodules`, a nested repository | diff and status | a child git with its own configuration | `--ignore-submodules=all`, `submodule.recurse=false`; nested repositories found from their `.git` entry and left out of the store | `a_filter_planted_in_a_submodule_never_runs`, `a_tracked_folder_that_becomes_a_repository_is_left_alone` |
+| the working tree: names, links, FIFOs | diff, `add`, the review's and the council's walks | reads through a link; waits forever | Index names come only from `read-tree` or the store's own `add`; git does not follow a link on the leading path; walks go through descriptors; every git command has a time limit | `no_repository_layout_moves_the_working_tree_out` (v8), `a_walk_raced_by_a_swapped_folder_lists_nothing_outside`, `a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang` |
+| the current folder | git discovery | finds the agent's repository | `GIT_DIR` is always set | `an_unreadable_git_entry_fails_closed` |
+| the person's global configuration | views with `global` | none from the agent (not writable by it) | Its filter drivers are switched off by name | `no_program_the_repository_configures_ever_runs` |
+
+**Promises made exact.** The sixth-pass sentence "no name reported stands for
+a file outside" holds for the walks (descriptors) and for git's listings,
+because their names now come from the view's own index or from git's walk of
+the working tree. Neither ever reads the person's index. "`GIT_DIR` and
+`GIT_WORK_TREE` explicit" now holds for every command (see the rule above).
+`GIT_WORK_TREE` is set wherever a working tree is read. The few commands that
+need none (`config --global`, the store's `init`) carry an explicit
+`GIT_DIR`.
+
+## Addendum 2026-10-31: no link under `.git`, objects of the view's own, a first snapshot that may take its time
+
+The inventory above closed the configuration and the index. The eighth audit
+found the next layer: a link *in the middle* of a path under `.git`. Making
+`.git/refs` a link to the refs of a repository the jail cannot read, and
+`.git/objects/pack` a link to its packs, made the app resolve that
+repository's commit and read its objects. Opening only the last component
+without following it (`O_NOFOLLOW`) had left every folder on the way open to
+the swap. An `alternates` file checked once when the repository was located
+could also be written afterwards and followed by every later command.
+
+**The rule since.**
+
+- Everything the app reads under the git folder is reached through
+  descriptors from the top of the working tree (`confined::Root`, no link at
+  any level): `HEAD`, refs, `packed-refs`, `commondir`, `info/exclude`,
+  `info/attributes`, the configuration's `objectformat` line.
+- A repository with a link anywhere under `objects/` or `refs/`, an
+  `objects/info/alternates`, or a `reftable` folder is refused
+  (`repo_git::Refusal`). The review and the council then compare with the
+  files and say so in one line (`unsafe_layout`, `reftable`).
+- **A view holds its own objects.** When it opens, it hard-links the
+  repository's object files into its own `objects/`: loose objects and packs
+  (`.pack`, `.idx`, `.rev`), each reached through descriptors and linked
+  only as a regular file, checked again once linked. Nothing of
+  `objects/info/` is taken (no alternates, commit graphs or `packs` file) and
+  no multi-pack index. A link or an alternates file written after that never
+  reaches the view, whose objects are entries of its own folder.
+- Measured on this repository (3,212 loose objects, 36 pack files; a debug
+  build, `measure_opening_a_view`), opening a view (the layout checked, the
+  objects linked, the index built) takes about 1.0 s. Its first diff then
+  takes 0.4 to 1.2 s. On another volume, where a
+  hard link is impossible (`EXDEV`), the view borrows the objects in place
+  and checks the layout again immediately before each command. A failed
+  check points the command at no repository at all. The race that remains in
+  that case lasts from the check to git opening the files.
+- **The shadow store no longer borrows the repository's objects.** Every
+  blob it names, its own `add` wrote, hashed from the folder's files. The
+  cost was measured on this repository: the first snapshot writes 38 MB of
+  loose objects (2.75 s, against 0.84 s when borrowing). In exchange, a step
+  can no longer lose its content to a `gc` of the person's, and the
+  rescue-pack mechanism (decision 11) has nothing left to rescue in new
+  stores.
+- **A first snapshot has its own limit** (`FIRST_SNAPSHOT_LIMIT`, ten
+  minutes), because it hashes and writes every file. Measured on this
+  machine with 2 KB files, 500 per folder: 40,000 files took 46.2 s (store
+  157 MB of loose objects), and 100,000 files took 65.4 s (393 MB). The next
+  snapshot, with one file changed, took 0.15 s and 0.39 s. Reaching the
+  limit says "Taking a first snapshot of this large folder took too long",
+  not a FIFO. What the failed beginning was followed by is uncertain, as
+  before.
+- A git of the store killed by its limit leaves the store's own
+  `index.lock`. The next snapshot removes it, when this process holds the
+  store's mutex and no other process holds the store's lock. It never
+  touches the person's repository.
+- The rebuilt folders (`node_modules`, `target`, `dist`, `build`, `.venv`
+  and the rest of `REBUILT_DIRS`) stay out in a repository too, unless the
+  repository tracks files in one of them.
+- **Git's output has a ceiling.** It is 64 MiB by default and set per use:
+  1 MiB for the evidence's stat, 16 MiB for its diff and listings, the
+  review's file size for a `cat-file`, 1 GiB for the store. Past it, git and
+  its process group are killed, and the caller reports the output as too
+  large (`FileTooLarge`). The evidence then names the section as not read.
+- **Filters are read by the app, never run.** A view reads attributes from
+  the empty tree, so git's own `check-attr` there answers that no file is
+  filtered. That had silently disabled the legacy review's Git LFS guard.
+  `code::attributes` reads the working tree's `.gitattributes` from the top
+  down to the file's folder, then `info/attributes`, through descriptors,
+  with git's precedence and macros. The person's global attributes file is
+  not read. A filtered file is refused by Revert (`code_review_filtered`).
+  In the council's evidence it is left out of the diff (pathspec
+  `:(exclude,literal)`) and named in `<filtered_files>`: a pointer compared
+  with the real file would always read as changed.
+
+**Rows added to the inventory.**
+
+| Input the agent can write | Read by | Risk | What the app does | Test |
+|---|---|---|---|---|
+| a link in the middle of a path under `.git` (`refs` → elsewhere, `objects/pack` → elsewhere) | `HEAD` resolution, views, the store | another repository's commit and objects | Descriptors from the top, no link at any level; any link under `objects/` or `refs/` refuses the repository | `a_link_in_the_middle_of_the_git_folder_refuses_the_repository` |
+| `objects/` after the check (pack swapped for a link, `alternates` written later) | every later command | objects of any repository | The view's objects are hard links of its own; on another volume, a check before each command; the store never borrows | `a_view_never_reads_objects_linked_in_after_it_opened`, `a_borrowing_view_checks_the_layout_before_each_command`, `the_store_never_reads_objects_linked_into_the_repository` |
+| `objects/info/` (`alternates`, commit graphs, `packs`), `multi-pack-index` | git, when borrowing | other objects, a forged graph | Never linked into a view; `alternates` refuses the repository | same tests |
+| `reftable/` | `HEAD` resolution | a repository read as unborn, all files new | Refused with its own reason | `a_reftable_is_refused_with_its_reason` |
+| the size of what git prints (a large, compressible blob) | every reader | memory, time | A ceiling per use, git killed past it | `an_output_over_its_ceiling_is_cut_and_said`, `filtered_files_are_named_and_a_huge_diff_is_not_read` |
+| `.gitattributes`, `info/attributes` (filters) | the legacy review's guard, the evidence | a pointer written back, or compared as a change | Read by the app, never run | `a_file_routed_to_a_filter_is_never_put_back_as_its_pointer`, `filtered_files_are_named_and_a_huge_diff_is_not_read` |
+| the store's `index.lock` left by a killed git | the store | every later snapshot fails | Removed when no git of the store runs | `an_orphan_index_lock_of_the_store_is_cleared_and_a_slow_first_snapshot_says_so` |
+
+## Addendum 2026-11-01: git says which files are filtered, and a first step that starts from the commit
+
+**Filters, as git reads them.** The app's own attributes reader (eighth pass)
+reimplemented git and missed cases git handles:
+
+- a name in another case on a case-insensitive file system;
+- a quoted pattern;
+- a macro defined further down, and a macro from `info/attributes`;
+- a byte-order mark;
+- the commit's attributes when the working tree's `.gitattributes` had been
+  emptied.
+
+That reader is gone. Since this addendum, `View::filtered` asks git,
+`check-attr -z --stdin filter`, which reads attributes and never runs a
+filter. It asks twice in the view, and a file is filtered when either answer
+says so:
+
+1. With `--source <the commit>`, so the commit's `.gitattributes` count
+   whatever the working tree now says.
+2. Against the working tree, with:
+   - the repository's `info/attributes`, read through descriptors and copied
+     into the view for that command only;
+   - the person's global attributes file, copied;
+   - `core.ignorecase` set to the platform's default (true on macOS and
+     Windows).
+
+The view's configuration defines no filter driver (the person's global ones
+are switched off by name), so nothing runs in either command.
+
+What remains:
+
+- A case-sensitive volume on macOS is matched as if it were case-insensitive.
+  The error lies on the safe side: a file is called filtered when it is not.
+- When the two sources disagree because one unsets the attribute, the file
+  still counts as filtered (the union). A file is never called unfiltered
+  when either source filters it.
+
+Revert refuses a filtered file (`code_review_filtered`). The legacy review
+lists a filtered file it cannot read, without failing the whole list:
+
+- it shows the file only when the file changed after the review started (by
+  its modification time);
+- it marks the file not revertible, with its reason (`notRevertible:
+  "filtered"`, or `"too_large"`).
+
+The council marks filtered files `skip-worktree` in the view's own index,
+fed on stdin. `git diff` takes no `--pathspec-from-file`, and one exclusion
+argument per file would hit the command-line limit. The diff then leaves
+those files out, and the evidence names them.
+
+**A first step that starts from the commit.** The store is now seeded with
+the objects of the commit. In a view, `rev-list --objects --no-walk HEAD`
+lists them (the commit, its trees and blobs, no history), `pack-objects`
+packs them into a file of the store, and the store's own `index-pack` makes
+that file a kept pack. It is one write, and the person's `gc` cannot take it
+back. The first `add` still hashes every file, but it writes only what
+differs from the commit.
+
+Measured with `d3bench.sh`, in the same way as the earlier figures (2 KB
+files, 500 per folder, a packed repository):
+
+| Files | Pack | `index-pack` | First `add` | Total | Before seeding |
+|---|---|---|---|---|---|
+| 40,000 | 0.1 s | 0.5 s | 2.9 s | 3.5 s | 46.2 s |
+| 100,000 | 0.2 s | 1.2 s | 12.3 s | 13.7 s | 65.4 s |
+
+When the repository's own objects are loose (never packed), packing them
+costs more: 13.4 s at 40,000 files, while an automatic `gc` was running.
+When starting Code mode takes more than three seconds, the composer says
+"Preparing the timeline for this folder" until the start finishes
+(`useCodeModePreparing`).
+
+**Smaller points.**
+
+- The legacy review opens one view per listing, reused by every command. It
+  used to open one or two per file, at about a second each.
+- A fan-out folder or a loose object that an automatic `gc` removes while a
+  view links the objects is skipped. Only a folder that is anything but a
+  folder (a link) refuses the view.
+- The rebuilt folders (`node_modules`, `target`, `dist`, `build`, `.venv`
+  and the rest of `REBUILT_DIRS`) are excluded everywhere, in a repository
+  too. Only a folder that holds a file the commit tracks is followed,
+  through a negation anchored at that folder alone.
+- What is therefore **not followed**: any rebuilt-named folder that the
+  commit tracks nothing in, and that the repository does not ignore either,
+  such as a new `build/` the agent creates. Its files are in no step, are
+  never rewound, and do not appear in the review.
+
+## Addendum 2026-11-02: filtered is the base commit's say, decided by content; a seed of the granted subtree
+
+**What counts as filtered, and who decides.** Which files go through a
+filter is decided by the commit the work started from (the review's base,
+the council's recorded commit), and by nothing the agent can write since:
+
+- `View::filtered` runs `check-attr --source <base>`, together with the
+  person's global attributes file (a copy).
+- The working tree's `.gitattributes` and the repository's `info/attributes`
+  are never read for that decision.
+
+The eighth and ninth passes did read them. With that, the agent could hide a
+change of its own: a rule in `info/attributes` plus a backdated file hid it
+from the legacy review, and a `*.rs filter=lfs` in the working tree took
+changes out of the council's diff. A `git lfs untrack` committed during the
+work could also make Revert write back a pointer.
+
+Git skips a byte-order mark at the start of a working tree's attributes
+file, but not in one read from a commit (checked with git 2.50). When a base
+`.gitattributes` starts with one, the view writes a tree of its own in which
+those files lack the mark, and git reads that tree instead. Git still
+decides. The rule this replaces at the eighth pass (worktree and
+`info/attributes`, union with the commit) is withdrawn.
+
+**State is content, never date.** The legacy review used to decide by date
+whether a file it cannot read (filtered, or too large) had changed. It now
+decides by content:
+
+- **A Git LFS file:** the base pointer names a size and a `sha256`, and the
+  folder's file, read in a stream through descriptors, is compared with
+  them.
+- **A file too large to read here:** git hashes it in a stream
+  (`hash-object --no-filters`, the file opened through descriptors), and the
+  hash is compared with the base blob's id.
+- **A file under any other filter:** its content cannot be compared, so it
+  is always listed. It is never reverted.
+
+**The council's evidence.** Every file the base routes to a filter is out of
+the diff (`skip-worktree` in the view's own index), and each is named by
+what a content comparison found:
+
+- `<filtered_files>`: unchanged;
+- `<filtered_changed>`: "changed, content not shown";
+- `<filtered_not_compared>`: another filter, whose result cannot be compared.
+
+None is left out in silence. When the attributes files differ from the base
+(a `.gitattributes` under the folder changed, added or removed, or a
+non-empty `info/attributes`), the evidence carries an `<attributes_warning>`
+for the models. The review's panel and the verdict panel say it to the
+person in one line (`attributesChanged`, and `code_repository_notice`
+returning `attributes_changed`).
+
+**Smaller points.**
+
+- **Old git.** A git older than 2.40 has no `check-attr --source`. The
+  review does not fail as a whole: each file whose filter cannot be told is
+  listed, not revertible (`git_too_old`), and Revert says why.
+- **A FIFO as `.gitattributes`.** Nothing reads the working tree's attributes
+  any more, so a FIFO planted there holds nothing up.
+- **The "Preparing" line** belongs to the chat being prepared: a new chat's
+  composer shows it for a start made from its draft.
+
+**The seed, bounded.**
+
+- **Scope:** the first snapshot's seed holds only the blobs under the granted
+  folder (`ls-tree -r -l <commit> -- .` from it), never a whole monorepo.
+  The trees are written again by `write-tree`.
+- **Time:** one deadline covers the whole seed.
+- **Size:** past `SEED_CEILING` (512 MiB of blobs), the seed is skipped and
+  logged, and the first `add` writes everything.
+- **Lifetime:** the pack is no longer kept for life. Its blobs count in the
+  store's size, and those no step names are pruned like the rest.
+- **Where the objects come from:** the view's own object links, or the
+  repository's objects borrowed in place under the per-command check when
+  another volume forbids links (`EXDEV`).
+
+## Addendum 2026-11-03: the base is the app's capture; no security decision reads an unchecked byte the agent writes
+
+**The rule.** No security decision reads a byte the agent can write unless
+the app has hashed it again first. The base of every comparison is the
+app's own capture of the folder.
+
+**Why.** The addendum of 2026-11-02 promised that "what counts as filtered"
+was the base commit's say. That promise was false, and it is withdrawn. The
+base commit was read from the person's object store, and git does not check
+an object against its name when it reads it. Measured with git 2.50:
+
+- The agent rewrote the loose object of the base `.gitattributes` in place:
+  `check-attr --source` went from `lfs` to `unspecified`.
+- It rewrote the base blob of a file: `git diff HEAD` became empty.
+
+Two more holes came from trusting the person's repository:
+
+- With no base recorded, the council fell back to the agent's own `HEAD`. A
+  `git init` plus a commit of the change hid it.
+- A Git LFS pointer that was never fetched was reported as changed.
+
+**The council compares the folder with the app's capture.**
+
+- When the agent takes the mandate (`council_bind_session`), the app records
+  the folder in its shadow store and pins it for the sitting
+  (`council/<mandate>`). The shadow store (`code::timeline::Store`) is a walk
+  of the folder's raw bytes, under the app's data folder, outside every root
+  of the jail. The sitting's base is recorded as `snapshot:<tree>`, in the
+  column that held a commit.
+- The verdict records the folder again and compares the two trees of the
+  store, raw bytes against raw bytes: the list of changed files, the stat
+  and the patch (`Store::diff_text`, capped). Nothing of the person's `.git`
+  is read: not its objects, not its `HEAD`, not its attributes.
+- **A `git init` after the start changes nothing**, since the capture is the
+  base.
+- **A pointer never fetched is equal to itself**, so it is no change.
+- **A rewritten object is never read.**
+- **A sitting with no capture** (bound before this version, or whose capture
+  failed) gathers no folder evidence. Its kind is `uncaptured`, and the
+  seats are told that what changed cannot be established.
+- **What the capture does not follow** (the store's own rules): files the
+  repository ignores, the rebuilt folders, and untracked files over the size
+  threshold. The seats are told.
+- **The repository notice goes.** The verdict panel showed the repository
+  notice and the attributes warning, which no longer bear on anything the
+  council decides; both are removed.
+
+**The legacy review (records from 1.97.0, without a timeline).** Revert
+writes only one of two things:
+
+1. bytes the app copied when the review started;
+2. bytes of the base commit, with every object on the way rehashed and
+   compared with its name (`View::verified_entry`): the commit, each tree
+   down to the file, and the blob.
+
+Whether that file goes through a filter is decided the same way. The
+`.gitattributes` blobs found on the way are checked, then written to a
+scratch folder of the view's, and git reads them there with the person's
+global attributes file (`check-attr`, which runs nothing). A byte-order mark
+is skipped there, as in any working tree. Bytes that are a Git LFS pointer
+are never written back.
+
+A mismatch refuses the Revert (`code_review_unverified`), whatever the
+person's repository says. The legacy list (what changed, what is filtered)
+still reads the repository's objects unchecked: it is information, labelled
+as such in the code. What it gets wrong can hide or show a line, but it
+never writes a byte.
+
+**Smaller points.**
+
+- **F1.** Hashing an LFS file in the legacy list has a deadline (one minute).
+- **F2.** The council no longer uses `check-attr`, so git older than 2.40
+  changes nothing there.
+- **F4.** The egress test exempts only the exact text of a pointer's first
+  line (`version https://git-lfs.github.com/spec/v1`), not its host.
+- **F6.** The BOM-normalised attributes tree of the tenth pass is gone: it
+  served the list only, and the decision now reads checked blobs.
+
+## Addendum 2026-11-04: git under its own profile; what a capture leaves out is decided once
+
+**Git under its own Seatbelt profile.** The store's `git add`, run outside
+the jail, checks a file with `lstat` and then opens it without `O_NOFOLLOW`.
+A link swapped in between the two is followed, so a file outside the folder
+was read into the store. The agent can make that swap in a loop: measured,
+the 363rd `add` read the outside file. From the store, its content reached
+the council's evidence or a rewind.
+
+No check the app makes before git starts can close a race inside git. The
+kernel can. Every git the app runs on the folder, the store or a view
+(`repo_git::base`, through `bare_in` and `View`) now runs under
+`sandbox-exec`, with a profile made for that command (`repo_git_jail.rs`):
+
+- **Reads:** file contents only from the paths the command names (the
+  granted folder and its repository's top, the store, the view), git's own
+  installation, the system, and git's configuration.
+- **Writes:** only the store or the view.
+- **Denied:** the network, Launch Services, and the credential stores of the
+  runtime's profile by name.
+
+A link swapped in during the race now points at something git cannot open,
+and the file is left out. Test: 2,000 `add` against a swapping thread; the
+secret never enters the store.
+
+The cost is measured per command, over 200 runs:
+
+| How git is run | Per command |
+|---|---|
+| Without a profile | 4.2 ms |
+| Under the profile, with git's real binary (`git --exec-path`) | 10.8 ms (+6.7 ms) |
+| Under the profile, through Apple's `xcrun` shim (`/usr/bin/git`) | 555 ms |
+
+The app therefore resolves git's real binary once, and uses it.
+
+On Windows and Linux there is no Seatbelt. Git runs as before, and only the
+app's own checks remain: no link at any level under `.git`, files read
+through descriptors, objects hashed again. The race in git's `add` stays
+open there.
+
+**What a capture leaves out is decided once, and frozen.** A snapshot leaves
+out what the repository ignores, and those rules are files the agent writes:
+a `.gitignore` in any folder, the repository's `info/exclude`. A `.gitignore`
+saying `*` hides its own folder. Read again at each snapshot, those rules
+let the agent hide a change from a later capture. So:
+
+- **The list is fixed when the base is taken** (a run's step 0, a council's
+  bind). It holds the paths ignored at that moment (`Store::freeze`, kept in
+  the store under `frozen/`). A later snapshot (`snapshot_frozen`) records
+  anything ignored since, whatever rule ignores it. The app's own exclusions
+  remain: the rebuilt folders, untracked files over 10 MB, and nested
+  repositories. This holds for the timeline's steps and the code review too,
+  not only for the council.
+- **At the bind**, the council also keeps the nested repositories, found from
+  their `.git` entry, and a manifest of what was left out: path, size,
+  modification time and inode, at most 20,000 entries, rebuilt folders
+  skipped. At the verdict, the bind's tree is read into an index of its own,
+  and the folder is snapshotted with the frozen list.
+- **A repository that appeared since is never dropped in silence.** It is
+  found by a walk through descriptors, and the evidence names it with its
+  files: name, size, `sha256`, and whether each differs from the bind. The
+  listing stops at 200 files and 64 MiB read.
+- **A file left out at the bind** is named when it changed, never shown.
+- **A file shaped like a secret is never shown:** environment files, keys and
+  certificates, credentials, and dotfiles except a short list of known
+  configuration. The evidence names it among the changed files
+  (`council::capture::shaped_like_a_secret`).
+
+The seats' provenance sentence says exactly that.
+
+**Git 2.42.** `GIT_ATTR_SOURCE`, which keeps the store and the views from
+reading the agent's `.gitattributes`, arrived in git 2.42; `check-attr
+--source` arrived in 2.40. Below 2.42 the council makes no capture. The
+sitting records why (`uncaptured:` and the reason), and the verdict says so.
+
+F2 of the 2026-11-03 addendum is corrected: the council does not use
+`check-attr`, but it does need 2.42.
+
+**A capture that fails at the verdict** has its own kind (`capture_failed`)
+and its reason, and the agent's reply is judged instead, with that reason in
+front of it. No criterion can be satisfied without folder evidence.
+
+**A sitting's capture is kept for fourteen days**
+(`maintain::COUNCIL_RETENTION`) and counts in the stores' 2 GiB ceiling:
+
+- past the retention, the next maintenance pass removes its pin, frozen list
+  and record;
+- over the ceiling, once no run can go, the oldest sitting goes;
+- the frozen list of a pruned run goes with its steps.
+
+## Addendum 2026-11-05: frozen file by file; the app's git reads no global configuration of the person
+
+An independent audit of the 2026-11-04 addendum found three ways around it,
+and four weak points. Each is closed at its cause.
+
+**What is left out is frozen file by file.** `git ls-files --directory`
+names a folder whose files are all ignored as one entry (`logs/`). Frozen
+as a folder, it covered every file written into it later, including one no
+rule of the start ignored (`logs/payload.sh`): the agent wrote it, then
+ignored `logs/`, and the snapshot skipped it. The same happened in the
+timeline without any new rule, because the store's own exclusions, written
+when it opens, name `/logs/`. `Store::freeze` now expands each such folder
+into its files, walked through descriptors (`Frozen::files`). A later
+snapshot adds every file ignored now that the list does not hold, whatever
+folder it is in and whatever rule ignores it. Two kinds of folder stay
+whole (`Frozen::whole`): the rebuilt folders, and a folder holding more
+than 100,000 files. The council's evidence names the second kind
+(`<folders_left_out_whole>`): a file written into it since is not in the
+capture, and the evidence says so.
+
+**The manifest carries the inode change time.** Size, modification time and
+inode can be kept by a rewrite of the same size followed by `utime`. The
+change time (`st_ctime`) moves on every write and every `utime`, and only
+the kernel sets it, so no process can put it back. One limit remains:
+setting the system clock back needs administrator rights, which the jailed
+agent does not have. The other limits are unchanged: the manifest stops at
+20,000 entries (the evidence says it was cut), and a folder left out whole
+is not in it.
+
+**The app's git never reads the person's global configuration.** Under the
+profile, git died (exit 128) on a `~/.gitconfig` that is a link into a
+dotfiles folder, or that includes another file. The app then took the
+person's global ignore file as absent, without saying so, so files they
+ignore everywhere (`.env`, `.idea/`) entered the store. Now:
+
+- Every git the app runs has `GIT_CONFIG_GLOBAL` set to the null device,
+  or, in a view that must apply the person's ignore rules, to a file the
+  view writes itself. That file names only an ignore file the view also
+  writes.
+- The app reads the person's configuration itself (`repo_git_global.rs`):
+  `$XDG_CONFIG_HOME/git/config` (or `~/.config/git/config`), then
+  `~/.gitconfig`. Links are followed. `[include] path` is followed five
+  levels deep at most, and never outside the home folder; `[includeIf]` is
+  not evaluated. From these files the app keeps `core.excludesFile` and
+  `core.attributesFile`, or git's defaults under the XDG folder.
+- What cannot be read is logged, and the council's evidence says it
+  (`<capture_note>`). It is never taken as empty in silence.
+- The profile no longer opens `~/.gitconfig` or `~/.config/git` to git.
+
+**The weak points.**
+
+- **Secret sections.** `without_secrets` matches each section of the patch
+  to a changed path by its whole header, exactly as git writes it for that
+  path, quoted or not. The changed paths come from `diff-tree -z`. A name
+  holding ` b/` or a quote cannot mislead the match. A section whose header
+  matches no changed path is taken out and named, so the match fails
+  closed.
+- **Escaping.** Everything the evidence puts inside its markup is escaped:
+  names, attributes, the stat and the patch. A file named, or a line
+  written, like one of the evidence's tags can neither open nor close one.
+- **A run whose list cannot be frozen fails closed.** It is refused
+  (`code_timeline_unfrozen`). A step whose frozen list is gone is not
+  taken, and the call's changes stay uncertain. The same holds for the
+  review's snapshots. No step falls back to the rules of the moment.
+- **Retention counts from the end of a sitting.** It starts at the
+  verdict's settlement (an `.ended` marker), and a retake clears the
+  marker. A sitting still open is never pruned, neither by its retention
+  nor by the ceiling. The exception is a sitting abandoned for 90 days
+  (`maintain::COUNCIL_ABANDONED`), whose capture goes.
+
+## Addendum 2026-11-06: what a snapshot cannot record is said, never dropped
+
+The audit of the 2026-11-05 addendum found one cause behind four defects:
+`add_newly_ignored` failed open. What it could not record, it dropped
+without a word. Each defect is now closed at that cause.
+
+**A folder past the cap is said, never dropped.** A snapshot looks into the
+folders ignored since the start, file by file, up to 100,000 files for all
+of them together and within the snapshot's own time limit. Past either, a
+folder is returned as left out (`LeftOutWhy::OverCap`), never as an empty
+list. A step whose snapshot left something out this way is uncertain: all
+its files are marked uncertain, because a file it missed is recorded later,
+by another step. The council's evidence and the review name the folder.
+Adding such a folder whole was considered and rejected: its cost has no
+bound, and an agent can make the folder as large as it likes.
+
+**A path that disappears does not cancel the others.** `add --force
+--pathspec-from-file` exited with 128 and added nothing as soon as one path
+had vanished. Files are now added with `update-index --add --remove`, which
+records a vanished path as gone. A path git cannot read is set aside and
+the rest tried again, three times at most. What still cannot be added is
+named (`NotAdded`), and the step is uncertain. It is never reported as a
+success.
+
+**File names come from git, never from a walk.** The store runs with
+`core.precomposeunicode`, so git names files in NFC. A walk on macOS returns
+the bytes a file was made with, often NFD, and an NFD `logs/café.sh` was
+never added. The frozen list and the folders looked into are listed with
+`git ls-files --others`. The council's manifest and its walks for
+repositories compare names in NFC (`confined::nfc`, macOS only, since git
+does not precompose names elsewhere).
+
+**The agent's text is fenced, not escaped.** The stat, the patch and the
+agent's reply sit between `<tag fence="...">` and `</tag fence="...">`. The
+fence is 96 random bits, drawn for each block and drawn again while the
+content holds it. The seats are told that only the matching fence closes a
+block. The code inside stays byte for byte as written (`a < b` is not
+rewritten as `a &lt; b`), and a line `</diff>` closes nothing. Names and
+attributes the evidence's own markup carries are still escaped.
+
+**Smaller points.**
+
+- **Cost per step.** A step looks into a bounded number of files, within a
+  bounded time, and skips the folders frozen whole. Measured on a
+  repository whose ignored `.cache` holds 32,000 files frozen at the start:
+  a step takes 284 ms against 155 ms without a frozen list, a median over 5
+  rounds (`measure_a_step_with_a_large_ignored_cache`).
+- **Folders frozen whole** are named by the review (`CodeReviewChanges.
+  left_out`) as well as by the council.
+- **Large files.** A file ignored since the start and over 10 MB is named
+  (`Large`).
+- **`[includeIf]`** in the person's configuration is reported as not
+  evaluated.
+- **The global configuration's problems** reach the review
+  (`global_config_unread`), not only the council. In what a model reads, the
+  home folder is written `~`.
+- **Windows** has no `st_ctime` that the app reads (`Found::status_changed`
+  is `None` there). The 2026-11-05 guarantee therefore does not hold on
+  Windows: a same-size rewrite with its modification time put back goes
+  unnoticed there.
+
+## Addendum 2026-11-07: an unreadable file, a late catch-up and an uncommitted repository are said
+
+The audit of the 2026-11-06 addendum found three more silences.
+
+**A file git cannot read is named, even a tracked one.** The agent may
+change a tracked file and then make it unreadable (`chmod 000`), which its
+jail allows. `add -A --ignore-errors` then skipped the file, the index kept
+its old content, and nothing said so: the review, the council and a rewind
+all saw nothing. The app now reads git's complaints. `unable to index file
+'X'` becomes a `NotAdded` entry for `X`, and any line the app does not
+understand fails the snapshot instead of being passed over. The step is
+uncertain and says why. The review and the council name the file, and a
+rewind reports it in `not_seen`, because it could not see the file and
+therefore left it as it was.
+
+**The step that records late is the uncertain one.** A folder past the cap,
+or a file git could not read, is recorded by a later snapshot, once it is
+small enough again or readable. The step of that later snapshot took the
+files as its own, or as the person's when the snapshot fell between calls.
+The run now keeps what its last snapshot missed. When a later snapshot no
+longer misses it, the step that names those files marks them uncertain. If
+the catch-up falls between calls, those files go to a background step,
+never to the person. The reasons are kept per step for the session: in
+`RunTimeline::reasons`, in the `uncertain_because` field of
+`step.recorded` (with `uncertain`), and in `code_timeline_list` while the
+run is followed. The stored rows hold which files are uncertain, not why;
+that needs no migration.
+
+**A nested repository is named however it appears.** Git skips a
+repository nested without a commit (`'X/' does not have a commit checked
+out`). It also names one inside an ignored folder as `X/` in `ls-files
+--others`. Both are now added to the store's nested repositories, the list
+the rewind report and the review (`CodeReviewChanges.nested_repositories`)
+read. The council keeps its walk through descriptors.
+
+**Smaller points.**
+
+- **Order of the evidence.** The council's notes, what the capture left
+  out, the secret-shaped files, the repositories that appeared and the
+  ignored files that changed all come before the stat and the patch. The
+  60,000-character limit then cuts the patch, never these sections.
+- **A file turned into a folder** between the listing and the add is named
+  `NotAdded`, not dropped as gone. Only a path that no longer exists is
+  dropped.
+- **Ignored files listed one by one** count in the 100,000 budget. Past it,
+  their folder is named.
+- **The review panel** says how many entries it did not list beyond the
+  first 50.
+
+## Addendum 2026-11-08: no name is ever taken from git's error text
+
+**The rule.** The app never takes a file name from what git prints on its
+error stream. A name is the agent's to choose, and it can be made to read
+like any complaint git prints. One example the audit forged: a folder named
+`x'`, then a newline, then `error: 'src`, holding an unreadable file whose
+name carries `' does not have a commit checked out`. That pair made the app
+declare `src` a nested repository. Every file of `src` then left the step,
+the step recorded them as deleted, and every restore under `src` was
+refused. Git's error output now tells only THAT something went wrong, which
+makes the step uncertain at the least. It never tells WHAT. The app reads
+WHAT from the store's own state, in NUL-separated output, and checks every
+claim on the disk (`Store::after_complaint`, `shadow_checked.rs`).
+
+**This corrects two promises of the 2026-11-07 addendum.**
+
+1. *"`unable to index file 'X'` becomes a `NotAdded` entry for `X`."* That
+   name came from the error text. After an add that complained, the
+   tracked files that were not recorded are now the ones whose index entry
+   differs from the disk (`diff-files -z --name-only`). The untracked files
+   not recorded are the ones the add left behind (`ls-files -z --others
+   --exclude-standard`). A file that is gone from the disk is not named.
+2. *"A nested repository is named from `'X/' does not have a commit
+   checked out`."* That name also came from the error text. A nested
+   repository is now one of two things. It can be a folder git lists in
+   NUL-separated output (`ls-files -z --others`, inside the add's own
+   folder or a folder ignored since) whose `.git` entry the app sees
+   through descriptors without following a link. Or it can be a gitlink
+   the add made, again with its `.git` on the disk.
+
+The same audit found two more defects, both fixed.
+
+- **A folder that cannot be read.** Git only warns about one (`chmod 000
+  src` gives exit 0). The shadow store also took such a folder for a nested
+  repository: `find_nested` treated an error reading its `.git` entry as a
+  `.git` entry, so its files left the step without a word. Now any output
+  on git's error stream counts as a complaint. A confined walk then names
+  each folder it cannot open (`confined::Root::unopenable`). The index
+  entries under such a folder are put back as they were before the add, so
+  its files are never recorded as deleted, and the folder is named
+  `NotAdded`. `find_nested` no longer takes an unreadable folder for a
+  repository.
+- **What a run missed lasted only one session.** It is now kept in the
+  store (`missed/<run>`, next to the frozen list) and read again when a run
+  is taken up or rewound after it ended. A change recorded late after the
+  run ended is therefore a background change, never the person's.
+
+**Smaller points.**
+
+- **The busy index** is read from the disk (`index.lock` next to the store's
+  index), never from git's words. A file named `index.lock` in the folder
+  no longer makes every failure look like a busy index.
+- **What a rewind could not see** (`not_seen`) is left as it is and never
+  also restored.
+- **A catch-up that changed nothing visible** expires after two snapshots.
+- **Names that are not UTF-8** travel as bytes from git's listing to
+  `update-index` and to the disk; only what is shown is converted. The test
+  runs on Linux only, since APFS refuses such names.
+- **When git complains** and the app cannot tie the complaint to a path,
+  the snapshot says so (`LeftOutWhy::Complained`).
+- **`CodeTimeline`** is camelCase throughout (`Uncertainty.caughtUp`).
+
+## Addendum 2026-11-09: a complaint is accounted for whole; what the timeline does not watch
+
+**A folder that can be listed but not gone through.** The audit set a
+folder to `0o600`, so its names can be read but none of them stat'ed, and
+put an unreadable decoy file beside it. Three gaps let a change inside
+that folder pass in silence:
+
+- the confined walk opened the folder, could stat none of its entries, and
+  skipped them;
+- `diff-files` reported the folder's files on its error stream only;
+- the `Complained` fallback was added only when nothing else was named,
+  and the decoy was named.
+
+The change was then attributed to the person once the rights came back.
+Each gap is closed:
+
+- **The walk.** A folder whose descriptor opens but in which no name can be
+  looked up (`fstatat(".")` refused) counts as unreadable, like one that
+  does not open (`confined::Root::unopenable`). It is named, and its index
+  entries are kept as they were.
+- **The listings.** Any output on the error stream of the listings read
+  after a complaint (`diff-files -z`, `ls-files -z --others`) counts as an
+  unexplained complaint.
+- **The fallback.** The app checks whether what it named accounts for the
+  whole complaint by running `add -A` again on a copy of the index, with
+  everything named left out. If git still says anything, `Complained` is
+  added alongside the named paths. The same holds when the walk reaches
+  its cap of 200,000 entries.
+
+**A folder that stops being a nested repository.** Its `.git` went, so its
+files enter the store for the first time. They are recorded late,
+attributed to a background change and uncertain, never to the person.
+
+**A `Complained` caught up keeps its whole step uncertain.** It names no
+path, so the step that follows cannot tell a file the agent changed in
+that call from one the last snapshot missed. Narrowing it to some of the
+step's files would mean guessing, so every file of that one step stays
+uncertain. The catch-up then ends (`record` drops it), and the step after
+it is not affected. A catch-up that changed nothing visible expires after
+two snapshots.
+
+**What the timeline does not watch: writes under `.git`.** The timeline
+records the working folder and leaves out the repository's `.git`, with
+everything under it. On a volume that ignores case, `.GIT` names the same
+entry. Whatever the agent writes there is neither observed nor undone by a
+rewind: hooks
+(`.git/hooks/pre-commit`), configuration (`.git/config`, `include.path`,
+`core.hooksPath`, `core.fsmonitor`), `info/attributes`, refs. A rewind
+does not restore a hook the agent wrote. The app's own git never runs
+those programs (`repo_git`), but the person's git will, the next time the
+person runs it in that folder. The person has to know this. It belongs
+next to the working-folder note of
+[ADR-0140](0140-the-jail-writes-nothing-read-outside-it.md#what-the-person-sees)
+(on its branch until it merges): a working folder the agent may write in
+includes its repository's `.git`, and what is written there outlives a
+rewind.
+
+## Addendum 2026-11-10: a `.git` folder that is no repository is named; a lasting miss stays quiet
+
+- **A `.git` folder that is no repository.** Git records nothing under a
+  `.git` entry, whatever its case, wherever it sits. It does so even when
+  the entry is no repository (`d/.git/x` in a new folder). What the agent
+  writes there was therefore neither recorded nor named, and a rewind left
+  it in place. Every snapshot now walks the folder through descriptors and
+  names each such entry `InsideGit` (`Store::git_folders`). The entry is
+  never read. The walk skips the rebuilt folders, the nested repositories
+  and what was left out at the start, and stops at 200,000 entries. Two
+  `.git` entries are not named: the person's own (when the folder is the
+  top of their repository) and those of known nested repositories. Each
+  `InsideGit` entry is reported by the step, the review, the council and a
+  rewind (`not_seen`). This narrows the 2026-11-09 note on writes under
+  `.git` without contradicting it: the content is still neither observed
+  nor undone, but the folder is now said.
+- **Named folders leave the listings.** Once a folder that cannot be read
+  is named, the listings that follow leave it out: an ignore file for the
+  walk (`ls-files --exclude-from`, `core.excludesFile` for the add run
+  again), and an excluding pathspec plus its entries removed from the copy
+  of the index for the tracked files. What git says about that folder is
+  then nothing new. An unreadable folder that persists no longer adds an
+  unexplained `Complained` at every step.
+- **Only a new miss makes a step uncertain.** A path missed at this
+  snapshot and already missed at the one before (a folder unreadable for
+  hours) no longer makes every step uncertain. What it hides is recorded
+  late when it becomes readable, and is uncertain then (the 2026-11-07
+  catch-up). A miss that is new since the last snapshot still makes its
+  step uncertain.
+
+## Addendum 2026-11-11: a miss is new when what it hides changes; no name writes an ignore pattern
+
+A security review of the 2026-11-10 addendum found three defects.
+
+1. **"New" was decided by path alone.** A folder that stays unreadable
+   while the agent writes under it (a folder in `0o300` lets an existing
+   file be rewritten without the folder's own times moving) made no step
+   uncertain. Freshness is now decided by what the miss hides
+   (`Store::miss_print`). The app takes the stat (size, times, inode, mode)
+   of the missed path, and for a folder the stat of every entry the index
+   holds under it, each read without following a link or opening
+   anything. A change to any of them makes the miss new again.
+   - **A folder in `0o000` or `0o600`.** Nothing can be written in it
+     without a `chmod`, and a `chmod` moves the folder's change time.
+   - **A miss whose content cannot be told.** That covers a folder past the
+     cap and an unexplained `Complained`, which stay new at every snapshot
+     where they persist.
+2. **The search for `.git` entries could stop in silence.** It stopped at
+   the walks' cap, and its errors were dropped. It now has its own budget
+   of 2,000,000 entries, since it reads only names and kinds. Past that
+   budget the snapshot says it is incomplete with `OverCap` on the folder,
+   and on an error with `Complained`.
+3. **A name could write an ignore pattern.** Names of folders that could not
+   be read went into ignore files, line by line. A folder named `x`, then a
+   newline, then `*` added a `*` pattern that hid everything. No gitignore
+   line can hold a control character, so a name with one is no longer
+   written to any ignore file the app writes (`exclude_pattern` returns
+   `None`):
+   - in the listings after a complaint, the complaint then stays
+     unexplained (`Complained`);
+   - in the store's own exclusions, the path is recorded rather than left
+     out.
+
+   The review asked for excluding pathspecs instead of ignore files. That
+   was measured and kept only for the tracked entries (`diff-files`, the
+   copy of the index). For the walk of untracked files, git still opens an
+   excluded folder and warns about one it cannot read. That would bring
+   back a `Complained` at every step for a folder that stays unreadable
+   (2026-11-10), so the ignore files stay for expressible names.
 
 ## Addendum 2026-10-25: what "every step is reversible" means exactly
 

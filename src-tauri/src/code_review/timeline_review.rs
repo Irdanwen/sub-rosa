@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::review::{self, ChangeStatus, FileChange};
-use crate::code::timeline::{ChangeKind, Store};
+use crate::code::timeline::{ChangeKind, LeftOut, Store};
 use crate::domain::types::AppError;
 
 pub(super) const VERSION: u32 = 2;
@@ -77,12 +77,30 @@ pub(super) fn begin(
     Ok(review)
 }
 
-/// What changed since the start, file by file, and whether the list was cut.
-pub(super) fn changes(
-    timeline: &Store,
-    review: &Review,
-) -> Result<(Vec<FileChange>, bool), AppError> {
-    let now = timeline.snapshot()?;
+/// What a review lists.
+pub(super) struct Listed {
+    pub changes: Vec<FileChange>,
+    /// The list was cut.
+    pub cut: bool,
+    /// What the snapshot of now could not record (a folder left out whole
+    /// at the start, one past what a snapshot looks into, a file git could
+    /// not read, a large file ignored since), which the review names.
+    pub left_out: Vec<LeftOut>,
+    /// Repositories nested in the folder (with or without a commit, in an
+    /// ignored folder or not): nothing inside them is compared.
+    pub nested: Vec<String>,
+}
+
+/// What changed since the start, file by file, and what the comparison
+/// does not hold.
+pub(super) fn changes(timeline: &Store, review: &Review) -> Result<Listed, AppError> {
+    // With the run's frozen exclusions: a rule the agent wrote since the
+    // start never hides a change from the review.
+    let frozen = timeline
+        .frozen(&crate::code::timeline::frozen_key(&review.run_id))
+        .ok_or_else(crate::code::timeline::unfrozen)?;
+    let taken = timeline.snapshot_frozen(&frozen)?;
+    let now = taken.tree;
     let diff = timeline.diff(&review.base_tree, &now)?;
     let names: Vec<String> = diff.keys().cloned().collect();
     let old = timeline.entries(&review.base_tree, &names)?;
@@ -113,12 +131,22 @@ pub(super) fn changes(
             true,
         ));
     }
-    Ok((out, cut))
+    Ok(Listed {
+        changes: out,
+        cut,
+        left_out: taken.left_out,
+        nested: timeline.nested(),
+    })
 }
 
 /// Whether `name` differs from the start now, with the tree of now.
 fn changed_now(timeline: &Store, review: &Review, name: &str) -> Result<String, AppError> {
-    let now = timeline.snapshot()?;
+    // With the run's frozen exclusions: a rule the agent wrote since the
+    // start never hides a change from the review.
+    let frozen = timeline
+        .frozen(&crate::code::timeline::frozen_key(&review.run_id))
+        .ok_or_else(crate::code::timeline::unfrozen)?;
+    let now = timeline.snapshot_frozen(&frozen)?.tree;
     if timeline.diff(&review.base_tree, &now)?.contains_key(name) {
         Ok(now)
     } else {

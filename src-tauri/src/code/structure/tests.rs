@@ -546,7 +546,11 @@ fn a_folder_swapped_for_a_link_is_never_followed() {
         // (through descriptors: the test must not write through the link).
         let _ = crate::code::confined::Root::open(&root)
             .unwrap()
-            .write_file("sub/inside.rs", b"fn inside() { foo(1); }\n", 0o644);
+            .write_file(
+                "sub/inside.rs",
+                b"fn inside() { foo(1); }\n",
+                crate::code::confined::Mode::Keep,
+            );
     }
     stop.store(true, Ordering::SeqCst);
     let swaps = swapper.join().unwrap();

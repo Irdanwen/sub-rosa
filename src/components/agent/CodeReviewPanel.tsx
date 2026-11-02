@@ -5,10 +5,12 @@ import { useCallback, useEffect, useState } from "react";
 import { workingDirDisplayName } from "../../lib/agent-session-working-dir";
 import {
   type CodeReviewChanges,
+  type CodeReviewLeftOut,
   codeReviewChanges,
   diffLineKind,
   type FileChange,
   keepChange,
+  repositoryNoticeText,
   revertChange,
   stopCodeMode,
 } from "../../lib/code-mode";
@@ -24,6 +26,30 @@ function statusLabel(status: FileChange["status"]): string {
       return t("Deleted");
     default:
       return t("Modified");
+  }
+}
+
+/** How many left-out paths or nested repositories the panel lists. */
+const LISTED_AT_MOST = 50;
+
+function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
+  switch (why) {
+    case "whole":
+      return t("(ignored at the start with too many files to list: left out whole)");
+    case "over_cap":
+      return t("(ignored since the start, with more files than one comparison reads)");
+    case "not_added":
+      return t("(could not be read)");
+    case "complained":
+      return t("(git reported something it skipped here, without saying what)");
+    case "nested":
+      return t("(a repository of its own until now: its files were not compared)");
+    case "inside_git":
+      return t(
+        "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
+      );
+    default:
+      return t("(ignored since the start, over 10 MB)");
   }
 }
 
@@ -133,9 +159,10 @@ export function CodeReviewPanel({
       className="code-review-dialog"
       title={t("Changes in {folder}", { folder: workingDirDisplayName(folder) })}
       description={
-        review?.status.base === "git"
+        repositoryNoticeText(review?.status.repositoryNotice) ??
+        (review?.status.base === "git"
           ? t("Compared with the folder as it was when Code mode started, using git.")
-          : t("Compared with a copy of the folder taken when Code mode started.")
+          : t("Compared with a copy of the folder taken when Code mode started."))
       }
       footer={
         <>
@@ -175,6 +202,62 @@ export function CodeReviewPanel({
         {loading && !review ? <p className="code-review-note">{t("Reading the folder")}</p> : null}
         {review && changes.length === 0 ? (
           <p className="code-review-note">{t("No changes since Code mode started.")}</p>
+        ) : null}
+        {review?.attributesChanged ? (
+          <p className="code-review-note" role="note">
+            {t(
+              "The attributes files (.gitattributes) changed since Code mode started. Which files go through a filter is read from the commit it started on.",
+            )}
+          </p>
+        ) : null}
+        {review?.globalConfigUnread ? (
+          <p className="code-review-note" role="note">
+            {t(
+              "Some of your global git settings could not be read, so files you ignore everywhere may be listed here.",
+            )}
+          </p>
+        ) : null}
+        {review?.leftOut && review.leftOut.length > 0 ? (
+          <div className="code-review-note" role="note">
+            <p>{t("These are not in the comparison, so a change in them is not listed:")}</p>
+            <ul>
+              {review.leftOut.slice(0, LISTED_AT_MOST).map((left) => (
+                <li key={`${left.why}:${left.path}`}>
+                  <span className="code-review-path">{left.path}</span> {leftOutLabel(left.why)}
+                </li>
+              ))}
+            </ul>
+            {review.leftOut.length > LISTED_AT_MOST ? (
+              <p>
+                {t("And {count} more, not listed here.", {
+                  count: review.leftOut.length - LISTED_AT_MOST,
+                })}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {review?.nestedRepositories && review.nestedRepositories.length > 0 ? (
+          <div className="code-review-note" role="note">
+            <p>
+              {t(
+                "These folders are git repositories of their own, so nothing inside them is compared:",
+              )}
+            </p>
+            <ul>
+              {review.nestedRepositories.slice(0, LISTED_AT_MOST).map((path) => (
+                <li key={path}>
+                  <span className="code-review-path">{path}</span>
+                </li>
+              ))}
+            </ul>
+            {review.nestedRepositories.length > LISTED_AT_MOST ? (
+              <p>
+                {t("And {count} more, not listed here.", {
+                  count: review.nestedRepositories.length - LISTED_AT_MOST,
+                })}
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {review?.truncated ? (
           <p className="code-review-note">
@@ -220,7 +303,15 @@ export function CodeReviewPanel({
                     title={
                       change.revertible
                         ? undefined
-                        : t("No copy of this file was kept, so it cannot be reverted here.")
+                        : change.notRevertible === "filtered"
+                          ? t(
+                              "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
+                            )
+                          : change.notRevertible === "git_too_old"
+                            ? t(
+                                "Telling which files go through a filter needs git 2.40 or later. Update git to revert this file here.",
+                              )
+                            : t("No copy of this file was kept, so it cannot be reverted here.")
                     }
                     onClick={() =>
                       confirming === change.path

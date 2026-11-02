@@ -109,6 +109,25 @@ pub(crate) fn maintain_with(
     result
 }
 
+/// How long a council sitting's capture is kept (its verdict and retakes
+/// read it); past it, the next maintenance pass lets it go.
+pub const COUNCIL_RETENTION: Duration = Duration::from_secs(14 * 24 * 3600);
+
+/// How long the capture of a sitting that never ended is kept (the app
+/// quit before its verdict and it was never taken up again): far past any
+/// sitting still in use, so an open one is never pruned under it.
+pub const COUNCIL_ABANDONED: Duration = Duration::from_secs(90 * 24 * 3600);
+
+/// Whether a sitting's capture may go: ended past its retention, or never
+/// ended and abandoned.
+fn sitting_expired(age: Duration, ended: bool) -> bool {
+    if ended {
+        age >= COUNCIL_RETENTION
+    } else {
+        age >= COUNCIL_ABANDONED
+    }
+}
+
 fn pass(
     root: &Path,
     live: &BTreeSet<String>,
@@ -148,6 +167,12 @@ fn pass(
                 }
             }
         }
+        // A council sitting's capture is kept for its retention, then goes.
+        for (pin, age, ended) in store.council_sittings() {
+            if sitting_expired(age, ended) {
+                store.forget_council(&pin);
+            }
+        }
         // The lock is held for this store's own work only.
         drop(held);
         if !live_here {
@@ -172,8 +197,38 @@ fn pass(
                 }
             }
         }
-        // Nothing left that may go.
-        let Some((run, index)) = oldest else { break };
+        // No run left that may go: the oldest council capture goes next
+        // (they count in the ceiling too).
+        let Some((run, index)) = oldest else {
+            let mut sittings: Vec<(std::time::Duration, String, usize)> = Vec::new();
+            for (index, entry) in prunable.iter().enumerate() {
+                // Over the ceiling: an ended sitting (the oldest first),
+                // never one still open.
+                for (pin, age, ended) in entry.store.council_sittings() {
+                    if ended && !tried.contains(&pin) {
+                        sittings.push((age, pin, index));
+                    }
+                }
+            }
+            sittings.sort();
+            let Some((_, pin, index)) = sittings.pop() else {
+                break;
+            };
+            tried.insert(pin.clone());
+            let Ok(held) = lock::try_now(prunable[index].store.dir()) else {
+                prunable.remove(index);
+                total = weigh(&prunable);
+                continue;
+            };
+            prunable[index].store.forget_council(&pin);
+            let pruned = prunable[index].store.gc("now");
+            drop(held);
+            if pruned.is_err() {
+                break;
+            }
+            total = weigh(&prunable);
+            continue;
+        };
         tried.insert(run.clone());
         // Taken again for this store's prune alone; a store a process
         // started to follow meanwhile drops out.
@@ -185,6 +240,7 @@ fn pass(
         let entry = &prunable[index];
         tracing::info!(%run, "timeline: the stores are over their ceiling, the oldest run's steps go");
         entry.store.unpin_prefix(&format!("runs/{run}/"))?;
+        entry.store.forget_frozen(&super::frozen_key(&run));
         let pruned = entry.store.gc("now");
         drop(held);
         if let Err(error) = pruned {

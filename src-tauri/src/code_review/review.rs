@@ -76,6 +76,11 @@ pub struct FileChange {
     /// False when no copy of the starting content was kept.
     pub revertible: bool,
     pub truncated: bool,
+    /// Why the file cannot be reverted here when that is not a missing
+    /// copy: `filtered` (it goes through a filter of the repository, Git
+    /// LFS for one) or `too_large`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_revertible: Option<&'static str>,
 }
 
 /// What a file held at the start.
@@ -84,6 +89,12 @@ enum Start {
     Content(Vec<u8>),
     /// Followed by its hash only.
     Uncopied(String),
+    /// The base routes it to a filter; its LFS pointer when it is one.
+    Filtered(Option<(String, u64)>),
+    /// Too large to read: its blob id.
+    TooLarge(String),
+    /// Whether a filter applies cannot be told (git older than 2.40).
+    Unknown,
 }
 
 impl Start {
@@ -92,6 +103,7 @@ impl Start {
             Start::Absent => None,
             Start::Content(bytes) => Some(tree::sha(bytes)),
             Start::Uncopied(sha) => Some(sha.clone()),
+            Start::Filtered(_) | Start::TooLarge(_) | Start::Unknown => None,
         }
     }
 }
@@ -157,7 +169,7 @@ pub(super) fn start(store: &Path, folder: &Path) -> Result<Review, AppError> {
         }
         stop(store)?;
     }
-    let git = Git { folder };
+    let git = Git::new(folder, data_of(store));
     let (base, names) = match git.head() {
         Some(head) => {
             let names = git.changed_since(&head)?;
@@ -194,7 +206,7 @@ pub(super) fn stop(store: &Path) -> Result<(), AppError> {
     }
 }
 
-fn start_state(store: &Path, review: &Review, name: &str) -> Result<Start, AppError> {
+fn start_state(git: &Git, store: &Path, review: &Review, name: &str) -> Result<Start, AppError> {
     if let Some(entry) = review.entries.get(name) {
         return Ok(match entry {
             Entry::Absent => Start::Absent,
@@ -211,31 +223,26 @@ fn start_state(store: &Path, review: &Review, name: &str) -> Result<Start, AppEr
     }
     match &review.base {
         Base::Snapshot => Ok(Start::Absent),
-        Base::Git { head } => Ok(
-            match (Git {
-                folder: &review.folder,
-            })
-            .file_at(head, name)?
-            {
-                Some(bytes) => Start::Content(bytes),
-                None => Start::Absent,
-            },
-        ),
+        // A file the commit holds but that cannot be read here (a filter,
+        // or too large) is listed, not reverted: never an error for the
+        // whole list.
+        Base::Git { head } => Ok(match git.base_entry(head, name)? {
+            tree::BaseEntry::Absent => Start::Absent,
+            tree::BaseEntry::Content(bytes) => Start::Content(bytes),
+            tree::BaseEntry::Filtered { pointer } => Start::Filtered(pointer),
+            tree::BaseEntry::TooLarge { oid } => Start::TooLarge(oid),
+            tree::BaseEntry::Unknown => Start::Unknown,
+        }),
     }
 }
 
 /// The files that might have changed: everything recorded, plus what is
 /// new (git's answer, or a walk).
-fn candidates(review: &Review) -> Result<(BTreeSet<String>, bool), AppError> {
+fn candidates(git: &Git, review: &Review) -> Result<(BTreeSet<String>, bool), AppError> {
     let mut names: BTreeSet<String> = review.entries.keys().cloned().collect();
     let mut cut = false;
     match &review.base {
-        Base::Git { head } => names.extend(
-            (Git {
-                folder: &review.folder,
-            })
-            .changed_since(head)?,
-        ),
+        Base::Git { head } => names.extend(git.changed_since(head)?),
         Base::Snapshot => match tree::walk(&review.folder, tree::MAX_SNAPSHOT_FILES) {
             Ok(found) => names.extend(found),
             Err(error) if error.code == "code_review_too_large" => cut = true,
@@ -250,8 +257,53 @@ fn is_text(bytes: &[u8]) -> bool {
 }
 
 fn change_of(store: &Path, review: &Review, name: &str) -> Result<Option<FileChange>, AppError> {
-    let start = start_state(store, review, name)?;
+    change_with(
+        &Git::new(&review.folder, data_of(store)),
+        store,
+        review,
+        name,
+    )
+}
+
+fn change_with(
+    git: &Git,
+    store: &Path,
+    review: &Review,
+    name: &str,
+) -> Result<Option<FileChange>, AppError> {
+    let start = start_state(git, store, review, name)?;
     let current = tree::read_current(&review.folder, name);
+    // Content the base holds but that cannot be read as the person sees
+    // it: compared by content, never by date (a date the agent sets), and
+    // never reverted.
+    let unreadable = match &start {
+        Start::Filtered(Some(pointer)) => Some((
+            "filtered",
+            crate::code::repo_git::matches_pointer(&review.folder, name, pointer),
+        )),
+        // Another filter: its result cannot be compared, so always listed.
+        Start::Filtered(None) => Some(("filtered", false)),
+        Start::TooLarge(oid) => Some(("too_large", git.same_as_blob(name, oid))),
+        Start::Unknown => Some(("git_too_old", false)),
+        _ => None,
+    };
+    if let Some((why, unchanged)) = unreadable {
+        if unchanged {
+            return Ok(None);
+        }
+        let present = crate::code::confined::Root::open(&review.folder)
+            .ok()
+            .and_then(|root| root.kind(name).ok())
+            .is_some_and(|kind| kind != crate::code::confined::Kind::Missing);
+        let status = if present {
+            ChangeStatus::Modified
+        } else {
+            ChangeStatus::Deleted
+        };
+        let mut change = describe(name, status, &[], &[], false);
+        change.not_revertible = Some(why);
+        return Ok(Some(change));
+    }
     let current_sha = current.as_deref().map(tree::sha);
     if start.sha() == current_sha {
         return Ok(None);
@@ -290,6 +342,7 @@ pub(super) fn describe(
         binary,
         revertible,
         truncated: false,
+        not_revertible: None,
     };
     if !binary {
         let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
@@ -327,11 +380,28 @@ pub(super) fn describe(
 }
 
 /// What changed since the start, file by file, and whether the list was cut.
+#[cfg(test)]
 pub(super) fn changes(store: &Path, review: &Review) -> Result<(Vec<FileChange>, bool), AppError> {
-    let (names, mut cut) = candidates(review)?;
+    changes_and_notice(store, review).map(|(changes, cut, _)| (changes, cut))
+}
+
+/// [`changes`], and whether the attributes files differ from the review's
+/// base commit (the panel says so: which files are filtered is read from
+/// that commit, and the agent can write the others). One view of the
+/// repository serves the whole listing.
+pub(super) fn changes_and_notice(
+    store: &Path,
+    review: &Review,
+) -> Result<(Vec<FileChange>, bool, bool), AppError> {
+    let git = Git::new(&review.folder, data_of(store));
+    let attributes_changed = match &review.base {
+        Base::Git { head } => git.attributes_changed(head),
+        Base::Snapshot => false,
+    };
+    let (names, mut cut) = candidates(&git, review)?;
     let mut out = Vec::new();
     for name in names {
-        if let Some(change) = change_of(store, review, &name)? {
+        if let Some(change) = change_with(&git, store, review, &name)? {
             if out.len() == MAX_CHANGES {
                 cut = true;
                 break;
@@ -339,7 +409,13 @@ pub(super) fn changes(store: &Path, review: &Review) -> Result<(Vec<FileChange>,
             out.push(change);
         }
     }
-    Ok((out, cut))
+    Ok((out, cut, attributes_changed))
+}
+
+/// The app's data folder a review's store is in (`<data>/code-review/<id>`),
+/// where git's views of the repository are made (`repo_git::View`).
+fn data_of(store: &Path) -> &Path {
+    store.parent().and_then(Path::parent).unwrap_or(store)
 }
 
 /// The file's place in the folder, proven to stay inside it: a plain
@@ -397,6 +473,11 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
     let Some(change) = change_of(store, review, name)? else {
         return Err(not_changed());
     };
+    match change.not_revertible {
+        Some("filtered") => return Err(tree::filtered_refusal()),
+        Some("git_too_old") => return Err(tree::too_old()),
+        _ => {}
+    }
     if !change.revertible {
         return Err(AppError::new(
             "code_review_not_revertible",
@@ -414,7 +495,28 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
     // no temporary of a predictable name, no link followed on the way or at
     // the file itself.
     let root = crate::code::confined::Root::open(&review.folder).map_err(|_| refused())?;
-    match start_state(store, review, name)? {
+    let git = Git::new(&review.folder, data_of(store));
+    // What is written back comes from the app's own copies (taken when the
+    // review started), or from the base commit with every object on the
+    // way hashed again against its name (`View::verified_entry`): never
+    // from the person's object store as it reads now, which the agent can
+    // rewrite in place.
+    let start = match (review.entries.contains_key(name), &review.base) {
+        (false, Base::Git { head }) => match git.verified_entry(head, name)? {
+            crate::code::repo_git::VerifiedEntry::Absent => Start::Absent,
+            crate::code::repo_git::VerifiedEntry::File { filtered: true, .. } => {
+                Start::Filtered(None)
+            }
+            crate::code::repo_git::VerifiedEntry::File { bytes, .. }
+                if crate::code::repo_git::lfs_pointer(&bytes).is_some() =>
+            {
+                Start::Filtered(None)
+            }
+            crate::code::repo_git::VerifiedEntry::File { bytes, .. } => Start::Content(bytes),
+        },
+        _ => start_state(&git, store, review, name)?,
+    };
+    match start {
         Start::Content(bytes) => {
             // The person's file is put back as a file: something else there
             // (a link, a folder) is refused rather than replaced.
@@ -424,7 +526,8 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
             ) {
                 return Err(refused());
             }
-            root.write_file(name, &bytes, 0o644).map_err(|_| refused())
+            root.write_file(name, &bytes, crate::code::confined::Mode::Keep)
+                .map_err(|_| refused())
         }
         Start::Absent => match root.kind(name) {
             Ok(crate::code::confined::Kind::File) => {
@@ -433,7 +536,9 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
             Ok(crate::code::confined::Kind::Missing) => Ok(()),
             _ => Err(refused()),
         },
-        Start::Uncopied(_) => Err(AppError::new(
+        Start::Filtered(_) => Err(tree::filtered_refusal()),
+        Start::Unknown => Err(tree::too_old()),
+        Start::Uncopied(_) | Start::TooLarge(_) => Err(AppError::new(
             "code_review_not_revertible",
             "This file was too large to keep a copy of, so it cannot be reverted here.",
         )),

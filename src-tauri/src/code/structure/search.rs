@@ -585,9 +585,10 @@ fn write_all(folder: &Folder, files: &[Planned]) -> Result<Value, AppError> {
             ),
         ));
     }
-    let mut renamed: Vec<(String, u32, Vec<u8>)> = Vec::new();
-    for (index, ((name, mode, replacement), original)) in
-        staged.into_iter().zip(originals).enumerate()
+    // The file in place after a rename was staged at the original's mode, so
+    // putting the original back keeps the mode it finds (`Mode::Keep`).
+    let mut renamed: Vec<(String, Vec<u8>)> = Vec::new();
+    for (index, ((name, _, replacement), original)) in staged.into_iter().zip(originals).enumerate()
     {
         #[cfg(test)]
         let result = if FAIL_RENAME_AT.with(std::cell::Cell::get) == index {
@@ -603,8 +604,11 @@ fn write_all(folder: &Folder, files: &[Planned]) -> Result<Value, AppError> {
         };
         if let Err(error) = result {
             let mut lost = Vec::new();
-            for (done, done_mode, before) in renamed.iter().rev() {
-                if root.write_file(done, before, *done_mode).is_err() {
+            for (done, before) in renamed.iter().rev() {
+                if root
+                    .write_file(done, before, crate::code::confined::Mode::Keep)
+                    .is_err()
+                {
                     lost.push(done.clone());
                 }
             }
@@ -620,8 +624,8 @@ fn write_all(folder: &Folder, files: &[Planned]) -> Result<Value, AppError> {
                 },
             ));
         }
-        renamed.push((name, mode, original));
+        renamed.push((name, original));
     }
-    let names: Vec<String> = renamed.into_iter().map(|(name, _, _)| name).collect();
+    let names: Vec<String> = renamed.into_iter().map(|(name, _)| name).collect();
     Ok(json!({ "applied": true, "files": names }))
 }
