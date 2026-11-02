@@ -284,6 +284,9 @@ pub struct CodeTimeline {
     pub reasons: std::collections::BTreeMap<u32, Vec<crate::code::timeline::Uncertainty>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<crate::code::timeline::LeftOut>,
+    /// How many more calls each empty, partial step stands for.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub repeats: std::collections::BTreeMap<u32, u32>,
 }
 
 async fn find_run(
@@ -316,26 +319,43 @@ pub async fn code_timeline_list(
             live: false,
             reasons: std::collections::BTreeMap::new(),
             left_out: Vec::new(),
+            repeats: std::collections::BTreeMap::new(),
         });
     };
     let live = service::run_by_id(&run.id);
-    let steps = match &live {
-        Some(timeline) => timeline.steps(),
-        None => {
-            let pool = crate::commands::repositories(&app).await?.pool.clone();
-            runs::steps(&pool, &run.id).await?
-        }
+    // Read off the async runtime: the run's published view is never held
+    // while git runs, but it is a lock all the same.
+    let read = match live {
+        Some(timeline) => Some(
+            blocking(move || {
+                Ok((
+                    timeline.steps(),
+                    timeline.reasons(),
+                    timeline.left_out(),
+                    timeline.repeats(),
+                ))
+            })
+            .await?,
+        ),
+        None => None,
+    };
+    let Some((steps, reasons, left_out, repeats)) = read else {
+        let pool = crate::commands::repositories(&app).await?.pool.clone();
+        let steps = runs::steps(&pool, &run.id).await?;
+        return Ok(CodeTimeline {
+            live: false,
+            reasons: std::collections::BTreeMap::new(),
+            left_out: Vec::new(),
+            repeats: std::collections::BTreeMap::new(),
+            run: Some(run),
+            steps,
+        });
     };
     Ok(CodeTimeline {
-        live: live.is_some(),
-        reasons: live
-            .as_ref()
-            .map(|timeline| timeline.reasons())
-            .unwrap_or_default(),
-        left_out: live
-            .as_ref()
-            .map(|timeline| timeline.left_out())
-            .unwrap_or_default(),
+        live: true,
+        reasons,
+        left_out,
+        repeats,
         run: Some(run),
         steps,
     })

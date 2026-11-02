@@ -964,7 +964,7 @@ fn a_failed_snapshot_is_never_shared() {
     assert!(run
         .left_out()
         .iter()
-        .any(|left| left.path == "." && left.why == super::LeftOutWhy::Complained));
+        .any(|left| left.path == "." && left.why == super::LeftOutWhy::Failed));
     std::fs::rename(git.with_extension("off"), &git).unwrap();
     write(
         &bench.folder,
@@ -1217,7 +1217,7 @@ fn a_fifo_in_the_folder_makes_a_snapshot_fail_in_time_not_hang() {
     assert!(run
         .left_out()
         .iter()
-        .any(|left| left.path == "." && left.why == super::LeftOutWhy::Complained));
+        .any(|left| left.path == "." && left.why == super::LeftOutWhy::Failed));
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "{:?}",

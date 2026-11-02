@@ -3462,6 +3462,40 @@ version 1 continue sur ses copies.
 | 6 000 | 1,2 s | 1,47 s | ~425 Ko par étape → 6,5 Ko au total |
 | 20 000 | instantané en échec | 12,7 s (enregistré) | → 6,5 Ko au total |
 
+### Vingt-troisième passe (2026-11-02, audit 22)
+
+- **Rewind, deux règles indépendantes** (addendum ADR-0124 du 2026-11-02) :
+  (1) un instantané frais et strict, sinon refus `code_timeline_unseen` et
+  rien n'est touché ; un échec d'instantané a sa raison `Failed`, distincte
+  de `Complained` ; (2) comparer avant d'écrire : un fichier n'est écrasé,
+  supprimé ou recréé que si son contenu sur disque (lu par descripteur sans
+  suivre de lien, haché comme un blob) est la version du magasin dans
+  l'instantané frais (`Store::disk_matches`), sinon `changed_since`.
+- Une seule échéance par instantané (portée par fil, `SNAPSHOT_SCOPE`),
+  fichier d'ignore propre à chaque instantané ; lecteurs sur une vue
+  publiée (`View`) ; `code_timeline_list` en `spawn_blocking` ; au-delà de
+  256 dossiers illisibles, regroupement à l'ancêtre commun (`NotAdded`).
+- Marche : dossier disparu ou devenu lien à la réouverture = `cut`.
+- `repeats` : fusion seulement sans `fresh_pending`, persisté dans
+  `missed/<run>`, champ optionnel `repeats` de `step.recorded` (fixture en
+  ajout) ; `left_out` d'un événement plafonné à 50 + entrée `more` (raison
+  propre `More`) ; `run_capped` tue le groupe à la sortie de git et lit
+  ses flux sous échéance.
+- Fichiers upstream touchés : aucun hors `src/locales/*.json` (4 phrases).
+- Mesures (dossiers en `0o000`, par appel sans changement visible, machine
+  chargée ; avant = audit 22, même disposition `h/x…`) :
+
+| Dossiers | Avant : instantané / attente d'un lecteur | Après : instantané / attente |
+|---|---|---|
+| 2 000 | 0,7 s / 0,49 s | 0,5 s / 0,5 ms |
+| 6 000 | 1,47 s (passe 22) / non mesurée | 0,63 s / 0,08 ms |
+| 20 000 | 14,0 s / 13,8 s | 1,3 s / 0,3 ms |
+| 20 000 à la racine (aucun groupe possible) | non mesuré | 11,2 s / 0,09 ms |
+
+  Rewind de 1 000 fichiers : comparaison seule 0,63 s, rewind entier 100 s
+  sous charge, dominé par un `git cat-file` par fichier dans
+  `Store::restore` (préexistant, non traité ici).
+
 ## Le banc de code (2026-10-24, ADR-0122)
 
 Lot C0.1 du plan Code. Tout est neuf et propre au fork : `scripts/code-eval/`

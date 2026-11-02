@@ -99,6 +99,13 @@ pub enum LeftOutWhy {
     /// A `.git` entry (any case) that is no repository the app knows: git
     /// records nothing under it, so it is named, never read.
     InsideGit,
+    /// The snapshot could not be taken at all: nothing of the folder was
+    /// seen (never confused with `Complained`, a snapshot taken with
+    /// something skipped). A rewind refuses while it is so.
+    Failed,
+    /// Only on the last reason of a step that names at most fifty: how
+    /// many more there are (`Uncertainty::more`).
+    More,
 }
 
 impl LeftOutWhy {
@@ -106,7 +113,10 @@ impl LeftOutWhy {
     /// than by a rule of the app.
     #[must_use]
     pub fn unrecorded(self) -> bool {
-        matches!(self, Self::OverCap | Self::NotAdded | Self::Complained)
+        matches!(
+            self,
+            Self::OverCap | Self::NotAdded | Self::Complained | Self::Failed
+        )
     }
 }
 

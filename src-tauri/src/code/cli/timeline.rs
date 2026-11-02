@@ -18,6 +18,40 @@ use crate::code::service;
 use crate::code::timeline::{self, Attribution, RunTimeline, Store};
 use crate::domain::types::AppError;
 
+fn why_of(why: crate::code::timeline::LeftOutWhy) -> String {
+    serde_json::to_value(why)
+        .ok()
+        .and_then(|why| why.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// What a snapshot could not record, as an event carries it: at most
+/// [`timeline::REASONS_CAP`] paths, then one entry (`.`, `more`) saying how
+/// many more (the whole list is the step's snapshot's, in the store).
+pub(super) fn capped_left_out(behind: &[crate::code::timeline::LeftOut]) -> Vec<StepUncertainty> {
+    let mut list: Vec<StepUncertainty> = behind
+        .iter()
+        .take(timeline::REASONS_CAP)
+        .map(|left| StepUncertainty {
+            path: left.path.clone(),
+            why: why_of(left.why),
+            caught_up: false,
+            partial: false,
+            more: 0,
+        })
+        .collect();
+    if behind.len() > timeline::REASONS_CAP {
+        list.push(StepUncertainty {
+            path: ".".to_string(),
+            why: why_of(crate::code::timeline::LeftOutWhy::More),
+            caught_up: false,
+            partial: false,
+            more: u32::try_from(behind.len() - timeline::REASONS_CAP).unwrap_or(u32::MAX),
+        });
+    }
+    list
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
@@ -167,12 +201,7 @@ impl CliTimeline {
     pub(super) async fn flush(&mut self, spent_usd: f64) -> Vec<CodeEvent> {
         let mut events = Vec::new();
         let reasons = self.run.reasons();
-        let why_of = |why: crate::code::timeline::LeftOutWhy| {
-            serde_json::to_value(why)
-                .ok()
-                .and_then(|why| why.as_str().map(str::to_string))
-                .unwrap_or_default()
-        };
+        let repeats = self.run.repeats();
         for mut step in self.run.drain() {
             if matches!(
                 step.attribution,
@@ -187,57 +216,68 @@ impl CliTimeline {
                 eprintln!("A step of the timeline was not saved: {}", error.message);
             }
             if step.attribution != Attribution::Start {
-                // What the snapshot behind THIS step could not record, sent
-                // when it changed; otherwise the step that last sent it.
-                let behind = self.run.left_out_of(step.n).unwrap_or_default();
-                let (left_out, left_out_as) = match &self.sent_left_out {
-                    Some((sent, step_id)) if **sent == *behind => {
-                        (Vec::new(), Some(step_id.clone()))
-                    }
-                    _ => {
-                        let list: Vec<StepUncertainty> = behind
-                            .iter()
-                            .map(|left| StepUncertainty {
-                                path: left.path.clone(),
-                                why: why_of(left.why),
-                                caught_up: false,
-                                partial: false,
-                                more: 0,
-                            })
-                            .collect();
-                        if !behind.is_empty() {
-                            self.sent_left_out = Some((Arc::clone(&behind), step.step_id()));
-                        }
-                        (list, None)
-                    }
-                };
-                events.push(CodeEvent::StepRecorded {
-                    step_id: step.step_id(),
-                    call_id: step.tool_call_id.clone(),
-                    files: step.files.clone(),
-                    attribution: Some(step.attribution.as_str().to_string()),
-                    uncertain: step.uncertain.clone(),
-                    uncertain_because: reasons
-                        .get(&step.n)
-                        .map(|reasons| {
-                            reasons
-                                .iter()
-                                .map(|reason| StepUncertainty {
-                                    path: reason.path.clone(),
-                                    why: why_of(reason.why),
-                                    caught_up: reason.caught_up,
-                                    partial: reason.partial,
-                                    more: reason.more,
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    left_out,
-                    left_out_as,
-                });
+                let count = repeats.get(&step.n).copied();
+                events.push(self.step_event(&step, &reasons, count));
             }
         }
+        // An empty, partial step more calls were counted on since: its event
+        // again, with how many it stands for now.
+        for (step, count) in self.run.take_repeated() {
+            if events.iter().any(|event| {
+                matches!(event, CodeEvent::StepRecorded { step_id, .. } if *step_id == step.step_id())
+            }) {
+                continue;
+            }
+            events.push(self.step_event(&step, &reasons, Some(count)));
+        }
         events
+    }
+
+    /// The `step.recorded` event of `step`.
+    fn step_event(
+        &mut self,
+        step: &crate::code::timeline::Step,
+        reasons: &std::collections::BTreeMap<u32, Vec<crate::code::timeline::Uncertainty>>,
+        repeats: Option<u32>,
+    ) -> CodeEvent {
+        // What the snapshot behind THIS step could not record, sent when it
+        // changed; otherwise the step that last sent it.
+        let behind = self.run.left_out_of(step.n).unwrap_or_default();
+        let (left_out, left_out_as) = match &self.sent_left_out {
+            Some((sent, step_id)) if **sent == *behind => (Vec::new(), Some(step_id.clone())),
+            _ => {
+                let list = capped_left_out(&behind);
+                if !behind.is_empty() {
+                    self.sent_left_out = Some((Arc::clone(&behind), step.step_id()));
+                }
+                (list, None)
+            }
+        };
+        CodeEvent::StepRecorded {
+            step_id: step.step_id(),
+            call_id: step.tool_call_id.clone(),
+            files: step.files.clone(),
+            attribution: Some(step.attribution.as_str().to_string()),
+            uncertain: step.uncertain.clone(),
+            uncertain_because: reasons
+                .get(&step.n)
+                .map(|reasons| {
+                    reasons
+                        .iter()
+                        .map(|reason| StepUncertainty {
+                            path: reason.path.clone(),
+                            why: why_of(reason.why),
+                            caught_up: reason.caught_up,
+                            partial: reason.partial,
+                            more: reason.more,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            left_out,
+            left_out_as,
+            repeats,
+        }
     }
 
     /// The end of an invocation: what background processes wrote after the
@@ -625,6 +665,82 @@ mod tests {
         assert_eq!(two["left_out_as"], one["step_id"], "{two}");
         assert!(three.get("left_out").is_none(), "{three}");
         assert!(three.get("left_out_as").is_none(), "{three}");
+        attached.finish("completed", 0.0).await;
+    }
+
+    /// G6: an event names at most fifty of what a snapshot left out, then
+    /// how many more, under its own reason (`more`).
+    #[test]
+    fn what_an_event_names_left_out_is_capped() {
+        let behind: Vec<crate::code::timeline::LeftOut> = (0..120)
+            .map(|index| crate::code::timeline::LeftOut {
+                path: format!("d{index:03}"),
+                why: crate::code::timeline::LeftOutWhy::NotAdded,
+            })
+            .collect();
+        let list = capped_left_out(&behind);
+        assert_eq!(list.len(), timeline::REASONS_CAP + 1);
+        let last = list.last().unwrap();
+        assert_eq!(
+            (last.path.as_str(), last.why.as_str(), last.more),
+            (".", "more", 70)
+        );
+        assert_eq!(capped_left_out(&behind[..3]).len(), 3);
+    }
+
+    /// G5: an empty, partial step more calls were counted on is sent again,
+    /// same step, with how many it stands for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_repeated_step_is_sent_again_with_its_count() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(folder.join("box")).unwrap();
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let mut attached = attach(&data, &state, &folder, 0.0).await.unwrap();
+        let run = Arc::clone(&attached.run);
+        let call = |id: &str| {
+            run.begin(timeline::CallBegin {
+                call_id: id.to_string(),
+                tool_name: "read_file".to_string(),
+                session_id: "s".to_string(),
+                ..timeline::CallBegin::default()
+            })
+            .unwrap();
+            run.end(timeline::CallEnd {
+                call_id: id.to_string(),
+                tool_name: None,
+                background: None,
+            })
+            .unwrap()
+        };
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        call("c1");
+        let partial = call("c2").expect("an empty, partial step");
+        let _ = attached.flush(0.0).await;
+        assert_eq!(call("c3"), Some(partial));
+        assert_eq!(call("c4"), Some(partial));
+        let events = attached.flush(0.0).await;
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let again: Vec<serde_json::Value> = events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .filter(|event| event["type"] == "step.recorded")
+            .collect();
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0]["step_id"], format!("step-{partial}"));
+        assert_eq!(again[0]["repeats"], 2, "{again:?}");
         attached.finish("completed", 0.0).await;
     }
 }

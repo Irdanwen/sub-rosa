@@ -1707,3 +1707,77 @@ defects; each is closed at its cause.
   that later step. Closing this would mean refreshing the whole index with
   a forced rehash at every step (the cost of a first snapshot each time),
   so it is documented rather than closed.
+
+## Addendum 2026-11-02: a rewind stands on a fresh snapshot and compares before it writes
+
+The audit of the addendum "a `.git` entry and a nested repository are
+misses; a failed snapshot is a step; the noise is bounded" rated it 5/10
+for one destructive regression. A snapshot that failed returned the last
+tree with `Complained` on the folder. A rewind then diffed its target
+against that stale tree, and since a rewind leaves `Complained` paths
+alone only when they are named, a file written during the failure was
+deleted. Two independent rules now govern every rewind, and each is
+tested on its own (with the other switched off).
+
+**Rule 1: a rewind needs a strict, fresh snapshot.** A rewind first takes
+a snapshot of the folder as it is. If that snapshot fails, the rewind is
+refused (`code_timeline_unseen`) and touches nothing. A failed snapshot
+has its own reason, `Failed`, which means "nothing was seen". It is never
+confused with `Complained`, which means "git skipped something it did not
+name". `Failed` counts among the misses like any unrecorded path.
+
+**Rule 2: compare before writing.** A rewind overwrites, deletes or
+recreates a file only if its content on the disk now is identical to the
+version the store has of it in that fresh snapshot. The file is read
+through descriptors from the folder's root, without following a link, and
+hashed as git hashes a blob (a link compares its target, a missing file
+compares as missing). Anything else (different content, unreadable, larger
+than what is compared, another kind of entry) is left as it is and named
+in the report as changed since, not touched (`changed_since`). This rule
+holds even when a snapshot is wrong (blind, racy): it is the defence that
+depends on nothing else.
+
+The other findings of the audit:
+
+- **One deadline, readers never wait.**
+  - A snapshot has one deadline for all its gits: each gets what is left
+    of it (`run_within`), and past it the snapshot fails (`Failed` for
+    the step).
+  - Readers (`steps`, `reasons`, `left_out`, `repeats`, `drain`,
+    `strategy_for`) read a published view under its own lock, held only
+    to copy, never while git runs.
+  - The writers still take the snapshot in order under the state lock
+    (two beginnings must not compare their trees out of order), so the
+    snapshot runs outside any lock a reader takes.
+  - `code_timeline_list` reads off the async runtime.
+  - Past 256 folders that cannot be read, they are left out by their
+    deepest common folder that brings them under the cap. The group is
+    named `NotAdded`, its earlier version kept, never deeper than the
+    first level. Each git is no longer given twenty thousand patterns.
+- **The walk.** A name read as a folder that is then gone, or a link,
+  when it is opened again cuts the walk (`cut`, said as `OverCap`). It is
+  never passed over in silence.
+- **Repeats.**
+  - A call is counted on the last empty, partial step only when no fresh
+    miss is pending.
+  - The count is kept in the store with what the run missed.
+  - The CLI sends the step's event again, same `step_id`, with `repeats`
+    (an optional field added within schema 1) each time it grows.
+- **Bounded events.** A CLI event names at most fifty paths of what a
+  snapshot left out, then one entry with its own reason, `more`, saying
+  how many more.
+- **Git's streams.** When git exits, its process group is killed. Its
+  output and error streams are read with the snapshot's deadline, so a
+  grandchild that keeps a stream open blocks nothing.
+- **The ignore file.** Each snapshot writes its own ignore file and gives
+  it only to its own gits, through a scope on its own thread and for its
+  own store. Clones of a store never share it.
+- **Limits, stated.**
+  - Grouping cannot gather folders that sit at the top of the folder.
+    Twenty thousand of them still cost a snapshot about 11 s, measured.
+    That is within the deadline, and no reader waits on it. Feeding the
+    index from the walk's own list (`update-index --stdin`) would remove
+    this cost. It was not done in this pass.
+  - The comparison costs 0.63 s on a rewind of 1,000 files. The rest of
+    such a rewind is dominated by the existing restore, which reads each
+    blob with a git process of its own.

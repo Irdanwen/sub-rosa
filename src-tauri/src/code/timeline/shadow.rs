@@ -176,10 +176,98 @@ pub struct Store {
     /// An index of its own instead of the store's (a council's capture,
     /// `Store::with_index`).
     index: Option<PathBuf>,
-    /// While a snapshot runs: an ignore file naming the folders its walk
-    /// found it cannot read, given to every git that walks the folder
-    /// (`core.excludesFile`), so none of them opens one.
-    unreadable: Arc<Mutex<Option<PathBuf>>>,
+}
+
+/// What one snapshot gives every git it runs, on the thread that takes it
+/// (never shared with another clone of the store, nor another snapshot):
+/// one deadline for the whole snapshot, and the ignore file naming the
+/// folders its walk found it cannot read.
+struct SnapshotScope {
+    store: PathBuf,
+    deadline: std::time::Instant,
+    /// The store's first snapshot (its own, longer limit, said so).
+    first: bool,
+    excludes: Option<PathBuf>,
+}
+
+thread_local! {
+    static SNAPSHOT_SCOPE: std::cell::RefCell<Option<SnapshotScope>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Ends the snapshot's scope (and removes its ignore file) when it goes.
+pub(super) struct ScopeGuard;
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        if let Some(scope) = SNAPSHOT_SCOPE.with(|scope| scope.borrow_mut().take()) {
+            if let Some(excludes) = scope.excludes {
+                let _ = std::fs::remove_file(excludes);
+            }
+        }
+    }
+}
+
+/// Opens the scope of a snapshot of the store at `store`, to end by
+/// `deadline`.
+pub(super) fn begin_scope(store: &Path, deadline: std::time::Instant, first: bool) -> ScopeGuard {
+    SNAPSHOT_SCOPE.with(|scope| {
+        *scope.borrow_mut() = Some(SnapshotScope {
+            store: store.to_path_buf(),
+            deadline,
+            first,
+            excludes: None,
+        });
+    });
+    ScopeGuard
+}
+
+/// Gives the scope's gits `excludes` as their ignore file (the old one is
+/// removed).
+pub(super) fn scope_excludes(excludes: PathBuf) {
+    SNAPSHOT_SCOPE.with(|scope| {
+        if let Some(scope) = scope.borrow_mut().as_mut() {
+            if let Some(old) = scope.excludes.replace(excludes) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+    });
+}
+
+/// What a snapshot past its deadline says (a first one, that it is one).
+fn past_deadline(first: bool) -> AppError {
+    if first {
+        AppError::new(
+            "code_timeline_timeout",
+            "Taking a first snapshot of this large folder took too long. The step was not recorded.",
+        )
+    } else {
+        AppError::new(
+            "code_timeline_timeout",
+            "The snapshot took longer than it may. The step was not recorded.",
+        )
+    }
+}
+
+/// The time a git may take now: `limit`, or less, what is left of the
+/// snapshot's deadline on this thread (then also whether the snapshot is
+/// the store's first, for what its end says); an error once it has passed.
+fn time_left(limit: Duration) -> Result<(Duration, Option<bool>), AppError> {
+    SNAPSHOT_SCOPE.with(|scope| match scope.borrow().as_ref() {
+        Some(scope) => {
+            let left = scope
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                Err(past_deadline(scope.first))
+            } else if left < limit {
+                Ok((left, Some(scope.first)))
+            } else {
+                Ok((limit, None))
+            }
+        }
+        None => Ok((limit, None)),
+    })
 }
 
 type Repo = crate::code::repo_git::Location;
@@ -222,12 +310,16 @@ fn run_within(
     input: Option<&[u8]>,
     limit: Duration,
 ) -> Result<Output, AppError> {
+    let (limit, bound) = time_left(limit)?;
     crate::code::repo_git::output_within(command, input, limit, STORE_OUTPUT_BYTES).map_err(|error| {
         if error.kind() == std::io::ErrorKind::FileTooLarge {
             AppError::new(
                 "code_timeline_output_too_large",
                 "Git's answer in this folder was too large to read. The step was not recorded.",
             )
+        } else if let (std::io::ErrorKind::TimedOut, Some(first)) = (error.kind(), bound) {
+            // The snapshot's deadline, not this git's own limit, ran out.
+            past_deadline(first)
         } else if error.kind() == std::io::ErrorKind::TimedOut {
             AppError::new(
                 "code_timeline_timeout",
@@ -367,7 +459,6 @@ impl Store {
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
-            unreadable: Arc::default(),
         };
         // The nested repositories recorded before (another process, an
         // earlier launch): known before the first snapshot here.
@@ -401,7 +492,6 @@ impl Store {
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
-            unreadable: Arc::default(),
         }
         .with_nested_on_file())
     }
@@ -425,6 +515,16 @@ impl Store {
         self.index.clone().unwrap_or_else(|| self.dir.join("index"))
     }
 
+    /// The ignore file this thread's gits of the store are given now
+    /// (tests only).
+    #[cfg(test)]
+    pub(crate) fn excludes_given_for_test(&self) -> Option<String> {
+        self.shadow()
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .find_map(|arg| arg.strip_prefix("core.excludesFile=").map(str::to_string))
+    }
+
     fn shadow(&self) -> Command {
         // The store holds every object it names itself: it never borrows
         // the repository's (eighth pass), whose `objects/` the agent can
@@ -435,12 +535,14 @@ impl Store {
             .env("GIT_INDEX_FILE", self.index_path())
             .env("GIT_LITERAL_PATHSPECS", "1")
             .current_dir(&self.folder);
-        if let Some(ignore) = self
-            .unreadable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
+        let excludes = SNAPSHOT_SCOPE.with(|scope| {
+            scope
+                .borrow()
+                .as_ref()
+                .filter(|scope| scope.store == self.dir)
+                .and_then(|scope| scope.excludes.clone())
+        });
+        if let Some(ignore) = excludes {
             command
                 .arg("-c")
                 .arg(format!("core.excludesFile={}", ignore.display()));
@@ -735,6 +837,27 @@ impl Store {
 
     fn snapshot_inner(&self, frozen: Option<&frozen::Frozen>) -> Result<frozen::Taken, AppError> {
         let _guard = self.guard();
+        // Faults a test injects (compiled out of every other build): a
+        // snapshot that fails, or one blind to what changed (the tree of
+        // the index as it stands, as git's racy stat cache could give).
+        #[cfg(test)]
+        match checked::test_snapshot_fault(&self.folder) {
+            Some(checked::SnapshotFault::Fails) => {
+                return Err(failed("a snapshot failure injected by a test"));
+            }
+            Some(checked::SnapshotFault::Blind) => {
+                let tree = self.git(&["write-tree"])?;
+                return Ok(frozen::Taken {
+                    tree: String::from_utf8_lossy(&tree).trim().to_string(),
+                    left_out: Vec::new(),
+                    unnested: Vec::new(),
+                });
+            }
+            Some(checked::SnapshotFault::Slow) => {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            None => {}
+        }
         // An `index.lock` left by a git of this store that was killed (a
         // limit reached mid-`add`) would fail every later snapshot.
         self.clear_orphan_index_lock();
@@ -743,6 +866,10 @@ impl Store {
         // so when it is reached rather than blaming a FIFO.
         let first = !self.index_path().exists();
         let limit = if first { self.first_limit } else { self.limit };
+        // One deadline for the whole snapshot: every git it runs gets what
+        // is left of it (`run_within`); past it, the snapshot fails.
+        let deadline = std::time::Instant::now() + limit;
+        let _scope = begin_scope(&self.dir, deadline, first);
         let first_too_long = |error: AppError| {
             if first && error.code == "code_timeline_timeout" {
                 AppError::new(
@@ -767,7 +894,10 @@ impl Store {
         // linked in, or borrowed in place under a check on another volume)
         // and copied into the store: `add` then writes only what differs.
         if first {
-            if let Err(error) = self.seed_from_head(limit) {
+            // Within the snapshot's deadline, like every git of it.
+            if let Err(error) =
+                self.seed_from_head(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
                 tracing::debug!(code = %error.code, "timeline: the store was not seeded");
             }
         }
@@ -784,9 +914,9 @@ impl Store {
         // go through, would otherwise die and record nothing, and twenty
         // thousand of them make megabytes of warnings), and the `.git`
         // entries git never records are found.
-        let deadline = std::time::Instant::now() + limit;
         let mut survey = self.survey(&nested, frozen, deadline);
-        let _walked = self.leave_out_unreadable(&survey)?;
+        Self::group_unopenable(&mut survey);
+        self.leave_out_unreadable(&survey)?;
         let odd_large = self.exclude_new_large(limit).map_err(first_too_long)?;
         // A file that cannot be read is skipped (`--ignore-errors`): the
         // tree holds everything else. What git skipped is never taken from
@@ -804,7 +934,8 @@ impl Store {
         // found again.
         if matches!(&added, Ok(output) if output.status.code() == Some(128)) {
             survey = self.survey(&nested, frozen, deadline);
-            self.leave_out_unreadable(&survey)?.keep();
+            Self::group_unopenable(&mut survey);
+            self.leave_out_unreadable(&survey)?;
             added = self.add_all(&survey, &odd_large, limit);
         }
         let mut left_out = Vec::new();

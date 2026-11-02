@@ -42,6 +42,32 @@ pub(crate) static TEST_ADD_DIES: std::sync::Mutex<
     std::collections::BTreeMap<std::path::PathBuf, u32>,
 > = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// A fault a test injects into a whole snapshot of a folder.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SnapshotFault {
+    /// The snapshot fails.
+    Fails,
+    /// The snapshot sees nothing new: the tree of the index as it stands.
+    Blind,
+    /// The snapshot takes a second and a half longer, then goes on.
+    Slow,
+}
+
+#[cfg(test)]
+pub(crate) static TEST_SNAPSHOT_FAULT: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, SnapshotFault>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(test)]
+pub(super) fn test_snapshot_fault(folder: &Path) -> Option<SnapshotFault> {
+    TEST_SNAPSHOT_FAULT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(folder)
+        .copied()
+}
+
 #[cfg(test)]
 fn test_add_dies(folder: &Path) -> Option<std::process::Output> {
     use std::os::unix::process::ExitStatusExt as _;
@@ -70,37 +96,9 @@ fn survey_cap() -> usize {
     SURVEY_CAP
 }
 
-/// The walk's ignore file, given to every git of the store while it lives
-/// ([`Store::leave_out_unreadable`]); removed when it goes.
-pub(super) struct Unreadable<'a> {
-    store: &'a Store,
-    keep: bool,
-}
-
-impl Unreadable<'_> {
-    /// Leaves the file in place for the guard taken before (a second walk
-    /// rewrote it).
-    pub(super) fn keep(mut self) {
-        self.keep = true;
-    }
-}
-
-impl Drop for Unreadable<'_> {
-    fn drop(&mut self) {
-        if self.keep {
-            return;
-        }
-        if let Some(path) = self
-            .store
-            .unreadable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
+/// How many folders that cannot be read are left out one by one; past it,
+/// by group ([`Store::group_unopenable`]).
+pub(crate) const UNOPENABLE_CAP: usize = 256;
 
 /// What [`Store::after_complaint`] found.
 #[derive(Debug, Default)]
@@ -222,14 +220,17 @@ impl Store {
     }
 
     /// Writes the ignore file of the folders the walk found it cannot read
-    /// and gives it to every git of this store until the returned guard
-    /// goes (`Store::shadow`). A name no ignore line can hold is not
-    /// written: the add leaves it out by pathspec (`Store::add_all`).
+    /// (a file of this snapshot's own) and gives it to every git of this
+    /// snapshot (`Store::shadow`, through the snapshot's scope). A name no
+    /// ignore line can hold is not written: the add leaves it out by
+    /// pathspec (`Store::add_all`).
     pub(super) fn leave_out_unreadable(
         &self,
         survey: &crate::code::confined::Survey,
-    ) -> Result<Unreadable<'_>, AppError> {
-        let path = self.index_path().with_extension("walked");
+    ) -> Result<(), AppError> {
+        let path = self
+            .index_path()
+            .with_extension(format!("walked-{}", uuid::Uuid::new_v4().simple()));
         let mut patterns = String::new();
         for folder in &survey.unopenable {
             if let Some(pattern) = super::exclude_pattern(folder, true) {
@@ -238,14 +239,56 @@ impl Store {
             }
         }
         std::fs::write(&path, patterns).map_err(super::failed)?;
-        *self
-            .unreadable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path);
-        Ok(Unreadable {
-            store: self,
-            keep: false,
-        })
+        super::scope_excludes(path);
+        Ok(())
+    }
+
+    /// Past [`UNOPENABLE_CAP`] folders that cannot be read, each pattern
+    /// git is given costs it on every path it walks: the folders are
+    /// grouped at the deepest common level that brings them under the cap
+    /// (`a/b/x1` .. `a/b/x9000` become `a/b`), and the group is left out
+    /// in their place, named like them (`NotAdded`): what is readable in it
+    /// is not added while it stays grouped, and its earlier version stays.
+    /// Never deeper than the first level, never the folder itself.
+    pub(super) fn group_unopenable(survey: &mut crate::code::confined::Survey) {
+        if survey.unopenable.len() <= UNOPENABLE_CAP {
+            return;
+        }
+        let deepest = survey
+            .unopenable
+            .iter()
+            .map(|folder| folder.split('/').count())
+            .max()
+            .unwrap_or(1);
+        let mut grouped: Vec<String> = Vec::new();
+        for depth in (1..deepest).rev() {
+            let mut at: BTreeSet<String> = BTreeSet::new();
+            for folder in &survey.unopenable {
+                let parts: Vec<&str> = folder.split('/').collect();
+                at.insert(parts[..depth.min(parts.len())].join("/"));
+            }
+            // One under another: the upper one covers it.
+            let kept: Vec<String> = at
+                .iter()
+                .filter(|folder| {
+                    let parts: Vec<&str> = folder.split('/').collect();
+                    !(1..parts.len()).any(|upper| at.contains(&parts[..upper].join("/")))
+                })
+                .cloned()
+                .collect();
+            grouped = kept;
+            if grouped.len() <= UNOPENABLE_CAP {
+                break;
+            }
+        }
+        if !grouped.is_empty() {
+            tracing::warn!(
+                folders = survey.unopenable.len(),
+                groups = grouped.len(),
+                "timeline: folders that cannot be read are left out by group"
+            );
+            survey.unopenable = grouped;
+        }
     }
 
     /// `add -A`, the folders that cannot be read left out by an ignore
@@ -324,6 +367,40 @@ impl Store {
                 why: LeftOutWhy::InsideGit,
             })
             .collect()
+    }
+
+    /// Whether `name` on the disk is exactly what `entry` says the store
+    /// holds of it (`None`: nothing there), read through descriptors
+    /// without following a link: a file's bytes hashed as git hashes a
+    /// blob, a link's target. Anything that cannot be read, or that is
+    /// larger than what is compared, is not a match: a rewind then leaves
+    /// it as it is (ADR-0124, the rewind's second invariant).
+    pub(crate) fn disk_matches(&self, name: &str, entry: Option<&super::TreeEntry>) -> bool {
+        use crate::code::confined::{Kind, Read, Root};
+        const COMPARED: u64 = 256 * 1024 * 1024;
+        let Ok(root) = Root::open(&self.folder) else {
+            return false;
+        };
+        let blob = |bytes: &[u8]| {
+            let mut hasher = sha1_smol::Sha1::new();
+            hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
+            hasher.update(bytes);
+            hasher.digest().to_string()
+        };
+        match entry {
+            None => matches!(root.kind(name), Ok(Kind::Missing)),
+            Some(entry) if entry.mode == "120000" => match root.read_link(name) {
+                Ok(Some(target)) => blob(&target) == entry.sha,
+                _ => false,
+            },
+            Some(entry) if entry.mode == "100644" || entry.mode == "100755" => {
+                match root.read_file(name, COMPARED) {
+                    Ok(Read::Bytes(bytes)) => blob(&bytes) == entry.sha,
+                    _ => false,
+                }
+            }
+            Some(_) => false,
+        }
     }
 
     /// The ignored paths now, as bytes (git lists a folder ignored whole as

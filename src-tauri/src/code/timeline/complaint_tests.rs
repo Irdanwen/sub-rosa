@@ -1292,7 +1292,7 @@ fn a_snapshot_that_fails_is_a_step_that_says_so() {
     assert!(
         run.reasons()[&n]
             .iter()
-            .any(|why| why.path == "." && why.why == LeftOutWhy::Complained),
+            .any(|why| why.path == "." && why.why == LeftOutWhy::Failed),
         "{:?}",
         run.reasons()
     );
@@ -1358,7 +1358,12 @@ fn a_step_names_at_most_fifty_hidden_paths_and_says_the_rest() {
         reasons.iter().filter(|why| why.more == 0).count(),
         super::REASONS_CAP
     );
-    assert!(reasons.iter().any(|why| why.more == 10), "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .any(|why| why.more == 10 && why.why == LeftOutWhy::More && why.path == "."),
+        "{reasons:?}"
+    );
 }
 
 /// F7: a fresh miss no step carried yet survives a restart: the next step
@@ -1527,10 +1532,16 @@ fn measure_noise_with_hidden_folders() {
     };
     let root = bench.folder.clone();
     let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_measure_noise", store.clone()).unwrap();
+    let run = std::sync::Arc::new(RunTimeline::start("run_measure_noise", store.clone()).unwrap());
     let mut modes = Vec::new();
     for index in 0..n {
-        let folder = root.join(format!("h/x{index:06}"));
+        // `SUBROSA_HIDDEN_FLAT`: at the top of the folder, where no group
+        // can gather them.
+        let folder = if std::env::var_os("SUBROSA_HIDDEN_FLAT").is_some() {
+            root.join(format!("x{index:06}"))
+        } else {
+            root.join(format!("h/x{index:06}"))
+        };
         std::fs::create_dir_all(&folder).unwrap();
         mode(&folder, 0o000);
         modes.push((folder, 0o755));
@@ -1544,6 +1555,23 @@ fn measure_noise_with_hidden_folders() {
     let started = std::time::Instant::now();
     let visible = end_call(&run, "visible");
     let visible_took = started.elapsed();
+    // A reader asking for the steps all along: its longest wait.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let run = std::sync::Arc::clone(&run);
+        let stop = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut longest = std::time::Duration::ZERO;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let started = std::time::Instant::now();
+                let _ = run.steps();
+                let _ = run.reasons();
+                longest = longest.max(started.elapsed());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            longest
+        })
+    };
     let mut empty_took = Vec::new();
     for index in 0..5 {
         let call = format!("e{index}");
@@ -1552,13 +1580,173 @@ fn measure_noise_with_hidden_folders() {
         let _ = end_call(&run, &call);
         empty_took.push(started.elapsed());
     }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let reader_waited = reader.join().unwrap();
     let reasons = run.reasons();
     let bytes = serde_json::to_vec(&reasons).unwrap().len();
     let _ = writeln!(
         std::io::stderr(),
-        "MEASURE n={n} first_observe={first_took:?} ok={} visible_step={visible:?} took={visible_took:?} empty_calls={empty_took:?} steps={} reasons_bytes={bytes} repeats={:?}",
+        "MEASURE n={n} first_observe={first_took:?} ok={} visible_step={visible:?} took={visible_took:?} empty_calls={empty_took:?} reader_waited={reader_waited:?} steps={} reasons_bytes={bytes} repeats={:?} left_out={}",
         first.is_ok(),
         run.steps().len(),
-        run.repeats()
+        run.repeats(),
+        run.left_out().len()
+    );
+}
+
+// ---- audit22 and the 23rd pass ----
+
+fn snapshot_fault(folder: &Path, fault: Option<super::shadow::checked::SnapshotFault>) {
+    let mut faults = super::shadow::checked::TEST_SNAPSHOT_FAULT.lock().unwrap();
+    match fault {
+        Some(fault) => {
+            faults.insert(folder.to_path_buf(), fault);
+        }
+        None => {
+            faults.remove(folder);
+        }
+    }
+}
+
+/// G1 (audit22 N1), first invariant: a rewind asked while the snapshot
+/// fails is refused, and touches nothing.
+#[test]
+fn audit22_n1_rewind_after_failed_snapshot_destroys_uncaptured_work() {
+    use super::shadow::checked::SnapshotFault;
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_n1", store.clone()).unwrap();
+    begin_call(&run, "c0", "terminal", &[]);
+    write(&root, "other.rs", b"o\n");
+    let n0 = end_call(&run, "c0").expect("c0");
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "new.rs", b"v1\n");
+    end_call(&run, "c1").expect("c1");
+    snapshot_fault(&root, Some(SnapshotFault::Fails));
+    begin_call(&run, "c2", "terminal", &[]);
+    write(&root, "new.rs", b"v2 precious, never captured\n");
+    let _ = end_call(&run, "c2");
+    write(&root, "other.rs", b"hand edit, never captured\n");
+    let report = run.rewind(n0, false);
+    snapshot_fault(&root, None);
+    assert_eq!(
+        std::fs::read(root.join("new.rs")).unwrap(),
+        b"v2 precious, never captured\n",
+        "N1: the rewind removed a version no snapshot captured: {report:?}"
+    );
+    assert_eq!(
+        std::fs::read(root.join("other.rs")).unwrap(),
+        b"hand edit, never captured\n"
+    );
+    if let Err(error) = &report {
+        assert_eq!(error.code, "code_timeline_unseen");
+    }
+}
+
+/// G1, second invariant, standing alone: a snapshot that saw nothing new
+/// (blind, as git's racy stat cache can be) and does not fail; the rewind
+/// still touches no file whose content is not the store's version of it,
+/// and says so.
+#[test]
+fn a_rewind_touches_only_what_the_store_has_of_it() {
+    use super::shadow::checked::SnapshotFault;
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_compare", store.clone()).unwrap();
+    begin_call(&run, "c0", "terminal", &[]);
+    write(&root, "other.rs", b"o\n");
+    let n0 = end_call(&run, "c0").expect("c0");
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "new.rs", b"v1\n");
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    end_call(&run, "c1").expect("c1");
+    snapshot_fault(&root, Some(SnapshotFault::Blind));
+    write(&root, "new.rs", b"v2 precious, never captured\n");
+    let report = run.rewind(n0, false);
+    snapshot_fault(&root, None);
+    let report = report.expect("a rewind");
+    assert_eq!(
+        std::fs::read(root.join("new.rs")).unwrap(),
+        b"v2 precious, never captured\n"
+    );
+    assert!(
+        report.changed_since.contains(&"new.rs".to_string()),
+        "{report:?}"
+    );
+    // What the store still has as it is on the disk is put back.
+    assert_eq!(
+        std::fs::read(root.join("lib.rs")).unwrap(),
+        b"fn honest() {}\n"
+    );
+}
+
+/// G3 (audit22 N2): a folder listed as one that becomes a link before the
+/// walk goes into it cuts the walk, said, never a subtree passed over.
+#[test]
+fn audit22_n2_survey_race_on_intermediate_link_drops_subtree_silently() {
+    let bench = bench();
+    let root = bench.folder.clone();
+    write(&root, "a/x/.git/payload.sh", b"evil\n");
+    std::fs::create_dir_all(root.join("a/locked")).unwrap();
+    mode(&root.join("a/locked"), 0o000);
+    let _m = Modes(vec![
+        (root.join("a.real/locked"), 0o755),
+        (root.join("a/locked"), 0o755),
+    ]);
+    let root_fd = crate::code::confined::Root::open(&root).unwrap();
+    let swapped = std::cell::Cell::new(false);
+    let survey = root_fd.survey(
+        |name| {
+            if name == "a" && !swapped.get() {
+                swapped.set(true);
+                std::fs::rename(root.join("a"), root.join("a.real")).unwrap();
+                std::os::unix::fs::symlink("a.real", root.join("a")).unwrap();
+            }
+            name == "a.real"
+        },
+        2_000_000,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
+    std::fs::remove_file(root.join("a")).unwrap();
+    std::fs::rename(root.join("a.real"), root.join("a")).unwrap();
+    assert!(
+        survey.cut || survey.git_entries.iter().any(|g| g.starts_with("a/")),
+        "N2: a/x/.git missed and the survey says nothing: {survey:?}"
+    );
+}
+
+/// G4 (audit22 N3): a fresh miss found between calls stops a repeat from
+/// being counted on the last empty, partial step: the next call carries it.
+#[test]
+fn audit22_n3_repeat_ignores_fresh_pending() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    std::fs::create_dir_all(root.join("hid")).unwrap();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_n3", store.clone()).unwrap();
+    run.observe().unwrap();
+    mode(&root.join("hid"), 0o000);
+    let _m = Modes(vec![(root.join("hid"), 0o755)]);
+    begin_call(&run, "c1", "terminal", &[]);
+    let _ = end_call(&run, "c1");
+    begin_call(&run, "c2", "terminal", &[]);
+    let n2 = end_call(&run, "c2");
+    mode(&root.join("hid"), 0o755);
+    run.observe().unwrap();
+    mode(&root.join("hid"), 0o000);
+    run.observe().unwrap();
+    begin_call(&run, "c3", "terminal", &[]);
+    let n3 = end_call(&run, "c3");
+    assert_ne!(
+        n3, n2,
+        "N3: a call after a fresh miss was counted as a repeat"
     );
 }

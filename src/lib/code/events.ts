@@ -197,6 +197,8 @@ export type CodeEvent =
       left_out?: StepUncertainty[];
       /** The earlier step whose `left_out` this step's is (then not repeated). */
       left_out_as?: string;
+      /** An empty, partial step: how many more calls it stands for (sent again as it grows). */
+      repeats?: number;
     }
   | {
       type: "usage";
@@ -326,6 +328,7 @@ const SHAPES: Record<CodeEventType, Shape> = {
     uncertain_because: opt("array"),
     left_out: opt("array"),
     left_out_as: opt("string"),
+    repeats: opt("number"),
   },
   usage: {
     input_tokens: req("number"),

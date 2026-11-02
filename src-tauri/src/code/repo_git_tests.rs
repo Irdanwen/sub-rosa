@@ -1058,3 +1058,61 @@ fn a_large_error_stream_never_stops_the_command() {
     assert_eq!(output.stdout, b"done\n");
     assert!(!output.stderr.is_empty());
 }
+
+/// G7: a process git leaves behind holding its output open (a daemon a
+/// configuration started) blocks nothing: git's group goes when git ends,
+/// and the streams are read within the time left.
+#[cfg(unix)]
+#[test]
+fn a_child_left_holding_the_output_blocks_nothing() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "sleep 30 & echo done"]);
+    let started = std::time::Instant::now();
+    let output = super::output_within(
+        &mut command,
+        None,
+        std::time::Duration::from_secs(60),
+        1024 * 1024,
+    )
+    .expect("the command's output");
+    assert_eq!(output.stdout, b"done\n");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// G7: a grandchild that left git's process group (and so outlives its
+/// kill) and keeps the error stream open blocks nothing either: the
+/// streams are read within the command's deadline only.
+#[test]
+fn a_grandchild_out_of_the_group_holding_stderr_blocks_nothing() {
+    // The shell waits until the grandchild has left the group (it marks
+    // it), so git's group kill cannot reach it first.
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("left");
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "/usr/bin/perl -e 'setpgrp(0, 0); open(my $f, \">\", $ARGV[0]); close $f; sleep 30' \"$1\" >/dev/null & while [ ! -e \"$1\" ]; do sleep 0.05; done; echo done",
+            "sh",
+        ])
+        .arg(&mark);
+    let started = std::time::Instant::now();
+    let output = super::output_within(
+        &mut command,
+        None,
+        std::time::Duration::from_secs(2),
+        1024 * 1024,
+    )
+    .expect("the command's output");
+    assert!(mark.exists(), "the grandchild left the group");
+    assert_eq!(output.stdout, b"done\n");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+}

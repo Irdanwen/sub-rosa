@@ -681,6 +681,7 @@ fn run_capped(
     // would blind the timeline).
     let read_capped = |stream: Option<Box<dyn std::io::Read + Send>>, max: u64, stops: bool| {
         let too_large = Arc::clone(&too_large);
+        let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut stream) = stream {
@@ -696,8 +697,9 @@ fn run_capped(
                     }
                 }
             }
-            bytes
-        })
+            let _ = sender.send(bytes);
+        });
+        receiver
     };
     let reading_out = read_capped(
         out.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
@@ -740,8 +742,28 @@ fn run_capped(
         std::thread::sleep(pause);
         pause = (pause * 2).min(std::time::Duration::from_millis(20));
     };
-    let stdout = reading_out.join().unwrap_or_default();
-    let stderr = reading_err.join().unwrap_or_default();
+    // Git is done: whatever it left behind in its process group (a daemon
+    // a configuration started, holding git's output open) goes with it,
+    // and the streams are read for what is left of the time only.
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: kill(2) on the process group this function made.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+    let remaining = || {
+        deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .max(std::time::Duration::from_millis(100))
+    };
+    let Ok(stdout) = reading_out.recv_timeout(remaining()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "git's output did not end in time",
+        ));
+    };
+    let stderr = reading_err.recv_timeout(remaining()).unwrap_or_default();
     // Git may have finished writing just past the ceiling before the check.
     if too_large.load(Ordering::SeqCst) && stdout.len() as u64 >= max_output {
         return Err(std::io::Error::new(

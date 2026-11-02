@@ -436,6 +436,39 @@
           "why": "not_added"
         }
       ]
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "attribution": "tool",
+      "call_id": "call-4",
+      "files": [],
+      "left_out": [
+        {
+          "caught_up": false,
+          "path": "box",
+          "why": "not_added"
+        },
+        {
+          "caught_up": false,
+          "more": 120,
+          "path": ".",
+          "why": "more"
+        }
+      ],
+      "repeats": 3,
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 34,
+      "step_id": "step-5",
+      "type": "step.recorded",
+      "uncertain_because": [
+        {
+          "caught_up": false,
+          "partial": true,
+          "path": "box",
+          "why": "not_added"
+        }
+      ]
     }
   ],
   "schema": 1,

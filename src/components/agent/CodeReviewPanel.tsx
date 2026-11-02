@@ -44,6 +44,10 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t("(git reported something it skipped here, without saying what)");
     case "nested":
       return t("(a repository of its own until now: its files were not compared)");
+    case "failed":
+      return t("(the folder could not be read at all just now: nothing was compared)");
+    case "more":
+      return t("(and more, not listed here)");
     case "inside_git":
       return t(
         "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",

@@ -202,6 +202,10 @@ pub struct RewindReport {
     /// it, so left it as it is, and says so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_seen: Vec<LeftOut>,
+    /// Files whose content on the disk was not the store's version of them
+    /// in the snapshot the rewind took: changed since, left as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_since: Vec<String>,
 }
 
 /// Why a rewind keeps a file instead of undoing it.
@@ -226,11 +230,33 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// What readers see of the run (`steps`, `reasons`, `left_out`,
+/// `repeats`, `drain`): published by the writers under its own lock, held
+/// only to copy, never while git runs. A reader never waits for a snapshot.
+#[derive(Default)]
+struct View {
+    steps: Vec<Step>,
+    pending: Vec<Step>,
+    /// Why each step of this session is uncertain, by step number (kept in
+    /// memory only: the rows hold which files are uncertain, not why).
+    reasons: BTreeMap<u32, Vec<Uncertainty>>,
+    /// What the last snapshot could not record.
+    left_out: Arc<Vec<LeftOut>>,
+    /// What the snapshot behind each step of this session could not
+    /// record (the same list shared while it does not change).
+    step_left_out: BTreeMap<u32, Arc<Vec<LeftOut>>>,
+    /// How many calls each empty, partial step stands for, beyond the one
+    /// that made it (kept in the store with what the snapshots missed).
+    repeats: BTreeMap<u32, u32>,
+    /// The steps whose count grew since the last [`RunTimeline::take_repeated`].
+    repeated: BTreeSet<u32>,
+    /// The strategy of each call begun and not yet reported.
+    strategies: HashMap<String, String>,
+}
+
 struct State {
     last_tree: String,
     next_n: u32,
-    steps: Vec<Step>,
-    pending: Vec<Step>,
     begins: HashMap<String, CallBegin>,
     ended: VecDeque<String>,
     /// When the last snapshot of the folder started, so beginnings that
@@ -239,17 +265,11 @@ struct State {
     /// What the last snapshot could not record (`Store::snapshot_frozen`),
     /// shared with the steps it stands behind (`step_left_out`).
     left_out: Arc<Vec<LeftOut>>,
-    /// What the snapshot behind each step of this session could not
-    /// record (the same list shared while it does not change).
-    step_left_out: BTreeMap<u32, Arc<Vec<LeftOut>>>,
     /// The last step recorded when it was an empty, partial step of a call
     /// (nothing visible changed, something stayed hidden), with the hidden
     /// set it named: a next one just like it is counted on it, not
     /// recorded again (`repeats`).
     last_empty: Option<(u32, Vec<String>)>,
-    /// How many calls each empty, partial step stands for, beyond the one
-    /// that made it.
-    repeats: BTreeMap<u32, u32>,
     /// Of it, what a later snapshot may record (a folder past the cap, a
     /// file git could not read), by path.
     missed: BTreeMap<String, LeftOutWhy>,
@@ -272,9 +292,6 @@ struct State {
     /// caught up: one no step named within two snapshots changed nothing
     /// visible, and goes.
     caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
-    /// Why each step of this session is uncertain, by step number (kept in
-    /// memory only: the rows hold which files are uncertain, not why).
-    reasons: BTreeMap<u32, Vec<Uncertainty>>,
 }
 
 /// Why a step is uncertain: a path its snapshot could not record, or one an
@@ -318,6 +335,9 @@ struct KeptMissed {
     /// still carries them (uncertain), never only partial.
     #[serde(default)]
     fresh_pending: BTreeMap<String, LeftOutWhy>,
+    /// How many calls each empty, partial step stands for (`View::repeats`).
+    #[serde(default)]
+    repeats: BTreeMap<u32, u32>,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -330,6 +350,7 @@ pub struct RunTimeline {
     pub run_id: String,
     store: Store,
     state: Mutex<State>,
+    view: Mutex<View>,
     attributor: Arc<Mutex<Attributor>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     changed: tokio::sync::Notify,
@@ -415,7 +436,7 @@ impl RunTimeline {
         }
         let timeline = Self::with_steps(run_id, store, vec![step.clone()])?;
         timeline.started_held.store(held, Ordering::SeqCst);
-        timeline.lock_state().pending.push(step);
+        timeline.lock_view().pending.push(step);
         Ok(timeline)
     }
 
@@ -429,21 +450,20 @@ impl RunTimeline {
         let state = State {
             last_tree: last.tree.clone(),
             next_n: last.n + 1,
-            steps,
-            pending: Vec::new(),
             begins: HashMap::new(),
             ended: VecDeque::new(),
             snapshot_at: None,
             left_out: Arc::new(Vec::new()),
-            step_left_out: BTreeMap::new(),
             last_empty: None,
-            repeats: BTreeMap::new(),
             missed: BTreeMap::new(),
             fresh: BTreeSet::new(),
             fresh_pending: BTreeMap::new(),
             fresh_windows: BTreeMap::new(),
             caught_up: BTreeMap::new(),
-            reasons: BTreeMap::new(),
+        };
+        let mut view = View {
+            steps,
+            ..View::default()
         };
         let mut state = state;
         // What the run's snapshots missed survives the session: a run taken
@@ -455,11 +475,13 @@ impl RunTimeline {
             state.missed = kept.missed;
             state.fresh_pending = kept.fresh_pending;
             state.caught_up = kept.caught_up;
+            view.repeats = kept.repeats;
         }
         Ok(Self {
             run_id: run_id.to_string(),
             store,
             state: Mutex::new(state),
+            view: Mutex::new(view),
             attributor: Arc::new(Mutex::new(Attributor::new(watch::pid_alive))),
             watcher: Mutex::new(None),
             changed: tokio::sync::Notify::new(),
@@ -586,6 +608,14 @@ impl RunTimeline {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The readers' side (`View`): taken after the state, never before it,
+    /// and never held while git runs.
+    fn lock_view(&self) -> MutexGuard<'_, View> {
+        self.view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn lock_attributor(&self) -> MutexGuard<'_, Attributor> {
         self.attributor
             .lock()
@@ -621,9 +651,11 @@ impl RunTimeline {
     /// Keeps what this run's snapshots missed in its store (best effort:
     /// a failure is logged, and only the session keeps it).
     fn keep_missed(&self, state: &State) {
+        let repeats = self.lock_view().repeats.clone();
         let bytes = if state.missed.is_empty()
             && state.caught_up.is_empty()
             && state.fresh_pending.is_empty()
+            && repeats.is_empty()
         {
             Vec::new()
         } else {
@@ -631,6 +663,7 @@ impl RunTimeline {
                 missed: state.missed.clone(),
                 fresh_pending: state.fresh_pending.clone(),
                 caught_up: state.caught_up.clone(),
+                repeats,
             })
             .unwrap_or_default()
         };
@@ -656,27 +689,42 @@ impl RunTimeline {
     /// What the last snapshot of this run could not record.
     #[must_use]
     pub fn left_out(&self) -> Vec<LeftOut> {
-        self.lock_state().left_out.as_ref().clone()
+        self.lock_view().left_out.as_ref().clone()
     }
 
     /// What the snapshot behind step `n` could not record (shared, while
     /// it did not change, with the steps before).
     #[must_use]
     pub fn left_out_of(&self, n: u32) -> Option<Arc<Vec<LeftOut>>> {
-        self.lock_state().step_left_out.get(&n).cloned()
+        self.lock_view().step_left_out.get(&n).cloned()
     }
 
     /// How many more calls each empty, partial step stands for (calls that
     /// changed nothing visible while the same paths stayed hidden).
     #[must_use]
     pub fn repeats(&self) -> BTreeMap<u32, u32> {
-        self.lock_state().repeats.clone()
+        self.lock_view().repeats.clone()
+    }
+
+    /// The steps whose count of repeats grew since the last call, with the
+    /// count: their event is sent again, with it.
+    pub fn take_repeated(&self) -> Vec<(Step, u32)> {
+        let mut view = self.lock_view();
+        let grown = std::mem::take(&mut view.repeated);
+        grown
+            .into_iter()
+            .filter_map(|n| {
+                let count = *view.repeats.get(&n)?;
+                let step = view.steps.iter().find(|step| step.n == n)?.clone();
+                Some((step, count))
+            })
+            .collect()
     }
 
     /// Why the steps of this session are uncertain, by step number.
     #[must_use]
     pub fn reasons(&self) -> BTreeMap<u32, Vec<Uncertainty>> {
-        self.lock_state().reasons.clone()
+        self.lock_view().reasons.clone()
     }
 
     #[must_use]
@@ -692,29 +740,24 @@ impl RunTimeline {
     /// The steps recorded since the last call, for whoever persists and
     /// reports them.
     pub fn drain(&self) -> Vec<Step> {
-        std::mem::take(&mut self.lock_state().pending)
+        std::mem::take(&mut self.lock_view().pending)
     }
 
     /// Every step so far.
     pub fn steps(&self) -> Vec<Step> {
-        self.lock_state().steps.clone()
+        self.lock_view().steps.clone()
     }
 
     /// The strategy the plugin recomputed for a call.
     pub fn strategy_for(&self, call_id: &str) -> Option<String> {
-        let state = self.lock_state();
-        state
-            .begins
-            .get(call_id)
-            .and_then(|begin| begin.strategy.clone())
-            .or_else(|| {
-                state
-                    .steps
-                    .iter()
-                    .rev()
-                    .find(|step| step.tool_call_id.as_deref() == Some(call_id))
-                    .and_then(|step| step.strategy.clone())
-            })
+        let view = self.lock_view();
+        view.strategies.get(call_id).cloned().or_else(|| {
+            view.steps
+                .iter()
+                .rev()
+                .find(|step| step.tool_call_id.as_deref() == Some(call_id))
+                .and_then(|step| step.strategy.clone())
+        })
     }
 
     /// Records `step`. `carried`: the fresh misses a call's window saw
@@ -784,7 +827,7 @@ impl RunTimeline {
                 reasons.truncate(REASONS_CAP);
                 reasons.push(Uncertainty {
                     path: ".".to_string(),
-                    why: LeftOutWhy::NotAdded,
+                    why: LeftOutWhy::More,
                     caught_up: false,
                     partial,
                     more: u32::try_from(more).unwrap_or(u32::MAX),
@@ -813,13 +856,18 @@ impl RunTimeline {
                 more: 0,
             });
         }
-        if !reasons.is_empty() {
-            state.reasons.insert(step.n, reasons);
+        let had_reasons = !reasons.is_empty();
+        {
+            let mut view = self.lock_view();
+            if had_reasons {
+                view.reasons.insert(step.n, reasons);
+            }
+            view.step_left_out
+                .insert(step.n, Arc::clone(&state.left_out));
+        }
+        if had_reasons {
             self.keep_missed(state);
         }
-        state
-            .step_left_out
-            .insert(step.n, Arc::clone(&state.left_out));
         state.last_empty = None;
         if let Err(error) = self
             .store
@@ -839,8 +887,11 @@ impl RunTimeline {
             Ok(_) => {}
             Err(error) => tracing::debug!(code = %error.code, "timeline: a step was not secured"),
         }
-        state.steps.push(step.clone());
-        state.pending.push(step);
+        {
+            let mut view = self.lock_view();
+            view.steps.push(step.clone());
+            view.pending.push(step);
+        }
         self.changed.notify_one();
     }
 
@@ -965,7 +1016,7 @@ impl RunTimeline {
                         tree: state.last_tree.clone(),
                         left_out: vec![LeftOut {
                             path: ".".to_string(),
-                            why: LeftOutWhy::Complained,
+                            why: LeftOutWhy::Failed,
                         }],
                         unnested: Vec::new(),
                     },
@@ -1057,6 +1108,7 @@ impl RunTimeline {
         }
         if *state.left_out != taken.left_out {
             state.left_out = Arc::new(taken.left_out);
+            self.lock_view().left_out = Arc::clone(&state.left_out);
         }
         self.keep_missed(state);
         Ok(taken.tree)
@@ -1114,6 +1166,11 @@ impl RunTimeline {
         window.opened = Instant::now();
         window.hints = self.hints(&call.paths);
         self.lock_attributor().open(window);
+        if let Some(strategy) = &call.strategy {
+            self.lock_view()
+                .strategies
+                .insert(call.call_id.clone(), strategy.clone());
+        }
         state.begins.insert(call.call_id.clone(), call);
         drop(state);
         self.publish_open();
@@ -1297,6 +1354,8 @@ impl RunTimeline {
         };
         state.last_tree = tree.clone();
         let begin = state.begins.remove(&call.call_id).unwrap_or_default();
+        // Reported by the step, or kept below for the event of the call.
+        self.lock_view().strategies.remove(&call.call_id);
         // A fresh miss seen while this call was open (at its end or at any
         // snapshot in between): the call may have made it.
         let mut carried = state
@@ -1325,20 +1384,30 @@ impl RunTimeline {
             .as_ref()
             .is_some_and(|window| window.files.is_empty())
             && !saw_fresh
+            && state.fresh_pending.is_empty()
             && !hidden.is_empty()
         {
             if let Some((n, last_hidden)) = &state.last_empty {
                 if *last_hidden == hidden {
                     let n = *n;
-                    *state.repeats.entry(n).or_insert(0) += 1;
+                    {
+                        let mut view = self.lock_view();
+                        *view.repeats.entry(n).or_insert(0) += 1;
+                        view.repeated.insert(n);
+                    }
+                    self.keep_missed(state);
+                    self.changed.notify_one();
                     return Ok(Some(n));
                 }
             }
         }
+        // A step that carries a fresh miss (its own or one pending) is
+        // uncertain for it: never one a later call is counted on.
         let empty_partial = window
             .as_ref()
             .is_some_and(|window| window.files.is_empty())
             && !saw_fresh
+            && state.fresh_pending.is_empty()
             && !hidden.is_empty();
         let window = match window {
             Some(window) if !window.files.is_empty() => window,
@@ -1347,7 +1416,10 @@ impl RunTimeline {
             Some(window) if saw_fresh || !state.missed.is_empty() => window,
             _ => {
                 // Keep the strategy for the event that reports the call.
-                if begin.strategy.is_some() {
+                if let Some(strategy) = &begin.strategy {
+                    self.lock_view()
+                        .strategies
+                        .insert(call.call_id.clone(), strategy.clone());
                     state.begins.insert(call.call_id.clone(), begin);
                 }
                 return Ok(None);
@@ -1444,9 +1516,32 @@ impl RunTimeline {
         if let Some(refusal) = self.rewind_refusal() {
             return Err(refusal);
         }
+        // First invariant: a rewind stands on a snapshot taken now, whole.
+        // One that failed saw nothing: the tree it leaves is the last one
+        // taken, maybe long ago, and diffing a target against it would
+        // undo what no snapshot ever captured.
+        if state
+            .left_out
+            .iter()
+            .any(|left| left.why == LeftOutWhy::Failed)
+        {
+            return Err(AppError::new(
+                "code_timeline_unseen",
+                "The folder could not be read just now, so nothing was put back. Try again in a moment.",
+            ));
+        }
         // Maintenance never unpins a run while it is being rewound.
         let _rewinding = lock::begin_rewind(&self.run_id);
-        let Some(target) = state.steps.iter().find(|step| step.n == to).cloned() else {
+        let target = self
+            .lock_view()
+            .steps
+            .iter()
+            .find(|step| step.n == to)
+            .cloned();
+        // The steps as they stand (the writers are this rewind, under the
+        // state): read once.
+        let steps = self.lock_view().steps.clone();
+        let Some(target) = target else {
             return Err(AppError::new(
                 "code_timeline_no_step",
                 "This run has no such step.",
@@ -1484,8 +1579,7 @@ impl RunTimeline {
             {
                 continue;
             }
-            let keeper = state
-                .steps
+            let keeper = steps
                 .iter()
                 .rev()
                 .filter(|step| step.n > to && step.files.iter().any(|f| f == name))
@@ -1525,6 +1619,16 @@ impl RunTimeline {
                     .cloned()
                     .collect()
             };
+            // Second invariant, standing on nothing else: a file is
+            // touched (written, removed, made again) only while what the
+            // disk holds is exactly the store's version of it in the
+            // snapshot just taken. Anything else changed since: it is left
+            // as it is, and said.
+            let now = self.store.entries(&state.last_tree, &names)?;
+            let (names, changed): (Vec<String>, Vec<String>) = names
+                .into_iter()
+                .partition(|name| self.store.disk_matches(name, now.get(name)));
+            report.changed_since.extend(changed);
             if names.is_empty() {
                 continue;
             }
@@ -1588,3 +1692,6 @@ mod frozen_tests;
 
 #[cfg(test)]
 mod complaint_tests;
+
+#[cfg(test)]
+mod view_tests;

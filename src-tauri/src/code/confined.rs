@@ -814,8 +814,9 @@ mod unix {
         /// one folder at a time on the way down, so its descriptors are as
         /// many as the folders are deep. Any error it does not expect (no
         /// descriptor left, an input error) cuts it: it is said, never a
-        /// subtree dropped in silence. Only a name gone, turned into
-        /// something else or into a link since it was listed is passed over.
+        /// subtree dropped in silence. A name listed as a folder that is gone,
+        /// something else or a link when it is probed or opened again cuts
+        /// the walk too: something moved under it.
         pub fn survey(
             &self,
             skip: impl Fn(&str) -> bool,
@@ -842,6 +843,10 @@ mod unix {
                 } else {
                     self.open_from_root(&prefix)
                 };
+                // A folder listed as one, then gone, a link or anything else
+                // when its turn comes: something moved under the walk, and
+                // what it held is unknown. The walk says it was cut, never
+                // passes over it in silence.
                 let dir = match opened {
                     Ok(dir) => dir,
                     Err(error) => match failure(&error) {
@@ -849,8 +854,7 @@ mod unix {
                             survey.unopenable.push(prefix);
                             continue;
                         }
-                        Failure::Gone => continue,
-                        Failure::Cut => {
+                        Failure::Gone | Failure::Cut => {
                             survey.cut = true;
                             return survey;
                         }
@@ -865,8 +869,7 @@ mod unix {
                             }
                             continue;
                         }
-                        Failure::Gone => continue,
-                        Failure::Cut => {
+                        Failure::Gone | Failure::Cut => {
                             survey.cut = true;
                             return survey;
                         }
@@ -908,10 +911,11 @@ mod unix {
                     match open_dir_at(&dir, &part) {
                         Ok(child) if !searchable(&child) => survey.unopenable.push(name),
                         Ok(_) => pending.push(name),
+                        // Listed as a folder, then gone or a link: what it
+                        // held is unknown, so the walk is cut, said.
                         Err(error) => match failure(&error) {
                             Failure::Unreadable => survey.unopenable.push(name),
-                            Failure::Gone => {}
-                            Failure::Cut => {
+                            Failure::Gone | Failure::Cut => {
                                 survey.cut = true;
                                 return survey;
                             }
@@ -1051,6 +1055,34 @@ mod unix {
     impl Root {
         /// Reads the file at `name` through descriptors (a link on the way
         /// or at the name is refused, never followed), at most `max` bytes.
+        /// The target a link at `name` holds, read from its parent's
+        /// descriptor (no link followed on the way); `None` when nothing is
+        /// there, a refusal when it is no link.
+        pub fn read_link(&self, name: &str) -> Result<Option<Vec<u8>>, Refusal> {
+            let Some(walked) = self.walk(name, false)? else {
+                return Ok(None);
+            };
+            let mut buffer = vec![0u8; 4096];
+            // SAFETY: readlinkat into a buffer we own, of the length given.
+            let read = unsafe {
+                libc::readlinkat(
+                    walked.parent.as_raw_fd(),
+                    walked.last.as_ptr(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            if read < 0 {
+                let error = last_error();
+                return match error.raw_os_error() {
+                    Some(libc::ENOENT) => Ok(None),
+                    _ => Err(refusal_of(error)),
+                };
+            }
+            buffer.truncate(usize::try_from(read).unwrap_or(0));
+            Ok(Some(buffer))
+        }
+
         pub fn read_file(&self, name: &str, max: u64) -> Result<Read, Refusal> {
             use std::io::Read as _;
             let Some(walked) = self.walk(name, false)? else {
@@ -1531,6 +1563,17 @@ mod portable {
 
         pub fn has(&self, name: &str) -> bool {
             kind_of(&self.path.join(name)) != Kind::Missing
+        }
+
+        pub fn read_link(&self, name: &str) -> Result<Option<Vec<u8>>, Refusal> {
+            let Some(path) = self.place(name, false)? else {
+                return Ok(None);
+            };
+            match std::fs::read_link(&path) {
+                Ok(target) => Ok(Some(target.to_string_lossy().into_owned().into_bytes())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(Refusal::LinkOnTheWay),
+            }
         }
 
         pub fn read_file(&self, name: &str, max: u64) -> Result<Read, Refusal> {
