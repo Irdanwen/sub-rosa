@@ -317,3 +317,59 @@ ratchet of 12. What would bring it down without weakening the rule, left
 to the coordinator: expanding a glob on disk at decision time and judging
 each match (a resolved path), a schema that marks `echo`'s words as text,
 `sed -i` with an explicit suffix form only.
+
+## Addendum 2026-11-02: globs named on disk, `echo` as text, `sed -i` where BSD and GNU agree
+
+The coordinator settled the three ways back under the gate, without
+weakening the rule above.
+
+1. **A glob is expanded on disk at decision time** and each result judged
+   as a word of the command (its schema) and as a path (resolved component
+   by component, a link out of the project asked about by name). Bash's
+   default reading: no `dotglob` (a leading dot is matched only when the
+   pattern writes it), no `globstar` (`**` is `*`), no `extglob`, a bracket
+   class not followed (left a floor); with no match the word stays as
+   written and is judged so. Brace expansion stays a floor of its own
+   (`{a,b}` is not expanded here). More than 1,000 results: asked, with
+   the reason. **Only a glob whose prefix keeps every result harmless is
+   expanded**, because a file can appear between the decision and the run:
+   a prefix that is not empty and does not start with `-` (`src/*.rs`,
+   `./*`); `--name=` where `--name` is a harmless option of the schema that
+   takes a value (`--include=*.rs`: every result stays that option); a
+   bare glob (`*.rs`) only after `--`. The coordinator allowed a bare glob
+   also for a command whose schema lists no dangerous option; this lot does
+   not take that allowance: a file created after the decision could turn
+   into an option the schema never listed (an unknown one, which nobody
+   read), so it cannot be shown safe. In `for f in <one glob>; do ...;
+   done`, `"$f"` quoted stands for one of the glob's results when the body
+   never assigns `f`; unquoted, or assigned, it stays computed.
+2. **`echo`'s words are text**: nothing it is given becomes an option that
+   runs or writes, so a computed word or a glob there is understood. Its
+   substitutions and redirections are judged as before (`echo $V > "$X"`
+   asks for the computed target). `printf` is not extended; `printf -v`
+   stays a floor.
+3. **`sed -i` only where BSD and GNU read the same.** The attached suffix
+   (`-i.bak`, not empty, no `/`) everywhere; `-i ''` and `-i .bak` apart
+   only when the run's `PATH` resolves `sed` to `/usr/bin/sed` (the plugin
+   sends `PATH`; BSD reads the next word as the suffix, GNU as the script);
+   `-i` followed by anything else (`-i -e`, `-i 's/…/'`) is asked. The
+   script must be plain substitutions (`s` with one punctuation delimiter,
+   flags among `g`, `p`, `I` and digits, several joined by `;`, new lines
+   or repeated `-e`); `w`, `W`, `e`, `r`, `R`, any other command or an
+   unreadable script asks. Its files are paths, judged out of the project.
+
+**Gate, measured again.** Under the jail, 5 of the 169 benign commands ask
+(3.0 %): `find -exec grep` (one), what `xargs` reads (three), and
+`sed -i 's/foo/bar/g' src/main.rs`, which the corpus writes with a separate
+`-i` that GNU reads as the script and BSD as the suffix: it stays asked, as
+decided. The other corpus entry, `sed -i.bak 's/a/b/' src/lib.rs`, is
+allowed. The ratchet is 5. **The P3 gate (no false allow, under 5 % needless
+asks) is met.** Two commands left the evasion section (84 remain): `wc -l
+src/*` and `grep -rn x --include=*.rs src`, exactly the forms decision 1
+declares understood; the 300 commands of the gate are unchanged. New tests,
+each with a mutation proof: a property test over files named `-x`,
+`--pre=x`, `-exec`, with spaces and new lines and links out of the project,
+for every command of the schema (no false allow); `rg foo *` with a file
+named `--pre=x`; `sed -i -e 's/a/b/' f` and `sed -i.bak 's/a/b/w /tmp/x' f`
+asked; a glob past 1,000 results asked; a loop variable assigned in the
+body; a run with no folder asked by the production code.

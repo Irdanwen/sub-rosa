@@ -3973,7 +3973,11 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   plancher) ; `paths.rs` résout les liens composant par composant avant
   `..` ; une commande sans schéma n'est comprise que si la règle de la
   personne écrit ses options. Section « evasions » du corpus (86) et deux
-  tests de propriété ; la liste dangereuse est lue avant la liste sûre. Sous Windows, échec fermé aussi pour les outils de fichiers.
+  tests de propriété ; la liste dangereuse est lue avant la liste sûre.
+- **Décisions du coordinateur (même jour)** : jokers développés sur le disque
+  (préfixe sûr seulement, 1 000 au plus, chaque résultat jugé et résolu),
+  `echo` lu comme du texte, `sed -i` seulement là où BSD et GNU lisent la
+  même chose (le plugin envoie `PATH`). Porte : 3,0 %, cliquet 5. Sous Windows, échec fermé aussi pour les outils de fichiers.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
