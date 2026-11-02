@@ -3978,12 +3978,27 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   (préfixe sûr seulement, 1 000 au plus, chaque résultat jugé et résolu),
   `echo` lu comme du texte, `sed -i` seulement là où BSD et GNU lisent la
   même chose (le plugin envoie `PATH`). Porte : 3,0 %, cliquet 5. Sous Windows, échec fermé aussi pour les outils de fichiers.
+- **Passe 3 (audit indépendant 3/10, 2026-11-02, troisième addendum
+  d'ADR-0126)** : plus de listes noires. Grammaire positive de l'arbre
+  (`rules/grammar.rs`, octets non couverts, aucune autorisation implicite,
+  liste blanche de variables justifiée, `set` et variable de boucle) ;
+  un seul lecteur d'options avec des rôles (`rules/schema_roles.rs`,
+  rôle inconnu = le plus strict ; `WRITERS` et compagnie supprimés) ;
+  `.git` à toute profondeur, sans casse ; lecteurs stricts de sed et awk ;
+  `deny` par identité ; « toujours » et « cette session » gardés par l'app
+  (`rules/session.rs`), le plugin vide la mémoire d'approbation du runtime
+  pour ses clés ; sans coordonnées, le plugin demande ; l'instantané
+  d'environnement du terminal (`export -p`) est lu par le plugin. Preuve :
+  oracle différentiel avec le vrai `/bin/bash` 3.2 (`rules/oracle_tests.rs`,
+  3 240 lignes, 0 divergence). Porte : 300 + 100 (sémantique de bash),
+  3,2 %, cliquet 6. Hors lot : prison et `.git` (C2.5).
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
 | `src/components/agent/AgentWorkspace.tsx` | La description de la carte d'approbation passe par `ApprovalDescription` (`components/code/RuleApproval.tsx`), qui réexporte `approvalAlwaysNote` : même nombre de lignes | Réappliquer |
 | `src/lib/agent-chat-runtime.ts` | `rememberRuleApproval`, `ruleApprovalDescription`, `ruleApprovalAllowsAlways` à côté de ceux des checks | Réappliquer |
-| `src/lib/hermes-control-plane/use-session-approvals.ts` | Le runtime reçoit `runtimeChoice` (`once` pour le « toujours » d'une règle), puis `keepRuleAnswer` | Réappliquer |
+| `src/lib/hermes-control-plane/use-session-approvals.ts` | Le runtime reçoit `runtimeChoice` (`once` pour le « toujours » et le « cette session » d'une règle), puis `keepRuleAnswer` | Réappliquer |
+| `src/locales/*.json`, `src/locales/backend-messages.json` | Les raisons des règles de code (passe 3) dans les six langues | `pnpm i18n:extract` puis traduire |
 | `src/test/hermes-session-hooks.test.tsx` | Cas « toujours » d'une règle : `once` au runtime, règle éditée gardée | Réappliquer |
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::rules::commands::code_rules_keep` (desktop seulement) | Réappliquer |
 | `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` | `tree-sitter = "0.27"`, `tree-sitter-bash = "0.25"` (section desktop) | Réappliquer |

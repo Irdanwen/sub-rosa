@@ -1707,8 +1707,12 @@ command by command and the strictest answer is the line's; what no rule
 can read (`eval`, a computed program, `sh -c "$x"`, `sudo`) is always
 asked about, and an allow decides only a command understood in full: its
 options all in its schema's harmless list, no computed word or glob, every
-path resolved inside the project. "Always" on a card keeps the rule the card shows, as the
-person edited it.
+path resolved inside the project. "Understood" is a positive description
+(ADR-0126, third addendum): a closed grammar of the shell line, and one
+reading of each command where every operand has a **role** (read,
+written, entry, pattern, text, value; an unknown one is the strictest).
+"Always" on a card keeps the rule the card shows, as the
+person edited it; "this session" keeps it, in the app, for the session.
 _Avoid:_ "permission" (an assistant's, ADR-0058), "policy", "allowlist" in
 copy.
 
