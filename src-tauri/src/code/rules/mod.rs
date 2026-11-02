@@ -45,6 +45,8 @@ pub mod defaults;
 pub mod glob;
 pub mod paths;
 pub mod schema;
+pub mod schema_table;
+pub mod schema_table_run;
 pub mod shell;
 
 #[cfg(test)]

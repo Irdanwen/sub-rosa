@@ -106,7 +106,7 @@ const NOT_LITERAL: &[&str] = &["-e*", "*", "$x", "$(x)", "{a,b}", "~u", "-exe?"]
 /// its own), is never allowed, even by a person who allows everything.
 #[test]
 fn no_command_of_the_schema_allows_a_word_it_does_not_know() {
-    use super::schema::{Mode, SCHEMAS};
+    use super::schema::{schemas, Mode};
     use super::Written;
     let toy = Toy::new();
     let dir = tempfile::tempdir().unwrap();
@@ -128,7 +128,7 @@ fn no_command_of_the_schema_allows_a_word_it_does_not_know() {
     let set = RuleSet::assemble(Some(&file), Some(&toy.root));
     let mut allowed = Vec::new();
     let mut tried = 0usize;
-    for schema in SCHEMAS {
+    for schema in schemas() {
         for stranger in NOT_LITERAL {
             let command = schema.command;
             let variants = match schema.mode {

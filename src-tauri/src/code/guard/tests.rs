@@ -789,6 +789,9 @@ class Ctx:
     def register_hook(self, name, fn): hooks.setdefault(name, []).append(fn)
     def register_middleware(self, kind, fn): pass
 plugin.register(Ctx())
+# The guards alone: the code rules, the last gate, have their own tests
+# (code::rules), and this run names no folder for them to judge paths in.
+plugin._rules_gate = lambda **_: None
 pre = hooks['pre_tool_call'][0]
 out = []
 for i in range(3):
@@ -905,6 +908,8 @@ class Ctx:
     def register_middleware(self, kind, fn): pass
 plugin.register(Ctx())
 assert len(hooks['pre_tool_call']) == 1, hooks['pre_tool_call']
+# The code rules, the last gate, are tested apart (code::rules).
+plugin._rules_gate = lambda **_: None
 pre = hooks['pre_tool_call'][0]
 check = {'command': 'test', '_subrosa_checks': {'selected': {'argv': ['make', 'test'], 'fingerprint': '0'}}}
 out = [
