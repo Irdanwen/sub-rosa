@@ -52,6 +52,8 @@ pub mod shell;
 #[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
+mod glob_tests;
+#[cfg(test)]
 mod plugin_tests;
 #[cfg(test)]
 mod property_tests;
@@ -412,6 +414,18 @@ pub struct Ask {
     /// `execute_code`: the code; `process`: what it writes.
     #[serde(default)]
     pub text: Option<String>,
+    /// The `PATH` the run's commands resolve their programs in.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Whether `sed` resolves to the system's BSD sed in `path`.
+#[must_use]
+pub fn sed_is_bsd(path: Option<&str>) -> bool {
+    let Some(path) = path else { return false };
+    crate::code::toolchain::which_in("sed", std::ffi::OsStr::new(path))
+        .and_then(|found| found.canonicalize().ok())
+        .is_some_and(|found| found == Path::new("/usr/bin/sed"))
 }
 
 /// The person's home folder, where `~` points.
@@ -450,6 +464,7 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         cwd,
         home: home.clone(),
         sandboxed,
+        sed_bsd: sed_is_bsd(ask.path.as_deref()),
     };
     let (call, shown) = match ask.tool_name.as_str() {
         "terminal" => {

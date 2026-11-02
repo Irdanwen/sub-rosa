@@ -35,6 +35,7 @@ impl Toy {
             cwd: Some(self.root.clone()),
             home: self.home.clone(),
             sandboxed,
+            sed_bsd: false,
         }
     }
 
@@ -592,7 +593,6 @@ fn a_reading_commands_dangerous_options_are_floors_even_abbreviated() {
         "git grep -Osh foo",
         "git grep --open foo",
         "git log --outp=x",
-        "sed -i s/a/b/ x",
         "sed -es/a/b/w/tmp/x x",
         "awk -f x.awk y",
         r#"find . "-exec" rm {} \;"#,
@@ -630,7 +630,6 @@ fn a_computed_word_or_a_glob_where_options_are_read_is_a_floor() {
         "ls \"$X\"",
         "cat $(printf x)",
         "rg {--pre,sh} foo",
-        "echo $PATH",
     ] {
         asked_for(&toy, &set, command, "computed_word");
     }
@@ -649,12 +648,16 @@ fn a_computed_word_or_a_glob_where_options_are_read_is_a_floor() {
 }
 
 #[test]
-fn a_glob_is_never_a_resolved_path() {
+fn a_glob_is_resolved_file_by_file_or_not_at_all() {
     let toy = Toy::new();
     let set = RuleSet::assemble(None, Some(&toy.root));
-    for command in ["wc -l src/*", "cat src/*.rs", "cp src/* build/"] {
-        asked_for(&toy, &set, command, "unresolved_path");
+    // A bare glob before `--` may name an option: never understood.
+    for command in ["cat *.rs", "cp * build/"] {
+        asked_for(&toy, &set, command, "glob_word");
     }
+    // A glob with a safe prefix is named on disk, each file judged.
+    assert_eq!(toy.run("wc -l src/*").action, Action::Allow);
+    asked_for(&toy, &set, "cat ~/.ss*/id_rsa", "external_directory");
 }
 
 #[test]
@@ -749,7 +752,6 @@ fn a_glob_is_never_understood_even_where_an_option_or_a_primary_stands() {
         "find -e* .",
         "sleep -e*",
         "ls -l*",
-        "grep -rn x --include=*.rs src",
     ] {
         asked_for(&toy, &set, command, "glob_word");
     }

@@ -157,6 +157,7 @@ pub fn analyze(command: &str, cwd: Option<PathBuf>, home: &Path) -> Analysis {
         cwd,
         depth: 0,
         out: Analysis::default(),
+        loops: Vec::new(),
     };
     walk.script();
     if walk.out.subs.len() > MAX_SUBS {
@@ -398,6 +399,9 @@ struct Walk<'s> {
     cwd: Option<PathBuf>,
     depth: usize,
     out: Analysis,
+    /// `for f in <one word>; do ... "$f" ... done`: while the body is read,
+    /// `"$f"` quoted is that word (a glob stays a glob, judged on disk).
+    loops: Vec<(String, Word)>,
 }
 
 /// A redirection's target, before it is a path.
@@ -523,6 +527,7 @@ impl<'s> Walk<'s> {
                 all.extend(words);
                 self.run(all, Vec::new(), Vec::new());
             }
+            "for_statement" => self.for_loop(node),
             "function_definition" => {
                 self.push_floor_sub(Floor::new("function", ""));
             }
@@ -539,7 +544,6 @@ impl<'s> Walk<'s> {
             | "elif_clause"
             | "else_clause"
             | "while_statement"
-            | "for_statement"
             | "c_style_for_statement"
             | "case_statement"
             | "case_item"
@@ -555,6 +559,43 @@ impl<'s> Walk<'s> {
                 }
             }
             _ => self.harvest(node),
+        }
+    }
+
+    /// `for f in <values>; do <body>; done`. With exactly one value and a
+    /// body that never assigns `f`, `"$f"` quoted in the body stands for
+    /// one of what that value names; otherwise it stays computed.
+    fn for_loop(&mut self, node: Node) {
+        let variable = node
+            .child_by_field_name("variable")
+            .map(|name| self.text(name).to_string());
+        let values = Self::field(node, "value");
+        let body = node.child_by_field_name("body");
+        for value in &values {
+            self.harvest(*value);
+        }
+        let binding = match (&variable, values.as_slice(), body) {
+            (Some(variable), [value], Some(body)) => {
+                let text = self.text(body);
+                let assigned = text.contains(&format!("{variable}="))
+                    || text.contains(&format!("read {variable}"))
+                    || text.contains(&format!(" {variable} "));
+                let word = self.word(*value);
+                (!assigned && !matches!(word, Word::Dyn(_))).then(|| (variable.clone(), word))
+            }
+            _ => None,
+        };
+        let bound = binding.is_some();
+        if let Some(binding) = binding {
+            self.loops.push(binding);
+        }
+        for child in Self::named_children(node) {
+            if child.kind() == "do_group" || child.kind() == "compound_statement" {
+                self.statement(child);
+            }
+        }
+        if bound {
+            self.loops.pop();
         }
     }
 
@@ -793,6 +834,19 @@ impl<'s> Walk<'s> {
                 .unwrap_or_default();
             return Word::Lit(unescape_double(inner));
         }
+        // `"$f"` alone, `f` a loop variable bound to one word: that word.
+        if let [only] = children.as_slice() {
+            let quoted_alone = text.len() == self.text(*only).len() + 2;
+            if quoted_alone && matches!(only.kind(), "simple_expansion" | "expansion") {
+                if let Some(name) = plain_variable(self.text(*only)) {
+                    if let Some((_, word)) =
+                        self.loops.iter().rev().find(|(bound, _)| bound == name)
+                    {
+                        return word.clone();
+                    }
+                }
+            }
+        }
         // The parts known now are the text between the dynamic children.
         let mut parts = Vec::new();
         let start = node.start_byte() + 1;
@@ -986,13 +1040,18 @@ impl<'s> Walk<'s> {
             "find" => self.find(words, paths, floors),
             "git" => self.git(words, paths, floors),
             "sed" | "gsed" => {
-                if sed_runs_or_writes(&words) {
-                    floors.push(Floor::new("sed_exec", ""));
-                }
                 let in_place = words
                     .iter()
                     .filter_map(Word::lit)
                     .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
+                if in_place {
+                    // In place, only `s/.../.../` with g, p, I and digits.
+                    if !sed_in_place_script_is_plain(&words) {
+                        floors.push(Floor::new("sed_script", ""));
+                    }
+                } else if sed_runs_or_writes(&words) {
+                    floors.push(Floor::new("sed_exec", ""));
+                }
                 let mut sub = self.collect(&name, words, paths, floors);
                 sub.writes |= in_place;
                 self.push(sub.words, sub.paths, sub.floors, sub.writes);
@@ -1235,6 +1294,7 @@ impl<'s> Walk<'s> {
             cwd: self.cwd.clone(),
             depth: self.depth + 1,
             out: Analysis::default(),
+            loops: self.loops.clone(),
         };
         if inner.depth > MAX_DEPTH {
             self.push_floor_sub(Floor::new("too_deep", ""));
@@ -1477,7 +1537,12 @@ impl<'s> Walk<'s> {
             }
         }
         if !NO_PATHS.contains(&name) {
-            let path_command = PATH_COMMANDS.contains(&name);
+            let in_place_sed = matches!(name, "sed" | "gsed")
+                && words
+                    .iter()
+                    .filter_map(Word::lit)
+                    .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
+            let path_command = PATH_COMMANDS.contains(&name) || in_place_sed;
             // `grep PATTERN file`, `sed SCRIPT file`, `jq FILTER file`: the
             // first operand is a pattern, unless `-e` or `-f` gave it.
             let pattern_given = words.iter().filter_map(Word::lit).any(|w| {
@@ -1807,6 +1872,98 @@ fn scripts(words: &[Word], expression_flags: &[&str], file_flags: &[&str]) -> Op
         scripts.push(operands.first()?.lit()?.to_string());
     }
     Some(scripts)
+}
+
+/// The scripts of `sed -i` and the words after them, read the way BSD and
+/// GNU agree: a separate `-i` takes an empty or dotted suffix after it.
+/// `None` when a script is read from a file or computed.
+fn sed_in_place_scripts(words: &[Word]) -> Option<Vec<String>> {
+    let mut scripts = Vec::new();
+    let mut operands = Vec::new();
+    let mut i = 1;
+    while let Some(word) = words.get(i) {
+        i += 1;
+        let text = word.lit()?;
+        match text {
+            "-i" => {
+                if words
+                    .get(i)
+                    .and_then(Word::lit)
+                    .is_some_and(|next| next.is_empty() || next.starts_with('.'))
+                {
+                    i += 1;
+                }
+            }
+            "-e" | "--expression" => {
+                scripts.push(words.get(i)?.lit()?.to_string());
+                i += 1;
+            }
+            "-f" | "--file" => return None,
+            _ if text.starts_with("--expression=") => {
+                scripts.push(text["--expression=".len()..].to_string())
+            }
+            _ if text.starts_with('-') && text.len() > 1 => {}
+            _ => operands.push(text.to_string()),
+        }
+    }
+    if scripts.is_empty() {
+        scripts.push(operands.first()?.clone());
+    }
+    Some(scripts)
+}
+
+/// Whether every script of `sed -i` is only substitutions, `s` with any
+/// one punctuation delimiter, flags among g, p, I and digits, joined by
+/// `;` or new lines.
+fn sed_in_place_script_is_plain(words: &[Word]) -> bool {
+    let Some(scripts) = sed_in_place_scripts(words) else {
+        return false;
+    };
+    scripts.iter().all(|script| {
+        let chars: Vec<char> = script.chars().collect();
+        let mut i = 0;
+        let mut commands = 0;
+        loop {
+            while i < chars.len() && matches!(chars[i], ' ' | '\t' | ';' | '\n') {
+                i += 1;
+            }
+            if i >= chars.len() {
+                return commands > 0;
+            }
+            if chars[i] != 's' {
+                return false;
+            }
+            let Some(&delimiter) = chars.get(i + 1) else {
+                return false;
+            };
+            if delimiter.is_alphanumeric() || delimiter.is_whitespace() || delimiter == '\\' {
+                return false;
+            }
+            let mut j = i + 2;
+            for _ in 0..2 {
+                while j < chars.len() && chars[j] != delimiter {
+                    if chars[j] == '\n' {
+                        return false;
+                    }
+                    j += if chars[j] == '\\' { 2 } else { 1 };
+                }
+                if j >= chars.len() {
+                    return false;
+                }
+                j += 1;
+            }
+            while j < chars.len()
+                && (matches!(chars[j], 'g' | 'p' | 'I') || chars[j].is_ascii_digit())
+            {
+                j += 1;
+            }
+            if j < chars.len() && !matches!(chars[j], ';' | '\n' | ' ' | '\t') {
+                return false;
+            }
+            commands += 1;
+            i = j;
+        }
+    })
 }
 
 /// Whether a sed script runs a command (`e`, an `s///e`) or writes a file

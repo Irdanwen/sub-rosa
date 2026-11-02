@@ -299,7 +299,16 @@ pub const READING: &[Schema] = &[
         &["-o", "-R"],
     ),
     s("pwd", "LP", "", &[], &[]),
-    s("echo", "neE", "", &[], &[]),
+    // `echo`'s words are text: nothing it is given becomes an option that
+    // runs or writes, so a computed word or a glob there is understood.
+    Schema {
+        command: "echo",
+        flags: "neE",
+        valued: "",
+        long: &[],
+        danger: &[],
+        mode: Mode::Text,
+    },
     s("printf", "", "", &[], &["-v"]),
     s(
         "cat",
@@ -893,7 +902,7 @@ pub const READING: &[Schema] = &[
             "unbuffered",
             "sandbox",
         ],
-        &["-i", "--in-place", "-f", "--file", "-e<"],
+        &["--in-place", "-f", "--file", "-e<"],
     ),
     s(
         "awk",

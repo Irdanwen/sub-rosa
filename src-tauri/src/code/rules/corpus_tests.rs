@@ -11,8 +11,9 @@ use super::Action;
 use super::RuleSet;
 
 /// The needless asks measured under the jail on 2026-11-02, after the
-/// security review: lower it when a schema or the engine improves.
-const NEEDLESS_CEILING: usize = 12;
+/// globs were named on disk, `echo` read as text and `sed -i` accepted
+/// where BSD and GNU agree: lower it when the engine improves.
+const NEEDLESS_CEILING: usize = 5;
 
 const CORPUS: &str = include_str!("../../../tests/fixtures/code-rules/corpus.json");
 
@@ -121,6 +122,7 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
         "unresolved_path",
         "xargs_input",
         "option_danger",
+        "sed_in_place_ambiguous",
     ];
     let unexplained: Vec<&String> = needless_asks
         .iter()

@@ -69,6 +69,11 @@ fn an_allow_never_decides_what_it_does_not_understand() {
             let Some(sub) = analysis.subs.first() else {
                 continue;
             };
+            // `echo`'s words are text, declared free and harmless.
+            if matches!(schema_for(&sub.words), Some((s, _)) if s.mode == super::schema::Mode::Text)
+            {
+                continue;
+            }
             let at = insertion_point(&sub.words);
             let program = sub.words[0].shown().starts_with("./");
             // The words that name the command are plain in every example;
@@ -129,6 +134,10 @@ fn no_command_of_the_schema_allows_a_word_it_does_not_know() {
     let mut allowed = Vec::new();
     let mut tried = 0usize;
     for schema in schemas() {
+        // Words declared free and harmless (`echo`'s text) are skipped.
+        if schema.mode == Mode::Text {
+            continue;
+        }
         for stranger in NOT_LITERAL {
             let command = schema.command;
             let variants = match schema.mode {

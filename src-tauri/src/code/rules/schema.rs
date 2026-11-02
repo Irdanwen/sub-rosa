@@ -54,6 +54,9 @@ pub enum Mode {
     SingleDash,
     /// `find`: starting points, then an expression of primaries.
     Find,
+    /// Words that are text (`echo`): only its substitutions and its
+    /// redirections act, and they are judged on their own.
+    Text,
 }
 
 pub struct Schema {
@@ -129,6 +132,7 @@ pub fn check(words: &[Word]) -> (Vec<Floor>, bool) {
             }
         }
         Mode::Find => find(rest, &mut floors),
+        Mode::Text => {}
         Mode::Standard | Mode::Program | Mode::SingleDash => standard(schema, rest, &mut floors),
     }
     (floors, true)
@@ -250,6 +254,29 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
                 floors.push(Floor::new("option_danger", text));
                 break;
             }
+            // `sed -i`: read alike by BSD and GNU only with its suffix
+            // attached (`-i.bak`); apart, BSD takes the next word as the
+            // suffix and GNU as the script.
+            if *c == 'i' && schema.command == "sed" {
+                if attached {
+                    let suffix: String = cluster[at + 1..].iter().collect();
+                    if suffix.contains('/') {
+                        floors.push(Floor::new("sed_in_place_ambiguous", text));
+                    }
+                } else {
+                    match words.get(i).and_then(Word::lit) {
+                        Some(next)
+                            if next.is_empty()
+                                || (next.starts_with('.') && !next.contains('/')) =>
+                        {
+                            floors.push(Floor::new("sed_in_place_apart", text));
+                            i += 1;
+                        }
+                        _ => floors.push(Floor::new("sed_in_place_ambiguous", text)),
+                    }
+                }
+                break;
+            }
             if schema.flags.contains(*c) {
                 continue;
             }
@@ -312,6 +339,40 @@ fn find(words: &[Word], floors: &mut Vec<Floor>) {
             None => floors.push(Floor::new("option_unknown", text)),
         }
     }
+}
+
+/// Whether a glob that starts the way `prefix` does, in `words`, can only
+/// ever be read as a harmless option or an operand, whatever file appears
+/// between the decision and the run (ADR-0126 addendum):
+///
+/// - a prefix that is not empty and does not start with `-` (`src/*.rs`,
+///   `./*`): every result starts with it, so none is an option;
+/// - `--name=` where `--name` is a harmless option of the schema that takes
+///   a value (`--include=*.rs`): every result is that option;
+/// - an empty prefix (`*.rs`) only after `--`, where every result is an
+///   operand. Not before it, even for a command whose schema lists no
+///   dangerous option: a file created between the decision and the run
+///   could turn into an option the schema never listed, which no one read.
+#[must_use]
+pub fn glob_prefix_is_safe(words: &[Word], prefix: &str, after_dashes: bool) -> bool {
+    if !prefix.is_empty() && !prefix.starts_with('-') {
+        return true;
+    }
+    if prefix.is_empty() {
+        return after_dashes;
+    }
+    let Some((schema, _)) = schema_for(words) else {
+        return false;
+    };
+    if let Some(option) = prefix
+        .strip_prefix("--")
+        .and_then(|rest| rest.strip_suffix('='))
+    {
+        return !option.contains('=')
+            && long_option(schema, option, "--")
+                .is_ok_and(|entry| entry.ends_with('=') || entry.ends_with('?'));
+    }
+    false
 }
 
 /// Whether every option of `words` is written, literally, in `pattern`

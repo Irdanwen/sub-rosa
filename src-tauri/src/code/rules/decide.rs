@@ -28,6 +28,9 @@ pub struct Context {
     pub home: PathBuf,
     /// Whether the runtime runs under the write jail.
     pub sandboxed: bool,
+    /// Whether `sed` is `/usr/bin/sed` in the run's `PATH` (BSD's, which
+    /// reads a separate `-i`'s next word as its suffix).
+    pub sed_bsd: bool,
 }
 
 /// What is asked about.
@@ -285,19 +288,123 @@ fn judge_path(
     }
 }
 
-fn judge_sub(set: &RuleSet, ctx: &Context, sub: &Sub) -> Verdict {
+/// A command with its globs named on disk (ADR-0126 addendum): each glob
+/// whose prefix keeps every result an operand or a harmless option is
+/// replaced by what it names now (or kept as written when nothing matches),
+/// and every result is a path to resolve. Any other glob is left as it is,
+/// a floor of the schema; more than 1,000 results is a floor of its own.
+fn expand_globs(sub: &Sub, ctx: &Context) -> (Sub, Vec<(&'static str, String)>) {
+    let mut floors = Vec::new();
+    let Some(cwd) = sub.cwd.as_deref() else {
+        return (sub.clone(), floors);
+    };
+    if matches!(schema::schema_for(&sub.words), Some((s, _)) if s.mode == schema::Mode::Text) {
+        return (sub.clone(), floors);
+    }
+    let mut words = Vec::with_capacity(sub.words.len());
+    let mut named: Vec<(String, Option<Vec<String>>)> = Vec::new();
+    let mut after_dashes = false;
+    for (at, word) in sub.words.iter().enumerate() {
+        match word {
+            Word::Lit(text) if at > 0 && text == "--" => {
+                after_dashes = true;
+                words.push(word.clone());
+            }
+            Word::Glob(text) if at > 0 => {
+                let first = text.find(['*', '?', '[']).unwrap_or(text.len());
+                if !schema::glob_prefix_is_safe(&sub.words, &text[..first], after_dashes) {
+                    words.push(word.clone());
+                    continue;
+                }
+                match super::paths::expand(text, cwd, &ctx.home) {
+                    super::paths::Expansion::Literal => {
+                        words.push(Word::Lit(text.clone()));
+                        named.push((text.clone(), None));
+                    }
+                    super::paths::Expansion::Matches(found) => {
+                        words.extend(found.iter().cloned().map(Word::Lit));
+                        named.push((text.clone(), Some(found)));
+                    }
+                    super::paths::Expansion::TooMany => {
+                        floors.push(("glob_too_many", text.clone()));
+                        words.push(word.clone());
+                    }
+                    super::paths::Expansion::Unsupported => words.push(word.clone()),
+                }
+            }
+            _ => words.push(word.clone()),
+        }
+    }
+    let mut paths = Vec::with_capacity(sub.paths.len());
+    for path in &sub.paths {
+        match &path.word {
+            Word::Glob(text) => match named.iter().find(|(glob, _)| glob == text) {
+                Some((_, None)) => paths.push(shell::PathUse {
+                    word: Word::Lit(text.clone()),
+                    write: path.write,
+                }),
+                Some((_, Some(_))) => {}
+                None => paths.push(path.clone()),
+            },
+            _ => paths.push(path.clone()),
+        }
+    }
+    // Every file a glob named is a path, whatever the command: a link
+    // among them that leaves the project is asked about, by name.
+    for (glob, found) in &named {
+        for found in found.iter().flatten() {
+            let option_value = glob.starts_with('-');
+            let path = if option_value {
+                found
+                    .split_once('=')
+                    .map(|(_, value)| value.to_string())
+                    .unwrap_or_default()
+            } else {
+                found.clone()
+            };
+            if !path.is_empty() {
+                paths.push(shell::PathUse {
+                    word: Word::Lit(path),
+                    write: sub.writes,
+                });
+            }
+        }
+    }
+    let expanded = Sub {
+        words,
+        cwd: sub.cwd.clone(),
+        paths,
+        floors: sub.floors.clone(),
+        writes: sub.writes,
+    };
+    (expanded, floors)
+}
+
+fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
     let mut verdict = Verdict::new();
+    let (expanded, glob_floors) = expand_globs(original, ctx);
+    for (code, detail) in glob_floors {
+        verdict.floor(code, detail);
+    }
+    let sub = &expanded;
     for floor in &sub.floors {
         verdict.floor(floor.code, floor.detail.clone());
     }
     if !sub.words.is_empty() {
-        let subject = sub.subject();
-        let (words, literal) = sub.literal_words();
+        // The rules read the command as written; what it names on disk is
+        // judged below.
+        let subject = original.subject();
+        let (words, literal) = original.literal_words();
         // An allow decides only a command understood in full: its schema's
         // floors (a computed word, a glob, a dangerous or unknown option)
         // hold whatever the rules say.
         let (understanding, described) = schema::check(&sub.words);
         for floor in understanding {
+            // A separate `-i` with a suffix after it: read alike only by
+            // the BSD sed this run resolves to.
+            if floor.code == "sed_in_place_apart" && ctx.sed_bsd {
+                continue;
+            }
             verdict.floor(floor.code, floor.detail);
         }
         // The command's own words, up to its arity, are literal: a computed
@@ -306,14 +413,14 @@ fn judge_sub(set: &RuleSet, ctx: &Context, sub: &Sub) -> Verdict {
             if described {
                 arity::proposal(&words, &literal)
             } else {
-                schemaless_proposal(&sub.words, &words, &literal)
+                schemaless_proposal(&original.words, &words, &literal)
             }
         };
         match set.last_match("terminal", &subject, ctx.sandboxed) {
             // A command no schema describes: its options must be written in
             // the rule that allows it.
             Some(rule) if rule.action == Action::Allow && !described => {
-                if let Some(option) = schema::options_in_pattern(&sub.words, &rule.pattern) {
+                if let Some(option) = schema::options_in_pattern(&original.words, &rule.pattern) {
                     verdict.propose("terminal", propose(), &subject);
                     verdict.raise(
                         Action::Ask,

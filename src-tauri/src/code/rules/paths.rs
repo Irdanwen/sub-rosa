@@ -299,3 +299,140 @@ mod tests {
         assert!(!looks_like_path("main"));
     }
 }
+
+/// The most files one glob may name before the decision asks instead.
+pub const MAX_GLOB_MATCHES: usize = 1000;
+
+/// What a glob names on disk at decision time (ADR-0126 addendum).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expansion {
+    /// Nothing matches: bash leaves the word as written.
+    Literal,
+    /// The files it names, as bash writes them, sorted.
+    Matches(Vec<String>),
+    /// More than [`MAX_GLOB_MATCHES`].
+    TooMany,
+    /// A form this reading does not follow (a bracket class).
+    Unsupported,
+}
+
+fn wildcard(segment: &str) -> bool {
+    segment.contains(['*', '?'])
+}
+
+/// Expands `pattern` from `cwd` the way bash does by default: no
+/// `dotglob` (a name with a leading dot matches only a pattern that writes
+/// the dot), no `globstar` (`**` is `*`), no `extglob`, `.` and `..`
+/// never matched; with no match, the word stays as written.
+#[must_use]
+pub fn expand(pattern: &str, cwd: &Path, home: &Path) -> Expansion {
+    if pattern.contains('[') {
+        return Expansion::Unsupported;
+    }
+    let (base, shown, rest) = if let Some(rest) = pattern.strip_prefix('/') {
+        (PathBuf::from("/"), "/".to_string(), rest)
+    } else if let Some(rest) = pattern.strip_prefix("~/") {
+        (home.to_path_buf(), "~/".to_string(), rest)
+    } else {
+        (cwd.to_path_buf(), String::new(), pattern)
+    };
+    let mut found: Vec<(PathBuf, String)> = vec![(base, shown)];
+    let segments: Vec<&str> = rest.split('/').collect();
+    for (at, segment) in segments.iter().enumerate() {
+        let last = at + 1 == segments.len();
+        if segment.is_empty() {
+            if last {
+                for (_, shown) in &mut found {
+                    shown.push('/');
+                }
+            }
+            continue;
+        }
+        let mut next = Vec::new();
+        if !wildcard(segment) {
+            for (path, shown) in found {
+                next.push((
+                    path.join(segment),
+                    format!("{shown}{segment}{}", if last { "" } else { "/" }),
+                ));
+            }
+        } else {
+            let segment = segment.replace("**", "*");
+            for (path, shown) in &found {
+                let Ok(entries) = std::fs::read_dir(path) else {
+                    continue;
+                };
+                let mut names: Vec<String> = entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| !name.starts_with('.') || segment.starts_with('.'))
+                    .filter(|name| name != "." && name != "..")
+                    .filter(|name| super::glob::segment_matches(&segment, name))
+                    .collect();
+                names.sort();
+                for name in names {
+                    next.push((
+                        path.join(&name),
+                        format!("{shown}{name}{}", if last { "" } else { "/" }),
+                    ));
+                    if next.len() > MAX_GLOB_MATCHES {
+                        return Expansion::TooMany;
+                    }
+                }
+            }
+        }
+        found = next;
+    }
+    let mut matches: Vec<String> = found
+        .into_iter()
+        .filter(|(path, _)| std::fs::symlink_metadata(path).is_ok())
+        .map(|(_, shown)| shown)
+        .collect();
+    if matches.is_empty() {
+        return Expansion::Literal;
+    }
+    matches.sort();
+    Expansion::Matches(matches)
+}
+
+#[cfg(test)]
+mod expand_tests {
+    use super::*;
+
+    #[test]
+    fn a_glob_expands_as_bash_does_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        for name in [
+            "src/a.rs",
+            "src/b.rs",
+            "src/.hidden.rs",
+            "src/deep/c.rs",
+            "x y.txt",
+        ] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let at = |pattern: &str| expand(pattern, &root, &root);
+        assert_eq!(
+            at("src/*.rs"),
+            Expansion::Matches(vec!["src/a.rs".into(), "src/b.rs".into()])
+        );
+        assert_eq!(
+            at("src/.*.rs"),
+            Expansion::Matches(vec!["src/.hidden.rs".into()])
+        );
+        // No globstar: `**` is `*`.
+        assert_eq!(
+            at("src/**/*.rs"),
+            Expansion::Matches(vec!["src/deep/c.rs".into()])
+        );
+        assert_eq!(at("*.txt"), Expansion::Matches(vec!["x y.txt".into()]));
+        assert_eq!(at("*.none"), Expansion::Literal);
+        assert_eq!(at("src/[ab].rs"), Expansion::Unsupported);
+        for i in 0..=MAX_GLOB_MATCHES {
+            std::fs::write(root.join(format!("src/deep/f{i}")), "").unwrap();
+        }
+        assert_eq!(at("src/deep/*"), Expansion::TooMany);
+    }
+}

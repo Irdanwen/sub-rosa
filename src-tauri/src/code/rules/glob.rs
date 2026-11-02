@@ -16,6 +16,13 @@ pub fn matches(pattern: &str, subject: &str) -> bool {
     wild(pattern, subject)
 }
 
+/// Whether a shell wildcard segment (`*`, `?`, no class) matches one file
+/// name, as bash reads it; the caller skips names with a leading dot.
+#[must_use]
+pub fn segment_matches(pattern: &str, name: &str) -> bool {
+    wild(pattern, name)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Token {
     Any,

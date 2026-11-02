@@ -1806,6 +1806,9 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
     body: dict = {"session_id": session, "lineage": lineage(session), "tool_name": name}
     cwd = _terminal_cwd(task_id) or str(_working_dir())
     body["cwd"] = cwd
+    # Where the run's commands find their programs: `sed -i` apart is read
+    # alike only by the system's BSD sed.
+    body["path"] = os.environ.get("PATH", "")
     if name == "terminal":
         command = args.get("command")
         body["command"] = command if isinstance(command, str) else ""
