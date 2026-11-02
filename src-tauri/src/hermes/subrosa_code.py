@@ -1798,6 +1798,59 @@ def _fails_closed(tool_name: str) -> bool:
     return tool_name in RUNS_TOOLS or sys.platform.startswith("win")
 
 
+# The variables bash itself keeps up to date: their change says nothing of
+# what the agent set.
+SHELL_KEPT = frozenset({"PWD", "OLDPWD", "SHLVL", "_"})
+# `declare -x NAME="value"` as bash 3.2's `export -p` writes it: `"`, `\\`,
+# `$` and backticks escaped inside the quotes.
+EXPORTED = re.compile(r'^declare -x ([A-Za-z_][A-Za-z0-9_]*)(?:="((?:[^"\\]|\\.)*)")?$', re.M | re.S)
+MAX_SNAPSHOTS = 64
+# The first snapshot read of each terminal: what its later ones are
+# compared with.
+_env_baselines: dict = {}
+
+
+def exported(text: str) -> dict:
+    """The variables an `export -p` lists, with their values."""
+    values = {}
+    for match in EXPORTED.finditer(text):
+        value = match.group(2)
+        values[match.group(1)] = re.sub(r"\\(.)", r"\1", value, flags=re.S) if value is not None else None
+    return values
+
+
+def terminal_env(task_id: str) -> tuple:
+    """The `PATH` the terminal's commands resolve their programs in, and the
+    names of the variables that changed since its first snapshot, read from
+    the snapshot the runtime's terminal sources before every command
+    (`export -p`, `tools/environments/base.py`). `(None, [])` when it cannot
+    be read: then `PATH` is not known, and the service treats it so."""
+    try:
+        from tools.terminal_tool import get_active_env
+
+        env = get_active_env(task_id or "default")
+    except Exception:
+        return None, []
+    path = getattr(env, "_snapshot_path", None) if env is not None else None
+    if not isinstance(path, str) or not getattr(env, "_snapshot_ready", False):
+        return None, []
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as handle:
+            values = exported(handle.read())
+    except OSError:
+        return None, []
+    if path not in _env_baselines and len(_env_baselines) >= MAX_SNAPSHOTS:
+        _env_baselines.pop(next(iter(_env_baselines)))
+    baseline = _env_baselines.setdefault(path, values)
+    changed = sorted(
+        name
+        for name in set(values) | set(baseline)
+        if name not in SHELL_KEPT and values.get(name, "\0") != baseline.get(name, "\0")
+    )
+    found = values.get("PATH")
+    return (found if isinstance(found, str) else None), changed
+
+
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
     """What `/rules/decide` is asked about this call; None when no rule
     speaks about it (`process` only when it writes to a process)."""
@@ -1806,9 +1859,14 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
     body: dict = {"session_id": session, "lineage": lineage(session), "tool_name": name}
     cwd = _terminal_cwd(task_id) or str(_working_dir())
     body["cwd"] = cwd
-    # Where the run's commands find their programs: `sed -i` apart is read
-    # alike only by the system's BSD sed.
-    body["path"] = os.environ.get("PATH", "")
+    # Where the run's commands find their programs (`sed -i` apart is read
+    # alike only by the system's BSD sed), and what the terminal's own
+    # environment changed: from the terminal's snapshot, never from this
+    # process, whose environment is not the terminal's.
+    path, changed = terminal_env(task_id)
+    if path is not None:
+        body["path"] = path
+    body["env_changed"] = changed
     if name == "terminal":
         command = args.get("command")
         body["command"] = command if isinstance(command, str) else ""
@@ -1834,7 +1892,33 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
     return body
 
 
+def forget_runtime_answer(rule_key: str) -> None:
+    """Takes a rule's key out of the runtime's memory of answers before it
+    is asked: the app keeps "this session" and "always" itself, as the rule
+    on the card says (ADR-0126, third addendum), and the runtime is told
+    "once". A client that answered "session" or "always" anyway is thus
+    asked again, never allowed by the text of a past request."""
+    try:
+        from tools import approval as runtime_approval
+    except Exception:
+        return
+    pattern = "plugin_rule:" + rule_key
+    lock = getattr(runtime_approval, "_lock", None)
+    if lock is None:
+        return
+    with lock:
+        permanent = getattr(runtime_approval, "_permanent_approved", None)
+        if isinstance(permanent, set):
+            permanent.discard(pattern)
+        sessions = getattr(runtime_approval, "_session_approved", None)
+        if isinstance(sessions, dict):
+            for keys in sessions.values():
+                if isinstance(keys, set):
+                    keys.discard(pattern)
+
+
 def _rule_approval(card: dict, key: str) -> dict:
+    forget_runtime_answer(RULE_PREFIX + key)
     return {
         "action": "approve",
         "message": RULE_APPROVAL_CODE + json.dumps(card, ensure_ascii=False),
@@ -1866,12 +1950,17 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     answer that cannot be read, asks the person for a call that runs
     something."""
     name = str(tool_name or "")
-    if name not in RULES_TOOLS or _coordinates() is None:
+    if name not in RULES_TOOLS:
         return None
     body = rules_question(name, args, str(session_id or ""), str(task_id or ""))
     if body is None:
         return None
     subject = str(body.get("command") or body.get("text") or "\n".join(body.get("paths") or []))
+    if _coordinates() is None:
+        # A runtime the app meant to follow, whose coordinates could not be
+        # read: the rules cannot answer, so a call that runs something is
+        # asked, never let through.
+        return unverified(name, subject) if _fails_closed(name) else None
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
         return unverified(name, subject) if _fails_closed(name) else None

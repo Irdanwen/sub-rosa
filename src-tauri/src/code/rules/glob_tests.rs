@@ -5,7 +5,8 @@ use std::path::Path;
 
 use super::decide::{decide, Call, Context};
 use super::paths::{place, Place, MAX_GLOB_MATCHES};
-use super::schema::{schemas, Mode};
+use super::schema::{read, schemas, Mode, Role};
+use super::shell::Word;
 use super::tests::Toy;
 use super::{Action, RuleSet, Written};
 
@@ -106,11 +107,27 @@ fn no_glob_over_hostile_names_is_ever_a_false_allow() {
                 super::paths::Expansion::Matches(found) => found,
                 _ => Vec::new(),
             };
-            let outside = named.iter().any(|name| {
-                matches!(
-                    place(name, &toy.root, &toy.home, Some(&toy.root)),
-                    Place::Outside(_)
-                )
+            // A name out of the project is a false allow only where the
+            // command uses it as a path (read, written, its entry): text
+            // and names (`printf`, `which`) are not followed.
+            let mut words: Vec<Word> = schema
+                .command
+                .split(' ')
+                .map(|w| Word::Lit(w.to_string()))
+                .collect();
+            if after_dashes {
+                words.push(Word::Lit("--".to_string()));
+            }
+            words.extend(named.iter().cloned().map(Word::Lit));
+            let reading = read(&words);
+            let outside = reading.args.iter().any(|arg| {
+                matches!(arg.role, Role::Read | Role::Write | Role::Entry)
+                    && words[arg.index].lit().is_some_and(|name| {
+                        matches!(
+                            place(name, &toy.root, &toy.home, Some(&toy.root)),
+                            Place::Outside(_)
+                        )
+                    })
             });
             let option_trap = !after_dashes
                 && !schema.danger.is_empty()
@@ -214,6 +231,7 @@ fn echos_words_are_text_but_its_redirections_are_judged() {
 fn sed_context(toy: &Toy, bsd: bool) -> Context {
     Context {
         sed_bsd: bsd,
+        env_changed: Vec::new(),
         ..toy.context(true)
     }
 }

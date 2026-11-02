@@ -36,6 +36,7 @@ impl Toy {
             home: self.home.clone(),
             sandboxed,
             sed_bsd: false,
+            env_changed: Vec::new(),
         }
     }
 
@@ -159,9 +160,9 @@ fn what_no_rule_can_judge_is_asked_whatever_the_rules_say() {
         ("env LD_PRELOAD=/tmp/x.so ls", "env_var"),
         ("export GIT_SSH_COMMAND=evil", "env_var"),
         ("git -c core.pager='sh -c x' log", "git_config"),
-        ("sed -n 's/a/b/w /tmp/out' x", "sed_exec"),
-        ("sed '1e id' x", "sed_exec"),
-        ("awk '{system(\"id\")}' x", "awk_exec"),
+        ("sed -n 's/a/b/w /tmp/out' x", "sed_script"),
+        ("sed '1e id' x", "sed_script"),
+        ("awk '{system(\"id\")}' x", "awk_program"),
         ("tar --to-command=sh -xf x.tar", "tar_exec"),
         ("sudo ls", "privilege"),
         ("ls ((", "unparsed"),
@@ -723,23 +724,48 @@ fn a_variable_written_by_a_builtin_is_held_like_an_assignment() {
             decision.judged
         );
     }
-    assert_eq!(toy.run("read -r line < build/a").action, Action::Allow);
-    assert_eq!(toy.run("unset FOO").action, Action::Allow);
+    let decision = toy.run("read -r line < build/a");
+    assert_eq!(decision.action, Action::Allow, "{:?}", decision.judged);
+    // `unset` is out of the grammar: a variable it removes may be one a
+    // later command relies on.
+    assert_ne!(toy.run("unset FOO").action, Action::Allow);
     assert_ne!(toy.run("unset $X").action, Action::Allow);
 }
 
 #[test]
 fn a_symbolic_links_relative_target_is_read_from_the_links_folder() {
     let toy = Toy::new();
-    // `src/up` -> `../../..`: from `src`, that is above the project.
-    let decision = toy.run("ln -s ../../.. src/up");
+    // A relative target is read from the link's folder when the link is
+    // used, whatever that folder becomes: a link created with one is asked
+    // about (ADR-0126, third addendum), above the project or not.
+    for command in [
+        "ln -s ../../.. src/up",
+        "ln -s ../build src/shared",
+        "cp -s a b",
+        "ln -sf x y z/",
+    ] {
+        let decision = toy.run(command);
+        assert_eq!(decision.action, Action::Ask, "{command}");
+        assert!(
+            codes(&decision).contains(&"link_created"),
+            "{command}: {:?}",
+            decision.judged
+        );
+    }
+    // An absolute target out of the project is named as such.
+    let decision = toy.run("ln -s /etc src/etc");
     assert!(
         codes(&decision).contains(&"external_directory"),
         "{:?}",
         decision.judged
     );
-    // `src/shared` -> `../build`: from `src`, inside.
-    assert_eq!(toy.run("ln -s ../build src/shared").action, Action::Allow);
+    // A hard link's source is a path read now.
+    let decision = toy.run("ln ~/.bashrc src/rc");
+    assert!(
+        codes(&decision).contains(&"external_directory"),
+        "{:?}",
+        decision.judged
+    );
 }
 
 #[test]

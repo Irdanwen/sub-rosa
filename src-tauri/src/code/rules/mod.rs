@@ -43,10 +43,13 @@ pub mod commands;
 pub mod decide;
 pub mod defaults;
 pub mod glob;
+pub mod grammar;
 pub mod paths;
 pub mod schema;
+pub mod schema_roles;
 pub mod schema_table;
 pub mod schema_table_run;
+pub mod session;
 pub mod shell;
 pub mod shell_readers;
 
@@ -55,9 +58,14 @@ mod corpus_tests;
 #[cfg(test)]
 mod glob_tests;
 #[cfg(test)]
+#[cfg(unix)]
+mod oracle_tests;
+#[cfg(test)]
 mod plugin_tests;
 #[cfg(test)]
 mod property_tests;
+#[cfg(test)]
+mod semantics_tests;
 #[cfg(test)]
 mod tests;
 
@@ -415,9 +423,14 @@ pub struct Ask {
     /// `execute_code`: the code; `process`: what it writes.
     #[serde(default)]
     pub text: Option<String>,
-    /// The `PATH` the run's commands resolve their programs in.
+    /// The `PATH` the run's commands resolve their programs in, from the
+    /// terminal's snapshot; absent when it could not be read.
     #[serde(default)]
     pub path: Option<String>,
+    /// The variables the terminal's environment changed since its first
+    /// snapshot (`export -p`).
+    #[serde(default)]
+    pub env_changed: Vec<String>,
 }
 
 /// Whether `sed` resolves to the system's BSD sed in `path`.
@@ -447,7 +460,14 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let root = root.and_then(|root| root.canonicalize().ok());
-    let set = RuleSet::assemble(person_path().as_deref(), root.as_deref());
+    let mut set = RuleSet::assemble(person_path().as_deref(), root.as_deref());
+    // What "this session" kept, for the session and the sessions it came
+    // from, after the person's file: the last match wins.
+    let sessions: Vec<&str> = std::iter::once(ask.session_id.as_str())
+        .chain(ask.lineage.iter().map(String::as_str))
+        .filter(|session| !session.is_empty())
+        .collect();
+    set.rules.extend(session::rules_for(&sessions));
     let base = ask
         .cwd
         .as_deref()
@@ -466,6 +486,13 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         home: home.clone(),
         sandboxed,
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
+        env_changed: ask
+            .env_changed
+            .iter()
+            .filter(|name| !grammar::environment_allows(name))
+            .take(32)
+            .cloned()
+            .collect(),
     };
     let (call, shown) = match ask.tool_name.as_str() {
         "terminal" => {
@@ -490,7 +517,22 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
             ask.paths.join(" "),
         ),
     };
-    let decision = decide(&set, &context, &call);
+    let mut decision = decide(&set, &context, &call);
+    if decision.action == Action::Ask {
+        if !decision.keepable
+            && decision.exact_reusable
+            && session::holds_exact(&sessions, &decision.rule_key)
+        {
+            decision.action = Action::Allow;
+        } else {
+            session::issued(
+                &decision.rule_key,
+                &ask.session_id,
+                decision.keepable,
+                decision.exact_reusable,
+            );
+        }
+    }
     let shown: String = shown.chars().take(MAX_SHOWN).collect();
     let mut card = serde_json::json!({
         "tool": ask.tool_name,
@@ -499,6 +541,7 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         "subcommands": decision.asked_subs(),
         "proposals": decision.proposals,
         "keepable": decision.keepable,
+        "session": decision.keepable || decision.exact_reusable,
         "sandboxed": sandboxed,
     });
     if set.project_file_ignored {

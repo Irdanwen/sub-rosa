@@ -18,10 +18,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tree_sitter::{Node, Parser};
 
-use super::paths::{absolute, looks_like_path};
+use super::paths::absolute;
 use super::shell_readers::{
-    anchor_of, ansi_c, awk_runs_or_writes, has_wildcard, plain_variable,
-    sed_in_place_script_is_plain, sed_runs_or_writes, unescape, unescape_double, variable_targets,
+    anchor_of, ansi_c, awk_program_is_plain, has_wildcard, plain_variable, sed_scripts_are_plain,
+    set_is_plain, unescape, unescape_double, variable_targets,
 };
 
 /// The longest command read; a longer one is asked about.
@@ -118,9 +118,14 @@ pub struct Sub {
     pub cwd: Option<PathBuf>,
     pub paths: Vec<PathUse>,
     pub floors: Vec<Floor>,
-    /// Whether the command changes the files it names (`rm`, `mv`,
-    /// `sed -i`...): the project folder and its history are then protected.
-    pub writes: bool,
+    /// The words as bash will run them (wrappers taken off, global options
+    /// and program paths kept as written): what the differential oracle
+    /// compares with what bash runs.
+    pub argv: Vec<Word>,
+    /// Inside `for NAME in GLOB`, the loop's variable and its glob: a word
+    /// `"$NAME"` of this command stands for one of the names the glob
+    /// gives, so the command is judged once per name (`decide::unroll`).
+    pub binding: Option<(String, String)>,
 }
 
 impl Sub {
@@ -175,104 +180,9 @@ pub fn analyze(command: &str, cwd: Option<PathBuf>, home: &Path) -> Analysis {
 // What the walk knows about commands
 // ---------------------------------------------------------------------------
 
-/// Commands whose operands are paths, even without a `/`.
-const PATH_COMMANDS: &[&str] = &[
-    "cd",
-    "pushd",
-    "rm",
-    "rmdir",
-    "cp",
-    "mv",
-    "ln",
-    "mkdir",
-    "touch",
-    "chmod",
-    "chown",
-    "chgrp",
-    "cat",
-    "ls",
-    "head",
-    "tail",
-    "less",
-    "more",
-    "tee",
-    "truncate",
-    "stat",
-    "file",
-    "du",
-    "install",
-    "rsync",
-    "scp",
-    "tar",
-    "unzip",
-    "zip",
-    "open",
-    "source",
-    ".",
-    "shred",
-    "unlink",
-    "wc",
-    "diff",
-    "cmp",
-    "tree",
-    "bat",
-    "xxd",
-    "od",
-    "hexdump",
-    "strings",
-    "md5sum",
-    "shasum",
-    "sha256sum",
-    "sha1sum",
-    "md5",
-    "nl",
-    "realpath",
-    "readlink",
-];
-
-/// Commands whose first operand is a pattern or a program, not a path.
-const PATTERN_FIRST: &[&str] = &[
-    "grep", "egrep", "fgrep", "rg", "ag", "sed", "gsed", "awk", "gawk", "mawk", "nawk", "jq", "yq",
-];
-
-/// Commands that change the files they name.
-const WRITERS: &[&str] = &[
-    "rm", "rmdir", "cp", "mv", "ln", "mkdir", "touch", "chmod", "chown", "chgrp", "tee",
-    "truncate", "install", "shred", "unlink", "rsync", "dd",
-];
-
-/// Commands that never read their words as paths.
-const NO_PATHS: &[&str] = &[
-    "echo", "printf", "true", "false", "test", "[", "sleep", "seq", "expr", "exit", "return",
-    "kill", "date", "which", "type", "command",
-];
-
-/// Git's subcommands that change nothing under `.git` or in the folder.
-const GIT_READING: &[&str] = &[
-    "status",
-    "diff",
-    "log",
-    "show",
-    "rev-parse",
-    "ls-files",
-    "ls-tree",
-    "blame",
-    "describe",
-    "grep",
-    "shortlog",
-    "reflog",
-    "cat-file",
-    "merge-base",
-    "name-rev",
-    "for-each-ref",
-    "check-ignore",
-    "count-objects",
-    "rev-list",
-    "diff-tree",
-    "help",
-    "--version",
-    "version",
-];
+/// The word a process substitution becomes: a descriptor's path (bash 3.2
+/// starts at 63).
+pub const PROCESS_SUBSTITUTION: &str = "/dev/fd/63";
 
 /// Shells whose `-c` script is read as bash.
 const POSIX_SHELLS: &[&str] = &[
@@ -303,67 +213,6 @@ const SYSTEM_BINS: &[&str] = &[
     "/sbin/",
     "/usr/sbin/",
 ];
-
-/// Variables that change which program runs, or what it loads: setting one
-/// is asked about.
-pub(super) fn dangerous_variable(name: &str) -> bool {
-    const EXACT: &[&str] = &[
-        "PATH",
-        "BASH_ENV",
-        "ENV",
-        "PROMPT_COMMAND",
-        "IFS",
-        "PS4",
-        "SHELLOPTS",
-        "BASHOPTS",
-        "PAGER",
-        "EDITOR",
-        "VISUAL",
-        "PYTHONSTARTUP",
-        "PYTHONHOME",
-        "PYTHONPATH",
-        "PERL5OPT",
-        "PERL5LIB",
-        "RUBYOPT",
-        "RUBYLIB",
-        "NODE_OPTIONS",
-        "NODE_PATH",
-        "LESSOPEN",
-        "LESSCLOSE",
-        "MANPAGER",
-        "BROWSER",
-        "SSH_ASKPASS",
-        "SUDO_ASKPASS",
-        "HOME",
-        "ZDOTDIR",
-        "RUSTC_WRAPPER",
-        "RUSTC",
-        "CARGO_BUILD_RUSTC_WRAPPER",
-        "CARGO_HOME",
-        "CDPATH",
-        "GLOBIGNORE",
-        "EXECIGNORE",
-        "PS0",
-        "PS1",
-        "PS2",
-        "PS3",
-        "BASH_XTRACEFD",
-        "BASH_LOADABLES_PATH",
-        "BASH_COMPAT",
-        "INPUTRC",
-        "HISTFILE",
-        "TERMINFO",
-    ];
-    const PREFIXES: &[&str] = &[
-        "LD_",
-        "DYLD_",
-        "GIT_",
-        "npm_config_",
-        "NPM_CONFIG_",
-        "BASH_FUNC_",
-    ];
-    EXACT.contains(&name) || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-}
 
 fn program_name(raw: &str) -> &str {
     for bin in SYSTEM_BINS {
@@ -412,6 +261,9 @@ struct Walk<'s> {
 struct Redirect {
     word: Word,
     write: bool,
+    /// Words tree-sitter keeps after the target (`cmd < in x`): bash gives
+    /// them to the command as arguments, by their place in the line.
+    extra: Vec<(usize, Word)>,
 }
 
 impl<'s> Walk<'s> {
@@ -439,6 +291,12 @@ impl<'s> Walk<'s> {
         let root = tree.root_node();
         if root.has_error() {
             self.out.floors.push(Floor::new("unparsed", ""));
+        }
+        // Understood only within the positive grammar.
+        for outside in super::grammar::check(self.src, root) {
+            self.out
+                .floors
+                .push(Floor::new(outside.code, outside.detail));
         }
         self.statement(root);
     }
@@ -514,9 +372,36 @@ impl<'s> Walk<'s> {
                     }
                 }
                 if !floors.is_empty() {
-                    self.push(Vec::new(), Vec::new(), floors, false);
+                    self.push(Vec::new(), Vec::new(), floors);
                 }
                 self.assignments(&assignments);
+                // `export NAME=value`: a command the rules judge, never a
+                // line allowed for want of one.
+                if self.text(node).starts_with("export") {
+                    let mut words = vec![Word::Lit("export".to_string())];
+                    for child in Self::named_children(node) {
+                        let shown = self.text(child);
+                        words.push(match child.kind() {
+                            "variable_name" => Word::Lit(shown.to_string()),
+                            "variable_assignment" => {
+                                let name = child
+                                    .child_by_field_name("name")
+                                    .map(|name| self.text(name).to_string())
+                                    .unwrap_or_default();
+                                match child
+                                    .child_by_field_name("value")
+                                    .map(|value| self.word(value))
+                                {
+                                    None => Word::Lit(format!("{name}=")),
+                                    Some(Word::Lit(value)) => Word::Lit(format!("{name}={value}")),
+                                    Some(_) => Word::unknown(shown),
+                                }
+                            }
+                            _ => Word::unknown(shown),
+                        });
+                    }
+                    self.generic("export", words, Vec::new(), Vec::new());
+                }
             }
             // `unset NAME...`: a command like any other, judged by its words.
             "unset_command" => {
@@ -585,7 +470,10 @@ impl<'s> Walk<'s> {
                     || text.contains(&format!("read {variable}"))
                     || text.contains(&format!(" {variable} "));
                 let word = self.word(*value);
-                (!assigned && !matches!(word, Word::Dyn(_))).then(|| (variable.clone(), word))
+                (!assigned
+                    && !matches!(word, Word::Dyn(_))
+                    && super::grammar::shell_may_assign(variable))
+                .then(|| (variable.clone(), word))
             }
             _ => None,
         };
@@ -631,12 +519,14 @@ impl<'s> Walk<'s> {
                 .child_by_field_name("name")
                 .map(|name| self.text(name))
                 .unwrap_or_default();
-            if dangerous_variable(name) {
+            // A variable of this shell: lower case and no bash variable, or
+            // one of the environment list.
+            if !super::grammar::shell_may_assign(name) {
                 floors.push(Floor::new("env_var", name));
             }
         }
         if !floors.is_empty() {
-            self.push(Vec::new(), Vec::new(), floors, false);
+            self.push(Vec::new(), Vec::new(), floors);
         }
     }
 
@@ -650,20 +540,28 @@ impl<'s> Walk<'s> {
                         operator = child.kind();
                     }
                 }
-                for destination in Self::field(node, "destination") {
-                    self.harvest(destination);
-                    let word = self.word(destination);
+                let destinations = Self::field(node, "destination");
+                let mut extra = Vec::new();
+                for destination in destinations.iter().skip(1) {
+                    self.harvest(*destination);
+                    extra.push((destination.start_byte(), self.word(*destination)));
+                }
+                if let Some(destination) = destinations.first() {
+                    self.harvest(*destination);
+                    let word = self.word(*destination);
                     // `>&2`, `2>&1`, `<&-`: a descriptor, not a file.
                     let duplicate = matches!(operator, ">&" | "<&" | ">&-" | "<&-")
                         && word.lit().is_some_and(|text| {
                             text == "-" || text.chars().all(|c| c.is_ascii_digit())
                         });
-                    if duplicate {
-                        continue;
-                    }
                     out.push(Redirect {
-                        word,
-                        write: operator != "<",
+                        word: if duplicate {
+                            Word::Lit("/dev/null".to_string())
+                        } else {
+                            word
+                        },
+                        write: !duplicate && operator != "<",
+                        extra,
                     });
                 }
             }
@@ -689,6 +587,12 @@ impl<'s> Walk<'s> {
         if redirects.is_empty() {
             return;
         }
+        // Words after a target with no command to give them to: not read.
+        let floors = if redirects.iter().any(|redirect| !redirect.extra.is_empty()) {
+            vec![Floor::new("unparsed", "")]
+        } else {
+            Vec::new()
+        };
         let paths = redirects
             .into_iter()
             .map(|redirect| PathUse {
@@ -696,7 +600,7 @@ impl<'s> Walk<'s> {
                 write: redirect.write,
             })
             .collect();
-        self.push(Vec::new(), paths, Vec::new(), false);
+        self.push(Vec::new(), paths, floors);
     }
 
     fn command(&mut self, node: Node, mut redirects: Vec<Redirect>) {
@@ -720,10 +624,18 @@ impl<'s> Walk<'s> {
                 _ => self.word(name),
             });
         }
+        // The arguments, and the words tree-sitter keeps inside a
+        // redirection after its target, in the order of the line.
+        let mut arguments = Vec::new();
         for argument in Self::field(node, "argument") {
             self.harvest(argument);
-            words.push(self.word(argument));
+            arguments.push((argument.start_byte(), self.word(argument)));
         }
+        for redirect in &mut redirects {
+            arguments.append(&mut redirect.extra);
+        }
+        arguments.sort_by_key(|(at, _)| *at);
+        words.extend(arguments.into_iter().map(|(_, word)| word));
         let mut floors = Vec::new();
         for assignment in &assigned {
             if let Some(value) = assignment.child_by_field_name("value") {
@@ -733,7 +645,8 @@ impl<'s> Walk<'s> {
                 .child_by_field_name("name")
                 .map(|name| self.text(name))
                 .unwrap_or_default();
-            if dangerous_variable(name) {
+            // In a command's environment: only the environment list.
+            if !super::grammar::environment_allows(name) {
                 floors.push(Floor::new("env_var", name));
             }
         }
@@ -746,7 +659,7 @@ impl<'s> Walk<'s> {
             .collect();
         if words.is_empty() {
             if !paths.is_empty() || !floors.is_empty() {
-                self.push(Vec::new(), paths, floors, false);
+                self.push(Vec::new(), paths, floors);
             }
             return;
         }
@@ -773,9 +686,18 @@ impl<'s> Walk<'s> {
                 if text.starts_with('~') && text != "~" && !text.starts_with("~/") {
                     return Word::unknown(text);
                 }
+                // `~` unquoted at the start of a word: bash gives the home
+                // folder there (a quoted one stays as written).
+                if let Some(rest) = text.strip_prefix('~') {
+                    return Word::Lit(format!("{}{}", self.home.display(), unescape(rest)));
+                }
                 Word::Lit(unescape(text))
             }
             "number" if Self::named_children(node).is_empty() => Word::Lit(text.to_string()),
+            // `<(cmd)`, `>(cmd)`: bash gives the command a descriptor's
+            // path, `/dev/fd/63` and down; the command inside is judged on
+            // its own (`harvest`).
+            "process_substitution" => Word::Lit(PROCESS_SUBSTITUTION.to_string()),
             "raw_string" => Word::Lit(
                 text.get(1..text.len().saturating_sub(1))
                     .unwrap_or_default()
@@ -846,6 +768,15 @@ impl<'s> Walk<'s> {
                     if let Some((_, word)) =
                         self.loops.iter().rev().find(|(bound, _)| bound == name)
                     {
+                        // A glob: one name per run of the body, given when
+                        // the command is judged on disk.
+                        if let Word::Glob(glob) = word {
+                            return Word::Dyn(Dynamic {
+                                source: text.to_string(),
+                                slash: glob.contains('/'),
+                                anchor: None,
+                            });
+                        }
                         return word.clone();
                     }
                 }
@@ -910,27 +841,22 @@ impl<'s> Walk<'s> {
     // Commands
     // -----------------------------------------------------------------------
 
-    fn push(
-        &mut self,
-        words: Vec<Word>,
-        paths: Vec<PathUse>,
-        mut floors: Vec<Floor>,
-        writes: bool,
-    ) {
+    fn push(&mut self, words: Vec<Word>, paths: Vec<PathUse>, mut floors: Vec<Floor>) {
         if self.cwd.is_none() && !words.is_empty() {
             floors.push(Floor::new("unknown_folder", ""));
         }
         self.out.subs.push(Sub {
+            argv: words.clone(),
             words,
             cwd: self.cwd.clone(),
             paths,
             floors,
-            writes,
+            binding: self.binding(),
         });
     }
 
     fn push_floor_sub(&mut self, floor: Floor) {
-        self.push(Vec::new(), Vec::new(), vec![floor], false);
+        self.push(Vec::new(), Vec::new(), vec![floor]);
     }
 
     /// A command with its words: wrappers taken off, special commands read,
@@ -938,7 +864,7 @@ impl<'s> Walk<'s> {
     fn run(&mut self, words: Vec<Word>, paths: Vec<PathUse>, mut floors: Vec<Floor>) {
         if self.depth > MAX_DEPTH {
             floors.push(Floor::new("too_deep", ""));
-            self.push(words, paths, floors, false);
+            self.push(words, paths, floors);
             return;
         }
         let Some(raw) = words.first().and_then(Word::lit).map(str::to_string) else {
@@ -946,7 +872,7 @@ impl<'s> Walk<'s> {
                 "computed_name",
                 words.first().map(Word::shown).unwrap_or_default(),
             ));
-            self.push(words, paths, floors, false);
+            self.push(words, paths, floors);
             return;
         };
         let name = program_name(&raw).to_string();
@@ -977,7 +903,7 @@ impl<'s> Walk<'s> {
                     .and_then(Word::lit)
                     .is_some_and(|w| w == "-v" || w == "-V")
                 {
-                    self.push(words, paths, floors, false);
+                    self.push(words, paths, floors);
                 } else {
                     let at = skip_options(&words, 1, &[]);
                     self.nest(rest(at), paths, floors, &words);
@@ -987,7 +913,7 @@ impl<'s> Walk<'s> {
             "exec" => {
                 let at = skip_options(&words, 1, &["-a"]);
                 if at >= words.len() {
-                    self.push(Vec::new(), paths, floors, false);
+                    self.push(Vec::new(), paths, floors);
                 } else {
                     self.nest(rest(at), paths, floors, &words);
                 }
@@ -1013,7 +939,7 @@ impl<'s> Walk<'s> {
             }
             "eval" => {
                 floors.push(Floor::new("eval", ""));
-                self.push(words, paths, floors, false);
+                self.push(words, paths, floors);
             }
             "source" | "." => {
                 floors.push(Floor::new("source", ""));
@@ -1027,7 +953,7 @@ impl<'s> Walk<'s> {
                     .any(|w| w.contains('=')) =>
             {
                 floors.push(Floor::new("alias", ""));
-                self.push(words, paths, floors, false);
+                self.push(words, paths, floors);
             }
             "trap" | "enable" if words.len() > 1 => {
                 floors.push(Floor::new(
@@ -1038,31 +964,50 @@ impl<'s> Walk<'s> {
                     },
                     "",
                 ));
-                self.push(words, paths, floors, false);
+                self.push(words, paths, floors);
             }
             "cd" | "pushd" | "popd" => self.cd(&name, words, paths, floors),
             "find" => self.find(words, paths, floors),
             "git" => self.git(words, paths, floors),
             "sed" | "gsed" => {
-                let in_place = words
-                    .iter()
-                    .filter_map(Word::lit)
-                    .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
-                if in_place {
-                    // In place, only `s/.../.../` with g, p, I and digits.
-                    if !sed_in_place_script_is_plain(&words) {
-                        floors.push(Floor::new("sed_script", ""));
-                    }
-                } else if sed_runs_or_writes(&words) {
-                    floors.push(Floor::new("sed_exec", ""));
+                // Its scripts, read by a positive grammar: `s` with its
+                // delimiters and bracket classes, `p`, `d`, `=`, addresses.
+                if !sed_scripts_are_plain(&words) {
+                    floors.push(Floor::new("sed_script", ""));
                 }
-                let mut sub = self.collect(&name, words, paths, floors);
-                sub.writes |= in_place;
-                self.push(sub.words, sub.paths, sub.floors, sub.writes);
+                self.generic(&name, words, paths, floors);
             }
             "awk" | "gawk" | "mawk" | "nawk" => {
-                if awk_runs_or_writes(&words) {
-                    floors.push(Floor::new("awk_exec", ""));
+                // Its program, read by a tokenizer that knows strings and
+                // regexes: no redirection, pipe, getline, system, close,
+                // ARGV or ENVIRON.
+                if !awk_program_is_plain(&words) {
+                    floors.push(Floor::new("awk_program", ""));
+                }
+                self.generic(&name, words, paths, floors);
+            }
+            "set" => {
+                if !set_is_plain(&words) {
+                    floors.push(Floor::new("set_option", ""));
+                }
+                self.generic(&name, words, paths, floors);
+            }
+            "ln" | "cp" => {
+                // A link created by the command: where it points is decided
+                // when it is used, not now. A relative target, or one out of
+                // the project, is asked about.
+                if super::schema::creates_symbolic_link(&words[1..]) {
+                    // Every target: the operands but the last.
+                    let operands: Vec<&Word> = words
+                        .iter()
+                        .skip(1)
+                        .filter(|w| !w.shown().starts_with('-'))
+                        .collect();
+                    for target in operands.iter().take(operands.len().saturating_sub(1)) {
+                        if !target.lit().is_some_and(|t| t.starts_with('/')) {
+                            floors.push(Floor::new("link_created", target.shown()));
+                        }
+                    }
                 }
                 self.generic(&name, words, paths, floors);
             }
@@ -1099,7 +1044,7 @@ impl<'s> Walk<'s> {
             shell if POSIX_SHELLS.contains(&shell) => self.shell(words, paths, floors),
             shell if OTHER_SHELLS.contains(&shell) => {
                 floors.push(Floor::new("other_shell", shell.to_string()));
-                self.push(words, paths, floors, false);
+                self.push(words, paths, floors);
             }
             _ => self.generic(&name, words, paths, floors),
         }
@@ -1128,8 +1073,17 @@ impl<'s> Walk<'s> {
         while let Some(word) = words.get(i) {
             let Some(text) = word.lit() else { break };
             match text {
-                "-i" | "--ignore-environment" | "-0" | "--null" | "-v" | "--debug" | "-" => i += 1,
-                "-u" | "--unset" => i += 2,
+                "-0" | "--null" | "-v" | "--debug" => i += 1,
+                // An emptied or thinned environment: the command is then
+                // found in another `PATH` (env's default) than the run's.
+                "-i" | "--ignore-environment" | "-" | "-u" | "--unset" => {
+                    floors.push(Floor::new("env_split", text));
+                    i += if matches!(text, "-u" | "--unset") {
+                        2
+                    } else {
+                        1
+                    };
+                }
                 "-C" | "--chdir" => {
                     if let Some(dir) = words.get(i + 1) {
                         paths.push(PathUse {
@@ -1149,7 +1103,10 @@ impl<'s> Walk<'s> {
                     floors.push(Floor::new("env_split", ""));
                     i += 1;
                 }
-                _ if text.starts_with("--unset=") => i += 1,
+                _ if text.starts_with("--unset=") => {
+                    floors.push(Floor::new("env_split", text));
+                    i += 1;
+                }
                 _ if text.starts_with("--chdir=") => {
                     floors.push(Floor::new("env_chdir", ""));
                     i += 1;
@@ -1161,7 +1118,7 @@ impl<'s> Walk<'s> {
                 }
                 _ => match text.split_once('=') {
                     Some((name, _)) if !name.is_empty() && !name.contains('/') => {
-                        if dangerous_variable(name) {
+                        if !super::grammar::environment_allows(name) {
                             floors.push(Floor::new("env_var", name));
                         }
                         i += 1;
@@ -1228,7 +1185,7 @@ impl<'s> Walk<'s> {
             self.nested(&script, paths, floors);
         } else {
             floors.push(Floor::new("shell_dynamic", ""));
-            self.push(words.to_vec(), paths, floors, false);
+            self.push(words.to_vec(), paths, floors);
         }
     }
 
@@ -1263,18 +1220,18 @@ impl<'s> Walk<'s> {
                 }
                 Some(other) => {
                     floors.push(Floor::new("shell_dynamic", other.shown()));
-                    self.push(words, paths, floors, false);
+                    self.push(words, paths, floors);
                 }
                 None => {
                     floors.push(Floor::new("shell_stdin", ""));
-                    self.push(words, paths, floors, false);
+                    self.push(words, paths, floors);
                 }
             }
             return;
         }
         if stdin || i >= words.len() {
             floors.push(Floor::new("shell_stdin", ""));
-            self.push(words, paths, floors, false);
+            self.push(words, paths, floors);
             return;
         }
         // A script file: run like a program of the project.
@@ -1290,7 +1247,7 @@ impl<'s> Walk<'s> {
     /// command line of its own, in the same folder.
     fn nested(&mut self, script: &str, paths: Vec<PathUse>, floors: Vec<Floor>) {
         if !paths.is_empty() || !floors.is_empty() {
-            self.push(Vec::new(), paths, floors.clone(), false);
+            self.push(Vec::new(), paths, floors.clone());
         }
         let mut inner = Walk {
             src: script,
@@ -1340,29 +1297,14 @@ impl<'s> Walk<'s> {
 
     fn find(&mut self, words: Vec<Word>, mut paths: Vec<PathUse>, floors: Vec<Floor>) {
         let mut i = 1;
-        // The starting points, before the first expression.
+        // The starting points, before the first expression (their roles
+        // are read by the schema).
         while let Some(word) = words.get(i) {
             let text = word.shown();
             if text.starts_with('-') || text == "(" || text == "!" {
                 break;
             }
-            paths.push(PathUse {
-                word: word.clone(),
-                write: false,
-            });
             i += 1;
-        }
-        // A glob that looks like a primary may become one (`-e*` is
-        // `-exec` once the disk has such a file): never resolved.
-        for word in &words {
-            if let Word::Glob(text) = word {
-                if text.starts_with('-') {
-                    paths.push(PathUse {
-                        word: word.clone(),
-                        write: false,
-                    });
-                }
-            }
         }
         let mut inner_commands = Vec::new();
         while i < words.len() {
@@ -1392,7 +1334,7 @@ impl<'s> Walk<'s> {
             }
             i += 1;
         }
-        self.push(words, paths, floors.clone(), false);
+        self.push(words, paths, floors.clone());
         for inner in inner_commands {
             if inner.is_empty() {
                 continue;
@@ -1481,51 +1423,37 @@ impl<'s> Walk<'s> {
             };
             self.generic("git", subject, paths, floors);
             self.cwd = saved;
+            if let Some(last) = self.out.subs.last_mut() {
+                last.argv = words;
+            }
             return;
         }
         self.generic("git", subject, paths, floors);
+        if let Some(last) = self.out.subs.last_mut() {
+            last.argv = words;
+        }
     }
 
     /// A command with no special reading: its paths collected.
     fn generic(&mut self, name: &str, words: Vec<Word>, paths: Vec<PathUse>, floors: Vec<Floor>) {
-        let sub = self.collect(name, words, paths, floors);
-        self.push(sub.words, sub.paths, sub.floors, sub.writes);
+        let mut sub = self.collect(name, words, paths, floors);
+        if self.cwd.is_none() && !sub.words.is_empty() {
+            sub.floors.push(Floor::new("unknown_folder", ""));
+        }
+        self.out.subs.push(sub);
     }
 
+    /// A command's words and the paths the shell itself gives it (its
+    /// redirections, a program named by its path). What its operands and
+    /// option values are is read in one place, `schema::read`.
     fn collect(
         &self,
-        name: &str,
+        _name: &str,
         mut words: Vec<Word>,
         mut paths: Vec<PathUse>,
         floors: Vec<Floor>,
     ) -> Sub {
-        let writes = WRITERS.contains(&name)
-            || (name == "git"
-                && words
-                    .get(1)
-                    .and_then(Word::lit)
-                    .is_none_or(|sub| !GIT_READING.contains(&sub)));
-        // `ln -s target link`: a relative target is read from the link's
-        // folder, whenever the link is used.
-        let link_folder = (name == "ln").then(|| {
-            let operands: Vec<&Word> = words
-                .iter()
-                .skip(1)
-                .filter(|word| !word.shown().starts_with('-'))
-                .collect();
-            match operands.as_slice() {
-                [_, link] => {
-                    let link = link.shown();
-                    if link.ends_with('/') {
-                        link.trim_end_matches('/').to_string()
-                    } else {
-                        link.rsplit_once('/')
-                            .map_or_else(|| ".".to_string(), |(dir, _)| dir.to_string())
-                    }
-                }
-                _ => ".".to_string(),
-            }
-        });
+        let argv = words.clone();
         // A program named by its path: `./build.sh`, `bin/x`, `/opt/y/z`.
         if let Some(raw) = words.first().and_then(Word::lit).map(str::to_string) {
             if raw.contains('/') && program_name(&raw) == raw {
@@ -1540,120 +1468,21 @@ impl<'s> Walk<'s> {
                 words[0] = Word::Lit(program_name(&raw).to_string());
             }
         }
-        if !NO_PATHS.contains(&name) {
-            let in_place_sed = matches!(name, "sed" | "gsed")
-                && words
-                    .iter()
-                    .filter_map(Word::lit)
-                    .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
-            let path_command = PATH_COMMANDS.contains(&name) || in_place_sed;
-            // `grep PATTERN file`, `sed SCRIPT file`, `jq FILTER file`: the
-            // first operand is a pattern, unless `-e` or `-f` gave it.
-            let pattern_given = words.iter().filter_map(Word::lit).any(|w| {
-                matches!(w, "-e" | "-f" | "--regexp" | "--expression" | "--file")
-                    || w.starts_with("--regexp=")
-                    || w.starts_with("--expression=")
-            });
-            let pattern_first = PATTERN_FIRST.contains(&name) && !pattern_given;
-            // `ln -s target link`: a relative target is read from the link's
-            // folder, when the link is used; creating it reads nothing.
-            let symbolic = name == "ln"
-                && words
-                    .iter()
-                    .filter_map(Word::lit)
-                    .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('s'));
-            let mut operands = 0usize;
-            let mut after_dashes = false;
-            for word in words.iter().skip(1) {
-                match word {
-                    Word::Lit(text) => {
-                        if !after_dashes && text == "--" {
-                            after_dashes = true;
-                            continue;
-                        }
-                        if !after_dashes && text.starts_with('-') && text.len() > 1 {
-                            if let Some((_, value)) = text.split_once('=') {
-                                if looks_like_path(value) {
-                                    paths.push(PathUse {
-                                        word: Word::Lit(value.to_string()),
-                                        write: writes,
-                                    });
-                                }
-                            }
-                            continue;
-                        }
-                        operands += 1;
-                        // `chmod 755 x`, `chown me x`: the first operand is
-                        // a mode or an owner. `dd if=x of=y`: the values.
-                        if operands == 1
-                            && (pattern_first || matches!(name, "chmod" | "chown" | "chgrp"))
-                        {
-                            continue;
-                        }
-                        if operands == 1
-                            && symbolic
-                            && !(text.starts_with('/') || text.starts_with('~'))
-                        {
-                            let folder = link_folder.clone().unwrap_or_else(|| ".".to_string());
-                            paths.push(PathUse {
-                                word: Word::Lit(format!("{folder}/{text}")),
-                                write: false,
-                            });
-                            continue;
-                        }
-                        if name == "dd" {
-                            if let Some((key, value)) = text.split_once('=') {
-                                if key == "if" || key == "of" {
-                                    paths.push(PathUse {
-                                        word: Word::Lit(value.to_string()),
-                                        write: key == "of",
-                                    });
-                                }
-                            }
-                            continue;
-                        }
-                        if path_command || looks_like_path(text) {
-                            paths.push(PathUse {
-                                word: word.clone(),
-                                write: writes,
-                            });
-                        }
-                    }
-                    Word::Glob(text) => {
-                        if !after_dashes && text.starts_with('-') {
-                            continue;
-                        }
-                        operands += 1;
-                        if operands == 1 && pattern_first {
-                            continue;
-                        }
-                        // A glob names paths no one resolved.
-                        paths.push(PathUse {
-                            word: word.clone(),
-                            write: writes,
-                        });
-                    }
-                    Word::Dyn(dynamic) => {
-                        operands += 1;
-                        if operands == 1 && pattern_first {
-                            continue;
-                        }
-                        if path_command || dynamic.slash || dynamic.anchor.is_some() {
-                            paths.push(PathUse {
-                                word: word.clone(),
-                                write: writes,
-                            });
-                        }
-                    }
-                }
-            }
-        }
         Sub {
+            argv,
             words,
             cwd: self.cwd.clone(),
             paths,
             floors,
-            writes,
+            binding: self.binding(),
+        }
+    }
+
+    /// The innermost loop over a glob, when there is one.
+    fn binding(&self) -> Option<(String, String)> {
+        match self.loops.last() {
+            Some((name, Word::Glob(glob))) => Some((name.clone(), glob.clone())),
+            _ => None,
         }
     }
 }

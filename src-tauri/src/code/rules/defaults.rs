@@ -157,6 +157,8 @@ pub const DEFAULTS: &[Default] = &[
     read("exit *", &["exit 1"], &[]),
     read("return *", &["return 0"], &[]),
     read("set *", &["set -euo pipefail"], &[]),
+    // The grammar lets through only the variables of the environment list.
+    read("export *", &["export CI=1"], &[]),
     read("unset *", &["unset X"], &[]),
     read("read *", &["read -r line"], &[]),
     // Version control, reading.

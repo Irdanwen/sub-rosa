@@ -80,8 +80,8 @@ export function useSessionApprovals({
       const gateway = await ensureHermesGateway(unrestricted);
       await gateway.request("approval.respond", {
         session_id: sessionId,
-        // A code rule's "always" is kept by the app as the card shows it;
-        // the runtime approves this request once.
+        // A code rule's "always" and "this session" are kept by the app as
+        // the card shows it; the runtime approves this request once.
         choice: runtimeChoice(sessionId, requestId, choice),
       });
       pushLiveEvent(liveEventKey, {

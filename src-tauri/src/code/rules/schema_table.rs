@@ -310,6 +310,9 @@ pub const READING: &[Schema] = &[
         mode: Mode::Text,
     },
     s("printf", "", "", &[], &["-v"]),
+    // `export NAME=value`: the grammar lets through only the names of the
+    // environment list; no option is read.
+    operands("export"),
     s(
         "cat",
         "AbeEnstTuvl",

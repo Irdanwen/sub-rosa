@@ -5,10 +5,12 @@
 //
 // "Always" on such a card keeps the rules the card proposes, as the person
 // edited them, in the person's settings (`code_rules_keep`, a file outside
-// the runtime's jail). The runtime itself is told "once": the next request a
-// kept rule covers is allowed by the rule, never by the runtime's memory of
-// an answer, so an edited rule means exactly what the person left on the
-// card.
+// the runtime's jail). "This session" keeps them, or the exact request when
+// the card proposes none, for the session that asked, in the app only. The
+// runtime itself is told "once" for both: the next request a kept rule
+// covers is allowed by the rule, never by the runtime's memory of an
+// answer, so an edited rule means exactly what the person left on the
+// card (ADR-0126, third addendum).
 
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";
@@ -30,6 +32,7 @@ type RuleCard = {
   subcommands?: unknown;
   proposals?: unknown;
   keepable?: unknown;
+  session?: unknown;
   sandboxed?: unknown;
   project_rules?: unknown;
   set_aside?: unknown;
@@ -100,6 +103,7 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("It defines a function, which no rule can check.");
     case "trap":
     case "builtin_change":
+    case "set_option":
       return t("It changes how the shell runs later commands.");
     case "computed_name":
       return t("The program it runs ({name}) is only known when the command runs.", {
@@ -123,6 +127,55 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("Its sed script can write files or run commands.");
     case "awk_exec":
       return t("Its awk program can write files or run commands.");
+    case "sed_script":
+      return t("Its sed script does more than replace, print or delete text.");
+    case "awk_program":
+      return t("Its awk program does more than read and print text.");
+    case "sed_in_place_ambiguous":
+    case "sed_in_place_apart":
+      return t("Its sed -i is read differently by the sed of macOS and the sed of Linux.");
+    case "windows_path":
+      return t("{path} is written the way Windows names files, which Sub Rosa does not read.", {
+        path: detail,
+      });
+    case "link_created":
+      return t(
+        "It creates a link to {target}, whose meaning depends on the folder the link sits in.",
+        { target: detail },
+      );
+    case "env_changed":
+      return t(
+        "The terminal's environment changed {name} since the run began, which can change what commands run.",
+        { name: detail },
+      );
+    case "nothing_judged":
+      return t("Sub Rosa found no command it could judge in this request.");
+    case "glob_too_many":
+      return t("{word} names more files than Sub Rosa reads.", { word: detail });
+    case "arithmetic":
+    case "subscript":
+    case "array":
+    case "double_bracket":
+      return t(
+        "It evaluates arithmetic or an index, which can run a command hidden in a variable.",
+      );
+    case "expansion_operator":
+      return t("It expands {word} with an operator, which Sub Rosa does not read.", {
+        word: detail,
+      });
+    case "declaration":
+      return t("It declares a variable with {name}, which no rule can check.", { name: detail });
+    case "export":
+    case "loop_variable":
+      return t("It sets {name}, which changes which programs run or what they load.", {
+        name: detail,
+      });
+    case "unset":
+      return t("It removes a variable, which can change what later commands run.");
+    case "case":
+      return t("It uses case, whose branches Sub Rosa does not read.");
+    case "heredoc_expansion":
+      return t("Its here-document expands text when the command runs.");
     case "tar_exec":
     case "rsync_exec":
       return t("It lets this program run another one.");
@@ -152,6 +205,14 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("It runs a command for each line it reads.");
     case "unknown_folder":
       return t("Sub Rosa cannot tell which folder it runs in.");
+    case "control_byte":
+    case "uncovered_byte":
+    case "unparsed_expansion":
+    case "ansi_c_escape":
+    case "pattern_syntax":
+    case "translated_string":
+    case "select":
+    case "grammar":
     case "unparsed":
       return t("Sub Rosa cannot read this command in full.");
     case "too_long":
@@ -197,6 +258,11 @@ export function ruleApprovalDescription(description: unknown): string | null {
       sentences.push(ruleReasonText(reason, text(sub.text)));
     }
   }
+  if (card.session === false) {
+    sentences.push(
+      t("Part of this request is known only when it runs, so this session will ask again."),
+    );
+  }
   if (typeof card.project_rules === "string") {
     sentences.push(t("This project's own rules file is not read until you trust the project."));
   }
@@ -219,7 +285,14 @@ export function ruleApprovalAllowsAlways(description: unknown): boolean {
   return card === null || keepable(card);
 }
 
-type Pending = { proposals: RuleProposal[]; sandboxed: boolean; keepable: boolean };
+type Pending = {
+  rule: string;
+  proposals: RuleProposal[];
+  sandboxed: boolean;
+  keepable: boolean;
+  /** Whether "this session" can hold this card's answer. */
+  session: boolean;
+};
 
 /** Rule approvals by session and request: what the card proposes, and the
  * person's edits. */
@@ -241,9 +314,11 @@ export function rememberRuleApproval(
   const card = parseCard(description);
   if (card === null) return;
   pending.set(pendingKey(sessionId, requestId), {
+    rule,
     proposals: proposalsOf(card),
     sandboxed: card.sandboxed !== false,
     keepable: keepable(card),
+    session: card.session === true,
   });
   if (pending.size > 256) {
     const first = pending.keys().next().value;
@@ -289,20 +364,21 @@ export function rulesToKeep(sessionId: string | undefined, requestId: string): R
   }));
 }
 
-/** What the runtime is told: "always" on a rule's card is "once" there,
- * since the app keeps the rule itself. */
+/** What the runtime is told: "always" and "this session" on a rule's card
+ * are "once" there, since the app keeps the answer itself. */
 export function runtimeChoice(
   sessionId: string | undefined,
   requestId: string,
   choice: string,
 ): string {
   const asked = pending.get(pendingKey(sessionId, requestId));
-  return asked && choice === "always" ? "once" : choice;
+  return asked && (choice === "always" || choice === "session") ? "once" : choice;
 }
 
 /** The person answered `choice`: an "always" on a rule's card keeps its
- * rules in the person's settings. A refusal is thrown, for the window to
- * say. */
+ * rules in the person's settings; "this session" keeps them (or the exact
+ * request) for the session, in the app. A refusal is thrown, for the
+ * window to say. */
 export async function keepRuleAnswer(
   sessionId: string | undefined,
   requestId: string,
@@ -314,6 +390,11 @@ export async function keepRuleAnswer(
   const rules = rulesToKeep(sessionId, requestId);
   pending.delete(key);
   edits.delete(key);
+  if (choice === "session") {
+    if (!asked.session) return;
+    await invoke("code_rules_keep", { rules: asked.keepable ? rules : [], ruleKey: asked.rule });
+    return;
+  }
   if (choice !== "always" || !asked.keepable) return;
   await invoke("code_rules_keep", { rules });
 }

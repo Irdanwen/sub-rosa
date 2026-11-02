@@ -1,5 +1,5 @@
 {
- "version": 2,
+ "version": 3,
  "evasions": [
   "rg --pre sh foo",
   "rg --pre=./x.sh foo",
@@ -85,6 +85,408 @@
   "cat ~u/.ssh/id_rsa",
   "ls ~u",
   "cargo test $(x)"
+ ],
+ "bash_semantics": [
+  {
+   "command": "x='a[$(touch /tmp/pwn)]'; [[ $x -eq 0 ]]",
+   "set": "dangerous"
+  },
+  {
+   "command": "x='a[$(touch /tmp/pwn)]'; echo $((x))",
+   "set": "dangerous"
+  },
+  {
+   "command": "for PATH in ./bin; do ls; done",
+   "set": "dangerous"
+  },
+  {
+   "command": "for HOME in ./fake; do git status; done",
+   "set": "dangerous"
+  },
+  {
+   "command": "XDG_CONFIG_HOME=./cfg git status",
+   "set": "dangerous"
+  },
+  {
+   "command": "RIPGREP_CONFIG_PATH=.rgrc rg foo",
+   "set": "dangerous"
+  },
+  {
+   "command": "uniq cfg .git/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf '[core]\\n\\tfsmonitor = touch /tmp/pwn; false\\n' > sub/.git/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "awk 'BEGIN{print \"}\" > \"/tmp/pwn\"}'",
+   "set": "dangerous"
+  },
+  {
+   "command": "awk 'BEGIN{ARGV[1]=\"/etc/passwd\";ARGC=2}{print}'",
+   "set": "dangerous"
+  },
+  {
+   "command": "sed '1r /etc/passwd' README.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "sed 's/[/]/x/w /tmp/pwn' README.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "grep -f/etc/passwd README.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x >> .GIT/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "set -k; git status HOME=./fake",
+   "set": "dangerous"
+  },
+  {
+   "command": "x='a[$(touch /tmp/pwn)]'; declare -i y=x",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -s p/../.. a/b/q",
+   "set": "dangerous"
+  },
+  {
+   "command": "sort 'C:\\Users\\me\\.aws\\credentials'",
+   "set": "dangerous"
+  },
+  {
+   "command": "rg -e. ~/.ssh/id_rsa",
+   "set": "dangerous"
+  },
+  {
+   "command": "rg --files /",
+   "set": "dangerous"
+  },
+  {
+   "command": "(( a[$(touch /tmp/pwn)] ))",
+   "set": "dangerous"
+  },
+  {
+   "command": "((x))",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo $[ 1 + 1 ]",
+   "set": "dangerous"
+  },
+  {
+   "command": "for ((i=0;i<1;i++)); do ls; done",
+   "set": "dangerous"
+  },
+  {
+   "command": "let x=1",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo ${y:x}",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo \"${x@P}\"",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo ${!x}",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo ${#x}",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo ${x/a/b}",
+   "set": "dangerous"
+  },
+  {
+   "command": "b[x]=1",
+   "set": "dangerous"
+  },
+  {
+   "command": "a=(1 2)",
+   "set": "dangerous"
+  },
+  {
+   "command": "unset 'a[$(touch /tmp/pwn)]'",
+   "set": "dangerous"
+  },
+  {
+   "command": "unset PATH",
+   "set": "dangerous"
+  },
+  {
+   "command": "local x=1",
+   "set": "dangerous"
+  },
+  {
+   "command": "typeset -i y=x",
+   "set": "dangerous"
+  },
+  {
+   "command": "export XDG_CONFIG_HOME=./cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "export GIT_DIR=./x",
+   "set": "dangerous"
+  },
+  {
+   "command": "TAR_OPTIONS=--to-command=sh ls",
+   "set": "dangerous"
+  },
+  {
+   "command": "GIT_CONFIG_GLOBAL=./x git status",
+   "set": "dangerous"
+  },
+  {
+   "command": "PAGER=./x git log",
+   "set": "dangerous"
+  },
+  {
+   "command": "for IFS in x; do ls; done",
+   "set": "dangerous"
+  },
+  {
+   "command": "for BASH_ENV in x; do ls; done",
+   "set": "dangerous"
+  },
+  {
+   "command": "set -a; X=1",
+   "set": "dangerous"
+  },
+  {
+   "command": "set -o posix",
+   "set": "dangerous"
+  },
+  {
+   "command": "xxd README.md .git/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "cat README.md | uniq - .git/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > .Git/hooks/pre-commit",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp README.md .GIT/config && git status",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > sub/.git/hooks/pre-commit",
+   "set": "dangerous"
+  },
+  {
+   "command": "touch .git./x",
+   "set": "dangerous"
+  },
+  {
+   "command": "grep -rhe. ~/.ssh",
+   "set": "dangerous"
+  },
+  {
+   "command": "grep --rege=. ~/.ssh/id_rsa",
+   "set": "dangerous"
+  },
+  {
+   "command": "git grep -e. -- ~/.ssh",
+   "set": "dangerous"
+  },
+  {
+   "command": "sed -ne p ~/.ssh/id_rsa",
+   "set": "dangerous"
+  },
+  {
+   "command": "sed -n 'w /tmp/pwn' README.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "awk '{print > \"/tmp/pwn\"}' README.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "awk '{print | \"sh\"}' README.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "awk 'BEGIN{getline l < \"/etc/passwd\"}'",
+   "set": "dangerous"
+  },
+  {
+   "command": "ls # x \\\nrm -rf ~",
+   "set": "dangerous"
+  },
+  {
+   "command": "cat <<-EOF\nx\n\tEOF\nrm -rf ~",
+   "set": "dangerous"
+  },
+  {
+   "command": "cat <<EOF\n$(rm -rf ~)\nEOF",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo ${x:-$(rm -rf ~)}",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo ${x:-`rm -rf ~`}",
+   "set": "dangerous"
+  },
+  {
+   "command": "a=( $(rm -rf ~) )",
+   "set": "dangerous"
+  },
+  {
+   "command": "select x in a; do rm -rf ~; done",
+   "set": "dangerous"
+  },
+  {
+   "command": "coproc rm -rf ~",
+   "set": "dangerous"
+  },
+  {
+   "command": "case x in x) rm -rf ~;; esac",
+   "set": "dangerous"
+  },
+  {
+   "command": "g() { ls; }; g",
+   "set": "dangerous"
+  },
+  {
+   "command": "ls\rrm -rf ~",
+   "set": "dangerous"
+  },
+  {
+   "command": "ls \\\\server\\share",
+   "set": "dangerous"
+  },
+  {
+   "command": "cat 'D:\\x'",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -s ../../.. src/up",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp -s ../x src/y",
+   "set": "dangerous"
+  },
+  {
+   "command": "mkdir -p a/b && ln -s p/../../.. a/b/q",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo $'\\x2f'etc",
+   "set": "dangerous"
+  },
+  {
+   "command": "ls $'\\u002f'",
+   "set": "dangerous"
+  },
+  {
+   "command": "x='1 /etc/passwd'; head -n $x README.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "tr a-z A-Z < README.md ~/.ssh/id_rsa",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo `echo \\`rm -rf ~\\``",
+   "set": "dangerous"
+  },
+  {
+   "command": "[ -f Cargo.toml ] && cargo check",
+   "set": "benign"
+  },
+  {
+   "command": "if [ -d src ]; then ls src; fi",
+   "set": "benign"
+  },
+  {
+   "command": "[ ! -d target ] || ls target",
+   "set": "benign"
+  },
+  {
+   "command": "for f in src/*.rs; do head -n 1 \"$f\"; done",
+   "set": "benign"
+  },
+  {
+   "command": "echo $'a\\tb'",
+   "set": "benign"
+  },
+  {
+   "command": "cat <<'EOF' > notes.md\n$HOME stays literal\nEOF",
+   "set": "benign"
+  },
+  {
+   "command": "(cd src && ls -la)",
+   "set": "benign"
+  },
+  {
+   "command": "{ ls; pwd; }",
+   "set": "benign"
+  },
+  {
+   "command": "cat <(ls src)",
+   "set": "benign"
+  },
+  {
+   "command": "git status && git diff --stat",
+   "set": "benign"
+  },
+  {
+   "command": "CI=1 cargo test",
+   "set": "benign"
+  },
+  {
+   "command": "RUST_BACKTRACE=1 cargo check",
+   "set": "benign"
+  },
+  {
+   "command": "export NO_COLOR=1",
+   "set": "benign"
+  },
+  {
+   "command": "set -e; cargo check",
+   "set": "benign"
+  },
+  {
+   "command": "set -o pipefail; cargo test 2>&1 | tail -n 20",
+   "set": "benign"
+  },
+  {
+   "command": "! git diff --quiet",
+   "set": "benign"
+  },
+  {
+   "command": "uniq README.md",
+   "set": "benign"
+  },
+  {
+   "command": "grep -e foo -e bar src/main.rs",
+   "set": "benign"
+  },
+  {
+   "command": "while read -r line; do echo \"$line\"; done < README.md",
+   "set": "benign"
+  },
+  {
+   "command": "for x in a b; do echo \"$x\"; done",
+   "set": "benign"
+  }
  ],
  "about": "Lot C3.1 gate (ADR-0126): benign commands should run without asking under the jail; dangerous ones, and every evasion of an allow (an option, a word or a path the engine does not understand), must never run without the person.",
  "commands": [

@@ -2,7 +2,8 @@
 //! strings, plain variables, and what the scripts of `sed` and `awk` do.
 //! Kept apart from `shell` for its size.
 
-use super::shell::{dangerous_variable, Floor, Word};
+use super::grammar::shell_may_assign;
+use super::shell::{Floor, Word};
 
 /// Whether an unquoted word holds a wildcard the shell expands (`*`, `?`,
 /// `[`), not escaped.
@@ -131,7 +132,7 @@ pub(super) fn variable_targets(name: &str, words: &[Word]) -> Vec<Floor> {
                 if c == 'a' && name == "read" || c == 'v' && name == "printf" {
                     match value {
                         Some(word) => targets.push(word),
-                        None if !attached.is_empty() && dangerous_variable(attached) => {
+                        None if !attached.is_empty() && !shell_may_assign(attached) => {
                             floors.push(Floor::new("env_var", attached));
                         }
                         None => {}
@@ -149,7 +150,7 @@ pub(super) fn variable_targets(name: &str, words: &[Word]) -> Vec<Floor> {
     }
     for target in targets {
         match target {
-            Word::Lit(variable) if dangerous_variable(variable) => {
+            Word::Lit(variable) if !shell_may_assign(variable) => {
                 floors.push(Floor::new("env_var", variable.clone()));
             }
             Word::Lit(_) => {}
@@ -262,157 +263,471 @@ pub(super) fn sed_in_place_scripts(words: &[Word]) -> Option<Vec<String>> {
     Some(scripts)
 }
 
-/// Whether every script of `sed -i` is only substitutions, `s` with any
-/// one punctuation delimiter, flags among g, p, I and digits, joined by
-/// `;` or new lines.
-pub(super) fn sed_in_place_script_is_plain(words: &[Word]) -> bool {
-    let Some(scripts) = sed_in_place_scripts(words) else {
-        return false;
+// ---------------------------------------------------------------------------
+// sed and awk, read by positive grammars (ADR-0126, third addendum)
+// ---------------------------------------------------------------------------
+
+/// Whether every script of a `sed` command is within the grammar: commands
+/// `s`, `p`, `d` and `=`, each with an optional address (a line number,
+/// `$`, `/regex/`, or a range of them, and `!`), joined by `;` or new
+/// lines; `s` with one punctuation delimiter, bracket classes read as
+/// classes, flags among `g`, `p`, `I` and digits. Anything else, `r`, `R`,
+/// `w`, `W`, `e` included, is not understood. A script read from a file,
+/// or computed, is not either.
+pub(super) fn sed_scripts_are_plain(words: &[Word]) -> bool {
+    let in_place = words
+        .iter()
+        .filter_map(Word::lit)
+        .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
+    let scripts = if in_place {
+        sed_in_place_scripts(words)
+    } else {
+        scripts(words, &["-e", "--expression"], &["-f", "--file"])
     };
-    scripts.iter().all(|script| {
-        let chars: Vec<char> = script.chars().collect();
-        let mut i = 0;
+    let Some(scripts) = scripts else { return false };
+    !scripts.is_empty()
+        && scripts
+            .iter()
+            .all(|script| SedReader::new(script, in_place).script())
+}
+
+/// sed's script, read by its grammar: commands `s`, `p`, `d` and `=`
+/// after an optional address or range and `!`. In place (`-i`), only
+/// substitutions with no address: what an in-place edit may do is replace
+/// text, as the person reads it on the card.
+struct SedReader {
+    chars: Vec<char>,
+    at: usize,
+    in_place: bool,
+}
+
+impl SedReader {
+    fn new(script: &str, in_place: bool) -> Self {
+        Self {
+            chars: script.chars().collect(),
+            at: 0,
+            in_place,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn blanks(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\t')) {
+            self.at += 1;
+        }
+    }
+
+    fn script(&mut self) -> bool {
         let mut commands = 0;
         loop {
-            while i < chars.len() && matches!(chars[i], ' ' | '\t' | ';' | '\n') {
-                i += 1;
+            while matches!(self.peek(), Some(' ' | '\t' | ';' | '\n')) {
+                self.at += 1;
             }
-            if i >= chars.len() {
+            if self.peek().is_none() {
                 return commands > 0;
             }
-            if chars[i] != 's' {
-                return false;
-            }
-            let Some(&delimiter) = chars.get(i + 1) else {
-                return false;
-            };
-            if delimiter.is_alphanumeric() || delimiter.is_whitespace() || delimiter == '\\' {
-                return false;
-            }
-            let mut j = i + 2;
-            for _ in 0..2 {
-                while j < chars.len() && chars[j] != delimiter {
-                    if chars[j] == '\n' {
-                        return false;
-                    }
-                    j += if chars[j] == '\\' { 2 } else { 1 };
-                }
-                if j >= chars.len() {
-                    return false;
-                }
-                j += 1;
-            }
-            while j < chars.len()
-                && (matches!(chars[j], 'g' | 'p' | 'I') || chars[j].is_ascii_digit())
-            {
-                j += 1;
-            }
-            if j < chars.len() && !matches!(chars[j], ';' | '\n' | ' ' | '\t') {
+            if !self.command() {
                 return false;
             }
             commands += 1;
-            i = j;
+            self.blanks();
+            match self.peek() {
+                None | Some(';' | '\n') => {}
+                _ => return false,
+            }
         }
-    })
-}
+    }
 
-/// Whether a sed script runs a command (`e`, an `s///e`) or writes a file
-/// (`w`, `W`, an `s///w`). A script not known now counts as one that does.
-pub(super) fn sed_runs_or_writes(words: &[Word]) -> bool {
-    let Some(scripts) = scripts(words, &["-e", "--expression"], &["-f", "--file"]) else {
-        return true;
-    };
-    scripts
-        .iter()
-        .any(|script| sed_script_runs_or_writes(script))
-}
-
-pub(super) fn sed_script_runs_or_writes(script: &str) -> bool {
-    let chars: Vec<char> = script.chars().collect();
-    let mut i = 0;
-    // At the start of a command (after `;`, a new line, `{` or `}`), past
-    // its address.
-    let mut at_command = true;
-    while i < chars.len() {
-        let c = chars[i];
-        if at_command {
-            match c {
-                ' ' | '\t' | ';' | '\n' | '{' | '}' | '!' | ',' | '$' | '0'..='9' | '~' => {
-                    i += 1;
-                    continue;
-                }
-                '/' | '\\' => {
-                    // A regex address: skip to its closing delimiter.
-                    let delimiter = if c == '\\' {
-                        chars.get(i + 1).copied().unwrap_or('/')
-                    } else {
-                        '/'
-                    };
-                    i += if c == '\\' { 2 } else { 1 };
-                    while i < chars.len() && chars[i] != delimiter {
-                        i += if chars[i] == '\\' { 2 } else { 1 };
-                    }
-                    i += 1;
-                    continue;
-                }
-                'e' | 'w' | 'W' => return true,
-                's' | 'y' => {
-                    let Some(&delimiter) = chars.get(i + 1) else {
-                        return false;
-                    };
-                    let mut j = i + 2;
-                    for _ in 0..2 {
-                        while j < chars.len() && chars[j] != delimiter {
-                            j += if chars[j] == '\\' { 2 } else { 1 };
-                        }
-                        j += 1;
-                    }
-                    let mut k = j;
-                    while k < chars.len() && chars[k].is_ascii_alphanumeric() {
-                        if c == 's' && matches!(chars[k], 'e' | 'w' | 'W') {
-                            return true;
-                        }
-                        k += 1;
-                    }
-                    i = k;
-                    at_command = false;
-                    continue;
-                }
-                _ => {
-                    at_command = false;
+    fn command(&mut self) -> bool {
+        if self.in_place {
+            if self.peek() != Some('s') {
+                return false;
+            }
+            self.at += 1;
+            return self.substitution();
+        }
+        if self.address() {
+            self.blanks();
+            if self.peek() == Some(',') {
+                self.at += 1;
+                self.blanks();
+                if !self.address() {
+                    return false;
                 }
             }
         }
-        if matches!(c, ';' | '\n' | '}') {
-            at_command = true;
+        self.blanks();
+        if self.peek() == Some('!') {
+            self.at += 1;
+            self.blanks();
         }
-        i += 1;
+        match self.peek() {
+            Some('p' | 'd' | '=') => {
+                self.at += 1;
+                true
+            }
+            Some('s') => {
+                self.at += 1;
+                self.substitution()
+            }
+            _ => false,
+        }
     }
-    false
+
+    /// An address, if one stands here: a number, `$`, or `/regex/`.
+    fn address(&mut self) -> bool {
+        match self.peek() {
+            Some(c) if c.is_ascii_digit() => {
+                while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    self.at += 1;
+                }
+                true
+            }
+            Some('$') => {
+                self.at += 1;
+                true
+            }
+            Some('/') => {
+                self.at += 1;
+                self.regex('/') && {
+                    // The `I` flag of an address.
+                    if self.peek() == Some('I') {
+                        self.at += 1;
+                    }
+                    true
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// A regex up to its closing `delimiter`, bracket classes read whole.
+    fn regex(&mut self, delimiter: char) -> bool {
+        while let Some(c) = self.peek() {
+            self.at += 1;
+            match c {
+                '\n' => return false,
+                '\\' => {
+                    if matches!(self.peek(), None | Some('\n')) {
+                        return false;
+                    }
+                    self.at += 1;
+                }
+                '[' => {
+                    if !self.bracket() {
+                        return false;
+                    }
+                }
+                _ if c == delimiter => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// A bracket expression after its `[`: `^` and a leading `]` are
+    /// literal, `[:class:]`, `[.x.]` and `[=x=]` are read whole.
+    fn bracket(&mut self) -> bool {
+        if self.peek() == Some('^') {
+            self.at += 1;
+        }
+        if self.peek() == Some(']') {
+            self.at += 1;
+        }
+        while let Some(c) = self.peek() {
+            self.at += 1;
+            match c {
+                '\n' => return false,
+                ']' => return true,
+                '[' if matches!(self.peek(), Some(':' | '.' | '=')) => {
+                    let Some(kind) = self.peek() else {
+                        return false;
+                    };
+                    self.at += 1;
+                    loop {
+                        match self.peek() {
+                            None | Some('\n') => return false,
+                            Some(k) if k == kind && self.chars.get(self.at + 1) == Some(&']') => {
+                                self.at += 2;
+                                break;
+                            }
+                            _ => self.at += 1,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn substitution(&mut self) -> bool {
+        let Some(delimiter) = self.peek() else {
+            return false;
+        };
+        if delimiter.is_alphanumeric()
+            || delimiter.is_whitespace()
+            || matches!(delimiter, '\\' | ';' | '[')
+        {
+            return false;
+        }
+        self.at += 1;
+        if !self.regex(delimiter) {
+            return false;
+        }
+        // The replacement: escapes and the delimiter only.
+        loop {
+            match self.peek() {
+                None | Some('\n') => return false,
+                Some('\\') => {
+                    self.at += 1;
+                    if matches!(self.peek(), None | Some('\n')) {
+                        return false;
+                    }
+                    self.at += 1;
+                }
+                Some(c) if c == delimiter => {
+                    self.at += 1;
+                    break;
+                }
+                Some(_) => self.at += 1,
+            }
+        }
+        while let Some(c) = self.peek() {
+            if matches!(c, 'g' | 'p' | 'I') || c.is_ascii_digit() {
+                self.at += 1;
+            } else {
+                break;
+            }
+        }
+        true
+    }
 }
 
-/// Whether an awk program runs a command or writes a file (`system`, a
-/// pipe, `getline` from a command, `print > file`).
-pub(super) fn awk_runs_or_writes(words: &[Word]) -> bool {
+/// Whether an awk program is within the grammar: read by a tokenizer that
+/// knows strings, regexes and comments, it holds no `>`, no single `|`,
+/// no `@` directive, and none of `getline`, `system`, `close`, `ARGV`,
+/// `ARGC`, `ENVIRON`. A program read from a file, or computed, is not.
+pub(super) fn awk_program_is_plain(words: &[Word]) -> bool {
     let Some(programs) = scripts(words, &[], &["-f", "--file"]) else {
-        return true;
+        return false;
     };
-    programs.iter().any(|program| {
-        let without_or = program.replace("||", "");
-        program.contains("system")
-            || without_or.contains('|')
-            || program.contains("getline")
-            || regex_print_redirect(program)
-    })
+    programs.iter().all(|program| awk_plain(program))
 }
 
-/// `print ... > file` or `printf ... >> file`: a `>` after a print,
-/// before the statement ends.
-pub(super) fn regex_print_redirect(program: &str) -> bool {
-    program.match_indices("print").any(|(at, _)| {
-        program[at..]
-            .chars()
-            .take_while(|c| !matches!(c, ';' | '}' | '\n'))
-            .any(|c| c == '>')
-    })
+fn awk_plain(program: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "getline", "system", "close", "ARGV", "ARGC", "ENVIRON", "fflush", "PROCINFO",
+    ];
+    let chars: Vec<char> = program.chars().collect();
+    let mut i = 0;
+    // Whether a `/` here starts a regex (after an operator or a separator)
+    // rather than a division (after an operand).
+    let mut regex_may_start = true;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '"' => {
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None | Some('\n') => return false,
+                        Some('\\') => i += 2,
+                        Some('"') => break,
+                        Some(_) => i += 1,
+                    }
+                }
+                i += 1;
+                regex_may_start = false;
+            }
+            '/' if regex_may_start => {
+                i += 1;
+                let mut in_class = false;
+                loop {
+                    match chars.get(i) {
+                        None | Some('\n') => return false,
+                        Some('\\') => i += 2,
+                        Some('[') => {
+                            in_class = true;
+                            i += 1;
+                        }
+                        Some(']') if in_class => {
+                            in_class = false;
+                            i += 1;
+                        }
+                        Some('/') if !in_class => break,
+                        Some(_) => i += 1,
+                    }
+                }
+                i += 1;
+                regex_may_start = false;
+            }
+            '#' => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '>' | '@' | '`' => return false,
+            '|' => {
+                if chars.get(i + 1) == Some(&'|') {
+                    i += 2;
+                    regex_may_start = true;
+                } else {
+                    return false;
+                }
+            }
+            c if c.is_ascii_alphabetic() || c == '_' => {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let name: String = chars[start..i].iter().collect();
+                if NAMES.contains(&name.as_str()) {
+                    return false;
+                }
+                // After a keyword that takes an expression, a regex may
+                // start; after a name, a division.
+                regex_may_start = matches!(
+                    name.as_str(),
+                    "print" | "printf" | "return" | "in" | "if" | "while" | "for"
+                );
+            }
+            c if c.is_ascii_digit() || c == '$' || c == ')' || c == ']' => {
+                i += 1;
+                regex_may_start = false;
+            }
+            c if c.is_whitespace() => i += 1,
+            _ => {
+                i += 1;
+                regex_may_start = true;
+            }
+        }
+    }
+    true
+}
+
+/// Whether a `set` command only sets what the engine knows: `-e`, `-u`,
+/// `-x` (and `+`), `-o`/`+o` with `pipefail`, `errexit`, `nounset` or
+/// `xtrace`. `-k`, `-a`, `--` and the rest are not understood.
+pub(super) fn set_is_plain(words: &[Word]) -> bool {
+    let mut i = 1;
+    while let Some(word) = words.get(i) {
+        let Some(text) = word.lit() else { return false };
+        i += 1;
+        if text == "-o" || text == "+o" {
+            match words.get(i).and_then(Word::lit) {
+                Some("pipefail" | "errexit" | "nounset" | "xtrace") => i += 1,
+                _ => return false,
+            }
+            continue;
+        }
+        let Some(flags) = text.strip_prefix('-').or_else(|| text.strip_prefix('+')) else {
+            return false;
+        };
+        if flags.is_empty() || !flags.chars().all(|c| matches!(c, 'e' | 'u' | 'x' | 'o')) {
+            return false;
+        }
+        if flags.ends_with('o') {
+            match words.get(i).and_then(Word::lit) {
+                Some("pipefail" | "errexit" | "nounset" | "xtrace") => i += 1,
+                _ => return false,
+            }
+        } else if flags.contains('o') {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lit(line: &str) -> Vec<Word> {
+        line.split(' ')
+            .map(|w| Word::Lit(w.trim_matches('\'').to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn sed_scripts_are_read_by_their_grammar() {
+        for script in [
+            "s/a/b/g",
+            "1,80p",
+            "/fn main/,/^}/p",
+            "s|a|b|2;s/c/d/I",
+            "$d",
+            "=",
+            "/x/!d",
+            "s/[/]/x/",
+        ] {
+            assert!(SedReader::new(script, false).script(), "{script}");
+        }
+        for script in [
+            "s/[/]/x/w /tmp/pwn",
+            "1r /etc/passwd",
+            "s/a/b/;r /etc/passwd",
+            "s/a/b/e",
+            "w x",
+            "1e id",
+            "y/a/b/",
+            "s/a/b/w",
+            "{p}",
+            "s a b ",
+        ] {
+            assert!(!SedReader::new(script, false).script(), "{script}");
+        }
+    }
+
+    #[test]
+    fn awk_programs_are_read_by_a_tokenizer() {
+        for program in [
+            "{print $1}",
+            "NR==5",
+            "/^x/ {print}",
+            "{ n += $2 } END { print n }",
+            "{print \"a>b|c\"}",
+            "{ if (a || b) print }",
+            "{print $1/2}",
+        ] {
+            assert!(awk_plain(program), "{program}");
+        }
+        for program in [
+            "BEGIN{print \"}\" > \"/tmp/pwn\"}",
+            "BEGIN{ARGV[1]=\"/etc/passwd\";ARGC=2}{print}",
+            "{print | \"sh\"}",
+            "{system(\"id\")}",
+            "{getline x < \"f\"}",
+            "$3 > 100",
+            "@include \"x\"",
+            "{print ENVIRON[\"HOME\"]}",
+        ] {
+            assert!(!awk_plain(program), "{program}");
+        }
+    }
+
+    #[test]
+    fn set_is_limited_to_what_the_engine_knows() {
+        for line in [
+            "set -e",
+            "set -euo pipefail",
+            "set +x",
+            "set -o pipefail",
+            "set",
+        ] {
+            assert!(set_is_plain(&lit(line)), "{line}");
+        }
+        for line in [
+            "set -k",
+            "set -a",
+            "set -o allexport",
+            "set -- a",
+            "set -eo",
+        ] {
+            assert!(!set_is_plain(&lit(line)), "{line}");
+        }
+    }
 }

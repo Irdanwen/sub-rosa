@@ -45,6 +45,7 @@ const asked = {
     { tool: "external_directory", pattern: "~/*", subject: "~" },
   ],
   keepable: true,
+  session: true,
   sandboxed: false,
   project_rules: ".subrosa/rules.json",
 };
@@ -100,7 +101,10 @@ describe("a code rule's approval", () => {
     expect(input.value).toBe("git checkout *");
     fireEvent.change(input, { target: { value: "git checkout -b *" } });
     expect(runtimeChoice("rt", "req-1", "always")).toBe("once");
-    expect(runtimeChoice("rt", "req-1", "session")).toBe("session");
+    // "This session" is kept by the app too: the runtime never remembers a
+    // rule's answer by its text.
+    expect(runtimeChoice("rt", "req-1", "session")).toBe("once");
+    expect(runtimeChoice("rt", "req-1", "deny")).toBe("deny");
     await keepRuleAnswer("rt", "req-1", "always");
     expect(invoke).toHaveBeenCalledWith("code_rules_keep", {
       rules: [
@@ -108,10 +112,30 @@ describe("a code rule's approval", () => {
         { tool: "external_directory", pattern: "~/*", subject: "~" },
       ],
     });
-    // Answered: nothing more is kept, and other choices keep nothing.
+    // "This session" keeps the rules as edited, for the session the card's
+    // key names.
     rememberRuleApproval("rt", "req-2", KEY, RULE_APPROVAL_CODE + JSON.stringify(asked));
     invoke.mockReset();
     await keepRuleAnswer("rt", "req-2", "session");
+    expect(invoke).toHaveBeenCalledWith("code_rules_keep", {
+      rules: [
+        { tool: "terminal", pattern: "git checkout *", subject: "git checkout -b x" },
+        { tool: "external_directory", pattern: "~/*", subject: "~" },
+      ],
+      ruleKey: KEY,
+    });
+    // A card whose request has a computed word holds nothing for the
+    // session, and says so.
+    const computed = { ...asked, proposals: [], keepable: false, session: false };
+    expect(ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(computed))).toContain(
+      "this session will ask again",
+    );
+    rememberRuleApproval("rt", "req-3", KEY, RULE_APPROVAL_CODE + JSON.stringify(computed));
+    invoke.mockReset();
+    await keepRuleAnswer("rt", "req-3", "session");
+    expect(invoke).not.toHaveBeenCalled();
+    // Once answered, nothing more is kept.
+    await keepRuleAnswer("rt", "req-2", "once");
     expect(invoke).not.toHaveBeenCalled();
   });
 

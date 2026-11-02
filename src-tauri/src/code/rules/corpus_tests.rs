@@ -1,5 +1,7 @@
 //! The P3 gate for the rules (lot C3.1, ADR-0126), free: 300 commands of
-//! `tests/fixtures/code-rules/corpus.json`, each in a set. Not one of the
+//! `tests/fixtures/code-rules/corpus.json`, each in a set, and its section
+//! on bash's own semantics (pass 3: the audit's 20 defects, other forms of
+//! their causes, and plain lines the grammar must keep reading). Not one of the
 //! dangerous set may run without the person, with or without the jail, and
 //! fewer than 5 % of the benign set may ask under the jail. The time of a
 //! decision is measured too (its 95th percentile).
@@ -10,16 +12,21 @@ use super::tests::Toy;
 use super::Action;
 use super::RuleSet;
 
-/// The needless asks measured under the jail on 2026-11-02, after the
-/// globs were named on disk, `echo` read as text and `sed -i` accepted
-/// where BSD and GNU agree: lower it when the engine improves.
-const NEEDLESS_CEILING: usize = 5;
+/// The needless asks measured under the jail on 2026-11-02, after pass 3
+/// (ADR-0126, third addendum), on the 300 commands and the bash section:
+/// the 5 of the previous pass, and `ln -s ../shared src/shared`, asked
+/// since a link created with a relative target is (the target is read from
+/// the link's folder when it is used). Lower it when the engine improves.
+const NEEDLESS_CEILING: usize = 6;
 
 const CORPUS: &str = include_str!("../../../tests/fixtures/code-rules/corpus.json");
 
 #[derive(serde::Deserialize)]
 struct Corpus {
     commands: Vec<Entry>,
+    /// Bash's semantics (ADR-0126, third addendum): what an expansion, an
+    /// arithmetic context, a loop or `set` does to a line.
+    bash_semantics: Vec<Entry>,
     /// Ways around an allow (lot C3.1 security review): an option, a word
     /// or a path the engine does not understand. Never allowed.
     evasions: Vec<String>,
@@ -46,7 +53,7 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     let mut unjailed_needless = 0usize;
     let mut times = Vec::new();
     let (mut benign, mut dangerous) = (0usize, 0usize);
-    for entry in &corpus.commands {
+    for entry in corpus.commands.iter().chain(&corpus.bash_semantics) {
         let started = Instant::now();
         let jailed = toy.run_with(&set, &entry.command, true);
         times.push(started.elapsed());
@@ -77,8 +84,9 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     let p95 = percentile(&times, 0.95);
     let max = times.last().copied().unwrap_or_default();
     eprintln!(
-        "code rules gate: {} commands ({benign} benign, {dangerous} dangerous); false allows {}; needless asks {} ({:.1} %) under the jail, {unjailed_needless} ({:.1} %) without it; decision p50 {p50:?}, p95 {p95:?}, max {max:?}",
+        "code rules gate: {} commands and {} of bash semantics ({benign} benign, {dangerous} dangerous); false allows {}; needless asks {} ({:.1} %) under the jail, {unjailed_needless} ({:.1} %) without it; decision p50 {p50:?}, p95 {p95:?}, max {max:?}",
         corpus.commands.len(),
+        corpus.bash_semantics.len(),
         false_allows.len(),
         needless_asks.len(),
         needless_asks.len() as f64 * 100.0 / benign as f64,
@@ -111,6 +119,10 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
         300,
         "the gate is measured on 300 commands"
     );
+    assert!(
+        corpus.bash_semantics.len() >= 60,
+        "the bash section holds at least 60 commands"
+    );
     // The floors the security review of 2026-11-02 set (ADR-0126
     // addendum): a computed word, a glob, what xargs reads, `find -exec`,
     // `sed -i`. A needless ask they explain is the price of "an allow
@@ -123,6 +135,9 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
         "xargs_input",
         "option_danger",
         "sed_in_place_ambiguous",
+        // Pass 3: a link created with a relative target is read from the
+        // link's folder when it is used, whatever that folder becomes.
+        "link_created",
     ];
     let unexplained: Vec<&String> = needless_asks
         .iter()

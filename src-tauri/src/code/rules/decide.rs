@@ -31,6 +31,10 @@ pub struct Context {
     /// Whether `sed` is `/usr/bin/sed` in the run's `PATH` (BSD's, which
     /// reads a separate `-i`'s next word as its suffix).
     pub sed_bsd: bool,
+    /// The variables out of the engine's list that the terminal's own
+    /// environment changed since its first snapshot: every command it then
+    /// runs may resolve or behave otherwise, so a command line is asked.
+    pub env_changed: Vec<String>,
 }
 
 /// What is asked about.
@@ -103,6 +107,11 @@ pub struct Decision {
     pub rule_key: String,
     /// For a refusal: what the agent is told.
     pub message: Option<String>,
+    /// Whether "this session" may hold the request itself (its exact key):
+    /// only when every word of it is known now. A word computed when the
+    /// command runs (`$x`, `$(…)`, a glob) can name something else next
+    /// time under the same text.
+    pub exact_reusable: bool,
 }
 
 impl Decision {
@@ -258,13 +267,34 @@ fn folder_pattern(shown: &str, real: &Path) -> String {
 }
 
 /// Judges the path `raw` names from `cwd` (`None`: not known).
+/// How a command uses a path it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Read,
+    /// Written, or written into.
+    Write,
+    /// Its entry itself changed (removed, moved, its mode), or a use no
+    /// one knows: the strictest.
+    Entry,
+}
+
+impl Use {
+    fn of(write: bool) -> Self {
+        if write {
+            Self::Write
+        } else {
+            Self::Read
+        }
+    }
+}
+
 fn judge_path(
     verdict: &mut Verdict,
     set: &RuleSet,
     ctx: &Context,
     raw: &str,
     cwd: Option<&Path>,
-    write: bool,
+    use_: Use,
 ) {
     let resolvable = raw.starts_with('/') || raw.starts_with('~');
     let Some(cwd) = cwd.or(resolvable.then_some(ctx.home.as_path())) else {
@@ -273,8 +303,16 @@ fn judge_path(
     };
     match place(raw, cwd, &ctx.home, ctx.root.as_deref()) {
         Place::Inside | Place::Device => {}
+        Place::Unresolved => verdict.floor("unresolved_path", raw),
         Place::Protected => {
-            if write {
+            // Any `.git` is protected from a write; the project folder
+            // itself only from a change of its entry (writing into it is
+            // what every edit does).
+            let root_itself = ctx
+                .root
+                .as_deref()
+                .is_some_and(|root| super::paths::resolve(raw, cwd, &ctx.home) == root);
+            if use_ == Use::Entry || (use_ == Use::Write && !root_itself) {
                 verdict.floor("protected_path", raw);
             }
         }
@@ -302,7 +340,8 @@ fn expand_globs(sub: &Sub, ctx: &Context) -> (Sub, Vec<(&'static str, String)>) 
         return (sub.clone(), floors);
     }
     let mut words = Vec::with_capacity(sub.words.len());
-    let mut named: Vec<(String, Option<Vec<String>>)> = Vec::new();
+    // What each glob became, so the words bash runs read the same.
+    let mut named: Vec<(String, Vec<String>)> = Vec::new();
     let mut after_dashes = false;
     for (at, word) in sub.words.iter().enumerate() {
         match word {
@@ -319,11 +358,11 @@ fn expand_globs(sub: &Sub, ctx: &Context) -> (Sub, Vec<(&'static str, String)>) 
                 match super::paths::expand(text, cwd, &ctx.home) {
                     super::paths::Expansion::Literal => {
                         words.push(Word::Lit(text.clone()));
-                        named.push((text.clone(), None));
+                        named.push((text.clone(), vec![text.clone()]));
                     }
                     super::paths::Expansion::Matches(found) => {
                         words.extend(found.iter().cloned().map(Word::Lit));
-                        named.push((text.clone(), Some(found)));
+                        named.push((text.clone(), found));
                     }
                     super::paths::Expansion::TooMany => {
                         floors.push(("glob_too_many", text.clone()));
@@ -335,49 +374,94 @@ fn expand_globs(sub: &Sub, ctx: &Context) -> (Sub, Vec<(&'static str, String)>) 
             _ => words.push(word.clone()),
         }
     }
-    let mut paths = Vec::with_capacity(sub.paths.len());
-    for path in &sub.paths {
-        match &path.word {
+    let argv = sub
+        .argv
+        .iter()
+        .flat_map(|word| match word {
             Word::Glob(text) => match named.iter().find(|(glob, _)| glob == text) {
-                Some((_, None)) => paths.push(shell::PathUse {
-                    word: Word::Lit(text.clone()),
-                    write: path.write,
-                }),
-                Some((_, Some(_))) => {}
-                None => paths.push(path.clone()),
+                Some((_, found)) => found.iter().cloned().map(Word::Lit).collect(),
+                None => vec![word.clone()],
             },
-            _ => paths.push(path.clone()),
-        }
-    }
-    // Every file a glob named is a path, whatever the command: a link
-    // among them that leaves the project is asked about, by name.
-    for (glob, found) in &named {
-        for found in found.iter().flatten() {
-            let option_value = glob.starts_with('-');
-            let path = if option_value {
-                found
-                    .split_once('=')
-                    .map(|(_, value)| value.to_string())
-                    .unwrap_or_default()
-            } else {
-                found.clone()
-            };
-            if !path.is_empty() {
-                paths.push(shell::PathUse {
-                    word: Word::Lit(path),
-                    write: sub.writes,
-                });
-            }
-        }
-    }
+            _ => vec![word.clone()],
+        })
+        .collect();
     let expanded = Sub {
+        binding: sub.binding.clone(),
+        argv,
         words,
         cwd: sub.cwd.clone(),
-        paths,
+        paths: sub.paths.clone(),
         floors: sub.floors.clone(),
-        writes: sub.writes,
     };
     (expanded, floors)
+}
+
+/// A command in a `for NAME in GLOB` loop, once per name the glob gives
+/// now, `"$NAME"` replaced by that name: bash runs the body once per name,
+/// and each run is judged as it will run. The glob's prefix must keep every
+/// name a path that no option can start (`src/*.rs`, not `*.rs`): a file
+/// named `-x` created after the decision would become an option. Otherwise
+/// the command is left as written, its `"$NAME"` computed.
+pub fn unroll(sub: &Sub, ctx: &Context) -> Result<Vec<Sub>, (&'static str, String)> {
+    let Some((name, glob)) = &sub.binding else {
+        return Ok(vec![sub.clone()]);
+    };
+    let Some(cwd) = sub.cwd.as_deref() else {
+        return Ok(vec![sub.clone()]);
+    };
+    let first = glob.find(['*', '?', '[']).unwrap_or(glob.len());
+    let prefix = &glob[..first];
+    if prefix.is_empty() || prefix.starts_with('-') {
+        return Ok(vec![sub.clone()]);
+    }
+    let names = match super::paths::expand(glob, cwd, &ctx.home) {
+        super::paths::Expansion::Literal => vec![glob.clone()],
+        super::paths::Expansion::Matches(found) => found,
+        super::paths::Expansion::TooMany => return Err(("glob_too_many", glob.clone())),
+        super::paths::Expansion::Unsupported => return Ok(vec![sub.clone()]),
+    };
+    let quoted = [format!("\"${name}\""), format!("\"${{{name}}}\"")];
+    let bound = |words: &[Word], value: &str| -> Vec<Word> {
+        words
+            .iter()
+            .map(|word| match word {
+                Word::Dyn(dynamic) if quoted.contains(&dynamic.source) => {
+                    Word::Lit(value.to_string())
+                }
+                _ => word.clone(),
+            })
+            .collect()
+    };
+    Ok(names
+        .iter()
+        .map(|value| Sub {
+            words: bound(&sub.words, value),
+            argv: bound(&sub.argv, value),
+            paths: sub
+                .paths
+                .iter()
+                .map(|path| shell::PathUse {
+                    word: bound(std::slice::from_ref(&path.word), value).remove(0),
+                    write: path.write,
+                })
+                .collect(),
+            cwd: sub.cwd.clone(),
+            floors: sub.floors.clone(),
+            binding: None,
+        })
+        .collect())
+}
+
+/// What bash runs for one command, as the engine judges it: its words
+/// after the loop it sits in and its globs are given on disk. The
+/// differential oracle compares these with what bash executes.
+#[must_use]
+pub fn judged_runs(sub: &Sub, ctx: &Context) -> Vec<Vec<Word>> {
+    unroll(sub, ctx)
+        .unwrap_or_default()
+        .iter()
+        .map(|one| expand_globs(one, ctx).0.argv)
+        .collect()
 }
 
 fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
@@ -398,14 +482,61 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
         // An allow decides only a command understood in full: its schema's
         // floors (a computed word, a glob, a dangerous or unknown option)
         // hold whatever the rules say.
-        let (understanding, described) = schema::check(&sub.words);
-        for floor in understanding {
+        let reading = schema::read(&sub.words);
+        let described = reading.described;
+        for floor in &reading.floors {
             // A separate `-i` with a suffix after it: read alike only by
             // the BSD sed this run resolves to.
             if floor.code == "sed_in_place_apart" && ctx.sed_bsd {
                 continue;
             }
-            verdict.floor(floor.code, floor.detail);
+            verdict.floor(floor.code, floor.detail.clone());
+        }
+        // Every path the one reading found, with its role: what is not
+        // known to be only read is written.
+        for arg in &reading.args {
+            let use_ = match arg.role {
+                schema::Role::Read => Use::Read,
+                schema::Role::Write => Use::Write,
+                schema::Role::Entry => Use::Entry,
+                schema::Role::Pattern | schema::Role::Text | schema::Role::Value => continue,
+            };
+            let word = match &arg.text {
+                Some(text) => Word::Lit(text.clone()),
+                None => match sub.words.get(arg.index) {
+                    Some(word) => word.clone(),
+                    None => continue,
+                },
+            };
+            judge_word_path(&mut verdict, set, ctx, &word, sub.cwd.as_deref(), use_);
+        }
+        // A deny matches the command's identity, whatever its path:
+        // `/x/y/git push` is `git push`.
+        if let Some(Word::Lit(program)) = original.words.first() {
+            if let Some((_, base)) = program.rsplit_once('/') {
+                let mut identity = vec![base.to_string()];
+                identity.extend(original.words.iter().skip(1).map(|w| w.shown().to_string()));
+                let identity = identity.join(" ");
+                if let Some(rule) = set.rules.iter().rev().find(|rule| {
+                    rule.action == Action::Deny
+                        && rule.applies("terminal", &identity, ctx.sandboxed)
+                }) {
+                    verdict.denied_by = Some(format!(
+                        "{} (from {})",
+                        rule.shown(),
+                        source_name(rule.source)
+                    ));
+                    verdict.raise(
+                        Action::Deny,
+                        Reason {
+                            code: "rule",
+                            detail: String::new(),
+                            rule: Some(rule.shown()),
+                            source: Some(rule.source),
+                        },
+                    );
+                }
+            }
         }
         // The command's own words, up to its arity, are literal: a computed
         // word anywhere is already a floor of `schema::check`.
@@ -446,37 +577,77 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
                     ctx,
                     &cwd.to_string_lossy(),
                     Some(cwd),
-                    false,
+                    Use::Read,
                 );
             }
         }
     }
+    // The paths the shell gives the command: its redirections, a program
+    // named by its path, `git -C`.
     for path in &sub.paths {
-        match &path.word {
-            Word::Lit(raw) => judge_path(
-                &mut verdict,
-                set,
-                ctx,
-                raw,
-                sub.cwd.as_deref(),
-                path.write || sub.writes,
-            ),
-            // A glob is never a resolved path.
-            Word::Glob(text) => verdict.floor("unresolved_path", text.clone()),
-            Word::Dyn(dynamic) => match &dynamic.anchor {
-                Some(anchor) => judge_path(
-                    &mut verdict,
-                    set,
-                    ctx,
-                    anchor,
-                    sub.cwd.as_deref(),
-                    path.write || sub.writes,
-                ),
-                None => verdict.floor("unresolved_path", dynamic.source.clone()),
-            },
+        judge_word_path(
+            &mut verdict,
+            set,
+            ctx,
+            &path.word,
+            sub.cwd.as_deref(),
+            Use::of(path.write),
+        );
+    }
+    // A redirection alone (`> .env`): judged on its target, by the file
+    // rules too, a deny included; never allowed by default.
+    if sub.words.is_empty() {
+        for path in sub.paths.iter().filter(|path| path.write) {
+            let target = path.word.shown().to_string();
+            match set.last_match("write_file", &target, ctx.sandboxed) {
+                Some(rule) if rule.action == Action::Allow => {}
+                Some(rule) => {
+                    if rule.action == Action::Deny {
+                        verdict.denied_by = Some(format!(
+                            "{} (from {})",
+                            rule.shown(),
+                            source_name(rule.source)
+                        ));
+                    }
+                    verdict.keepable = false;
+                    verdict.raise(
+                        rule.action,
+                        Reason {
+                            code: "rule",
+                            detail: target,
+                            rule: Some(rule.shown()),
+                            source: Some(rule.source),
+                        },
+                    );
+                }
+                None => verdict.floor("no_rule", target),
+            }
+        }
+        if sub.paths.is_empty() && sub.floors.is_empty() {
+            verdict.floor("nothing_judged", "");
         }
     }
     verdict
+}
+
+/// Judges one word a command names as a path.
+fn judge_word_path(
+    verdict: &mut Verdict,
+    set: &RuleSet,
+    ctx: &Context,
+    word: &Word,
+    cwd: Option<&Path>,
+    use_: Use,
+) {
+    match word {
+        Word::Lit(raw) => judge_path(verdict, set, ctx, raw, cwd, use_),
+        // A glob is never a resolved path.
+        Word::Glob(text) => verdict.floor("unresolved_path", text.clone()),
+        Word::Dyn(dynamic) => match &dynamic.anchor {
+            Some(anchor) => judge_path(verdict, set, ctx, anchor, cwd, use_),
+            None => verdict.floor("unresolved_path", dynamic.source.clone()),
+        },
+    }
 }
 
 /// What "always" proposes for a command no schema describes: its name and
@@ -520,7 +691,10 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     let mut proposals: Vec<Proposal> = Vec::new();
     let mut keepable = true;
     let mut denied: Option<(String, String)> = None;
+    // The strictest verdict so far; a request with nothing judged is asked
+    // below, never allowed for want of a reason.
     let mut action = Action::Allow;
+    let mut computed = false;
     let mut record = |text: String, verdict: Verdict| {
         if rank(verdict.action) > rank(action) {
             action = verdict.action;
@@ -545,13 +719,39 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     let (tool, whole) = match call {
         Call::Terminal { command } => {
             let analysis = shell::analyze(command, ctx.cwd.clone(), &ctx.home);
+            // A word known only when the line runs, or a line the grammar
+            // does not read in full: the same text may run otherwise later.
+            computed = !analysis.floors.is_empty()
+                || analysis.subs.iter().any(|sub| {
+                    sub.argv
+                        .iter()
+                        .chain(&sub.words)
+                        .chain(sub.paths.iter().map(|path| &path.word))
+                        .any(|word| !matches!(word, Word::Lit(_)))
+                });
+            for name in &ctx.env_changed {
+                let mut verdict = Verdict::new();
+                verdict.floor("env_changed", name.clone());
+                record(String::new(), verdict);
+            }
             for floor in &analysis.floors {
                 let mut verdict = Verdict::new();
                 verdict.floor(floor.code, floor.detail.clone());
                 record(String::new(), verdict);
             }
             for sub in &analysis.subs {
-                record(sub.subject(), judge_sub(set, ctx, sub));
+                match unroll(sub, ctx) {
+                    Ok(runs) => {
+                        for run in &runs {
+                            record(run.subject(), judge_sub(set, ctx, run));
+                        }
+                    }
+                    Err((code, detail)) => {
+                        let mut verdict = Verdict::new();
+                        verdict.floor(code, detail);
+                        record(sub.subject(), verdict);
+                    }
+                }
             }
             ("terminal", (*command).to_string())
         }
@@ -599,12 +799,30 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                     Some(_) => {}
                     None => verdict.floor("no_rule", relative.clone()),
                 }
-                judge_path(&mut verdict, set, ctx, raw, ctx.cwd.as_deref(), writes);
+                judge_path(
+                    &mut verdict,
+                    set,
+                    ctx,
+                    raw,
+                    ctx.cwd.as_deref(),
+                    Use::of(writes),
+                );
                 record(raw.clone(), verdict);
             }
             (*tool, paths.join("\n"))
         }
     };
+    if judged.is_empty() {
+        // Nothing the engine read: asked, never allowed by default.
+        let mut verdict = Verdict::new();
+        verdict.floor("nothing_judged", String::new());
+        action = verdict.action;
+        judged.push(Judged {
+            text: String::new(),
+            action: verdict.action,
+            reasons: verdict.reasons,
+        });
+    }
     let keepable = keepable && action == Action::Ask && !proposals.is_empty();
     let rule_key = if keepable {
         let mut lines: Vec<String> = proposals
@@ -614,7 +832,19 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         lines.sort();
         key(&format!("rules\n{}", lines.join("\n")))
     } else {
-        key(&format!("exact\n{tool}\n{whole}"))
+        // The request itself, in its folder: the same text elsewhere names
+        // other files.
+        let folder = ctx
+            .cwd
+            .as_deref()
+            .map(|cwd| cwd.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let root = ctx
+            .root
+            .as_deref()
+            .map(|root| root.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        key(&format!("exact\n{tool}\n{root}\n{folder}\n{whole}"))
     };
     let message = (action == Action::Deny).then(|| match &denied {
         Some((text, rule)) => format!(
@@ -629,5 +859,6 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         keepable,
         rule_key,
         message,
+        exact_reusable: !keepable && !computed,
     }
 }

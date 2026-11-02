@@ -479,6 +479,7 @@
   "This action is turned off for this connector.",
   "This action needs your confirmation before it runs.",
   "This address is already taken. Choose another one.",
+  "This answer cannot hold for the session, so Sub Rosa will ask again.",
   "This approval is not one Sub Rosa keeps.",
   "This assistant changed on another screen. Reload it before saving your changes.",
   "This assistant conversation could not be read.",

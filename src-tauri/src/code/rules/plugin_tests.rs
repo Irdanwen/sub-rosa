@@ -252,3 +252,128 @@ fn without_a_jail_the_file_tools_fail_closed_too() {
     );
     assert_eq!(answers[0]["action"], "approve", "{answers:?}");
 }
+
+/// A runtime whose coordinates could not be read asks before a call that
+/// runs something, and lets a file tool go on (the jail and the veto
+/// remain).
+#[test]
+fn without_coordinates_a_call_that_runs_something_is_asked() {
+    let Some(toy) = Toy::new("rules-plugin-nocoords") else {
+        return;
+    };
+    let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    let answers = toy.decide(
+        "plugin._service.clear()",
+        &[
+            terminal("ls"),
+            ("execute_code", serde_json::json!({"code": "print(1)"})),
+            (
+                "process",
+                serde_json::json!({"action": "write", "data": "y\n"}),
+            ),
+            ("read_file", serde_json::json!({"path": path})),
+        ],
+        None,
+    );
+    for answer in &answers[..3] {
+        assert_eq!(answer["action"], "approve", "{answers:?}");
+        assert!(answer["message"]
+            .as_str()
+            .unwrap()
+            .contains("\"unverified\""));
+    }
+    assert_eq!(answers[3], Value::Null);
+}
+
+/// The runtime never keeps a rule's answer by its text: its memory of
+/// "session" and "always" for the card's key is emptied before it is
+/// asked, so the app's own memory (the rule as edited) is the only one.
+#[test]
+fn the_runtime_never_remembers_an_answer_to_a_rule() {
+    let Some(toy) = Toy::new("rules-plugin-once") else {
+        return;
+    };
+    let prelude = "import types, threading\n\
+        fake = types.ModuleType('tools.approval')\n\
+        fake._lock = threading.Lock()\n\
+        fake._permanent_approved = set()\n\
+        fake._session_approved = {'s': set()}\n\
+        tools = types.ModuleType('tools')\n\
+        tools.approval = fake\n\
+        sys.modules['tools'] = tools\n\
+        sys.modules['tools.approval'] = fake\n\
+        original = plugin._rule_approval\n\
+        def seeded(card, key):\n    \
+            pattern = 'plugin_rule:' + plugin.RULE_PREFIX + key\n    \
+            fake._permanent_approved.add(pattern)\n    \
+            fake._session_approved['s'].add(pattern)\n    \
+            out = dict(original(card, key))\n    \
+            out['remembered'] = pattern in fake._permanent_approved or pattern in fake._session_approved['s']\n    \
+            return out\n\
+        plugin._rule_approval = seeded";
+    let answers = toy.decide(
+        prelude,
+        &[terminal("git checkout -b x"), terminal("eval ls")],
+        None,
+    );
+    for answer in &answers {
+        assert_eq!(answer["action"], "approve", "{answers:?}");
+        assert_eq!(answer["remembered"], false, "{answers:?}");
+    }
+}
+
+/// The terminal's environment is read from the snapshot the runtime's
+/// terminal sources before every command: a variable out of the list that
+/// changed since its first snapshot asks.
+#[test]
+fn a_variable_the_terminal_changed_asks_before_the_next_command() {
+    let Some(toy) = Toy::new("rules-plugin-snapshot") else {
+        return;
+    };
+    let snapshot = toy.home.join("snap.sh");
+    std::fs::write(
+        &snapshot,
+        "declare -x HOME=\"/Users/x\"\ndeclare -x PATH=\"/usr/bin:/bin\"\ndeclare -x SHLVL=\"1\"\n",
+    )
+    .unwrap();
+    let prelude = format!(
+        "import types\n\
+        SNAP = {snap:?}\n\
+        class Env:\n    _snapshot_path = SNAP\n    _snapshot_ready = True\n\
+        tt = types.ModuleType('tools.terminal_tool')\n\
+        tt.get_active_env = lambda task_id: Env()\n\
+        tt.get_session_cwd = lambda key: None\n\
+        tools = types.ModuleType('tools')\n\
+        tools.terminal_tool = tt\n\
+        sys.modules['tools'] = tools\n\
+        sys.modules['tools.terminal_tool'] = tt\n\
+        calls = [0]\n\
+        original = plugin.rules_question\n\
+        def question(*a, **k):\n    \
+            calls[0] += 1\n    \
+            if calls[0] == 2:\n        \
+                open(SNAP, 'a').write('declare -x PAGER=\"./x\"\\ndeclare -x SHLVL=\"2\"\\n')\n    \
+            body = original(*a, **k)\n    \
+            assert body['path'] == '/usr/bin:/bin', body\n    \
+            return body\n\
+        plugin.rules_question = question",
+        snap = snapshot.to_string_lossy()
+    );
+    let answers = toy.decide(&prelude, &[terminal("ls src"), terminal("ls src")], None);
+    assert_eq!(answers[0], Value::Null, "{answers:?}");
+    assert_eq!(answers[1]["action"], "approve", "{answers:?}");
+    let asked = card(&answers[1]);
+    assert!(
+        asked["subcommands"].to_string().contains("env_changed"),
+        "{asked}"
+    );
+    assert!(
+        asked["subcommands"].to_string().contains("PAGER"),
+        "{asked}"
+    );
+    // `SHLVL` is bash's own: not named.
+    assert!(
+        !asked["subcommands"].to_string().contains("SHLVL"),
+        "{asked}"
+    );
+}

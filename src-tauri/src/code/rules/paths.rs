@@ -17,6 +17,18 @@ pub enum Place {
     Outside(PathBuf),
     /// A device every command may use (`/dev/null`, a standard stream).
     Device,
+    /// Where it points is not known yet: a `..` after a part that does not
+    /// exist, whose meaning depends on what that part becomes (a link).
+    Unresolved,
+}
+
+/// Whether a path component names a repository's history: `.git` in any
+/// case (macOS and Windows file systems ignore it) and with the trailing
+/// dots and spaces Windows drops.
+#[must_use]
+pub fn is_git_component(name: &str) -> bool {
+    name.trim_end_matches(['.', ' '])
+        .eq_ignore_ascii_case(".git")
 }
 
 /// The devices a command may name without leaving the project.
@@ -69,6 +81,9 @@ pub fn absolute(raw: &str, cwd: &Path, home: &Path) -> PathBuf {
     out
 }
 
+/// What [`real`] returns for a path whose `..` follows a missing part.
+const UNRESOLVED: &str = "\0unresolved";
+
 /// The most links followed while resolving one path.
 const MAX_LINKS: usize = 40;
 
@@ -102,6 +117,11 @@ pub fn real(path: &Path) -> PathBuf {
     let mut missing = false;
     while let Some(part) = queue.pop_front() {
         if part == ".." {
+            if missing {
+                // What `..` means after a part that does not exist yet
+                // depends on what that part becomes.
+                return PathBuf::from(UNRESOLVED);
+            }
             out.pop();
             continue;
         }
@@ -169,7 +189,8 @@ pub fn resolve(raw: &str, cwd: &Path, home: &Path) -> PathBuf {
 fn may_name_git(segment: &str) -> bool {
     segment.starts_with('.')
         && (segment.contains('[')
-            || (segment.contains(['*', '?']) && super::glob::matches(segment, ".git")))
+            || (segment.contains(['*', '?'])
+                && super::glob::matches(&segment.to_ascii_lowercase(), ".git")))
 }
 
 /// Where `raw` points, for a command running in `cwd` of the project
@@ -182,6 +203,9 @@ pub fn place(raw: &str, cwd: &Path, home: &Path, root: Option<&Path>) -> Place {
         return Place::Device;
     }
     let resolved = resolve(raw, cwd, home);
+    if resolved.as_os_str() == UNRESOLVED {
+        return Place::Unresolved;
+    }
     if is_device(&resolved) {
         return Place::Device;
     }
@@ -191,18 +215,22 @@ pub fn place(raw: &str, cwd: &Path, home: &Path, root: Option<&Path>) -> Place {
     let Ok(relative) = resolved.strip_prefix(root) else {
         return Place::Outside(shown(&resolved, home));
     };
-    let mut parts = relative.components();
-    match parts.next() {
-        None => Place::Protected,
-        Some(Component::Normal(first)) => {
-            let first = first.to_string_lossy();
-            if first == ".git" || may_name_git(&first) {
-                Place::Protected
-            } else {
-                Place::Inside
-            }
+    // The project itself, or any `.git` at any depth (a nested repository
+    // runs its own hooks and configuration as much as the project's).
+    if relative.as_os_str().is_empty() {
+        return Place::Protected;
+    }
+    let git = relative.components().any(|component| match component {
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            is_git_component(&name) || may_name_git(&name)
         }
-        Some(_) => Place::Inside,
+        _ => false,
+    });
+    if git {
+        Place::Protected
+    } else {
+        Place::Inside
     }
 }
 

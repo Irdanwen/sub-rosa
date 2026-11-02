@@ -93,49 +93,314 @@ fn is_program_path(word: &Word) -> bool {
     })
 }
 
-/// The floors one command raises from what the engine understands of it;
-/// `true` when a schema read it (an allow may then decide it, when no
-/// floor came back).
+/// What a word of a command is to the command (ADR-0126, third
+/// addendum): the one reading every other part of the engine (paths,
+/// `external_directory`, the protection of `.git`, read or write) uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A file or folder the command reads.
+    Read,
+    /// A file or folder the command writes, or writes into.
+    Write,
+    /// A path whose entry itself the command changes (removes, moves, sets
+    /// its mode), or one whose role is unknown: the strictest role.
+    Entry,
+    /// A pattern, a script or a filter.
+    Pattern,
+    /// Text the command prints or a name it looks up.
+    Text,
+    /// A number, a count, a mode.
+    Value,
+}
+
+/// One word, or the value attached to an option word, and its role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arg {
+    pub index: usize,
+    pub role: Role,
+    /// The value when it is attached to its option (`-f/x`, `--file=x`).
+    pub text: Option<String>,
+}
+
+/// A command read against its schema.
+#[derive(Clone, Debug, Default)]
+pub struct Reading {
+    pub floors: Vec<Floor>,
+    /// Whether a schema read it (an allow may then decide it).
+    pub described: bool,
+    pub args: Vec<Arg>,
+}
+
+/// What [`read`] finds, without the roles.
 #[must_use]
 pub fn check(words: &[Word]) -> (Vec<Floor>, bool) {
-    let mut floors = Vec::new();
+    let reading = read(words);
+    (reading.floors, reading.described)
+}
+
+/// A word written the way Windows names files (`C:\x`, `\\server`,
+/// `\\?\`): not a POSIX path, so never understood.
+fn windows_shaped(text: &str) -> bool {
+    text.contains('\\')
+        || (text.len() >= 2
+            && text.as_bytes()[1] == b':'
+            && text.as_bytes()[0].is_ascii_alphabetic())
+}
+
+/// Reads one command: its floors and the role of each of its words. A path
+/// (a word of role read, written or entry) written the way Windows names
+/// files is not understood.
+#[must_use]
+pub fn read(words: &[Word]) -> Reading {
+    let mut reading = read_words(words);
+    let windows: Vec<String> = reading
+        .args
+        .iter()
+        .filter(|arg| matches!(arg.role, Role::Read | Role::Write | Role::Entry))
+        .filter_map(|arg| {
+            arg.text
+                .clone()
+                .or_else(|| words.get(arg.index).and_then(Word::lit).map(str::to_string))
+        })
+        .filter(|text| windows_shaped(text))
+        .collect();
+    for text in windows {
+        reading.floors.push(Floor::new("windows_path", text));
+    }
+    reading
+}
+
+fn read_words(words: &[Word]) -> Reading {
+    let mut reading = Reading {
+        described: true,
+        ..Reading::default()
+    };
     if words.is_empty() {
-        return (floors, true);
+        return reading;
     }
     if is_program_path(&words[0]) {
-        free_words(&words[1..], &mut floors);
-        return (floors, true);
+        free_words(&words[1..], &mut reading.floors);
+        // A project's program: its own words, whose role no one knows.
+        for (at, word) in words.iter().enumerate().skip(1) {
+            if !word.shown().starts_with('-') {
+                reading.args.push(Arg {
+                    index: at,
+                    role: Role::Write,
+                    text: None,
+                });
+            }
+        }
+        return reading;
     }
     let Some((schema, start)) = schema_for(words) else {
-        // No schema: computed words and globs are still not understood.
-        free_words(&words[1..], &mut floors);
-        return (floors, false);
+        // No schema: computed words and globs are still not understood,
+        // and every operand is written, as far as anyone knows.
+        free_words(&words[1..], &mut reading.floors);
+        reading.described = false;
+        for (at, word) in words.iter().enumerate().skip(1) {
+            match word.lit() {
+                Some(text) if text.starts_with('-') => {
+                    if let Some((_, value)) = text.split_once('=') {
+                        if super::paths::looks_like_path(value) {
+                            reading.args.push(Arg {
+                                index: at,
+                                role: Role::Entry,
+                                text: Some(value.to_string()),
+                            });
+                        }
+                    }
+                }
+                _ => reading.args.push(Arg {
+                    index: at,
+                    role: Role::Entry,
+                    text: None,
+                }),
+            }
+        }
+        return reading;
     };
     let rest = &words[start..];
+    let mut parsed = Parsed::default();
     match schema.mode {
         Mode::Exact => {
             if let Some(first) = rest.first() {
-                floors.push(Floor::new("option_unknown", first.shown()));
+                reading
+                    .floors
+                    .push(Floor::new("option_unknown", first.shown()));
             }
         }
         Mode::Operands => {
-            free_words(rest, &mut floors);
-            for word in rest {
+            free_words(rest, &mut reading.floors);
+            for (at, word) in rest.iter().enumerate() {
                 if let Word::Lit(text) = word {
                     if text.len() > 1
                         && text.starts_with('-')
                         && !schema.long.contains(&text.as_str())
                     {
-                        floors.push(Floor::new("option_unknown", text.clone()));
+                        reading
+                            .floors
+                            .push(Floor::new("option_unknown", text.clone()));
+                        continue;
                     }
                 }
+                parsed.operands.push(at);
             }
         }
-        Mode::Find => find(rest, &mut floors),
-        Mode::Text => {}
-        Mode::Standard | Mode::Program | Mode::SingleDash => standard(schema, rest, &mut floors),
+        Mode::Find => find(rest, &mut reading.floors, &mut parsed),
+        Mode::Text => {
+            parsed.operands.extend(0..rest.len());
+        }
+        Mode::Standard | Mode::Program | Mode::SingleDash => {
+            standard(schema, rest, &mut reading.floors, &mut parsed);
+        }
     }
-    (floors, true)
+    roles(schema, start, rest, &parsed, &mut reading);
+    reading
+}
+
+/// What the option reader found, by position in the words after the
+/// command's name.
+#[derive(Default)]
+struct Parsed {
+    operands: Vec<usize>,
+    /// Option values: the position of the word that holds it, the option
+    /// (`-f`, `--file`), and the value when attached.
+    values: Vec<(usize, String, Option<String>)>,
+    /// Options seen, by their full name.
+    options: Vec<String>,
+    /// After the program of a `Program` command: its own words.
+    program_rest: Option<usize>,
+}
+
+/// The roles of a command's operands and option values, from its line of
+/// [`super::schema_roles::ROLES`]. A command with no line, or an operand
+/// past what its line describes, takes the strictest role, `Entry`.
+fn roles(schema: &Schema, start: usize, rest: &[Word], parsed: &Parsed, reading: &mut Reading) {
+    let line = super::schema_roles::roles_of(schema.command);
+    let given_by_option = parsed
+        .options
+        .iter()
+        .any(|option| line.pattern_by.contains(&option.as_str()));
+    let mut tokens: Vec<&str> = line.operands.split_whitespace().collect();
+    if given_by_option && tokens.first() == Some(&"P") {
+        tokens.remove(0);
+    }
+    let in_place = schema.command == "sed"
+        && rest
+            .iter()
+            .filter_map(Word::lit)
+            .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
+    let symbolic = matches!(schema.command, "ln" | "cp") && creates_symbolic_link(rest);
+    let count = parsed.operands.len();
+    for (n, &at) in parsed.operands.iter().enumerate() {
+        let mut role = operand_role(&tokens, n, count);
+        if in_place && role == Role::Read {
+            role = Role::Write;
+        }
+        // A symbolic link's relative target: asked about by the shell's
+        // reading (`link_created`), never resolved from here.
+        if symbolic && role == Role::Read && !rest[at].lit().is_some_and(|t| t.starts_with('/')) {
+            role = Role::Text;
+        }
+        reading.args.push(Arg {
+            index: start + at,
+            role,
+            text: None,
+        });
+    }
+    if let Some(from) = parsed.program_rest {
+        // The program's own words: their role is the program's.
+        for (at, word) in rest.iter().enumerate().skip(from) {
+            if !word.shown().starts_with('-') {
+                reading.args.push(Arg {
+                    index: start + at,
+                    role: Role::Write,
+                    text: None,
+                });
+            }
+        }
+    }
+    for (at, option, attached) in &parsed.values {
+        // An option's value computed when the command runs: one word when
+        // quoted (`-m "$(cat msg)"`), its role judges it; unquoted, bash
+        // splits it into words that may be operands (`head -n $x` with
+        // `x='1 /etc/passwd'`), so it is not understood. A glob neither.
+        if attached.is_none() {
+            match rest.get(*at) {
+                Some(word @ Word::Dyn(dynamic))
+                    if !(dynamic.source.len() >= 2
+                        && dynamic.source.starts_with('"')
+                        && dynamic.source.ends_with('"')) =>
+                {
+                    reading
+                        .floors
+                        .push(Floor::new("computed_word", word.shown()));
+                }
+                Some(Word::Glob(text)) => {
+                    reading.floors.push(Floor::new("glob_word", text.clone()))
+                }
+                _ => {}
+            }
+        }
+        let value = attached
+            .clone()
+            .or_else(|| rest.get(*at).map(|w| w.shown().to_string()));
+        let role = if line.reads.contains(&option.as_str()) {
+            Role::Read
+        } else if line.writes.contains(&option.as_str()) {
+            Role::Write
+        } else if value.as_deref().is_some_and(super::paths::looks_like_path) {
+            // A value no line names, written like a path: read as one.
+            Role::Read
+        } else {
+            Role::Value
+        };
+        reading.args.push(Arg {
+            index: start + at,
+            role,
+            text: attached.clone(),
+        });
+    }
+}
+
+/// Whether `ln` or `cp`, given these words after its name, creates
+/// symbolic links: its targets are then text kept in the link, read from
+/// the link's folder when it is used, never paths read now.
+#[must_use]
+pub fn creates_symbolic_link(words: &[Word]) -> bool {
+    words
+        .iter()
+        .filter_map(Word::lit)
+        .take_while(|w| *w != "--")
+        .any(|w| {
+            w == "--symbolic"
+                || w == "--symbolic-link"
+                || (w.starts_with('-') && !w.starts_with("--") && w.contains('s'))
+        })
+}
+
+/// The role of the `n`-th of `count` operands under a line's tokens
+/// (`R*`, `P R*`, `R W`, `R* W`, `D*`); past them, the strictest role.
+fn operand_role(tokens: &[&str], n: usize, count: usize) -> Role {
+    let parse = |token: &str| match token.trim_end_matches('*') {
+        "R" => Role::Read,
+        "P" => Role::Pattern,
+        "T" => Role::Text,
+        "V" => Role::Value,
+        "W" => Role::Write,
+        _ => Role::Entry,
+    };
+    let Some(at) = tokens.iter().position(|t| t.ends_with('*')) else {
+        return tokens.get(n).map_or(Role::Entry, |t| parse(t));
+    };
+    let after = tokens.len() - at - 1;
+    if n < at {
+        parse(tokens[n])
+    } else if count >= after && n >= count - after {
+        parse(tokens[at + 1 + (n - (count - after))])
+    } else {
+        parse(tokens[at])
+    }
 }
 
 /// Words that are not options: a computed word or a glob is not
@@ -187,27 +452,34 @@ fn long_option<'a>(schema: &'a Schema, name: &str, dash: &str) -> Result<&'a str
     }
 }
 
-fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
+fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>, parsed: &mut Parsed) {
     let mut i = 0;
     let mut operands_only = false;
     while i < words.len() {
         let word = &words[i];
         i += 1;
+        // A computed word or a glob is never understood; it is still an
+        // operand where it stands, so the path it may name is judged too
+        // (and named on the card) when its role is a path's.
         let text = match word {
             Word::Dyn(_) => {
                 floors.push(Floor::new("computed_word", word.shown()));
+                parsed.operands.push(i - 1);
                 continue;
             }
             Word::Glob(text) => {
                 floors.push(Floor::new("glob_word", text.clone()));
+                parsed.operands.push(i - 1);
                 continue;
             }
             Word::Lit(text) => text.as_str(),
         };
         if operands_only || text == "-" || !text.starts_with('-') {
+            parsed.operands.push(i - 1);
             if schema.mode == Mode::Program && !operands_only {
                 // The program: what follows is its own.
                 free_words(&words[i..], floors);
+                parsed.program_rest = Some(i);
                 return;
             }
             continue;
@@ -227,14 +499,27 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
             match long_option(schema, name, dash) {
                 Err(floor) => floors.push(floor),
                 Ok(entry) => {
+                    let full = format!("{dash}{}", entry.trim_end_matches(['=', '?']));
+                    parsed.options.push(full.clone());
                     if entry.ends_with("==") {
-                        // `--arg name value`.
+                        // `--arg name value`: a name, then a value.
+                        parsed.values.push((i + 1, full, None));
                         i += 2;
                     } else if entry.ends_with('=') {
-                        if value.is_none() {
-                            i += 1;
+                        match value {
+                            Some(value) => {
+                                parsed.values.push((i - 1, full, Some(value.to_string())))
+                            }
+                            None => {
+                                parsed.values.push((i, full, None));
+                                i += 1;
+                            }
                         }
-                    } else if !entry.ends_with('?') && value.is_some() {
+                    } else if entry.ends_with('?') {
+                        if let Some(value) = value {
+                            parsed.values.push((i - 1, full, Some(value.to_string())));
+                        }
+                    } else if value.is_some() {
                         floors.push(Floor::new("option_unknown", text));
                     }
                 }
@@ -278,10 +563,16 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
                 break;
             }
             if schema.flags.contains(*c) {
+                parsed.options.push(short);
                 continue;
             }
             if schema.valued.contains(*c) {
-                if !attached {
+                parsed.options.push(short.clone());
+                if attached {
+                    let value: String = cluster[at + 1..].iter().collect();
+                    parsed.values.push((i - 1, short.clone(), Some(value)));
+                } else {
+                    parsed.values.push((i, short.clone(), None));
                     i += 1;
                 }
                 // `python -m pytest`: the module is the program, and what
@@ -295,6 +586,7 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
                         ));
                     }
                     free_words(&words[i..], floors);
+                    parsed.program_rest = Some(i);
                     return;
                 }
                 break;
@@ -305,7 +597,7 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>) {
     }
 }
 
-fn find(words: &[Word], floors: &mut Vec<Floor>) {
+fn find(words: &[Word], floors: &mut Vec<Floor>, parsed: &mut Parsed) {
     // A computed word or a glob anywhere in `find`'s words: a starting
     // point no one resolved, or a primary it may become (`-e*` is `-exec`
     // once the disk has a file named so).
@@ -317,6 +609,7 @@ fn find(words: &[Word], floors: &mut Vec<Floor>) {
         if text.starts_with('-') || text == "(" || text == "!" {
             break;
         }
+        parsed.operands.push(i);
         i += 1;
     }
     while let Some(word) = words.get(i) {
@@ -335,7 +628,12 @@ fn find(words: &[Word], floors: &mut Vec<Floor>) {
             continue;
         }
         match FIND_PRIMARIES.iter().find(|(name, _)| *name == text) {
-            Some((_, takes)) => i += takes,
+            Some((name, takes)) => {
+                for _ in 0..*takes {
+                    parsed.values.push((i, (*name).to_string(), None));
+                    i += 1;
+                }
+            }
             None => floors.push(Floor::new("option_unknown", text)),
         }
     }
