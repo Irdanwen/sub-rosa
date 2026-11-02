@@ -41,7 +41,8 @@ discusses (`lsp`, `checkpoints`, `tool_output`, `tool_loop_guardrails`,
 `approvals.timeout`) runs at the Hermes default.** Since C1.3
 ([ADR-0125](adr/0125-feedback-after-an-edit-runs-in-the-jail.md)) the `lsp`
 key is written explicitly, and the runtime gets a toolchain environment (see
-section 2, "Since C1.3").
+section 2, "Since C1.3"). Since C1.6 `tool_loop_guardrails` is written too,
+at the runtime's own values, hard stops off (see "Since C1.6" below).
 
 `build_sandbox_profile` renders `(allow default)` then `(deny file-write*)`,
 and re-grants writes to: `$HERMES_HOME`, the runtime dir, `/private/tmp`,
@@ -348,6 +349,19 @@ keeping a terminal output longer than 50,000 characters is **Porter**
 (the plugin's `transform_terminal_output` hook sees the bounded output only,
 so a full copy needs the command run through something that tees it, or a
 higher `tool_output.max_bytes`).
+
+**Since C1.6** (ADR-0124 addendum 2026-10-31): the plugin's `guards.py`
+reads the conversation at `pre_api_request` and `post_llm_call` for results
+replaced with `<persisted-output>` and reports each call id and path once
+(`/guard/output`, a `tool.output_saved` event). The app rebuilds the file name
+from the call id with the runtime's `_safe_result_filename` rule (tested on
+its outputs) and reads `$TMPDIR/hermes-results/<name>` confined, at most
+1 MiB, from the tool row's "See the full output". `$TMPDIR` is the app's,
+inherited by the runtime; the file is not under the runtime's home. Measured
+with a played model: five 45,000-character terminal results in one turn go
+over the 200,000-character turn budget and the largest is kept (layer 3);
+results of 270,000 characters each are kept one by one (layer 2). The
+terminal's 50,000-character cut still loses the middle (C2.4).
 
 ## 5. Plugins: `hermes_cli/plugins.py`
 
@@ -669,16 +683,73 @@ hard-coded in `_block`: `clarify` 300 s, `secret` 300 s, `sudo` 120 s,
 gateway). A long timeout still holds the agent thread: the turn cannot be
 parked and resumed later, only kept waiting.
 
+## 13. MCP servers: `tools/mcp_tool.py` (checked for C1.5, 2026-10-24)
+
+What the `subrosa_code` server (structural search and rewrite, definitions;
+ADR-0125 addendum) depends on:
+
+- **Discovery.** The dashboard starts MCP discovery in a background thread
+  when it starts (`hermes_cli/main.py:12725`,
+  `start_background_mcp_discovery`), so a server is connected seconds after
+  the spawn, before any turn. Each `slash_worker` child runs its own
+  discovery (`tui_gateway/slash_worker.py:66`), with the dashboard's
+  environment.
+- **Environment.** A stdio server gets a filtered environment
+  (`_build_safe_env`: `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TERM`,
+  `SHELL`, `TMPDIR`, `XDG_*`) plus its entry's `env:`, and the whole entry
+  goes through `_interpolate_env_vars` first: `${NAME}` is replaced by the
+  runtime's own variable (`agent.secret_scope.get_secret`, which reads
+  `os.environ` outside a multiplexed profile), and an unset one stays as the
+  literal placeholder. This is how one `config.yaml`, shared by the app's two
+  runtimes, hands each runtime's server the ticket of that runtime.
+- **Names.** A tool reaches the model as `mcp__<server>__<tool>` (logged as
+  `MCP server 'subrosa_code' (stdio): registered 5 tool(s):
+  mcp__subrosa_code__structural_search, ...`); the plugin's `tool_name`
+  carries that name, so `UNFRAMED_TOOLS` must use it.
+- **Checks.** `hermes_cli/mcp_security.validate_mcp_server_entry` drops an
+  entry whose command, arguments or environment carry known exfiltration
+  shapes, and an OSV malware preflight runs on package-runner commands; a
+  Python script in the runtime's interpreter passes both.
+- **Listing.** The gateway method `tools.show` returns the tools the model is
+  offered; `a_real_runtime_offers_the_structural_tools` (ignored test, free)
+  starts the CLI's runtime under its jail and finds the five
+  `mcp__subrosa_code__*` tools there.
+
+**Verdict:** **Adapter.** A built-in server of the app, like `june_web`,
+whose access is bound to the runtime's working folder by a ticket the app
+hands the runtime and the server trades for a token (a server started again
+claims again; the last claim wins).
+
 ## Other things in 0.19 that the plan should know
 
 - **Loop guardrails already exist** (`agent/tool_guardrails.py`, config
   `tool_loop_guardrails`): warnings on by default after 2 identical failures,
   3 failures of one tool, 2 idempotent no-progress calls; hard stops opt-in
   (5, 8, 5). Blocked calls report `error_type="guardrail_block"`. C1.6's doom
-  loop card can start from these.
+  loop card can start from these. **Since C1.6** the block is written out at
+  these values, hard stops off. Its counts run over the whole turn, not in a
+  row, and a count is reset only by a success of the same call: with hard
+  stops at 2, "run the tests, fix, run the tests" was stopped at the third
+  run of the failing tests, and a chat reading the same page twice was
+  stopped (reproduced by the C1.6 audit). The app's own rule counts
+  identical calls in a row: the plugin's `pre_tool_call` asks the app
+  (`/guard/check`), which refuses the third identical call in a row of a
+  run's session, and every call once the run budget is reached. A
+  guardrail block is reported from `post_tool_call`. A plugin cannot end a
+  turn; the CLI and the app interrupt it (`session.interrupt`) and steer
+  the agent to conclude (`session.steer`, which lands on the next tool
+  result as an "out-of-band user message"). Measured with a played model
+  (`src-tauri/tests/code_guards_cli.rs`) and once each with paid models
+  (ADR-0124 addendum 2026-10-31). On the `/router` rail the stream carries
+  no usage: the CLI meters on `/v1`, the app estimates from characters,
+  tool schemas included (`request` in `pre_api_request`; about 47,000
+  characters of the 71,000 a coding request sends). Hermes' `session.active_list`
+  gives each live session's stored id as `session_key`, which is how the
+  app finds the runtime session to steer or stop from Rust.
 - **Fail-closed write gate:** `write_file` refuses JSON, YAML and TOML content
   that does not parse, before touching disk (new in 0.19). Python only gets a
-  post-write report. C1.3's tree-sitter veto covers the other languages.
+  post-write report. C1.3's tree-sitter veto covers the other languages
+  (since 2026-10-24: the plugin's `pre_tool_call`, ADR-0125 addendum).
 - **Coding posture** (`agent/coding_context.py`, `agent.coding_context:
   auto`, `agent.coding_instructions`): on interactive surfaces in a git repo or
   project root, Hermes already injects a coding brief and a git snapshot into
@@ -710,7 +781,7 @@ parked and resumed later, only kept waiting.
 | ACP loses clarify, sudo, secret, subagents, output_risk, compress, branch, wake-up; shares `os.environ`; refuses approvals after 60 s | Confirmed; ACP has `fork_session` and `/compact` as partial substitutes; `HERMES_INTERACTIVE` fixed, `HERMES_SESSION_ID` still global; 60 s hard-coded | Gateway stays the contract |
 | Only ACP refuses approvals after 60 s | The gateway also refuses after 60 s by default, but `approvals.timeout` is configurable | Render `approvals.timeout`; parking a turn is still impossible |
 | `session.branch` and `/undo` give a conversation rewind per step | Branch copies the whole history (no message parameter); undo removes whole user turns | C2.3's conversation rewind is per turn, not per step |
-| Doom-loop detection is missing | `tool_loop_guardrails` exists (warnings on) | C1.6 can build its card on it |
+| Doom-loop detection is missing | `tool_loop_guardrails` exists (warnings on) | C1.6 can build its card on it (done: hard stops on, plus the app's rule for identical calls that succeed) |
 | Streamed shell output | Only background processes stream (`agent.terminal.output`); foreground output comes at completion | Terminal panel (P2) needs background runs or its own streaming |
 | `tool.output_risk` covers injection in results | Only web, browser and MCP output | C8.1 must scan repository reads itself |
 
@@ -822,4 +893,61 @@ dependency resolves it into the runtime's Cargo home (checked by hand: a
 `libc` dependency downloaded and built in 2.7 s); with the person's
 `~/.cargo` as Cargo home, the same build failed on
 `~/.cargo/registry/cache/... Operation not permitted`.
+
+### Structural tools and the edit veto (C1.3, C1.5, 2026-10-24)
+
+- **Weight.** The release `subrosa-code` binary, which links the code
+  service, goes from 12.6 MB to 22.4 MB with the nine grammars, ast-grep,
+  `ignore` and `globset` (10.97 MB to 20.10 MB stripped; `cargo build
+  --release --features code-cli --bin subrosa-code`, same machine, before
+  and after the lot). The grammars' parse tables are most of it (their
+  static libraries: TypeScript and TSX 2.9 MB, Bash 1.4 MB, Rust 1.1 MB,
+  Python 0.5 MB, JavaScript 0.4 MB, Go 0.2 MB, CSS 0.1 MB, HTML and JSON
+  under 0.03 MB, the tree-sitter runtime 0.3 MB). The app's binary pays the
+  same amount; the phone builds pay nothing.
+- **The veto's cost** (`the_cost_of_the_edit_veto`, ignored test, release
+  build, `scripts/code-eval/veto_latency.py`): 200 tracked files of this
+  repository (87 Rust, 58 TSX, 19 JSON, 11 TypeScript, 8 Python, 6 shell,
+  5 `.mjs`, 3 HTML, 2 CSS, 1 JavaScript), one real `patch` each that keeps
+  the file parsing and one that breaks it, through the plugin's hook as the
+  runtime calls it (file read, the runtime's tolerant replacement, the
+  request, the parses). Two runs, the second on a loaded machine:
+
+  | Edit | p50 | p95 | max |
+  | --- | --- | --- | --- |
+  | parses (one parse) | 1.0 to 1.7 ms | 4.5 to 8.1 ms | 22 to 25 ms |
+  | breaks its file (two parses) | 1.6 to 3.0 ms | 8.1 to 14.4 ms | 35 to 51 ms |
+
+  Re-run at the sixth audit (2026-10-26, release, loaded machine): an
+  edit that parses p50 2.4 ms, p95 7.5 ms; one that breaks its file p50
+  3.7 ms, p95 11.2 ms; 180 of 200 breaking edits refused (the files drawn
+  differ from run to run). At the first run,
+  186 of the 200 breaking edits were refused: the others hit a Bash script
+  the grammar did not parse before (so never refused) or added a bracket
+  inside JSX or HTML text, which is valid there.
+- **The veto's precision** (`the_veto_precision_on_committed_edits`,
+  ignored test, release build): every file in a known language changed by
+  the last 200 non-merge commits of this repository, replayed as an edit
+  from its version before to its version after; a refusal there is a false
+  refusal, since the person committed it.
+
+  | Run | Edits of existing files | Refused | New files | Refused once |
+  | --- | --- | --- | --- | --- |
+  | First | 1,481 | 1 (0.07 %) | 461 | 11 (2.39 %) |
+  | After the fix | 1,481 | 0 | 461 | 0 |
+  | Masking held to one line and one string literal (second audit) | 1,488 | 0 | 460 | 0 |
+  | Masking kept only at the first error, for code (fourth audit) | 1,496 | 0 | 460 | 0 |
+  | Re-run at the sixth audit (2026-10-26) | 1,502 | 0 | 458 | 0 |
+
+  The one cause: the pinned TypeScript grammar does not parse
+  `typeof import("x")` inside type arguments (`original<typeof
+  import("./m")>()`, in every `vi.mock` that keeps the real module). The
+  veto now reads that `import(...)` as an identifier of the same length
+  (`parse::masked_type_imports`), only on one line with one whole string
+  literal, and keeps that reading only when the file's first error is at
+  such a type query of code (not in a string, template, comment, regular
+  expression or JSX text; code again in a template's `${...}`); positions
+  are taken on the real text at the same byte offset. JSONC (project
+  and editor settings, or JSON that used comments or trailing commas) is
+  not held to JSON at all.
 

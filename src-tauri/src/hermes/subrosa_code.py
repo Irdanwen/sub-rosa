@@ -2,7 +2,11 @@
 
 Installed by the app as a Hermes user plugin (`$HERMES_HOME/plugins/
 subrosa_code/`) and enabled in the `config.yaml` the app writes, beside
-`subrosa_guard`. It observes; it never decides what a tool may do.
+`subrosa_guard`. The step timeline observes; it never decides what a tool
+may do. Three gates may refuse a call, in this order, all in the plugin's
+one `pre_tool_call`: the run's guards (`guards.py` beside it, lot C1.6: a
+repetition, or any call once the run reached its budget), the edit veto,
+then the checks' gate (both described below).
 
 Every tool call that may change the working folder runs inside the runtime's
 `tool_execution` middleware, which wraps the execution itself (the agent-loop
@@ -20,16 +24,26 @@ runtime's `fuzzy_find_and_replace` will use (a pure function, called on the
 file as it is before the edit) and sends it with the beginning: the runtime
 computes it and drops it, and the bench and the tool row want it.
 
+Before a `write_file` or a `patch` runs, the `pre_tool_call` hook parses
+what the call would leave through the service (`POST /structure/parse`,
+tree-sitter) and refuses an edit that makes a file stop parsing, with the
+line, the column and the lines around the first error (lot C1.3, ADR-0125
+addendum). A file that did not parse before is never refused; an unknown
+language, or a service that does not answer, lets the edit through.
+
 Fail open: without coordinates, or when the service does not answer within
 its delay (30 s to begin, the turn waits on the tool anyway; 5 s to end), the
 call runs untracked and the runtime's log says so. A timeline that is
 unavailable never blocks a tool for longer than that.
 
 The coordinates (the service's address and a token issued for this runtime)
-come in a file the app writes for each runtime it spawns; the environment
-carries only its path (`SUBROSA_CODE_COORDS`). The plugin reads the file
-when it loads, deletes it, and keeps the token in memory: neither the
-commands the agent runs nor a `ps eww` of the runtime ever see it.
+come on a pipe the runtime inherits (unix; the environment carries only
+its descriptor's number, `SUBROSA_CODE_COORDS_FD`), or in a file elsewhere
+(its path in `SUBROSA_CODE_COORDS`). The plugin reads them when it loads,
+closes the pipe or deletes the file, and keeps the token in memory:
+neither the commands the agent runs nor a `ps eww` of the runtime ever see
+it. The structural MCP server's ticket is dropped from the environment at
+the first tool call.
 
 Every tool is framed except an explicit list of tools verified, in the
 pinned runtime's source, to write nothing in the working folder
@@ -43,6 +57,17 @@ call it never followed), and the end of every turn is reported too
 (`POST /turn/end`, from the `post_llm_call` hook), so a call whose end was
 lost never holds the timeline. Each beginning names the runtime's pid: a
 call of a runtime that died is closed by the app.
+
+After a `write_file` or a `patch`, inside the call's window (so the
+timeline gives the formatter's write to the call), the plugin asks the
+service which formatter the project configures for the files it changed
+and runs it here, in the jail, within 5 s; the result says
+`formatted by <name>` or `formatter failed: ...` (ADR-0125 addendum); a
+file not formatted before the edit is left as written, and a formatter
+that is the repository's own code waits for the person's confirmation. A
+`run_checks` call of the `subrosa_checks` MCP server gets the folder's
+detected checks in its arguments (`tool_request` middleware) and goes to
+the runtime's approval, keyed by the check's fingerprint (`pre_tool_call`).
 """
 
 from __future__ import annotations
@@ -65,6 +90,10 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger("subrosa_code")
 
 COORDS_ENV = "SUBROSA_CODE_COORDS"
+COORDS_FD_ENV = "SUBROSA_CODE_COORDS_FD"
+# The structural MCP server's ticket: the server reads it when the runtime
+# starts it, the agent's commands must not (`_forget_mcp_ticket`).
+MCP_TICKET_ENV = ("SUBROSA_CODE_MCP_TICKET", "SUBROSA_CODE_MCP_URL")
 # Variables an earlier app handed the token in; removed if present.
 OLD_ENV = ("SUBROSA_CODE_URL", "SUBROSA_CODE_TOKEN")
 STATE_DB_NAME = "state.db"
@@ -75,7 +104,9 @@ MAX_LINEAGE = 16
 BEGIN_TIMEOUT_S = 30.0
 END_TIMEOUT_S = 5.0
 TURN_TIMEOUT_S = 2.0
-# How often a failing service is said again in the log.
+# How often a failing service is said again in the log, reason by reason:
+# three gates ask the service before a call, and the first one's warning
+# must not silence why the others did not decide (the edit not checked).
 WARN_EVERY_S = 60.0
 # The largest file the strategy is recomputed on.
 MAX_STRATEGY_BYTES = 4 * 1024 * 1024
@@ -137,6 +168,10 @@ UNFRAMED_MCP = {
         "make_document",
     ),
     "june_studio": ("bible", "shots", "workflows"),
+    # The structural tools (ADR-0125 addendum) read the folder; only
+    # `structural_rewrite_apply` writes it, and it stays framed: the app
+    # applies a rewrite only inside that call's step.
+    "subrosa_code": ("find_symbol", "structural_rewrite", "structural_search", "symbols"),
 }
 UNFRAMED_MCP["june_personal"] = UNFRAMED_MCP["june_context"]
 UNFRAMED_TOOLS = UNFRAMED_TOOLS | frozenset(
@@ -159,7 +194,7 @@ V4A_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete|Move) File: (.+?)(?: -> (.+
 _active: set = set()
 _active_lock = threading.Lock()
 _lineage_cache: dict = {}
-_last_warning = 0.0
+_last_warning: dict = {}
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # The service's coordinates, read from their file at load. They live in a
 # private module of their own, not in this one: the runtime can load its
@@ -174,11 +209,49 @@ if _state is None:
 _service: dict = _state.service
 
 
+def _read_descriptor(number: str) -> Optional[dict]:
+    """The coordinates the app wrote into a pipe this runtime inherited:
+    read to its end, then closed, so no command started later holds it."""
+    try:
+        fd = int(number)
+    except ValueError:
+        return None
+    chunks = []
+    try:
+        # One line: read to its end (or the pipe's), at most 64 KiB.
+        while sum(len(chunk) for chunk in chunks) < 65536:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if b"\n" in chunk:
+                break
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    try:
+        value = json.loads(b"".join(chunks).split(b"\n", 1)[0].decode("utf-8"))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def _take_coordinates() -> None:
-    """Reads this runtime's coordinates file, deletes it, and drops its path
+    """Reads this runtime's coordinates (an inherited pipe on unix, a file
+    elsewhere), closes or deletes what carried them, and drops their trace
     from the environment; the token stays in memory only."""
     for name in OLD_ENV:
         os.environ.pop(name, None)
+    number = os.environ.pop(COORDS_FD_ENV, None)
+    if number:
+        value = _read_descriptor(number)
+        if value is not None:
+            _service["url"] = str(value.get("url") or "").strip().rstrip("/")
+            _service["token"] = str(value.get("token") or "").strip()
     path = os.environ.pop(COORDS_ENV, None)
     if not path:
         return
@@ -209,10 +282,12 @@ def _home() -> Path:
 
 
 def _warn(message: str, *args: Any) -> None:
-    global _last_warning
     now = time.monotonic()
-    if now - _last_warning >= WARN_EVERY_S:
-        _last_warning = now
+    last = _last_warning.get(message)
+    if last is None or now - last >= WARN_EVERY_S:
+        if last is None and len(_last_warning) >= 64:
+            _last_warning.clear()
+        _last_warning[message] = now
         logger.warning("subrosa_code: " + message, *args)
 
 
@@ -397,6 +472,15 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
     """`patch` in patch mode: the runtime validates every operation first,
     then applies them in order (`patch_parser.apply_v4a_operations`); the
     strategies are those of the apply phase, the weakest one reported."""
+    simulated = _v4a_simulate(patch, fuzzy)
+    return None if simulated is None else _weakest(simulated[1])
+
+
+def _v4a_simulate(patch: str, fuzzy: Callable) -> Optional[tuple]:
+    """What a V4A patch would leave, without writing: the content of every
+    file it touches by resolved path (None for a file it deletes or moves
+    away), the strategies of its apply phase, and the source of each file it
+    moves. None when the runtime would refuse the patch."""
     try:
         from tools.patch_parser import OperationType, _count_occurrences, parse_v4a_patch
     except Exception:
@@ -406,6 +490,7 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
         return None
     # What the earlier operations of the patch left, by path.
     overlay: dict = {}
+    origins: dict = {}
 
     def current(path: str) -> Optional[str]:
         key = str(_resolve(path))
@@ -459,6 +544,7 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
         if operation.operation == OperationType.MOVE:
             if operation.new_path:
                 overlay[str(_resolve(operation.new_path))] = current(operation.file_path)
+                origins[str(_resolve(operation.new_path))] = key
             overlay[key] = None
             continue
         content = current(operation.file_path)
@@ -502,7 +588,7 @@ def _v4a_strategy(patch: str, fuzzy: Callable) -> Optional[str]:
                 else:
                     content = content.rstrip("\n") + "\n" + insert + "\n"
         overlay[key] = content
-    return _weakest(used)
+    return overlay, used, origins
 
 
 def strategy_of(tool_name: str, args: Any) -> Optional[str]:
@@ -521,6 +607,219 @@ def strategy_of(tool_name: str, args: Any) -> Optional[str]:
         return _replace_strategy(args, fuzzy_find_and_replace)
     if mode == "patch" and isinstance(args.get("patch"), str):
         return _v4a_strategy(args["patch"], fuzzy_find_and_replace)
+    return None
+
+
+# The edit veto (lot C1.3, ADR-0125 addendum): before a `write_file` or a
+# `patch` runs, the content it would leave is parsed by the code service
+# (tree-sitter); an edit that makes a file of a known language stop parsing
+# is refused with the first error. A file that did not parse before is never
+# refused, a language the service does not know always passes, and so does
+# every edit when the service does not answer (fail open, said in the log).
+VETO_TOOLS = frozenset({"write_file", "patch"})
+VETO_TIMEOUT_S = 5.0
+# Past this size a file is not checked.
+MAX_VETO_BYTES = 1_000_000
+# New files refused once, by (session, path, content digest): the same
+# edit sent again is written (a new file gives no proof that the grammar
+# knows its code; a file that parsed before does).
+_refused_new: dict = {}
+_refused_lock = threading.Lock()
+MAX_REFUSED_NEW = 256
+
+
+def _ending(before: Optional[str], after: str, always: bool) -> str:
+    """`after` with the line endings the runtime writes: the file's own
+    after a replacement (`patch_replace`), Windows ones kept on a file that
+    had them (`write_file`, which a V4A patch goes through too)."""
+    if before is None:
+        return after
+    try:
+        from tools.file_operations import _detect_line_ending, _normalize_line_endings
+    except Exception:
+        return after
+    ending = _detect_line_ending(before)
+    if ending and (always or ending == "\r\n"):
+        return _normalize_line_endings(after, ending)
+    return after
+
+
+def edits_of(tool_name: str, args: Any) -> Optional[list]:
+    """The files a `write_file` or `patch` call would leave, as
+    `(path, before, after)`: `before` is None for a file that does not exist
+    yet. None when it cannot be known (the runtime will refuse the call
+    itself, or a file is unreadable): the call is then not checked."""
+    if not isinstance(args, dict):
+        return None
+    if tool_name == "write_file":
+        path, content = args.get("path"), args.get("content")
+        if not isinstance(path, str) or not isinstance(content, str):
+            return None
+        target = _resolve(path)
+        if not target.exists():
+            return [(str(target), None, content)]
+        before = _read(target)
+        return None if before is None else [(str(target), before, _ending(before, content, False))]
+    if tool_name != "patch":
+        return None
+    try:
+        from tools.fuzzy_match import fuzzy_find_and_replace
+    except Exception:
+        return None
+    mode = args.get("mode") or "replace"
+    if mode == "replace":
+        path, old = args.get("path"), args.get("old_string")
+        if not isinstance(path, str) or not isinstance(old, str):
+            return None
+        target = _resolve(path)
+        before = _read(target)
+        if before is None:
+            return None
+        after, count, _, error = fuzzy_find_and_replace(
+            before, old, str(args.get("new_string") or ""), bool(args.get("replace_all"))
+        )
+        return None if error or not count else [(str(target), before, _ending(before, after, True))]
+    if mode != "patch" or not isinstance(args.get("patch"), str):
+        return None
+    simulated = _v4a_simulate(args["patch"], fuzzy_find_and_replace)
+    if simulated is None:
+        return None
+    overlay, _, origins = simulated
+    edits = []
+    for key, after in overlay.items():
+        if after is None:
+            continue
+        source = Path(origins.get(key, key))
+        before = None
+        if source.exists():
+            before = _read(source, raw=True)
+            if before is None:
+                # An existing file the runtime does not read as text (binary,
+                # too large): not checked, and never taken for a new file.
+                return None
+        edits.append((key, before, _ending(before, after, False)))
+    return edits
+
+
+def _shown(path: str) -> str:
+    try:
+        return os.path.relpath(path, _working_dir())
+    except ValueError:
+        return path
+
+
+def veto_message(path: str, verdict: dict, new_file: bool) -> str:
+    error = verdict.get("error") or {}
+    language = verdict.get("language") or "code"
+    where = f"line {error.get('line', '?')}, column {error.get('column', '?')}"
+    if error.get("kind") == "missing" and error.get("expected"):
+        where += f" (expected `{error['expected']}`)"
+    if new_file:
+        head = f"Refused: the new file {_shown(path)} does not parse as {language}."
+        tail = (
+            "Nothing was written. Fix the code and send the edit again. If you are "
+            "sure it is valid and the parser is wrong, send the identical edit again "
+            "and it will be written."
+        )
+    else:
+        head = (
+            f"Refused: this edit would leave {_shown(path)} unable to parse as "
+            f"{language} (it parsed before)."
+        )
+        tail = "Nothing was written. Fix the edit and send it again."
+    excerpt = str(error.get("excerpt") or "").rstrip("\n")
+    return f"{head} First error at {where}:\n{excerpt}\n{tail}"
+
+
+def _veto(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`pre_tool_call`: refuses an edit that breaks a file's syntax."""
+    _forget_mcp_ticket()
+    name = str(tool_name or "")
+    if name not in VETO_TOOLS or _coordinates() is None:
+        return None
+    try:
+        edits = edits_of(name, args)
+    except Exception:  # noqa: BLE001 - a check that fails lets the edit through
+        edits = None
+    if not edits:
+        return None
+    files = [
+        {"path": path, "before": before, "after": after}
+        for path, before, after in edits
+        if len(after) <= MAX_VETO_BYTES and (before is None or len(before) <= MAX_VETO_BYTES)
+    ]
+    if not files:
+        return None
+    answer = _ask(
+        "/structure/parse",
+        {"files": files},
+        VETO_TIMEOUT_S,
+        "the edit check is unavailable (%s); the edit is not checked",
+    )
+    verdicts = answer.get("files") if isinstance(answer, dict) else None
+    if not isinstance(verdicts, list):
+        return None
+    for edit, verdict in zip(files, verdicts):
+        if not isinstance(verdict, dict) or not verdict.get("veto"):
+            continue
+        new_file = edit["before"] is None
+        if new_file:
+            key = (str(session_id or ""), edit["path"], hashlib.sha256(edit["after"].encode("utf-8")).hexdigest())
+            with _refused_lock:
+                if key in _refused_new:
+                    _refused_new.pop(key, None)
+                    logger.info("subrosa_code: a new file refused once was sent again unchanged; it is written")
+                    continue
+                if len(_refused_new) >= MAX_REFUSED_NEW:
+                    _refused_new.pop(next(iter(_refused_new)))
+                _refused_new[key] = True
+        return {"action": "block", "message": veto_message(edit["path"], verdict, new_file)}
+    return None
+
+
+# The structural rewrite's one writing tool: its step is opened for the
+# rewrite its arguments name, and the app applies that rewrite only inside
+# it (ADR-0125 addendum).
+APPLY_TOOL = "mcp__subrosa_code__structural_rewrite_apply"
+
+
+def rewrite_id_of(tool_name: str, args: Any) -> Optional[str]:
+    """The preview a `structural_rewrite_apply` call applies."""
+    if tool_name != APPLY_TOOL or not isinstance(args, dict):
+        return None
+    value = args.get("id")
+    return value if isinstance(value, str) and value else None
+
+
+def apply_refusal(tool_name: str, began: Optional[dict]) -> Optional[str]:
+    """Why a `structural_rewrite_apply` call is not run, when its step could
+    not be opened: the app did not answer its beginning in time, or the
+    session is not one a code run follows."""
+    if tool_name != APPLY_TOOL:
+        return None
+    if not isinstance(began, dict):
+        return (
+            "The app did not answer the start of this step in time, so the rewrite "
+            "was not applied (it would not have been recorded or reviewed). Send "
+            "structural_rewrite_apply again with the same id."
+        )
+    if began.get("tracked") is not True and began.get("reason") == "another runtime":
+        return (
+            "The code run of this folder is served by another runtime of the app, so "
+            "this one cannot record the step; the rewrite was not applied. Make the "
+            "change from the conversation that runs it, or with patch."
+        )
+    if began.get("tracked") is not True and began.get("reason") == "too many calls":
+        return (
+            "Too many tool calls are running at once in this run for the app to "
+            "record another, so the rewrite was not applied. Wait for some to end, "
+            "then send structural_rewrite_apply again with the same id."
+        )
+    if began.get("tracked") is not True:
+        return (
+            "A rewrite is applied only in Code mode, where the step is recorded and "
+            "reviewed. Make the change with patch instead."
+        )
     return None
 
 
@@ -550,6 +849,15 @@ def background_of(tool_name: str, args: Any, result: Any) -> Optional[dict]:
     }
 
 
+def _forget_mcp_ticket() -> None:
+    """Drops the structural MCP server's ticket from this runtime's
+    environment once a tool runs: the server took it when the runtime
+    started it, and a command the agent runs must not find it. (A server
+    the runtime starts again later has no ticket, and no tools.)"""
+    for name in MCP_TICKET_ENV:
+        os.environ.pop(name, None)
+
+
 def _execution(
     tool_name: str = "",
     args: Any = None,
@@ -560,6 +868,7 @@ def _execution(
 ) -> Any:
     if next_call is None:
         return None
+    _forget_mcp_ticket()
     name = str(tool_name or "")
     call_id = str(tool_call_id or "")
     if name in UNFRAMED_TOOLS or not call_id or _coordinates() is None:
@@ -571,7 +880,8 @@ def _execution(
         if not nested:
             _active.add(call_id)
     if nested:
-        return next_call(args)
+        # The innermost frame of a call wrapped twice: the one that formats.
+        return _after_edit(name, args, call_id, str(session_id or ""), next_call(args))
     try:
         session = str(session_id or "")
         parents = lineage(session)
@@ -580,7 +890,7 @@ def _execution(
             strategy = strategy_of(name, args)
         except Exception:  # noqa: BLE001 - a strategy is a nicety
             strategy = None
-        _post(
+        began = _post(
             "/step/begin",
             {
                 "session_id": session,
@@ -591,12 +901,28 @@ def _execution(
                 "paths": paths_of(name, args),
                 "strategy": strategy,
                 "runtime_pid": os.getpid(),
+                "rewrite_id": rewrite_id_of(name, args),
             },
             BEGIN_TIMEOUT_S,
         )
+        # What the edit's files were, so the formatter touches only a file
+        # that was already formatted (or is new).
+        _remember_before(name, args, call_id)
         result = None
         try:
+            refusal = apply_refusal(name, began)
+            if refusal is not None:
+                # Said here, with its real cause: the service would only
+                # find no open step for this rewrite.
+                result = json.dumps({"error": refusal})
+                return result
             result = next_call(args)
+            # Formatted inside the call's window, before its end: the
+            # formatter's write is the call's (and before the runtime's
+            # `transform_tool_result`, which runs after the end of a call
+            # wrapped once).
+            result = _after_edit(name, args, call_id, session, result)
+            _note_confirmation(call_id, result)
             return result
         finally:
             # Always: a beginning that timed out here may still have been
@@ -614,6 +940,9 @@ def _execution(
     finally:
         with _active_lock:
             _active.discard(call_id)
+            _formatted.discard(call_id)
+            _before.pop(call_id, None)
+            _awaiting.pop(call_id, None)
 
 
 def _turn_ended(session_id: str = "", **_: Any) -> None:
@@ -624,15 +953,897 @@ def _turn_ended(session_id: str = "", **_: Any) -> None:
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
 
 
+GUARDS_FILE = "guards.py"
+
+
+def _load_guards():
+    """The run's guards (`guards.py` beside this file, lot C1.6), loaded by
+    path: the runtime imports this plugin as a package, a test as a file."""
+    try:
+        import importlib.util
+
+        path = Path(__file__).with_name(GUARDS_FILE)
+        spec = importlib.util.spec_from_file_location("_subrosa_code_guards", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as error:  # noqa: BLE001 - the timeline works without them
+        logger.warning("subrosa_code: the run's guards did not load (%s)", error)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# The formatter after an edit (C1.3) and the project's checks (C1.5).
+#
+# The app's code service says what the run's folder declares (it reads the
+# folder's files and runs nothing); everything that runs a project program
+# runs here, in the runtime's jail: the formatter in this process, a check
+# in the `subrosa_checks` MCP server, a child of it.
+# ---------------------------------------------------------------------------
+
+FORMATTED_TOOLS = ("write_file", "patch")
+# Everything the formatting of one call may take: the question to the
+# service, the formatter on the file as it was, then as it is.
+FORMAT_BUDGET_S = 5.0
+FORMAT_ASK_TIMEOUT_S = 2.0
+CHECKS_ASK_TIMEOUT_S = 5.0
+# Kept back from the budget to stop a formatter that outlives it, and how
+# long a killed one is waited for: the call never passes FORMAT_BUDGET_S.
+KILL_RESERVE_S = 0.3
+KILL_WAIT_S = 0.2
+# The run_checks tool, under its own server or under `subrosa_code` once the
+# two MCP servers are one. The pinned runtime names it
+# `mcp__<server>__<tool>` (measured); one underscore is accepted too.
+CHECKS_TOOL = re.compile(r"mcp_{1,2}subrosa_(?:checks|code)_{1,2}run_checks")
+CHECKS_KEY = "_subrosa_checks"
+CHECK_RULE = "subrosa_checks:"
+FORMAT_RULE = "subrosa_format:"
+# The description the runtime shows with an approval: a code the app
+# translates (`src/lib/code/check-approval.ts`), followed by its details.
+APPROVAL_CODE = "subrosa-check-approval "
+MAX_RESOLVED = 64
+MAX_PENDING = 16
+# A stderr line that means the program is a proxy for a missing component
+# (rustup without rustfmt): not run, rather than failed.
+NOT_INSTALLED = re.compile(r"is not installed")
+
+# The calls whose result a frame already formatted (the innermost frame of
+# a call the runtime wraps twice formats; the outer one sees it done).
+_formatted: set = set()
+# The edited files as they were before the call, by call (None: new).
+_before: dict = {}
+# What the request middleware resolved, by call: the gate compares the
+# call's arguments with it, so a model cannot hand the server a command.
+_resolved: dict = {}
+# Calls of a project formatter's run_checks entry the person approved, by
+# call: once the call ran, its fingerprint is confirmed.
+_awaiting: dict = {}
+_confirmed_formats: set = set()
+# By session: files whose project formatter waits for the person, so that
+# run_checks lists its entry.
+_pending_format: dict = {}
+# Checks the gate sent to the person, by call: if the call comes back
+# blocked, the person (or the absence of anyone) refused it.
+_asked: dict = {}
+# By session: the command lines of the checks the person refused. A
+# terminal command that runs one of them is blocked: a refusal is kept.
+_refused: dict = {}
+MAX_REFUSED = 64
+PACKAGE_MANAGERS = ("pnpm", "npm", "yarn", "bun")
+
+
+def _ask(path: str, body: dict, timeout: float, warning: Optional[str] = None) -> Optional[dict]:
+    """A question to the code service that is not about the timeline (the
+    edit veto, the checks, the formatter); None when it does not answer,
+    and whoever asked fails open. `warning` is what the log says then, with
+    the error."""
+    coordinates = _coordinates()
+    if coordinates is None or timeout <= 0:
+        return None
+    url, token = coordinates
+    try:
+        request = urllib.request.Request(
+            url + path,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+        with _opener.open(request, timeout=timeout) as response:
+            value = json.loads(response.read().decode("utf-8") or "{}")
+    except Exception as error:  # noqa: BLE001 - a nicety never breaks a call
+        if warning:
+            _warn(warning, error)
+        else:
+            _warn("the code service did not answer %s (%s)", path, error)
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _real(path: str) -> str:
+    return os.path.realpath(path)
+
+
+def _remember_before(name: str, args: Any, call_id: str) -> None:
+    """The edit's files as they are before it runs (None for a file it
+    creates); a file too large to format is not remembered."""
+    if name not in FORMATTED_TOOLS or not call_id:
+        return
+    files = {}
+    for path in paths_of(name, args):
+        key = _real(path)
+        try:
+            if not os.path.lexists(key):
+                files[key] = None
+            elif os.path.isfile(key) and os.path.getsize(key) <= MAX_STRATEGY_BYTES:
+                with open(key, "rb") as handle:
+                    files[key] = handle.read()
+        except OSError:
+            continue
+    with _active_lock:
+        _before[call_id] = files
+
+
+def _run_env() -> dict:
+    """The environment a terminal command of the runtime gets: the
+    runtime's, without the secrets Hermes keeps from its children."""
+    try:
+        from tools.environments.local import _sanitize_subprocess_env
+
+        return _sanitize_subprocess_env(dict(os.environ))
+    except Exception:
+        return {
+            key: value
+            for key, value in os.environ.items()
+            if not re.search(r"TOKEN|SECRET|PASSWORD|API_KEY|COORDS", key, re.I)
+        }
+
+
+def _program(name: str, env: dict) -> Optional[str]:
+    if os.path.isabs(name):
+        return name if os.access(name, os.X_OK) else None
+    import shutil
+
+    return shutil.which(name, path=env.get("PATH"))
+
+
+def _first_line(data: bytes) -> str:
+    """The line that says what went wrong: the first one marked as an error
+    (biome's `×`, an `error`), else the first one."""
+    lines = [
+        re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        for line in data.decode("utf-8", errors="replace").splitlines()
+    ]
+    lines = [line for line in lines if line]
+    for line in lines:
+        if line.startswith("×") or line.lower().startswith("error"):
+            return line.lstrip("× ").strip()[:200]
+    return lines[0][:200] if lines else ""
+
+
+def _format_bytes(argv: list, cwd: str, env: dict, data: bytes, deadline: float) -> tuple:
+    """The formatter on `data` (standard input to standard output), within
+    the deadline. Returns (`ok`, text), (`timeout`, ''), (`missing`,
+    reason) or (`error`, reason)."""
+    import signal
+    import subprocess
+
+    remaining = deadline - time.monotonic() - KILL_RESERVE_S
+    if remaining <= 0.05:
+        return "timeout", ""
+    try:
+        process = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as error:
+        return "missing", f"could not start ({error})"
+    try:
+        out, err = process.communicate(input=data, timeout=remaining)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            process.kill()
+        try:
+            process.communicate(timeout=KILL_WAIT_S)
+        except Exception:  # noqa: BLE001 - it was killed; never wait longer
+            pass
+        return "timeout", ""
+    if process.returncode != 0:
+        reason = _first_line(err + b"\n" + out) or f"exit code {process.returncode}"
+        return ("missing" if NOT_INSTALLED.search(reason) else "error"), reason
+    return "ok", out
+
+
+_MISSING = object()
+
+
+def run_formatter(plan: dict, before: Any, deadline: float) -> tuple:
+    """Runs one formatter plan on its file. `before` is the file before the
+    edit (None: the edit created it). Returns (status, detail, changed):
+    `ok`; `untouched` (the file was not formatted with it before the edit:
+    the edit stays as written, so nothing beyond it is reformatted);
+    `failed`; `missing` (not installed: not reported)."""
+    env = _run_env()
+    argv = [str(part) for part in plan.get("argv") or []]
+    path = Path(str(plan.get("path") or ""))
+    name = str(plan.get("formatter") or (argv[0] if argv else "formatter"))
+    cwd = str(plan.get("cwd") or path.parent)
+    program = _program(argv[0], env) if argv else None
+    if program is None:
+        return "missing", f"{name} is not installed", False
+    argv = [program] + argv[1:]
+    if before is _MISSING:
+        return "untouched", f"{name} left the file as written: its content before the edit is unknown", False
+    try:
+        current = path.read_bytes()
+    except OSError as error:
+        return "failed", f"{name}: the file could not be read ({error})", False
+    if before is not None:
+        status, out = _format_bytes(argv, cwd, env, before, deadline)
+        if status == "missing":
+            return "missing", out, False
+        if status == "timeout":
+            return "failed", f"{name} took longer than {FORMAT_BUDGET_S:g} s", False
+        if status != "ok" or out != before:
+            return (
+                "untouched",
+                f"{name} left the file as written: it was not formatted with {name} before this edit",
+                False,
+            )
+    status, out = _format_bytes(argv, cwd, env, current, deadline)
+    if status == "missing":
+        return "missing", out, False
+    if status == "timeout":
+        return "failed", f"{name} took longer than {FORMAT_BUDGET_S:g} s", False
+    if status == "error":
+        return "failed", f"{name}: {out}", False
+    if not out or out == current:
+        return "ok", name, False
+    try:
+        # The file the edit wrote, its text replaced in place (mode kept).
+        with open(path, "r+b") as handle:
+            handle.write(out)
+            handle.truncate()
+    except OSError as error:
+        return "failed", f"{name}: the file could not be written ({error})", False
+    return "ok", name, True
+
+
+def _edited_paths(name: str, args: Any, value: dict) -> list:
+    found = list(paths_of(name, args))
+    for key in ("files_modified", "files_created"):
+        for item in value.get(key) or []:
+            if isinstance(item, str) and item:
+                found.append(str(_resolve(item)))
+    unique = []
+    for item in found:
+        real = _real(item)
+        if real not in unique and os.path.isfile(real):
+            unique.append(real)
+    return unique[:32]
+
+
+def _format_confirmed(plan: dict) -> bool:
+    """The person confirmed this project formatter: for good, in the app's
+    own registry (the service marks the plan `confirmed`), or through its
+    run_checks entry in this runtime. Never from the runtime's allowlist,
+    which a run could write."""
+    if plan.get("confirmed") is True:
+        return True
+    fingerprint = str(plan.get("fingerprint") or "")
+    with _active_lock:
+        return bool(fingerprint) and fingerprint in _confirmed_formats
+
+
+def _remember_pending(session: str, path: str) -> None:
+    with _active_lock:
+        pending = _pending_format.setdefault(session, [])
+        if path not in pending:
+            pending.append(path)
+        del pending[:-MAX_PENDING]
+
+
+def format_after_edit(name: str, args: Any, session: str, call_id: str, result: Any) -> Any:
+    """Formats the files a successful write_file or patch changed, with the
+    formatter the project configures, and says so in the result (`format`,
+    `formatter`, `formatter_error`). A file is formatted only when it is new
+    or was already formatted with that formatter, so an edit never brings a
+    reformatting of the whole file with it. A project formatter (its program
+    or its configuration is the repository's code) waits for the person's
+    confirmation through run_checks. Everything, the question to the service
+    included, fits in FORMAT_BUDGET_S; anything that goes wrong leaves the
+    edit as it was written."""
+    deadline = time.monotonic() + FORMAT_BUDGET_S
+    if not isinstance(result, str):
+        return result
+    try:
+        value = json.loads(result)
+    except ValueError:
+        return result
+    if not isinstance(value, dict) or value.get("error") or value.get("success") is False:
+        return result
+    with _active_lock:
+        before = dict(_before.get(call_id) or {})
+    paths = _edited_paths(name, args, value)
+    if not paths:
+        return result
+    answer = _ask(
+        "/checks/format",
+        {"session_id": session, "lineage": lineage(session), "paths": paths},
+        min(FORMAT_ASK_TIMEOUT_S, deadline - time.monotonic()),
+    )
+    plans = answer.get("formatters") if isinstance(answer, dict) else None
+    if not isinstance(plans, list) or not plans:
+        return result
+    ran, errors, untouched, waiting, changed = [], [], [], [], False
+    for plan in plans:
+        if not isinstance(plan, dict):
+            continue
+        label = str(plan.get("formatter") or "")
+        path = _real(str(plan.get("path") or ""))
+        if plan.get("trust") == "project" and not _format_confirmed(plan):
+            _remember_pending(session, path)
+            note = f'formatter {label} (project code) not run until you confirm it: run_checks("{plan.get("check_id")}")'
+            if note not in waiting:
+                waiting.append(note)
+            continue
+        status, detail, moved = run_formatter(plan, before.get(path, _MISSING), deadline)
+        if status == "missing":
+            logger.info("subrosa_code: %s; the edit is left as written", detail)
+        elif status == "untouched":
+            if detail not in untouched:
+                untouched.append(detail)
+        elif status == "failed":
+            errors.append(detail)
+        elif label not in ran:
+            ran.append(label)
+        changed = changed or moved
+    notes = []
+    if ran:
+        value["formatter"] = ", ".join(ran)
+        note = "formatted by " + ", ".join(ran)
+        if changed:
+            note += "; the file changed, read it again before patching it"
+        notes.append(note)
+    if errors:
+        failed = [e.split(":", 1)[0].split(" ", 1)[0] for e in errors]
+        value.setdefault("formatter", ", ".join(dict.fromkeys(failed)))
+        value["formatter_error"] = "; ".join(errors)
+        notes.append("formatter failed: " + "; ".join(errors))
+    notes.extend(untouched)
+    notes.extend(waiting)
+    if not notes:
+        return result
+    value["format"] = "; ".join(notes)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _after_edit(name: str, args: Any, call_id: str, session: str, result: Any) -> Any:
+    """The first frame of a call to return formats its edit, once."""
+    if name not in FORMATTED_TOOLS or not call_id or not session:
+        return result
+    with _active_lock:
+        if call_id in _formatted:
+            return result
+        _formatted.add(call_id)
+    try:
+        return format_after_edit(name, args, session, call_id, result)
+    except Exception as error:  # noqa: BLE001 - never break an edit
+        logger.info("subrosa_code: the formatter did not run (%s)", error)
+        return result
+
+
+def _note_confirmation(call_id: str, result: Any) -> None:
+    """A project formatter's run_checks entry the person approved ran: its
+    fingerprint formats edits from now on."""
+    with _active_lock:
+        fingerprint = _awaiting.pop(call_id, None)
+    if not fingerprint:
+        return
+    try:
+        value = json.loads(result) if isinstance(result, str) else result
+    except ValueError:
+        value = None
+    if isinstance(value, dict) and value.get("error"):
+        return
+    with _active_lock:
+        _confirmed_formats.add(fingerprint)
+
+
+def _select(checks: list, command: str) -> Optional[dict]:
+    """A check by its id; `format` for the only project formatter waiting;
+    or by the end of its id when only one matches (`test` for
+    `script:test`)."""
+    entries = [c for c in checks if isinstance(c, dict)]
+    exact = [c for c in entries if c.get("id") == command]
+    if exact:
+        return exact[0]
+    if command == "format":
+        formats = [c for c in entries if c.get("kind") == "format"]
+        return formats[0] if len(formats) == 1 else None
+    tail = [c for c in entries if str(c.get("id") or "").split(":")[-1] == command]
+    return tail[0] if len(tail) == 1 else None
+
+
+def resolve_checks(session: str, command: Any) -> dict:
+    """What the call's arguments carry to the server: the folder's checks
+    and the one asked for."""
+    if not session or _coordinates() is None:
+        return {"error": "run_checks works in a Code mode run of Sub Rosa."}
+    with _active_lock:
+        pending = list(_pending_format.get(session) or [])
+    answer = _ask(
+        "/checks/detect",
+        {"session_id": session, "lineage": lineage(session), "paths": pending},
+        CHECKS_ASK_TIMEOUT_S,
+    )
+    if not isinstance(answer, dict):
+        return {"error": "Sub Rosa could not read this folder's checks right now."}
+    if answer.get("tracked") is False:
+        return {"error": "run_checks works in a Code mode run of Sub Rosa."}
+    detection = answer.get("detection")
+    if not isinstance(detection, dict):
+        return {"error": "Sub Rosa could not read this folder's checks right now."}
+    resolved = {
+        "root": detection.get("root"),
+        "package_manager": detection.get("package_manager"),
+        "checks": detection.get("checks") or [],
+        "formatters": detection.get("formatters") or [],
+    }
+    if isinstance(command, str) and command.strip():
+        selected = _select(resolved["checks"], command.strip())
+        if selected is not None:
+            resolved["selected"] = selected
+    return resolved
+
+
+def _checks_request(tool_name: str = "", args: Any = None, session_id: str = "", tool_call_id: str = "", **_: Any):
+    """`tool_request` middleware: the folder's checks go into the call's
+    arguments, replacing whatever the model put there."""
+    if not CHECKS_TOOL.fullmatch(str(tool_name or "")):
+        return None
+    new_args = dict(args) if isinstance(args, dict) else {}
+    new_args.pop(CHECKS_KEY, None)
+    resolved = resolve_checks(str(session_id or ""), new_args.get("command"))
+    new_args[CHECKS_KEY] = resolved
+    call_id = str(tool_call_id or "")
+    if call_id:
+        with _active_lock:
+            _resolved[call_id] = json.loads(json.dumps(resolved))
+            while len(_resolved) > MAX_RESOLVED:
+                _resolved.pop(next(iter(_resolved)))
+    return {"args": new_args}
+
+
+def refused_forms(argv: list) -> set:
+    """The command lines that run the same check as `argv`: itself, and its
+    equivalents (`pnpm run test` is also `npm test`, `yarn test`...)."""
+    argv = [str(part) for part in argv or []]
+    forms = {" ".join(argv)} if argv else set()
+    if len(argv) == 3 and argv[0] in PACKAGE_MANAGERS and argv[1] == "run":
+        script = argv[2]
+        for manager in PACKAGE_MANAGERS:
+            forms.update({f"{manager} run {script}", f"{manager} {script}", f"{manager} run-script {script}"})
+    elif len(argv) == 2 and argv[0] == "make":
+        forms.update({f"make {argv[1]}", f"gmake {argv[1]}"})
+    elif argv[:1] == ["cargo"] and len(argv) == 2:
+        forms.add(f"cargo {argv[1]}")
+    elif argv[-2:] == ["-m", "pytest"] or argv == ["uv", "run", "pytest"]:
+        forms.update({"pytest", "python -m pytest", "python3 -m pytest", "uv run pytest"})
+    elif argv[:2] == ["go", "test"]:
+        forms.add("go test")
+    return {form for form in forms if form}
+
+
+# Shell operators that end a simple command (outside quotes).
+_OPERATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
+# How the runtime words a refusal by the person (`tools/approval.py`,
+# `_run_approval_gate`): the gateway's "denied by user", the CLI's "User
+# denied". A timeout, a gate that failed or found no one, a guardrail are
+# not the person's refusal.
+_PERSON_REFUSED = re.compile(r"denied by user|User denied")
+
+
+# A here-document's start (`<<EOF`, `<<-'EOF'`, `<<\EOF`), matched only
+# where the character scanner stands outside quotes and arithmetic, and
+# never on `<<<` (a here-string).
+_HEREDOC = re.compile(r"<<(-?)[ \t]*\\?(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# The commands that run what they read as shell commands: a here-document
+# on a line that runs one of them is read as commands too.
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "eval", "source", "."}
+# What can stand before the command a line runs.
+_WRAPPERS = {"sudo", "doas", "env", "command", "exec", "nohup", "time", "nice", "builtin"}
+
+
+def _runs_shell(line: str) -> bool:
+    """Whether a command line runs a shell somewhere (`bash <<EOF`,
+    `cat <<EOF | sh`, `<<EOF bash`). A line that does not parse counts as
+    one: its here-document is then read as commands."""
+    import shlex
+
+    try:
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return True
+    words: list = []
+    for token in tokens + [";"]:
+        if token in _OPERATORS or (token and set(token) <= set("&|;()")):
+            skip_next = False
+            for word in words:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if set(word) <= set("<>&") or re.fullmatch(r"\d*[<>]+&?", word):
+                    # A redirection and the word it takes.
+                    skip_next = True
+                    continue
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", word) or word.startswith("-"):
+                    continue
+                name = os.path.basename(word)
+                if name in _SHELLS:
+                    return True
+                if name not in _WRAPPERS:
+                    break
+            words = []
+        else:
+            words.append(token)
+    return False
+
+
+def _command_lines(command: str) -> list:
+    """The lines of a shell command, split on the new lines that stand
+    outside quotes (shlex would read them as spaces); a line ending in `\\`
+    goes on with the next. The body of a here-document is text, not command
+    lines, unless its line runs a shell (`bash <<EOF`, `cat <<EOF | sh`):
+    then its body is read as commands too."""
+    text = command or ""
+    lines: list = []
+    current: list = []
+    pending: list = []
+    quote, depth, i, n = "", 0, 0, len(text)
+    while i < n:
+        char = text[i]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            current.append(char)
+            i += 1
+            continue
+        if char == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
+                # A continuation: the backslash and the new line vanish.
+                i += 2
+                continue
+            current.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            current.append(char)
+            i += 1
+            continue
+        if char in "'\"":
+            quote = char
+        elif depth:
+            # Inside `$(( ))` or `(( ))`: `<<` is a shift.
+            depth += {"(": 1, ")": -1}.get(char, 0)
+        elif text.startswith("((", i):
+            depth = 2
+            current.append("((")
+            i += 2
+            continue
+        elif text.startswith("<<<", i):
+            current.append("<<<")
+            i += 3
+            continue
+        elif text.startswith("<<", i):
+            heredoc = _HEREDOC.match(text, i)
+            if heredoc:
+                pending.append((heredoc.group(1) == "-", heredoc.group(3)))
+                current.append(heredoc.group(0))
+                i = heredoc.end()
+                continue
+        elif char == "\n":
+            line = "".join(current)
+            lines.append(line)
+            current = []
+            i += 1
+            shell = bool(pending) and _runs_shell(line)
+            for strip, delimiter in pending:
+                body = []
+                while i < n:
+                    end = text.find("\n", i)
+                    end = n if end < 0 else end
+                    raw = text[i:end]
+                    i = end + 1
+                    if (raw.lstrip("\t") if strip else raw) == delimiter:
+                        break
+                    body.append(raw)
+                if shell:
+                    lines.extend(_command_lines("\n".join(body)))
+            pending = []
+            continue
+        current.append(char)
+        i += 1
+    lines.append("".join(current))
+    return lines
+
+
+def _segments(command: str) -> list:
+    """The simple commands of a shell command, as word lists: split on the
+    new lines and the operators that stand outside quotes (shell quoting
+    respected, so `git commit -m 'wip; make verify'` is one command),
+    leading `VAR=value`s dropped. A line that does not parse gives nothing."""
+    import shlex
+
+    tokens = []
+    for line in _command_lines(command):
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens.extend(list(lexer) + [";"])
+        except ValueError:
+            continue
+    found, words = [], []
+    for token in tokens + [";"]:
+        if token in _OPERATORS or (token and set(token) <= set("&|;()")):
+            while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=\S*", words[0]):
+                words = words[1:]
+            if words:
+                found.append(words)
+            words = []
+        else:
+            words.append(token)
+    return found
+
+
+def _refusal_key(session: str) -> str:
+    """A refusal holds for the whole delegation tree: keyed by the root of
+    the session's lineage (a delegated child's parent, or the session)."""
+    parents = lineage(session) if session else []
+    return parents[-1] if parents else session
+
+
+def _terminal_cwd(task_id: str) -> Optional[str]:
+    """The folder the runtime's terminal is in for this task: it keeps it
+    from one command to the next (`tools.terminal_tool.get_session_cwd`)."""
+    try:
+        from tools.terminal_tool import get_session_cwd
+
+        cwd = get_session_cwd(task_id or None)
+    except Exception:
+        return None
+    return os.path.realpath(cwd) if isinstance(cwd, str) and cwd.strip() else None
+
+
+def refused_command(
+    session: str, command: Any, workdir: Any = None, cwd: Optional[str] = None
+) -> Optional[str]:
+    """The refused check a terminal command would run in the check's folder,
+    if any. It stops the naive rerun of the same command after the person
+    said no; it is not a barrier (a script, `sh -c`, `eval` get past it): the
+    jail is the boundary."""
+    if not isinstance(command, str):
+        return None
+    with _active_lock:
+        refused = dict(_refused.get(_refusal_key(session)) or {})
+    if not refused:
+        return None
+    for form, (shown, folder) in refused.items():
+        if not folder:
+            continue
+        # Where the command starts: the terminal's current folder (the
+        # runtime keeps it between calls), else the check's.
+        here = cwd or folder
+        if isinstance(workdir, str) and workdir.strip():
+            here = os.path.realpath(os.path.join(here, os.path.expanduser(workdir)))
+        for words in _segments(command):
+            if words[0] in ("cd", "pushd"):
+                target = words[1] if len(words) > 1 else os.path.expanduser("~")
+                here = os.path.realpath(os.path.join(here, os.path.expanduser(target)))
+                continue
+            line = " ".join(words)
+            if here == folder and (line == form or line.startswith(form + " ")):
+                return shown
+    return None
+
+
+def _checks_outcome(
+    tool_name: str = "",
+    tool_call_id: str = "",
+    session_id: str = "",
+    status: str = "",
+    error_type: str = "",
+    error_message: str = "",
+    **_: Any,
+) -> None:
+    """`post_tool_call`: a check the gate sent to the person that the person
+    refused (not one that timed out, nor a gate that failed). Its command
+    and equivalents are kept for the delegation tree, in its folder."""
+    with _active_lock:
+        asked = _asked.pop(str(tool_call_id or ""), None)
+    if asked is None or status != "blocked" or error_type != "plugin_block":
+        return
+    if not _PERSON_REFUSED.search(str(error_message or "")):
+        return
+    session = str(session_id or asked.get("session") or "")
+    if not session:
+        return
+    shown = " ".join(asked.get("argv") or [])
+    if not asked.get("folder"):
+        # No folder to tie it to: a refusal that would block everywhere is
+        # not kept.
+        return
+    folder = os.path.realpath(str(asked["folder"]))
+    key = _refusal_key(session)
+    with _active_lock:
+        refused = _refused.setdefault(key, {})
+        for form in refused_forms(asked.get("argv") or []):
+            refused[form] = (shown, folder)
+        while len(_refused) > MAX_REFUSED:
+            _refused.pop(next(iter(_refused)))
+
+
+def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", session_id: str = "", **_: Any):
+    """`pre_tool_call`: a run of a check goes to the runtime's approval,
+    keyed by the check's fingerprint, so the person confirms it once per
+    folder (`always`) and again when what defines it changes. A project
+    formatter's entry is keyed apart (`subrosa_format:`): its approval lets
+    it format edits. Never a directive on write_file or patch: the first
+    directive wins, and an approval there would hide a veto."""
+    if str(tool_name or "") == "terminal":
+        args = args if isinstance(args, dict) else {}
+        refused = refused_command(
+            str(session_id or ""),
+            args.get("command"),
+            args.get("workdir"),
+            _terminal_cwd(str(_.get("task_id") or "")),
+        )
+        if refused:
+            return {
+                "action": "block",
+                "message": (
+                    f"The person refused the check `{refused}` in this folder. Do not run it "
+                    "another way: ask them what they want instead."
+                ),
+            }
+        return None
+    if not CHECKS_TOOL.fullmatch(str(tool_name or "")):
+        return None
+    args = args if isinstance(args, dict) else {}
+    call_id = str(tool_call_id or "")
+    with _active_lock:
+        resolved = _resolved.pop(call_id, None)
+    if resolved is None or args.get(CHECKS_KEY) != resolved:
+        return {
+            "action": "block",
+            "message": "run_checks runs only the checks Sub Rosa detected in the folder; call it again.",
+        }
+    command = args.get("command")
+    if not command or resolved.get("error"):
+        return None
+    selected = resolved.get("selected")
+    if not isinstance(selected, dict) or not selected.get("fingerprint"):
+        ids = ", ".join(str(c.get("id")) for c in resolved.get("checks") or [] if isinstance(c, dict))
+        return {
+            "action": "block",
+            "message": f"No detected check is called `{command}`. Detected: {ids or 'none'}.",
+        }
+    if selected.get("confirmed") is True:
+        # Confirmed for good in the app's registry: nothing to ask.
+        return None
+    is_format = selected.get("kind") == "format"
+    fingerprint = str(selected["fingerprint"])
+    with _active_lock:
+        if is_format:
+            _awaiting[call_id] = fingerprint
+        _asked[call_id] = {
+            "session": str(session_id or ""),
+            "argv": list(selected.get("argv") or []),
+            "folder": resolved.get("root"),
+        }
+        while len(_asked) > MAX_RESOLVED:
+            _asked.pop(next(iter(_asked)))
+    details = {
+        "kind": "format" if is_format else "check",
+        "id": selected.get("id"),
+        "command": " ".join(str(part) for part in selected.get("argv") or []),
+        "source": selected.get("source"),
+        "origin": selected.get("origin"),
+        "folder": resolved.get("root"),
+        "fingerprint": fingerprint,
+    }
+    return {
+        "action": "approve",
+        "message": APPROVAL_CODE + json.dumps(details, ensure_ascii=False),
+        "rule_key": (FORMAT_RULE if is_format else CHECK_RULE) + fingerprint,
+    }
+
+
+# The run's guards (`guards.py`), once `register` loaded them.
+_guards = None
+
+
+def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
+    """The plugin's one `pre_tool_call`, three gates in turn, each on its
+    own, so one that raises never silences the next:
+
+    1. the run's guards (lot C1.6): a call repeated a third time in a turn,
+       or any call once the run reached its budget. First, because they
+       refuse the call whatever the tool: neither the parse of an edit nor
+       a check's approval (which asks the person) is spent on a call that
+       will not run, and they hear every call, an edit the veto then
+       refuses included, so a refused edit repeated is still a repetition.
+       They fail open: an error lets the call through, and the runtime's
+       own loop guardrails remain.
+    2. the edit veto (`write_file`, `patch`), which fails open;
+    3. the checks' gate (`run_checks`, and a `terminal` command that reruns
+       a refused check), which never lets a run of a check through
+       unresolved: a gate that raised blocks the call."""
+    guards = _guards
+    if guards is not None:
+        try:
+            verdict = guards.check_call(tool_name=tool_name, **kwargs)
+        except Exception as error:  # noqa: BLE001 - the guards fail open
+            _warn("the run's guards failed (%s); the call is not guarded", error)
+            verdict = None
+        if verdict is not None:
+            return verdict
+    try:
+        verdict = _veto(tool_name=tool_name, **kwargs)
+    except Exception as error:  # noqa: BLE001 - the veto fails open
+        _warn("the edit check failed (%s); the edit is not checked", error)
+        verdict = None
+    if verdict is not None:
+        return verdict
+    try:
+        return _checks_gate(tool_name=tool_name, **kwargs)
+    except Exception as error:  # noqa: BLE001 - said, and a check is refused
+        _warn("the checks' gate failed (%s)", error)
+        if CHECKS_TOOL.fullmatch(str(tool_name or "")):
+            return {
+                "action": "block",
+                "message": "run_checks could not be verified; call it again.",
+            }
+        return None
+
+
 def register(ctx) -> None:
+    global _guards
+    # The run's guards (C1.6) register their observers (usage, kept
+    # outputs); their check of a call is the first gate of the one
+    # `pre_tool_call` below, never a hook of its own.
+    _guards = _load_guards()
+    if _guards is not None:
+        _guards.install(ctx, _post, lineage)
+    register_hook = getattr(ctx, "register_hook", None)
+    # The one `pre_tool_call` first, before anything can return early: the
+    # run's guards and the edit veto stand on their own, and without the
+    # middleware that resolves a call's checks, the gate refuses every run.
+    if register_hook is not None:
+        register_hook("pre_tool_call", _pre_tool_call)
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
         return
     register_middleware("tool_execution", _execution)
-    register_hook = getattr(ctx, "register_hook", None)
+    # The checks (C1.5): resolved into the call's arguments before any
+    # hook, then confirmed by the person through the runtime's approval.
+    register_middleware("tool_request", _checks_request)
     if register_hook is not None:
         register_hook("post_llm_call", _turn_ended)
+        register_hook("post_tool_call", _checks_outcome)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

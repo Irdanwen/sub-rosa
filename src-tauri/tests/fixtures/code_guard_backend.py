@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""A stand-in for the `june` backend that plays a model (lot C1.6).
+
+`subrosa-code run` starts it in place of the real backend when
+`SUBROSA_JUNE_API_BIN` names it (`<bin> serve`, the port in
+`JUNE__SERVER__PORT`, the two secrets on stdin), and the real runtime, under
+its real jail, with the real plugins, talks to it through the CLI's real
+provider proxy. Only the model is played: each completion follows a script
+picked by a `SCENARIO=<name>` word in the person's message, and reports a
+usage with the operator's price (`carpe_cost_usdc_micro`), so the run's
+budget meters it as it meters Carpe Diem. Free: nothing leaves the machine.
+
+Scenarios:
+- `loop-listens`: the same command until a result says it was not run, then
+  an answer.
+- `loop-stubborn`: the same command, refused or not, eight times.
+- `budget-listens`: a new command each time, 4,000 micro-dollars a
+  completion, until a result says the budget is reached, then an answer
+  saying what is left.
+- `budget-stubborn`: a new command each time, whatever it is told.
+- `no-usage`: a new command each time, and no usage on any completion,
+  as the operator's `/router` rail streams none.
+- `calibrate`: the paid budget run's task (ten files, one `write_file`
+  per completion); the log says each request's characters, to set the
+  app's estimate against the operator's real counts.
+- `big-output`: five commands in one batch that each print 45,000
+  characters (the turn's results go over the runtime's 200,000-character
+  budget, so it keeps the largest in files), then an answer.
+
+Every request is appended to `$GUARD_BACKEND_LOG` when it is set, and the
+upstream the CLI configured is written to `$GUARD_BACKEND_RAIL`.
+"""
+
+import json
+import os
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOG = os.environ.get("GUARD_BACKEND_LOG")
+
+
+def scenario(messages):
+    for message in messages:
+        if message.get("role") == "user":
+            text = json.dumps(message.get("content"))
+            if "SCENARIO=" in text:
+                return text.split("SCENARIO=", 1)[1].split()[0].strip("\\\"'.,")
+    return ""
+
+
+def turn_tools(messages):
+    """The tool results since the person's last message."""
+    results = []
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            break
+        if message.get("role") == "tool":
+            results.append(str(message.get("content")))
+    results.reverse()
+    return results
+
+
+def call(index, name, args):
+    return {"index": index, "id": f"call_{name}_{int(time.time() * 1000)}_{index}", "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+def answer(messages):
+    """(delta, finish_reason, cost in micro-dollars) for this completion."""
+    name = scenario(messages)
+    results = turn_tools(messages)
+    last = results[-1] if results else ""
+    text = lambda body: ({"role": "assistant", "content": body}, "stop")  # noqa: E731
+    tools = lambda *calls: ({"role": "assistant", "content": None, "tool_calls": list(calls)}, "tool_calls")  # noqa: E731
+    if name == "loop-listens":
+        if "Not run:" in last:
+            return (*text("I stopped: running `echo same` again gives the same line."), 10)
+        return (*tools(call(0, "terminal", {"command": "echo same"})), 10)
+    if name == "loop-stubborn":
+        if len(results) >= 8:
+            return (*text("Giving up."), 10)
+        return (*tools(call(0, "terminal", {"command": "echo same"})), 10)
+    if name in ("budget-listens", "budget-stubborn"):
+        told = any("budget" in r and ("Not run" in r or "reached" in r) for r in results)
+        if name == "budget-listens" and told:
+            return (*text(f"Done: steps 1 to {len(results)}. Left to do: write the tests for step {len(results) + 1}."), 4000)
+        if len(results) >= 12:
+            return (*text("Out of steps."), 4000)
+        return (*tools(call(0, "terminal", {"command": f"echo step {len(results) + 1}"})), 4000)
+    if name == "calibrate":
+        if len(results) >= 10:
+            return (*text("Ten files written."), 10)
+        n = len(results) + 1
+        return (*tools(call(0, "write_file", {"path": f"step{n}.txt", "content": f"{n}\n"})), 10)
+    if name == "no-usage":
+        if len(results) >= 6:
+            return (*text("Six steps done."), 4000)
+        return (*tools(call(0, "terminal", {"command": f"echo step {len(results) + 1}"})), 4000)
+    if name == "big-output":
+        if results:
+            return (*text("Five long outputs read."), 10)
+        return (*tools(*[
+            call(i, "terminal", {"command": f"head -c 45000 /dev/zero | tr '\\0' '{letter}'"})
+            for i, letter in enumerate("abcde")
+        ]), 10)
+    return (*text("ok"), 10)
+
+
+class Backend(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, body, status=200):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.startswith("/livez"):
+            return self._json({"ok": True})
+        return self._json({"object": "list", "data": [{"id": "fake-model", "object": "model"}]})
+
+    def do_POST(self):
+        length = int(self.headers.get("content-length", 0))
+        request = json.loads(self.rfile.read(length) or b"{}")
+        if not self.path.endswith("/chat/completions"):
+            return self._json({"error": "no such route"}, 404)
+        messages = request.get("messages", [])
+        if request.get("tools"):
+            delta, finish, cost = answer(messages)
+        else:
+            # A side call (a title, a summary): plain text.
+            delta, finish, cost = {"role": "assistant", "content": "ok"}, "stop", 10
+        if LOG:
+            with open(LOG, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"scenario": scenario(messages), "tools": bool(request.get("tools")),
+                                      "time": time.time(),
+                                      "calls": [c["id"] for c in delta.get("tool_calls") or []],
+                                      "messages_chars": len(json.dumps(messages, ensure_ascii=False)),
+                                      "tools_chars": len(json.dumps(request.get("tools") or [], ensure_ascii=False)),
+                                      "results": turn_tools(messages)[-1:], "finish": finish}) + "\n")
+        usage = {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
+                 "carpe_cost_usdc_micro": cost}
+        if not request.get("stream"):
+            return self._json({"id": "x", "object": "chat.completion", "created": int(time.time()),
+                               "model": request.get("model"),
+                               "choices": [{"index": 0, "message": delta, "finish_reason": finish}],
+                               "usage": usage})
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("cache-control", "no-cache")
+        self.send_header("connection", "close")
+        self.end_headers()
+        now = int(time.time())
+        chunks = [
+            {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
+        ]
+        if scenario(messages) != "no-usage":
+            chunks.append({"choices": [], "usage": usage})
+        for chunk in chunks:
+            chunk.update({"id": "x", "object": "chat.completion.chunk", "created": now,
+                          "model": request.get("model")})
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] != "serve":
+        print("usage: code_guard_backend.py serve", file=sys.stderr)
+        return 2
+    if os.environ.get("JUNE_SECRETS_ON_STDIN"):
+        sys.stdin.read()
+    rail = os.environ.get("GUARD_BACKEND_RAIL")
+    if rail:
+        # The upstream the CLI pointed its backend at, for the test to read.
+        with open(rail, "w", encoding="utf-8") as out:
+            out.write(os.environ.get("JUNE__UPSTREAMS__VENICE__BASE_URL", ""))
+    port = int(os.environ.get("JUNE__SERVER__PORT", "0"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Backend)
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

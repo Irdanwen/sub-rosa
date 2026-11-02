@@ -33,8 +33,11 @@ Options:
   --prompt <text>       What to do.
   --prompt-file <path>  Read what to do from a file, or from stdin with -.
   --data-dir <folder>   The app's data folder (default: this build's).
-  --approvals deny|once What a command the runtime flags gets when no one
-                        is there to answer (default: deny).
+  --approvals deny|once|checks
+                        What a command the runtime flags gets when no one
+                        is there to answer (default: deny). checks allows
+                        the folder's detected checks and formatters
+                        (run_checks) once each and denies the rest.
   -h, --help            Show this help.
   -V, --version         Show the version.
 ";
@@ -131,8 +134,49 @@ pub struct RunArgs {
     pub resume: Option<String>,
     pub prompt: PromptSource,
     pub data_dir: Option<PathBuf>,
-    /// `Once` or `Deny`.
-    pub approvals: ApprovalDecision,
+    pub approvals: ApprovalPolicy,
+}
+
+/// What a run without anyone to answer does with what the runtime asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalPolicy {
+    /// Refuse everything (the default).
+    Deny,
+    /// Allow each request once.
+    Once,
+    /// Allow the folder's detected checks and project formatters
+    /// (`run_checks`) once each, refuse the rest like `Deny`. For a folder
+    /// trusted by construction, such as a bench task (ADR-0122 addendum).
+    Checks,
+}
+
+/// The runtime rules [`ApprovalPolicy::Checks`] allows.
+pub const CHECK_RULE_PREFIXES: &[&str] =
+    &["plugin_rule:subrosa_checks:", "plugin_rule:subrosa_format:"];
+
+impl ApprovalPolicy {
+    /// Whether the run is offered the folder's checks (`run_checks`). Under
+    /// `Deny` it is not: a check refused by policy would read to the model
+    /// as refused by the person, whose refusal it must never work around.
+    #[must_use]
+    pub fn offers_checks(self) -> bool {
+        self != Self::Deny
+    }
+
+    /// The decision for a command request whose rule is `rule`.
+    #[must_use]
+    pub fn decide(self, rule: Option<&str>) -> ApprovalDecision {
+        let check = rule.is_some_and(|rule| {
+            CHECK_RULE_PREFIXES
+                .iter()
+                .any(|prefix| rule.starts_with(prefix))
+        });
+        match self {
+            Self::Once => ApprovalDecision::Once,
+            Self::Checks if check => ApprovalDecision::Once,
+            Self::Checks | Self::Deny => ApprovalDecision::Deny,
+        }
+    }
 }
 
 /// Parses everything after the program name.
@@ -162,7 +206,7 @@ where
     let mut resume = None;
     let mut prompt = None;
     let mut data_dir = None;
-    let mut approvals = ApprovalDecision::Deny;
+    let mut approvals = ApprovalPolicy::Deny;
 
     while let Some(flag) = args.next() {
         if matches!(flag.as_str(), "-h" | "--help") {
@@ -222,9 +266,14 @@ where
             "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
             "--approvals" => {
                 approvals = match value()?.as_str() {
-                    "deny" => ApprovalDecision::Deny,
-                    "once" => ApprovalDecision::Once,
-                    other => return Err(format!("`--approvals` is deny or once, not `{other}`.")),
+                    "deny" => ApprovalPolicy::Deny,
+                    "once" => ApprovalPolicy::Once,
+                    "checks" => ApprovalPolicy::Checks,
+                    other => {
+                        return Err(format!(
+                            "`--approvals` is deny, once or checks, not `{other}`."
+                        ))
+                    }
                 };
             }
             other => {
@@ -373,7 +422,7 @@ mod tests {
         assert_eq!(args.budget_usd, Some(0.5));
         assert_eq!(args.prompt, PromptSource::Text("crée hello.py".into()));
         assert_eq!(args.data_dir, Some(PathBuf::from("/data")));
-        assert_eq!(args.approvals, ApprovalDecision::Once);
+        assert_eq!(args.approvals, ApprovalPolicy::Once);
         assert_eq!(args.resume, None);
     }
 
@@ -436,5 +485,53 @@ mod tests {
         assert_eq!(parse_budget("0,03").unwrap(), 0.03);
         assert!(parse_budget("NaN").is_err());
         assert!(parse_budget("-1").is_err());
+    }
+
+    /// `--approvals checks` lets the folder's detected checks and project
+    /// formatters through once and denies everything else, a dangerous
+    /// command included.
+    #[test]
+    fn the_checks_policy_allows_detected_checks_only() {
+        let args = run(&[
+            "--dir",
+            "/work/repo",
+            "--model",
+            "kimi-k2-7-code",
+            "--budget",
+            "0.5",
+            "--prompt",
+            "fix it",
+            "--approvals",
+            "checks",
+        ])
+        .unwrap();
+        assert_eq!(args.approvals, ApprovalPolicy::Checks);
+        let checks = ApprovalPolicy::Checks;
+        assert_eq!(
+            checks.decide(Some("plugin_rule:subrosa_checks:0123456789abcdef")),
+            ApprovalDecision::Once
+        );
+        assert_eq!(
+            checks.decide(Some("plugin_rule:subrosa_format:0123456789abcdef")),
+            ApprovalDecision::Once
+        );
+        for other in [
+            Some("recursive delete"),
+            Some("plugin_rule:subrosa_connector:mcp__x"),
+            Some("plugin_rule:subrosa_checks_evil"),
+            None,
+        ] {
+            assert_eq!(checks.decide(other), ApprovalDecision::Deny, "{other:?}");
+        }
+        assert_eq!(
+            ApprovalPolicy::Deny.decide(Some("plugin_rule:subrosa_checks:0123456789abcdef")),
+            ApprovalDecision::Deny
+        );
+        assert_eq!(ApprovalPolicy::Once.decide(None), ApprovalDecision::Once);
+        assert!(parse(["run", "--approvals", "always"]).is_err());
+        // A run that refuses everything is not offered the checks at all.
+        assert!(!ApprovalPolicy::Deny.offers_checks());
+        assert!(ApprovalPolicy::Checks.offers_checks());
+        assert!(ApprovalPolicy::Once.offers_checks());
     }
 }

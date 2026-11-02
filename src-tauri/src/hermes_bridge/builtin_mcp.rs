@@ -121,6 +121,23 @@ pub(super) fn render_mcp_servers_config(
         // Connectors ride the same interpreter and coordinates file
         // (ADR-0092 addendum).
         entries.push_str(&super::connectors_mcp::entry(config));
+        // The code tools ride the same interpreter; their script sits beside
+        // the studio's (`write_studio_side_scripts`), and their access comes
+        // from the runtime's own ticket, not from the coordinates file.
+        entries.push_str(&crate::code::structure::mcp::entry(
+            &config.command,
+            &beside(
+                &config.script_path,
+                crate::code::structure::mcp::SCRIPT_NAME,
+            ),
+        ));
+        // A Code mode run's checks (C1.5): the same interpreter, a script
+        // beside the studio's, no coordinates (the runtime's plugin hands
+        // it what it runs).
+        entries.push_str(&crate::code::checks::mcp::entry(
+            &config.command,
+            &beside(&config.script_path, crate::code::checks::mcp::SCRIPT_NAME),
+        ));
     }
     if entries.is_empty() {
         return "mcp_servers: {}\n".to_string();
@@ -254,23 +271,30 @@ fn render_media_mcp_entry(config: &JuneMediaMcpConfig) -> String {
     )
 }
 
-/// Writes the browser relay next to the studio script it shares a directory
-/// and an interpreter with.
-pub(super) fn write_browser_script(mcp_dir: &Path) -> std::io::Result<()> {
+/// Writes the scripts that ride the studio server's directory and
+/// interpreter: the browser relay, the code tools' server (lot C1.5,
+/// structural) and the code checks server (lot C1.5, `run_checks`).
+pub(super) fn write_studio_side_scripts(mcp_dir: &Path) -> std::io::Result<()> {
     std::fs::write(
         mcp_dir.join(JUNE_BROWSER_MCP_SCRIPT_NAME),
         JUNE_BROWSER_MCP_SCRIPT,
-    )
+    )?;
+    crate::code::structure::mcp::write_script(mcp_dir)?;
+    crate::code::checks::mcp::install(mcp_dir).map(|_| ())
+}
+
+/// `name` in the directory of `script`.
+fn beside(script: &Path, name: &str) -> PathBuf {
+    script
+        .parent()
+        .map(|dir| dir.join(name))
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// The browser's timeout covers a consent card the person may take minutes
 /// to answer, on top of the page itself.
 fn render_browser_mcp_entry(studio: &JuneStudioMcpConfig) -> String {
-    let script_path = studio
-        .script_path
-        .parent()
-        .map(|dir| dir.join(JUNE_BROWSER_MCP_SCRIPT_NAME))
-        .unwrap_or_else(|| PathBuf::from(JUNE_BROWSER_MCP_SCRIPT_NAME));
+    let script_path = beside(&studio.script_path, JUNE_BROWSER_MCP_SCRIPT_NAME);
     format!(
         r#"  {server_name}:
     enabled: true
@@ -334,6 +358,18 @@ mod tests {
         assert!(block.contains("  june_browser:\n"));
         assert!(block.contains("/data/hermes-mcp/june_browser_mcp.py"));
         assert!(block.contains("/data/hermes-mcp/coords.json"));
+        // The code tools beside it, their ticket taken from the runtime's
+        // own environment.
+        let parsed: serde_json::Value = serde_yaml::from_str(&block).unwrap();
+        let code = &parsed["mcp_servers"]["subrosa_code"];
+        assert_eq!(
+            code["args"],
+            serde_json::json!(["/data/hermes-mcp/subrosa_code_mcp.py"])
+        );
+        assert_eq!(
+            code["env"]["SUBROSA_CODE_MCP_TICKET"],
+            "${SUBROSA_CODE_MCP_TICKET}"
+        );
     }
 
     #[test]
@@ -383,15 +419,20 @@ mod tests {
             format!("mcp-{PERSONAL_DATA_MCP_SERVER_NAME}")
         );
 
-        // A routine keeps every built-in server but this one, so a server
-        // added later cannot drop out of routines unnoticed.
+        // A routine keeps every built-in server but this one and the code
+        // A routine keeps every built-in server but this one and the two
+        // code servers (a routine has no working folder and is never a Code
+        // mode run, where alone they work), so a server added later cannot
+        // drop out of routines unnoticed.
         let cron = cron_toolsets(&["web", "todo"]);
         assert!(cron.starts_with("web, todo, "));
         let listed: Vec<&str> = cron.split(", ").collect();
         for name in servers.keys() {
             assert_eq!(
                 listed.contains(&name.as_str()),
-                name != PERSONAL_DATA_MCP_SERVER_NAME,
+                name != PERSONAL_DATA_MCP_SERVER_NAME
+                    && name != crate::code::checks::mcp::SERVER
+                    && name != crate::code::structure::mcp::SERVER_NAME,
                 "{name} in the routines' servers"
             );
         }

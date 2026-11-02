@@ -90,6 +90,10 @@ pub enum CodeEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cost_incomplete: bool,
         turns: u32,
+        /// What the agent said is left to do, when the run stopped on its
+        /// budget and the agent concluded (C1.6). Added within schema 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining: Option<String>,
     },
     #[serde(rename = "turn.started")]
     TurnStarted { turn_id: String },
@@ -168,6 +172,11 @@ pub enum CodeEvent {
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<String>,
+        /// The engine's key for what is asked (Hermes' `pattern_key`, such
+        /// as `plugin_rule:subrosa_checks:<fingerprint>`): what a standing
+        /// policy decides on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
     },
     #[serde(rename = "approval.resolved")]
     ApprovalResolved {
@@ -216,6 +225,12 @@ pub enum CodeEvent {
         cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         budget_usd: Option<f64>,
+        /// The cost is an estimate, not what the operator billed: a
+        /// completion came without its usage (the `/router` rail reports
+        /// none), and its tokens were estimated from the characters sent and
+        /// received (C1.6). Added within schema 1.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        estimated: bool,
     },
     #[serde(rename = "error")]
     Error {
@@ -223,6 +238,41 @@ pub enum CodeEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
         recoverable: bool,
+    },
+    /// The run's guards stopped a repetition (C1.6): the agent made the same
+    /// call (same tool, same arguments) several times in a row, or the
+    /// engine's own loop guardrail refused one. The call was not run; the
+    /// agent was told why. Added within schema 1.
+    #[serde(rename = "loop.detected")]
+    LoopDetected {
+        /// The call that was refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        tool: String,
+        /// The identical calls in a row, the refused one included (the
+        /// engine's own count for one of its guardrails).
+        count: u32,
+        /// `identical_calls` (the app's rule) or the engine guardrail's code.
+        rule: String,
+        /// The agent went on repeating after it was told, and the turn was
+        /// stopped.
+        stopped: bool,
+    },
+    /// The run reached its budget (C1.6): the agent may call no more tools
+    /// and was asked to conclude with what is left to do. Added within
+    /// schema 1.
+    #[serde(rename = "budget.reached")]
+    BudgetReached { cost_usd: f64, budget_usd: f64 },
+    /// A tool's whole output, too long for the model, kept by the engine in
+    /// a file (Hermes' `tool_result_storage`): the model got a preview, the
+    /// file has everything. Added within schema 1.
+    #[serde(rename = "tool.output_saved")]
+    ToolOutputSaved {
+        call_id: String,
+        path: String,
+        /// The output's length, in characters, as the engine counted it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chars: Option<u64>,
     },
 }
 
@@ -348,6 +398,10 @@ pub struct EditDetail {
     /// The formatter that ran on the file afterwards, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formatter: Option<String>,
+    /// Why that formatter failed, when it did: the file is as the edit
+    /// wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatter_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<Diagnostic>,
     pub added: u32,
@@ -416,12 +470,15 @@ impl CodeEvent {
             Self::StepRecorded { .. } => "step.recorded",
             Self::Usage { .. } => "usage",
             Self::Error { .. } => "error",
+            Self::LoopDetected { .. } => "loop.detected",
+            Self::BudgetReached { .. } => "budget.reached",
+            Self::ToolOutputSaved { .. } => "tool.output_saved",
         }
     }
 }
 
 /// Every `type` of schema 1, in the order the TypeScript mirror lists them.
-pub const CODE_EVENT_TYPES: [&str; 16] = [
+pub const CODE_EVENT_TYPES: [&str; 19] = [
     "run.started",
     "run.finished",
     "turn.started",
@@ -438,6 +495,9 @@ pub const CODE_EVENT_TYPES: [&str; 16] = [
     "step.recorded",
     "usage",
     "error",
+    "loop.detected",
+    "budget.reached",
+    "tool.output_saved",
 ];
 
 /// Numbers the lines of one run.
@@ -486,6 +546,7 @@ pub(crate) mod tests {
         let edit = EditDetail {
             strategy: Some("exact".into()),
             formatter: Some("rustfmt".into()),
+            formatter_error: None,
             diagnostics: vec![Diagnostic {
                 severity: DiagnosticSeverity::Warning,
                 message: "unused import `TransactionBehavior`".into(),
@@ -613,6 +674,7 @@ pub(crate) mod tests {
                     "always".into(),
                     "deny".into(),
                 ],
+                rule: None,
             },
             CodeEvent::ApprovalResolved {
                 request_id: "ap-1".into(),
@@ -625,6 +687,7 @@ pub(crate) mod tests {
                 command: None,
                 description: Some("Which branch?".into()),
                 choices: Vec::new(),
+                rule: None,
             },
             CodeEvent::ApprovalResolved {
                 request_id: "cl-1".into(),
@@ -670,6 +733,7 @@ pub(crate) mod tests {
                 cached_tokens: 40_960,
                 cost_usd: Some(0.0123),
                 budget_usd: Some(2.0),
+                estimated: false,
             },
             CodeEvent::MessageCompleted {
                 message_id: Some("m-1".into()),
@@ -691,6 +755,80 @@ pub(crate) mod tests {
                 cost_usd: Some(2.01),
                 cost_incomplete: true,
                 turns: 1,
+                remaining: None,
+            },
+            // Added by the run's guards (C1.6), after the corpus above so
+            // its lines keep their numbers.
+            CodeEvent::LoopDetected {
+                call_id: Some("call-7".into()),
+                tool: "terminal".into(),
+                count: 3,
+                rule: "identical_calls".into(),
+                stopped: false,
+            },
+            CodeEvent::LoopDetected {
+                call_id: None,
+                tool: "read_file".into(),
+                count: 2,
+                rule: "idempotent_no_progress_block".into(),
+                stopped: true,
+            },
+            CodeEvent::ToolOutputSaved {
+                call_id: "call-8".into(),
+                path: "/var/folders/xy/T/hermes-results/call-8.txt".into(),
+                chars: Some(184_220),
+            },
+            CodeEvent::BudgetReached {
+                cost_usd: 0.502,
+                budget_usd: 0.5,
+            },
+            CodeEvent::RunFinished {
+                status: RunStatus::BudgetExceeded,
+                reason: Some("The run budget of $0.50 was reached.".into()),
+                cost_usd: Some(0.5131),
+                cost_incomplete: false,
+                turns: 2,
+                remaining: Some("Left to do: the migration test.".into()),
+            },
+            CodeEvent::Usage {
+                input_tokens: 24_000,
+                output_tokens: 600,
+                cached_tokens: 0,
+                cost_usd: Some(0.0175),
+                budget_usd: Some(2.0),
+                estimated: true,
+            },
+            // Optional fields later lots added, kept apart so the cases
+            // above stay what a v1 consumer was first given.
+            CodeEvent::ToolCompleted {
+                call_id: "call-9".into(),
+                name: "write_file".into(),
+                kind: ToolKind::Edit,
+                ok: true,
+                detail: ToolDetail {
+                    path: Some("src/lib.rs".into()),
+                    edit: Some(EditDetail {
+                        formatter: Some("rustfmt".into()),
+                        formatter_error: Some(
+                            "rustfmt: error[E0425]: cannot find value `x`".into(),
+                        ),
+                        added: 1,
+                        removed: 0,
+                        ..EditDetail::default()
+                    }),
+                    ..ToolDetail::default()
+                },
+                summary: None,
+                error: None,
+                duration_ms: None,
+            },
+            CodeEvent::ApprovalRequested {
+                request_id: "ap-2".into(),
+                kind: ApprovalKind::Command,
+                command: Some("<mcp__subrosa_checks__run_checks> (plugin approval rule)".into()),
+                description: Some("subrosa-check-approval {}".into()),
+                choices: vec!["once".into(), "always".into(), "deny".into()],
+                rule: Some("plugin_rule:subrosa_checks:0123456789abcdef".into()),
             },
             // Added with the timeline's 20th pass: a step whose snapshot
             // could not record everything, and why.

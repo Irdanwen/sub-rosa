@@ -1628,8 +1628,25 @@ _Avoid:_ "job", "task" (the tasks are the run's todo list).
 Code or opencode (installed by the person). Not the model.
 
 **Run budget** — a run's ceiling in dollars, counted from what Carpe Diem
-metered on its completions, earlier invocations included. The run stops
-cleanly once it is reached, over it by one completion at most.
+metered on its completions, earlier invocations included (in the app, the
+completions' tokens priced with Carpe Diem's table, estimated from
+characters and shown "≈" on a rail that reports no usage; $2.00 until the
+person sets it). Once it is reached the agent may call no tool and is told to
+conclude with what is left to do, so the run ends on an answer, over the
+budget by that answer's completions (three at most) and what was in flight.
+
+**Run guards** — what refuses a call of a run, apart from the person's
+rules: the third identical call in a row (same tool, same arguments) in a
+turn, and every call once the run budget is reached (lot C1.6, ADR-0124
+addendum). The runtime's own loop guardrails warn, at the values it ships. A refused call
+does not run; the agent reads why.
+_Avoid_: "doom loop" in copy ("the assistant repeats the same action").
+
+**Kept output** — a tool's whole result, too long for the model, that the
+runtime saved in a file and replaced with a preview; the tool row offers
+"See the full output", and `subrosa-code` writes a `tool.output_saved` line
+with the file's path.
+_Avoid_: "persisted output" in copy.
 
 **Step** — what one tool call that may modify the folder changed, kept in
 the run's **timeline** and reversible; also what changed between two calls,
@@ -1667,6 +1684,17 @@ file).
 `terminal.output`, `usage`, …), the same whatever the engine; each engine
 has an adapter that writes them (ADR-0123).
 _Avoid:_ "Hermes event" for it (that is the chat's `JuneHermesEvent`).
+
+**Check** (of a project) — a command the working folder itself declares to
+test, lint or type-check it (a package.json script, a Makefile target, Cargo,
+pytest, Go), detected by the app and run in the jail by the agent's
+`run_checks` tool; the person confirms each one once per folder, by its
+fingerprint (ADR-0125 addendum).
+_Avoid:_ "CI", "pipeline", "hook" for it.
+
+**Formatter** (after an edit) — the program the project configures to format
+a file (biome, prettier, rustfmt, ruff, gofmt, shfmt), run in the jail right
+after `write_file` or `patch`, inside the call's step.
 
 ### Connectors and skill packs (fork)
 

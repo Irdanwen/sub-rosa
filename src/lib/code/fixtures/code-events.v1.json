@@ -307,6 +307,106 @@
     },
     {
       "at": "2026-10-23T10:15:00.000Z",
+      "call_id": "call-7",
+      "count": 3,
+      "rule": "identical_calls",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 25,
+      "stopped": false,
+      "tool": "terminal",
+      "type": "loop.detected"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "count": 2,
+      "rule": "idempotent_no_progress_block",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 26,
+      "stopped": true,
+      "tool": "read_file",
+      "type": "loop.detected"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "call_id": "call-8",
+      "chars": 184220,
+      "path": "/var/folders/xy/T/hermes-results/call-8.txt",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 27,
+      "type": "tool.output_saved"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "budget_usd": 0.5,
+      "cost_usd": 0.502,
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 28,
+      "type": "budget.reached"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "cost_usd": 0.5131,
+      "reason": "The run budget of $0.50 was reached.",
+      "remaining": "Left to do: the migration test.",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 29,
+      "status": "budget_exceeded",
+      "turns": 2,
+      "type": "run.finished"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "budget_usd": 2.0,
+      "cached_tokens": 0,
+      "cost_usd": 0.0175,
+      "estimated": true,
+      "input_tokens": 24000,
+      "output_tokens": 600,
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 30,
+      "type": "usage"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "call_id": "call-9",
+      "detail": {
+        "edit": {
+          "added": 1,
+          "formatter": "rustfmt",
+          "formatter_error": "rustfmt: error[E0425]: cannot find value `x`",
+          "removed": 0
+        },
+        "path": "src/lib.rs"
+      },
+      "kind": "edit",
+      "name": "write_file",
+      "ok": true,
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 31,
+      "type": "tool.completed"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
+      "choices": ["once", "always", "deny"],
+      "command": "<mcp__subrosa_checks__run_checks> (plugin approval rule)",
+      "description": "subrosa-check-approval {}",
+      "kind": "command",
+      "request_id": "ap-2",
+      "rule": "plugin_rule:subrosa_checks:0123456789abcdef",
+      "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
+      "schema": 1,
+      "seq": 32,
+      "type": "approval.requested"
+    },
+    {
+      "at": "2026-10-23T10:15:00.000Z",
       "attribution": "tool",
       "call_id": "call-3",
       "files": ["lib.rs"],
@@ -319,7 +419,7 @@
       ],
       "run_id": "run_0192b6c8d1e47a3fb1c2d3e4f5a6b7c8",
       "schema": 1,
-      "seq": 25,
+      "seq": 33,
       "step_id": "step-4",
       "type": "step.recorded",
       "uncertain": ["lib.rs"],
@@ -355,6 +455,9 @@
     "todo.updated",
     "step.recorded",
     "usage",
-    "error"
+    "error",
+    "loop.detected",
+    "budget.reached",
+    "tool.output_saved"
   ]
 }

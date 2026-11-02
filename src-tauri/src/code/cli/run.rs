@@ -26,6 +26,7 @@ use crate::code::event::{
     ApprovalDecision, ApprovalKind, CodeEvent, Engine, LineWriter, Resolver, RunMode, RunStatus,
     TurnStatus,
 };
+use crate::code::guard::{Driver, RunGuard};
 use crate::code::hermes_adapter::{self, HermesAdapter};
 use crate::hermes_bridge::headless::{self, HeadlessOptions};
 use crate::redacted::Redacted;
@@ -68,21 +69,25 @@ const RUNTIME_RECORD: &str = "hermes.pid";
 struct Finish {
     status: RunStatus,
     reason: Option<String>,
+    /// What the agent said is left, when the budget stopped the run.
+    remaining: Option<String>,
 }
 
 impl Finish {
-    fn failed(reason: impl Into<String>) -> Self {
+    fn new(status: RunStatus, reason: Option<String>) -> Self {
         Self {
-            status: RunStatus::Failed,
-            reason: Some(reason.into()),
+            status,
+            reason,
+            remaining: None,
         }
     }
 
+    fn failed(reason: impl Into<String>) -> Self {
+        Self::new(RunStatus::Failed, Some(reason.into()))
+    }
+
     fn interrupted(reason: &str) -> Self {
-        Self {
-            status: RunStatus::Interrupted,
-            reason: Some(reason.to_string()),
-        }
+        Self::new(RunStatus::Interrupted, Some(reason.to_string()))
     }
 }
 
@@ -199,6 +204,8 @@ struct Ctx<'a, W: Write> {
     turn_running: Arc<AtomicBool>,
     /// The step timeline of a build run (ADR-0124).
     timeline: Option<super::timeline::CliTimeline>,
+    /// The run's guards (C1.6): a repetition refused, the budget's wrap-up.
+    guard: Option<Arc<RunGuard>>,
 }
 
 pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32 {
@@ -258,6 +265,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         data_dir: &data_dir,
         turn_running: turn_running.clone(),
         timeline: None,
+        guard: None,
     };
 
     let finish = tokio::select! {
@@ -277,8 +285,15 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         mut session,
         mut budget,
         timeline,
+        guard,
         ..
     } = ctx;
+    if let (Some(guard), Some(session_id)) = (&guard, &state.hermes_session_id) {
+        crate::code::guard::unregister(session_id);
+        for event in guard.drain() {
+            out.emit(event);
+        }
+    }
 
     // The last completion is metered when its body ends, a moment before or
     // after the runtime closes the turn; one still streaming gets a short
@@ -297,6 +312,22 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
+    // The turn ended on its own, and its last completion, metered after it,
+    // crossed the budget: the run did reach it.
+    let finish = match finish {
+        Finish {
+            status: RunStatus::Completed,
+            ..
+        } if budget.exhausted(stats) => Finish::new(
+            RunStatus::BudgetExceeded,
+            Some(format!(
+                "The run budget of ${} was reached by the turn's last completion (spent ${:.4}); the turn had already ended with its answer.",
+                dollars(budget.limit_usd()),
+                state.spent_usd
+            )),
+        ),
+        finish => finish,
+    };
     let cost_incomplete = budget.cost_incomplete(stats);
     if cost_incomplete {
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
@@ -325,6 +356,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         cost_usd: Some(state.spent_usd),
         cost_incomplete,
         turns,
+        remaining: finish.remaining,
     });
     state.last_seq = out.lines.last_seq();
     if let Err(error) = state::save(&data_dir, &mut state) {
@@ -411,13 +443,13 @@ async fn drive<W: Write>(
 ) -> Finish {
     let data_dir = ctx.data_dir;
     if ctx.budget.exhausted(cache_stats::snapshot()) {
-        return Finish {
-            status: RunStatus::BudgetExceeded,
-            reason: Some(format!(
+        return Finish::new(
+            RunStatus::BudgetExceeded,
+            Some(format!(
                 "The run budget of ${:.2} was already reached by earlier turns; raise it with --budget to go on.",
                 ctx.state.budget_usd
             )),
-        };
+        );
     }
     // Re-validated on every invocation: a folder can vanish or turn into a
     // symlink between two turns.
@@ -451,7 +483,14 @@ async fn drive<W: Write>(
         ));
     };
 
-    match start_backend(data_dir, &base_url, key.expose_str()).await {
+    // The `/v1` rail: the default `/router` rail streams no usage, and the
+    // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
+    // router's choice of the cheapest market is lost for this run.
+    let rail = settings::catalog_base_url_of(&base_url);
+    if rail != base_url {
+        eprintln!("This run uses the {rail} rail, which reports what each completion cost.");
+    }
+    match start_backend(data_dir, &rail, key.expose_str()).await {
         Ok(child) => {
             orphan::remember(&ctx.session.records.join(BACKEND_RECORD), child.id());
             ctx.session.backend = Some(child);
@@ -470,6 +509,7 @@ async fn drive<W: Write>(
         model: &ctx.state.model,
         proxy_port: proxy.port,
         proxy_token: &proxy.token,
+        offer_checks: ctx.args.approvals.offers_checks(),
     })
     .await
     {
@@ -529,11 +569,26 @@ async fn drive<W: Write>(
         });
     }
 
+    // The run's guards follow the stored session (the plugin knows that
+    // id), whatever the mode: a plan run has no timeline and still has them.
+    if let Some(stored) = ctx.state.hermes_session_id.clone() {
+        let guard = Arc::new(RunGuard::new(
+            ctx.state.run_id.clone(),
+            Driver::Cli,
+            Some(ctx.state.budget_usd),
+            ctx.state.spent_usd,
+        ));
+        crate::code::guard::register(&stored, guard.clone());
+        ctx.guard = Some(guard);
+    }
     ctx.adapter.watch_session(runtime_session.clone());
     ctx.state.turns += 1;
     // From here a first stop signal interrupts the turn instead of the run.
     ctx.turn_running.store(true, Ordering::SeqCst);
     let _ = stops.borrow_and_update();
+    if let Some(guard) = &ctx.guard {
+        guard.new_turn();
+    }
     let begin = ctx.adapter.begin_turn(format!("turn-{}", ctx.state.turns));
     ctx.out.emit(begin);
     let text = match ctx.state.mode {
@@ -560,6 +615,12 @@ async fn drive<W: Write>(
     let mut stop_deadline: Option<Instant> = None;
     let mut last_turn_status = TurnStatus::Completed;
     let mut last_error: Option<String> = None;
+    // The budget's wrap-up (C1.6): when it started, and the completions
+    // metered by then.
+    let mut wrap_up: Option<(Instant, u64)> = None;
+    // The agent's answer after the wrap-up started: what it says is left.
+    let mut remaining: Option<String> = None;
+    let mut loop_stopped = false;
 
     while ctx.adapter.turn_open() {
         tokio::select! {
@@ -605,22 +666,30 @@ async fn drive<W: Write>(
                         CodeEvent::Error { message, recoverable: false, .. } => {
                             last_error = Some(message.clone());
                         }
+                        CodeEvent::MessageCompleted { text, interim: false, .. }
+                            if wrap_up.is_some() && !text.trim().is_empty() =>
+                        {
+                            remaining = Some(text.trim().to_string());
+                        }
                         _ => {}
                     }
                     let request = match &event {
-                        CodeEvent::ApprovalRequested { request_id, kind, .. } => {
-                            Some((request_id.clone(), *kind))
-                        }
+                        CodeEvent::ApprovalRequested {
+                            request_id,
+                            kind,
+                            rule,
+                            ..
+                        } => Some((request_id.clone(), *kind, rule.clone())),
                         _ => None,
                     };
                     ctx.out.emit(event);
-                    if let Some((request_id, kind)) = request {
+                    if let Some((request_id, kind, rule)) = request {
                         let decision = answer_request(
                             gateway,
                             &runtime_session,
                             &request_id,
                             kind,
-                            ctx.args.approvals,
+                            ctx.args.approvals.decide(rule.as_deref()),
                         )
                         .await;
                         ctx.out.emit(CodeEvent::ApprovalResolved {
@@ -634,6 +703,21 @@ async fn drive<W: Write>(
                     let spent = ctx.budget.spent_usd(cache_stats::snapshot());
                     for event in timeline.flush(spent).await {
                         ctx.out.emit(event);
+                    }
+                }
+                if let Some(guard) = &ctx.guard {
+                    for event in guard.drain() {
+                        ctx.out.emit(event);
+                    }
+                    // Refused, the agent went on repeating, or on calling
+                    // tools after it was told to conclude: the turn stops.
+                    if stop_deadline.is_none() && guard.take_stop() {
+                        if stop_requested.is_none() {
+                            loop_stopped = true;
+                            stop_requested = Some(RunStatus::Failed);
+                        }
+                        interrupt(gateway, &runtime_session).await;
+                        stop_deadline = Some(Instant::now() + INTERRUPT_GRACE);
                     }
                 }
             }
@@ -652,16 +736,48 @@ async fn drive<W: Write>(
                 }
                 if stop_requested.is_none() {
                     if ctx.budget.exhausted(stats) {
+                        // Not cut in the middle of a call: the agent is told
+                        // to conclude, every tool is refused from now on, and
+                        // the turn ends with its answer (C1.6).
                         stop_requested = Some(RunStatus::BudgetExceeded);
-                    } else if ctx.budget.unpriced(stats) {
+                        wrap_up = Some((Instant::now(), stats.turns));
+                        if let Some(guard) = &ctx.guard {
+                            guard.reach_budget(ctx.state.spent_usd);
+                            for event in guard.drain() {
+                                ctx.out.emit(event);
+                            }
+                        }
+                        steer(gateway, &runtime_session, crate::code::guard::WRAP_UP_STEER).await;
+                    } else if let Some(message) = unenforceable(&ctx.budget, stats) {
                         ctx.out.emit(CodeEvent::Error {
-                            message: "The operator reported no price for a completion of this model, so the run budget cannot be enforced; the run stops.".into(),
+                            message: message.into(),
                             code: Some("budget_unenforceable".into()),
                             recoverable: false,
                         });
                         stop_requested = Some(RunStatus::Failed);
+                        interrupt(gateway, &runtime_session).await;
+                        stop_deadline = Some(Instant::now() + INTERRUPT_GRACE);
                     }
-                    if stop_requested.is_some() {
+                }
+                if let Some(guard) = &ctx.guard {
+                    for event in guard.drain() {
+                        ctx.out.emit(event);
+                    }
+                    // As above, for a refusal no frame followed.
+                    if wrap_up.is_none() && stop_deadline.is_none() && guard.take_stop() {
+                        if stop_requested.is_none() {
+                            loop_stopped = true;
+                            stop_requested = Some(RunStatus::Failed);
+                        }
+                        interrupt(gateway, &runtime_session).await;
+                        stop_deadline = Some(Instant::now() + INTERRUPT_GRACE);
+                    }
+                }
+                // The wrap-up has its limits: the agent goes on calling
+                // tools, or takes too many completions or too long to answer.
+                if let (Some((started, turns_then)), None) = (wrap_up, stop_deadline) {
+                    let refused = ctx.guard.as_ref().is_some_and(|guard| guard.take_stop());
+                    if wrap_up_over(refused, started.elapsed(), stats.turns.saturating_sub(turns_then)) {
                         interrupt(gateway, &runtime_session).await;
                         stop_deadline = Some(Instant::now() + INTERRUPT_GRACE);
                     }
@@ -684,26 +800,35 @@ async fn drive<W: Write>(
         }
     }
     ctx.turn_running.store(false, Ordering::SeqCst);
+    // The turn ended on its own just as the agent was refused once too
+    // often: it still kept repeating.
+    if stop_requested.is_none() && ctx.guard.as_ref().is_some_and(|guard| guard.take_stop()) {
+        loop_stopped = true;
+        stop_requested = Some(RunStatus::Failed);
+    }
 
     match stop_requested {
         Some(RunStatus::BudgetExceeded) => Finish {
             status: RunStatus::BudgetExceeded,
             reason: Some(format!(
-                "The run budget of ${:.2} was reached (spent ${:.4}); the turn was stopped.",
-                ctx.budget.limit_usd(),
-                ctx.state.spent_usd
+                "The run budget of ${} was reached (spent ${:.4}); {}",
+                dollars(ctx.budget.limit_usd()),
+                ctx.state.spent_usd,
+                wrap_up_outcome(stop_deadline.is_some(), remaining.is_some())
             )),
+            remaining,
         },
         Some(RunStatus::Interrupted) => Finish::interrupted("The run was interrupted."),
-        Some(status) => Finish {
+        Some(status) if loop_stopped => Finish::new(
             status,
-            reason: Some("The run budget cannot be enforced on this model.".into()),
-        },
+            Some("The agent kept repeating the same action after it was refused; the turn was stopped.".into()),
+        ),
+        Some(status) => Finish::new(
+            status,
+            Some("The run budget cannot be enforced on this model.".into()),
+        ),
         None => match last_turn_status {
-            TurnStatus::Completed => Finish {
-                status: RunStatus::Completed,
-                reason: None,
-            },
+            TurnStatus::Completed => Finish::new(RunStatus::Completed, None),
             TurnStatus::Interrupted => {
                 Finish::interrupted("The agent runtime interrupted the turn.")
             }
@@ -802,6 +927,65 @@ async fn answer_request(
         eprintln!("{method} failed: {}", error.message);
     }
     decision
+}
+
+/// How long the agent has to conclude once the budget is reached, and how
+/// many completions: past either (or once it was refused
+/// [`crate::code::guard::WRAP_UP_REFUSALS`] calls) the turn is stopped.
+const WRAP_UP_GRACE: Duration = Duration::from_secs(180);
+const WRAP_UP_COMPLETIONS: u64 = crate::code::guard::WRAP_UP_COMPLETIONS as u64;
+
+/// Why the budget cannot be held, if it cannot: a completion came without
+/// the operator's price, or without any usage at all (a rail that streams
+/// none). Either stops the run at once.
+fn unenforceable(budget: &BudgetMeter, stats: cache_stats::CacheStats) -> Option<&'static str> {
+    if budget.unpriced(stats) {
+        Some("The operator reported no price for a completion of this model, so the run budget cannot be enforced; the run stops.")
+    } else if budget.unmetered(stats) {
+        Some("A completion came without its usage (the rail reports none), so the run budget cannot be enforced; the run stops.")
+    } else {
+        None
+    }
+}
+
+/// How a turn that reached the budget ended, for the run's reason.
+fn wrap_up_outcome(stopped: bool, concluded: bool) -> &'static str {
+    if stopped {
+        "the agent did not conclude in time and the turn was stopped."
+    } else if concluded {
+        "the agent concluded with what is left to do."
+    } else {
+        "the turn ended as the budget was reached."
+    }
+}
+
+/// A budget in dollars: cents, or more digits for a budget under a cent.
+fn dollars(value: f64) -> String {
+    if value > 0.0 && value < 0.01 {
+        format!("{value:.4}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+/// Whether a wrap-up has gone on long enough to stop the turn.
+fn wrap_up_over(refused: bool, elapsed: Duration, completions: u64) -> bool {
+    refused || elapsed >= WRAP_UP_GRACE || completions >= WRAP_UP_COMPLETIONS
+}
+
+/// Adds `text` to what the agent reads next, without stopping its turn
+/// (the runtime's `session.steer`: it lands on the next tool result).
+async fn steer(gateway: &mut Gateway, session_id: &str, text: &str) {
+    if let Err(error) = gateway
+        .request(
+            "session.steer",
+            json!({ "session_id": session_id, "text": text }),
+            REQUEST_TIMEOUT,
+        )
+        .await
+    {
+        eprintln!("The agent could not be told to conclude: {}", error.message);
+    }
 }
 
 async fn interrupt(gateway: &mut Gateway, session_id: &str) {
@@ -1070,6 +1254,65 @@ fn home() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::code::cli::args::{parse, Invocation};
+
+    /// The budget's wrap-up lets the agent answer, within limits (C1.6).
+    #[test]
+    fn a_wrap_up_ends_when_the_agent_keeps_calling_tools_or_takes_too_long() {
+        let short = Duration::from_secs(5);
+        assert!(!wrap_up_over(false, short, 0));
+        assert!(!wrap_up_over(false, short, WRAP_UP_COMPLETIONS - 1));
+        assert!(wrap_up_over(false, short, WRAP_UP_COMPLETIONS));
+        assert!(wrap_up_over(false, WRAP_UP_GRACE, 0));
+        assert!(wrap_up_over(true, short, 0));
+    }
+
+    #[test]
+    fn a_turn_that_reached_the_budget_says_how_it_ended() {
+        assert!(wrap_up_outcome(true, true).contains("did not conclude"));
+        assert!(wrap_up_outcome(false, true).contains("concluded with what is left"));
+        assert!(wrap_up_outcome(false, false).contains("turn ended as the budget"));
+    }
+
+    #[test]
+    fn a_completion_without_usage_or_price_stops_the_budget_at_once() {
+        use crate::carpe_diem::cache_stats::CacheStats;
+        let meter = BudgetMeter::new(1.0, 0.0, CacheStats::default());
+        let priced = CacheStats {
+            turns: 1,
+            priced_turns: 1,
+            prompt_tokens: 10,
+            ..CacheStats::default()
+        };
+        assert_eq!(unenforceable(&meter, priced), None);
+        // A stream cut halfway does not accuse the rail: its cost is only
+        // incomplete.
+        let cut = CacheStats {
+            unmetered_streams: 1,
+            ..CacheStats::default()
+        };
+        assert_eq!(unenforceable(&meter, cut), None);
+        let no_usage = CacheStats {
+            unmetered_streams: 1,
+            usage_missing_streams: 1,
+            ..CacheStats::default()
+        };
+        assert!(unenforceable(&meter, no_usage)
+            .unwrap()
+            .contains("without its usage"));
+        let unpriced = CacheStats {
+            turns: 1,
+            ..CacheStats::default()
+        };
+        assert!(unenforceable(&meter, unpriced)
+            .unwrap()
+            .contains("no price"));
+    }
+
+    #[test]
+    fn a_budget_under_a_cent_keeps_its_digits() {
+        assert_eq!(dollars(0.002), "0.0020");
+        assert_eq!(dollars(0.5), "0.50");
+    }
 
     fn run_args(args: &[&str]) -> RunArgs {
         match parse(std::iter::once("run").chain(args.iter().copied())).unwrap() {
@@ -1393,6 +1636,7 @@ mod tests {
                 model: "kimi-k2-7-code",
                 proxy_port: proxy.port,
                 proxy_token: &proxy.token,
+                offer_checks: false,
             })
             .await
             .unwrap();

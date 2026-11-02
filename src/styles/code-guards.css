@@ -1,0 +1,155 @@
+/* A Code mode run's guards (lot C1.6): the budget beside Code mode's
+ * buttons, its cards beneath the session bar, and a tool row's full output. */
+
+.code-guards {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.code-guards-budget {
+  font-variant-numeric: tabular-nums;
+}
+
+.code-guards-budget[data-reached="true"] {
+  color: var(--warning);
+}
+
+.code-guards-budget-form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.code-guards-budget-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-guards-budget-input {
+  width: 6em;
+  min-height: var(--control-md);
+  border: 1px solid var(--input);
+  border-radius: var(--r-md);
+  padding: 0 var(--sp-2);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.code-guards-budget-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.code-guards-error {
+  color: var(--destructive);
+  font-size: var(--fs-sm);
+}
+
+.code-guards-cards {
+  position: absolute;
+  top: calc(100% + var(--sp-2));
+  right: 0;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: min(360px, 80vw);
+}
+
+.code-guards-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--r-lg);
+  padding: var(--sp-3);
+  background: var(--popover);
+  box-shadow: var(--shadow-md);
+  color: var(--popover-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-guards-card-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+.code-guards-card-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.code-guards-card-title {
+  font-weight: var(--fw-medium);
+}
+
+.code-guards-card-body {
+  color: var(--muted-foreground);
+}
+
+.code-guards-card-dismiss {
+  flex: none;
+  display: inline-flex;
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.code-guards-card-dismiss:hover {
+  color: var(--foreground);
+}
+
+.code-full-output {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+.code-full-output-toggle {
+  align-self: flex-start;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.code-full-output-toggle:hover {
+  text-decoration: underline;
+}
+
+.code-full-output-text {
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  border-radius: var(--r-md);
+  padding: var(--sp-3);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.code-full-output-note {
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}

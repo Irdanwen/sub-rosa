@@ -232,6 +232,7 @@ impl CliTimeline {
         // left open lost its end.
         if let Err(error) = blocking(move || {
             run.close_orphans()?;
+            crate::code::service::forget_run_spawn(&run.run_id);
             run.observe()
         })
         .await

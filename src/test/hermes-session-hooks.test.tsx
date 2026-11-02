@@ -5,7 +5,7 @@
 // streamed delta buffered to the next frame, the session-gone replay, and the
 // steer delivery guarantee.
 
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_SESSION_STATUS_EVENT } from "../lib/agent-events";
 import {
@@ -24,6 +24,7 @@ import {
   useSessionRunReconciler,
 } from "../lib/hermes-control-plane/use-session-activity";
 import { useSessionApprovals } from "../lib/hermes-control-plane/use-session-approvals";
+import { rememberCheckRule } from "../lib/code/check-approval";
 import { useSessionCommands } from "../lib/hermes-control-plane/use-session-commands";
 import {
   type SessionStreamOptions,
@@ -577,6 +578,30 @@ describe("useSessionApprovals", () => {
     expect(setError).toHaveBeenLastCalledWith(
       "This session has ended, so the request can no longer be answered.",
       { sessionId: "s1" },
+    );
+  });
+
+  it("says when the app could not keep a check's always, never swallows it", async () => {
+    const fake = fakeGateway();
+    const setError = vi.fn();
+    const { result } = renderHook(() => useApprovals(fake.client, setError));
+    rememberCheckRule(
+      "rt-1",
+      "req-9",
+      "plugin_rule:subrosa_checks:0123456789abcdef",
+      `subrosa-check-approval ${JSON.stringify({ kind: "check", id: "script:test", command: "pnpm run test", folder: "/w", fingerprint: "0123456789abcdef" })}`,
+    );
+    tauri.invoke.mockRejectedValueOnce(
+      new Error("This check is no longer what the folder declares"),
+    );
+    await act(async () => {
+      await result.current.approvals.respondToApproval("s1", "rt-1", "req-9", "always");
+    });
+    await waitFor(() =>
+      expect(setError).toHaveBeenCalledWith(
+        "Sub Rosa could not keep this check confirmed: This check is no longer what the folder declares",
+        { sessionId: "rt-1" },
+      ),
     );
   });
 });

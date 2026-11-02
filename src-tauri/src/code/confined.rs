@@ -109,6 +109,17 @@ pub enum Kind {
     Other,
 }
 
+/// A file read through descriptors (`Root::read_file`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    Missing,
+    /// Larger than the bound asked for.
+    TooLarge,
+    /// A folder, a fifo, a device: not read.
+    NotAFile,
+    Bytes(Vec<u8>),
+}
+
 /// One entry a confined walk ([`Root::visit`]) met: its name relative to the
 /// root (`/`-separated), what it is (never followed) and when it changed.
 #[derive(Clone, Debug)]
@@ -195,7 +206,7 @@ fn random_suffix() -> String {
 }
 
 #[cfg(unix)]
-pub use unix::Root;
+pub use unix::{Root, Staged, Stager};
 
 #[cfg(unix)]
 mod unix {
@@ -206,7 +217,9 @@ mod unix {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
-    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Survey, Visit};
+    use super::{
+        components, random_suffix, temporary_name, Found, Kind, Mode, Read, Refusal, Survey, Visit,
+    };
 
     fn last_error() -> std::io::Error {
         std::io::Error::last_os_error()
@@ -577,19 +590,6 @@ mod unix {
             })
         }
 
-        /// The existing folder at `name` (a relative path), each folder on
-        /// the way and the last one opened without following a link.
-        /// `None` when something on the way is missing, a link, or not a
-        /// folder.
-        pub fn folder(&self, name: &str) -> Option<Root> {
-            let walked = self.walk(name, false).ok()??;
-            let fd = open_dir_at(&walked.parent, &walked.last).ok()?;
-            Some(Root {
-                fd,
-                path: self.path.join(name),
-            })
-        }
-
         /// Hard-links every regular file directly inside the root whose
         /// name `wanted` accepts into the folder `into` (made by the
         /// caller), under the same name, without following a link: an
@@ -952,6 +952,221 @@ mod unix {
         }
     }
 
+    /// A replacement written beside its target and not yet moved into
+    /// place (`Root::stage`): `commit` renames it over the target, `discard`
+    /// removes it. Dropped uncommitted, it is removed.
+    pub struct Staged {
+        /// Shared by every replacement staged in the same folder
+        /// ([`Stager`]): one descriptor per folder, not per file.
+        parent: std::sync::Arc<OwnedFd>,
+        temporary: CString,
+        last: CString,
+        done: bool,
+    }
+
+    impl Staged {
+        /// `renameat` over the target, relative to the descriptor of the
+        /// folder that holds it.
+        pub fn commit(mut self) -> std::io::Result<()> {
+            rename_at(&self.parent, &self.temporary, &self.last)?;
+            self.done = true;
+            Ok(())
+        }
+
+        pub fn discard(self) {}
+    }
+
+    impl Drop for Staged {
+        fn drop(&mut self) {
+            if !self.done {
+                let _ = unlink_at(&self.parent, &self.temporary, false);
+            }
+        }
+    }
+
+    impl Root {
+        /// Reads the file at `name` through descriptors (a link on the way
+        /// or at the name is refused, never followed), at most `max` bytes.
+        pub fn read_file(&self, name: &str, max: u64) -> Result<Read, Refusal> {
+            use std::io::Read as _;
+            let Some(walked) = self.walk(name, false)? else {
+                return Ok(Read::Missing);
+            };
+            // SAFETY: openat for reading on a descriptor we own, never
+            // through a link (O_NOFOLLOW), never blocking on a fifo.
+            let fd = unsafe {
+                libc::openat(
+                    walked.parent.as_raw_fd(),
+                    walked.last.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                )
+            };
+            if fd < 0 {
+                let error = last_error();
+                return match error.raw_os_error() {
+                    Some(libc::ENOENT) => Ok(Read::Missing),
+                    _ => Err(refusal_of(error)),
+                };
+            }
+            // SAFETY: fd is a fresh descriptor nobody else owns.
+            let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Ok(Read::NotAFile);
+            }
+            if meta.len() > max {
+                return Ok(Read::TooLarge);
+            }
+            let mut bytes = Vec::new();
+            file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > max {
+                return Ok(Read::TooLarge);
+            }
+            Ok(Read::Bytes(bytes))
+        }
+
+        /// The permission bits of the file at `name`, not following it.
+        pub fn mode(&self, name: &str) -> Result<Option<u32>, Refusal> {
+            let Some(walked) = self.walk(name, false)? else {
+                return Ok(None);
+            };
+            // SAFETY: fstatat into a zeroed buffer we own, not following.
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::fstatat(
+                    walked.parent.as_raw_fd(),
+                    walked.last.as_ptr(),
+                    &mut stat,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if result != 0 {
+                return Ok(None);
+            }
+            Ok(Some(u32::from(stat.st_mode) & 0o7777))
+        }
+
+        /// The existing folder at `name` (a relative path), each folder on
+        /// the way and the last one opened without following a link.
+        /// `None` only when something on the way is missing; a link or
+        /// anything but a folder is a refusal, never folded into `None`.
+        pub fn folder(&self, name: &str) -> Result<Option<Root>, Refusal> {
+            let Some(walked) = self.walk(name, false)? else {
+                return Ok(None);
+            };
+            match open_dir_at(&walked.parent, &walked.last) {
+                Ok(fd) => Ok(Some(Root {
+                    fd,
+                    path: self.path.join(name),
+                })),
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(None),
+                Err(error) => Err(refusal_of(error)),
+            }
+        }
+
+        /// The entries directly inside the root, with what each is (not
+        /// followed).
+        pub fn entries(&self) -> std::io::Result<Vec<(String, Kind)>> {
+            let mut out = Vec::new();
+            for name in self.names()? {
+                let Ok(part) = CString::new(name.as_bytes()) else {
+                    continue;
+                };
+                out.push((name, kind_at(&self.fd, &part)?));
+            }
+            Ok(out)
+        }
+
+        /// Writes `bytes` (mode `mode`) beside the existing file `name`,
+        /// under a new random name made with `O_CREAT | O_EXCL | O_NOFOLLOW`
+        /// in the folder that holds it, without moving it into place yet.
+        /// [`Stager::stage`] for one file.
+        pub fn stage(&self, name: &str, bytes: &[u8], mode: u32) -> Result<Staged, Refusal> {
+            self.stager().stage(name, bytes, mode)
+        }
+
+        /// Stages several replacements, holding one descriptor per folder
+        /// they go to rather than one per file.
+        pub fn stager(&self) -> Stager<'_> {
+            Stager {
+                root: self,
+                parents: std::collections::HashMap::new(),
+            }
+        }
+    }
+
+    /// Replacements staged under one root ([`Root::stager`]).
+    pub struct Stager<'r> {
+        root: &'r Root,
+        parents: std::collections::HashMap<String, std::sync::Arc<OwnedFd>>,
+    }
+
+    impl Stager<'_> {
+        /// Writes `bytes` (mode `mode`) beside the existing file `name`,
+        /// under a new random name made with `O_CREAT | O_EXCL | O_NOFOLLOW`
+        /// in the folder that holds it, without moving it into place yet.
+        pub fn stage(&mut self, name: &str, bytes: &[u8], mode: u32) -> Result<Staged, Refusal> {
+            let parts = components(name).ok_or(Refusal::NotInside)?;
+            let (last, folders) = parts.split_last().ok_or(Refusal::NotInside)?;
+            let folder_name = folders.join("/");
+            let parent = match self.parents.get(&folder_name) {
+                Some(parent) => parent.clone(),
+                None => {
+                    let Some(Walked { parent, .. }) = self.root.walk(name, false)? else {
+                        return Err(Refusal::NotInside);
+                    };
+                    let parent = std::sync::Arc::new(parent);
+                    self.parents.insert(folder_name, parent.clone());
+                    parent
+                }
+            };
+            let last = cstring(last)?;
+            if kind_at(&parent, &last)? != Kind::File {
+                return Err(Refusal::LinkOnTheWay);
+            }
+            let temporary = cstring(&format!(
+                ".{}.subrosa-{}",
+                last.to_string_lossy(),
+                random_suffix()
+            ))?;
+            // SAFETY: openat creating a new file under a name nobody else
+            // has (O_EXCL), never through a link (O_NOFOLLOW).
+            let fd = unsafe {
+                libc::openat(
+                    parent.as_raw_fd(),
+                    temporary.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    libc::c_uint::from(0o600u16),
+                )
+            };
+            if fd < 0 {
+                return Err(last_error().into());
+            }
+            let staged = Staged {
+                parent,
+                temporary,
+                last,
+                done: false,
+            };
+            // SAFETY: fd is a fresh descriptor nobody else owns; it is
+            // closed when `file` goes, before the next file is staged.
+            let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            #[allow(clippy::cast_possible_truncation)]
+            let mode = mode as libc::mode_t;
+            // SAFETY: fchmod on the descriptor of the file just made.
+            if unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0 {
+                return Err(last_error().into());
+            }
+            Ok(staged)
+        }
+    }
+
     fn refusal_of(error: std::io::Error) -> Refusal {
         match error.raw_os_error() {
             Some(code) if code == libc::ELOOP || code == libc::ENOTDIR => Refusal::LinkOnTheWay,
@@ -961,7 +1176,7 @@ mod unix {
 }
 
 #[cfg(not(unix))]
-pub use portable::Root;
+pub use portable::{Root, Staged, Stager};
 
 /// Without descriptors: the path is checked, then written (the runtime has
 /// no write jail there, so this is no weaker than what it can do itself).
@@ -971,10 +1186,47 @@ mod portable {
     use std::fs::File;
     use std::path::{Path, PathBuf};
 
-    use super::{components, temporary_name, Found, Kind, Mode, Refusal, Survey, Visit};
+    use super::{
+        components, random_suffix, temporary_name, Found, Kind, Mode, Read, Refusal, Survey, Visit,
+    };
+
+    pub struct Staged {
+        temporary: PathBuf,
+        target: PathBuf,
+        done: bool,
+    }
+
+    impl Staged {
+        pub fn commit(mut self) -> std::io::Result<()> {
+            let _ = std::fs::remove_file(&self.target);
+            std::fs::rename(&self.temporary, &self.target)?;
+            self.done = true;
+            Ok(())
+        }
+
+        pub fn discard(self) {}
+    }
+
+    impl Drop for Staged {
+        fn drop(&mut self) {
+            if !self.done {
+                let _ = std::fs::remove_file(&self.temporary);
+            }
+        }
+    }
 
     pub struct Root {
         path: PathBuf,
+    }
+
+    pub struct Stager<'r> {
+        root: &'r Root,
+    }
+
+    impl Stager<'_> {
+        pub fn stage(&mut self, name: &str, bytes: &[u8], mode: u32) -> Result<Staged, Refusal> {
+            self.root.stage(name, bytes, mode)
+        }
     }
 
     fn kind_of(path: &Path) -> Kind {
@@ -1090,11 +1342,6 @@ mod portable {
             }
             std::fs::create_dir_all(&path)?;
             Ok(Root { path })
-        }
-
-        pub fn folder(&self, name: &str) -> Option<Root> {
-            let path = self.place(name, false).ok()??;
-            (kind_of(&path) == Kind::Folder).then_some(Root { path })
         }
 
         pub fn link_files_into(
@@ -1220,6 +1467,88 @@ mod portable {
 
         pub fn has(&self, name: &str) -> bool {
             kind_of(&self.path.join(name)) != Kind::Missing
+        }
+
+        pub fn read_file(&self, name: &str, max: u64) -> Result<Read, Refusal> {
+            let Some(path) = self.place(name, false)? else {
+                return Ok(Read::Missing);
+            };
+            match kind_of(&path) {
+                Kind::Missing => return Ok(Read::Missing),
+                Kind::File => {}
+                Kind::Link => return Err(Refusal::LinkOnTheWay),
+                _ => return Ok(Read::NotAFile),
+            }
+            if std::fs::metadata(&path)?.len() > max {
+                return Ok(Read::TooLarge);
+            }
+            Ok(Read::Bytes(std::fs::read(&path)?))
+        }
+
+        pub fn mode(&self, _name: &str) -> Result<Option<u32>, Refusal> {
+            Ok(Some(0o644))
+        }
+
+        pub fn folder(&self, name: &str) -> Result<Option<Root>, Refusal> {
+            let Some(path) = self.place(name, false)? else {
+                return Ok(None);
+            };
+            match kind_of(&path) {
+                Kind::Folder => Ok(Some(Root { path })),
+                Kind::Missing => Ok(None),
+                _ => Err(Refusal::LinkOnTheWay),
+            }
+        }
+
+        pub fn entries(&self) -> std::io::Result<Vec<(String, Kind)>> {
+            Ok(std::fs::read_dir(&self.path)?
+                .flatten()
+                .map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let kind = kind_of(&entry.path());
+                    (name, kind)
+                })
+                .collect())
+        }
+
+        pub fn stager(&self) -> Stager<'_> {
+            Stager { root: self }
+        }
+
+        pub fn stage(&self, name: &str, bytes: &[u8], _mode: u32) -> Result<Staged, Refusal> {
+            let target = self.place(name, false)?.ok_or(Refusal::NotInside)?;
+            if kind_of(&target) != Kind::File {
+                return Err(Refusal::LinkOnTheWay);
+            }
+            let temporary = target.with_file_name(format!(".subrosa-{}", random_suffix()));
+            std::fs::write(&temporary, bytes)?;
+            Ok(Staged {
+                temporary,
+                target,
+                done: false,
+            })
+        }
+    }
+}
+
+/// Raises this process's soft limit on open files to its hard limit, at
+/// most 10,240 (macOS's `OPEN_MAX`): the code service walks folders and
+/// stages rewrites through descriptors, and the default soft limit of a
+/// process started from the Dock (256) is a few folders deep. Called once
+/// at start by the desktop app and the code CLI; nothing on a phone.
+pub fn raise_open_file_limit() {
+    #[cfg(unix)]
+    {
+        // SAFETY: getrlimit and setrlimit on a buffer we own.
+        let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            return;
+        }
+        let wanted = limit.rlim_max.min(10_240);
+        if limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted;
+            // SAFETY: as above; a refusal leaves the limit as it was.
+            let _ = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
         }
     }
 }

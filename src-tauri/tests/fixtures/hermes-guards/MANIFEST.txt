@@ -1,0 +1,9 @@
+# Files of the pinned Hermes runtime (NousResearch/hermes-agent, MIT, see LICENSE)
+# at commit 3ef6bbd201263d354fd83ec55b3c306ded2eb72a, copied unchanged so the
+# run guards' tests (src-tauri/src/code/guard/tests.rs) run where the runtime
+# is not installed (CI). One line per file: sha256, two spaces, path. The
+# tests check these against the installed runtime whenever one is present.
+77d8f0ecba117965a186b1b2df50e727fce964b352325f2d6554b03d4c89122d  agent/tool_guardrails.py
+186cf924dcc689abc6847584aa3acfd6d0d01104f3a76b30886cea6f1f8b9ab2  agent/tool_result_classification.py
+ea68e39025e217e27cb2a25d958f822c4698ccd7e438a1cc5ec26ce672e758c5  tools/budget_config.py
+b1cd165327019277199e52dbbb4fb6b308bf5dbee557070dcfdef06a27507784  tools/tool_result_storage.py

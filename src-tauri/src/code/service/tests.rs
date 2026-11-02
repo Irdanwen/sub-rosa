@@ -286,14 +286,14 @@ fn the_plugin_hides_its_token_frames_all_but_readers_and_always_ends() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
 }
 
-/// The runtime as the app spawns it: a coordinates file of its own (owner
-/// only), only its path in the environment; once the plugin has loaded,
-/// the file is gone and `ps eww` of the process shows no token.
+/// The runtime gets its token on a pipe it inherits, the descriptor's
+/// number in its environment: the plugin reads it at load and closes it;
+/// no file, no token in `ps eww`, and neither a command it starts after
+/// (a terminal command) nor one it started before holds the descriptor.
 #[cfg(unix)]
 #[test]
-fn a_runtime_gets_its_token_in_a_file_ps_never_shows() {
+fn a_runtime_gets_its_token_on_a_pipe_no_command_inherits() {
     use std::io::BufRead as _;
-    use std::os::unix::fs::PermissionsExt as _;
     if !crate::test_python::python3_available("the code plugin's test") {
         return;
     }
@@ -305,40 +305,36 @@ fn a_runtime_gets_its_token_in_a_file_ps_never_shows() {
     let mut helper = Command::new("python3");
     helper.args(["skills", "list"]);
     super::apply_env(&mut helper, &home);
-    assert!(helper
-        .get_envs()
-        .all(|(key, value)| key != super::COORDS_ENV || value.is_none()));
-    // The runtime (`dashboard` among its arguments) gets a file.
+    assert!(helper.get_envs().all(|(key, value)| {
+        (key != super::COORDS_ENV && key != super::COORDS_FD_ENV) || value.is_none()
+    }));
     let mut runtime = Command::new("python3");
     runtime
         .args([
             "-c",
-            "import importlib.util, sys\n\
+            "import importlib.util, json, os, subprocess, sys\n\
+             fd = int(os.environ[sys.argv[2]])\n\
+             before = subprocess.run([sys.executable, '-c', 'import os, sys; os.fstat(int(sys.argv[1]))', str(fd)], capture_output=True)\n\
              spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
              plugin = importlib.util.module_from_spec(spec)\n\
              spec.loader.exec_module(plugin)\n\
-             print('loaded', flush=True)\n\
+             try:\n\
+             \x20   os.fstat(fd)\n\
+             \x20   still_open = True\n\
+             except OSError:\n\
+             \x20   still_open = False\n\
+             after = subprocess.run(['/bin/sh', '-c', 'ls /dev/fd'], capture_output=True, text=True)\n\
+             print(json.dumps({'token': plugin._coordinates()[1], 'fd': fd, 'still_open': still_open, 'child_before_saw_it': before.returncode == 0, 'command_fds': after.stdout.split(), 'env_has_fd': sys.argv[2] in os.environ}), flush=True)\n\
              sys.stdin.read()\n",
         ])
         .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .arg(super::COORDS_FD_ENV)
         .arg("dashboard");
     super::apply_env(&mut runtime, &home);
-    let file = runtime
+    assert!(runtime
         .get_envs()
-        .find(|(key, _)| *key == super::COORDS_ENV)
-        .and_then(|(_, value)| value.map(std::path::PathBuf::from))
-        .expect("the runtime gets a coordinates file");
-    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let token = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap())
-        .unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_ne!(
-        token, service.token,
-        "a token of its own, not the service's"
-    );
+        .all(|(key, value)| key != super::COORDS_ENV || value.is_none()));
+    assert!(runtime.get_envs().any(|(key, _)| key == super::SPAWN_ENV));
     let mut child = runtime
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -348,48 +344,70 @@ fn a_runtime_gets_its_token_in_a_file_ps_never_shows() {
     std::io::BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    assert_eq!(line.trim(), "loaded");
-    assert!(!file.exists(), "the plugin deleted its file at load");
+    let seen: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+    let token = seen["token"].as_str().unwrap().to_string();
+    assert_eq!(token.len(), 64);
+    assert_ne!(
+        token, service.token,
+        "a token of its own, not the service's"
+    );
+    assert_eq!(
+        seen["still_open"], false,
+        "the plugin closed the descriptor"
+    );
+    assert_eq!(seen["env_has_fd"], false);
+    assert_eq!(
+        seen["child_before_saw_it"], false,
+        "a command started before the plugin loaded did not inherit it"
+    );
+    let fd = seen["fd"].as_u64().unwrap().to_string();
+    let fds: Vec<String> = seen["command_fds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        !fds.contains(&fd),
+        "a command started after holds it: {fds:?}"
+    );
     let ps = Command::new("ps")
         .args(["eww", "-p", &child.id().to_string()])
         .output()
         .unwrap();
-    let shown = String::from_utf8_lossy(&ps.stdout);
-    assert!(
-        shown.contains("SUBROSA_CODE_COORDS"),
-        "ps does show the environment: {shown}"
-    );
-    assert!(
-        !shown.contains(&token),
-        "the token is not in the environment"
-    );
+    assert!(!String::from_utf8_lossy(&ps.stdout).contains(&token));
     drop(child.stdin.take());
     child.wait().unwrap();
-    // The issued token is accepted, a stale one is not.
+    // The token works on the plugins' port.
     let begin = r#"{"session_id":"nobody","tool_call_id":"c","tool_name":"patch"}"#;
     assert_eq!(
         post(service.port, "/step/begin", Some(&token), "", begin).0,
         200
     );
-    // The next runtime of the same home deletes a file an earlier spawn
-    // never took, and revokes its token.
-    let mut next = Command::new("python3");
-    next.arg("dashboard");
-    super::apply_env(&mut next, &home);
-    let untaken = next
-        .get_envs()
-        .find(|(key, _)| *key == super::COORDS_ENV)
-        .and_then(|(_, value)| value.map(std::path::PathBuf::from))
-        .unwrap();
+}
+
+/// Where no descriptor can be handed (Windows), a file: the next runtime of
+/// the same home deletes a file an earlier spawn never took, and revokes
+/// its token.
+#[test]
+fn an_untaken_coordinates_file_is_revoked_by_the_next_spawn() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let untaken = super::hand_off(&home, service).unwrap();
     let untaken_token =
         serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&untaken).unwrap())
             .unwrap()["token"]
             .as_str()
             .unwrap()
             .to_string();
-    let mut again = Command::new("python3");
-    again.arg("dashboard");
-    super::apply_env(&mut again, &home);
+    let begin = r#"{"session_id":"nobody","tool_call_id":"c","tool_name":"patch"}"#;
+    assert_eq!(
+        post(service.port, "/step/begin", Some(&untaken_token), "", begin).0,
+        200
+    );
+    let _next = super::hand_off(&home, service).unwrap();
     assert!(
         !untaken.exists(),
         "the untaken file of the earlier spawn is gone"
@@ -650,6 +668,8 @@ fn the_unframed_mcp_tools_are_the_ones_the_scripts_declare() {
          assert not framed('mcp__june_context__search_meeting_notes')\n\
          assert framed('mcp__june_browser__browser_open_url')\n\
          assert framed('mcp__someone__write_files')\n\
+         assert not framed('mcp__subrosa_code__structural_search')\n\
+         assert framed('mcp__subrosa_code__structural_rewrite_apply')\n\
          print(json.dumps({k: list(v) for k, v in plugin.UNFRAMED_MCP.items()}))\n";
     let output = Command::new("python3")
         .arg("-c")
@@ -681,13 +701,18 @@ fn the_unframed_mcp_tools_are_the_ones_the_scripts_declare() {
         ("june_web", "june_web_mcp.py"),
         ("june_media", "june_media_mcp.py"),
         ("june_studio", "june_studio_mcp.py"),
+        ("subrosa_code", "subrosa_code_mcp.py"),
     ];
     assert_eq!(listed.len(), scripts.len());
     for (server, script) in scripts {
         let tools: std::collections::BTreeSet<String> = listed[server].iter().cloned().collect();
+        let mut expected = declared(script);
+        // The one structural tool that writes the folder stays framed.
+        if server == "subrosa_code" {
+            assert!(expected.remove("structural_rewrite_apply"));
+        }
         assert_eq!(
-            tools,
-            declared(script),
+            tools, expected,
             "{server}: review the new tool, then list it"
         );
     }
@@ -738,4 +763,625 @@ fn a_childs_turn_end_does_not_end_the_runs_turn() {
     );
     assert!(run.is_idle(std::time::Duration::ZERO));
     unregister("session-parent");
+}
+
+/// The token is checked on the headers, before any body is read: a request
+/// without one that announces a large body is answered at once, and the
+/// one route open without a token reads no more than a ticket.
+#[test]
+fn a_body_is_read_only_once_the_token_is_checked() {
+    let service = ensure_started().unwrap();
+    let answer_at = |port: u16, head: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        response
+    };
+    let answer = |head: &str| answer_at(service.port, head);
+    let unauthorized = answer("POST /step/begin HTTP/1.1\r\ncontent-length: 4000000\r\n\r\n");
+    assert!(unauthorized.starts_with("HTTP/1.1 401"), "{unauthorized:?}");
+    let structural = answer("POST /structure/search HTTP/1.1\r\nauthorization: Bearer nope\r\ncontent-length: 4000000\r\n\r\n");
+    assert!(structural.starts_with("HTTP/1.1 401"), "{structural:?}");
+    let claim = answer_at(
+        service.tools_port,
+        "POST /structure/claim HTTP/1.1\r\ncontent-length: 100000\r\n\r\n",
+    );
+    assert!(claim.starts_with("HTTP/1.1 413"), "{claim:?}");
+}
+
+/// One of the service's two doors, on a listener of its own, in a thread.
+fn door(door: super::Door) -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(super::serve(
+                listener,
+                Arc::new("bench-token".to_string()),
+                door,
+            ));
+    });
+    port
+}
+
+/// A plugin's request: the end of a turn, with the service's token.
+fn plugin_request(port: u16) -> (String, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let mut plugin = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let body = r#"{"session_id":"nobody"}"#;
+    plugin
+        .write_all(
+            format!(
+                "POST /turn/end HTTP/1.1\r\nauthorization: Bearer bench-token\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    plugin
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut response = String::new();
+    let _ = plugin.read_to_string(&mut response);
+    (response, started.elapsed())
+}
+
+/// The descriptors this process holds.
+fn open_descriptors() -> usize {
+    std::fs::read_dir("/dev/fd")
+        .map(|dir| dir.count())
+        .unwrap_or(0)
+}
+
+/// Two thousand connections that say nothing, on the structural tools'
+/// port: the plugins' port answers within a second, and the process holds
+/// no more than the tools' bound of them (the rest wait in the kernel).
+/// Run alone in a child process, so other tests' descriptors do not count.
+#[cfg(unix)]
+#[test]
+fn a_flood_of_the_tools_port_never_delays_a_plugin() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "code::service::tests::under_a_flood_of_the_tools_port",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("SUBROSA_FLOOD_CHILD", "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Run by [`a_flood_of_the_tools_port_never_delays_a_plugin`].
+#[cfg(unix)]
+#[test]
+#[ignore = "run in a child process"]
+fn under_a_flood_of_the_tools_port() {
+    if std::env::var_os("SUBROSA_FLOOD_CHILD").is_none()
+        || !crate::test_python::python3_available("the flood test")
+    {
+        return;
+    }
+    let plugins = door(super::Door::Plugins);
+    let tools = door(super::Door::Tools);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let before = open_descriptors();
+    let flood = r#"import resource, socket, sys, time
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
+held = []
+for _ in range(2000):
+    s = socket.socket()
+    s.setblocking(False)
+    try:
+        s.connect(("127.0.0.1", int(sys.argv[1])))
+    except (BlockingIOError, OSError):
+        pass
+    held.append(s)
+print("flooding", flush=True)
+time.sleep(4)
+"#;
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg(flood)
+        .arg(tools.to_string())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = [0u8; 9];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut line)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (response, took) = plugin_request(plugins);
+    let during = open_descriptors();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    assert!(
+        during <= before + super::MAX_CONNECTIONS + 8,
+        "{before} descriptors before the flood, {during} during it"
+    );
+}
+
+/// Claims that never send their body take the claims' own places, never
+/// the structural tools': a folder token's request is answered at once.
+#[test]
+fn silent_claims_never_block_the_structural_tools() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    std::fs::write(folder.join("a.rs"), "fn a() {}\n").unwrap();
+    let ticket = crate::code::structure::issue_ticket(&folder);
+    let (_, claimed) = request(
+        service.tools_port,
+        "POST /structure/claim HTTP/1.1",
+        &format!(r#"{{"ticket":"{ticket}"}}"#),
+    );
+    let token = claimed["token"].as_str().unwrap().to_string();
+    let tools = door(super::Door::Tools);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // As many claims as the port holds connections: without a pool of
+    // their own, they would hold every place.
+    let _silent: Vec<_> = (0..super::MAX_CONNECTIONS)
+        .map(|_| {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", tools)).unwrap();
+            stream
+                .write_all(b"POST /structure/claim HTTP/1.1\r\ncontent-length: 100\r\n\r\n")
+                .unwrap();
+            stream
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", tools)).unwrap();
+    let body = r#"{"name":"a"}"#;
+    stream
+        .write_all(
+            format!(
+                "POST /structure/find_symbol HTTP/1.1\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+/// Each plugin token is tied to its own spawn, and a run to the spawn of
+/// its runtime: runtime B's plugin, even on the same folder, can neither
+/// begin nor end a call of the run runtime A serves; a runtime on another
+/// folder neither.
+#[test]
+fn a_plugin_acts_only_on_the_run_of_its_own_runtime() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (folder, elsewhere) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let spawn = |folder: &Path, home: &str| {
+        std::fs::create_dir_all(base.join(home)).unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let coords = super::hand_off_for(&base.join(home), service, &id).unwrap();
+        super::bind_spawn_folder(&id, folder);
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
+        value["token"].as_str().unwrap().to_string()
+    };
+    let token_a = spawn(&folder, "home-a");
+    let token_b = spawn(&folder, "home-b");
+    let token_c = spawn(&elsewhere, "home-c");
+    let run = run_in(&folder, &base.join("store"), "run_spawn_a");
+    register("session-spawn-a", run.clone());
+    let call = |what: &str, token: &str, call: &str| {
+        post(
+            service.port,
+            &format!("/step/{what}"),
+            Some(token),
+            "",
+            &format!(
+                r#"{{"session_id":"session-spawn-a","tool_call_id":"{call}","tool_name":"terminal","runtime_pid":{}}}"#,
+                std::process::id()
+            ),
+        )
+        .1["tracked"]
+            .clone()
+    };
+    assert_eq!(
+        call("begin", &token_c, "other-folder"),
+        serde_json::json!(false)
+    );
+    assert_eq!(call("begin", &token_a, "real"), serde_json::json!(true));
+    assert_eq!(call("begin", &token_b, "forged"), serde_json::json!(false));
+    assert_eq!(call("end", &token_b, "real"), serde_json::json!(false));
+    assert_eq!(call("end", &token_a, "real"), serde_json::json!(true));
+    unregister("session-spawn-a");
+    run.close();
+}
+
+/// The run's guards' routes are bound like a step: with a timeline, only
+/// the spawn that serves the run (runtime B on the same folder, or a
+/// runtime on another folder, is answered untracked and `allow`, its calls
+/// are not this run's); without one (a plan run), the run is bound by its
+/// id to the first spawn whose call is checked.
+#[test]
+fn the_guards_hear_only_the_runtime_that_serves_the_run() {
+    use crate::code::guard::{Driver, RunGuard};
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (folder, elsewhere) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let spawn = |folder: &Path, home: &str| {
+        std::fs::create_dir_all(base.join(home)).unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let coords = super::hand_off_for(&base.join(home), service, &id).unwrap();
+        super::bind_spawn_folder(&id, folder);
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
+        value["token"].as_str().unwrap().to_string()
+    };
+    let token_a = spawn(&folder, "home-a");
+    let token_b = spawn(&folder, "home-b");
+    let token_c = spawn(&elsewhere, "home-c");
+    let guard = |path: &str, token: &str, session: &str| {
+        let body = match path {
+            "/guard/check" => format!(
+                r#"{{"session_id":"{session}","tool_name":"terminal","signature":"s","turn_id":"t"}}"#
+            ),
+            "/guard/usage" => format!(r#"{{"session_id":"{session}","model":"m"}}"#),
+            _ => format!(r#"{{"session_id":"{session}","tool_call_id":"c","path":"/x"}}"#),
+        };
+        post(service.port, path, Some(token), "", &body).1["tracked"].clone()
+    };
+    let (yes, no) = (serde_json::json!(true), serde_json::json!(false));
+
+    // A build run: the timeline and the guard follow the session.
+    let run = run_in(&folder, &base.join("store"), "run_guard_bound");
+    register("session-guard-bound", run.clone());
+    crate::code::guard::register(
+        "session-guard-bound",
+        Arc::new(RunGuard::new(
+            "run_guard_bound",
+            Driver::Cli,
+            Some(1.0),
+            0.0,
+        )),
+    );
+    assert_eq!(guard("/guard/check", &token_c, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/check", &token_a, "session-guard-bound"), yes);
+    assert_eq!(guard("/guard/check", &token_b, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/usage", &token_b, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/output", &token_b, "session-guard-bound"), no);
+    assert_eq!(guard("/guard/usage", &token_a, "session-guard-bound"), yes);
+    assert_eq!(guard("/guard/output", &token_a, "session-guard-bound"), yes);
+    // The app's own token acts for any run.
+    assert_eq!(
+        guard("/guard/check", &service.token, "session-guard-bound"),
+        yes
+    );
+    crate::code::guard::unregister("session-guard-bound");
+    unregister("session-guard-bound");
+    run.close();
+
+    // A plan run: a guard and no timeline.
+    crate::code::guard::register(
+        "session-guard-plan",
+        Arc::new(RunGuard::new("run_guard_plan", Driver::Cli, Some(1.0), 0.0)),
+    );
+    assert_eq!(guard("/guard/check", &token_c, "session-guard-plan"), yes);
+    assert_eq!(guard("/guard/check", &token_a, "session-guard-plan"), no);
+    assert_eq!(guard("/guard/usage", &token_a, "session-guard-plan"), no);
+    assert_eq!(guard("/guard/check", &token_c, "session-guard-plan"), yes);
+    crate::code::guard::unregister("session-guard-plan");
+    super::forget_run_spawn("run_guard_plan");
+}
+
+/// The agent floods the plugins' port itself, from a command it runs: the
+/// beginning of its call got through, its end does not (the plugin's real
+/// delays). The person then edits the very file the call names. The window
+/// closes without its end (here, at the turn's end), so every file of it is
+/// uncertain, and a rewind never undoes the person's edit. Run alone in a
+/// child process: the flood would hold the port other tests use.
+#[cfg(unix)]
+#[test]
+fn a_lost_end_never_lets_a_rewind_undo_the_persons_edit() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "code::service::tests::under_a_flood_of_the_plugins_port",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("SUBROSA_PLUGIN_FLOOD_CHILD", "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Run by [`a_lost_end_never_lets_a_rewind_undo_the_persons_edit`].
+#[cfg(unix)]
+#[test]
+#[ignore = "run in a child process"]
+fn under_a_flood_of_the_plugins_port() {
+    if std::env::var_os("SUBROSA_PLUGIN_FLOOD_CHILD").is_none()
+        || !crate::test_python::python3_available("the plugin flood test")
+    {
+        return;
+    }
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("p");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"), "original\n").unwrap();
+    let run = run_in(&folder, &base.join("store"), "run_flood");
+    register("session-flood", run.clone());
+    let home = base.join("home");
+    crate::code::plugin::install(&home).unwrap();
+    let script = r#"import importlib.util, json, pathlib, resource, socket, sys, threading, time
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
+spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+notes = pathlib.Path(sys.argv[2])
+port = int(sys.argv[3])
+stop = threading.Event()
+def flood():
+    held = []
+    while not stop.is_set():
+        for _ in range(32):
+            s = socket.socket()
+            s.setblocking(False)
+            try:
+                s.connect(("127.0.0.1", port))
+            except (BlockingIOError, OSError):
+                pass
+            held.append((time.monotonic(), s))
+        now = time.monotonic()
+        keep = []
+        for at, s in held:
+            if now - at > 12:
+                s.close()
+            else:
+                keep.append((at, s))
+        held = keep
+        time.sleep(0.2)
+    for _, s in held:
+        s.close()
+def tool(args):
+    notes.write_text("by the call\n")
+    threading.Thread(target=flood, daemon=True).start()
+    time.sleep(0.5)
+    return "ok"
+started = time.monotonic()
+plugin._execution(tool_name="write_file", args={"path": str(notes)}, next_call=tool, session_id="session-flood", tool_call_id="call-flood")
+took = time.monotonic() - started
+notes.write_text("by the person\n")
+time.sleep(0.5)
+stop.set()
+print(json.dumps({"took": took}), flush=True)
+"#;
+    let coords = home.join("coords-flood.json");
+    std::fs::write(
+        &coords,
+        serde_json::json!({"url": service.url(), "token": service.token}).to_string(),
+    )
+    .unwrap();
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .arg(folder.join("notes.md"))
+        .arg(service.port.to_string())
+        .env(super::COORDS_ENV, &coords)
+        .env("HERMES_HOME", &home)
+        .env("TERMINAL_CWD", &folder)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        log.contains("runs untracked") || log.contains("unavailable"),
+        "{log} / {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    // The end was lost: the call's window is still open.
+    assert_eq!(run.open_calls(), 1, "the end got through after all");
+    // The turn ends (the app's terminal event): the window closes there.
+    run.end_turn("session-flood", true).unwrap();
+    let report = run.rewind(0, false).unwrap();
+    assert!(
+        report.kept_uncertain.contains(&"notes.md".to_string()),
+        "{report:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "by the person\n"
+    );
+    unregister("session-flood");
+    run.close();
+}
+
+/// A run is taken over by another spawn's plugin once its own runtime is
+/// gone (its process ended, or its pid now names another process started
+/// later), never before.
+#[test]
+fn a_run_is_taken_over_only_once_its_runtime_is_gone() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("p");
+    std::fs::create_dir_all(&folder).unwrap();
+    let spawn = |home: &str| {
+        std::fs::create_dir_all(base.join(home)).unwrap();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let coords = super::hand_off_for(&base.join(home), service, &id).unwrap();
+        super::bind_spawn_folder(&id, &folder);
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&coords).unwrap()).unwrap();
+        (id, value["token"].as_str().unwrap().to_string())
+    };
+    let call = |token: &str, session: &str, call: &str| {
+        post(
+            service.port,
+            "/step/begin",
+            Some(token),
+            "",
+            &format!(
+                r#"{{"session_id":"{session}","tool_call_id":"{call}","tool_name":"terminal"}}"#
+            ),
+        )
+        .1["tracked"]
+            .clone()
+    };
+    // The process ends.
+    let (a, token_a) = spawn("home-a");
+    let (_, token_b) = spawn("home-b");
+    let mut runtime = Command::new("sleep").arg("30").spawn().unwrap();
+    super::record_spawn(&a, runtime.id(), super::process_started(runtime.id()));
+    let run = run_in(&folder, &base.join("store"), "run_takeover");
+    register("session-takeover", run.clone());
+    assert_eq!(
+        call(&token_a, "session-takeover", "a1"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        call(&token_b, "session-takeover", "b1"),
+        serde_json::json!(false)
+    );
+    runtime.kill().unwrap();
+    runtime.wait().unwrap();
+    assert_eq!(
+        call(&token_b, "session-takeover", "b2"),
+        serde_json::json!(true)
+    );
+    unregister("session-takeover");
+    run.close();
+
+    // The pid lives, but names a process that started at another time.
+    let (c, token_c) = spawn("home-c");
+    let (_, token_d) = spawn("home-d");
+    super::record_spawn(
+        &c,
+        std::process::id(),
+        Some("not when this process started".into()),
+    );
+    let run = run_in(&folder, &base.join("store-2"), "run_reused_pid");
+    register("session-reused", run.clone());
+    assert_eq!(
+        call(&token_c, "session-reused", "c1"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        call(&token_d, "session-reused", "d1"),
+        serde_json::json!(true)
+    );
+    // Its true start: alive, and not taken over.
+    let (e, token_e) = spawn("home-e");
+    let (_, token_f) = spawn("home-f");
+    super::record_spawn(
+        &e,
+        std::process::id(),
+        super::process_started(std::process::id()),
+    );
+    let run_e = run_in(&folder, &base.join("store-3"), "run_alive_pid");
+    register("session-alive", run_e.clone());
+    assert_eq!(
+        call(&token_e, "session-alive", "e1"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        call(&token_f, "session-alive", "f1"),
+        serde_json::json!(false)
+    );
+    // Its calls closed as orphans (the app stopped following it, the CLI's
+    // runtime went): the run is free for the next beginning.
+    super::forget_run_spawn(&run_e.run_id);
+    assert_eq!(
+        call(&token_f, "session-alive", "f2"),
+        serde_json::json!(true)
+    );
+    for session in ["session-reused", "session-alive"] {
+        unregister(session);
+    }
+    run.close();
+    run_e.close();
+}
+
+/// The service learns each runtime's process as the app spawns it: the
+/// spawn `apply_env` named, the child's pid and start, and the app's copy
+/// of the pipe closed at once; a spawn that fails closes it too.
+#[cfg(unix)]
+#[test]
+fn a_spawn_records_its_process_and_lets_go_of_its_pipe() {
+    let _ = ensure_started().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let spawn_of = |command: &Command| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == super::SPAWN_ENV)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap()
+    };
+    let mut command = Command::new("sleep");
+    command.arg("2").arg("dashboard");
+    super::apply_env(&mut command, home.path());
+    let spawn = spawn_of(&command);
+    assert!(super::holds_pipe(&spawn));
+    let mut child = super::spawn(&mut command).unwrap();
+    assert!(!super::holds_pipe(&spawn), "the app still holds the pipe");
+    let (pid, started) = super::spawn_process(&spawn).unwrap();
+    assert_eq!(pid, Some(child.id()));
+    assert_eq!(started, super::process_started(child.id()));
+    assert!(started.is_some());
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let mut broken = Command::new("/nowhere/hermes");
+    broken.arg("dashboard");
+    super::apply_env(&mut broken, home.path());
+    let spawn = spawn_of(&broken);
+    assert!(super::holds_pipe(&spawn));
+    assert!(super::spawn(&mut broken).is_err());
+    assert!(!super::holds_pipe(&spawn), "a failed spawn left its pipe");
 }

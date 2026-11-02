@@ -8,6 +8,7 @@
  * is keyed by its RUNTIME session id, which `resolveRuntimeSession` owns: memo,
  * resume, eviction, and the one-directional fallback to the sandboxed runtime.
  */
+import { rememberRuntimeSessions } from "../agent-session-modes";
 import { useEffect, useRef, useState } from "react";
 import { rememberSessionMode, sessionUnrestricted } from "../agent-session-modes";
 import { messageFromError } from "../errors";
@@ -55,6 +56,9 @@ export function useHermesGateways({
 
   useEffect(() => {
     runtimeSessionIdsRef.current = runtimeSessionIds;
+    // An approval card shows the runtime's session id: its mode is found
+    // through the stored one.
+    rememberRuntimeSessions(runtimeSessionIds);
   }, [runtimeSessionIds]);
 
   // Returns the gateway for the given write-access mode, starting that

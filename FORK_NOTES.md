@@ -3579,3 +3579,386 @@ identifiants réels du catalogue : `family-cases.json`, relu par
   « Edit format chosen per model family » de `docs/parity/code.md` reste
   `partial` tant qu'une passe plus large ne tranche pas (et V4A n'a pas été
   mesuré : aucun modèle GPT au banc).
+
+## Le veto tree-sitter et les outils structurels (2026-10-24, addendum d'ADR-0125)
+
+Lots C1.3 (seconde moitié : le veto) et C1.5 (les outils structurels du MCP
+`subrosa_code` ; `run_checks` et le formateur viennent avec leur propre lot).
+Le côté arbre syntaxique du service de code vit dans
+`src-tauri/src/code/structure/` (desktop seulement) : `parse.rs` (la première
+erreur, ligne, colonne, extrait), `search.rs` (recherche et réécriture
+ast-grep, aperçu puis application, et `write_all`, le seul endroit qui
+écrit), `symbols.rs` (définitions par genre de nœud), `walk.rs` (le
+parcours qui respecte `.gitignore`, jamais `.git`, jamais un lien), `mcp.rs`
+(l'entrée de `config.yaml`), `mod.rs` (les routes `/structure/*`, les tickets
+et les jetons liés à un dossier). Le plugin `subrosa_code.py` gagne un
+`pre_tool_call` (`_veto`, `edits_of`) ; le serveur MCP est
+`src-tauri/src/hermes/subrosa_code_mcp.py`.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/Cargo.toml`, `Cargo.lock` | `ast-grep-core` et `ast-grep-language` 0.51 (MIT, neuf grammaires par features, le reste éteint), `ignore` et `globset` 0.4, et `toml` 0.8 des checks (déjà au lockfile), cible non mobile | Réappliquer |
+| `src-tauri/src/hermes_bridge/builtin_mcp.rs` | les entrées `subrosa_code` (outils structurels) et `subrosa_checks` (C1.5, `run_checks`) après les connecteurs, scripts à côté du serveur studio (`beside`) ; `write_studio_side_scripts` (ex-`write_browser_script`) écrit les trois scripts (navigateur, outils, checks) ; le test des routines exclut les deux serveurs (une routine n'a pas de dossier de travail et n'est jamais un run du Code mode, absents de `CRON_MCP_SERVERS`) | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs` | le CLI écrit les deux scripts (outils et checks) dans `<data>/code-cli/mcp/`, hors du home ; `render_code_config` prend les deux entrées, les seuls serveurs MCP du CLI ; `offer_checks` ; tests mis à jour | Réappliquer |
+| `src-tauri/src/code/toolchain.rs` | `apply_runtime_env` donne le ticket du dossier (`code::structure::apply_env`) | Réappliquer |
+| `src-tauri/src/code/service/mod.rs`, `service/http.rs` | deux ports bornés avant `accept` : celui des plugins (16 connexions, leurs jetons seulement) et celui des outils structurels (24 connexions, dont 4 pour les réclamations, 503 au-delà) ; en-têtes en 2 s depuis `accept`, jeton vérifié avant le corps ; jeton du plugin sur un tube hérité (`SUBROSA_CODE_COORDS_FD`, fd ≥ 200, une ligne ; fichier seulement hors unix) ; chaque jeton lié à son lancement (`SUBROSA_CODE_SPAWN`, dossier, pid de l'enfant et date de démarrage, `spawned`) et un run au lancement de son premier début (`may_act`, reprise quand ce runtime est mort, `forget_run_spawn` à la fermeture des orphelins) ; `/step/begin` reçoit `rewrite_id` et ouvre la fenêtre d'application, `/step/end` la ferme (par son lancement seulement) | Réappliquer |
+| `src-tauri/src/code/confined.rs` | lecture confinée bornée (`read_file`), sous-dossier et liste par descripteurs (`folder`, `entries`), `mode`, écriture en deux temps (`Stager` qui partage un descripteur par dossier, `Staged::commit`), `raise_open_file_limit` | Réappliquer |
+| `src-tauri/src/code/timeline.rs` | `RunTimeline::while_call_open` (travail sous le verrou du run, seulement tant que cet appel est ouvert), `open_calls`, et `end_locked(…, received)` : une fenêtre fermée sans sa fin rend incertains tous ses fichiers ; tests adaptés dans `timeline/tests.rs` et `tests/code_timeline.rs` (runtime mort : gardé sauf si demandé) | Réappliquer |
+| `src-tauri/src/lib.rs`, `src-tauri/src/code/cli/mod.rs` | `confined::raise_open_file_limit()` au démarrage (desktop seulement, et le CLI) | Réappliquer |
+| `src-tauri/src/hermes/subrosa_code.py` | `UNFRAMED_MCP["subrosa_code"]` : les quatre outils de lecture ; lecture du jeton sur le tube (`_read_descriptor`, `COORDS_FD_ENV`) ; `_forget_mcp_ticket` au premier appel d'outil ; `rewrite_id_of` et `apply_refusal` (causes : pas de réponse, autre runtime, trop d'appels, hors Code mode) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs`, `hermes_bridge/headless.rs` | `hermes dashboard` lancé par `crate::code::service::spawn(&mut cmd)` au lieu de `cmd.spawn()` : le service note le pid et la date de démarrage de l'enfant, et ferme sa copie du tube, aussi quand le lancement échoue ; dans `hermes_bridge.rs`, un appel renommé : `builtin_mcp::write_studio_side_scripts` (le fichier est au plafond de son cliquet : aucune ligne de plus) | Réappliquer |
+| `src-tauri/src/code/commands.rs`, `code/cli/timeline.rs` | `service::forget_run_spawn` après `close_orphans` | Réappliquer |
+| `scripts/i18n/rust-sentences.mjs`, `src/test/i18n-rust.test.ts` | exemption des codes `code_structure_*` (messages pour l'agent) | Réappliquer |
+| `src-tauri/src/code/prompts/code.md`, `prompts/mod.rs`, `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | une ligne sur `structural_search` ; `code-prompt-v3` (les textes des deux lots réunis, voir la fusion ci-dessous) | Réappliquer |
+
+### Pièges
+
+- **`ast-grep-language` panique sur une langue dont la feature est éteinte**
+  (`unimplemented!`) : rien hors de `structure/lang.rs` ne construit un
+  `SupportLang`, et ajouter une langue veut dire ajouter sa feature.
+- **Les outils MCP s'appellent `mcp__subrosa_code__<outil>`** (deux
+  soulignés) dans le runtime, donc dans le `tool_name` du plugin. Tous sauf
+  `structural_rewrite_apply` n'écrivent rien et peuvent rejoindre
+  `UNFRAMED_TOOLS` ; l'application doit rester encadrée, c'est ce qui en fait
+  une étape de la timeline.
+- **Le ticket se réclame autant de fois que le runtime relance son
+  serveur** : la dernière réclamation gagne, le jeton d'avant est révoqué.
+  Ce qui protège l'écriture, c'est la fenêtre d'étape : le plugin envoie au
+  début de l'appel `mcp__subrosa_code__structural_rewrite_apply` l'`id` de
+  l'aperçu qu'il applique (`rewrite_id` de `/step/begin`) ; la fenêtre ne
+  s'ouvre que si la session est suivie par un run, pour cet id seulement
+  (`structure::open_apply`), et sert une fois (`take_apply`) ; l'écriture se
+  fait sous le verrou de ce run tant que cet appel est ouvert
+  (`RunTimeline::while_call_open`). Ne pas mettre le jeton dans un fichier.
+- **Un fichier déjà cassé n'est jamais refusé**, un fichier nouveau l'est une
+  fois (la même modification renvoyée passe). Ne pas durcir l'un ou l'autre
+  sans mesurer : la grammaire Bash ne parse pas tout le Bash de ce dépôt.
+- **Tout passe par les descripteurs** (`walk::Folder` sur `code::confined`,
+  enrichi de `read_file`, `folder`, `entries`, `mode` et `stage`/`commit`) :
+  ne jamais rouvrir un fichier du dossier par son chemin dans ce module.
+- **Application tout ou rien** : tous les remplaçants écrits à côté, puis
+  chaque fichier relu et comparé à l'aperçu, puis les `renameat` ; un échec
+  au milieu remet les fichiers déjà renommés. Seul un arrêt brutal entre
+  deux renommages laisse un état partiel.
+- **Bornes** : 20 s par requête (parcours et parses), une requête qui
+  parcourt à la fois par dossier, 64 Mio d'aperçus gardés au total ; deux
+  ports, chacun borné avant `accept` (plugins 16, outils 24 dont 4
+  réclamations), en-têtes en 2 s, jeton vérifié avant le corps. Sous une
+  inondation du port des plugins, le début passe (30 s) et la fin se perd
+  (5 s) : une fenêtre fermée autrement que par sa fin (fin de tour,
+  runtime mort, expiration) rend incertains tous ses fichiers, nommés
+  compris (`end_locked`, `received`), donc jamais annulés à tort ; le veto
+  échoue ouvert pendant l'inondation.
+- **Jeton du plugin sur un tube hérité** (unix) : `SUBROSA_CODE_COORDS_FD`
+  donne le numéro, le plugin lit puis ferme, aucune commande ne l'hérite
+  (`close_fds` par défaut). Windows garde le fichier. Chaque jeton est lié
+  à son lancement (`SUBROSA_CODE_SPAWN`) et un run au lancement de son
+  premier début. Le ticket du MCP est retiré de l'environnement du runtime
+  au premier appel d'outil. Le parcours
+  garde des noms et rouvre chaque dossier depuis la racine ; une ouverture
+  qui échoue marque `truncated`. L'app relève `RLIMIT_NOFILE` au démarrage
+  (jusqu'à 10 240).
+- **JSONC** : `tsconfig*.json`, `jsconfig*.json`, `.vscode/`,
+  `.devcontainer/` et tout JSON qui avait des commentaires ou des virgules
+  finales ne sont pas soumis au veto JSON strict. `typeof import("x")` en
+  argument de type est masqué avant le parse (trou de la grammaire
+  TypeScript épinglée, seule cause de faux refus sur 200 commits).
+- **Collecteur i18n** : les messages `code_structure_*` sont pour l'agent
+  seul, exemptés explicitement dans `scripts/i18n/rust-sentences.mjs`.
+- **Mesures gratuites** : `the_cost_of_the_edit_veto` (coût du veto sur 200
+  fichiers du dépôt) et `a_real_runtime_offers_the_structural_tools` (le
+  runtime installé, sous son jail, offre les cinq outils), tous deux ignorés
+  par défaut ; chiffres dans `docs/hermes-code-surface.md`.
+
+## Le formateur après une modification et les checks du projet (2026-10-24, lots C1.3 et C1.5, addendum ADR-0125)
+
+L'app détecte, le jail exécute. `src-tauri/src/code/checks/` lit le dossier de
+travail (fichiers bornés, rien n'est lancé) : checks (`script:test`,
+`script:lint`, `script:check`, `script:typecheck` lancés par le gestionnaire
+de paquets du `packageManager` ou du lockfile, `make:test|check|verify`,
+`cargo:test`, `cargo:clippy`, `pytest`, `go:test`) avec une empreinte
+(dossier, commande, définition), et formateur par fichier (biome, prettier,
+rustfmt, ruff, gofmt, shfmt, seulement si le projet le configure). Le service
+de code répond `/checks/detect` et `/checks/format` pour une session suivie.
+
+- **Formateur** : dans le middleware `tool_execution` du plugin
+  `subrosa_code`, dans la première frame de l'appel qui revient, avant
+  `/step/end` ; 5 s pour tout l'appel ; le résultat gagne `formatter`,
+  `format` et `formatter_error` ; le `CodeEvent` `tool.completed` gagne
+  `edit.formatter_error` et `approval.requested` gagne `rule` (optionnels,
+  fixture régénérée).
+- **`run_checks`** : serveur MCP `subrosa_checks`
+  (`src-tauri/src/hermes/subrosa_checks_mcp.py`, outil
+  `mcp__subrosa_checks__run_checks`), écrit et déclaré par l'app à côté du
+  serveur studio, et par le CLI dans `<data>/code-cli/mcp/`. Le middleware
+  `tool_request` du plugin met la détection dans les arguments
+  (`_subrosa_checks`), son `pre_tool_call` vérifie qu'ils n'ont pas changé et
+  envoie l'exécution à l'approbation de Hermes (`rule_key:
+  subrosa_checks:<empreinte>`).
+- `CODE_PROMPT_VERSION` passe à `code-prompt-v2` (`code.md` : vérifier avec
+  `run_checks`, relire un fichier reformaté ; `done.md` : la commande du
+  projet peut être un check de `run_checks`), puis à `code-prompt-v3` à la
+  fusion avec le lot structurel.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/lib/agent-chat-runtime.ts` | La description d'une approbation passe par `checkApprovalDescription` (`src/lib/code/check-approval.ts`) : le code `subrosa-check-approval` du plugin devient une phrase traduite | Réappliquer |
+| `src-tauri/src/hermes_bridge/toolchain_jail_tests.rs` | Test du serveur des checks sous le vrai profil (`cargo test --offline` d'un crate jouet, scripts npm) ; du lot structurel, le jail ne peut faire aucun lien dur d'un fichier du dehors dans le dossier | Réappliquer |
+
+`hermes_bridge.rs`, `hermes_bridge/builtin_mcp.rs` et `hermes_bridge/headless.rs` : une ligne chacun dans la table du veto ci-dessus, qui décrit l'état réuni des deux lots.
+
+### Pièges
+
+- **`transform_tool_result` tourne après la fin de l'appel** dans le chemin
+  séquentiel (un seul enrobage, dans `handle_function_call`) : un formateur
+  lancé là écrirait hors de l'étape. D'où le middleware, et le test qui lit
+  l'arbre de l'étape (`checks/plugin_tests.rs`) dans les deux formes (un et
+  deux enrobages), plus l'essai réel par le `handle_function_call` du runtime
+  épinglé (test ignoré `checks_and_formatter_in_the_pinned_runtime`).
+- **Un serveur MCP ne reçoit que `PATH`, `HOME`, `TMPDIR`…** : l'entrée passe
+  les variables de la chaîne d'outils par référence (`${CARGO_TARGET_DIR}`),
+  la liste vient de `toolchain_env` ; une variable non définie reste littérale
+  et le script la retire.
+- **Les noms d'outils MCP sont `mcp__<serveur>__<outil>`** dans la 0.19
+  (mesuré) ; le plugin accepte aussi un seul tiret bas et le serveur
+  `subrosa_code` (fusion prévue avec le MCP structurel).
+- **rustfmt par l'entrée standard** : sur un chemin il reformaterait aussi
+  les modules déclarés par le fichier.
+- **« Toujours » survit au redémarrage** par le registre de l'app (voir la
+  deuxième passe ci-dessous), jamais par le `config.yaml` du runtime.
+- **Formateur du dépôt = code du dépôt** : programme dans le dossier
+  (`node_modules/.bin`, `.venv/bin`) ou configuration qui est du code →
+  attend l'entrée `format:<nom>` de `run_checks` (règle `subrosa_format:`).
+  Jamais de directive `approve` sur `write_file`/`patch` (la première
+  directive gagne, elle masquerait le veto tree-sitter).
+- **Pas de reformatage hors sujet** : tous les formateurs passent par
+  l'entrée standard ; la sortie n'est écrite que si le fichier est nouveau ou
+  l'était déjà au format. Le budget de 5 s couvre la question au service et
+  les deux passes.
+- **Le CLI** : `--approvals checks` (le banc l'utilise) accepte ces deux
+  règles une fois et refuse le reste ; sous `deny`, `run_checks` n'est pas
+  offert. Un check refusé par la personne ne se contourne jamais.
+- **Le verrou du CLI** (`cli/state.rs`) attend `timeline::lock::TRANSIENT`
+  avant de se dire tenu : un processus lancé au même instant garde une copie
+  du descripteur jusqu'à son `exec` (même cause que le verrou de la
+  timeline).
+- Hermes refuse d'écrire sous `/private/var` (son « chemin système
+  sensible ») : l'essai réel crée son dossier jouet sous `/private/tmp`.
+
+### Deuxième passe (2026-10-24) : les autorisations du runtime sont à l'app
+
+- **Essai F2 (gratuit)** : sous le vrai profil, le jail écrivait `config.yaml`
+  (`command_allowlist: ["*"]`, `approvals.mode: off`), `.env`
+  (`HERMES_YOLO_MODE=1`), le registre du garde et les plugins ; chacune des
+  trois sources suffisait à faire passer `rm -rf ./build` sans question à la
+  session suivante (`approvals.mode` est même lu en direct). Le profil se
+  termine maintenant par un refus de ces fichiers (`sandbox_profile.rs`,
+  `AUTHORIZATION_*`). Coût mesuré : les mutations d'administration envoyées
+  au runtime jailé (`config.set`, `mcp.add`, `config.delete`) et la capture
+  de secret dans `.env` échouent (suite à faire : les faire écrire par
+  l'app) ; « toujours » sur une commande dangereuse tient jusqu'au
+  redémarrage du runtime, ce que dit la carte.
+- **Registre de confiance** : `code/checks/trust.rs` (`code-trust.json`
+  dans le dossier de données de l'app, hors jail), alimenté par
+  `code_trust_confirm` quand la fenêtre relaie un « toujours » ;
+  `approvals.rs` supprimé, rien n'est repris de l'ancien `config.yaml`.
+- **CLI** : sous `--approvals deny`, `run_checks` n'est pas offert
+  (`HeadlessOptions::offer_checks`).
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge/sandbox_profile.rs` | Le bloc qui accordait `config.yaml` au jail devient un refus final : `config.yaml`, `.config_*`, `.env`, `.env_*`, `subrosa-guard.json`, `plugins/` | Réappliquer (décision de sécurité, ne pas reprendre l'ancien droit) |
+| `src-tauri/src/hermes_bridge.rs` | Test du noyau inversé (écriture de `config.yaml` refusée), commentaires du test du profil ; l'appel `config_tail` revient à `lsp_config_block`. Aucune ligne ajoutée | Réappliquer |
+| `src/lib/hermes-control-plane/use-session-approvals.ts` | `keepCheckAnswer` après la réponse | Réappliquer |
+| `src/components/agent/AgentWorkspace.tsx` | La note « toujours » vient de `approvalAlwaysNote` (honnête : jusqu'au redémarrage, ou pour de bon pour un check) | Réappliquer |
+| `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::checks::trust::code_trust_confirm` (desktop seulement) | Réappliquer |
+
+### Troisième passe (2026-10-25)
+
+- Refus tenu par le plugin (`_checks_outcome` en `post_tool_call`, blocage
+  `terminal` au `pre_tool_call`), registre qui revérifie la carte contre une
+  détection fraîche (`trust::verified_rule`), recette Make sur la carte,
+  `plugins` prettier à toute profondeur, `rust-toolchain` lu en TOML
+  (dépendance `toml = "0.8"`, déjà au lockfile), note « toujours » selon le
+  mode. Commentaires de `hermes_bridge.rs` sur `config.yaml` corrigés en
+  place (aucune ligne ajoutée).
+
+### Quatrième passe (2026-10-26)
+
+- Tenir un refus arrête la relance naïve de la même commande, ce n'est pas une
+  barrière : le jail est la frontière. Découpage `shlex` (guillemets
+  respectés), refus lié au dossier, seulement pour un vrai refus de la
+  personne, valable pour l'arbre de délégation.
+- `rust-toolchain` illisible ou non prouvé sans `path` → rustfmt code du dépôt.
+- Carte Make : prérequis directs, et ce qui n'est pas montré est dit.
+- Note du mode Full par l'id stocké (`rememberRuntimeSessions` dans
+  `use-hermes-gateways.ts`, fichier upstream : Réappliquer).
+- Matrice : ligne `run_checks` (partial), `OPEN_CEILING` 39 ; fixture v1 :
+  cas d'origine intacts, nouveaux champs dans des cas ajoutés.
+
+### Cinquième passe (2026-10-31)
+
+- Carte Make : toujours un extrait, avec la réserve « Make peut exécuter
+  davantage » ; `include`/`load` après n'importe quel blanc.
+- Refus : découpe sur les fins de ligne avant `shlex`, départ du dossier
+  courant du terminal (`get_session_cwd`), pas de refus sans dossier.
+
+### Sixième passe (2026-10-31)
+
+- Carte Make : toutes les règles de la cible, celle que Make exécute marquée
+  `> ` ; sans recette, pas de mot « extrait ».
+- Empreinte Make : continuations `\`, `$(wildcard)` et motifs simples ;
+  inclusion non résolue → tous les `*.mk` de la racine et un niveau dessous.
+- Refus : continuation `\` jointe, corps d'un heredoc ignoré.
+
+### Revue de sécurité de la sixième passe (2026-11-01)
+
+- Refus : `<<` reconnu hors guillemets seulement (ni `<<<`, ni `$(( ))`) ;
+  corps du heredoc lu comme commandes quand la ligne lance un shell.
+- Empreinte Make : tout include non suivi en entier (variable, chemin hors
+  dossier, `~`, `[...]`, joker profond, trop de fichiers) → `unresolved`.
+- Carte Make : la recette exécutée passe avant la coupe ; si elle ne tient
+  pas, `cut`. `cut` ou `unresolved` : jamais confirmé pour de bon (registre,
+  `code_trust_confirm`, bouton « Toujours » masqué, carte qui le dit).
+
+### Fusion des deux lots (2026-11-02, addendum d'ADR-0125)
+
+- **Un seul `pre_tool_call`** (`_pre_tool_call`) : le veto d'abord, puis le
+  garde des checks, chacun dans son `try` ; un garde qui lève bloque
+  `run_checks` (le runtime l'aurait laissé passer), le veto reste ouvert.
+  Enregistré avant le middleware.
+- **Le formateur dans l'étape** : première frame de l'appel qui revient,
+  avant `/step/end` (inchangé ; `checks/plugin_tests.rs` lit l'arbre de
+  l'étape). `structural_rewrite_apply` n'est pas reformaté.
+- **`/checks/*`** : port des plugins et jetons liés au lancement
+  (`may_act`, comme une fin).
+- **Un seul `_ask`** dans le plugin (le second masquait le premier), message
+  du journal choisi par l'appelant ; `MAX_REFUSED_NEW` (veto, 256) séparé de
+  `MAX_REFUSED` (refus des checks, 64), qui se masquaient aussi.
+- `CODE_PROMPT_VERSION` passe à `code-prompt-v3` : `code.md` et `done.md`
+  portent les lignes des deux lots.
+- **Test du formateur lent** (`a_failed_missing_or_slow_formatter_never_breaks_the_edit`) :
+  il chronométrait tout l'appel ; sur la base réunie, le début et la fin
+  d'étape coûtent chacun environ 0,4 s (instantané de la timeline, git sous
+  son profil Seatbelt), hors du budget du formateur. Il chronomètre
+  maintenant `_after_edit` (question au service et deux passes), toujours
+  sous 5,2 s.
+
+## Les garde-fous du run (2026-10-31, lot C1.6, addendum d'ADR-0124)
+
+Trois garde-fous pour un run de code, dans l'app comme dans `subrosa-code` :
+une répétition refusée, un plafond en dollars qui termine le tour sur une
+réponse, et la sortie complète d'un outil que Hermes a gardée dans un fichier.
+Tout vit dans `src-tauri/src/code/guard/` (règles, routes `/guard/*` du
+service de code, commandes desktop `code_run_guard`, `code_run_set_budget`,
+`code_full_output`), dans le second fichier du plugin `subrosa_code`
+(`src-tauri/src/hermes/subrosa_code_guards.py`, installé comme `guards.py`
+à côté de `__init__.py`), et côté app dans `src/lib/code/guards.ts`,
+`src/components/code/{RunGuards,FullOutput}.tsx` et
+`src/styles/code-guards.css`. Le contrat `CodeEvent` gagne `loop.detected`,
+`budget.reached`, `tool.output_saved` et le champ `remaining` de
+`run.finished` (ajouts dans le schéma 1, fixture complétée sans rien
+modifier). Pas de migration : `code_runs.budget_usd` et `spent_usd`
+existaient. Banc gratuit : `src-tauri/tests/code_guards_cli.rs` (ignoré,
+modèle joué par `tests/fixtures/code_guard_backend.py`).
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/components/agent/AgentWorkspace.tsx` | Les lignes d'outil (`AgentToolDisclosure`, `AgentToolPartRow`, leurs icônes et le chrono) sortent dans `src/components/agent/AgentToolRow.tsx`, qui ajoute « Voir la sortie complète » ; huit imports d’icônes partent avec elles | Réappliquer (déplacer, ne pas recopier) |
+| `src-tauri/src/lib.rs` | `code::guard::commands::code_run_guard`, `code_run_set_budget`, `code_full_output` dans la liste desktop | Réappliquer |
+| `src-tauri/src/hermes_bridge/guard.rs` | `config_block` ajoute `crate::code::guard::CONFIG_BLOCK` (`tool_loop_guardrails` aux valeurs amont, arrêts durs coupés) ; le test du rendu le suit | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::guard::` | Réappliquer |
+| `src-tauri/src/carpe_diem/{cache_stats,stream_usage}.rs` | `usage_missing_streams` : un flux lu jusqu'au bout sans usage (rail sans usage) compté à part d'un flux coupé | Réappliquer |
+| `file-size-ratchet.json` | Cliquet d'`AgentWorkspace.tsx` abaissé à 11 721 | Réappliquer |
+
+### Pièges
+
+- **Hermes compte les échecs identiques, pas les succès identiques** : ses
+  garde-fous (`agent/tool_guardrails.py`) ne voient ni la même commande qui
+  réussit dix fois, ni un appel qu'un plugin a refusé. D'où la règle de
+  l'app, consécutive (« test, correction, test » n'est pas une boucle).
+- **Un plugin ne peut pas terminer un tour** : il refuse l'appel ; le CLI
+  et l'app interrompent (`session.interrupt`) et orientent (`session.steer`).
+  Dans l'app c'est Rust (`code/guard/act.rs`) qui le fait, par son propre
+  client gateway, conversation affichée ou non (la session vivante se
+  retrouve par `session_key` dans `session.active_list`).
+- **Après une compression, la session vivante change d'id** : l'app cherche
+  la chaîne de la session du run (dernier id rapporté, ses parents, la
+  racine) dans `session.active_list`, préfère celle « working », et
+  journalise une session introuvable (et une passerelle en échec à part).
+  `session.interrupt` vide le message en file de la personne : le plugin lit
+  `queued_prompt` dans `tui_gateway.server` (même processus) et une carte
+  ne le dit que si un message attendait vraiment.
+- **La relecture de fond de Hermes** (`background_review.py`, tous les ~10
+  tours) partage l'id et la plateforme de la session : le plugin la
+  reconnaît au `_thread_tool_whitelist` qu'elle seule pose, et l'exclut
+  comme un sous-agent (ni nouveau tour, ni complétion comptée).
+- **L'estimation compte le cache** : ce que la requête précédente de la
+  session envoyait est compté comme lu du cache, au tarif du cache (sinon le
+  plafond de 2 $ arrêtait un run ordinaire).
+- **Les refus après le budget se comptent par complétion** (l'`api_request_id`
+  de `pre_tool_call`), pas par appel : trois lectures en parallèle font un
+  refus.
+- **`session.steer` arrive comme « out-of-band user message »** collé au
+  prochain résultat d'outil : c'est voulu, l'agent le lit avant sa prochaine
+  complétion.
+- **Le fichier gardé est sous le `$TMPDIR` de l'app**, hérité par le runtime,
+  pas sous son home : le nom se recalcule depuis l'id d'appel (règle
+  `_safe_result_filename`, testée), jamais depuis le texte.
+- **Le prix de l'app est une estimation** (jetons × table de l'opérateur,
+  comme le panneau d'usage) ; le CLI lit le coût facturé par l'opérateur.
+  Un modèle sans prix n'arrête pas un run de l'app ; il arrête le CLI.
+- **Les cartes n'existent qu'en Code mode** : une conversation ordinaire n'a
+  pas de run suivi, le service répond « allow » et seuls les garde-fous de
+  Hermes s'appliquent.
+- **Sur le rail `/router` (défaut), le flux n'a pas d'usage** : le backend
+  retire `stream_options`. Le CLI pointe donc son propre backend sur `/v1`
+  (`catalog_base_url_of`, routage au meilleur prix perdu pour ces runs) et
+  s'arrête à la première complétion sans usage ; l'app, dont le sidecar sert
+  toutes les conversations, estime (caractères / 4, affiché « ≈ », marqué
+  `estimated`). Ce que Carpe Diem devrait fournir : addendum d'ADR-0124.
+- **Les arrêts durs de Hermes restent coupés** (valeurs amont écrites) :
+  allumés, ils arrêtaient « tester, corriger, retester » (compte sur le tour,
+  remis à zéro seulement par un succès du même appel).
+- **`hermes-guards/` est une copie vendorisée** de quatre fichiers du runtime
+  épinglé (MANIFEST sha256, vérifiée contre l'installé) : les tests du garde
+  tournent en CI sans le runtime.
+
+### Fusion avec le plan Code (2026-11-02, addendum d'ADR-0124)
+
+- **Un seul `pre_tool_call`** dans `subrosa_code.py` : les garde-fous du run
+  d'abord (`guards.check_call`, ils refusent l'appel quel que soit l'outil :
+  ni parse ni approbation d'un check dépensés pour un appel qui ne tournera
+  pas, et une modification refusée par le veto puis répétée reste une
+  répétition), puis le veto, puis la garde des checks, chacun dans son
+  `try`. Garde-fous et veto échouent ouverts, la garde des checks fermée
+  pour `run_checks`. `guards.py` n'enregistre plus de `pre_tool_call` (le
+  test du plugin le vérifie) ; ses observateurs (`pre_api_request`,
+  `post_api_request`, `post_llm_call`) restent les siens.
+- **Routes `/guard/*`** : port des plugins (borné à 16) et `may_act` comme
+  une étape (`/guard/check` compte comme un début, l'usage et la sortie
+  gardée non). Sans timeline (run en mode plan, timeline qui n'a pas
+  démarré), le run est lié par son id au premier lancement qui agit dessus
+  (`service::may_act_on`, sans dossier à comparer). Un autre runtime reçoit
+  `tracked: false`, `allow`.
+- **Un journal par raison** (`_warn`) : la limite d'un avertissement par
+  minute était commune à tout le plugin ; les garde-fous passant les
+  premiers, leur « service indisponible » taisait « the edit is not
+  checked » du veto (`the_plugin_vetoes_a_breaking_edit_and_fails_open`
+  tombait, cause mesurée dans son journal). La limite est maintenant par
+  message.
+- **`/guard/nothing` reste un 404** : seules les trois routes du garde
+  (`check`, `usage`, `output`) passent par sa liaison.
+- **Aucun nom de niveau module en double** dans les quatre scripts Python du
+  plugin et des MCP (script `ast` de la fusion ; seuls restent des
+  re-liages voulus : `UNFRAMED_TOOLS | …`, `_state` sous son propre test,
+  `import urllib.error` puis `urllib.request`).
+- Fixture `code-events.v1.json` : union, les cas des checks passent après
+  ceux des garde-fous (leur `seq` suit leur rang, contenu inchangé).
+  `OPEN_CEILING` 36 (compte réel de la matrice réunie).
