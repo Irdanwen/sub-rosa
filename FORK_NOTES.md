@@ -3933,3 +3933,45 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 - Fixture `code-events.v1.json` : union, les cas des checks passent après
   ceux des garde-fous (leur `seq` suit leur rang, contenu inchangé).
   `OPEN_CEILING` 36 (compte réel de la matrice réunie).
+
+## Règles de code (lot C3.1, 2026-11-02, ADR-0126)
+
+- **Moteur** : `src-tauri/src/code/rules/` (nouveau, desktop). Règles
+  `allow`/`ask`/`deny` sur (outil, motif), sources défauts de l'app <
+  réglages de la personne (`code-rules.json` dans le dossier de données,
+  hors jail, à côté de `code-trust.json`) < fichier du projet
+  (`.subrosa/rules.json`, jamais lu avant la confiance du projet, C3.2, et
+  la carte le dit). La dernière règle qui correspond gagne ; entre les
+  commandes d'une ligne, la plus restrictive. Les trois réponses sont
+  `connectors::policy::Rule`, reprises telles quelles.
+- **Shell** : `tree-sitter` et `tree-sitter-bash` nommés directement dans
+  `Cargo.toml` (mêmes versions que celles qu'`ast-grep-language` compilait
+  déjà : rien de neuf à compiler). Ce qui ne s'analyse pas demande toujours
+  (`eval`, `sh -c "$x"`, shell sur son entrée, `source`, fonction, alias,
+  nom calculé, `sudo`, variable qui change le programme, `git -c`, `sed`
+  `w`/`e`, chemin calculé, `.git` ou racine écrits). PowerShell non lu.
+- **Plugin** : `_rules_gate` est la quatrième porte de l'unique
+  `_pre_tool_call` (après garde-fous, veto, checks : un `ask` placé avant
+  masquerait leurs refus). Échec fermé pour `terminal`, `execute_code`,
+  `process` (carte « unverified ») ; ouvert pour les outils de fichiers.
+  Route `POST /rules/decide` sur le port des plugins, `may_act` comme
+  `/guard/check` ; un autre runtime reçoit `ask`. Le service sait qu'un
+  lancement est sous jail quand son programme est `sandbox-exec`
+  (`Spawn::jailed`).
+- **« Toujours »** : la carte montre les règles proposées (BashArity), la
+  personne peut les modifier ; l'app les garde (`code_rules_keep`, avec la
+  demande comme exemple `match`, refus si l'édition ne la couvre plus) et
+  le runtime reçoit `once`.
+- **Porte P3** : corpus `src-tauri/tests/fixtures/code-rules/corpus.json`
+  (300 commandes) dans `code::rules::corpus_tests` ; générateur gardé hors
+  dépôt (`.worktrees/_pilot/rules/make_corpus.py`).
+- Pas de migration : le numéro 084 réservé reste inutilisé.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/components/agent/AgentWorkspace.tsx` | La description de la carte d'approbation passe par `ApprovalDescription` (`components/code/RuleApproval.tsx`), qui réexporte `approvalAlwaysNote` : même nombre de lignes | Réappliquer |
+| `src/lib/agent-chat-runtime.ts` | `rememberRuleApproval`, `ruleApprovalDescription`, `ruleApprovalAllowsAlways` à côté de ceux des checks | Réappliquer |
+| `src/lib/hermes-control-plane/use-session-approvals.ts` | Le runtime reçoit `runtimeChoice` (`once` pour le « toujours » d'une règle), puis `keepRuleAnswer` | Réappliquer |
+| `src/test/hermes-session-hooks.test.tsx` | Cas « toujours » d'une règle : `once` au runtime, règle éditée gardée | Réappliquer |
+| `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::rules::commands::code_rules_keep` (desktop seulement) | Réappliquer |
+| `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` | `tree-sitter = "0.27"`, `tree-sitter-bash = "0.25"` (section desktop) | Réappliquer |

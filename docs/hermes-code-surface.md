@@ -475,6 +475,29 @@ strategy, `tool_execution` middleware for per-call snapshots, and
   (`tools/environments/local.py`, `_make_run_env`); nothing of Sub Rosa's is
   on that list, which is why the token is not in the environment at all.
 
+**Checked for the code rules (C3.1, 2026-11-02, ADR-0126):**
+
+- Before a `terminal` command runs, `tools/approval.py`
+  (`check_all_command_guards`) already applies, in order: a hardline floor
+  (refused whatever the mode), the `sudo -S` guard, `approvals.deny`
+  (fnmatch globs over the whole line, after its own deobfuscation, refused
+  even in yolo), the yolo and `mode: off` bypass, the exact-key permanent
+  allowlist (refused when the line has a shell operator), then about a
+  hundred dangerous-pattern regexes that go to the approval gate, and tirith.
+  None of it splits a line into its commands, knows the project folder, or
+  lets a rule allow.
+- A plugin's `approve` goes through `request_tool_approval` with
+  `pattern_key = plugin_rule:<rule_key>`: `session` is cached per session
+  key, `always` is written to the permanent allowlist (in the runtime's
+  config, which the jail forbids and the app rewrites at start), and a
+  context with no human fails closed. The code rules use this gate with
+  `rule_key = subrosa_rule:<16 hex>`; the app answers `once` for an
+  "always" and keeps the rule itself.
+- A delegated child's approval: `delegate_tool.py` installs a deny callback
+  in its worker thread for the CLI's prompt only; on the gateway (the app),
+  approvals resolve through the per-session queue and reach the card (read
+  in the source, not measured live).
+
 ## 6. Delegation: `delegate_task` (`tools/delegate_tool.py`)
 
 **Schema in 0.19:** `goal`, `context`, `tasks[{goal, context, role}]`,

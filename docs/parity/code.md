@@ -61,7 +61,7 @@ Competitor cells: `yes`, `partial`, `no`.
 
 | Capability | Claude Code | opencode | Codex CLI | Status | Where |
 |---|---|---|---|---|---|
-| Rules by pattern (command, path) | yes | yes | yes | partial | C3.1 |
+| Rules by pattern (command, path) | yes | yes | yes | partial | C3.1, ADR-0126 (allow, ask, deny by tool and pattern; a shell line judged command by command by tree-sitter, the strictest answer kept, what no rule can read always asked; paths out of the project named; "always" proposes the arity prefix and keeps the rule as edited on the card; rules carry `match`/`not_match`; gate: 0 false allow, 1.8 % needless asks under the jail on 300 commands. Open: listing and removing kept rules waits for C2.x, the project's file for project trust, C3.2) |
 | Auto mode with a classifier | yes | no | yes | todo | C8.1 |
 | File sandbox | yes | no | yes | partial | C2.5, C4.1 |
 | Network sandbox (host list) | yes | no | yes | todo | C4.1 |
