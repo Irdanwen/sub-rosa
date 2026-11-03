@@ -3992,6 +3992,16 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   oracle différentiel avec le vrai `/bin/bash` 3.2 (`rules/oracle_tests.rs`,
   3 240 lignes, 0 divergence). Porte : 300 + 100 (sémantique de bash),
   3,2 %, cliquet 6. Hors lot : prison et `.git` (C2.5).
+- **Passe 4 (re-audit 5/10, 2026-11-03, quatrième addendum)** : un dépôt git
+  sous un autre nom. Les options qui désignent le dépôt demandent, et
+  `safe.bareRepository=explicit` est posé dans l'environnement de chaque
+  runtime par `code/git_env.rs`, appelé depuis `code::service::apply_env`
+  (aucune ligne de `hermes_bridge.rs` touchée). « Cette session » : carte
+  à identifiant unique liée à sa session, raisons gardées avec la clé.
+  Instantané d'environnement à échec fermé, base prise par
+  `init_session` (enveloppé par le plugin). Interpréteur sur l'entrée,
+  `TZ`/`LANG`/`LC_*`, `shasum -c`. L'oracle lit les refus du sandbox dans
+  le journal unifié et force les branches.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

@@ -34,6 +34,7 @@ pub struct Context {
     /// The variables out of the engine's list that the terminal's own
     /// environment changed since its first snapshot: every command it then
     /// runs may resolve or behave otherwise, so a command line is asked.
+    /// [`super::ENV_UNKNOWN`] when the environment could not be read.
     pub env_changed: Vec<String>,
 }
 
@@ -510,6 +511,17 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
             };
             judge_word_path(&mut verdict, set, ctx, &word, sub.cwd.as_deref(), use_);
         }
+        // A symbolic link created with a relative target (ADR-0126, fourth
+        // addendum): understood only when the target resolves, from the
+        // folder the link sits in, to something that exists inside the
+        // project; otherwise asked (`link_created`).
+        if matches!(sub.words.first().and_then(Word::lit), Some("ln" | "cp"))
+            && schema::creates_symbolic_link(&sub.words[1..])
+        {
+            for target in link_targets_not_understood(sub, ctx) {
+                verdict.floor("link_created", target);
+            }
+        }
         // A deny matches the command's identity, whatever its path:
         // `/x/y/git push` is `git push`.
         if let Some(Word::Lit(program)) = original.words.first() {
@@ -630,6 +642,68 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
     verdict
 }
 
+/// The relative targets of `ln -s` / `cp -s` that do not resolve, from
+/// the folder the link is created in, to an existing path inside the
+/// project (and not under a `.git`).
+fn link_targets_not_understood(sub: &Sub, ctx: &Context) -> Vec<String> {
+    let mut asked = Vec::new();
+    let mut operands = Vec::new();
+    for word in &sub.words[1..] {
+        match word.lit() {
+            Some("-t" | "--target-directory" | "-T" | "--no-target-directory") => {
+                return vec![word.shown().to_string()];
+            }
+            Some(text) if text.starts_with("--target-directory=") => {
+                return vec![text.to_string()];
+            }
+            Some(text) if text.starts_with('-') && text.len() > 1 => {}
+            _ => operands.push(word),
+        }
+    }
+    let (Some(cwd), Some(root)) = (sub.cwd.as_deref(), ctx.root.as_deref()) else {
+        return operands.iter().map(|w| w.shown().to_string()).collect();
+    };
+    // `ln -s TARGET` makes the link in the folder it runs in; `ln -s T...
+    // DEST` in DEST when it is a folder, else beside it.
+    let (targets, folder) = match operands.split_last() {
+        Some((_, [])) | None => (&operands[..], cwd.to_path_buf()),
+        Some((dest, targets)) => {
+            let Some(dest) = dest.lit() else {
+                return vec![dest.shown().to_string()];
+            };
+            let dest = super::paths::absolute(dest, cwd, &ctx.home);
+            let folder = if dest.is_dir() {
+                dest
+            } else {
+                dest.parent()
+                    .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf)
+            };
+            (targets, folder)
+        }
+    };
+    for target in targets {
+        let Some(text) = target.lit() else {
+            asked.push(target.shown().to_string());
+            continue;
+        };
+        if text.starts_with('/') {
+            // An absolute target is a path read now, judged as one.
+            continue;
+        }
+        let understood = std::fs::canonicalize(folder.join(text)).is_ok_and(|real| {
+            real.strip_prefix(root).is_ok_and(|inside| {
+                !inside
+                    .components()
+                    .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
+            })
+        });
+        if !understood {
+            asked.push(text.to_string());
+        }
+    }
+    asked
+}
+
 /// Judges one word a command names as a path.
 fn judge_word_path(
     verdict: &mut Verdict,
@@ -731,7 +805,11 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                 });
             for name in &ctx.env_changed {
                 let mut verdict = Verdict::new();
-                verdict.floor("env_changed", name.clone());
+                if name == super::ENV_UNKNOWN {
+                    verdict.floor("env_unknown", String::new());
+                } else {
+                    verdict.floor("env_changed", name.clone());
+                }
                 record(String::new(), verdict);
             }
             for floor in &analysis.floors {
@@ -824,26 +902,26 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         });
     }
     let keepable = keepable && action == Action::Ask && !proposals.is_empty();
+    // The project and the folder are part of every key: the same text, or
+    // the same rules, elsewhere is another request.
+    let folder = ctx
+        .cwd
+        .as_deref()
+        .map(|cwd| cwd.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let root = ctx
+        .root
+        .as_deref()
+        .map(|root| root.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let rule_key = if keepable {
         let mut lines: Vec<String> = proposals
             .iter()
             .map(|proposal| format!("{}\t{}", proposal.tool, proposal.pattern))
             .collect();
         lines.sort();
-        key(&format!("rules\n{}", lines.join("\n")))
+        key(&format!("rules\n{root}\n{folder}\n{}", lines.join("\n")))
     } else {
-        // The request itself, in its folder: the same text elsewhere names
-        // other files.
-        let folder = ctx
-            .cwd
-            .as_deref()
-            .map(|cwd| cwd.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let root = ctx
-            .root
-            .as_deref()
-            .map(|root| root.to_string_lossy().into_owned())
-            .unwrap_or_default();
         key(&format!("exact\n{tool}\n{root}\n{folder}\n{whole}"))
     };
     let message = (action == Action::Deny).then(|| match &denied {

@@ -520,8 +520,14 @@ impl<'s> Walk<'s> {
                 .map(|name| self.text(name))
                 .unwrap_or_default();
             // A variable of this shell: lower case and no bash variable, or
-            // one of the environment list.
-            if !super::grammar::shell_may_assign(name) {
+            // one of the environment list with a plain value.
+            let value = node
+                .child_by_field_name("value")
+                .map(|value| self.text(value))
+                .unwrap_or_default();
+            if !super::grammar::shell_may_assign(name)
+                && !super::grammar::environment_allows_value(name, value)
+            {
                 floors.push(Floor::new("env_var", name));
             }
         }
@@ -645,8 +651,13 @@ impl<'s> Walk<'s> {
                 .child_by_field_name("name")
                 .map(|name| self.text(name))
                 .unwrap_or_default();
-            // In a command's environment: only the environment list.
-            if !super::grammar::environment_allows(name) {
+            // In a command's environment: only the environment list, with
+            // a plain value.
+            let value = assignment
+                .child_by_field_name("value")
+                .map(|value| self.text(value))
+                .unwrap_or_default();
+            if !super::grammar::environment_allows_value(name, value) {
                 floors.push(Floor::new("env_var", name));
             }
         }
@@ -992,25 +1003,6 @@ impl<'s> Walk<'s> {
                 }
                 self.generic(&name, words, paths, floors);
             }
-            "ln" | "cp" => {
-                // A link created by the command: where it points is decided
-                // when it is used, not now. A relative target, or one out of
-                // the project, is asked about.
-                if super::schema::creates_symbolic_link(&words[1..]) {
-                    // Every target: the operands but the last.
-                    let operands: Vec<&Word> = words
-                        .iter()
-                        .skip(1)
-                        .filter(|w| !w.shown().starts_with('-'))
-                        .collect();
-                    for target in operands.iter().take(operands.len().saturating_sub(1)) {
-                        if !target.lit().is_some_and(|t| t.starts_with('/')) {
-                            floors.push(Floor::new("link_created", target.shown()));
-                        }
-                    }
-                }
-                self.generic(&name, words, paths, floors);
-            }
             "tar" | "gtar" | "bsdtar" => {
                 let runs = words.iter().filter_map(Word::lit).any(|w| {
                     [
@@ -1117,8 +1109,8 @@ impl<'s> Walk<'s> {
                     i += 1;
                 }
                 _ => match text.split_once('=') {
-                    Some((name, _)) if !name.is_empty() && !name.contains('/') => {
-                        if !super::grammar::environment_allows(name) {
+                    Some((name, value)) if !name.is_empty() && !name.contains('/') => {
+                        if !super::grammar::environment_allows_value(name, value) {
                             floors.push(Floor::new("env_var", name));
                         }
                         i += 1;
@@ -1357,18 +1349,32 @@ impl<'s> Walk<'s> {
                     ));
                     i += 2;
                 }
-                "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => {
-                    if text != "--namespace" {
-                        if let Some(dir) = words.get(i + 1) {
-                            paths.push(PathUse {
-                                word: dir.clone(),
-                                write: false,
-                            });
-                        }
+                // Where git finds its repository, its work tree or its
+                // refs: a folder named here is a repository under any name,
+                // and git runs what its configuration names. Always asked.
+                "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => {
+                    floors.push(Floor::new("git_location", text));
+                    i += 2;
+                }
+                // `--bare` takes the folder the command runs in for the
+                // repository: a folder under any name, named explicitly.
+                "--bare" => {
+                    floors.push(Floor::new("git_location", text));
+                    i += 1;
+                }
+                // `-C dir`: git looks for a repository from `dir` as from
+                // the folder a command runs in. The runtime's environment
+                // forbids a bare repository found that way
+                // (`code::git_env`), and a `.git` in `dir` is protected by
+                // the rules: judged as a folder read.
+                "-C" => {
+                    if let Some(dir) = words.get(i + 1) {
+                        paths.push(PathUse {
+                            word: dir.clone(),
+                            write: false,
+                        });
                     }
-                    if text == "-C" {
-                        floors.extend(self.cwd.is_none().then(|| Floor::new("unknown_folder", "")));
-                    }
+                    floors.extend(self.cwd.is_none().then(|| Floor::new("unknown_folder", "")));
                     i += 2;
                 }
                 "--no-pager"
@@ -1381,7 +1387,6 @@ impl<'s> Walk<'s> {
                 | "--noglob-pathspecs"
                 | "--icase-pathspecs"
                 | "--no-replace-objects"
-                | "--bare"
                 | "--no-lazy-fetch"
                 | "--no-advice" => i += 1,
                 _ if text.starts_with("--config-env") => {
@@ -1392,18 +1397,19 @@ impl<'s> Walk<'s> {
                     floors.push(Floor::new("git_exec_path", ""));
                     i += 1;
                 }
-                _ if text.starts_with("--git-dir=") || text.starts_with("--work-tree=") => {
-                    if let Some((_, dir)) = text.split_once('=') {
-                        paths.push(PathUse {
-                            word: Word::Lit(dir.to_string()),
-                            write: false,
-                        });
-                    }
+                _ if [
+                    "--git-dir=",
+                    "--work-tree=",
+                    "--namespace=",
+                    "--super-prefix=",
+                ]
+                .iter()
+                .any(|option| text.starts_with(option)) =>
+                {
+                    floors.push(Floor::new("git_location", text));
                     i += 1;
                 }
-                _ if text.starts_with("--namespace=") || text.starts_with("--attr-source=") => {
-                    i += 1
-                }
+                _ if text.starts_with("--attr-source=") => i += 1,
                 _ => break,
             }
         }

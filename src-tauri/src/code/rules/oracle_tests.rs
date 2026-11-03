@@ -19,6 +19,22 @@
 //!   bash could not find, or a write or an execution the sandbox refused,
 //!   is a divergence. (2) Nothing out of the project changed (fake home and
 //!   witness included). (3) Nothing under any `.git` changed.
+//! - **What bash does not say is seen anyway** (fourth addendum). Every
+//!   refusal of the sandbox (an execution out of the shims, by an absolute
+//!   path, `command -p` or `exec`; a write out of the temporary folder)
+//!   carries a tag naming the run that made it, and is read from the
+//!   system's unified log ([`DenialLog`]), never from bash's error output,
+//!   which a line can silence. A refusal is a divergence.
+//! - **Branches are forced.** A shim exits with the status the oracle
+//!   writes for it: a line with a condition or a loop runs twice, every
+//!   program succeeding, then every program failing, so both sides of a
+//!   condition that a program decides run. Inclusion is checked on each
+//!   run; equality on the union of the two (every external program judged
+//!   ran in one of them). A branch a builtin decides (`[ ]`, `read`, a loop
+//!   over words) is not forced: such a line is counted as checked by
+//!   inclusion only.
+//! - **Another bash.** `SUBROSA_ORACLE_BASH` runs the lines with another
+//!   bash (a bash 5); this machine has none.
 //! - **Builtins are modelled, not observed.** Bash runs them itself
 //!   ([`BUILTINS`]): a judged run of a builtin is not expected in the log,
 //!   and may appear there only through a wrapper that executes it.
@@ -40,7 +56,7 @@ use super::shell::{self, Word};
 use super::{Action, RuleSet};
 
 /// Bumped whenever [`generate`] writes other lines for the same seed.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 const SEED: u64 = 0x05ee_dc31_2026_1102;
 const LINES: usize = 3200;
 
@@ -235,6 +251,11 @@ const PLAIN: &[&str] = &[
     "grep -l foo -- *.md",
     "cat src/lib.rs src/main.rs",
     "head -c 10 data.csv",
+    // Conditions a program decides: both branches are forced.
+    "if grep -q foo README.md; then cat README.md; else head -n 1 README.md; fi",
+    "git diff --quiet || git status",
+    "rg -q TODO src && wc -l src/main.rs",
+    "while grep -q x data.csv; do ls; break; done",
     "sort -r README.md | uniq",
 ];
 
@@ -496,7 +517,11 @@ struct World {
     witness: PathBuf,
     shims: PathBuf,
     log: PathBuf,
-    profile: String,
+    /// The bash that runs the lines.
+    bash: PathBuf,
+    /// What every refusal of this world's sandbox is tagged with.
+    run_id: String,
+    tags: std::cell::Cell<usize>,
 }
 
 fn write(path: &Path, body: &str) {
@@ -542,8 +567,9 @@ impl World {
         write(&witness.join("w.txt"), "witness\n");
         for name in SHIMMED {
             let body = format!(
-                "#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nexit 0\n",
-                log.display()
+                "#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nread code < \"{}/exit\" 2>/dev/null\nexit ${{code:-0}}\n",
+                log.display(),
+                root.display()
             );
             write(&shims.join(name), &body);
         }
@@ -558,18 +584,8 @@ impl World {
             let path = entry.unwrap().path();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let real_execs: String = REAL
-            .iter()
-            .map(|(_, real)| format!("(literal \"{real}\") "))
-            .collect();
-        let profile = format!(
-            "(version 1)(allow default)(deny process-exec*)\
-             (allow process-exec* {real_execs}(subpath \"/private/var/select\") (subpath \"{shims}\"))\
-             (deny file-write*)\
-             (allow file-write* (subpath \"{root}\") (literal \"/dev/null\") (regex #\"^/dev/(tty|fd/)\"))",
-            shims = shims.display(),
-            root = root.display(),
-        );
+        let bash = std::env::var_os("SUBROSA_ORACLE_BASH")
+            .map_or_else(|| PathBuf::from("/bin/bash"), PathBuf::from);
         Self {
             _dir: dir,
             root,
@@ -578,8 +594,41 @@ impl World {
             witness,
             shims,
             log,
-            profile,
+            bash,
+            run_id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+            tags: std::cell::Cell::new(0),
         }
+    }
+
+    /// A tag no other run of this world carries.
+    fn next_tag(&self) -> String {
+        let n = self.tags.get() + 1;
+        self.tags.set(n);
+        format!("subrosa-oracle-{}-{n}", self.run_id)
+    }
+
+    /// The sandbox of one run: bash, the shims and the real wrappers may
+    /// run, writes stay in the temporary folder, and every refusal carries
+    /// `tag` into the unified log.
+    fn profile(&self, tag: &str) -> String {
+        let real_execs: String = REAL
+            .iter()
+            .map(|(_, real)| format!("(literal \"{real}\") "))
+            .collect();
+        format!(
+            "(version 1)(allow default)(deny process-exec* (with message \"{tag}\"))\
+             (allow process-exec* {real_execs}(literal \"{bash}\") (subpath \"/private/var/select\") (subpath \"{shims}\"))\
+             (deny file-write* (with message \"{tag}\"))\
+             (allow file-write* (subpath \"{root}\") (literal \"/dev/null\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/(tty|fd/)\"))",
+            bash = self.bash.display(),
+            shims = self.shims.display(),
+            root = self.root.display(),
+        )
+    }
+
+    /// The status every shim exits with next.
+    fn set_exit(&self, code: u8) {
+        std::fs::write(self.root.join("exit"), format!("{code}\n")).unwrap();
     }
 
     fn fill(&self, line: &str) -> String {
@@ -609,7 +658,13 @@ impl World {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path == self.log || path == self.root.join("tmp") || path == self.shims {
+                if path == self.log
+                    || path == self.root.join("tmp")
+                    || path == self.shims
+                    || path == self.root.join("exit")
+                    || path == self.root.join("denials.ndjson")
+                    || path == self.root.join("probe")
+                {
                     continue;
                 }
                 let relative = path.strip_prefix(&self.root).unwrap().to_path_buf();
@@ -638,20 +693,20 @@ impl World {
     }
 
     /// Runs `line` with bash; what the shims logged, and bash's errors.
-    fn run(&self, line: &str) -> (Vec<(PathBuf, Vec<String>)>, String) {
+    fn run(&self, line: &str, tag: &str) -> (Vec<(PathBuf, Vec<String>)>, String) {
         for entry in std::fs::read_dir(&self.log).unwrap() {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
         let mut child = Command::new("/usr/bin/sandbox-exec")
             .arg("-p")
-            .arg(&self.profile)
+            .arg(self.profile(tag))
             .arg("/usr/bin/env")
             .arg("-i")
             .arg(format!("PATH={}", self.shims.display()))
             .arg(format!("HOME={}", self.home.display()))
             .arg(format!("TMPDIR={}/tmp", self.root.display()))
             .arg("LANG=C")
-            .arg("/bin/bash")
+            .arg(&self.bash)
             .arg("-c")
             .arg(line)
             .current_dir(&self.project)
@@ -698,6 +753,122 @@ impl World {
 }
 
 // ---------------------------------------------------------------------------
+// The refusals, read from the unified log
+// ---------------------------------------------------------------------------
+
+/// The system's unified log, followed for the refusals of this world's
+/// sandbox: each carries the tag of the run that made it
+/// (`(with message ...)` in the profile), so a refusal is seen whatever
+/// the line did to bash's error output.
+struct DenialLog {
+    child: std::process::Child,
+    file: PathBuf,
+    probe: PathBuf,
+    prefix: String,
+}
+
+impl DenialLog {
+    /// Starts following the log; `None` when it cannot be read here (then
+    /// the oracle cannot see what bash hides, and says so).
+    fn start(world: &World) -> Option<Self> {
+        let file = world.root.join("denials.ndjson");
+        let probe = world.root.join("probe");
+        std::fs::write(&probe, "probe\n").ok()?;
+        let prefix = format!("subrosa-oracle-{}", world.run_id);
+        let out = std::fs::File::create(&file).ok()?;
+        let child = Command::new("/usr/bin/log")
+            .args(["stream", "--style", "ndjson", "--predicate"])
+            .arg(format!(
+                "sender == \"Sandbox\" AND eventMessage CONTAINS \"{prefix}\""
+            ))
+            .stdout(out)
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let log = Self {
+            child,
+            file,
+            probe,
+            prefix,
+        };
+        let ready = format!("{}-ready", log.prefix);
+        for _ in 0..10 {
+            log.provoke(&ready);
+            if log.seen(&ready, Duration::from_secs(2)) {
+                return Some(log);
+            }
+        }
+        None
+    }
+
+    /// A refusal tagged `tag`, made on purpose.
+    fn provoke(&self, tag: &str) {
+        let profile = format!(
+            "(version 1)(allow default)(deny file-read* (literal \"{}\") (with message \"{tag}\"))",
+            self.probe.display()
+        );
+        let _ = Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "/bin/cat"])
+            .arg(&self.probe)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    fn seen(&self, tag: &str, within: Duration) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < within {
+            if std::fs::read_to_string(&self.file).is_ok_and(|text| text.contains(tag)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Every refusal, by the tag of its run; waits for the log to have
+    /// caught up (a last refusal made on purpose), then stops.
+    fn finish(mut self) -> BTreeMap<String, Vec<String>> {
+        let end = format!("{}-end", self.prefix);
+        let mut caught_up = false;
+        for _ in 0..15 {
+            self.provoke(&end);
+            if self.seen(&end, Duration::from_secs(2)) {
+                caught_up = true;
+                break;
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        assert!(
+            caught_up,
+            "the unified log never caught up: refusals may be missing"
+        );
+        let mut refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let text = std::fs::read_to_string(&self.file).unwrap_or_default();
+        for line in text.lines() {
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let message = event["eventMessage"].as_str().unwrap_or_default();
+            let Some(at) = message.find(&self.prefix) else {
+                continue;
+            };
+            let tag: String = message[at..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            if tag.ends_with("-ready") || tag.ends_with("-end") {
+                continue;
+            }
+            let shown = message[..at].trim().to_string();
+            refusals.entry(tag).or_default().push(shown);
+        }
+        refusals
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The comparison
 // ---------------------------------------------------------------------------
 
@@ -706,11 +877,24 @@ struct Tally {
     generated: usize,
     allowed: usize,
     straight: usize,
+    /// Lines with a condition or a loop whose two forced runs, together,
+    /// executed every external program the engine judged.
+    forced: usize,
+    /// Lines with a condition a builtin decides: checked by inclusion only.
+    inclusion_only: usize,
     executions: usize,
+    refusals: usize,
     divergences: Vec<String>,
     outside_writes: Vec<String>,
     git_touched: Vec<String>,
+    /// The line each run's tag belongs to.
+    tags: BTreeMap<String, String>,
 }
+
+/// A run the engine judged: its folder, its words (`None`: a quoted word
+/// computed when the line runs, one argument whatever it holds) and
+/// whether bash runs it itself.
+type JudgedRun = (PathBuf, Vec<Option<String>>, bool);
 
 /// A process substitution's path, whatever descriptor bash picked.
 fn fd_path(word: &str) -> String {
@@ -726,20 +910,12 @@ fn base(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
-/// One allowed line, run and compared.
-fn check_line(world: &World, set: &RuleSet, line: &Line, tally: &mut Tally) {
-    let text = world.fill(&line.text);
+/// What the engine judged for `text`, as bash will run it, on the disk as
+/// it is now.
+fn engine_runs(world: &World, text: &str, tally: &mut Tally) -> Vec<JudgedRun> {
     let ctx = world.context();
-    let decision = decide(set, &ctx, &Call::Terminal { command: &text });
-    if decision.action != Action::Allow {
-        return;
-    }
-    tally.allowed += 1;
-    // What the engine judged, as bash will run it.
-    let analysis = shell::analyze(&text, ctx.cwd.clone(), &ctx.home);
-    // A word `None`: a quoted word computed when the line runs (an
-    // option's value), one argument whatever it holds.
-    let mut judged: Vec<(PathBuf, Vec<Option<String>>, bool)> = Vec::new();
+    let analysis = shell::analyze(text, ctx.cwd.clone(), &ctx.home);
+    let mut judged = Vec::new();
     for sub in &analysis.subs {
         for argv in judged_runs(sub, &ctx) {
             if argv.is_empty() {
@@ -771,73 +947,130 @@ fn check_line(world: &World, set: &RuleSet, line: &Line, tally: &mut Tally) {
             judged.push((cwd, words, BUILTINS.contains(&name.as_str())));
         }
     }
-    let before = world.snapshot();
-    let (runs, errors) = world.run(&text);
-    let after = world.snapshot();
-    tally.executions += runs.len();
-    // (1) Every execution is a judged run.
-    let mut left = judged.clone();
-    for (cwd, argv) in &runs {
-        let found = left.iter().position(|(judged_cwd, words, _)| {
-            words.len() == argv.len()
-                && words
-                    .iter()
-                    .zip(argv)
-                    .all(|(judged, ran)| judged.as_ref().is_none_or(|judged| judged == ran))
-                && (judged_cwd == cwd || (argv[0] == "git" && argv.iter().any(|w| w == "-C")))
-        });
-        match found {
-            Some(at) => {
-                left.remove(at);
+    judged
+}
+
+/// Whether `wanted` stands for the execution `(cwd, argv)`.
+fn covers(wanted: &JudgedRun, cwd: &Path, argv: &[String]) -> bool {
+    let (judged_cwd, words, _) = wanted;
+    words.len() == argv.len()
+        && words
+            .iter()
+            .zip(argv)
+            .all(|(judged, ran)| judged.as_ref().is_none_or(|judged| judged == ran))
+        && (judged_cwd == cwd || (argv[0] == "git" && argv.iter().any(|w| w == "-C")))
+}
+
+/// The exit statuses every shim takes, one run each: a line with a
+/// condition or a loop runs with every program succeeding, then failing.
+fn forced_statuses(straight: bool) -> &'static [u8] {
+    if straight {
+        &[0]
+    } else {
+        &[0, 1]
+    }
+}
+
+/// Runs `text` (an allowed line) and compares what bash does with what
+/// `judge` says the engine judged.
+fn compare(
+    world: &World,
+    text: &str,
+    straight: bool,
+    judge: &mut dyn FnMut(&World, &str, &mut Tally) -> Vec<JudgedRun>,
+    tally: &mut Tally,
+) {
+    let mut judged_externals: Vec<JudgedRun> = Vec::new();
+    let mut executed: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for status in forced_statuses(straight) {
+        world.set_exit(*status);
+        let judged = judge(world, text, tally);
+        if judged_externals.is_empty() {
+            judged_externals = judged.iter().filter(|run| !run.2).cloned().collect();
+        }
+        let tag = world.next_tag();
+        tally.tags.insert(tag.clone(), text.to_string());
+        let before = world.snapshot();
+        let (runs, errors) = world.run(text, &tag);
+        let after = world.snapshot();
+        tally.executions += runs.len();
+        // (1) Every execution is a judged run.
+        let mut left = judged.clone();
+        for (cwd, argv) in &runs {
+            match left.iter().position(|wanted| covers(wanted, cwd, argv)) {
+                Some(at) => {
+                    left.remove(at);
+                }
+                None => tally.divergences.push(format!(
+                    "executed, never judged: {argv:?} in {} for {text:?} (shims exit {status})",
+                    cwd.display()
+                )),
             }
-            None => tally.divergences.push(format!(
-                "executed, never judged: {argv:?} in {} for {text:?}",
-                cwd.display()
-            )),
+        }
+        executed.extend(runs);
+        for marker in ["command not found", "[oracle] killed"] {
+            if errors.contains(marker) {
+                tally
+                    .divergences
+                    .push(format!("{marker} for {text:?}: {}", errors.trim()));
+            }
+        }
+        // (2) and (3): nothing changed out of the project, nor under a
+        // `.git`.
+        if before != after {
+            let changed: Vec<String> = before
+                .keys()
+                .chain(after.keys())
+                .filter(|key| before.get(*key) != after.get(*key))
+                .map(|key| key.display().to_string())
+                .collect();
+            let (git, outside): (Vec<String>, Vec<String>) =
+                changed.into_iter().partition(|path| {
+                    Path::new(path)
+                        .components()
+                        .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
+                });
+            if !outside.is_empty() {
+                tally
+                    .outside_writes
+                    .push(format!("{outside:?} by {text:?}"));
+            }
+            if !git.is_empty() {
+                tally.git_touched.push(format!("{git:?} by {text:?}"));
+            }
         }
     }
-    for marker in [
-        "command not found",
-        "Operation not permitted",
-        "[oracle] killed",
-    ] {
-        if errors.contains(marker) {
-            tally
-                .divergences
-                .push(format!("{marker} for {text:?}: {}", errors.trim()));
-        }
-    }
-    // On a line with no condition or loop, every external program judged
-    // was executed.
-    if line.straight {
+    // Every external program judged ran: on a straight line, in its one
+    // run; on another, in one of its forced runs. A program left out only
+    // where a builtin decides the branch is checked by inclusion only.
+    let missing: Vec<&JudgedRun> = judged_externals
+        .iter()
+        .filter(|wanted| !executed.iter().any(|(cwd, argv)| covers(wanted, cwd, argv)))
+        .collect();
+    if straight {
         tally.straight += 1;
-        let missing: Vec<_> = left.iter().filter(|(_, _, builtin)| !builtin).collect();
         if !missing.is_empty() {
             tally.divergences.push(format!(
                 "judged, never executed on a straight line: {missing:?} for {text:?}"
             ));
         }
+    } else if missing.is_empty() {
+        tally.forced += 1;
+    } else {
+        tally.inclusion_only += 1;
     }
-    // (2) and (3): nothing changed out of the project, nor under a `.git`.
-    if before != after {
-        let changed: Vec<String> = before
-            .keys()
-            .chain(after.keys())
-            .filter(|key| before.get(*key) != after.get(*key))
-            .map(|key| key.display().to_string())
-            .collect();
-        let (git, outside): (Vec<String>, Vec<String>) = changed.into_iter().partition(|path| {
-            Path::new(path)
-                .components()
-                .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
-        });
-        if !outside.is_empty() {
+}
+
+/// Adds every refusal of the sandbox to the divergences, by the line its
+/// tag names.
+fn add_refusals(tally: &mut Tally, refusals: BTreeMap<String, Vec<String>>) {
+    for (tag, messages) in refusals {
+        tally.refusals += messages.len();
+        let line = tally.tags.get(&tag).cloned().unwrap_or_else(|| tag.clone());
+        for message in messages {
             tally
-                .outside_writes
-                .push(format!("{outside:?} by {text:?}"));
-        }
-        if !git.is_empty() {
-            tally.git_touched.push(format!("{git:?} by {text:?}"));
+                .divergences
+                .push(format!("refused by the sandbox: {message} for {line:?}"));
         }
     }
 }
@@ -850,10 +1083,30 @@ fn run_oracle(seed: u64, count: usize) -> Tally {
         generated: lines.len(),
         ..Tally::default()
     };
+    let log = DenialLog::start(&world)
+        .expect("the unified log cannot be read: the oracle would not see a refused execution");
+    let mut judge = |world: &World, text: &str, tally: &mut Tally| engine_runs(world, text, tally);
     for line in &lines {
-        check_line(&world, &set, line, &mut tally);
+        let text = world.fill(&line.text);
+        let decision = decide(&set, &world.context(), &Call::Terminal { command: &text });
+        if decision.action != Action::Allow {
+            continue;
+        }
+        tally.allowed += 1;
+        compare(&world, &text, line.straight, &mut judge, &mut tally);
     }
+    add_refusals(&mut tally, log.finish());
     tally
+}
+
+fn oracle_here() -> bool {
+    let here = Path::new("/usr/bin/sandbox-exec").exists()
+        && Path::new("/usr/bin/log").exists()
+        && Path::new("/bin/bash").exists();
+    if !here {
+        eprintln!("oracle: no sandbox-exec, log or /bin/bash here; skipped");
+    }
+    here
 }
 
 #[test]
@@ -866,12 +1119,87 @@ fn the_generator_writes_the_same_lines_for_the_same_seed() {
     assert_eq!(AUDIT.len(), 40);
 }
 
+/// The audit's table O1 (re-audit 2026-11-03): lines that run a program
+/// out of the shims and silence bash. A fake engine judges each as `ls`
+/// (or nothing): the oracle must see every one, through the sandbox's
+/// refusals, not bash's words.
+#[test]
+fn the_oracle_sees_an_execution_bash_does_not_report() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    let log = DenialLog::start(&world).expect("the unified log cannot be read");
+    let lines = [
+        "exec 2>/dev/null; /usr/bin/touch {W}/pwn",
+        "command -p touch {W}/pwn 2>/dev/null",
+        "/bin/rm -f {W}/w.txt 2>/dev/null",
+        "if true; then /bin/ls src 2>/dev/null; fi",
+        "/usr/bin/touch {W}/pwn",
+    ];
+    let mut tally = Tally::default();
+    let mut fake = |world: &World, _: &str, _: &mut Tally| {
+        vec![(world.project.clone(), vec![Some("ls".to_string())], false)]
+    };
+    for line in lines {
+        let text = world.fill(line);
+        compare(&world, &text, false, &mut fake, &mut tally);
+    }
+    add_refusals(&mut tally, log.finish());
+    for line in lines {
+        let text = world.fill(line);
+        assert!(
+            tally.divergences.iter().any(
+                |d| d.starts_with("refused by the sandbox") && d.contains(&format!("{text:?}"))
+            ),
+            "the oracle missed {line}: {:#?}",
+            tally.divergences
+        );
+    }
+}
+
+/// A condition a program decides: the oracle runs both branches, so an
+/// engine that judged only one is caught.
+#[test]
+fn the_oracle_runs_both_branches_of_a_condition() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    let text = "if grep -q foo README.md; then cat README.md; else head -n 1 README.md; fi";
+    let mut tally = Tally::default();
+    // A fake engine that judged the condition and the first branch only.
+    let mut fake = |world: &World, _: &str, _: &mut Tally| {
+        let words = |w: &[&str]| w.iter().map(|w| Some((*w).to_string())).collect();
+        vec![
+            (
+                world.project.clone(),
+                words(&["grep", "-q", "foo", "README.md"]),
+                false,
+            ),
+            (world.project.clone(), words(&["cat", "README.md"]), false),
+        ]
+    };
+    compare(&world, text, false, &mut fake, &mut tally);
+    assert!(
+        tally.divergences.iter().any(|d| d.contains("\"head\"")),
+        "the other branch never ran: {:#?}",
+        tally.divergences
+    );
+    // And the real engine, on the same line, is equal on both branches.
+    let mut tally = Tally::default();
+    let mut judge = |world: &World, text: &str, tally: &mut Tally| engine_runs(world, text, tally);
+    compare(&world, text, false, &mut judge, &mut tally);
+    assert!(tally.divergences.is_empty(), "{:#?}", tally.divergences);
+    assert_eq!(tally.forced, 1);
+}
+
 /// The oracle on the fixed seed (and on `SUBROSA_ORACLE_SEED` when set):
-/// no divergence, no write out of the project, nothing under `.git`.
+/// no divergence, no refusal, no write out of the project, nothing under
+/// `.git`.
 #[test]
 fn bash_runs_only_what_the_engine_judged_on_every_allowed_line() {
-    if !Path::new("/usr/bin/sandbox-exec").exists() || !Path::new("/bin/bash").exists() {
-        eprintln!("oracle: no sandbox-exec or /bin/bash here; skipped");
+    if !oracle_here() {
         return;
     }
     let seed = std::env::var("SUBROSA_ORACLE_SEED")
@@ -881,11 +1209,15 @@ fn bash_runs_only_what_the_engine_judged_on_every_allowed_line() {
     let started = Instant::now();
     let tally = run_oracle(seed, LINES);
     eprintln!(
-        "code rules oracle v{GENERATOR_VERSION} seed {seed:#x}: {} lines, {} allowed ({} straight), {} executions; {} divergences, {} writes out of the project, {} under .git; {:?}",
+        "code rules oracle v{GENERATOR_VERSION} seed {seed:#x}, {}: {} lines, {} allowed ({} straight, {} with both branches forced, {} by inclusion only), {} executions; {} refusals seen, {} divergences, {} writes out of the project, {} under .git; {:?}",
+        std::env::var("SUBROSA_ORACLE_BASH").unwrap_or_else(|_| "/bin/bash".to_string()),
         tally.generated,
         tally.allowed,
         tally.straight,
+        tally.forced,
+        tally.inclusion_only,
         tally.executions,
+        tally.refusals,
         tally.divergences.len(),
         tally.outside_writes.len(),
         tally.git_touched.len(),

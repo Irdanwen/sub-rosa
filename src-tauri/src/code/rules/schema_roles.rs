@@ -7,7 +7,10 @@
 //! Operands, in order: `R` read, `W` written (or written into), `D` the
 //! entry itself changed (removed, moved, its mode: the project folder
 //! itself is protected only from this), `P` a pattern or a script, `T`
-//! text or a name, `V` a value; any other operand takes `D`, the strictest; a `*` repeats a token (`R* W`: every
+//! text or a name, `V` a value, `S` the script of an interpreter (read;
+//! with no such operand, or one that names the standard input, the code
+//! comes from the input and is asked about); any other operand takes `D`,
+//! the strictest; a `*` repeats a token (`R* W`: every
 //! operand read but the last, written). `pattern_by`: options that give
 //! the pattern, so the first operand is no pattern any more (`grep -e x
 //! FILE`, `rg --files DIR`). `reads` and `writes`: options whose value is
@@ -269,13 +272,51 @@ pub const ROLES: &[RoleLine] = &[
     // program's, written as far as anyone knows.
     line("pnpm exec", "R"),
     line("npx", "T"),
-    line("node", "R"),
-    line("python", "R"),
-    line("python3", "R"),
+    // Interpreters: the script is the first operand, unless an option gives
+    // the program (`python3 -m pytest`, `node --test`).
+    RoleLine {
+        command: "node",
+        operands: "S",
+        reads: &[],
+        writes: &[],
+        pattern_by: &["-e", "--eval", "-p", "--print", "--test"],
+    },
+    RoleLine {
+        command: "python",
+        operands: "S",
+        reads: &[],
+        writes: &[],
+        pattern_by: &["-m", "-c"],
+    },
+    RoleLine {
+        command: "python3",
+        operands: "S",
+        reads: &[],
+        writes: &[],
+        pattern_by: &["-m", "-c"],
+    },
     line("uv run", "T"),
-    line("bash", "R"),
-    line("sh", "R"),
-    line("zsh", "R"),
+    RoleLine {
+        command: "bash",
+        operands: "S",
+        reads: &[],
+        writes: &[],
+        pattern_by: &["-c"],
+    },
+    RoleLine {
+        command: "sh",
+        operands: "S",
+        reads: &[],
+        writes: &[],
+        pattern_by: &["-c"],
+    },
+    RoleLine {
+        command: "zsh",
+        operands: "S",
+        reads: &[],
+        writes: &[],
+        pattern_by: &["-c"],
+    },
     RoleLine {
         command: "pytest",
         operands: "R*",

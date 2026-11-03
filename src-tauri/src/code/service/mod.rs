@@ -538,6 +538,9 @@ fn verdict(
 /// under `hermes_home`. The spawn is named in [`SPAWN_ENV`]. A helper
 /// spawn gets nothing.
 pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
+    // Git uses a bare repository only when one is named, which the rules
+    // ask about (ADR-0126, fourth addendum).
+    crate::code::git_env::apply(command);
     // The person's lasting confirmations of checks, beside the home and
     // outside the jail (`code::checks::trust`).
     crate::code::checks::trust::use_home(hermes_home);

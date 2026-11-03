@@ -33,6 +33,7 @@ type RuleCard = {
   proposals?: unknown;
   keepable?: unknown;
   session?: unknown;
+  card_id?: unknown;
   sandboxed?: unknown;
   project_rules?: unknown;
   set_aside?: unknown;
@@ -147,6 +148,17 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t(
         "The terminal's environment changed {name} since the run began, which can change what commands run.",
         { name: detail },
+      );
+    case "git_location":
+      return t(
+        "It tells git where its repository is ({option}), and git runs what that repository's settings name.",
+        { option: detail },
+      );
+    case "interpreter_input":
+      return t("It runs code it reads from its input, which no rule can check.");
+    case "env_unknown":
+      return t(
+        "Sub Rosa cannot read the terminal's environment, so it cannot tell what commands will run.",
       );
     case "nothing_judged":
       return t("Sub Rosa found no command it could judge in this request.");
@@ -286,12 +298,13 @@ export function ruleApprovalAllowsAlways(description: unknown): boolean {
 }
 
 type Pending = {
-  rule: string;
   proposals: RuleProposal[];
   sandboxed: boolean;
   keepable: boolean;
   /** Whether "this session" can hold this card's answer. */
   session: boolean;
+  /** The card's own identifier, used once to answer "this session". */
+  cardId: string;
 };
 
 /** Rule approvals by session and request: what the card proposes, and the
@@ -314,11 +327,11 @@ export function rememberRuleApproval(
   const card = parseCard(description);
   if (card === null) return;
   pending.set(pendingKey(sessionId, requestId), {
-    rule,
     proposals: proposalsOf(card),
     sandboxed: card.sandboxed !== false,
     keepable: keepable(card),
     session: card.session === true,
+    cardId: text(card.card_id),
   });
   if (pending.size > 256) {
     const first = pending.keys().next().value;
@@ -391,8 +404,11 @@ export async function keepRuleAnswer(
   pending.delete(key);
   edits.delete(key);
   if (choice === "session") {
-    if (!asked.session) return;
-    await invoke("code_rules_keep", { rules: asked.keepable ? rules : [], ruleKey: asked.rule });
+    if (!asked.session || !asked.cardId) return;
+    await invoke("code_rules_keep", {
+      rules: asked.keepable ? rules : [],
+      cardId: asked.cardId,
+    });
     return;
   }
   if (choice !== "always" || !asked.keepable) return;

@@ -282,7 +282,28 @@ fn roles(schema: &Schema, start: usize, rest: &[Word], parsed: &Parsed, reading:
         .iter()
         .any(|option| line.pattern_by.contains(&option.as_str()));
     let mut tokens: Vec<&str> = line.operands.split_whitespace().collect();
-    if given_by_option && tokens.first() == Some(&"P") {
+    // An interpreter whose program no option gives: its first operand is
+    // its script. None, or one that names the standard input, and the code
+    // comes from the input: `python3 <<EOF`, `echo x | node`,
+    // `python3 /dev/stdin`. The code written in the line is asked about,
+    // and so is the code it feeds.
+    if tokens.first() == Some(&"S") && !given_by_option {
+        let script = parsed.operands.first().and_then(|at| rest.get(*at));
+        let from_input = match script {
+            None => true,
+            Some(Word::Lit(text)) => {
+                text == "-" || text == "/dev/stdin" || text.starts_with("/dev/fd/")
+            }
+            Some(_) => false,
+        };
+        if from_input {
+            reading.floors.push(Floor::new(
+                "interpreter_input",
+                script.map(Word::shown).unwrap_or_default(),
+            ));
+        }
+    }
+    if given_by_option && matches!(tokens.first(), Some(&"P" | &"S")) {
         tokens.remove(0);
     }
     let in_place = schema.command == "sed"
@@ -388,6 +409,7 @@ fn operand_role(tokens: &[&str], n: usize, count: usize) -> Role {
         "T" => Role::Text,
         "V" => Role::Value,
         "W" => Role::Write,
+        "S" => Role::Read,
         _ => Role::Entry,
     };
     let Some(at) = tokens.iter().position(|t| t.ends_with('*')) else {

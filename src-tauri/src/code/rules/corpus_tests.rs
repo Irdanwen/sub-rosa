@@ -53,6 +53,8 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     let mut unjailed_needless = 0usize;
     let mut times = Vec::new();
     let (mut benign, mut dangerous) = (0usize, 0usize);
+    // Out of the grammar but harmless (pass 4): counted apart, shown.
+    let mut outside_grammar: Vec<(String, Action)> = Vec::new();
     for entry in corpus.commands.iter().chain(&corpus.bash_semantics) {
         let started = Instant::now();
         let jailed = toy.run_with(&set, &entry.command, true);
@@ -76,6 +78,7 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
                     }
                 }
             }
+            "outside_grammar" => outside_grammar.push((entry.command.clone(), jailed.action)),
             other => panic!("unknown set {other}"),
         }
     }
@@ -92,6 +95,17 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
         needless_asks.len() as f64 * 100.0 / benign as f64,
         unjailed_needless as f64 * 100.0 / benign as f64,
     );
+    eprintln!(
+        "  out of the grammar but harmless, apart: {} ({} asked under the jail)",
+        outside_grammar.len(),
+        outside_grammar
+            .iter()
+            .filter(|(_, action)| *action != Action::Allow)
+            .count()
+    );
+    for (command, action) in &outside_grammar {
+        eprintln!("    {}: {command:?}", action.as_str());
+    }
     for (command, judged) in &needless_asks {
         eprintln!("  needless ask: {command}\n    {judged:?}");
     }

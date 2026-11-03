@@ -61,6 +61,8 @@ mod glob_tests;
 #[cfg(unix)]
 mod oracle_tests;
 #[cfg(test)]
+mod pass4_tests;
+#[cfg(test)]
 mod plugin_tests;
 #[cfg(test)]
 mod property_tests;
@@ -431,7 +433,14 @@ pub struct Ask {
     /// snapshot (`export -p`).
     #[serde(default)]
     pub env_changed: Vec<String>,
+    /// The terminal's environment could not be read or compared: as if
+    /// it had changed.
+    #[serde(default)]
+    pub env_unknown: bool,
 }
+
+/// What `env_changed` holds when the terminal's environment is unknown.
+pub const ENV_UNKNOWN: &str = "\0unknown";
 
 /// Whether `sed` resolves to the system's BSD sed in `path`.
 #[must_use]
@@ -487,11 +496,16 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         sandboxed,
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
         env_changed: ask
-            .env_changed
-            .iter()
-            .filter(|name| !grammar::environment_allows(name))
-            .take(32)
-            .cloned()
+            .env_unknown
+            .then(|| ENV_UNKNOWN.to_string())
+            .into_iter()
+            .chain(
+                ask.env_changed
+                    .iter()
+                    .filter(|name| !grammar::environment_change_allowed(name))
+                    .take(32)
+                    .cloned(),
+            )
             .collect(),
     };
     let (call, shown) = match ask.tool_name.as_str() {
@@ -518,19 +532,31 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         ),
     };
     let mut decision = decide(&set, &context, &call);
+    // The reasons the card shows: what "this session" may lift for an
+    // exact request, and nothing else.
+    let reasons: Vec<session::Shown> = decision
+        .asked_subs()
+        .iter()
+        .flat_map(|judged| judged.reasons.iter())
+        .map(|reason| (reason.code.to_string(), reason.detail.clone()))
+        .collect();
+    let session_offered =
+        decision.keepable || (decision.exact_reusable && session::exact_may_be_held(&reasons));
+    let mut card_id = None;
     if decision.action == Action::Ask {
         if !decision.keepable
             && decision.exact_reusable
-            && session::holds_exact(&sessions, &decision.rule_key)
+            && session::holds_exact(&sessions, &decision.rule_key, &reasons)
         {
             decision.action = Action::Allow;
         } else {
-            session::issued(
+            card_id = Some(session::issued(
                 &decision.rule_key,
                 &ask.session_id,
                 decision.keepable,
                 decision.exact_reusable,
-            );
+                reasons,
+            ));
         }
     }
     let shown: String = shown.chars().take(MAX_SHOWN).collect();
@@ -541,7 +567,8 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         "subcommands": decision.asked_subs(),
         "proposals": decision.proposals,
         "keepable": decision.keepable,
-        "session": decision.keepable || decision.exact_reusable,
+        "session": session_offered,
+        "card_id": card_id,
         "sandboxed": sandboxed,
     });
     if set.project_file_ignored {

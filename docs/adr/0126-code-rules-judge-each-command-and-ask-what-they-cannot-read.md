@@ -532,3 +532,111 @@ src/shared`, asked since a link created with a relative target is. The
 ratchet is set to that measured value, 6. Without the jail, 80 (42.3 %).
 Each new guard has its test and a mutation proof
 (`_pilot/rules/mutations5.log`).
+
+## Addendum 2026-11-03: git's repository, the session's answers, and an oracle that sees
+
+A re-audit (7/10 raw, 5/10 kept) closed the 20 first defects and judged the
+grammar and the one reader of roles the right model. It found one high
+false allow, three defects of the session's state and an oracle blind by
+construction. This pass corrects them at their cause.
+
+**A git repository under any name (N1).** Git takes any folder holding
+`HEAD`, `objects/` and `refs/` for a repository and runs commands its
+configuration names (`core.fsmonitor`, `core.pager`, `diff.external`,
+filters). Protecting `.git` by its name can never be enough: `meta/` with
+a `config` is a repository too. Two corrections, each tested alone:
+
+1. **Naming where git finds its repository asks**: `--git-dir`,
+   `--work-tree`, `--namespace`, `--super-prefix` and `--bare` (with or
+   without `=`), and, as before, `-c`, `--config-env` and `--exec-path`.
+   Every `GIT_*` variable set in a line asks (none is in the environment
+   list). `git -C dir` is judged as a folder read: it finds a repository
+   from `dir` as a command run there would, which the second correction
+   covers.
+2. **Git never finds a bare repository by itself.** The runtime's
+   environment carries `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
+   `GIT_CONFIG_VALUE_n` with **one** key, `safe.bareRepository=explicit`
+   (`code::git_env`, applied with every runtime spawn by
+   `code::service::apply_env`, so `hermes_bridge.rs` is untouched). This is
+   the "command line" scope, which wins over every file, and the terminal
+   inherits it. A repository is then either named (asked, above) or a
+   `.git`, which the rules protect at any depth and in any case: its
+   configuration came from no command the agent ran without a question.
+   No list of dangerous keys is kept: the one key closes the way in, and
+   the other keys can only come from a configuration the agent could not
+   write. A line that changes these variables is asked (they are not in
+   the list), and the terminal's snapshot reports a change made anyway.
+   Measured with the machine's git 2.50: in a `meta/` with `HEAD`,
+   `objects/`, `refs/` and a `core.fsmonitor`, `git status` run there
+   creates the witness without the environment and creates none with it;
+   `status`, `diff`, `add`, `commit`, `log` and `branch` still work, and a
+   bare repository named with `--git-dir` is still usable.
+
+**"This session" (R1, R3).** Each card carries an identifier of its own,
+used once, bound to the session that asked; the app answers with it, and
+`keep` finds the card by it, never by its key alone. The key of a card
+that proposes rules names the project and the folder too. An exact
+request is held with the reasons the card showed (code and detail), and
+allowed again only when every reason it raises now is among them;
+`env_changed`, `env_unknown`, `external_directory` and `unresolved_path`
+are never lifted by an exact key (a card that shows one offers no "this
+session").
+
+**The terminal's environment fails closed (R2).** The snapshot is read for
+every exported variable, whatever its attributes (`declare -[...]x[...]`),
+a quoted value followed to its closing quote across lines. The baseline is
+the snapshot at the terminal's creation: the plugin wraps the runtime's
+`BaseEnvironment.init_session` and keeps the snapshot it writes, before any
+command of the agent. A terminal whose snapshot or baseline cannot be read
+is unknown, and the service asks before every command line
+(`env_unknown`); a task with no terminal yet starts from the runtime's own
+environment. A baseline is never evicted while its terminal's snapshot
+exists. If the runtime had no `init_session`, every terminal would be
+unknown, and every command asked.
+
+**The rest of the re-audit.**
+- N2: an interpreter (`python`, `python3`, `node`, `bash`, `sh`, `zsh`:
+  the role `S` in `schema_roles`) with no script operand, or one that
+  names the input (`-`, `/dev/stdin`, `/dev/fd/*`), asks
+  (`interpreter_input`), unless an option gives its program (`-m`,
+  `--test`). The code written in the line is asked about, and so is the
+  code it feeds.
+- N3: `TZ`, `LANG` and `LC_*` take only a plain value: no `/`, no `..`, no
+  leading `:`, nothing computed. A shell variable a line assigns without a
+  command is lower case, or one of the list with a plain value.
+- N4: `-c` and `--check` of `md5sum`, `shasum` and `sha256sum` are
+  dangerous options (an indirect read of the files a list names). The
+  other options of the schema that read a list of paths (`--files0-from`,
+  `--from-file`) were already dangerous, and git's `--pathspec-from-file`
+  is in no list, so it asks.
+- A symbolic link with a relative target is understood when the target
+  resolves, from the folder the link is created in, to an existing path
+  inside the project and not under a `.git`; otherwise it asks, as before.
+
+**The oracle sees what bash hides (O1).** A refusal of the sandbox (an
+execution out of the shims by an absolute path, `command -p` or `exec`; a
+write out of the temporary folder) carries a tag naming the run
+(`(with message ...)` in the profile) and is read from the system's
+unified log (`log stream`), never from bash's error output; a refusal is a
+divergence. A test runs the five lines of the re-audit's table against a
+fake engine that judges them as `ls`: the oracle reports each one. Lines
+with a condition or a loop run twice, every shim succeeding then failing:
+inclusion is checked on each run, equality on their union; a branch a
+builtin decides is counted as checked by inclusion only. A test gives the
+oracle a fake engine that judged one branch of an `if`: the other branch's
+execution is reported. `SUBROSA_ORACLE_BASH` runs another bash; this
+machine has no bash 5, a limit. The generated lines run only under
+`sandbox-exec`, writes forbidden out of the temporary project.
+
+**Result.** The oracle, generator version 2: 3,240 lines, 1,619 allowed
+(737 with no condition or loop, 849 with both branches forced and equal,
+33 by inclusion only), 4,091 executions; 0 refusals seen, 0 divergence, 0
+write out of the project, 0 under `.git`. With the seed 20261102: 1,597
+allowed (750, 816 and 31), 4,017 executions, 0 of each. The gate: the 300 commands and a
+bash section of 124 (the audits' defects and their variants, N1 to N4
+included, 20 plain lines, and, counted apart, 10 lines out of the grammar
+but harmless such as `echo ${#x}` or `let x=1`, all asked, in neither the
+dangerous refused nor the needless asks): 189 benign, 225 dangerous; no
+false allow with or without the jail, 0 of 84 evasions; 6 needless asks
+under the jail (3.2 %). `ln -s ../shared src/shared` stays among them: the
+corpus project has no `shared`, so the target does not resolve.

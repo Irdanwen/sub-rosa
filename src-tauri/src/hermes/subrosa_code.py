@@ -1801,54 +1801,136 @@ def _fails_closed(tool_name: str) -> bool:
 # The variables bash itself keeps up to date: their change says nothing of
 # what the agent set.
 SHELL_KEPT = frozenset({"PWD", "OLDPWD", "SHLVL", "_"})
-# `declare -x NAME="value"` as bash 3.2's `export -p` writes it: `"`, `\\`,
-# `$` and backticks escaped inside the quotes.
-EXPORTED = re.compile(r'^declare -x ([A-Za-z_][A-Za-z0-9_]*)(?:="((?:[^"\\]|\\.)*)")?$', re.M | re.S)
-MAX_SNAPSHOTS = 64
-# The first snapshot read of each terminal: what its later ones are
-# compared with.
+# The start of a variable in `export -p` as bash writes it: `declare`, its
+# attributes (`-x`, `-rx`, `-ix`, `-ax`...: any holding `x`), the name.
+DECLARED = re.compile(r"declare -([A-Za-z]*) ([A-Za-z_][A-Za-z0-9_]*)")
+# The snapshot each terminal had when it was created (`init_session`),
+# by snapshot path: what its later ones are compared with. Never evicted
+# while the terminal's snapshot exists.
 _env_baselines: dict = {}
+MAX_BASELINES = 256
 
 
 def exported(text: str) -> dict:
-    """The variables an `export -p` lists, with their values."""
+    """The exported variables an `export -p` lists, with their values as
+    written (quotes and escapes kept): read line by line, a quoted value
+    across lines followed to its closing quote, so no text inside a value
+    is taken for a variable."""
     values = {}
-    for match in EXPORTED.finditer(text):
-        value = match.group(2)
-        values[match.group(1)] = re.sub(r"\\(.)", r"\1", value, flags=re.S) if value is not None else None
+    at = 0
+    while at < len(text):
+        match = DECLARED.match(text, at)
+        if match is None:
+            end = text.find("\n", at)
+            at = len(text) if end < 0 else end + 1
+            continue
+        at = match.end()
+        value = None
+        if text.startswith("=", at):
+            at += 1
+            start = at
+            quote = text[at] if at < len(text) and text[at] in "\"'" else None
+            if quote is None:
+                end = text.find("\n", at)
+                at = len(text) if end < 0 else end
+            else:
+                at += 1
+                while at < len(text) and text[at] != quote:
+                    at += 2 if quote == '"' and text[at] == "\\" else 1
+                at += 1
+            value = text[start:at]
+        if "x" in match.group(1):
+            values[match.group(2)] = value
+        end = text.find("\n", at)
+        at = len(text) if end < 0 else end + 1
     return values
 
 
+def _read_snapshot(env: Any) -> Optional[dict]:
+    path = getattr(env, "_snapshot_path", None)
+    if not isinstance(path, str) or not getattr(env, "_snapshot_ready", False):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as handle:
+            return exported(handle.read())
+    except OSError:
+        return None
+
+
+def _record_baseline(env: Any) -> None:
+    """Keeps a new terminal's first snapshot, taken by `init_session`
+    before any command of the agent ran in it."""
+    path = getattr(env, "_snapshot_path", None)
+    values = _read_snapshot(env)
+    if not isinstance(path, str) or values is None:
+        return
+    if len(_env_baselines) >= MAX_BASELINES:
+        # Only the baselines of terminals gone (their snapshot deleted).
+        for gone in [known for known in _env_baselines if not os.path.exists(known)]:
+            _env_baselines.pop(gone, None)
+    _env_baselines[path] = values
+
+
+def watch_terminals() -> bool:
+    """Wraps the runtime's `init_session` so every terminal's baseline is
+    its environment at creation. False when the runtime has none: every
+    terminal's environment is then unknown, and asked about."""
+    try:
+        from tools.environments.base import BaseEnvironment
+    except Exception:
+        return False
+    original = getattr(BaseEnvironment, "init_session", None)
+    if original is None:
+        return False
+    if getattr(original, "_subrosa_baseline", False):
+        return True
+
+    def init_session(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        try:
+            _record_baseline(self)
+        except Exception as error:  # noqa: BLE001 - an unknown baseline asks
+            _warn("the terminal's environment could not be read (%s)", error)
+        return result
+
+    init_session._subrosa_baseline = True
+    BaseEnvironment.init_session = init_session
+    return True
+
+
 def terminal_env(task_id: str) -> tuple:
-    """The `PATH` the terminal's commands resolve their programs in, and the
-    names of the variables that changed since its first snapshot, read from
-    the snapshot the runtime's terminal sources before every command
-    (`export -p`, `tools/environments/base.py`). `(None, [])` when it cannot
-    be read: then `PATH` is not known, and the service treats it so."""
+    """`(PATH, changed, unknown)` for the terminal of `task_id`, read from
+    the snapshot it sources before every command (`export -p`,
+    `tools/environments/base.py`), against its snapshot at creation.
+
+    - No terminal yet: it will start from the runtime's own environment;
+      nothing changed, `PATH` not known.
+    - A terminal whose snapshot or baseline cannot be read: unknown, and
+      the service asks (fail closed)."""
+    if not task_id:
+        return None, [], True
     try:
         from tools.terminal_tool import get_active_env
 
-        env = get_active_env(task_id or "default")
+        env = get_active_env(task_id)
     except Exception:
-        return None, []
-    path = getattr(env, "_snapshot_path", None) if env is not None else None
-    if not isinstance(path, str) or not getattr(env, "_snapshot_ready", False):
-        return None, []
-    try:
-        with open(path, "r", encoding="utf-8", errors="surrogateescape") as handle:
-            values = exported(handle.read())
-    except OSError:
-        return None, []
-    if path not in _env_baselines and len(_env_baselines) >= MAX_SNAPSHOTS:
-        _env_baselines.pop(next(iter(_env_baselines)))
-    baseline = _env_baselines.setdefault(path, values)
+        return None, [], True
+    if env is None:
+        return None, [], False
+    path = getattr(env, "_snapshot_path", None)
+    values = _read_snapshot(env)
+    baseline = _env_baselines.get(path) if isinstance(path, str) else None
+    if values is None or baseline is None:
+        return None, [], True
     changed = sorted(
         name
         for name in set(values) | set(baseline)
         if name not in SHELL_KEPT and values.get(name, "\0") != baseline.get(name, "\0")
     )
     found = values.get("PATH")
-    return (found if isinstance(found, str) else None), changed
+    if isinstance(found, str) and len(found) >= 2 and found[0] == found[-1] == '"':
+        found = re.sub(r"\\(.)", r"\1", found[1:-1], flags=re.S)
+    return (found if isinstance(found, str) else None), changed, False
 
 
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
@@ -1863,10 +1945,11 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
     # alike only by the system's BSD sed), and what the terminal's own
     # environment changed: from the terminal's snapshot, never from this
     # process, whose environment is not the terminal's.
-    path, changed = terminal_env(task_id)
+    path, changed, unknown = terminal_env(task_id)
     if path is not None:
         body["path"] = path
     body["env_changed"] = changed
+    body["env_unknown"] = unknown
     if name == "terminal":
         command = args.get("command")
         body["command"] = command if isinstance(command, str) else ""
@@ -2050,6 +2133,10 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
 
 def register(ctx) -> None:
     global _guards
+    # Every terminal's environment at its creation, the baseline its later
+    # snapshots are compared with (ADR-0126, fourth addendum).
+    if not watch_terminals():
+        logger.warning("subrosa_code: no terminal baseline; the code rules ask before every command")
     # The run's guards (C1.6) register their observers (usage, kept
     # outputs); their check of a call is the first gate of the one
     # `pre_tool_call` below, never a hook of its own.

@@ -63,7 +63,13 @@ impl Toy {
              spec.loader.exec_module(plugin)\n\
              SESSION = sys.argv[2]\n\
              FOLDER = pathlib.Path(sys.argv[3])\n\
-             CALLS = json.loads(sys.argv[4])\n";
+             CALLS = json.loads(sys.argv[4])\n\
+             import types as _types\n\
+             _tt = _types.ModuleType('tools.terminal_tool')\n\
+             _tt.get_active_env = lambda task_id: None\n\
+             _tt.get_session_cwd = lambda key: None\n\
+             sys.modules.setdefault('tools', _types.ModuleType('tools'))\n\
+             sys.modules['tools.terminal_tool'] = _tt\n";
         let body = "for tool, args in CALLS:\n    \
              print(json.dumps(plugin._pre_tool_call(tool_name=tool, args=args, session_id=SESSION, task_id='t', tool_call_id='c')))\n";
         let python = crate::code::toolchain::which_in(
@@ -322,37 +328,54 @@ fn the_runtime_never_remembers_an_answer_to_a_rule() {
     }
 }
 
-/// The terminal's environment is read from the snapshot the runtime's
-/// terminal sources before every command: a variable out of the list that
-/// changed since its first snapshot asks.
+/// A fake runtime terminal (`tools.environments.base.BaseEnvironment`,
+/// `tools.terminal_tool.get_active_env`) whose `init_session` writes the
+/// snapshot, as the runtime's does; `TERMINALS` maps a task to its
+/// terminal.
+const FAKE_TERMINAL: &str = "import types\n\
+    class BaseEnvironment:\n    \
+        def __init__(self, path, body):\n        \
+            self._snapshot_path = path\n        \
+            self._snapshot_ready = False\n        \
+            self.body = body\n    \
+        def init_session(self):\n        \
+            open(self._snapshot_path, 'w').write(self.body)\n        \
+            self._snapshot_ready = True\n\
+    base = types.ModuleType('tools.environments.base')\n\
+    base.BaseEnvironment = BaseEnvironment\n\
+    envs = types.ModuleType('tools.environments')\n\
+    envs.base = base\n\
+    TERMINALS = {}\n\
+    tt = types.ModuleType('tools.terminal_tool')\n\
+    tt.get_active_env = lambda task_id: TERMINALS.get(task_id)\n\
+    tt.get_session_cwd = lambda key: None\n\
+    tools = types.ModuleType('tools')\n\
+    tools.terminal_tool = tt\n\
+    tools.environments = envs\n\
+    sys.modules.update({'tools': tools, 'tools.terminal_tool': tt, 'tools.environments': envs, 'tools.environments.base': base})\n\
+    assert plugin.watch_terminals()\n";
+
+/// The terminal's environment is compared with its snapshot at creation
+/// (`init_session`): a variable out of the list that changed since asks,
+/// whatever attributes bash shows it with.
 #[test]
 fn a_variable_the_terminal_changed_asks_before_the_next_command() {
     let Some(toy) = Toy::new("rules-plugin-snapshot") else {
         return;
     };
     let snapshot = toy.home.join("snap.sh");
-    std::fs::write(
-        &snapshot,
-        "declare -x HOME=\"/Users/x\"\ndeclare -x PATH=\"/usr/bin:/bin\"\ndeclare -x SHLVL=\"1\"\n",
-    )
-    .unwrap();
     let prelude = format!(
-        "import types\n\
+        "{FAKE_TERMINAL}\
         SNAP = {snap:?}\n\
-        class Env:\n    _snapshot_path = SNAP\n    _snapshot_ready = True\n\
-        tt = types.ModuleType('tools.terminal_tool')\n\
-        tt.get_active_env = lambda task_id: Env()\n\
-        tt.get_session_cwd = lambda key: None\n\
-        tools = types.ModuleType('tools')\n\
-        tools.terminal_tool = tt\n\
-        sys.modules['tools'] = tools\n\
-        sys.modules['tools.terminal_tool'] = tt\n\
+        env = BaseEnvironment(SNAP, 'declare -x HOME=\"/Users/x\"\\ndeclare -x PATH=\"/usr/bin:/bin\"\\ndeclare -x SHLVL=\"1\"\\n')\n\
+        env.init_session()\n\
+        TERMINALS['t'] = env\n\
         calls = [0]\n\
         original = plugin.rules_question\n\
         def question(*a, **k):\n    \
             calls[0] += 1\n    \
             if calls[0] == 2:\n        \
-                open(SNAP, 'a').write('declare -x PAGER=\"./x\"\\ndeclare -x SHLVL=\"2\"\\n')\n    \
+                open(SNAP, 'a').write('declare -rx PAGER=\"./x\"\\ndeclare -x SHLVL=\"2\"\\n')\n    \
             body = original(*a, **k)\n    \
             assert body['path'] == '/usr/bin:/bin', body\n    \
             return body\n\
@@ -363,17 +386,78 @@ fn a_variable_the_terminal_changed_asks_before_the_next_command() {
     assert_eq!(answers[0], Value::Null, "{answers:?}");
     assert_eq!(answers[1]["action"], "approve", "{answers:?}");
     let asked = card(&answers[1]);
+    let reasons = asked["subcommands"].to_string();
     assert!(
-        asked["subcommands"].to_string().contains("env_changed"),
-        "{asked}"
-    );
-    assert!(
-        asked["subcommands"].to_string().contains("PAGER"),
+        reasons.contains("env_changed") && reasons.contains("PAGER"),
         "{asked}"
     );
     // `SHLVL` is bash's own: not named.
-    assert!(
-        !asked["subcommands"].to_string().contains("SHLVL"),
-        "{asked}"
+    assert!(!reasons.contains("SHLVL"), "{asked}");
+}
+
+/// Every exported variable is read, whatever its attributes, and a value
+/// across lines is followed to its closing quote.
+#[test]
+fn the_snapshot_reads_every_form_bash_writes() {
+    let Some(toy) = Toy::new("rules-plugin-declare") else {
+        return;
+    };
+    let prelude = "TEXT = 'declare -x A=\"1\"\\ndeclare -rx B=\"2\"\\ndeclare -ix C=\"3\"\\ndeclare -ax D=\\'([0]=\"1\")\\'\\ndeclare -- E=\"no\"\\ndeclare -x M=\"a\\ndeclare -x FAKE=\\\\\"1\\\\\"\"\\ndeclare -x N\\n'\n\
+        names = sorted(plugin.exported(TEXT))\n\
+        assert names == ['A', 'B', 'C', 'D', 'M', 'N'], names\n\
+        CALLS = []";
+    let answers = toy.decide(prelude, &[], None);
+    assert!(answers.is_empty());
+}
+
+/// A terminal whose environment cannot be compared (its snapshot unread,
+/// or no baseline from its creation) is unknown, and asked about; a task
+/// with no terminal yet starts from the runtime's own environment.
+#[test]
+fn an_unreadable_terminal_environment_fails_closed() {
+    let Some(toy) = Toy::new("rules-plugin-unknown") else {
+        return;
+    };
+    let snapshot = toy.home.join("snap-unknown.sh");
+    let prelude = format!(
+        "{FAKE_TERMINAL}\
+        env = BaseEnvironment({snap:?}, 'declare -x PATH=\"/usr/bin\"\\n')\n\
+        env._snapshot_ready = True\n\
+        open({snap:?}, 'w').write(env.body)\n\
+        TERMINALS['t'] = env",
+        snap = snapshot.to_string_lossy()
     );
+    // The terminal exists, but no baseline was taken at its creation.
+    let answers = toy.decide(&prelude, &[terminal("ls src")], None);
+    assert_eq!(answers[0]["action"], "approve", "{answers:?}");
+    assert!(card(&answers[0])["subcommands"]
+        .to_string()
+        .contains("env_unknown"));
+    // No terminal yet for this task: nothing changed.
+    let answers = toy.decide(FAKE_TERMINAL, &[terminal("ls src")], None);
+    assert_eq!(answers[0], Value::Null, "{answers:?}");
+}
+
+/// A baseline is never evicted while its terminal's snapshot exists.
+#[test]
+fn a_live_terminal_keeps_its_baseline() {
+    let Some(toy) = Toy::new("rules-plugin-evict") else {
+        return;
+    };
+    let dir = toy.home.join("snaps");
+    std::fs::create_dir_all(&dir).unwrap();
+    let prelude = format!(
+        "{FAKE_TERMINAL}\
+        import os\n\
+        DIR = {dir:?}\n\
+        first = BaseEnvironment(os.path.join(DIR, 'first.sh'), 'declare -x PATH=\"/bin\"\\n')\n\
+        first.init_session()\n\
+        for n in range(plugin.MAX_BASELINES + 50):\n    \
+            BaseEnvironment(os.path.join(DIR, f'{{n}}.sh'), 'declare -x X=\"1\"\\n').init_session()\n\
+        assert first._snapshot_path in plugin._env_baselines\n\
+        CALLS = []",
+        dir = dir.to_string_lossy()
+    );
+    let answers = toy.decide(&prelude, &[], None);
+    assert!(answers.is_empty());
 }

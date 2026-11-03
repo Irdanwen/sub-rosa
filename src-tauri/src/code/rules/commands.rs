@@ -11,18 +11,17 @@ use super::{keep, Kept, FILE_NAME};
 /// kept. The runtime was told "once": the next request a kept rule covers
 /// is allowed by the rule itself, never by the runtime's own memory of an
 /// answer.
-/// With `rule_key`, the answer was "this session": the rules (or, for a card
+/// With `card_id`, the answer was "this session": the rules (or, for a card
 /// that proposes none, the request itself) are held for the session that
 /// asked, in this process only ([`super::session`]).
 #[tauri::command]
 pub fn code_rules_keep(
     app: tauri::AppHandle,
     rules: Vec<Kept>,
-    rule_key: Option<String>,
+    card_id: Option<String>,
 ) -> Result<usize, AppError> {
-    if let Some(key) = rule_key {
-        let key = key.strip_prefix("plugin_rule:").unwrap_or(&key);
-        return super::session::keep(key, &rules).map_err(|message| {
+    if let Some(card) = card_id {
+        return super::session::keep(&card, &rules).map_err(|message| {
             tracing::warn!(%message, "a rule's \"session\" was not kept");
             AppError::new(
                 "code_rules_refused",

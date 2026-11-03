@@ -639,21 +639,22 @@ pub const READING: &[Schema] = &[
     s("xxd", "bEipsuCcl0123456789", "glos", &[], &["-r"]),
     s(
         "md5sum",
-        "bctwz",
+        "btwz",
         "",
         &[
-            "binary", "check", "tag", "text", "quiet", "status", "strict", "warn", "zero",
+            "binary", "tag", "text", "quiet", "status", "strict", "warn", "zero",
         ],
-        &[],
+        // `-c FILE` reads the paths FILE lists: an indirect read, of files
+        // no rule sees.
+        &["-c", "--check"],
     ),
     s(
         "shasum",
-        "0bctUpsw",
+        "0btUpsw",
         "a",
         &[
             "algorithm=",
             "binary",
-            "check",
             "text",
             "tag",
             "status",
@@ -661,16 +662,19 @@ pub const READING: &[Schema] = &[
             "strict",
             "quiet",
         ],
-        &[],
+        // `-c FILE` reads the paths FILE lists: an indirect read.
+        &["-c", "--check"],
     ),
     s(
         "sha256sum",
-        "bctwz",
+        "btwz",
         "",
         &[
-            "binary", "check", "tag", "text", "quiet", "status", "strict", "warn", "zero",
+            "binary", "tag", "text", "quiet", "status", "strict", "warn", "zero",
         ],
-        &[],
+        // `-c FILE` reads the paths FILE lists: an indirect read, of files
+        // no rule sees.
+        &["-c", "--check"],
     ),
     s(
         "grep",

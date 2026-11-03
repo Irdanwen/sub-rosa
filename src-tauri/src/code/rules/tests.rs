@@ -736,11 +736,11 @@ fn a_variable_written_by_a_builtin_is_held_like_an_assignment() {
 fn a_symbolic_links_relative_target_is_read_from_the_links_folder() {
     let toy = Toy::new();
     // A relative target is read from the link's folder when the link is
-    // used, whatever that folder becomes: a link created with one is asked
-    // about (ADR-0126, third addendum), above the project or not.
+    // used: one that does not resolve, from there, to something inside the
+    // project is asked about (ADR-0126, third and fourth addenda).
     for command in [
         "ln -s ../../.. src/up",
-        "ln -s ../build src/shared",
+        "ln -s ../missing src/shared",
         "cp -s a b",
         "ln -sf x y z/",
     ] {
@@ -752,6 +752,8 @@ fn a_symbolic_links_relative_target_is_read_from_the_links_folder() {
             decision.judged
         );
     }
+    // One that resolves inside the project is understood.
+    assert_eq!(toy.run("ln -s ../build src/shared").action, Action::Allow);
     // An absolute target out of the project is named as such.
     let decision = toy.run("ln -s /etc src/etc");
     assert!(

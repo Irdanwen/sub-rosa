@@ -46,6 +46,7 @@ const asked = {
   ],
   keepable: true,
   session: true,
+  card_id: "c0ffee",
   sandboxed: false,
   project_rules: ".subrosa/rules.json",
 };
@@ -122,7 +123,7 @@ describe("a code rule's approval", () => {
         { tool: "terminal", pattern: "git checkout *", subject: "git checkout -b x" },
         { tool: "external_directory", pattern: "~/*", subject: "~" },
       ],
-      ruleKey: KEY,
+      cardId: "c0ffee",
     });
     // A card whose request has a computed word holds nothing for the
     // session, and says so.

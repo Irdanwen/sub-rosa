@@ -85,18 +85,43 @@ pub fn environment_allows(name: &str) -> bool {
     ENVIRONMENT.contains(&name)
 }
 
+/// The variables of the list whose value may name a file: `TZ` a zone
+/// file (or `:path`), `LANG` and `LC_*` a locale folder.
+fn names_a_file(name: &str) -> bool {
+    name == "TZ" || name == "LANG" || name.starts_with("LC_")
+}
+
+/// Whether the list lets `name` take `value` (as written in the line):
+/// `TZ`, `LANG` and `LC_*` only a plain name, with no `/`, no `..`, no
+/// leading `:` and nothing computed (`$`, a backquote).
+#[must_use]
+pub fn environment_allows_value(name: &str, value: &str) -> bool {
+    environment_allows(name)
+        && (!names_a_file(name)
+            || !(value.contains(['/', '$', '`'])
+                || value.contains("..")
+                || value.trim_start_matches(['"', '\'']).starts_with(':')))
+}
+
+/// Whether a variable of the list changed in the terminal may be let
+/// through by name alone: not one whose value may name a file.
+#[must_use]
+pub fn environment_change_allowed(name: &str) -> bool {
+    environment_allows(name) && !names_a_file(name)
+}
+
 /// Whether a line may assign the shell variable `name` (a loop variable,
-/// `x=1`, `read x`): lower case, no bash variable, or one of the
-/// environment list.
+/// `x=1`, `read x`): lower case and no bash variable. A variable of the
+/// environment list is assigned only with its value checked
+/// ([`environment_allows_value`]).
 #[must_use]
 pub fn shell_may_assign(name: &str) -> bool {
-    environment_allows(name)
-        || (!name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-            && !BASH_VARIABLES.contains(&name))
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && !BASH_VARIABLES.contains(&name)
 }
 
 /// Node kinds the walk accepts as they are (their children are checked).
@@ -324,16 +349,19 @@ fn node<'t>(
                 return;
             }
             for child in children(node_).into_iter().filter(Node::is_named) {
-                let name = match child.kind() {
+                let named = match child.kind() {
                     "variable_assignment" => child
                         .child_by_field_name("name")
                         .filter(|n| n.kind() == "variable_name")
-                        .map(|n| text(src, n)),
-                    "variable_name" => Some(text(src, child)),
+                        .map(|n| {
+                            let value = child.child_by_field_name("value").map(|v| text(src, v));
+                            (text(src, n), value.unwrap_or_default())
+                        }),
+                    "variable_name" => Some((text(src, child), "")),
                     _ => None,
                 };
-                match name {
-                    Some(name) if environment_allows(name) => {}
+                match named {
+                    Some((name, value)) if environment_allows_value(name, value) => {}
                     _ => {
                         found.push(outside("export", text(src, child)));
                         return;
