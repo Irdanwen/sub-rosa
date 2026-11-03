@@ -29,6 +29,10 @@ pub enum Refusal {
     FolderInTheWay,
     /// The name is not a plain relative path inside the root.
     NotInside,
+    /// The person's own git folder (known by its device and inode, wherever
+    /// it stands now) is on the way, or is the entry itself: never written
+    /// into, never replaced, never removed ([`Root::fenced`]).
+    RepositoryGit,
     Io(std::io::Error),
 }
 
@@ -38,6 +42,7 @@ impl std::fmt::Display for Refusal {
             Self::LinkOnTheWay => write!(f, "a link or a file is on the way"),
             Self::FolderInTheWay => write!(f, "a folder is in the way"),
             Self::NotInside => write!(f, "not a path inside the folder"),
+            Self::RepositoryGit => write!(f, "the repository's git folder is on the way"),
             Self::Io(error) => write!(f, "{error}"),
         }
     }
@@ -185,6 +190,10 @@ pub struct Survey {
     /// Files and folders past what git can record ([`MAX_PATH`]), or past
     /// [`MAX_DEPTH`]: never given to git, never gone into, named.
     pub too_long: Vec<String>,
+    /// Where the walk met the person's own git folder (or its `gitdir:`
+    /// file), known by its device and inode (`own`), whatever its name:
+    /// never gone into, never taken for a file.
+    pub own_git: Vec<String>,
 }
 
 #[cfg(test)]
@@ -304,22 +313,29 @@ mod unix {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    /// Whether the folder `dir` can be gone through: a name in it can be
-    /// looked up (its search permission).
-    fn searchable(dir: &OwnedFd) -> bool {
-        // SAFETY: fstatat of "." relative to a descriptor we own, into a
-        // zeroed buffer we own.
+    /// The device and inode of the entry `name` in `dir` (not followed;
+    /// `.` for the folder itself), if it can be looked up.
+    pub(super) fn identity_at(dir: &OwnedFd, name: &CStr) -> Option<(u64, u64)> {
+        // SAFETY: fstatat relative to a descriptor we own, into a zeroed
+        // buffer we own, never following a link.
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        // SAFETY: as above; the name is a NUL-terminated literal.
+        // SAFETY: as above; the name is NUL-terminated.
         let result = unsafe {
             libc::fstatat(
                 dir.as_raw_fd(),
-                c".".as_ptr(),
+                name.as_ptr(),
                 &mut stat,
                 libc::AT_SYMLINK_NOFOLLOW,
             )
         };
-        result == 0
+        #[allow(clippy::unnecessary_cast, clippy::cast_sign_loss)]
+        (result == 0).then_some((stat.st_dev as u64, stat.st_ino as u64))
+    }
+
+    /// Whether the folder `dir` can be gone through (a name in it can be
+    /// looked up: its search permission), with its device and inode.
+    fn searchable(dir: &OwnedFd) -> Option<(u64, u64)> {
+        identity_at(dir, c".")
     }
 
     /// The permission bits of a regular file at `name` (not followed), if
@@ -400,6 +416,9 @@ mod unix {
     pub struct Root {
         pub(super) fd: OwnedFd,
         path: PathBuf,
+        /// The person's git folder (and its `gitdir:` file), by device and
+        /// inode: never on the way to a write, never the entry written.
+        fence: Vec<(u64, u64)>,
     }
 
     impl Root {
@@ -422,18 +441,63 @@ mod unix {
                 // SAFETY: fd is a fresh descriptor nobody else owns.
                 fd: unsafe { OwnedFd::from_raw_fd(fd) },
                 path: folder.to_path_buf(),
+                fence: Vec::new(),
             })
+        }
+
+        /// The same root, refusing every write whose way goes through, or
+        /// whose entry is, one of `fence` (a device and an inode): the
+        /// person's git folder wherever it was moved, checked on the
+        /// descriptor opened, so a move between a check and a write is
+        /// refused too ([`Refusal::RepositoryGit`]).
+        #[must_use]
+        pub fn fenced(mut self, fence: &[(u64, u64)]) -> Self {
+            self.fence = fence.to_vec();
+            self
+        }
+
+        /// The device and inode of `name` (not followed), reached through
+        /// descriptors.
+        pub fn identity(&self, name: &str) -> Option<(u64, u64)> {
+            let walked = self.walk_unfenced(name, false).ok()??;
+            identity_at(&walked.parent, &walked.last)
         }
 
         pub fn path(&self) -> &Path {
             &self.path
         }
 
+        /// [`Root::walk_unfenced`], refused when the way to `name` goes
+        /// through the fence, or `name` is it ([`Root::fenced`]).
+        pub(super) fn walk(&self, name: &str, create: bool) -> Result<Option<Walked>, Refusal> {
+            let walked = self.walk_unfenced(name, create)?;
+            if self.fence.is_empty() {
+                return Ok(walked);
+            }
+            if let Some(walked) = &walked {
+                let on_the_way = walked
+                    .chain
+                    .iter()
+                    .skip(1)
+                    .map(|(dir, _)| identity_at(dir, c"."))
+                    .chain([identity_at(&walked.parent, c".")]);
+                let entry = identity_at(&walked.parent, &walked.last);
+                if on_the_way
+                    .chain([entry])
+                    .flatten()
+                    .any(|identity| self.fence.contains(&identity))
+                {
+                    return Err(Refusal::RepositoryGit);
+                }
+            }
+            Ok(walked)
+        }
+
         /// The folders on the way to `name`, each opened from the previous
         /// one without following a link, with the last component's name.
         /// `create` makes the missing folders. `None` when a folder on the
         /// way is missing and `create` is false.
-        pub(super) fn walk(&self, name: &str, create: bool) -> Result<Option<Walked>, Refusal> {
+        fn walk_unfenced(&self, name: &str, create: bool) -> Result<Option<Walked>, Refusal> {
             let parts = components(name).ok_or(Refusal::NotInside)?;
             let (last, folders) = parts.split_last().ok_or(Refusal::NotInside)?;
             // The chain of (parent, child name) opened, for removing the
@@ -644,6 +708,7 @@ mod unix {
             Ok(Root {
                 fd,
                 path: self.path.join(name),
+                fence: self.fence.clone(),
             })
         }
 
@@ -787,7 +852,7 @@ mod unix {
     /// The names directly inside the folder `dir` holds open, as bytes,
     /// with the kind `readdir` gives (`DT_*`; `DT_UNKNOWN` when the file
     /// system does not say), so a walk need not stat each one.
-    fn entries_of(dir: &OwnedFd) -> std::io::Result<Vec<(Vec<u8>, u8)>> {
+    fn entries_of(dir: &OwnedFd) -> std::io::Result<Vec<(Vec<u8>, u8, u64)>> {
         let fd = dir.try_clone()?;
         let raw = std::os::fd::IntoRawFd::into_raw_fd(fd);
         // SAFETY: fdopendir takes over a descriptor we duplicated; the
@@ -814,8 +879,9 @@ mod unix {
                 continue;
             }
             // SAFETY: the entry is valid until the next readdir.
-            let kind = unsafe { (*entry).d_type };
-            entries.push((name.to_vec(), kind));
+            let (kind, inode) = unsafe { ((*entry).d_type, (*entry).d_ino) };
+            #[allow(clippy::unnecessary_cast)]
+            entries.push((name.to_vec(), kind, inode as u64));
         }
         // SAFETY: closes the stream fdopendir opened.
         unsafe { libc::closedir(stream) };
@@ -881,23 +947,26 @@ mod unix {
             cap: usize,
             deadline: std::time::Instant,
         ) -> Survey {
-            self.survey_with(skip, |_, _| false, cap, deadline)
+            self.survey_with(skip, |_, _| false, &[], cap, deadline)
         }
 
         /// [`Root::survey`], leaving out (and naming) the entries `aside`
         /// takes for a stopped rewind's temporaries (by its path, in NFC, and
-        /// its last part).
+        /// its last part), and the entries that ARE one of `own` (a device
+        /// and an inode: the person's git folder, wherever it was moved,
+        /// under any name), never by the shape of a name ([`Survey::own_git`]).
         pub fn survey_with(
             &self,
             skip: impl Fn(&str) -> bool,
             aside: impl Fn(&str, &str) -> bool,
+            own: &[(u64, u64)],
             cap: usize,
             deadline: std::time::Instant,
         ) -> Survey {
             struct Frame {
                 dir: OwnedFd,
                 prefix: String,
-                entries: std::vec::IntoIter<(Vec<u8>, u8)>,
+                entries: std::vec::IntoIter<(Vec<u8>, u8, u64)>,
                 depth: usize,
             }
             // What an error opening or listing a folder means.
@@ -931,7 +1000,7 @@ mod unix {
             }];
             let mut seen = 0usize;
             while let Some(frame) = stack.last_mut() {
-                let Some((raw, kind)) = frame.entries.next() else {
+                let Some((raw, kind, inode)) = frame.entries.next() else {
                     stack.pop();
                     continue;
                 };
@@ -949,9 +1018,24 @@ mod unix {
                 } else {
                     format!("{}/{leaf}", frame.prefix)
                 };
+                // The person's git folder (or its `gitdir:` file), under
+                // whatever name: known by what it IS. An entry git takes for
+                // `.git` is always looked up; any other only when `readdir`
+                // gives one of its inodes (a folder is checked again on its
+                // descriptor once opened, below).
+                let dotgit = crate::code::git_names::is_dotgit(&leaf);
+                if !own.is_empty() && (dotgit || own.iter().any(|(_, ino)| *ino == inode)) {
+                    let found = CString::new(raw.clone())
+                        .ok()
+                        .and_then(|part| identity_at(&frame.dir, &part));
+                    if found.is_some_and(|found| own.contains(&found)) {
+                        survey.own_git.push(name);
+                        continue;
+                    }
+                }
                 // What git refuses as a component (`.git` in any form a
                 // file system may take for it): never gone into, named.
-                if crate::code::git_names::is_dotgit(&leaf) {
+                if dotgit {
                     survey.git_entries.push(name);
                     continue;
                 }
@@ -997,11 +1081,19 @@ mod unix {
                 #[cfg(test)]
                 super::TEST_DIR_OPENS.with(|opens| opens.set(opens.get() + 1));
                 let child = match open_dir_at(&frame.dir, &part) {
-                    Ok(child) if !searchable(&child) => {
-                        survey.unopenable.push(name);
-                        continue;
-                    }
-                    Ok(child) => child,
+                    Ok(child) => match searchable(&child) {
+                        None => {
+                            survey.unopenable.push(name);
+                            continue;
+                        }
+                        // The person's git folder, met through a name whose
+                        // inode `readdir` did not give as its own.
+                        Some(identity) if own.contains(&identity) => {
+                            survey.own_git.push(name);
+                            continue;
+                        }
+                        Some(_) => child,
+                    },
                     Err(error) => match failure(&error) {
                         Failure::Unreadable => {
                             survey.unopenable.push(name);
@@ -1239,6 +1331,7 @@ mod unix {
                 Ok(fd) => Ok(Some(Root {
                     fd,
                     path: self.path.join(name),
+                    fence: self.fence.clone(),
                 })),
                 Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(None),
                 Err(error) => Err(refusal_of(error)),
@@ -1430,6 +1523,16 @@ mod portable {
             })
         }
 
+        /// Without descriptors there is no identity to fence by.
+        #[must_use]
+        pub fn fenced(self, _fence: &[(u64, u64)]) -> Self {
+            self
+        }
+
+        pub fn identity(&self, _name: &str) -> Option<(u64, u64)> {
+            None
+        }
+
         pub fn path(&self) -> &Path {
             &self.path
         }
@@ -1566,16 +1669,17 @@ mod portable {
             cap: usize,
             deadline: std::time::Instant,
         ) -> Survey {
-            self.survey_with(skip, |_, _| false, cap, deadline)
+            self.survey_with(skip, |_, _| false, &[], cap, deadline)
         }
 
         /// [`Root::survey`], leaving out (and naming) the entries `aside`
         /// takes for a stopped rewind's temporaries (by its path, in NFC, and
-        /// its last part).
+        /// its last part). Without descriptors, no identity is read (`_own`).
         pub fn survey_with(
             &self,
             skip: impl Fn(&str) -> bool,
             aside: impl Fn(&str, &str) -> bool,
+            _own: &[(u64, u64)],
             cap: usize,
             deadline: std::time::Instant,
         ) -> Survey {
@@ -1784,171 +1888,5 @@ pub fn path_of(root: &Path, name: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A file's mode is the one in place (a `.env` at 0600 stays 0600); a
-    /// tree only says whether it is executable.
-    #[cfg(unix)]
-    #[test]
-    fn a_rewrite_keeps_the_mode_in_place_and_only_the_execute_bit_moves() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap();
-        let mode = |name: &str| {
-            std::fs::metadata(folder.join(name))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o7777
-        };
-        std::fs::write(folder.join(".env"), "A=1\n").unwrap();
-        std::fs::set_permissions(folder.join(".env"), std::fs::Permissions::from_mode(0o600))
-            .unwrap();
-        std::fs::write(folder.join("run.sh"), "x\n").unwrap();
-        std::fs::set_permissions(
-            folder.join("run.sh"),
-            std::fs::Permissions::from_mode(0o750),
-        )
-        .unwrap();
-        let root = Root::open(&folder).unwrap();
-        root.write_file(".env", b"A=2\n", Mode::Executable(false))
-            .unwrap();
-        assert_eq!(mode(".env"), 0o600);
-        root.write_file(".env", b"A=3\n", Mode::Keep).unwrap();
-        assert_eq!(mode(".env"), 0o600);
-        root.write_file("run.sh", b"y\n", Mode::Keep).unwrap();
-        assert_eq!(mode("run.sh"), 0o750);
-        root.write_file("run.sh", b"z\n", Mode::Executable(false))
-            .unwrap();
-        assert_eq!(mode("run.sh"), 0o640);
-        root.write_file("run.sh", b"w\n", Mode::Executable(true))
-            .unwrap();
-        assert_eq!(mode("run.sh"), 0o750);
-        // setuid, setgid and sticky never carry over.
-        // (the sticky bit, which a person may set and a write does not clear)
-        std::fs::set_permissions(
-            folder.join("run.sh"),
-            std::fs::Permissions::from_mode(0o1755),
-        )
-        .unwrap();
-        assert_eq!(mode("run.sh"), 0o1755);
-        root.write_file("run.sh", b"s\n", Mode::Keep).unwrap();
-        assert_eq!(mode("run.sh"), 0o755);
-        // New files follow the umask, never a fixed mode.
-        root.write_file("new.txt", b"n\n", Mode::Keep).unwrap();
-        root.write_file("new.sh", b"n\n", Mode::Executable(true))
-            .unwrap();
-        assert_eq!(mode("new.txt") & 0o111, 0);
-        assert_eq!(mode("new.sh") & 0o100, 0o100);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_link_on_the_way_or_at_the_name_is_never_followed() {
-        use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let folder = base.join("folder");
-        let outside = base.join("outside");
-        std::fs::create_dir_all(folder.join("real")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("secret"), "outside\n").unwrap();
-        symlink(&outside, folder.join("out")).unwrap();
-        symlink(outside.join("secret"), folder.join("link")).unwrap();
-        let root = Root::open(&folder).unwrap();
-        assert!(matches!(
-            root.write_file("out/secret", b"x", Mode::Keep),
-            Err(Refusal::LinkOnTheWay)
-        ));
-        assert!(matches!(
-            root.remove("out/secret"),
-            Err(Refusal::LinkOnTheWay)
-        ));
-        // At the name itself, the link is replaced, not written through.
-        root.write_file("link", b"inside\n", Mode::Keep).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(outside.join("secret")).unwrap(),
-            "outside\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(folder.join("link")).unwrap(),
-            "inside\n"
-        );
-        assert_eq!(root.kind("link").unwrap(), Kind::File);
-        // A predictable temporary planted as a link is not used.
-        symlink(outside.join("secret"), folder.join("real/.a.subrosa-step")).unwrap();
-        root.write_file("real/a", b"a\n", Mode::Keep).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(outside.join("secret")).unwrap(),
-            "outside\n"
-        );
-        // Missing folders are made; emptied ones go with the removal.
-        root.write_file("new/deep/b", b"b\n", Mode::Executable(true))
-            .unwrap();
-        assert!(root.remove("new/deep/b").unwrap());
-        assert!(!folder.join("new").exists());
-        assert!(root.remove("link").unwrap());
-        assert_eq!(
-            std::fs::read_to_string(outside.join("secret")).unwrap(),
-            "outside\n"
-        );
-        assert!(!root.remove("missing/x").unwrap());
-        // A name as long as a name can be still gets its temporary.
-        let long = "n".repeat(250);
-        root.write_file(&long, b"long\n", Mode::Keep).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(folder.join(&long)).unwrap(),
-            "long\n"
-        );
-        assert!(matches!(
-            root.write_file("../x", b"x", Mode::Keep),
-            Err(Refusal::NotInside)
-        ));
-    }
-
-    /// A folder swapped for a link to somewhere else after the walk met it
-    /// (the agent racing the listing): the walk does not go into the link,
-    /// so no name it reports stands for a file outside the root.
-    #[cfg(unix)]
-    #[test]
-    fn a_walk_never_follows_a_folder_swapped_for_a_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let folder = base.join("work");
-        let outside = base.join("outside");
-        std::fs::create_dir_all(folder.join("sub")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(folder.join("sub/inside.txt"), "in").unwrap();
-        std::fs::write(outside.join("SECRET_NAME"), "key").unwrap();
-        let root = Root::open(&folder).unwrap();
-        let mut seen = Vec::new();
-        root.visit(|found| {
-            if found.name == "sub" && found.kind == Kind::Folder {
-                // Swapped between the listing and the descent.
-                std::fs::rename(folder.join("sub"), folder.join("sub.real")).unwrap();
-                std::os::unix::fs::symlink(&outside, folder.join("sub")).unwrap();
-            }
-            seen.push(found.name.clone());
-            Visit::Descend
-        })
-        .unwrap();
-        assert!(
-            seen.iter().all(|name| !name.contains("SECRET_NAME")),
-            "{seen:?}"
-        );
-        // A second walk sees the link as a link, and the real folder.
-        let mut again = Vec::new();
-        root.visit(|found| {
-            again.push((found.name.clone(), found.kind));
-            Visit::Descend
-        })
-        .unwrap();
-        assert!(
-            again.contains(&("sub".to_string(), Kind::Link)),
-            "{again:?}"
-        );
-        assert!(again.contains(&("sub.real/inside.txt".to_string(), Kind::File)));
-        assert!(again.iter().all(|(name, _)| !name.contains("SECRET_NAME")));
-    }
-}
+#[path = "confined/tests.rs"]
+mod tests;

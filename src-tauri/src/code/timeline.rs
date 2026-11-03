@@ -319,6 +319,10 @@ struct State {
     /// caught up: one no step named within two snapshots changed nothing
     /// visible, and goes.
     caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
+    /// What git runs or reads as rules, as the last snapshot printed it: a
+    /// change at the next one makes the steps open then uncertain
+    /// (`LeftOutWhy::GitChanged`).
+    git_print: Option<shadow::git::GitPrint>,
 }
 
 /// Why a step is uncertain: a path its snapshot could not record, or one an
@@ -365,6 +369,10 @@ struct KeptMissed {
     /// How many calls each empty, partial step stands for (`View::repeats`).
     #[serde(default)]
     repeats: BTreeMap<u32, u32>,
+    /// The last print of what git runs (`State::git_print`): a run taken up
+    /// again still sees a change made while it was away.
+    #[serde(default)]
+    git_print: Option<shadow::git::GitPrint>,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -468,6 +476,8 @@ impl RunTimeline {
         {
             let left_out = Arc::new(taken.left_out);
             let mut state = timeline.lock_state();
+            // The print every later step is compared with.
+            state.git_print = taken.git_print;
             state.left_out = Arc::clone(&left_out);
             let mut view = timeline.lock_view();
             view.left_out = Arc::clone(&left_out);
@@ -480,6 +490,9 @@ impl RunTimeline {
     /// A run that already has steps (a resumed run, or one read back from
     /// the database to rewind it).
     pub fn with_steps(run_id: &str, store: Store, mut steps: Vec<Step>) -> Result<Self, AppError> {
+        // The person's git folder is the one this run found when it opened,
+        // never the one `.git` names now.
+        let store = store.for_run(run_id);
         steps.sort_by_key(|step| step.n);
         let last = steps.last().ok_or_else(|| {
             AppError::new("code_timeline_empty", "This run has no step to start from.")
@@ -498,6 +511,7 @@ impl RunTimeline {
             fresh_pending: BTreeMap::new(),
             fresh_windows: BTreeMap::new(),
             caught_up: BTreeMap::new(),
+            git_print: None,
         };
         let mut view = View {
             steps,
@@ -513,6 +527,7 @@ impl RunTimeline {
             state.missed = kept.missed;
             state.fresh_pending = kept.fresh_pending;
             state.caught_up = kept.caught_up;
+            state.git_print = kept.git_print;
             view.repeats = kept.repeats;
         }
         // A rewind of this run that stopped is settled now, before any
@@ -701,6 +716,7 @@ impl RunTimeline {
             && state.caught_up.is_empty()
             && state.fresh_pending.is_empty()
             && repeats.is_empty()
+            && state.git_print.is_none()
         {
             Vec::new()
         } else {
@@ -709,6 +725,7 @@ impl RunTimeline {
                 fresh_pending: state.fresh_pending.clone(),
                 caught_up: state.caught_up.clone(),
                 repeats,
+                git_print: state.git_print.clone(),
             })
             .unwrap_or_default()
         };
@@ -850,7 +867,9 @@ impl RunTimeline {
             // the step is partial, and says what. What it saw is still the
             // call's, and a rewind puts it back. Only a doubt about WHO
             // wrote what was seen makes it uncertain: git saying something
-            // nothing named explains (`Complained`).
+            // nothing named explains (`Complained`). A change to what git
+            // runs (`GitChanged`) is uncertain too, for itself: the person
+            // must look at it before their next `git`.
             let doubted = fresh
                 .iter()
                 .any(|reason| reason.why == LeftOutWhy::Complained);
@@ -860,7 +879,8 @@ impl RunTimeline {
             let fresh: Vec<Uncertainty> = fresh
                 .into_iter()
                 .map(|mut reason| {
-                    reason.partial = reason.why != LeftOutWhy::Complained;
+                    reason.partial =
+                        !matches!(reason.why, LeftOutWhy::Complained | LeftOutWhy::GitChanged);
                     reason
                 })
                 .collect();
@@ -986,31 +1006,38 @@ impl RunTimeline {
         // as usual, never to the rewind.
         let mut changes = changes;
         if let Some(pending) = state.rewind_pending.take() {
-            let proven: Vec<String> = match journal::load(&pending.path) {
-                Some(written) => {
-                    let names: Vec<String> = written
-                        .entries
-                        .iter()
-                        .map(|entry| entry.name.clone())
-                        .filter(|name| changes.contains_key(name))
-                        .collect();
-                    let now = self.store.entries(to, &names)?;
-                    written
-                        .entries
-                        .iter()
-                        .filter(|entry| changes.contains_key(&entry.name))
-                        .filter(|entry| {
-                            now.get(&entry.name).map(|now| now.sha.clone()) == entry.after
-                        })
-                        .map(|entry| entry.name.clone())
-                        .collect()
-                }
-                None => Vec::new(),
-            };
+            // Each proven name with its entry in `to` (`None`: removed).
+            let proven: BTreeMap<String, Option<shadow::TreeEntry>> =
+                match journal::load(&pending.path) {
+                    Some(written) => {
+                        let names: Vec<String> = written
+                            .entries
+                            .iter()
+                            .map(|entry| entry.name.clone())
+                            .filter(|name| changes.contains_key(name))
+                            .collect();
+                        let now = self.store.entries(to, &names)?;
+                        written
+                            .entries
+                            .iter()
+                            .filter(|entry| changes.contains_key(&entry.name))
+                            .filter(|entry| {
+                                now.get(&entry.name).map(|now| now.sha.clone()) == entry.after
+                            })
+                            .map(|entry| (entry.name.clone(), now.get(&entry.name).cloned()))
+                            .collect()
+                    }
+                    None => BTreeMap::new(),
+                };
             if !proven.is_empty() {
-                for name in &proven {
+                for name in proven.keys() {
                     changes.remove(name);
                 }
+                // The rewind's step holds the tree before it and ONLY what
+                // its journal proves: its diff never shows the person's
+                // edit, and a rewind to it never puts that edit back. The
+                // steps after it start from this tree.
+                let rewound = self.store.tree_with_many(&state.last_tree, &proven)?;
                 self.record(
                     state,
                     Step {
@@ -1020,9 +1047,9 @@ impl RunTimeline {
                         tool_name: None,
                         args_digest: None,
                         strategy: None,
-                        tree: to.to_string(),
+                        tree: rewound.clone(),
                         before_tree: Some(state.last_tree.clone()),
-                        files: proven,
+                        files: proven.into_keys().collect(),
                         uncertain: Vec::new(),
                         rewound_to: Some(pending.to),
                         cost_usd: None,
@@ -1030,6 +1057,7 @@ impl RunTimeline {
                     },
                     None,
                 );
+                state.last_tree = rewound;
             }
             journal::finish(&self.store, &pending.path, &pending.id);
             if changes.is_empty() {
@@ -1136,7 +1164,7 @@ impl RunTimeline {
         // A snapshot git could not take never stops the recording: it is a
         // step that says so (`Complained` on the folder), the tree left as
         // it was, uncertain like any fresh miss.
-        let (taken, shared) = match self.store.snapshot_frozen(&frozen) {
+        let (mut taken, shared) = match self.store.snapshot_frozen(&frozen) {
             Ok(taken) => (taken, true),
             Err(error) if strict => return Err(error),
             Err(error) => {
@@ -1149,6 +1177,7 @@ impl RunTimeline {
                             why: LeftOutWhy::Failed,
                         }],
                         unnested: Vec::new(),
+                        git_print: None,
                     },
                     false,
                 )
@@ -1173,7 +1202,10 @@ impl RunTimeline {
         let mut missed: BTreeMap<String, LeftOutWhy> = taken
             .left_out
             .iter()
-            .filter(|left| left.why.unrecorded() || left.why == LeftOutWhy::InsideGit)
+            .filter(|left| {
+                left.why.unrecorded()
+                    || matches!(left.why, LeftOutWhy::InsideGit | LeftOutWhy::GitMoved)
+            })
             .map(|left| (left.path.clone(), left.why))
             .collect();
         for repository in self.store.nested() {
@@ -1190,8 +1222,18 @@ impl RunTimeline {
             .filter(|path| !state.missed.contains_key(*path))
             .cloned()
             .collect();
-        if !state.fresh.is_empty() {
-            let reasons: Vec<Uncertainty> = taken
+        // What git runs or reads as rules, changed since the last print: a
+        // fact of this moment, never one that persists (the next print is
+        // compared with this one).
+        let git_changed: Vec<String> = match (&state.git_print, &taken.git_print) {
+            (Some(before), Some(now)) => shadow::git::changed(before, now),
+            _ => Vec::new(),
+        };
+        if let Some(print) = taken.git_print.take() {
+            state.git_print = Some(print);
+        }
+        if !state.fresh.is_empty() || !git_changed.is_empty() {
+            let mut reasons: Vec<Uncertainty> = taken
                 .left_out
                 .iter()
                 .filter(|left| state.fresh.contains(&left.path))
@@ -1203,6 +1245,13 @@ impl RunTimeline {
                     more: 0,
                 })
                 .collect();
+            reasons.extend(git_changed.into_iter().map(|path| Uncertainty {
+                path,
+                why: LeftOutWhy::GitChanged,
+                caught_up: false,
+                partial: false,
+                more: 0,
+            }));
             for reason in &reasons {
                 state.fresh_pending.insert(reason.path.clone(), reason.why);
             }
@@ -1224,7 +1273,10 @@ impl RunTimeline {
         }
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
             if !state.missed.contains_key(&path)
-                && !matches!(why, LeftOutWhy::InsideGit | LeftOutWhy::Nested)
+                && !matches!(
+                    why,
+                    LeftOutWhy::InsideGit | LeftOutWhy::Nested | LeftOutWhy::GitMoved
+                )
             {
                 state.caught_up.insert(path, (why, 0));
             }
@@ -1646,6 +1698,12 @@ impl RunTimeline {
     }
 }
 
+/// Sets aside the journals of `store`'s folder that cannot be read, for a
+/// run not followed by this process (the caller holds the folder's lock).
+pub fn set_aside_journals(store: &Store) -> Result<Vec<PathBuf>, AppError> {
+    journal::set_aside_unreadable(store)
+}
+
 /// The store root under a data folder.
 #[must_use]
 pub fn store_root(data_dir: &Path) -> PathBuf {
@@ -1672,3 +1730,6 @@ mod resume_tests;
 
 #[cfg(test)]
 mod identity_tests;
+
+#[cfg(test)]
+mod git_identity_tests;

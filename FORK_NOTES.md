@@ -3496,6 +3496,42 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Vingt-septième passe (2026-11-03, audit 26)
+
+Règle : l'identité du dossier git de la personne est relevée une fois, à
+l'ouverture du run, jamais relue par le chemin `.git`.
+
+- **G1** : `(dev, ino)` du `.git` et du dossier git relevés à
+  l'ouverture du store et gardés avec les règles gelées du run (ligne `g`,
+  `Store::for_run`, `timeline/shadow_git.rs`). La marche les reconnaît où
+  qu'ils soient (`Survey::own_git`), ne les enregistre jamais et ne descend
+  pas dedans. Hors de sa place, le dossier est nommé `GitMoved`. Tout autre
+  `.git` est nommé `InsideGit`. Le rewind refuse (`code_timeline_git_moved`)
+  et toute écriture passe par `Root::fenced` (`Refusal::RepositoryGit`).
+- **C2** : l'arbre de l'étape `Rewind` après une interruption est l'arbre
+  précédent plus les seules entrées prouvées (`Store::tree_with_many`).
+- **G2** : une empreinte `lstat` de `hooks/`, `info/`, `config`,
+  `config.worktree` et `commondir` (dossier git, dossier commun, dépôts
+  imbriqués) est prise à chaque instantané. Un changement rend l'étape
+  incertaine et la raison `GitChanged` nomme le chemin. Un dossier git qui
+  apparaît (un dépôt imbriqué découvert) n'est nommé qu'une fois, par
+  lui-même.
+- **JU** : le message du journal illisible donne son chemin et dit quoi
+  faire (`tr!`, 6 langues). L'action `subrosa-code timeline
+  set-aside-journal` et la commande Tauri desktop-only
+  `code_timeline_set_aside_journal` déplacent le journal dans
+  `rewinds/set-aside/`.
+- Les tests de `confined.rs` passent dans `confined/tests.rs`, pour rester
+  sous le plafond de 2 000 lignes.
+- Fichiers upstream touchés :
+  - `src/locales/*.json` : 5 phrases ;
+  - `src/locales/backend-messages.json` ;
+  - `src-tauri/src/lib.rs` : une commande desktop ;
+  - `src-tauri/tests/shared_commands.rs` : un commentaire.
+- Fichiers du fork touchés : `council/evidence.rs` (deux raisons),
+  `CodeReviewPanel.tsx` et `code-mode.ts` (deux libellés).
+- Mesure : empreinte de 22 entrées (worktree lié : dossier git et dossier commun) en 0,18 ms.
+
 ### Vingt-sixième passe (2026-11-03, audit 25)
 
 Règle : décider sur l'identité ou sur le fait enregistré, jamais sur la

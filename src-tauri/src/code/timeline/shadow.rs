@@ -176,6 +176,10 @@ pub struct Store {
     /// An index of its own instead of the store's (a council's capture,
     /// `Store::with_index`).
     index: Option<PathBuf>,
+    /// The person's git folder by device and inode, read when the store was
+    /// opened, or the one a run kept (`Store::for_run`): never read again
+    /// through `.git` (`git::GitIdentity`).
+    git: Option<git::GitIdentity>,
 }
 
 /// What one snapshot gives every git it runs, on the thread that takes it
@@ -255,6 +259,9 @@ pub(crate) mod checked;
 
 #[path = "shadow_walked.rs"]
 mod walked;
+
+#[path = "shadow_git.rs"]
+pub(crate) mod git;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
 pub use walked::Kept;
 #[cfg(test)]
@@ -437,12 +444,16 @@ impl Store {
         let id = sha_hex(folder.to_string_lossy().as_bytes());
         let dir = root.join(&id[..32]);
         let git_dir = dir.join("git");
+        let repo = find_repo(folder);
         let store = Self {
             lock: lock_for(&git_dir),
             dir,
             git_dir,
             folder: folder.to_path_buf(),
-            repo: find_repo(folder),
+            git: repo
+                .as_ref()
+                .and_then(|repo| git::identity_of(folder, repo)),
+            repo,
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
             seed_ceiling: SEED_CEILING,
@@ -470,12 +481,16 @@ impl Store {
         if !git_dir.join("HEAD").exists() {
             return Err(failed("no store there"));
         }
+        let repo = folder.is_dir().then(|| find_repo(folder)).flatten();
         Ok(Self {
             lock: lock_for(&git_dir),
             dir: dir.to_path_buf(),
             git_dir,
             folder: folder.to_path_buf(),
-            repo: folder.is_dir().then(|| find_repo(folder)).flatten(),
+            git: repo
+                .as_ref()
+                .and_then(|repo| git::identity_of(folder, repo)),
+            repo,
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
             seed_ceiling: SEED_CEILING,
@@ -796,6 +811,7 @@ impl Store {
                     tree: String::from_utf8_lossy(&tree).trim().to_string(),
                     left_out: Vec::new(),
                     unnested: Vec::new(),
+                    git_print: None,
                 });
             }
             Some(checked::SnapshotFault::Slow) => {
@@ -916,13 +932,16 @@ impl Store {
             return Err(failed("git wrote no tree"));
         }
         // What git never records: a `.git` entry that is no repository the
-        // app knows (`d/.git/hook` in a plain folder), named.
+        // app knows (`d/.git/hook` in a plain folder), named; and the
+        // person's git folder where it is not at its place (`git_moved`).
         left_out.extend(self.git_entries_left_out(&survey, &nested));
+        left_out.extend(self.git_moved(&survey, &nested));
         let unnested = nested_before.difference(&nested).cloned().collect();
         Ok(frozen::Taken {
             tree,
             left_out,
             unnested,
+            git_print: Some(self.git_print(&nested)),
         })
     }
 
@@ -1300,6 +1319,16 @@ impl Store {
         }
     }
 
+    /// `tree` with each name of `changes` set to its entry, or removed.
+    pub fn tree_with_many(
+        &self,
+        tree: &str,
+        changes: &BTreeMap<String, Option<TreeEntry>>,
+    ) -> Result<String, AppError> {
+        let _guard = self.guard();
+        self.tree_with_entries(tree, changes)
+    }
+
     /// `tree` with `name` set to `entry`, or removed.
     pub fn tree_with(
         &self,
@@ -1340,7 +1369,7 @@ impl Store {
     /// the folder, never inside `.git`.
     pub fn restore(&self, tree: &str, names: &[String]) -> Result<Restored, AppError> {
         let entries = self.entries(tree, names)?;
-        let root = crate::code::confined::Root::open(&self.folder).map_err(failed)?;
+        let root = self.fenced_root().map_err(failed)?;
         let nested: BTreeSet<String> = self.nested().into_iter().collect();
         let mut done = Restored::default();
         for name in names {

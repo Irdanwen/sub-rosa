@@ -44,7 +44,9 @@ fn platform_specific(name: &str) -> bool {
         "code_review::",
         // The step timeline of a code run: a shadow git store and a runtime
         // only the desktop runs (ADR-0124), `code_timeline_restore_kept`
-        // (putting back what a rewind kept aside) included.
+        // (putting back what a rewind kept aside) and
+        // `code_timeline_set_aside_journal` (a stopped rewind's record that
+        // cannot be read, set aside) included.
         "code::commands::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",

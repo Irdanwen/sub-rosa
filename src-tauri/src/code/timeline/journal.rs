@@ -265,3 +265,55 @@ pub(crate) fn pending_for(store: &Store, run: &str) -> Option<Pending> {
     }
     pending
 }
+
+/// Where the journals the person set aside go (never read again).
+const SET_ASIDE: &str = "set-aside";
+
+/// Why a rewind is refused while a journal of this folder cannot be read:
+/// which file, and what the person can do (keep or delete what it set
+/// aside, then set the record aside, [`set_aside_unreadable`]).
+pub(crate) fn unreadable_refusal(unreadable: &[PathBuf]) -> AppError {
+    let journal = unreadable
+        .first()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut refused = AppError::new(
+        "code_timeline_journal_unreadable",
+        crate::tr!(
+            "A rewind of this folder stopped and its record cannot be read ({journal}), so nothing was put back. Files it set aside may stand in the folder as .<name>.subrosa-<letters>: keep or delete them, then set the record aside (subrosa-code timeline set-aside-journal) and rewind again.",
+            journal = journal
+        ),
+    );
+    refused.details = Some(serde_json::json!({
+        "journals": unreadable
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        "action": "set_aside_journal",
+    }));
+    refused
+}
+
+/// The person's decision on journals that cannot be read: each moves to
+/// `rewinds/set-aside/` in the store (kept, never read again). The files
+/// they set aside are then ordinary files of the folder: the next snapshot
+/// records them, so a rewind can take them away and put them back. Returns
+/// the journals moved, where they now are.
+pub(crate) fn set_aside_unreadable(store: &Store) -> Result<Vec<PathBuf>, AppError> {
+    let (_, unreadable) = unfinished(store);
+    if unreadable.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = store.dir().join(DIR).join(SET_ASIDE);
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let mut moved = Vec::new();
+    for path in unreadable {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let to = dir.join(name);
+        std::fs::rename(&path, &to).map_err(failed)?;
+        moved.push(to);
+    }
+    Ok(moved)
+}

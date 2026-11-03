@@ -399,7 +399,8 @@ pub async fn code_timeline_restore_kept(
         let (name, saved) = blocking(move || live.restore_kept(&id)).await?;
         return Ok(serde_json::json!({ "restored": name, "keptFromName": saved }));
     }
-    let store = open_store(&app, &validated.path).await?;
+    let run_id = run.id.clone();
+    let store = open_store(&app, &validated.path).await?.for_run(&run_id);
     let (name, saved) = blocking(move || {
         // Followed by this process: its lock is held already. By another:
         // refused once the patience runs out, never written behind it.
@@ -414,6 +415,47 @@ pub async fn code_timeline_restore_kept(
     })
     .await?;
     Ok(serde_json::json!({ "restored": name, "keptFromName": saved }))
+}
+
+/// Sets aside the records of stopped rewinds of the run's folder that
+/// cannot be read, once the person kept or deleted what they set aside: the
+/// folder's rewind works again, and those files are recorded as ordinary
+/// files at the next snapshot. Desktop only; its surface comes with the
+/// timeline panel (lot C2.3), like `code_timeline_restore_kept`.
+#[tauri::command]
+pub async fn code_timeline_set_aside_journal(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let moved = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.set_aside_journals()).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?;
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let moved = timeline::set_aside_journals(&store);
+            drop(held);
+            moved
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "setAside": moved
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    }))
 }
 
 /// Returns the run's folder to a step (its files as that step left them,

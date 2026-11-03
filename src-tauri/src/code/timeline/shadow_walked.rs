@@ -595,7 +595,7 @@ impl Store {
     /// first when the store does not have it, then settled. Returns the
     /// name, and the id of what was kept from the name, if anything.
     pub fn restore_kept(&self, id: &str) -> Result<(String, Option<String>), AppError> {
-        use crate::code::confined::{Mode, New, Old, Root, Verdict};
+        use crate::code::confined::{Mode, New, Old, Verdict};
         let kept = self
             .kept()?
             .into_iter()
@@ -618,7 +618,7 @@ impl Store {
                 mode: Mode::Executable(kept.entry.mode == "100755"),
             }
         };
-        let root = Root::open(&self.folder).map_err(failed)?;
+        let root = self.fenced_root().map_err(failed)?;
         // The rewind's own checks: a plain name inside the folder, outside
         // every nested repository.
         let nested: BTreeSet<String> = self.nested().into_iter().collect();

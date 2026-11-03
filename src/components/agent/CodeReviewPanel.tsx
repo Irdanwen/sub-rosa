@@ -54,6 +54,14 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t(
         "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
       );
+    case "git_moved":
+      return t(
+        "(your repository's git folder was moved or replaced: it is never compared, and nothing is put back until it is back where it was)",
+      );
+    case "git_changed":
+      return t(
+        "(something git runs or reads as rules changed here: look at it before your next git command)",
+      );
     default:
       return t("(ignored since the start, over 10 MB)");
   }

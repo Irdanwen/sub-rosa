@@ -78,6 +78,8 @@ export type CodeReviewLeftOut = {
     | "complained"
     | "nested"
     | "inside_git"
+    | "git_moved"
+    | "git_changed"
     | "failed"
     | "more"
     | "set_aside";

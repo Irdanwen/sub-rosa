@@ -374,6 +374,20 @@ impl RunTimeline {
         self.store.restore_kept(id)
     }
 
+    /// Sets aside the journals of this folder that cannot be read (the
+    /// person decided: [`journal::set_aside_unreadable`]), under the run's
+    /// state so no snapshot runs meanwhile, and refused while a call is
+    /// open. The next snapshot records what they set aside as ordinary
+    /// files.
+    pub fn set_aside_journals(&self) -> Result<Vec<std::path::PathBuf>, AppError> {
+        let mut state = self.lock_state();
+        self.expire_locked(&mut state)?;
+        if let Some(refusal) = self.rewind_refusal() {
+            return Err(refusal);
+        }
+        journal::set_aside_unreadable(&self.store)
+    }
+
     /// Returns the folder to step `to`: every file that differs from that
     /// step's tree is put back (written, or removed when the step did not
     /// have it), except the files changed after it by hand, which keep the
@@ -407,6 +421,12 @@ impl RunTimeline {
         if tree != state.last_tree {
             self.record_between(&mut state, &tree)?;
         }
+        // The person's git folder away from its place (moved, or replaced
+        // by another): nothing is put back until it is back. Known by the
+        // identity the run took when it opened, never by the name `.git`.
+        if let Some(refused) = git_moved_refusal(&state.left_out) {
+            return Err(refused);
+        }
         // Maintenance never unpins a run while it is being rewound.
         let _rewinding = lock::begin_rewind(&self.run_id);
         let steps = self.lock_view().steps.clone();
@@ -427,19 +447,10 @@ impl RunTimeline {
         // journal's place is in the error's details).
         let unreadable = journal::sides(&self.store).unreadable;
         if !unreadable.is_empty() {
-            let mut refused = AppError::new(
-                "code_timeline_journal_unreadable",
-                "A rewind of this folder stopped and its record cannot be read, so nothing was put back.",
-            );
-            refused.details = Some(serde_json::json!({
-                "journals": unreadable
-                    .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>(),
-            }));
-            return Err(refused);
+            return Err(journal::unreadable_refusal(&unreadable));
         }
-        let root = Root::open(self.store.folder()).map_err(super::shadow::failed)?;
+        // Never through the person's git folder, wherever it stands now.
+        let root = self.store.fenced_root().map_err(super::shadow::failed)?;
         // Second rule's ground: a volume that cannot exchange two names in
         // one step (exFAT, FAT, SMB, some NFS) refuses the whole rewind,
         // before anything is written. Without descriptors (Windows) the
@@ -644,6 +655,31 @@ impl RunTimeline {
     }
 }
 
+/// Why a rewind is refused while the person's git folder is away from its
+/// place: where it stands now, when the walk met it (`GitMoved`).
+fn git_moved_refusal(left_out: &[LeftOut]) -> Option<AppError> {
+    let moved: Vec<&str> = left_out
+        .iter()
+        .filter(|left| left.why == LeftOutWhy::GitMoved)
+        .map(|left| left.path.as_str())
+        .collect();
+    if moved.is_empty() {
+        return None;
+    }
+    let message = match moved.iter().find(|path| **path != ".git") {
+        Some(place) => crate::tr!(
+            "Your repository's git folder was moved to {place}, so nothing was put back. Move it back where it was, then rewind again.",
+            place = place
+        ),
+        None => crate::tr!(
+            "Your repository's git folder is no longer where it was, so nothing was put back. Put it back, then rewind again."
+        ),
+    };
+    let mut refused = AppError::new("code_timeline_git_moved", message);
+    refused.details = Some(serde_json::json!({ "moved": moved }));
+    Some(refused)
+}
+
 /// Names a refused write with its reason.
 fn refuse(report: &mut RewindReport, name: &str, refusal: &Refusal) {
     report.refused.push(name.to_string());
@@ -651,6 +687,7 @@ fn refuse(report: &mut RewindReport, name: &str, refusal: &Refusal) {
         Refusal::FolderInTheWay => "folder_in_the_way",
         Refusal::LinkOnTheWay => "link_on_the_way",
         Refusal::NotInside => "not_inside",
+        Refusal::RepositoryGit => "repository_git",
         Refusal::Io(_) => "io",
     };
     report

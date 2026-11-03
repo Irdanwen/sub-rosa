@@ -18,6 +18,7 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code timeline kept <run_id> [--data-dir <folder>]
        subrosa-code timeline restore-kept <run_id> --kept <id>
                            [--data-dir <folder>]
+       subrosa-code timeline set-aside-journal <run_id> [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
@@ -26,7 +27,10 @@ changed by hand since, and the files a background process or an uncertain
 call changed since (unless --include-uncertain). `timeline kept` lists the
 versions a rewind kept aside in the store (a version it found where it
 wrote, that nothing else holds); `timeline restore-kept` puts one back at
-its name, keeping aside what stands there first.
+its name, keeping aside what stands there first. `timeline
+set-aside-journal` sets aside the record of a stopped rewind that cannot be
+read, after you kept or deleted the files it set aside: the folder's rewind
+works again, and those files are recorded as ordinary files.
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -55,6 +59,7 @@ pub enum Invocation {
     Rewind(TimelineArgs),
     Kept(TimelineArgs),
     RestoreKept(TimelineArgs),
+    SetAsideJournal(TimelineArgs),
     Help,
     Version,
 }
@@ -214,8 +219,12 @@ where
                 Some("restore-kept") => {
                     parse_timeline(args, "restore-kept").map(Invocation::RestoreKept)
                 }
+                Some("set-aside-journal") => {
+                    parse_timeline(args, "set-aside-journal").map(Invocation::SetAsideJournal)
+                }
                 _ => Err(
-                    "`timeline` takes `kept` or `restore-kept`. Try `subrosa-code --help`.".into(),
+                    "`timeline` takes `kept`, `restore-kept` or `set-aside-journal`. Try `subrosa-code --help`."
+                        .into(),
                 ),
             }
         }

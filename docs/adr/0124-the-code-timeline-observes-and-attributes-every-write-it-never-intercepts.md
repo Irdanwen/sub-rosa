@@ -2106,3 +2106,83 @@ decision taken on what a name looks like. Each is now taken on what a thing
   (K1, K2).** What stands at the name is kept aside with its execute bit
   (`100755`). The live command goes through the run's state: it is refused
   while a call is open, and refused inside a nested repository.
+
+## Addendum 2026-11-03: the person's git folder is an identity taken once, and what git runs is watched
+
+The audit of the addendum "decide on an identity or a recorded fact" rated
+it 7/10, and kept the P1 gate shut for one defect: the identity of the
+person's `.git` was read again **through the path `.git`** at every
+snapshot. The comparison was circular. An agent that ran
+`mv .git .git-real && mkdir .git` made its own folder "the repository":
+its content was neither recorded nor named, the step was sure, and a
+rewind took 27 files out of the moved repository.
+
+- **The identity is taken once (G1).** The device and inode of the
+  repository's `.git` entry, and of the git folder it is or leads to, are
+  read when the store is opened for a run, and kept with the run's frozen
+  rules (`g` line of the frozen record). A run taken up again, or rewound
+  by another process, takes them from there (`Store::for_run`), never from
+  the path.
+- **It is known wherever it stands.** The walk compares the inode `readdir`
+  gives, and checks it with `fstatat`. An entry git takes for `.git` is
+  always checked, and a folder is checked again on the descriptor it opens.
+  The person's folder, under any name, is never recorded and never gone
+  into (`Survey::own_git`). When it is not at its place, it is named
+  `GitMoved` where it stands, or at `.git` when the walk did not meet it
+  (replaced by a copy, moved out of sight). The step is partial for as long
+  as it lasts.
+- **Any other `.git` is `InsideGit`.** On unix, no entry is exempt by its
+  name any more. A `.git` the agent made, or a copy of the real one (another
+  inode), is named, and the step is partial.
+- **A rewind refuses, and never writes through it.** While the person's
+  folder is away from its place, the rewind is refused
+  (`code_timeline_git_moved`), naming where it is and asking the person to
+  move it back. Every write of a rewind, of `restore-kept` and of the
+  review's revert goes through a root fenced by that identity
+  (`Root::fenced`). A folder on the way, or the entry itself, that is the
+  person's git folder is refused (`Refusal::RepositoryGit`), checked on the
+  descriptor opened, so a move between the check and the write is refused
+  too.
+- **A stopped rewind's step holds only what it proves (C2).** Its tree is
+  the tree before it plus the entries its journal proves
+  (`Store::tree_with_many`). The steps after it start from that tree. Their
+  diffs no longer show the person's edit in the rewind's step, and a rewind
+  **to** that step no longer brings the person's later edit back.
+- **What git runs is printed at every snapshot (G2).** The print covers:
+  - `hooks/`, `info/`, `config`, `config.worktree` and `commondir`;
+  - in the git folder, in its common folder, and in each known nested
+    repository's `.git`.
+
+  For each entry it records the kind, size, inode, change time and modified
+  time, from `lstat` alone; the change time is set only by the kernel.
+  - **A change** makes the steps open at that snapshot uncertain, not
+    partial, and names the path (`GitChanged`), even when nothing else
+    changed. It is a fact of that moment: the next print is compared with
+    this one. A git folder that appears (a nested repository found since)
+    or goes is named once, by itself, never once per hook it holds.
+  - **The print persists** with the run's missed record, so a run taken up
+    again still sees a change.
+  - **Past 2,000 entries**, the folder is printed as changed at every
+    snapshot, so a hook cannot be hidden behind many files.
+
+  Measured cost on this repository (a linked worktree: its git folder and the common folder, 22 entries): 0.18 ms per print, against a snapshot of tens of milliseconds.
+- **A journal that cannot be read says what to do (JU).** The refusal names
+  the journal's path and tells the person how to recover. They keep or
+  delete the files it set aside, which are named
+  `.<name>.subrosa-<letters>`, then set the record aside. The sentence goes
+  through `tr!` in six languages.
+
+  Setting the record aside moves it to `rewinds/set-aside/` in the store,
+  kept but never read again. The files it set aside then become ordinary
+  files of the folder, which the next snapshot records. It is available as
+  `subrosa-code timeline set-aside-journal <run>` and as the desktop-only
+  command `code_timeline_set_aside_journal`, which has no surface until the
+  timeline panel (lot C2.3).
+
+Limits:
+- Without descriptors (Windows), the identity is not read, and the `.git`
+  at the top of the repository stays exempt by its name, as before.
+- The fence protects the person's git folder by its identity, not a copy of
+  it.
+- A person who replaces their own `.git` during a run sees every later step
+  partial, and the rewind refused, until they start a new run.

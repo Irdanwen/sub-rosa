@@ -345,7 +345,9 @@ async fn store_of(args: &TimelineArgs, data_dir: &Path) -> Result<Store, String>
         .map_err(|error| error.message)?
         .path;
     let root = timeline::store_root(data_dir);
-    blocking(move || Store::open(&root, &folder))
+    // The person's git folder as the run found it when it opened.
+    let run_id = run.id.clone();
+    blocking(move || Store::open(&root, &folder).map(|store| store.for_run(&run_id)))
         .await
         .map_err(|error| error.message)
 }
@@ -387,6 +389,35 @@ pub(super) async fn restore_kept(args: &TimelineArgs, data_dir: &Path) -> Result
     let _ = serde_json::to_writer(
         &mut out,
         &serde_json::json!({ "restored": name, "keptFromName": saved }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
+/// `subrosa-code timeline set-aside-journal <run_id>`: the records of
+/// stopped rewinds of the run's folder that cannot be read go aside in the
+/// store, so its rewind works again. Under the data folder's run lock and
+/// the folder's lock, like `restore-kept`.
+pub(super) async fn set_aside_journal(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let moved = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let moved = timeline::set_aside_journals(&store);
+        drop(held);
+        moved
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "setAside": moved
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        }),
     );
     let _ = out.write_all(b"\n");
     Ok(())

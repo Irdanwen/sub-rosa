@@ -96,6 +96,14 @@ pub enum LeftOutWhy {
     /// A `.git` entry (any case) that is no repository the app knows: git
     /// records nothing under it, so it is named, never read.
     InsideGit,
+    /// The person's git folder, moved or replaced: where it stands now
+    /// (under any name), or `.git` when it is not at its place. Never
+    /// recorded, and a rewind refuses until it is back.
+    GitMoved,
+    /// What git runs or reads as rules (a hook, `config`, `info/`) changed
+    /// in this step: never recorded, the step is uncertain and names it.
+    /// Only ever a reason, never left out.
+    GitChanged,
     /// The snapshot could not be taken at all: nothing of the folder was
     /// seen (never confused with `Complained`, a snapshot taken with
     /// something skipped). A rewind refuses while it is so.
@@ -140,6 +148,9 @@ pub struct Taken {
     /// Folders that were nested repositories at the last snapshot and are
     /// no longer (their `.git` went): their files are recorded late.
     pub unnested: Vec<String>,
+    /// What git runs or reads as rules, printed (`Store::git_print`);
+    /// `None` when the snapshot was not taken.
+    pub git_print: Option<super::git::GitPrint>,
 }
 
 /// What a capture leaves out, frozen: files, and the folders left out whole
@@ -148,6 +159,9 @@ pub struct Taken {
 pub struct Frozen {
     pub files: BTreeSet<String>,
     pub whole: BTreeSet<String>,
+    /// The person's git folder, by device and inode, as the run found it
+    /// when it opened (`Store::for_run`).
+    pub git: Option<super::git::GitIdentity>,
 }
 
 impl Frozen {
@@ -198,7 +212,10 @@ impl Store {
     /// a folder with more files than can be listed, stay whole (`whole`),
     /// and the evidence says so.
     pub fn freeze(&self, key: &str) -> Result<Frozen, AppError> {
-        let mut frozen = Frozen::default();
+        let mut frozen = Frozen {
+            git: self.git,
+            ..Frozen::default()
+        };
         for path in self.ignored_now()? {
             let bare = path.trim_end_matches('/').to_string();
             if !path.ends_with('/') {
@@ -228,6 +245,10 @@ impl Store {
                 text.push(0);
             }
         }
+        if let Some(git) = &frozen.git {
+            text.extend_from_slice(format!("g {}", git.encode()).as_bytes());
+            text.push(0);
+        }
         std::fs::write(dir.join(file_name(key)), text).map_err(failed)?;
         Ok(frozen)
     }
@@ -241,6 +262,10 @@ impl Store {
             let Some((tag, path)) = entry.split_once(' ') else {
                 continue;
             };
+            if tag == "g" {
+                frozen.git = super::git::GitIdentity::decode(path);
+                continue;
+            }
             if relative_name(Path::new(path)).is_none() {
                 continue;
             }

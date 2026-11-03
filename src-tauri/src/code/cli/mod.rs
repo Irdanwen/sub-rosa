@@ -54,6 +54,11 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                 Box::pin(timeline::restore_kept(args, dir))
             })
         }
+        Ok(args::Invocation::SetAsideJournal(timeline_args)) => {
+            run_timeline(&timeline_args, |args, dir| {
+                Box::pin(timeline::set_aside_journal(args, dir))
+            })
+        }
         Ok(args::Invocation::Run(run_args)) => {
             // Before the async runtime starts any thread (see `take_env_key`).
             let env_key = run::take_env_key();
