@@ -844,7 +844,12 @@ impl Store {
             }
         }
         rebuilt_tracked.extend(self.followed_rebuilt());
-        let survey = self.survey(&nested, frozen, &rebuilt_tracked, deadline);
+        // A stopped rewind of this folder, whatever run it was, is settled
+        // first: its temporaries back at their name or kept; and the walk
+        // leaves out only the temporaries a journal lists.
+        let kept_aside = super::journal::settle(self);
+        let sides = super::journal::sides(self);
+        let survey = self.survey(&nested, frozen, &rebuilt_tracked, &sides, deadline);
         if survey.cut {
             return Err(AppError::new(
                 "code_timeline_walk_cut",
@@ -854,6 +859,20 @@ impl Store {
         let walked = self.add_walked(&survey, &indexed, &nested, frozen, limit)?;
         nested.extend(walked.nested);
         let mut left_out = walked.left_out;
+        for name in kept_aside {
+            left_out.push(frozen::LeftOut {
+                path: name,
+                why: frozen::LeftOutWhy::SetAside,
+            });
+        }
+        // A journal that cannot be read is never passed over: the folder is
+        // named, and its rewind refused until the person decides.
+        if !sides.unreadable.is_empty() {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::SetAside,
+            });
+        }
         if walked.said {
             left_out.push(frozen::LeftOut {
                 path: ".".to_string(),

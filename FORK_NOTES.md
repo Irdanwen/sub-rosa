@@ -3496,6 +3496,31 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Vingt-sixième passe (2026-11-03, audit 25)
+
+Règle : décider sur l'identité ou sur le fait enregistré, jamais sur la
+forme d'un nom.
+
+- **A** : seul le vrai `.git` est exempté, reconnu par son (dev, inode)
+  (`is_the_repository_git`). `GIT~1` à la racine est nommé `InsideGit`.
+- **C** : le marqueur n'attribue au `Rewind` que les noms dont le journal
+  prouve le contenu (`after`).
+- **S1** : les temporaires sont reconnus par le journal (`journal::sides`,
+  `survey_with`). Seul un journal illisible fait exclure par la forme ; il
+  refuse alors le rewind (`code_timeline_journal_unreadable`).
+- **D** : le plafond porte sur `MAX_PATH` (1 023 octets mesurés), avec 4 096
+  niveaux de sécurité.
+- **J** : `journal::settle` règle les journaux par dossier, à chaque
+  ouverture et à chaque instantané.
+- **K1** : le bit exécutable est conservé (`Old::Executable`).
+- **K2** : `RunTimeline::restore_kept` refuse un appel ouvert et un dépôt
+  imbriqué.
+- Fichiers upstream touchés : `src/locales/*.json` (2 phrases).
+- Mesures :
+  - marche à 300 niveaux : 0,03 s ;
+  - marche à 1 000 et 2 000 niveaux : 0,08 s (arrêt à la longueur de git, nommé) ;
+  - rewind de 1 000 fichiers : 2,2 s sous charge.
+
 ### Vingt-cinquième passe (2026-11-03, audit 24)
 
 - **Post-condition de l'instantané** : après `update-index`, l'index est

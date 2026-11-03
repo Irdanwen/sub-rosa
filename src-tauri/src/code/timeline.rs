@@ -517,8 +517,8 @@ impl RunTimeline {
         }
         // A rewind of this run that stopped is settled now, before any
         // snapshot: its temporaries never become the person's files.
-        let (pending, kept_aside) = journal::replay(&store, run_id);
-        state.rewind_pending = pending;
+        let kept_aside = journal::settle(&store);
+        state.rewind_pending = journal::pending_for(&store, run_id);
         for name in kept_aside {
             state.fresh_pending.insert(name, LeftOutWhy::SetAside);
         }
@@ -979,31 +979,64 @@ impl RunTimeline {
             state.last_tree = to.to_string();
             return Ok(());
         }
-        // What a stopped rewind wrote is its own step.
+        // What a stopped rewind wrote is its own step: only the names its
+        // journal lists whose content now IS what the rewind put there
+        // (its `after`, or nothing for a removal). Anything else changed
+        // since (the person's edit while the app was closed) is attributed
+        // as usual, never to the rewind.
+        let mut changes = changes;
         if let Some(pending) = state.rewind_pending.take() {
-            self.lock_attributor().forget_seen();
-            let before = std::mem::replace(&mut state.last_tree, to.to_string());
-            self.record(
-                state,
-                Step {
-                    n: 0,
-                    attribution: Attribution::Rewind,
-                    tool_call_id: None,
-                    tool_name: None,
-                    args_digest: None,
-                    strategy: None,
-                    tree: to.to_string(),
-                    before_tree: Some(before),
-                    files: changes.into_keys().collect(),
-                    uncertain: Vec::new(),
-                    rewound_to: Some(pending.to),
-                    cost_usd: None,
-                    at: now(),
-                },
-                None,
-            );
+            let proven: Vec<String> = match journal::load(&pending.path) {
+                Some(written) => {
+                    let names: Vec<String> = written
+                        .entries
+                        .iter()
+                        .map(|entry| entry.name.clone())
+                        .filter(|name| changes.contains_key(name))
+                        .collect();
+                    let now = self.store.entries(to, &names)?;
+                    written
+                        .entries
+                        .iter()
+                        .filter(|entry| changes.contains_key(&entry.name))
+                        .filter(|entry| {
+                            now.get(&entry.name).map(|now| now.sha.clone()) == entry.after
+                        })
+                        .map(|entry| entry.name.clone())
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            if !proven.is_empty() {
+                for name in &proven {
+                    changes.remove(name);
+                }
+                self.record(
+                    state,
+                    Step {
+                        n: 0,
+                        attribution: Attribution::Rewind,
+                        tool_call_id: None,
+                        tool_name: None,
+                        args_digest: None,
+                        strategy: None,
+                        tree: to.to_string(),
+                        before_tree: Some(state.last_tree.clone()),
+                        files: proven,
+                        uncertain: Vec::new(),
+                        rewound_to: Some(pending.to),
+                        cost_usd: None,
+                        at: now(),
+                    },
+                    None,
+                );
+            }
             journal::finish(&self.store, &pending.path, &pending.id);
-            return Ok(());
+            if changes.is_empty() {
+                self.lock_attributor().forget_seen();
+                state.last_tree = to.to_string();
+                return Ok(());
+            }
         }
         let mut groups: BTreeMap<Between, Vec<String>> = BTreeMap::new();
         {
@@ -1636,3 +1669,6 @@ mod rewind_tests;
 
 #[cfg(test)]
 mod resume_tests;
+
+#[cfg(test)]
+mod identity_tests;

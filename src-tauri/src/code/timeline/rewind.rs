@@ -91,7 +91,9 @@ fn is_expected(old: &Old, expected: Option<&TreeEntry>) -> bool {
     match (old, expected) {
         (Old::Missing, None) => true,
         (Old::Link(target), Some(entry)) if entry.mode == "120000" => blob_sha(target) == entry.sha,
-        (Old::File(bytes), Some(entry)) if entry.mode == "100644" || entry.mode == "100755" => {
+        (Old::File(bytes) | Old::Executable(bytes), Some(entry))
+            if entry.mode == "100644" || entry.mode == "100755" =>
+        {
             blob_sha(bytes) == entry.sha
         }
         _ => false,
@@ -135,6 +137,7 @@ impl RunTimeline {
         if !cut(CUT_KEEP) {
             let saved = match old {
                 Old::File(bytes) => self.store.keep_pinned(name, "100644", bytes).map(Some),
+                Old::Executable(bytes) => self.store.keep_pinned(name, "100755", bytes).map(Some),
                 Old::Link(target) => self.store.keep_pinned(name, "120000", target).map(Some),
                 // Nothing stood there: nothing to keep.
                 Old::Missing => Ok(None),
@@ -357,6 +360,20 @@ impl RunTimeline {
         Ok(())
     }
 
+    /// Puts a version kept aside (`id`) back at its name, by the rewind's
+    /// way and under its checks: refused while a call is open (it would
+    /// fall in that call's window), and under the run's state, so no step
+    /// is taken meanwhile. What it writes is the person's doing: the next
+    /// snapshot records it as such.
+    pub fn restore_kept(&self, id: &str) -> Result<(String, Option<String>), AppError> {
+        let mut state = self.lock_state();
+        self.expire_locked(&mut state)?;
+        if let Some(refusal) = self.rewind_refusal() {
+            return Err(refusal);
+        }
+        self.store.restore_kept(id)
+    }
+
     /// Returns the folder to step `to`: every file that differs from that
     /// step's tree is put back (written, or removed when the step did not
     /// have it), except the files changed after it by hand, which keep the
@@ -404,6 +421,23 @@ impl RunTimeline {
                 "code_timeline_step_gone",
                 "This step is no longer kept: the timeline dropped it to stay within its size limit.",
             ));
+        }
+        // A stopped rewind whose journal cannot be read: what it set aside is
+        // not known, so nothing is put back until the person decides (the
+        // journal's place is in the error's details).
+        let unreadable = journal::sides(&self.store).unreadable;
+        if !unreadable.is_empty() {
+            let mut refused = AppError::new(
+                "code_timeline_journal_unreadable",
+                "A rewind of this folder stopped and its record cannot be read, so nothing was put back.",
+            );
+            refused.details = Some(serde_json::json!({
+                "journals": unreadable
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            }));
+            return Err(refused);
         }
         let root = Root::open(self.store.folder()).map_err(super::shadow::failed)?;
         // Second rule's ground: a volume that cannot exchange two names in

@@ -32,6 +32,8 @@ pub enum New<'a> {
 pub enum Old {
     Missing,
     File(Vec<u8>),
+    /// A file with an execute bit set: kept as git keeps it (`100755`).
+    Executable(Vec<u8>),
     Link(Vec<u8>),
     Folder,
     /// A fifo, a device, a socket: never read, never removed.
@@ -44,7 +46,19 @@ impl Old {
     /// Whether it may be removed once judged (its content was read whole).
     #[must_use]
     pub fn can_go(&self) -> bool {
-        matches!(self, Self::Missing | Self::File(_) | Self::Link(_))
+        matches!(
+            self,
+            Self::Missing | Self::File(_) | Self::Executable(_) | Self::Link(_)
+        )
+    }
+
+    /// The bytes of a file, whatever its mode.
+    #[must_use]
+    pub fn file_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::File(bytes) | Self::Executable(bytes) => Some(bytes),
+            _ => None,
+        }
     }
 }
 
@@ -66,6 +80,7 @@ mod unix_replace {
     use super::super::unix::{
         cstring, file_mode_at, kind_at, last_error, rename_at, unlink_at, Root, Walked,
     };
+    use super::super::Mode;
     use super::super::{temporary_name, Kind, Refusal};
     use super::{New, Old, Replaced, Verdict};
 
@@ -212,6 +227,11 @@ mod unix_replace {
                 }
                 // SAFETY: fd is a fresh descriptor nobody else owns.
                 let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                let executable = {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    file.metadata()
+                        .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+                };
                 let mut bytes = Vec::new();
                 if file
                     .take(max.saturating_add(1))
@@ -223,7 +243,11 @@ mod unix_replace {
                 if bytes.len() as u64 > max {
                     return Old::TooLarge;
                 }
-                Old::File(bytes)
+                if executable {
+                    Old::Executable(bytes)
+                } else {
+                    Old::File(bytes)
+                }
             }
             _ => Old::Other,
         }
@@ -398,6 +422,10 @@ mod unix_replace {
         ) -> Result<Replaced, Refusal> {
             let removing = matches!(new, New::Missing);
             let ours = match new {
+                New::File {
+                    bytes,
+                    mode: Mode::Executable(true),
+                } => Old::Executable(bytes.to_vec()),
                 New::File { bytes, .. } => Old::File(bytes.to_vec()),
                 New::Link(target) => Old::Link(target.to_vec()),
                 New::Missing => Old::Missing,

@@ -179,11 +179,12 @@ pub struct Survey {
     pub files: Vec<String>,
     /// Folders `skip` named: never gone into.
     pub skipped: Vec<String>,
-    /// Temporaries a rewind set aside and did not settle: never taken for
-    /// a file of the folder, named.
+    /// Temporaries a stopped rewind set aside, as its journal records them
+    /// (`aside`): never taken for a file of the folder, named.
     pub aside: Vec<String>,
-    /// Folders past [`MAX_DEPTH`]: never gone into, named.
-    pub too_deep: Vec<String>,
+    /// Files and folders past what git can record ([`MAX_PATH`]), or past
+    /// [`MAX_DEPTH`]: never given to git, never gone into, named.
+    pub too_long: Vec<String>,
 }
 
 #[cfg(test)]
@@ -192,10 +193,20 @@ thread_local! {
     pub(crate) static TEST_DIR_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How deep the walk goes: a folder deeper is left out, named, rather than
-/// make the walk too long (an agent can make a chain of folders as deep as
-/// it likes).
-pub const MAX_DEPTH: usize = 256;
+/// How deep the walk goes at most: a safety bound against a chain of
+/// folders deep enough to use up the descriptors it keeps. [`MAX_PATH`]
+/// stops it long before, for anything git could record.
+pub const MAX_DEPTH: usize = 4096;
+
+/// The longest path, relative to the folder, git records: it runs in the
+/// folder and `lstat`s that path, which the system refuses past `PATH_MAX`
+/// (measured on macOS: 1,023 bytes accepted, 1,025 refused, and git then
+/// fails the whole add). Past it, the walk names the path and never gives
+/// it to git.
+#[cfg(unix)]
+pub const MAX_PATH: usize = libc::PATH_MAX as usize - 1;
+#[cfg(not(unix))]
+pub const MAX_PATH: usize = 4095;
 
 /// Whether `leaf` is a temporary name of the app (`.<name>.subrosa-<32
 /// hex>`, `temporary_name`).
@@ -870,6 +881,19 @@ mod unix {
             cap: usize,
             deadline: std::time::Instant,
         ) -> Survey {
+            self.survey_with(skip, |_, _| false, cap, deadline)
+        }
+
+        /// [`Root::survey`], leaving out (and naming) the entries `aside`
+        /// takes for a stopped rewind's temporaries (by its path, in NFC, and
+        /// its last part).
+        pub fn survey_with(
+            &self,
+            skip: impl Fn(&str) -> bool,
+            aside: impl Fn(&str, &str) -> bool,
+            cap: usize,
+            deadline: std::time::Instant,
+        ) -> Survey {
             struct Frame {
                 dir: OwnedFd,
                 prefix: String,
@@ -931,8 +955,13 @@ mod unix {
                     survey.git_entries.push(name);
                     continue;
                 }
-                if super::is_temporary(&leaf) {
+                if aside(&super::nfc(&name), &leaf) {
                     survey.aside.push(name);
+                    continue;
+                }
+                // Past what git can record: named, never given to it.
+                if name.len() > super::MAX_PATH {
+                    survey.too_long.push(name);
                     continue;
                 }
                 let Ok(part) = CString::new(raw) else {
@@ -956,8 +985,11 @@ mod unix {
                     survey.skipped.push(name);
                     continue;
                 }
-                if depth + 1 > super::MAX_DEPTH {
-                    survey.too_deep.push(name);
+                // A folder no file of which git could record (its name and
+                // a separator and one more byte are past `MAX_PATH`), or past
+                // the safety bound: named, never gone into.
+                if name.len() + 2 > super::MAX_PATH || depth + 1 > super::MAX_DEPTH {
+                    survey.too_long.push(name);
                     continue;
                 }
                 // Listed as a folder, then gone or a link when opened: what
@@ -1534,6 +1566,19 @@ mod portable {
             cap: usize,
             deadline: std::time::Instant,
         ) -> Survey {
+            self.survey_with(skip, |_, _| false, cap, deadline)
+        }
+
+        /// [`Root::survey`], leaving out (and naming) the entries `aside`
+        /// takes for a stopped rewind's temporaries (by its path, in NFC, and
+        /// its last part).
+        pub fn survey_with(
+            &self,
+            skip: impl Fn(&str) -> bool,
+            aside: impl Fn(&str, &str) -> bool,
+            cap: usize,
+            deadline: std::time::Instant,
+        ) -> Survey {
             let mut survey = Survey::default();
             let mut pending = vec![(self.path.clone(), String::new())];
             let mut seen = 0usize;
@@ -1563,8 +1608,12 @@ mod portable {
                         survey.git_entries.push(name);
                         continue;
                     }
-                    if super::is_temporary(&leaf) {
+                    if aside(&super::nfc(&name), &leaf) {
                         survey.aside.push(name);
+                        continue;
+                    }
+                    if name.len() > super::MAX_PATH {
+                        survey.too_long.push(name);
                         continue;
                     }
                     let Ok(kind) = entry.file_type() else {
@@ -1574,8 +1623,11 @@ mod portable {
                         survey.files.push(name);
                     } else if kind.is_dir() && skip(&name) {
                         survey.skipped.push(name);
-                    } else if kind.is_dir() && name.split('/').count() > super::MAX_DEPTH {
-                        survey.too_deep.push(name);
+                    } else if kind.is_dir()
+                        && (name.len() + 2 > super::MAX_PATH
+                            || name.split('/').count() > super::MAX_DEPTH)
+                    {
+                        survey.too_long.push(name);
                     } else if kind.is_dir() {
                         pending.push((entry.path(), name));
                     }

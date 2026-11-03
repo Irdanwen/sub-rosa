@@ -96,33 +96,72 @@ impl Journal {
     }
 }
 
-/// The journals of `run` a rewind left (oldest first).
-pub(crate) fn unfinished(store: &Store, run: &str) -> Vec<(PathBuf, Journal)> {
+/// The journals a rewind of this folder left, whatever run wrote them
+/// (oldest first), and those that cannot be read.
+pub(crate) fn unfinished(store: &Store) -> (Vec<(PathBuf, Journal)>, Vec<PathBuf>) {
     let dir = store.dir().join(DIR);
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    let prefix = format!("{}-", file_name(run));
-    let mut found: Vec<(PathBuf, Journal)> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|ext| ext == "json")
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
-        })
-        .filter_map(|path| {
-            let journal: Journal = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-            (journal.run == run).then_some((path, journal))
-        })
-        .collect();
+    let mut found = Vec::new();
+    let mut unreadable = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        match load(&path) {
+            Some(journal) => found.push((path, journal)),
+            None => unreadable.push(path),
+        }
+    }
     found.sort_by_key(|(path, _)| {
         std::fs::metadata(path)
             .and_then(|meta| meta.modified())
             .ok()
     });
-    found
+    (found, unreadable)
+}
+
+/// A journal, read.
+pub(crate) fn load(path: &Path) -> Option<Journal> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The temporaries a stopped rewind of this folder set aside, by their
+/// path in the folder, as its journal records them; and whether a journal
+/// cannot be read (then every name of a temporary's shape is taken for one:
+/// the one place the shape decides, `is_aside`).
+pub(crate) struct Sides {
+    pub listed: std::collections::BTreeSet<String>,
+    pub unreadable: Vec<PathBuf>,
+}
+
+impl Sides {
+    /// Whether the walk leaves `name` (whose last part is `leaf`) out, as a
+    /// stopped rewind's temporary.
+    pub(crate) fn is_aside(&self, name: &str, leaf: &str) -> bool {
+        self.listed.contains(name)
+            || (!self.unreadable.is_empty() && crate::code::confined::is_temporary(leaf))
+    }
+}
+
+/// The path in the folder of an entry's temporary.
+fn side_of(entry: &Entry) -> String {
+    match entry.on_disk.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{}", entry.side),
+        None => entry.side.clone(),
+    }
+}
+
+pub(crate) fn sides(store: &Store) -> Sides {
+    let (journals, unreadable) = unfinished(store);
+    Sides {
+        listed: journals
+            .iter()
+            .flat_map(|(_, journal)| journal.entries.iter().map(side_of))
+            .collect(),
+        unreadable,
+    }
 }
 
 /// A rewind is over: its journal and its pin go.
@@ -141,37 +180,43 @@ pub(crate) fn blob_sha(bytes: &[u8]) -> String {
     hasher.digest().to_string()
 }
 
-/// Settles what the stopped rewinds of `run` left (see the module):
-/// returns the last one, to record as a `Rewind` step, and the names kept
-/// in the store because their name was taken.
-pub(crate) fn replay(store: &Store, run: &str) -> (Option<Pending>, Vec<String>) {
+/// Settles what the stopped rewinds of this folder left, whatever run
+/// wrote them (see the module), but never one being rewound now. Returns
+/// the names kept in the store because their name was taken. The journals
+/// stay, for their run to record its writes (`pending_for`).
+pub(crate) fn settle(store: &Store) -> Vec<String> {
     use crate::code::confined::{Kind, Read, Root};
-    let journals = unfinished(store, run);
+    let (journals, _) = unfinished(store);
     if journals.is_empty() {
-        return (None, Vec::new());
+        return Vec::new();
     }
     let Ok(root) = Root::open(store.folder()) else {
-        return (None, Vec::new());
+        return Vec::new();
     };
     let mut named = Vec::new();
-    let mut pending = None;
-    for (path, journal) in journals {
+    for (_, journal) in journals {
+        if super::lock::rewinding(&journal.run) {
+            continue;
+        }
         for entry in &journal.entries {
-            let side = match entry.on_disk.rsplit_once('/') {
-                Some((folder, _)) => format!("{folder}/{}", entry.side),
-                None => entry.side.clone(),
-            };
+            let side = side_of(entry);
             let (content, mode) = match root.kind(&side) {
-                Ok(Kind::File) => match root.read_file(&side, 256 * 1024 * 1024) {
-                    Ok(Read::Bytes(bytes)) => (bytes, "100644"),
-                    _ => continue,
-                },
+                Ok(Kind::File) => {
+                    let mode = match root.mode(&side) {
+                        Ok(Some(bits)) if bits & 0o111 != 0 => "100755",
+                        _ => "100644",
+                    };
+                    match root.read_file(&side, 256 * 1024 * 1024) {
+                        Ok(Read::Bytes(bytes)) => (bytes, mode),
+                        _ => continue,
+                    }
+                }
                 Ok(Kind::Link) => match root.read_link(&side) {
                     Ok(Some(target)) => (target, "120000"),
                     _ => continue,
                 },
-                // Gone (settled before the stop), or not read whole: the
-                // walk names what stays.
+                // Gone (settled before), or not read whole: the walk names
+                // what stays.
                 _ => continue,
             };
             let sha = blob_sha(&content);
@@ -197,8 +242,19 @@ pub(crate) fn replay(store: &Store, run: &str) -> (Option<Pending>, Vec<String>)
                 }
             }
         }
-        // An older stopped rewind, settled: only the last one's writes are
-        // still to record.
+    }
+    named
+}
+
+/// The last stopped rewind of `run` (its writes to record as its own
+/// step); the older ones of the run, settled, are finished.
+pub(crate) fn pending_for(store: &Store, run: &str) -> Option<Pending> {
+    let (journals, _) = unfinished(store);
+    let mut pending: Option<Pending> = None;
+    for (path, journal) in journals
+        .into_iter()
+        .filter(|(_, journal)| journal.run == run)
+    {
         if let Some(older) = pending.replace(Pending {
             to: journal.to,
             id: journal.id.clone(),
@@ -207,5 +263,5 @@ pub(crate) fn replay(store: &Store, run: &str) -> (Option<Pending>, Vec<String>)
             finish(store, &older.path, &older.id);
         }
     }
-    (pending, named)
+    pending
 }

@@ -2051,3 +2051,58 @@ same.
 Step 0 publishes what it could not record.
 
 A rewind of 1,000 files now takes 1.7 s with 39 gits.
+
+## Addendum 2026-11-03: decide on an identity or a recorded fact, never on the shape of a name
+
+The audit of the addendum "everything the walk saw is in the tree or named"
+rated it 6.5/10. Three of its four blocking defects came from one cause: a
+decision taken on what a name looks like. Each is now taken on what a thing
+**is** (its device and inode) or on what was **recorded** (the journal).
+
+- **The person's git folder is known by its identity (A).** At the top of
+  their repository, a `.git` entry is exempt only if it is spelled `.git`
+  exactly and is the same file (device and inode) as the repository's git
+  folder, or a plain `gitdir:` file that leads to it. A link never is.
+  `GIT~1`, `.git.` or `.git ` beside the true `.git` is named
+  `InsideGit`, and the step is partial. In a nested repository only its
+  own `.git` is exempt. A folder is taken for a nested repository by a
+  `.git` spelled so, nothing else.
+- **A stopped rewind owns only what its journal proves (C).** Its step
+  holds only the names its journal lists whose content in the new tree
+  is the blob the rewind put there, or nothing for a removal. Anything else,
+  such as the person's edit while the app was closed, is attributed as
+  usual, and a later rewind keeps it as theirs.
+- **A temporary is one a journal lists (S1).** The walk leaves out only
+  the temporaries an unfinished journal of the folder lists, by their path.
+  Any other name of the shape `.<name>.subrosa-<32 hex>` is an ordinary file
+  or folder: recorded, and reversible.
+
+  The one exception: a journal that cannot be read. Its temporaries are
+  then left out by their shape and named, the folder is named, and the
+  folder's rewind is refused (`code_timeline_journal_unreadable`, the
+  journal's place in the details) until the person decides.
+- **The walk stops where git cannot record, not at a depth (D).** Git runs
+  in the folder and `lstat`s the relative path, which the system refuses
+  past `PATH_MAX`. Measured on macOS: 1,023 bytes accepted, 1,025 refused,
+  and git then fails the whole add. A path past `MAX_PATH` is never given
+  to git, and is named `NotAdded`; the step is partial. A folder no file of
+  which could fit is not gone into. A safety bound of 4,096 folders guards
+  the descriptors the walk keeps. Everything recorded, however deep, is put
+  back by a rewind, through descriptors.
+
+  Measured walks:
+
+  | Chain depth | Walk |
+  |---|---|
+  | 300 | 0.03 s, everything recorded |
+  | 1,000 | 0.08 s, cut at about 510 levels, past git's length, named |
+  | 2,000 | 0.08 s, cut at about 510 levels, past git's length, named |
+- **Journals are settled by folder, not by run (J).** Every opening of a
+  run, and every snapshot of the folder, first settles the temporaries of
+  any unfinished journal of the folder, whatever run wrote it, except one
+  being rewound now. The journal stays until its run records its writes,
+  attributed to that run by its step.
+- **Restoring a kept version keeps modes and the rewind's checks
+  (K1, K2).** What stands at the name is kept aside with its execute bit
+  (`100755`). The live command goes through the run's state: it is refused
+  while a call is open, and refused inside a nested repository.

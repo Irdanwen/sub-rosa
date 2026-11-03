@@ -184,10 +184,12 @@ impl Store {
         // recorded (the person's own, at the top, is theirs to keep).
         let mut found = BTreeSet::new();
         for entry in &survey.git_entries {
-            let Some((folder, _)) = entry.rsplit_once('/') else {
+            let Some((folder, leaf)) = entry.rsplit_once('/') else {
                 continue;
             };
-            if !nested.contains(folder) && self.is_repository(entry) {
+            // Git takes a folder for a repository by a `.git` spelled so,
+            // nothing else: another spelling hides content, it nests none.
+            if leaf == ".git" && !nested.contains(folder) && self.is_repository(entry) {
                 found.insert(nfc(folder));
             }
         }
@@ -249,7 +251,7 @@ impl Store {
             .unopenable
             .iter()
             .chain(survey.skipped.iter())
-            .chain(survey.too_deep.iter())
+            .chain(survey.too_long.iter())
             .map(|folder| nfc(folder))
             .collect();
         // By its folders, from the top: as many lookups as it is deep.
@@ -294,8 +296,12 @@ impl Store {
             if now.contains(path) || refused_set.contains(path) {
                 continue;
             }
-            // Gone since the walk: nothing to record, nothing missed.
-            if std::fs::symlink_metadata(self.folder.join(path)).is_err() {
+            // Gone since the walk: nothing to record, nothing missed. Any
+            // other error (a path too long to stat) is not gone: named.
+            if matches!(
+                std::fs::symlink_metadata(self.folder.join(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            ) {
                 continue;
             }
             left_out.push(LeftOut {
@@ -319,7 +325,7 @@ impl Store {
         }
         // Each folder that cannot be read, or past the walk's depth, on its
         // own: what it held keeps its last recorded version.
-        for folder in survey.unopenable.iter().chain(survey.too_deep.iter()) {
+        for folder in survey.unopenable.iter().chain(survey.too_long.iter()) {
             left_out.push(LeftOut {
                 path: nfc(folder),
                 why: LeftOutWhy::NotAdded,
@@ -613,6 +619,15 @@ impl Store {
             }
         };
         let root = Root::open(&self.folder).map_err(failed)?;
+        // The rewind's own checks: a plain name inside the folder, outside
+        // every nested repository.
+        let nested: BTreeSet<String> = self.nested().into_iter().collect();
+        if !self.may_write(&root, &kept.name, &nested) {
+            return Err(AppError::new(
+                "code_timeline_kept_refused",
+                "The kept version belongs inside a repository nested in the folder, so it was not put back.",
+            ));
+        }
         let leaf = kept.name.rsplit('/').next().unwrap_or(&kept.name);
         let side = crate::code::confined::temporary_for(leaf);
         let mut saved: Option<String> = None;
@@ -620,8 +635,12 @@ impl Store {
         let mut judge = |old: &Old| {
             let kept_now = match old {
                 Old::Missing => return Verdict::Keep,
-                Old::File(content) if content == bytes => return Verdict::Keep,
+                Old::File(content) | Old::Executable(content) if content == bytes => {
+                    return Verdict::Keep;
+                }
+                // What stands there is kept aside first, with its mode.
                 Old::File(content) => self.keep_pinned(&kept.name, "100644", content),
+                Old::Executable(content) => self.keep_pinned(&kept.name, "100755", content),
                 Old::Link(target) => self.keep_pinned(&kept.name, "120000", target),
                 _ => return Verdict::Undo,
             };

@@ -394,10 +394,12 @@ pub async fn code_timeline_restore_kept(
         ));
     };
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
-    let store = match service::run_by_id(&run.id) {
-        Some(live) => live.store().clone(),
-        None => open_store(&app, &validated.path).await?,
-    };
+    // Followed live: under the run's state and its refusals (a call open).
+    if let Some(live) = service::run_by_id(&run.id) {
+        let (name, saved) = blocking(move || live.restore_kept(&id)).await?;
+        return Ok(serde_json::json!({ "restored": name, "keptFromName": saved }));
+    }
+    let store = open_store(&app, &validated.path).await?;
     let (name, saved) = blocking(move || {
         // Followed by this process: its lock is held already. By another:
         // refused once the patience runs out, never written behind it.

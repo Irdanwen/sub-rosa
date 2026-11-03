@@ -442,33 +442,6 @@ fn what_a_rewind_keeps_is_pinned_at_once() {
     assert!(kept.iter().any(|one| one.name == "a.rs"), "{kept:?}");
 }
 
-/// A temporary left in the folder (no journal says what it was) is never
-/// recorded as a file, and is named.
-#[test]
-fn a_stray_temporary_is_never_a_file_and_is_named() {
-    let _reset = Reset(Vec::new());
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_stray", store.clone()).unwrap();
-    let stray = crate::code::confined::temporary_for("f.rs");
-    begin_call(&run, "c1", "terminal", &[]);
-    write(&root, &stray, b"a version set aside\n");
-    write(&root, "lib.rs", b"fn c1() {}\n");
-    let n = end_call(&run, "c1").expect("c1");
-    let step = run.steps().into_iter().find(|step| step.n == n).unwrap();
-    assert!(!step.files.contains(&stray), "{step:?}");
-    assert!(
-        run.left_out()
-            .iter()
-            .any(|left| left.path == stray && left.why == LeftOutWhy::SetAside),
-        "{:?}",
-        run.left_out()
-    );
-}
-
 /// N3: an error after the writes returns what was done, not a bare error,
 /// and the writes are the rewind's own step.
 #[test]
@@ -662,40 +635,6 @@ fn the_walk_opens_each_folder_once() {
     assert_eq!(opens, 120, "{opens} opens for 120 folders");
 }
 
-/// D: past the walk's depth, the subtree is left out and named, and the
-/// snapshot is taken all the same.
-#[test]
-fn a_chain_past_the_depth_is_named_not_a_failure() {
-    crate::code::confined::raise_open_file_limit();
-    let _reset = Reset(Vec::new());
-    let Some(bench) = repository() else {
-        return;
-    };
-    let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_deep", store.clone()).unwrap();
-    begin_call(&run, "c1", "terminal", &[]);
-    chain(&root, crate::code::confined::MAX_DEPTH + 20);
-    let n = end_call(&run, "c1").expect("a step");
-    let step = run.steps().into_iter().find(|step| step.n == n).unwrap();
-    assert!(step.files.contains(&"top.rs".to_string()), "{step:?}");
-    let deep = vec!["a"; crate::code::confined::MAX_DEPTH + 1].join("/");
-    assert!(
-        run.left_out()
-            .iter()
-            .any(|left| left.path == deep && left.why == LeftOutWhy::NotAdded),
-        "{:?}",
-        run.left_out()
-            .iter()
-            .map(|left| left.path.len())
-            .collect::<Vec<_>>()
-    );
-    assert!(!run
-        .left_out()
-        .iter()
-        .any(|left| left.why == LeftOutWhy::Failed));
-}
-
 /// Step 0 publishes what it could not record.
 #[test]
 fn step_zero_publishes_its_left_out() {
@@ -735,7 +674,7 @@ fn measure_a_deep_walk() {
 fn deep_walks() {
     use std::io::Write as _;
     crate::code::confined::raise_open_file_limit();
-    for depth in [250, 1000, 2000] {
+    for depth in [300, 1000, 2000] {
         let bench = bench();
         let mut dir = bench.folder.clone();
         // Made through descriptors: a path this deep is past PATH_MAX.
@@ -766,10 +705,10 @@ fn deep_walks() {
         );
         let _ = writeln!(
             std::io::stderr(),
-            "MEASURE walk depth={depth} took={:?} cut={} too_deep={}",
+            "MEASURE walk depth={depth} took={:?} cut={} too_long={}",
             started.elapsed(),
             survey.cut,
-            survey.too_deep.len()
+            survey.too_long.len()
         );
     }
 }

@@ -139,6 +139,51 @@ impl Store {
         }
     }
 
+    /// Whether the entry `name` (at the top of the folder) is the person's
+    /// own git folder: spelled `.git` exactly, at the top of their
+    /// repository, and the same file as the repository's git folder (its
+    /// device and inode), or a plain `gitdir:` file that leads to it. A link
+    /// is never one.
+    pub(super) fn is_the_repository_git(&self, name: &str) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let Some(repo) = self.repo.as_ref() else {
+                return false;
+            };
+            if name != ".git" || repo.toplevel != self.folder {
+                return false;
+            }
+            let entry = self.folder.join(name);
+            let Ok(meta) = std::fs::symlink_metadata(&entry) else {
+                return false;
+            };
+            let target = if meta.is_dir() {
+                Some(meta)
+            } else if meta.is_file() {
+                std::fs::read_to_string(&entry)
+                    .ok()
+                    .and_then(|text| {
+                        text.strip_prefix("gitdir:")
+                            .map(|rest| rest.trim().to_string())
+                    })
+                    .and_then(|dir| std::fs::metadata(self.folder.join(dir)).ok())
+            } else {
+                None
+            };
+            let Ok(git) = std::fs::metadata(&repo.git_dir) else {
+                return false;
+            };
+            target.is_some_and(|target| (target.dev(), target.ino()) == (git.dev(), git.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            self.repo
+                .as_ref()
+                .is_some_and(|repo| repo.toplevel == self.folder && name == ".git")
+        }
+    }
+
     /// Whether the folder `name` holds a `.git` entry, read through
     /// descriptors (no link followed on the way).
     pub(super) fn holds_git(&self, name: &str) -> bool {
@@ -158,6 +203,7 @@ impl Store {
         nested: &BTreeSet<String>,
         frozen: Option<&Frozen>,
         rebuilt_tracked: &BTreeSet<String>,
+        sides: &super::super::journal::Sides,
         deadline: std::time::Instant,
     ) -> crate::code::confined::Survey {
         use crate::code::confined::{Root, Survey};
@@ -167,13 +213,16 @@ impl Store {
                 ..Survey::default()
             };
         };
-        root.survey(
+        root.survey_with(
             |name| {
                 let leaf = name.rsplit('/').next().unwrap_or(name);
                 (REBUILT_DIRS.contains(&leaf) && !rebuilt_tracked.contains(name))
                     || nested.contains(name)
                     || frozen.is_some_and(|frozen| frozen.covers(name))
             },
+            // A temporary is one a stopped rewind's journal lists, never a
+            // name of its shape (an agent can make one).
+            |name, leaf| sides.is_aside(name, leaf),
             survey_cap(),
             deadline,
         )
@@ -187,16 +236,17 @@ impl Store {
         survey: &crate::code::confined::Survey,
         nested: &BTreeSet<String>,
     ) -> Vec<LeftOut> {
-        let own_top = self
-            .repo
-            .as_ref()
-            .is_some_and(|repo| repo.toplevel == self.folder);
         survey
             .git_entries
             .iter()
             .filter(|name| match name.rsplit_once('/') {
-                None => !own_top,
-                Some((parent, _)) => !nested.contains(parent),
+                // At the top, only the person's own git folder, known by
+                // what it IS (the same file as the repository's), never by
+                // the shape of its name: `GIT~1` or `.git.` beside it is
+                // named.
+                None => !self.is_the_repository_git(name),
+                // In a nested repository, only its own `.git`, spelled so.
+                Some((parent, leaf)) => !(leaf == ".git" && nested.contains(parent)),
             })
             .map(|name| LeftOut {
                 path: name.clone(),
