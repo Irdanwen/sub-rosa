@@ -192,6 +192,7 @@ fn render(compared: super::capture::Compared) -> Evidence {
                 LeftOutWhy::Nested => "a folder that was a repository of its own: its files were not compared",
                 LeftOutWhy::Failed => "the capture could not be taken: nothing of the folder was seen",
                 LeftOutWhy::More => "more paths than are named here",
+                LeftOutWhy::SetAside => "a rewind's temporary, not settled yet: kept in the store, not taken for a file",
                 LeftOutWhy::InsideGit => "inside a .git folder that is no repository the app knows: git records nothing there, so what is written there is neither shown nor undone (never read)",
             };
             out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));

@@ -192,7 +192,7 @@ fn the_third_rule_alone_keeps_what_it_replaces() {
         .store
         .git_for_test(&["for-each-ref", "--format=%(refname)"])
         .unwrap();
-    assert!(pins.contains("/kept-"), "{pins}");
+    assert!(pins.contains("refs/subrosa/kept/"), "{pins}");
 }
 
 /// The fourth barrier alone: `not_seen` names the whole folder when the
@@ -360,7 +360,8 @@ fn a_write_at_any_moment_of_an_exchange_is_seen_or_stays() {
                 Verdict::Undo
             }
         };
-        let replaced = folder.replace("f.rs", &new, 1 << 20, &mut judge);
+        let side = crate::code::confined::temporary_for("f.rs");
+        let replaced = folder.replace("f.rs", &side, &new, 1 << 20, &mut judge);
         writer.join().unwrap();
         // Settled once the write is done, as a rewind settles once every
         // file is written: what reached a set-aside entry is seen.
@@ -398,7 +399,10 @@ fn a_late_write_to_what_was_set_aside_is_settled() {
         bytes: b"rewound\n",
         mode: Mode::Executable(false),
     };
-    let replaced = folder.replace("f.rs", &new, 1 << 20, &mut judge).unwrap();
+    let side = crate::code::confined::temporary_for("f.rs");
+    let replaced = folder
+        .replace("f.rs", &side, &new, 1 << 20, &mut judge)
+        .unwrap();
     assert!(replaced.stands);
     let aside = replaced.aside.expect("what stood there is set aside");
     let side = std::fs::read_dir(&root)
@@ -558,15 +562,14 @@ fn audit23_b_unreadable_folders_never_hide_their_siblings() {
         .collect();
     assert_eq!(named.len(), 257, "{named:?}");
     assert!(!named.contains(&"src".to_string()));
-    // The step is uncertain (a fresh miss came with it): a rewind keeps its
-    // files unless asked, and names them so, never as unseen.
-    let kept = run.rewind(n0, false).expect("a rewind");
+    // The step is partial, not uncertain (25th pass): the default rewind
+    // puts back what the call wrote that it saw, and names what it did not.
+    let report = run.rewind(n0, false).expect("a rewind");
+    assert!(report.kept_uncertain.is_empty(), "{report:?}");
     assert!(
-        kept.kept_uncertain.contains(&"src/a.rs".to_string())
-            && !kept.not_seen.iter().any(|left| left.path == "src"),
-        "{kept:?}"
+        !report.not_seen.iter().any(|left| left.path == "src"),
+        "{report:?}"
     );
-    let report = run.rewind(n0, true).expect("a rewind");
     assert_eq!(
         std::fs::read(root.join("src/a.rs")).unwrap(),
         b"fn a() {}\n",

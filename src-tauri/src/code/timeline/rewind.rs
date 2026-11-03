@@ -1,5 +1,6 @@
-//! Returning the folder to a step (ADR-0124, addendum "a rewind never
-//! destroys what the store does not have", 2026-11-02).
+//! Returning the folder to a step (ADR-0124, addenda "a rewind never
+//! destroys what the store does not have", 2026-11-02, and "a rewind that
+//! stops is finished or undone at the next opening", 2026-11-03).
 //!
 //! Three rules hold every rewind, each on its own:
 //!
@@ -10,22 +11,27 @@
 //!    what stands at its name in one step (`confined::Root::replace`), and
 //!    what was set aside is compared then with the store's version of it
 //!    in that fresh snapshot: anything else goes back in place, named
-//!    `changed_since`.
+//!    `changed_since`. A volume that cannot exchange refuses the rewind
+//!    before anything is written.
 //! 3. **Keep before destroying.** Whatever the rewind sets aside that the
-//!    store does not already have is written into the store before it can
-//!    go, and pinned with the rewind (`kept_in_store`).
+//!    store does not already have is written into the store and pinned at
+//!    once (`kept/<id>`), before it can go (`kept_in_store`).
 //!
-//! The rewind is a step of its own, built from its own writes (never from
-//! a snapshot taken after them), so a rewind is undone by another.
+//! And the rewind is resumable: before its first exchange it journals what
+//! it is about to do (`journal`); a rewind that stops is settled at the
+//! next opening of the run, and its writes are always a `Rewind` step. An
+//! error after its first write returns what was done (`interrupted`), never
+//! a bare error. Removals come first, the deepest first, then writes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::journal::{self, Entry, Journal, Pending};
 use super::shadow::TreeEntry;
 use super::{
     keep_reason, lock, now, AppError, Attribution, Keep, LeftOut, LeftOutWhy, RewindReport,
-    RunTimeline, Step,
+    RunTimeline, State, Step,
 };
-use crate::code::confined::{Mode, New, Old, Refusal, Root, Verdict};
+use crate::code::confined::{Aside, Mode, New, Old, Refusal, Root, Verdict};
 
 /// The most of one file a rewind reads to compare and keep it.
 const COMPARED: u64 = 256 * 1024 * 1024;
@@ -40,6 +46,12 @@ pub(crate) const CUT_NOT_SEEN: u8 = 8;
 thread_local! {
     /// The barriers switched off on this thread (tests only).
     pub(crate) static REWIND_CUTS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// Stop the rewind at its n-th stop point (a panic, as a process
+    /// killed there), and how many it passed (tests only).
+    pub(crate) static STOP_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static STOPS_PASSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Recording the rewind's step fails (tests only).
+    pub(crate) static FAIL_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn cut(barrier: u8) -> bool {
@@ -54,12 +66,23 @@ fn cut(barrier: u8) -> bool {
     }
 }
 
+/// A point where a test may stop the rewind as a killed process would.
+fn stop_point() {
+    #[cfg(test)]
+    {
+        let passed = STOPS_PASSED.with(|passed| {
+            passed.set(passed.get() + 1);
+            passed.get()
+        });
+        if STOP_AT.with(std::cell::Cell::get) == Some(passed) {
+            panic!("the rewind stops at point {passed}");
+        }
+    }
+}
+
 /// Git's name for `bytes` as a blob.
 fn blob_sha(bytes: &[u8]) -> String {
-    let mut hasher = sha1_smol::Sha1::new();
-    hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
-    hasher.update(bytes);
-    hasher.digest().to_string()
+    journal::blob_sha(bytes)
 }
 
 /// Whether what was set aside is exactly what the store has of the name
@@ -75,47 +98,55 @@ fn is_expected(old: &Old, expected: Option<&TreeEntry>) -> bool {
     }
 }
 
+/// What the rewind saw of one name while writing it.
+#[derive(Default)]
+struct Seen {
+    differed: bool,
+    /// The id of what it kept in the store, pinned at once.
+    kept: Option<String>,
+}
+
+/// What a rewind is writing: its plan and what it did so far.
+struct Writing<'a> {
+    root: &'a Root,
+    wanted: &'a BTreeMap<String, Option<TreeEntry>>,
+    renamed: &'a BTreeMap<String, String>,
+    expected: &'a BTreeMap<String, TreeEntry>,
+    sides: &'a BTreeMap<String, String>,
+    blobs: &'a HashMap<String, Vec<u8>>,
+    nested: &'a BTreeSet<String>,
+    /// What the rewind wrote, for its own step.
+    written: BTreeMap<String, Option<TreeEntry>>,
+    wrote_any: bool,
+}
+
 impl RunTimeline {
     /// What the rewind decides about an entry it set aside: the store's
     /// version goes (the first rule's snapshot said it is there); anything
-    /// else is kept in the store first (third rule) and goes back (second
-    /// rule). `differed` and `kept` say what was seen.
-    fn judge(
-        &self,
-        old: &Old,
-        want: Option<&TreeEntry>,
-        differed: &mut bool,
-        kept: &mut Option<TreeEntry>,
-    ) -> Verdict {
+    /// else is kept in the store and pinned at once (third rule) and goes
+    /// back (second rule).
+    fn judge(&self, name: &str, old: &Old, want: Option<&TreeEntry>, seen: &mut Seen) -> Verdict {
+        stop_point();
         if is_expected(old, want) {
             return Verdict::Keep;
         }
-        *differed = true;
-        // Third rule: before it can go, it is in the store.
+        seen.differed = true;
+        // Third rule: before it can go, it is in the store, pinned.
         if !cut(CUT_KEEP) {
             let saved = match old {
-                Old::File(bytes) => self.store.keep_blob(bytes).map(|sha| {
-                    Some(TreeEntry {
-                        mode: "100644".to_string(),
-                        sha,
-                    })
-                }),
-                Old::Link(target) => self.store.keep_blob(target).map(|sha| {
-                    Some(TreeEntry {
-                        mode: "120000".to_string(),
-                        sha,
-                    })
-                }),
+                Old::File(bytes) => self.store.keep_pinned(name, "100644", bytes).map(Some),
+                Old::Link(target) => self.store.keep_pinned(name, "120000", target).map(Some),
                 // Nothing stood there: nothing to keep.
                 Old::Missing => Ok(None),
                 // Not read whole: it can only go back.
                 _ => return Verdict::Undo,
             };
             match saved {
-                // The first content kept is the one pinned (a later one, a
-                // write that landed meanwhile, is put back in place).
-                Ok(Some(entry)) if kept.is_none() => *kept = Some(entry),
-                Ok(_) => {}
+                Ok(Some((id, _))) => {
+                    seen.kept.get_or_insert(id);
+                    stop_point();
+                }
+                Ok(None) => {}
                 Err(_) => return Verdict::Undo,
             }
         }
@@ -127,12 +158,211 @@ impl RunTimeline {
         }
     }
 
+    /// Writes or removes `name` (one exchange); returns what it set aside,
+    /// to settle. A folder in the way is returned as such, to try again.
+    fn write_one(
+        &self,
+        writing: &mut Writing<'_>,
+        report: &mut RewindReport,
+        name: &str,
+    ) -> Result<Option<Aside>, Refusal> {
+        let entry = writing.wanted.get(name).cloned().flatten();
+        if !self.store.may_write(writing.root, name, writing.nested) {
+            report.refused.push(name.to_string());
+            report
+                .refused_reasons
+                .insert(name.to_string(), "nested_repository".to_string());
+            return Ok(None);
+        }
+        let new = match &entry {
+            None => New::Missing,
+            Some(entry) if entry.mode == "160000" => return Ok(None),
+            Some(entry) => match writing.blobs.get(&entry.sha) {
+                None => {
+                    report.gone.push(name.to_string());
+                    return Ok(None);
+                }
+                Some(bytes) if entry.mode == "120000" => New::Link(bytes),
+                Some(bytes) => New::File {
+                    bytes,
+                    mode: Mode::Executable(entry.mode == "100755"),
+                },
+            },
+        };
+        let on_disk = writing
+            .renamed
+            .get(name)
+            .map_or(name, String::as_str)
+            .to_string();
+        let side = writing.sides.get(name).cloned().unwrap_or_default();
+        let want = writing.expected.get(name);
+        let mut seen = Seen::default();
+        let replaced = writing
+            .root
+            .replace(&on_disk, &side, &new, COMPARED, |old| {
+                self.judge(name, old, want, &mut seen)
+            })?;
+        writing.wrote_any = true;
+        stop_point();
+        if replaced.stands {
+            if let Some(from) = writing.renamed.get(name) {
+                if writing.root.rename_case(from, name).is_err() {
+                    report.refused.push(name.to_string());
+                }
+                writing.written.insert(from.clone(), None);
+            }
+            match entry {
+                Some(_) => report.restored.push(name.to_string()),
+                None => report.removed.push(name.to_string()),
+            }
+            writing.written.insert(name.to_string(), entry);
+        }
+        if seen.differed && !report.changed_since.iter().any(|known| known == name) {
+            report.changed_since.push(name.to_string());
+        }
+        if let Some(id) = seen.kept {
+            report.kept_in_store.push(name.to_string());
+            report.kept_ids.insert(name.to_string(), id);
+        }
+        Ok(replaced.aside)
+    }
+
+    /// Every entry set aside is read again before it goes: a late write
+    /// to it is kept, put back in place, and the name is no longer the
+    /// rewind's.
+    fn settle_all(
+        &self,
+        writing: &mut Writing<'_>,
+        report: &mut RewindReport,
+        asides: Vec<(String, Aside)>,
+    ) {
+        for (name, aside) in asides {
+            let want = writing.expected.get(&name);
+            let mut seen = Seen::default();
+            let late = aside.settle(COMPARED, |old| self.judge(&name, old, want, &mut seen));
+            stop_point();
+            if matches!(late, Ok(true)) {
+                writing.written.remove(&name);
+                report.restored.retain(|restored| *restored != name);
+                report.removed.retain(|removed| *removed != name);
+                if !report.changed_since.contains(&name) {
+                    report.changed_since.push(name.clone());
+                }
+            }
+            if let Some(id) = seen.kept {
+                if !report.kept_in_store.contains(&name) {
+                    report.kept_in_store.push(name.clone());
+                }
+                report.kept_ids.entry(name).or_insert(id);
+            }
+        }
+    }
+
+    /// Removals first, the deepest first, settled (so the folders they
+    /// empty are gone), then writes; a write a folder blocked is tried
+    /// once more after them, and named `refused` with its reason if it is
+    /// still blocked.
+    fn apply(&self, writing: &mut Writing<'_>, report: &mut RewindReport) {
+        let mut removals: Vec<String> = writing
+            .wanted
+            .iter()
+            .filter(|(_, entry)| entry.is_none())
+            .map(|(name, _)| name.clone())
+            .collect();
+        removals.sort_by_key(|name| std::cmp::Reverse(name.matches('/').count()));
+        let writes: Vec<String> = writing
+            .wanted
+            .iter()
+            .filter(|(_, entry)| entry.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut asides = Vec::new();
+        for name in &removals {
+            match self.write_one(writing, report, name) {
+                Ok(Some(aside)) => asides.push((name.clone(), aside)),
+                Ok(None) => {}
+                Err(refusal) => refuse(report, name, &refusal),
+            }
+        }
+        self.settle_all(writing, report, std::mem::take(&mut asides));
+        let mut blocked = Vec::new();
+        for name in &writes {
+            match self.write_one(writing, report, name) {
+                Ok(Some(aside)) => asides.push((name.clone(), aside)),
+                Ok(None) => {}
+                Err(Refusal::FolderInTheWay) => blocked.push(name.clone()),
+                Err(refusal) => refuse(report, name, &refusal),
+            }
+        }
+        for name in &blocked {
+            match self.write_one(writing, report, name) {
+                Ok(Some(aside)) => asides.push((name.clone(), aside)),
+                Ok(None) => {}
+                Err(refusal) => refuse(report, name, &refusal),
+            }
+        }
+        self.settle_all(writing, report, asides);
+    }
+
+    /// The rewind's own step, from what it wrote (never from a snapshot
+    /// after it).
+    fn record_rewind(
+        &self,
+        state: &mut State,
+        to: u32,
+        written: &BTreeMap<String, Option<TreeEntry>>,
+        report: &mut RewindReport,
+    ) -> Result<(), AppError> {
+        stop_point();
+        #[cfg(test)]
+        if FAIL_RECORD.with(std::cell::Cell::get) {
+            return Err(super::shadow::failed("injected by a test"));
+        }
+        if written.is_empty() {
+            return Ok(());
+        }
+        let tree = self.store.tree_with_entries(&state.last_tree, written)?;
+        if tree == state.last_tree {
+            return Ok(());
+        }
+        let files: Vec<String> = self
+            .store
+            .diff(&state.last_tree, &tree)?
+            .into_keys()
+            .collect();
+        let before = state.last_tree.clone();
+        let n = state.next_n;
+        self.record(
+            state,
+            Step {
+                n,
+                attribution: Attribution::Rewind,
+                tool_call_id: None,
+                tool_name: None,
+                args_digest: None,
+                strategy: None,
+                tree: tree.clone(),
+                before_tree: Some(before),
+                files,
+                uncertain: Vec::new(),
+                rewound_to: Some(to),
+                cost_usd: None,
+                at: now(),
+            },
+            None,
+        );
+        report.step = Some(n);
+        state.last_tree = tree;
+        stop_point();
+        Ok(())
+    }
+
     /// Returns the folder to step `to`: every file that differs from that
     /// step's tree is put back (written, or removed when the step did not
     /// have it), except the files changed after it by hand, which keep the
     /// person's last version, and, unless `include_uncertain`, the files
     /// whose change after it is uncertain, which keep theirs too. See the
-    /// module for the three rules.
+    /// module for the three rules and the journal.
     pub fn rewind(&self, to: u32, include_uncertain: bool) -> Result<RewindReport, AppError> {
         let mut state = self.lock_state();
         // A call that never ended is ended first.
@@ -175,6 +405,18 @@ impl RunTimeline {
                 "This step is no longer kept: the timeline dropped it to stay within its size limit.",
             ));
         }
+        let root = Root::open(self.store.folder()).map_err(super::shadow::failed)?;
+        // Second rule's ground: a volume that cannot exchange two names in
+        // one step (exFAT, FAT, SMB, some NFS) refuses the whole rewind,
+        // before anything is written. Without descriptors (Windows) the
+        // quarantine move stands in for it, and the report says so.
+        let without_exchange = !cfg!(unix);
+        if cfg!(unix) && !root.can_exchange() {
+            return Err(AppError::new(
+                "code_timeline_no_exchange",
+                "This folder's disk cannot swap two files in one step, so nothing was put back.",
+            ));
+        }
         let changes = self.store.diff(&target.tree, &state.last_tree)?;
         // What the snapshot named and could not record, whatever the reason
         // (a folder it could not read, a file over the size threshold, a
@@ -199,6 +441,7 @@ impl RunTimeline {
             background_alive: self.is_followed().then(|| self.background_alive()),
             nested_repositories: self.store.nested(),
             not_seen,
+            without_exchange,
             ..RewindReport::default()
         };
         // Each file goes back to the target, or to the last version the
@@ -290,146 +533,74 @@ impl RunTimeline {
             .map(|entry| entry.sha.clone())
             .collect();
         let blobs = self.store.blobs(&shas)?;
-        let root = Root::open(self.store.folder()).map_err(super::shadow::failed)?;
         let nested: BTreeSet<String> = self.store.nested().into_iter().collect();
-        // What the rewind writes, for its own step; what it kept in the
-        // store that is not in place, pinned with it.
-        let mut written: BTreeMap<String, Option<TreeEntry>> = BTreeMap::new();
-        let mut kept: BTreeMap<String, TreeEntry> = BTreeMap::new();
-        // What was set aside, settled once every file is written: a write
-        // that reached a set-aside entry meanwhile is seen then.
-        let mut asides = Vec::new();
+        // The journal, before the first exchange: what is about to be done,
+        // the temporaries it will use, and the tree it means to leave,
+        // pinned.
+        let mut intended = wanted.clone();
+        for from in renamed.values() {
+            intended.insert(from.clone(), None);
+        }
+        let after = self.store.tree_with_entries(&state.last_tree, &intended)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.store.pin(&format!("rewinding/{id}"), &after)?;
+        let mut sides = BTreeMap::new();
+        let mut entries = Vec::new();
         for (name, entry) in &wanted {
-            if !self.store.may_write(&root, name, &nested) {
-                report.refused.push(name.clone());
-                continue;
-            }
-            let new = match entry {
-                None => New::Missing,
-                Some(entry) if entry.mode == "160000" => continue,
-                Some(entry) => match blobs.get(&entry.sha) {
-                    None => {
-                        report.gone.push(name.clone());
-                        continue;
-                    }
-                    Some(bytes) if entry.mode == "120000" => New::Link(bytes),
-                    Some(bytes) => New::File {
-                        bytes,
-                        mode: Mode::Executable(entry.mode == "100755"),
-                    },
-                },
-            };
-            let on_disk = renamed.get(name).unwrap_or(name);
-            let want = expected.get(name);
-            let mut differed = false;
-            let mut kept_here: Option<TreeEntry> = None;
-            let outcome = root.replace(on_disk, &new, COMPARED, |old| {
-                self.judge(old, want, &mut differed, &mut kept_here)
+            let on_disk = renamed.get(name).unwrap_or(name).clone();
+            let leaf = on_disk.rsplit('/').next().unwrap_or(&on_disk).to_string();
+            let side = crate::code::confined::temporary_for(&leaf);
+            sides.insert(name.clone(), side.clone());
+            entries.push(Entry {
+                name: name.clone(),
+                on_disk,
+                side,
+                before: expected.get(name).map(|entry| entry.sha.clone()),
+                after: entry.as_ref().map(|entry| entry.sha.clone()),
             });
-            let outcome = outcome.map(|replaced| {
-                if let Some(aside) = replaced.aside {
-                    asides.push((name.clone(), aside));
-                }
-                replaced.stands
-            });
-            match outcome {
-                Ok(true) => {
-                    if let Some(from) = renamed.get(name) {
-                        if root.rename_case(from, name).is_err() {
-                            report.refused.push(name.clone());
-                        }
-                        written.insert(from.clone(), None);
-                    }
-                    match entry {
-                        Some(_) => report.restored.push(name.clone()),
-                        None => report.removed.push(name.clone()),
-                    }
-                    written.insert(name.clone(), entry.clone());
-                    if differed {
-                        report.changed_since.push(name.clone());
-                    }
-                }
-                Ok(false) | Err(Refusal::FolderInTheWay) => {
-                    report.changed_since.push(name.clone());
-                }
-                Err(_) => report.refused.push(name.clone()),
-            }
-            if let Some(entry) = kept_here {
-                report.kept_in_store.push(name.clone());
-                kept.insert(name.clone(), entry);
-            }
         }
-        // Every entry set aside is read again before it goes: a late write
-        // to it is kept, put back in place, and the name is no longer the
-        // rewind's.
-        for (name, aside) in asides {
-            let want = expected.get(&name);
-            let mut differed = false;
-            let mut kept_here: Option<TreeEntry> = None;
-            let late = aside.settle(COMPARED, |old| {
-                self.judge(old, want, &mut differed, &mut kept_here)
-            });
-            if matches!(late, Ok(true)) {
-                written.remove(&name);
-                report.restored.retain(|restored| *restored != name);
-                report.removed.retain(|removed| *removed != name);
-                if !report.changed_since.contains(&name) {
-                    report.changed_since.push(name.clone());
-                }
+        let journal = Journal {
+            id: id.clone(),
+            run: self.run_id.clone(),
+            to,
+            before: state.last_tree.clone(),
+            after,
+            entries,
+        };
+        let path = match journal.write(&self.store) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = self.store.unpin_prefix(&format!("rewinding/{id}"));
+                return Err(error);
             }
-            if let Some(entry) = kept_here {
-                if !report.kept_in_store.contains(&name) {
-                    report.kept_in_store.push(name.clone());
-                }
-                kept.entry(name).or_insert(entry);
+        };
+        stop_point();
+        let mut writing = Writing {
+            root: &root,
+            wanted: &wanted,
+            renamed: &renamed,
+            expected: &expected,
+            sides: &sides,
+            blobs: &blobs,
+            nested: &nested,
+            written: BTreeMap::new(),
+            wrote_any: false,
+        };
+        self.apply(&mut writing, &mut report);
+        let written = std::mem::take(&mut writing.written);
+        let wrote_any = writing.wrote_any;
+        match self.record_rewind(&mut state, to, &written, &mut report) {
+            Ok(()) => journal::finish(&self.store, &path, &id),
+            Err(error) if !wrote_any => {
+                journal::finish(&self.store, &path, &id);
+                return Err(error);
             }
-        }
-        // The rewind's own step, from what it wrote.
-        if !written.is_empty() {
-            let tree = self.store.tree_with_entries(&state.last_tree, &written)?;
-            if tree != state.last_tree {
-                let files: Vec<String> = self
-                    .store
-                    .diff(&state.last_tree, &tree)?
-                    .into_keys()
-                    .collect();
-                let before = state.last_tree.clone();
-                let n = state.next_n;
-                self.record(
-                    &mut state,
-                    Step {
-                        n,
-                        attribution: Attribution::Rewind,
-                        tool_call_id: None,
-                        tool_name: None,
-                        args_digest: None,
-                        strategy: None,
-                        tree: tree.clone(),
-                        before_tree: Some(before),
-                        files,
-                        uncertain: Vec::new(),
-                        rewound_to: Some(to),
-                        cost_usd: None,
-                        at: now(),
-                    },
-                    None,
-                );
-                report.step = Some(n);
-                state.last_tree = tree;
-            }
-        }
-        if !kept.is_empty() {
-            let kept: BTreeMap<String, Option<TreeEntry>> = kept
-                .into_iter()
-                .map(|(name, entry)| (name, Some(entry)))
-                .collect();
-            let tree = self.store.tree_with_entries(&state.last_tree, &kept)?;
-            let at = report.step.unwrap_or(to);
-            if let Err(error) = self
-                .store
-                .pin(&format!("runs/{}/kept-{at}", self.run_id), &tree)
-            {
-                tracing::warn!(code = %error.code, "timeline: what a rewind kept was not pinned");
+            // After a write, an error returns what was done, and what the
+            // rewind wrote is recorded as its own at the next snapshot.
+            Err(error) => {
+                tracing::warn!(code = %error.code, "timeline: a rewind stopped after writing");
+                report.interrupted = Some(error.message);
+                state.rewind_pending = Some(Pending { to, id, path });
             }
         }
         // What the rewind wrote is not the person's: the watcher's reports
@@ -437,4 +608,18 @@ impl RunTimeline {
         self.lock_attributor().forget_seen();
         Ok(report)
     }
+}
+
+/// Names a refused write with its reason.
+fn refuse(report: &mut RewindReport, name: &str, refusal: &Refusal) {
+    report.refused.push(name.to_string());
+    let reason = match refusal {
+        Refusal::FolderInTheWay => "folder_in_the_way",
+        Refusal::LinkOnTheWay => "link_on_the_way",
+        Refusal::NotInside => "not_inside",
+        Refusal::Io(_) => "io",
+    };
+    report
+        .refused_reasons
+        .insert(name.to_string(), reason.to_string());
 }

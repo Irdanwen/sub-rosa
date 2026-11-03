@@ -380,7 +380,9 @@ fn a_tracked_file_made_unreadable_is_named_and_a_rewind_says_so() {
         why: LeftOutWhy::NotAdded,
     };
     let step = run.steps().into_iter().find(|step| step.n == n).unwrap();
-    assert!(step.uncertain.contains(&"other.rs".to_string()), "{step:?}");
+    // Partial is not uncertain (25th pass): the fresh miss is named, the
+    // step is partial, what it saw stays the call's.
+    assert!(step.uncertain.is_empty(), "{step:?}");
     let reasons = run.reasons();
     assert!(
         reasons[&n]

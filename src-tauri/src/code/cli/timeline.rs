@@ -332,6 +332,66 @@ pub(super) async fn list(args: &TimelineArgs, data_dir: &Path) -> Result<(), Str
     Ok(())
 }
 
+/// The store of a run's folder.
+async fn store_of(args: &TimelineArgs, data_dir: &Path) -> Result<Store, String> {
+    let pool = runs::open_pool(data_dir)
+        .await
+        .map_err(|error| error.message)?;
+    let run = runs::get(&pool, &args.run_id)
+        .await
+        .map_err(|error| error.message)?
+        .ok_or_else(|| format!("No run `{}` in the timeline.", args.run_id))?;
+    let folder = crate::hermes_working_dir::validate_working_dir_at(&run.folder, Some(data_dir))
+        .map_err(|error| error.message)?
+        .path;
+    let root = timeline::store_root(data_dir);
+    blocking(move || Store::open(&root, &folder))
+        .await
+        .map_err(|error| error.message)
+}
+
+/// `subrosa-code timeline kept <run_id>`: the versions kept aside in the
+/// store of the run's folder, one JSON line each (id, name, when).
+pub(super) async fn kept(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let store = store_of(args, data_dir).await?;
+    let kept = blocking(move || store.kept())
+        .await
+        .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    for one in kept {
+        let _ = serde_json::to_writer(&mut out, &one);
+        let _ = out.write_all(b"\n");
+    }
+    Ok(())
+}
+
+/// `subrosa-code timeline restore-kept <run_id> --kept <id>`: a version kept
+/// aside put back at its name, by the rewind's way (what stands there is
+/// kept aside first). Refused while another process follows the folder.
+pub(super) async fn restore_kept(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let id = args
+        .kept
+        .clone()
+        .ok_or_else(|| "`timeline restore-kept` needs `--kept <id>`.".to_string())?;
+    let store = store_of(args, data_dir).await?;
+    let (name, saved) = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let restored = store.restore_kept(&id);
+        drop(held);
+        restored
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({ "restored": name, "keptFromName": saved }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
 /// `subrosa-code rewind <run_id> --step <n>`: the folder back to step `n`,
 /// except what was changed by hand since (and what is uncertain, unless
 /// `--include-uncertain`). Refused while a run holds the data folder, or

@@ -24,12 +24,42 @@ use super::{
 };
 use crate::domain::types::AppError;
 
+#[cfg(test)]
+thread_local! {
+    /// The index is not read back after the add (tests only: the walk's
+    /// rule is then the guard left).
+    pub(crate) static TEST_NO_POSTCONDITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The most blob bytes one `cat-file --batch` reads at once.
 const BATCH_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Git's empty tree (known to every git, written or not).
+pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// How long a content kept aside stays pinned (`kept/`): beyond, the
+/// maintenance unpins it and a later `gc` may drop it.
+pub(crate) const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+
+/// A content the store keeps aside (`Store::keep_pinned`): its id, the
+/// name it belongs at, its entry, and when it was kept (seconds).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    pub id: String,
+    pub name: String,
+    #[serde(skip)]
+    pub entry: TreeEntry,
+    pub at: u64,
+}
 
 /// What one walk-fed add recorded and left out.
 pub(super) struct Walked {
     pub left_out: Vec<LeftOut>,
+    /// Git said something on its error stream while it succeeded: what it
+    /// said is never read (a name can be made to read like anything), but
+    /// the step is not sure.
+    pub said: bool,
     /// Repositories found nested by the walk (a `.git` that is one).
     pub nested: BTreeSet<String>,
 }
@@ -219,6 +249,7 @@ impl Store {
             .unopenable
             .iter()
             .chain(survey.skipped.iter())
+            .chain(survey.too_deep.iter())
             .map(|folder| nfc(folder))
             .collect();
         // By its folders, from the top: as many lookups as it is deep.
@@ -247,15 +278,48 @@ impl Store {
             command.args(["update-index", "--force-remove", "-z", "--stdin"]);
             stdout_of(run_within(&mut command, Some(&gone), limit)?)?;
         }
-        for path in self.add_listed(wanted, limit)? {
+        let (refused, said) = self.add_listed(wanted.clone(), limit)?;
+        // The post-condition: everything the walk saw is in the index, or
+        // named. Read back in one listing, whatever git's rules (a path it
+        // drops in silence, exit 0, is caught here).
+        let now = self.indexed()?;
+        let refused_set: BTreeSet<&String> = refused.iter().collect();
+        #[cfg(test)]
+        let wanted: Vec<String> = if TEST_NO_POSTCONDITION.with(std::cell::Cell::get) {
+            Vec::new()
+        } else {
+            wanted
+        };
+        for path in &wanted {
+            if now.contains(path) || refused_set.contains(path) {
+                continue;
+            }
+            // Gone since the walk: nothing to record, nothing missed.
+            if std::fs::symlink_metadata(self.folder.join(path)).is_err() {
+                continue;
+            }
+            left_out.push(LeftOut {
+                path: path.clone(),
+                why: LeftOutWhy::NotAdded,
+            });
+        }
+        for path in refused {
             left_out.push(LeftOut {
                 path,
                 why: LeftOutWhy::NotAdded,
             });
         }
-        // Each folder that cannot be read, on its own: what it held keeps
-        // its last recorded version.
-        for folder in &survey.unopenable {
+        // A rewind's temporary not settled: never a file of the folder,
+        // named (the next opening of the run settles it).
+        for name in &survey.aside {
+            left_out.push(LeftOut {
+                path: nfc(name),
+                why: LeftOutWhy::SetAside,
+            });
+        }
+        // Each folder that cannot be read, or past the walk's depth, on its
+        // own: what it held keeps its last recorded version.
+        for folder in survey.unopenable.iter().chain(survey.too_deep.iter()) {
             left_out.push(LeftOut {
                 path: nfc(folder),
                 why: LeftOutWhy::NotAdded,
@@ -263,6 +327,7 @@ impl Store {
         }
         Ok(Walked {
             left_out,
+            said,
             nested: found,
         })
     }
@@ -276,7 +341,7 @@ impl Store {
         &self,
         mut paths: Vec<String>,
         limit: std::time::Duration,
-    ) -> Result<Vec<String>, AppError> {
+    ) -> Result<(Vec<String>, bool), AppError> {
         #[cfg(test)]
         super::frozen::TEST_BEFORE_ADD.with(|hook| {
             if let Some(hook) = hook.borrow().as_ref() {
@@ -286,7 +351,7 @@ impl Store {
         let mut refused = Vec::new();
         for _ in 0..3 {
             if paths.is_empty() {
-                return Ok(refused);
+                return Ok((refused, false));
             }
             let mut input = Vec::new();
             for path in &paths {
@@ -306,7 +371,7 @@ impl Store {
             ]);
             let output = run_within(&mut command, Some(&input), limit)?;
             if output.status.success() {
-                return Ok(refused);
+                return Ok((refused, !output.stderr.is_empty()));
             }
             let before = paths.len();
             paths.retain(|path| match self.readable(path.as_bytes()) {
@@ -437,6 +502,155 @@ impl Store {
         })();
         let _ = std::fs::remove_file(&index);
         result
+    }
+
+    /// Writes `bytes` into the store as the content of `name` (`mode`), and
+    /// pins it at once under a name of its own (`kept/<seconds>-<uuid>`),
+    /// a one-entry tree that says where it belongs. Kept for
+    /// [`KEPT_FOR`] (maintenance), whatever happens to the run.
+    pub(crate) fn keep_pinned(
+        &self,
+        name: &str,
+        mode: &str,
+        bytes: &[u8],
+    ) -> Result<(String, TreeEntry), AppError> {
+        let sha = self.keep_blob(bytes)?;
+        let entry = TreeEntry {
+            mode: mode.to_string(),
+            sha,
+        };
+        let mut one = BTreeMap::new();
+        one.insert(name.to_string(), Some(entry.clone()));
+        let tree = self.tree_with_entries(EMPTY_TREE, &one)?;
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let id = format!("{seconds}-{}", uuid::Uuid::new_v4().simple());
+        self.pin(&format!("kept/{id}"), &tree)?;
+        Ok((id, entry))
+    }
+
+    /// Every content the store keeps aside, oldest first.
+    pub fn kept(&self) -> Result<Vec<Kept>, AppError> {
+        let refs = self.git(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("{}kept/", super::REF_ROOT),
+        ])?;
+        let mut found = Vec::new();
+        for reference in String::from_utf8_lossy(&refs).lines() {
+            let Some(id) = reference.strip_prefix(&format!("{}kept/", super::REF_ROOT)) else {
+                continue;
+            };
+            let listed = self.git(&["ls-tree", "-r", "-z", reference])?;
+            for line in split_nul(&listed) {
+                let Some((meta, name)) = line.split_once('\t') else {
+                    continue;
+                };
+                let mut meta = meta.split(' ');
+                let (Some(mode), Some(_), Some(sha)) = (meta.next(), meta.next(), meta.next())
+                else {
+                    continue;
+                };
+                found.push(Kept {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    entry: TreeEntry {
+                        mode: mode.to_string(),
+                        sha: sha.to_string(),
+                    },
+                    at: id
+                        .split('-')
+                        .next()
+                        .and_then(|at| at.parse().ok())
+                        .unwrap_or(0),
+                });
+            }
+        }
+        found.sort_by_key(|kept| kept.at);
+        Ok(found)
+    }
+
+    /// Unpins what is kept aside since longer than [`KEPT_FOR`].
+    pub(crate) fn expire_kept(&self) -> Result<(), AppError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        for kept in self.kept()? {
+            if now.saturating_sub(kept.at) > KEPT_FOR.as_secs() {
+                self.unpin_prefix(&format!("kept/{}", kept.id))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts a content kept aside (`id`) back at its name, by the rewind's
+    /// way: exchanged with what stands there, which is itself kept aside
+    /// first when the store does not have it, then settled. Returns the
+    /// name, and the id of what was kept from the name, if anything.
+    pub fn restore_kept(&self, id: &str) -> Result<(String, Option<String>), AppError> {
+        use crate::code::confined::{Mode, New, Old, Root, Verdict};
+        let kept = self
+            .kept()?
+            .into_iter()
+            .find(|kept| kept.id == id)
+            .ok_or_else(|| {
+                AppError::new(
+                    "code_timeline_no_kept",
+                    "No version is kept under that name. List them first.",
+                )
+            })?;
+        let blobs = self.blobs(std::slice::from_ref(&kept.entry.sha))?;
+        let bytes = blobs
+            .get(&kept.entry.sha)
+            .ok_or_else(|| failed("the kept version is gone"))?;
+        let new = if kept.entry.mode == "120000" {
+            New::Link(bytes)
+        } else {
+            New::File {
+                bytes,
+                mode: Mode::Executable(kept.entry.mode == "100755"),
+            }
+        };
+        let root = Root::open(&self.folder).map_err(failed)?;
+        let leaf = kept.name.rsplit('/').next().unwrap_or(&kept.name);
+        let side = crate::code::confined::temporary_for(leaf);
+        let mut saved: Option<String> = None;
+        let mut failure = false;
+        let mut judge = |old: &Old| {
+            let kept_now = match old {
+                Old::Missing => return Verdict::Keep,
+                Old::File(content) if content == bytes => return Verdict::Keep,
+                Old::File(content) => self.keep_pinned(&kept.name, "100644", content),
+                Old::Link(target) => self.keep_pinned(&kept.name, "120000", target),
+                _ => return Verdict::Undo,
+            };
+            match kept_now {
+                Ok((id, _)) => {
+                    saved.get_or_insert(id);
+                    Verdict::Keep
+                }
+                Err(_) => {
+                    failure = true;
+                    Verdict::Undo
+                }
+            }
+        };
+        let replaced = root
+            .replace(&kept.name, &side, &new, 256 * 1024 * 1024, &mut judge)
+            .map_err(failed)?;
+        if let Some(aside) = replaced.aside {
+            aside
+                .settle(256 * 1024 * 1024, &mut judge)
+                .map_err(failed)?;
+        }
+        if failure || !replaced.stands {
+            return Err(AppError::new(
+                "code_timeline_kept_not_restored",
+                "The kept version was not put back: what stands at its name could not be kept first.",
+            ));
+        }
+        Ok((kept.name, saved))
     }
 
     /// Whether the store's configuration says the folder's file system

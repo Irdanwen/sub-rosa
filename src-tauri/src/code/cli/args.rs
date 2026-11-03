@@ -15,12 +15,18 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code steps <run_id> [--data-dir <folder>]
        subrosa-code rewind <run_id> --step <n> [--include-uncertain]
                            [--data-dir <folder>]
+       subrosa-code timeline kept <run_id> [--data-dir <folder>]
+       subrosa-code timeline restore-kept <run_id> --kept <id>
+                           [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
 JSON line per step; `rewind` returns the folder to a step, except the files
 changed by hand since, and the files a background process or an uncertain
-call changed since (unless --include-uncertain).
+call changed since (unless --include-uncertain). `timeline kept` lists the
+versions a rewind kept aside in the store (a version it found where it
+wrote, that nothing else holds); `timeline restore-kept` puts one back at
+its name, keeping aside what stands there first.
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -47,6 +53,8 @@ pub enum Invocation {
     Run(RunArgs),
     Steps(TimelineArgs),
     Rewind(TimelineArgs),
+    Kept(TimelineArgs),
+    RestoreKept(TimelineArgs),
     Help,
     Version,
 }
@@ -59,6 +67,8 @@ pub struct TimelineArgs {
     pub data_dir: Option<PathBuf>,
     /// `rewind --include-uncertain`.
     pub include_uncertain: bool,
+    /// `timeline restore-kept --kept <id>`.
+    pub kept: Option<String>,
 }
 
 fn parse_timeline<I: Iterator<Item = String>>(
@@ -73,6 +83,7 @@ fn parse_timeline<I: Iterator<Item = String>>(
     let mut step = None;
     let mut data_dir = None;
     let mut include_uncertain = false;
+    let mut kept = None;
     while let Some(flag) = args.next() {
         if command == "rewind" && flag == "--include-uncertain" {
             include_uncertain = true;
@@ -100,6 +111,7 @@ fn parse_timeline<I: Iterator<Item = String>>(
                 set_once(&mut step, n, &name)?;
             }
             "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            "--kept" if command == "restore-kept" => set_once(&mut kept, value()?, &name)?,
             other => {
                 return Err(format!(
                     "Unknown option `{other}`. Try `subrosa-code --help`."
@@ -110,11 +122,15 @@ fn parse_timeline<I: Iterator<Item = String>>(
     if command == "rewind" && step.is_none() {
         return Err("`rewind` needs `--step <n>`.".into());
     }
+    if command == "restore-kept" && kept.is_none() {
+        return Err("`timeline restore-kept` needs `--kept <id>`.".into());
+    }
     Ok(TimelineArgs {
         run_id,
         step,
         data_dir,
         include_uncertain,
+        kept,
     })
 }
 
@@ -192,6 +208,17 @@ where
         Some("run") => {}
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
         Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
+        Some("timeline") => {
+            return match args.next().as_deref() {
+                Some("kept") => parse_timeline(args, "kept").map(Invocation::Kept),
+                Some("restore-kept") => {
+                    parse_timeline(args, "restore-kept").map(Invocation::RestoreKept)
+                }
+                _ => Err(
+                    "`timeline` takes `kept` or `restore-kept`. Try `subrosa-code --help`.".into(),
+                ),
+            }
+        }
         Some(other) => {
             return Err(format!(
                 "Unknown command `{other}`. Try `subrosa-code --help`."
@@ -366,6 +393,7 @@ mod tests {
                 step: None,
                 data_dir: None,
                 include_uncertain: false,
+                kept: None,
             })
         );
         assert_eq!(
@@ -375,6 +403,7 @@ mod tests {
                 step: Some(2),
                 data_dir: Some(PathBuf::from("/d")),
                 include_uncertain: false,
+                kept: None,
             })
         );
         assert!(matches!(

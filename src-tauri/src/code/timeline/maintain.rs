@@ -167,6 +167,11 @@ fn pass(
                 }
             }
         }
+        // What a rewind kept aside is pinned for its own time, whatever
+        // happens to the run's steps.
+        if let Err(error) = store.expire_kept() {
+            tracing::debug!(code = %error.code, "timeline: kept versions not expired");
+        }
         // A council sitting's capture is kept for its retention, then goes.
         for (pin, age, ended) in store.council_sittings() {
             if sitting_expired(age, ended) {

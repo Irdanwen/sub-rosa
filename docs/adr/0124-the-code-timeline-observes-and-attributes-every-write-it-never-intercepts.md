@@ -1898,3 +1898,156 @@ code service asks whether a run is idle off the async runtime.
 - The flaky layout test picks fan-out names no object has.
 - The gate's mutations run on a copy of the worktree, never on the
   worktree itself.
+
+## Addendum 2026-11-03: everything the walk saw is in the tree or named; a rewind that stops is finished or undone
+
+The audit of the addendum "a rewind never destroys what the store does not
+have" rated it 6.5/10. It found no loss of content on macOS. One defect
+alone kept the P1 gate shut: `update-index` drops a path under a name git
+takes for `.git` (`GIT~1`, `.git.`, `.git `, `.g` + U+200C + `it`) with a
+word on its error stream and exit 0. A file there was neither recorded nor
+named, and the step said it was sure.
+
+### Invariant: everything the walk saw is in the step's tree, or named
+
+It is checked, never assumed. After every `update-index`, the index is read
+back in one listing, and any path the walk gave that is not in it becomes
+`NotAdded`, with its name. This is the one guard that holds whatever git's
+rule. It costs 0.09 s of `ls-files` and a set check of about 0.14 s on
+400,000 entries.
+
+Two more guards stand beside it:
+
+- The walk applies git's own rule (`verify_path`, with `is_hfs_dotgit` and
+  `is_ntfs_dotgit`, git 2.50). Every component git refuses is a `.git`
+  entry: never gone into, named `InsideGit`, the step partial. That covers
+  every case of `.git`, trailing dots and spaces, `GIT~1`, streams after
+  `:`, and the 16 code points HFS+ ignores. The list is in `code::git_names`.
+- A word on git's error stream after an `update-index` that succeeded makes
+  the step uncertain (`Complained` on the folder). Its text is never read.
+
+A property test of 200 folder names drawn from these rules and from noise
+finds every file in the tree or named.
+
+### Partial is not uncertain
+
+A fresh miss, such as a folder that cannot be read, means content the step
+did not see. The step is partial and names it. It is no longer uncertain:
+the attribution of what was seen does not change.
+
+Uncertain is kept for a doubt about who wrote what was seen:
+
+- a window closed without its end;
+- calls that overlapped;
+- a background process;
+- something recorded late;
+- git saying something nothing named explains.
+
+This overrides one point of the 21st pass, "a fresh miss makes the steps
+open at that moment uncertain", in favour of the reversibility of what was
+seen. A `mkdir && chmod 000` at every call no longer stops the default
+rewind from putting back what the calls wrote.
+
+### Invariant: a rewind that stops is finished or undone, never the person's
+
+A rewind can stop on an error or because the process is killed. Either
+way, it is finished or undone at the next opening of the run, and its
+writes are never attributed to the person.
+
+- **Before the first exchange**, the rewind journals what it will do in
+  the store (`rewinds/<run>-<id>.json`, synced, the file and its folder):
+  - each name, and where it is written;
+  - the temporary name it will set what stands there aside under (chosen
+    now and passed to `replace`);
+  - the blob the store expects there, and the blob the rewind puts there;
+  - the run, and the step it returns to.
+
+  The tree it means to leave is pinned (`rewinding/<id>`).
+- **What it keeps is pinned at once**, by a ref of its own per content
+  (`kept/<seconds>-<uuid>`, a one-entry tree that says where it belongs).
+- **An error after its first write** returns a partial report
+  (`interrupted`: what was written, kept and refused), never a bare error. A
+  marker in the run's state records the writes as a `Rewind` step at the
+  next snapshot.
+- **At the opening of a run, before any snapshot**, a journal left
+  unfinished is replayed:
+  - a temporary at the expected version, or at the rewind's own, goes;
+  - one holding anything else goes back to its name if the name is free;
+    else it is kept in the store, pinned, and named (`SetAside`);
+  - the stopped rewind's writes are recorded as a `Rewind` step.
+- **No snapshot ever takes a temporary for the person's file.** The walk
+  leaves `.<name>.subrosa-<32 hex>` out and names it (`SetAside`).
+
+A property test stops a rewind at each of its stop points in turn (a panic,
+as a killed process), then opens the run again. At every point:
+
+- the person's uncaptured version is still at its name;
+- every later step but the person's own is a `Rewind`;
+- no temporary is left unnamed;
+- a new rewind completes the return.
+
+### Order
+
+Removals go first, the deepest first, and are settled, so the folders they
+empty are gone. Writes come after. A write a folder still blocks is tried
+once more, then refused with its reason (`refused_reasons`:
+`folder_in_the_way`, `link_on_the_way`, `nested_repository`), never named
+`changed_since`.
+
+### Volumes without an exchange
+
+The rewind tries `RENAME_SWAP` once on two temporaries of the folder's
+volume. Where it is refused (exFAT, FAT, SMB, some NFS mounts), the whole
+rewind is refused before anything is written
+(`code_timeline_no_exchange`).
+
+Where a rename that never replaces is refused midway, what was set aside
+goes back by a plain rename once its name is seen free. Otherwise it stays
+set aside, to settle, and the report says so.
+
+### Windows
+
+Without descriptors or an exchange, the entry at the name is first moved to
+its quarantine name by `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, a
+move that never replaces. It is read and judged there, and the new entry is
+moved in the same way.
+
+- A write that lands at the name in between keeps its place: the move in
+  fails and nothing is replaced. What was quarantined goes back, or stays
+  to be settled.
+- `ReplaceFileW` was not chosen: it merges attributes and may replace what
+  was written in between.
+- The report says `without_exchange`.
+- The path was compiled for `x86_64-pc-windows-msvc` in a crate of its own
+  holding the confined layer. The whole app cannot be checked for Windows
+  here, and nothing ran on Windows.
+
+### Kept versions
+
+`subrosa-code timeline kept <run>` lists them and `timeline restore-kept
+<run> --kept <id>` puts one back. The desktop command
+`code_timeline_restore_kept` does the same; its surface comes with the
+timeline panel (lot C2.3). A kept version goes back by the same confined
+way: exchanged with what stands there, which is itself kept aside first.
+
+The pins live under `kept/`, outside `runs/<run>/`, which maintenance
+removes to keep the stores within their size. Each has a name of its own,
+never reused. They stay for 30 days (`KEPT_FOR`), then maintenance unpins
+them and a later `gc` may drop the content.
+
+### The walk keeps a descriptor per folder on its way
+
+One `openat` per folder, from its parent: no folder is opened again from
+the root. The walk goes at most 256 folders deep (`MAX_DEPTH`). A folder
+deeper is left out and named `NotAdded`, and the snapshot is taken all the
+same.
+
+| Depth | Before | After |
+|---|---|---|
+| 250 | 0.68 s | 0.02 s |
+| 1,000 | 36 s | 0.01 s, the rest named |
+| 2,000 | cut at 300 s | 0.01 s, the rest named |
+
+Step 0 publishes what it could not record.
+
+A rewind of 1,000 files now takes 1.7 s with 39 gits.

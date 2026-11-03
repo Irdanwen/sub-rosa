@@ -717,6 +717,7 @@ pub fn run() {
             code_review::code_review_stop,
             code::commands::code_timeline_list,
             code::commands::code_timeline_restore,
+            code::commands::code_timeline_restore_kept,
             code::commands::code_timeline_store_size,
             code::guard::commands::code_run_guard,
             code::guard::commands::code_run_set_budget,

@@ -79,7 +79,8 @@ export type CodeReviewLeftOut = {
     | "nested"
     | "inside_git"
     | "failed"
-    | "more";
+    | "more"
+    | "set_aside";
 };
 
 export const CODE_MODE_CHANGED_EVENT = "subrosa:code-mode-changed";

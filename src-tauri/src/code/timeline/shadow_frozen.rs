@@ -103,6 +103,10 @@ pub enum LeftOutWhy {
     /// Only on the last reason of a step that names at most fifty: how
     /// many more there are (`Uncertainty::more`).
     More,
+    /// A temporary a rewind set aside and did not settle (stopped midway):
+    /// never a file of the folder; the run's next opening settles it, and
+    /// what it holds is in the store.
+    SetAside,
 }
 
 impl LeftOutWhy {
@@ -112,7 +116,7 @@ impl LeftOutWhy {
     pub fn unrecorded(self) -> bool {
         matches!(
             self,
-            Self::OverCap | Self::NotAdded | Self::Complained | Self::Failed
+            Self::OverCap | Self::NotAdded | Self::Complained | Self::Failed | Self::SetAside
         )
     }
 }

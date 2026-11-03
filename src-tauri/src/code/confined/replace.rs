@@ -282,7 +282,87 @@ mod unix_replace {
         error.raw_os_error() == Some(code)
     }
 
+    #[cfg(test)]
+    thread_local! {
+        /// The volume says it cannot exchange (tests only).
+        pub(crate) static TEST_NO_EXCHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// `rename_new` fails as on a volume without it (tests only).
+        pub(crate) static TEST_NO_RENAME_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Puts what was set aside back at its name, only where nothing stands:
+    /// `rename_new`, or, where the volume has no such rename, a plain rename
+    /// once the name is seen free. An entry at the name is never replaced.
+    fn put_back(dir: &OwnedFd, side: &CStr, last: &CStr) -> std::io::Result<()> {
+        #[cfg(test)]
+        let refused = TEST_NO_RENAME_NEW.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let refused = false;
+        let tried = if refused {
+            Err(std::io::Error::from_raw_os_error(libc::ENOTSUP))
+        } else {
+            rename_new(dir, side, last)
+        };
+        match tried {
+            Ok(()) => Ok(()),
+            Err(error) if is_errno(&error, libc::EEXIST) => Err(error),
+            Err(_) if kind_at(dir, last)? == Kind::Missing => rename_at(dir, side, last),
+            Err(error) => Err(error),
+        }
+    }
+
     impl Root {
+        /// Whether the folder's volume exchanges two names in one step (the
+        /// rewind's second rule needs it): tried once on two temporaries.
+        /// exFAT, FAT, SMB and some NFS mounts cannot.
+        pub fn can_exchange(&self) -> bool {
+            #[cfg(test)]
+            if TEST_NO_EXCHANGE.with(std::cell::Cell::get) {
+                return false;
+            }
+            let (Ok(a), Ok(b)) = (
+                cstring(&temporary_name("probe")),
+                cstring(&temporary_name("probe")),
+            ) else {
+                return false;
+            };
+            let dir = &self.fd;
+            let made = |name: &CStr| {
+                // SAFETY: openat creating a new empty file under a fresh name,
+                // on a descriptor we own.
+                let fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        libc::O_WRONLY
+                            | libc::O_CREAT
+                            | libc::O_EXCL
+                            | libc::O_NOFOLLOW
+                            | libc::O_CLOEXEC,
+                        0o600 as libc::c_uint,
+                    )
+                };
+                if fd >= 0 {
+                    // SAFETY: closing the descriptor just made.
+                    unsafe { libc::close(fd) };
+                }
+                fd >= 0
+            };
+            let ready = made(&a) && made(&b);
+            let swapped = ready && exchange(dir, &a, &b).is_ok();
+            let _ = unlink_at(dir, &a, false);
+            let _ = unlink_at(dir, &b, false);
+            swapped
+        }
+
+        /// Renames `from` to `to` within one folder (a change of case, a
+        /// temporary put back at its name): the entry itself, never
+        /// followed, and only where nothing stands at `to` unless the case
+        /// alone differs.
+        pub fn rename_within(&self, from: &str, to: &str) -> Result<(), Refusal> {
+            self.rename_case(from, to)
+        }
+
         /// Renames `from` to `to`, two spellings of one name in one folder
         /// (a change of case on a file system that ignores case): the entry
         /// itself, never followed.
@@ -311,6 +391,7 @@ mod unix_replace {
         pub fn replace(
             &self,
             name: &str,
+            side: &str,
             new: &New<'_>,
             max: u64,
             mut judge: impl FnMut(&Old) -> Verdict,
@@ -332,7 +413,12 @@ mod unix_replace {
             if kind_at(&parent, &last)? == Kind::Folder {
                 return Err(Refusal::FolderInTheWay);
             }
-            let side = cstring(&temporary_name(&last.to_string_lossy()))?;
+            // The temporary name the caller chose (a rewind journals it
+            // before the first exchange, so a stop midway is found again).
+            if !super::super::is_temporary(side) {
+                return Err(Refusal::NotInside);
+            }
+            let side = cstring(side)?;
             // An entry that cannot be read whole only ever goes back.
             let decide = |old: &Old, judge: &mut dyn FnMut(&Old) -> Verdict| {
                 let verdict = judge(old);
@@ -366,15 +452,15 @@ mod unix_replace {
                         aside: Some(aside(parent, old, chain)),
                     });
                 }
-                return match rename_new(&parent, &side, &last) {
+                return match put_back(&parent, &side, &last) {
                     Ok(()) => Ok(Replaced::bare(false)),
-                    // Made again meanwhile: that one stands; what was set
-                    // aside was judged (and kept), and is settled later.
-                    Err(error) if is_errno(&error, libc::EEXIST) => Ok(Replaced {
+                    // Made again meanwhile (or no way back): that one
+                    // stands; what was set aside was judged (and kept), and
+                    // is settled later.
+                    Err(_) => Ok(Replaced {
                         stands: false,
                         aside: Some(aside(parent, old, Vec::new())),
                     }),
-                    Err(error) => Err(error.into()),
                 };
             }
             if let Err(error) = make(&parent, &last, &side, new) {
@@ -445,13 +531,12 @@ mod unix_replace {
                     });
                 }
                 let _ = judge(&now);
-                return match rename_new(&parent, &side, &last) {
+                return match put_back(&parent, &side, &last) {
                     Ok(()) => Ok(Replaced::bare(false)),
-                    Err(error) if is_errno(&error, libc::EEXIST) => Ok(Replaced {
+                    Err(_) => Ok(Replaced {
                         stands: false,
                         aside: Some(aside(parent, now, Vec::new())),
                     }),
-                    Err(error) => Err(error.into()),
                 };
             }
             exchange(&parent, &side, &last)?;
@@ -562,25 +647,120 @@ impl Replaced {
 
 #[cfg(unix)]
 pub use unix_replace::Aside;
-
-/// Nothing is ever set aside without descriptors.
-#[cfg(not(unix))]
-pub struct Aside;
+#[cfg(all(test, unix))]
+pub(crate) use unix_replace::{TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
 
 #[cfg(not(unix))]
-impl Aside {
-    pub fn settle(self, _max: u64, _judge: impl FnMut(&Old) -> Verdict) -> Result<bool, Refusal> {
-        Ok(false)
-    }
-}
+pub use portable_replace::Aside;
 
 #[cfg(not(unix))]
 mod portable_replace {
+    use std::path::{Path, PathBuf};
+
     use super::super::portable::{kind_of, Root};
-    use super::super::{Kind, Read, Refusal};
+    use super::super::{Kind, Refusal};
     use super::{New, Old, Replaced, Verdict};
 
+    /// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`: a move that never
+    /// replaces what stands at `to` (Windows; elsewhere a plain rename after
+    /// a check, where no such call exists).
+    #[cfg(windows)]
+    fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt as _;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let wide = |path: &Path| -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: two NUL-terminated wide strings we own; flags 0: never
+        // replace, never copy across volumes.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+        }
+        std::fs::rename(from, to)
+    }
+
+    /// What stands at `path`, read whole (up to `max` bytes), not followed.
+    fn read_entry(path: &Path, max: u64) -> Old {
+        use std::io::Read as _;
+        match kind_of(path) {
+            Kind::Missing => Old::Missing,
+            Kind::Folder => Old::Folder,
+            Kind::Link => std::fs::read_link(path).map_or(Old::Other, |target| {
+                Old::Link(target.to_string_lossy().into_owned().into_bytes())
+            }),
+            Kind::File => {
+                let Ok(file) = std::fs::File::open(path) else {
+                    return Old::Other;
+                };
+                let mut bytes = Vec::new();
+                if file
+                    .take(max.saturating_add(1))
+                    .read_to_end(&mut bytes)
+                    .is_err()
+                {
+                    return Old::Other;
+                }
+                if bytes.len() as u64 > max {
+                    return Old::TooLarge;
+                }
+                Old::File(bytes)
+            }
+            Kind::Other => Old::Other,
+        }
+    }
+
+    /// An entry a replace moved to its quarantine name; removed only by
+    /// [`Aside::settle`].
+    pub struct Aside {
+        quarantine: PathBuf,
+        name: PathBuf,
+        held: Old,
+    }
+
+    impl Aside {
+        /// Reads the quarantined entry again: unchanged, it goes; changed, a
+        /// write reached it late: `judge` sees it, and it goes back to its
+        /// name if the name is free (else it stays under its temporary
+        /// name, which the walk names). Returns whether it went back.
+        pub fn settle(
+            self,
+            max: u64,
+            mut judge: impl FnMut(&Old) -> Verdict,
+        ) -> Result<bool, Refusal> {
+            let now = read_entry(&self.quarantine, max);
+            if now == self.held {
+                if now.can_go() && now != Old::Missing {
+                    std::fs::remove_file(&self.quarantine)?;
+                }
+                return Ok(false);
+            }
+            let _ = judge(&now);
+            Ok(move_new(&self.quarantine, &self.name).is_ok())
+        }
+    }
+
     impl Root {
+        /// Without an exchange in the system: never one.
+        #[must_use]
+        pub fn can_exchange(&self) -> bool {
+            false
+        }
+
         /// Renames `from` to `to` (a change of case).
         pub fn rename_case(&self, from: &str, to: &str) -> Result<(), Refusal> {
             let from = self.place(from, false)?.ok_or(Refusal::NotInside)?;
@@ -589,48 +769,98 @@ mod portable_replace {
             Ok(())
         }
 
-        /// Without descriptors (Windows): what stands at `name` is read and
-        /// judged first, then replaced. A write between the two is lost: the
-        /// honest limit of this platform, where no exchange is offered.
+        /// Renames `from` to `to` within one folder, never over an entry.
+        pub fn rename_within(&self, from: &str, to: &str) -> Result<(), Refusal> {
+            let from = self.place(from, false)?.ok_or(Refusal::NotInside)?;
+            let to = self.place(to, false)?.ok_or(Refusal::NotInside)?;
+            move_new(&from, &to)?;
+            Ok(())
+        }
+
+        /// Without descriptors or an exchange (Windows): the entry at `name`
+        /// is first moved to its quarantine name `side` by a move that never
+        /// replaces (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`),
+        /// whole, whatever writes it; read and judged there; then the new
+        /// entry is moved in the same way. A write that lands at the name in
+        /// between keeps its place (the move in fails, nothing is replaced),
+        /// and what was quarantined goes back, or stays to be settled. The
+        /// rewind's report says it ran without an exchange.
         pub fn replace(
             &self,
             name: &str,
+            side: &str,
             new: &New<'_>,
             max: u64,
             mut judge: impl FnMut(&Old) -> Verdict,
         ) -> Result<Replaced, Refusal> {
-            let old = match self.place(name, false)? {
-                None => Old::Missing,
-                Some(path) => match kind_of(&path) {
-                    Kind::Missing => Old::Missing,
-                    Kind::Folder => return Err(Refusal::FolderInTheWay),
-                    Kind::Link => std::fs::read_link(&path).map_or(Old::Other, |target| {
-                        Old::Link(target.to_string_lossy().into_owned().into_bytes())
-                    }),
-                    Kind::File => match self.read_file(name, max)? {
-                        Read::Bytes(bytes) => Old::File(bytes),
-                        Read::TooLarge => Old::TooLarge,
-                        Read::Missing => Old::Missing,
-                        Read::NotAFile => Old::Other,
-                    },
-                    Kind::Other => Old::Other,
-                },
+            if !super::super::is_temporary(side) {
+                return Err(Refusal::NotInside);
+            }
+            let removing = matches!(new, New::Missing);
+            let Some(path) = self.place(name, !removing)? else {
+                return Ok(Replaced::bare(judge(&Old::Missing) == Verdict::Keep));
             };
-            let verdict = judge(&old);
-            if verdict == Verdict::Undo || !old.can_go() {
-                return Ok(Replaced::bare(false));
+            if kind_of(&path) == Kind::Folder {
+                return Err(Refusal::FolderInTheWay);
             }
-            match new {
-                New::Missing => {
-                    self.remove(name)?;
+            let quarantine = path.with_file_name(side);
+            let aside = |held: Old| Aside {
+                quarantine: quarantine.clone(),
+                name: path.clone(),
+                held,
+            };
+            // What stands there, moved aside whole first.
+            let old = match move_new(&path, &quarantine) {
+                Ok(()) => read_entry(&quarantine, max),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Old::Missing,
+                Err(error) => return Err(error.into()),
+            };
+            let verdict = if old.can_go() {
+                judge(&old)
+            } else {
+                let _ = judge(&old);
+                Verdict::Undo
+            };
+            let back = |held: Old| -> Replaced {
+                if held == Old::Missing {
+                    return Replaced::bare(false);
                 }
-                New::File { bytes, mode } => self.write_file(name, bytes, *mode)?,
-                New::Link(target) => self.write_link(
-                    name,
-                    std::ffi::OsStr::new(&String::from_utf8_lossy(target).into_owned()),
-                )?,
+                match move_new(&quarantine, &path) {
+                    Ok(()) => Replaced::bare(false),
+                    Err(_) => Replaced {
+                        stands: false,
+                        aside: Some(aside(held)),
+                    },
+                }
+            };
+            if verdict == Verdict::Undo {
+                return Ok(back(old));
             }
-            Ok(Replaced::bare(true))
+            if !removing {
+                let staged = path.with_file_name(format!("{side}.new"));
+                let written = match new {
+                    New::File { bytes, .. } => std::fs::write(&staged, bytes),
+                    New::Link(target) => std::fs::write(&staged, target),
+                    New::Missing => Ok(()),
+                };
+                if let Err(error) = written {
+                    let _ = std::fs::remove_file(&staged);
+                    let _ = back(old);
+                    return Err(error.into());
+                }
+                if move_new(&staged, &path).is_err() {
+                    // Something was made at the name meanwhile: it stands.
+                    let _ = std::fs::remove_file(&staged);
+                    return Ok(Replaced {
+                        stands: false,
+                        aside: (old != Old::Missing).then(|| aside(old)),
+                    });
+                }
+            }
+            Ok(Replaced {
+                stands: true,
+                aside: (old != Old::Missing).then(|| aside(old)),
+            })
         }
     }
 }

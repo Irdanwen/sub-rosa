@@ -277,6 +277,9 @@ pub struct CodeTimelineRequest {
     /// have changed: asked only after the person confirmed it.
     #[serde(default)]
     pub include_uncertain: bool,
+    /// The id of a version a rewind kept aside (`code_timeline_restore_kept`).
+    #[serde(default)]
+    pub kept: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -367,6 +370,48 @@ pub async fn code_timeline_list(
         run: Some(run),
         steps,
     })
+}
+
+/// Puts back a version a rewind kept aside in the store (it found it where
+/// it wrote, and nothing else held it) at its name, by the rewind's way:
+/// what stands there is kept aside first. Desktop only; its surface comes
+/// with the timeline panel (lot C2.3).
+#[tauri::command]
+pub async fn code_timeline_restore_kept(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(id) = request.kept.clone().filter(|id| !id.is_empty()) else {
+        return Err(AppError::new(
+            "code_timeline_invalid",
+            "Name the kept version to put back.",
+        ));
+    };
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let store = match service::run_by_id(&run.id) {
+        Some(live) => live.store().clone(),
+        None => open_store(&app, &validated.path).await?,
+    };
+    let (name, saved) = blocking(move || {
+        // Followed by this process: its lock is held already. By another:
+        // refused once the patience runs out, never written behind it.
+        let held = if timeline::lock::held_here(store.dir()) {
+            None
+        } else {
+            Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+        };
+        let restored = store.restore_kept(&id);
+        drop(held);
+        restored
+    })
+    .await?;
+    Ok(serde_json::json!({ "restored": name, "keptFromName": saved }))
 }
 
 /// Returns the run's folder to a step (its files as that step left them,

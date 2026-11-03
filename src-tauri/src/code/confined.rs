@@ -179,6 +179,41 @@ pub struct Survey {
     pub files: Vec<String>,
     /// Folders `skip` named: never gone into.
     pub skipped: Vec<String>,
+    /// Temporaries a rewind set aside and did not settle: never taken for
+    /// a file of the folder, named.
+    pub aside: Vec<String>,
+    /// Folders past [`MAX_DEPTH`]: never gone into, named.
+    pub too_deep: Vec<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many folders the walk opened on this thread (tests only).
+    pub(crate) static TEST_DIR_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How deep the walk goes: a folder deeper is left out, named, rather than
+/// make the walk too long (an agent can make a chain of folders as deep as
+/// it likes).
+pub const MAX_DEPTH: usize = 256;
+
+/// Whether `leaf` is a temporary name of the app (`.<name>.subrosa-<32
+/// hex>`, `temporary_name`).
+#[must_use]
+pub fn is_temporary(leaf: &str) -> bool {
+    leaf.starts_with('.')
+        && leaf.len() > 42
+        && leaf.is_char_boundary(leaf.len() - 41)
+        && leaf[leaf.len() - 41..].starts_with(".subrosa-")
+        && leaf[leaf.len() - 32..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A temporary name beside `leaf` (what a rewind journals before using it).
+#[must_use]
+pub fn temporary_for(leaf: &str) -> String {
+    temporary_name(leaf)
 }
 
 /// What a walk does after an entry.
@@ -213,8 +248,11 @@ fn random_suffix() -> String {
 #[cfg(unix)]
 pub use unix::{Root, Staged, Stager};
 
+#[path = "confined/replace.rs"]
 mod replace;
 pub use replace::{Aside, New, Old, Replaced, Verdict};
+#[cfg(all(test, unix))]
+pub(crate) use replace::{TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
 
 #[cfg(unix)]
 mod unix {
@@ -349,7 +387,7 @@ mod unix {
     /// A folder held open: everything inside it is reached from its
     /// descriptor.
     pub struct Root {
-        fd: OwnedFd,
+        pub(super) fd: OwnedFd,
         path: PathBuf,
     }
 
@@ -811,29 +849,33 @@ mod unix {
 
     impl Root {
         /// One walk from descriptors, without following a link and without
-        /// a stat per entry when `readdir` gives the kind: the folders that
-        /// cannot be opened, listed or gone through, and the entries named
-        /// `.git` (any case, never gone into). A folder `skip` names is not
-        /// gone into. Past `cap` entries or `deadline`, the walk stops and
-        /// says it was cut.
+        /// a stat per entry when `readdir` gives the kind: the files and
+        /// links met, the folders that cannot be opened, listed or gone
+        /// through, the entries git takes for `.git` (never gone into), the
+        /// temporaries a rewind left (never taken for a file), and the
+        /// folders past [`MAX_DEPTH`] (left out, named). A folder `skip`
+        /// names is not gone into. Past `cap` entries or `deadline`, the
+        /// walk stops and says it was cut.
         ///
-        /// It holds no descriptor per folder waiting its turn: it keeps
-        /// their names and opens each again from the root when it comes,
-        /// one folder at a time on the way down, so its descriptors are as
-        /// many as the folders are deep. Any error it does not expect (no
-        /// descriptor left, an input error) cuts it: it is said, never a
-        /// subtree dropped in silence. A name listed as a folder that is gone,
-        /// something else or a link when it is probed or opened again cuts
-        /// the walk too: something moved under it.
+        /// Depth first, with the descriptor of each folder on the way kept
+        /// (one `openat` per folder, from its parent): its descriptors are
+        /// as many as the folders are deep, at most [`MAX_DEPTH`]. Any error
+        /// it does not expect (no descriptor left, an input error) cuts it:
+        /// it is said, never a subtree dropped in silence. A name listed as
+        /// a folder that is gone, something else or a link when it is
+        /// opened cuts the walk too: something moved under it.
         pub fn survey(
             &self,
             skip: impl Fn(&str) -> bool,
             cap: usize,
             deadline: std::time::Instant,
         ) -> Survey {
-            let mut survey = Survey::default();
-            let mut pending: Vec<String> = vec![String::new()];
-            let mut seen = 0usize;
+            struct Frame {
+                dir: OwnedFd,
+                prefix: String,
+                entries: std::vec::IntoIter<(Vec<u8>, u8)>,
+                depth: usize,
+            }
             // What an error opening or listing a folder means.
             enum Failure {
                 Unreadable,
@@ -845,118 +887,111 @@ mod unix {
                 Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => Failure::Gone,
                 _ => Failure::Cut,
             };
-            while let Some(prefix) = pending.pop() {
-                let opened = if prefix.is_empty() {
-                    self.fd.try_clone()
+            let mut survey = Survey::default();
+            let cut = |mut survey: Survey| {
+                survey.cut = true;
+                survey
+            };
+            let Ok(top) = self.fd.try_clone() else {
+                return cut(survey);
+            };
+            let entries = match entries_of(&top) {
+                Ok(entries) => entries,
+                Err(_) => return cut(survey),
+            };
+            let mut stack = vec![Frame {
+                dir: top,
+                prefix: String::new(),
+                entries: entries.into_iter(),
+                depth: 0,
+            }];
+            let mut seen = 0usize;
+            while let Some(frame) = stack.last_mut() {
+                let Some((raw, kind)) = frame.entries.next() else {
+                    stack.pop();
+                    continue;
+                };
+                let depth = frame.depth;
+                seen += 1;
+                if seen > cap || std::time::Instant::now() >= deadline {
+                    return cut(survey);
+                }
+                let Ok(leaf) = String::from_utf8(raw.clone()) else {
+                    survey.not_utf8 = true;
+                    continue;
+                };
+                let name = if frame.prefix.is_empty() {
+                    leaf.clone()
                 } else {
-                    self.open_from_root(&prefix)
+                    format!("{}/{leaf}", frame.prefix)
                 };
-                // A folder listed as one, then gone, a link or anything else
-                // when its turn comes: something moved under the walk, and
-                // what it held is unknown. The walk says it was cut, never
-                // passes over it in silence.
-                let dir = match opened {
-                    Ok(dir) => dir,
+                // What git refuses as a component (`.git` in any form a
+                // file system may take for it): never gone into, named.
+                if crate::code::git_names::is_dotgit(&leaf) {
+                    survey.git_entries.push(name);
+                    continue;
+                }
+                if super::is_temporary(&leaf) {
+                    survey.aside.push(name);
+                    continue;
+                }
+                let Ok(part) = CString::new(raw) else {
+                    continue;
+                };
+                let kind = match kind {
+                    libc::DT_DIR => Kind::Folder,
+                    libc::DT_REG => Kind::File,
+                    libc::DT_LNK => Kind::Link,
+                    libc::DT_UNKNOWN => stat_at(&frame.dir, &part).0,
+                    _ => Kind::Other,
+                };
+                if matches!(kind, Kind::File | Kind::Link) {
+                    survey.files.push(name);
+                    continue;
+                }
+                if kind != Kind::Folder {
+                    continue;
+                }
+                if skip(&name) {
+                    survey.skipped.push(name);
+                    continue;
+                }
+                if depth + 1 > super::MAX_DEPTH {
+                    survey.too_deep.push(name);
+                    continue;
+                }
+                // Listed as a folder, then gone or a link when opened: what
+                // it held is unknown, so the walk is cut, said.
+                #[cfg(test)]
+                super::TEST_DIR_OPENS.with(|opens| opens.set(opens.get() + 1));
+                let child = match open_dir_at(&frame.dir, &part) {
+                    Ok(child) if !searchable(&child) => {
+                        survey.unopenable.push(name);
+                        continue;
+                    }
+                    Ok(child) => child,
                     Err(error) => match failure(&error) {
                         Failure::Unreadable => {
-                            survey.unopenable.push(prefix);
+                            survey.unopenable.push(name);
                             continue;
                         }
-                        Failure::Gone | Failure::Cut => {
-                            survey.cut = true;
-                            return survey;
-                        }
+                        Failure::Gone | Failure::Cut => return cut(survey),
                     },
                 };
-                let entries = match entries_of(&dir) {
-                    Ok(entries) => entries,
+                match entries_of(&child) {
+                    Ok(entries) => stack.push(Frame {
+                        dir: child,
+                        prefix: name,
+                        entries: entries.into_iter(),
+                        depth: depth + 1,
+                    }),
                     Err(error) => match failure(&error) {
-                        Failure::Unreadable => {
-                            if !prefix.is_empty() {
-                                survey.unopenable.push(prefix);
-                            }
-                            continue;
-                        }
-                        Failure::Gone | Failure::Cut => {
-                            survey.cut = true;
-                            return survey;
-                        }
+                        Failure::Unreadable => survey.unopenable.push(name),
+                        Failure::Gone | Failure::Cut => return cut(survey),
                     },
-                };
-                for (raw, kind) in entries {
-                    seen += 1;
-                    if seen > cap || std::time::Instant::now() >= deadline {
-                        survey.cut = true;
-                        return survey;
-                    }
-                    let Ok(leaf) = String::from_utf8(raw.clone()) else {
-                        survey.not_utf8 = true;
-                        continue;
-                    };
-                    let name = if prefix.is_empty() {
-                        leaf.clone()
-                    } else {
-                        format!("{prefix}/{leaf}")
-                    };
-                    if leaf.eq_ignore_ascii_case(".git") {
-                        survey.git_entries.push(name);
-                        continue;
-                    }
-                    let Ok(part) = CString::new(raw) else {
-                        continue;
-                    };
-                    let kind = match kind {
-                        libc::DT_DIR => Kind::Folder,
-                        libc::DT_REG => Kind::File,
-                        libc::DT_LNK => Kind::Link,
-                        libc::DT_UNKNOWN => stat_at(&dir, &part).0,
-                        _ => Kind::Other,
-                    };
-                    if matches!(kind, Kind::File | Kind::Link) {
-                        survey.files.push(name);
-                        continue;
-                    }
-                    if kind != Kind::Folder {
-                        continue;
-                    }
-                    if skip(&name) {
-                        survey.skipped.push(name);
-                        continue;
-                    }
-                    // Opened only to know whether it can be read and gone
-                    // through, then closed: it is opened again, from the
-                    // root, when its turn comes.
-                    match open_dir_at(&dir, &part) {
-                        Ok(child) if !searchable(&child) => survey.unopenable.push(name),
-                        Ok(_) => pending.push(name),
-                        // Listed as a folder, then gone or a link: what it
-                        // held is unknown, so the walk is cut, said.
-                        Err(error) => match failure(&error) {
-                            Failure::Unreadable => survey.unopenable.push(name),
-                            Failure::Gone | Failure::Cut => {
-                                survey.cut = true;
-                                return survey;
-                            }
-                        },
-                    }
                 }
             }
             survey
-        }
-
-        /// The folder `name` (relative, `/`-separated) opened from the root
-        /// one component at a time, never following a link; only the last
-        /// descriptor is kept.
-        fn open_from_root(&self, name: &str) -> std::io::Result<OwnedFd> {
-            let parts = super::components(name)
-                .ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENOENT))?;
-            let mut current = self.fd.try_clone()?;
-            for part in parts {
-                let part = CString::new(part)
-                    .map_err(|_| std::io::Error::from_raw_os_error(libc::ENOENT))?;
-                current = open_dir_at(&current, &part)?;
-            }
-            Ok(current)
         }
 
         /// Every entry under the root, each folder listed from a descriptor
@@ -1524,8 +1559,12 @@ mod portable {
                     } else {
                         format!("{prefix}/{leaf}")
                     };
-                    if leaf.eq_ignore_ascii_case(".git") {
+                    if crate::code::git_names::is_dotgit(&leaf) {
                         survey.git_entries.push(name);
+                        continue;
+                    }
+                    if super::is_temporary(&leaf) {
+                        survey.aside.push(name);
                         continue;
                     }
                     let Ok(kind) = entry.file_type() else {
@@ -1535,6 +1574,8 @@ mod portable {
                         survey.files.push(name);
                     } else if kind.is_dir() && skip(&name) {
                         survey.skipped.push(name);
+                    } else if kind.is_dir() && name.split('/').count() > super::MAX_DEPTH {
+                        survey.too_deep.push(name);
                     } else if kind.is_dir() {
                         pending.push((entry.path(), name));
                     }

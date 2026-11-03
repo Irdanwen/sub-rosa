@@ -256,6 +256,9 @@ pub(crate) mod checked;
 #[path = "shadow_walked.rs"]
 mod walked;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
+pub use walked::Kept;
+#[cfg(test)]
+pub(crate) use walked::TEST_NO_POSTCONDITION;
 
 /// Git on the store's git folder with nothing of the person's
 /// configuration and nothing interactive: the one hardened factory
@@ -753,6 +756,11 @@ impl Store {
         self.snapshot_inner(None).map(|taken| taken.tree)
     }
 
+    /// [`Store::snapshot`], with what it could not record.
+    pub fn snapshot_taken(&self) -> Result<frozen::Taken, AppError> {
+        self.snapshot_inner(None)
+    }
+
     /// [`Store::snapshot`] with the rules of what is left out frozen
     /// (`frozen`: the paths ignored when they were frozen,
     /// `Store::ignored_now`): a path ignored since, by a rule the agent
@@ -846,6 +854,12 @@ impl Store {
         let walked = self.add_walked(&survey, &indexed, &nested, frozen, limit)?;
         nested.extend(walked.nested);
         let mut left_out = walked.left_out;
+        if walked.said {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::Complained,
+            });
+        }
         if survey.not_utf8 {
             left_out.push(frozen::LeftOut {
                 path: ".".to_string(),

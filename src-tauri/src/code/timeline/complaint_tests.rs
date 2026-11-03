@@ -120,7 +120,9 @@ fn an_unreadable_folder_is_named_and_its_files_are_not_deleted() {
         Some(&b"fn a() {}\n"[..]),
         "taken as deleted"
     );
-    assert!(step.uncertain.contains(&"lib.rs".to_string()), "{step:?}");
+    // Partial is not uncertain (25th pass): the fresh miss is named, the
+    // step is partial, what it saw stays the call's.
+    assert!(step.uncertain.is_empty(), "{step:?}");
     assert!(
         run.left_out().contains(&LeftOut {
             path: "src".to_string(),
@@ -966,11 +968,13 @@ fn every_open_window_keeps_its_own_fresh_reasons() {
     // Each call gets its step (with or without files: which of the two
     // wrote a.rs and b.rs is the attributor's to say), and each says why.
     for step in [&sa, &sb] {
-        assert_eq!(step.uncertain.len(), step.files.len(), "{step:?}");
+        // Partial is not uncertain (25th pass): the fresh miss is named as
+        // partial (the two calls overlapped: that, not the miss, is a doubt
+        // about who wrote what).
         assert!(
             run.reasons()[&step.n]
                 .iter()
-                .any(|why| why.path == "box" && !why.partial),
+                .any(|why| why.path == "box" && why.partial),
             "{:?}",
             run.reasons()
         );
@@ -1049,7 +1053,16 @@ fn a_git_entry_that_appears_makes_the_step_uncertain() {
     write(&root, "lib.rs", b"fn c1() {}\n");
     write(&root, "vendor/.GIT/hooks/pre-commit", b"evil\n");
     let s = audit_step(&run, end_call(&run, "c1")).unwrap();
-    assert!(s.uncertain.contains(&"lib.rs".to_string()), "{s:?}");
+    // Partial is not uncertain (25th pass): the fresh miss is named, the
+    // step is partial, what it saw stays the call's.
+    assert!(s.uncertain.is_empty(), "{s:?}");
+    assert!(
+        run.reasons()[&s.n]
+            .iter()
+            .any(|why| why.path.starts_with("vendor/") && why.partial),
+        "{:?}",
+        run.reasons()
+    );
 }
 
 /// F1: a snapshot git cannot take never stops the recording: the call
@@ -1176,11 +1189,13 @@ fn a_pending_fresh_miss_survives_a_restart() {
     begin_call(&again, "c1", "terminal", &[]);
     write(&root, "lib.rs", b"fn c1() {}\n");
     let step = audit_step(&again, end_call(&again, "c1")).expect("a step");
-    assert!(step.uncertain.contains(&"lib.rs".to_string()), "{step:?}");
+    // Partial is not uncertain (25th pass): the fresh miss is named, the
+    // step is partial, what it saw stays the call's.
+    assert!(step.uncertain.is_empty(), "{step:?}");
     assert!(
         again.reasons()[&step.n]
             .iter()
-            .any(|why| why.path == "box" && !why.partial),
+            .any(|why| why.path == "box" && why.partial),
         "{:?}",
         again.reasons()
     );

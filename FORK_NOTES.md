@@ -3496,6 +3496,42 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Vingt-cinquième passe (2026-11-03, audit 24)
+
+- **Post-condition de l'instantané** : après `update-index`, l'index est
+  relu, et tout chemin donné qui y manque est nommé `NotAdded`.
+- **Règle `verify_path` de git dans la marche** (`code/git_names.rs`) :
+  `GIT~1`, `.git.`, `.git ` et les points de code ignorés par HFS
+  deviennent `InsideGit`.
+- **Stderr** : un message de git après un `update-index` réussi rend
+  l'étape incertaine.
+- **Partiel n'est plus incertain** : un manque frais rend l'étape
+  partielle. Le rewind par défaut remet ce qui a été vu.
+- **Journal du rewind** (`timeline/journal.rs`), avec son rejeu à
+  l'ouverture (`with_steps`), un pin `kept/<s>-<uuid>` par contenu gardé,
+  et un rapport partiel (`interrupted`) avec son marqueur `Rewind`.
+- **Rewind** :
+  - les suppressions d'abord, et `refused_reasons` ;
+  - la sonde `RENAME_SWAP` du volume (refus `code_timeline_no_exchange`) ;
+  - un retour par `rename_at` si `rename_new` est refusé ;
+  - la quarantaine Windows par `MoveFileExW` sans remplacement, compilée
+    pour Windows dans une caisse à part, jamais exécutée.
+- **Versions gardées** : `subrosa-code timeline kept` et
+  `timeline restore-kept`, et la commande desktop
+  `code_timeline_restore_kept` (sa surface viendra avec C2.3).
+- **Marche** : une pile de descripteurs, une profondeur plafonnée à 256,
+  et l'étape 0 qui publie son `left_out`.
+- **Fichiers upstream touchés** :
+  - `src/locales/*.json` (5 phrases) ;
+  - `src-tauri/src/lib.rs` (une ligne dans la liste desktop) ;
+  - `src-tauri/tests/shared_commands.rs` (un commentaire).
+- **Mesures** :
+  - la marche passe de 0,68 s à 0,02 s à la profondeur 250 ; à 1 000 et
+    2 000, elle prend 0,01 s et nomme le reste ;
+  - la post-condition coûte 0,09 s de `ls-files` et 0,14 s de comparaison
+    pour 400 000 entrées ;
+  - un rewind de 1 000 fichiers prend 1,7 s.
+
 ### Vingt-quatrième passe (2026-11-02, audit 23)
 
 - **Rewind, trois règles** (addendum ADR-0124) :

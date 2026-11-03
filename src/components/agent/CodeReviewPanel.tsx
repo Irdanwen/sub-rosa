@@ -48,6 +48,8 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t("(the folder could not be read at all just now: nothing was compared)");
     case "more":
       return t("(and more, not listed here)");
+    case "set_aside":
+      return t("(set aside by a rewind that stopped midway: kept in the timeline, not compared)");
     case "inside_git":
       return t(
         "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
