@@ -2186,3 +2186,78 @@ Limits:
   it.
 - A person who replaces their own `.git` during a run sees every later step
   partial, and the rewind refused, until they start a new run.
+
+## Addendum 2026-11-04: an identity kept by folder, for every git folder, never taken again in silence
+
+The audit of the addendum "the person's git folder is an identity taken
+once" rated it 7.5/10. The P1 gate stayed shut, narrowly, on two defects
+with one cause: the identity was kept in the wrong place.
+- **V2.** A run with no frozen identity, or a new run opened after a move,
+  read the identity through `.git`. A valid fake (`git init`) was then
+  taken for the person's repository.
+- **W2.** A nested repository's `.git` had no identity at all, so a rewind
+  with the uncertain changes took it apart.
+
+- **Kept by folder (V2).**
+  - The store keeps the identities of the folder's git folders in
+    `git-identities`. They are read once, the first time the app sees the
+    folder: the store is made then. They are never read again through a
+    path the agent can point elsewhere.
+  - Every run of the folder uses them, old or new. A run that froze one
+    (pass 27) gives it to a folder that has none. A folder that has one
+    keeps its own.
+- **Unverified, never taken in silence.** A store an earlier version made,
+  with no identity kept and none frozen by its run, is unverified:
+  - `.git` is named (`GitUnverified`) and every step is partial;
+  - the rewind is refused (`code_timeline_git_unverified`), and the message
+    says to confirm.
+
+  The person confirms once: `subrosa-code timeline confirm-git <run>`, or
+  the desktop-only command `code_timeline_confirm_git`, which has no
+  surface until lot C2.3. Confirming reads the repository at `.git` now,
+  and each nested repository's `.git`, and keeps them for the folder. It is
+  the only way an identity changes.
+
+  The same applies when the kept identity is no longer at `.git` (moved, or
+  replaced by a valid fake). `GitMoved` is named and the rewind refused
+  (`code_timeline_git_moved`, which names the places), until the folder is
+  put back or the person confirms the repository as it stands.
+- **Nested repositories have their own (W2).** A nested repository's `.git`
+  identity is read when the walk first finds the repository, and kept by
+  folder. The walk knows it wherever it stands, under the rules of the
+  person's own:
+  - **moved** within its folder (`vendor/lib/.gitx`): it is `GitMoved`,
+    never recorded, and every rewind is refused (`include_uncertain`
+    included);
+  - **renamed whole** (`vendor/lib` to `vendor/lib2`): it is still a
+    repository, its files never enter a tree, and its new name is kept;
+  - **gone** with its folder: its identity goes too;
+  - **writes**: the fence holds every identity the store keeps.
+
+  The person's `.git` moved into a folder that git tracks is named there,
+  never taken for a nested repository.
+- **The print follows every git folder git resolves (W3, W6).** It covers:
+  - the git folder and its common folder;
+  - each nested repository's `.git` folder;
+  - the folder a nested `gitdir:` file leads to, while it stays in the
+    repository or the folder (the file itself is printed too);
+  - under each of them, `modules/` (a folder holding `HEAD` is a
+    submodule's git folder, at any depth, up to 16) and `worktrees/*`.
+
+  In each it prints `hooks/`, `info/`, `config`, `config.worktree`,
+  `commondir` and `objects/info/` (`alternates`). No git is run for it: a
+  nested repository is the agent's to configure, so the app reads its
+  `gitdir:` itself rather than running `git rev-parse` in it. Measured on
+  this repository, whose common folder holds the other worktrees: 53
+  entries in 0.83 ms per print.
+- **One reason per git folder (N).** A change is one `GitChanged` reason per
+  git folder changed, named by that folder. The changed paths, at most 50
+  of each, are in the step's left-out list. A print past its cap is one
+  reason, not fifty.
+- **One writer (JS).** The timeline opens the folder for writing only
+  through `Store::fenced_root`; every other opening is a `ReadRoot`, which
+  has no method that writes. A test fails if any other `Root::open` appears
+  in `timeline/`.
+
+  `settle` now goes through the fence. A temporary whose way goes through a
+  known git folder is left in place and named.

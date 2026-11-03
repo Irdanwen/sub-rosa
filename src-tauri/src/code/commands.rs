@@ -458,6 +458,45 @@ pub async fn code_timeline_set_aside_journal(
     }))
 }
 
+/// Confirms that the repository at `.git` in the run's folder now, and each
+/// nested repository's, are the person's (after one was moved, replaced,
+/// or never verified): their identities are kept for the folder, and its
+/// rewind works again. Desktop only; its surface comes with the timeline
+/// panel (lot C2.3).
+#[tauri::command]
+pub async fn code_timeline_confirm_git(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let known = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.confirm_git()).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?;
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let known = store.confirm_git();
+            drop(held);
+            known
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "confirmed": known.top.is_some(),
+        "nested": known.nested.keys().collect::<Vec<_>>(),
+    }))
+}
+
 /// Returns the run's folder to a step (its files as that step left them,
 /// except what the person changed by hand since, and, unless asked, what a
 /// background process or an uncertain call changed). The return is a step

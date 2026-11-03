@@ -423,6 +423,33 @@ pub(super) async fn set_aside_journal(args: &TimelineArgs, data_dir: &Path) -> R
     Ok(())
 }
 
+/// `subrosa-code timeline confirm-git <run_id>`: the repository at `.git`
+/// in the run's folder now, and each nested repository's, are the
+/// person's: their identities are kept for the folder. Under the data
+/// folder's run lock and the folder's lock.
+pub(super) async fn confirm_git(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let known = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let known = store.confirm_git();
+        drop(held);
+        known
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "confirmed": known.top.is_some(),
+            "nested": known.nested.keys().collect::<Vec<_>>(),
+        }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
 /// `subrosa-code rewind <run_id> --step <n>`: the folder back to step `n`,
 /// except what was changed by hand since (and what is uncertain, unless
 /// `--include-uncertain`). Refused while a run holds the data folder, or

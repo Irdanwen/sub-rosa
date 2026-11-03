@@ -182,15 +182,19 @@ pub(crate) fn blob_sha(bytes: &[u8]) -> String {
 
 /// Settles what the stopped rewinds of this folder left, whatever run
 /// wrote them (see the module), but never one being rewound now. Returns
-/// the names kept in the store because their name was taken. The journals
-/// stay, for their run to record its writes (`pending_for`).
+/// the names kept in the store because their name was taken, and the
+/// temporaries left in place because the way to them goes through a git
+/// folder the store knows (the fenced root refuses it: named, never
+/// touched). The journals stay, for their run to record its writes
+/// (`pending_for`).
 pub(crate) fn settle(store: &Store) -> Vec<String> {
-    use crate::code::confined::{Kind, Read, Root};
+    use crate::code::confined::{Kind, Read, Refusal};
     let (journals, _) = unfinished(store);
     if journals.is_empty() {
         return Vec::new();
     }
-    let Ok(root) = Root::open(store.folder()) else {
+    // Its writes go through the fence, like a rewind's.
+    let Ok(root) = store.fenced_root() else {
         return Vec::new();
     };
     let mut named = Vec::new();
@@ -201,6 +205,10 @@ pub(crate) fn settle(store: &Store) -> Vec<String> {
         for entry in &journal.entries {
             let side = side_of(entry);
             let (content, mode) = match root.kind(&side) {
+                Err(Refusal::RepositoryGit) => {
+                    named.push(side);
+                    continue;
+                }
                 Ok(Kind::File) => {
                     let mode = match root.mode(&side) {
                         Ok(Some(bits)) if bits & 0o111 != 0 => "100755",
@@ -223,7 +231,9 @@ pub(crate) fn settle(store: &Store) -> Vec<String> {
             if Some(&sha) == entry.before.as_ref() || Some(&sha) == entry.after.as_ref() {
                 // The version the store has (expected), or the rewind's
                 // own: nothing of the person's.
-                let _ = root.remove(&side);
+                if let Err(Refusal::RepositoryGit) = root.remove(&side) {
+                    named.push(side);
+                }
                 continue;
             }
             // Another version: back at its name if the name is free.

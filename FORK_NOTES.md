@@ -3496,6 +3496,41 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Vingt-huitième passe (2026-11-04, audit 27)
+
+Règle : chaque dossier git a son identité, gardée par dossier dans le
+magasin (`git-identities`), relevée une fois et jamais reprise en silence.
+
+- **V2** : `Store::open` lit `git-identities`. Un magasin nouveau relève
+  l'identité à travers `.git`, puis la garde. Un ancien magasin sans
+  identité, et dont le run n'en a pas gelé, est « non vérifié » :
+  `GitUnverified` sur `.git`, étapes partielles, rewind refusé
+  (`code_timeline_git_unverified`). `for_run` ne fait que donner l'identité
+  gelée d'un run à un dossier qui n'en a pas.
+- **Confirmation** : `subrosa-code timeline confirm-git` et la commande Tauri
+  desktop-only `code_timeline_confirm_git` (`Store::confirm_git`) relèvent
+  l'identité du dépôt et de chaque dépôt imbriqué.
+- **W2** : l'identité d'un dépôt imbriqué est relevée à sa découverte.
+  Déplacé, il est `GitMoved` et le rewind est refusé, `include_uncertain`
+  compris. Renommé en entier, il reste un dépôt. Disparu avec son dossier,
+  son identité est oubliée. La clôture tient toutes les identités.
+- **W3 et W6** : `timeline/shadow_print.rs` imprime les `modules/` (HEAD
+  présent, profondeur 16 au plus), les `worktrees/*`, la cible d'un `gitdir:`
+  imbriqué et `objects/info/`. Aucun git n'est lancé. Mesure : 53 entrées
+  en 0,83 ms sur ce dépôt.
+- **N** : une raison `GitChanged` par dossier git changé. Le détail, 50
+  chemins au plus par dossier, va dans les left-out de l'étape.
+- **JS** : `confined::ReadRoot` est sans méthode d'écriture. `settle` passe
+  par `fenced_root()`. Un test refuse tout autre `Root::open` dans
+  `timeline/`.
+- Fichiers upstream touchés :
+  - `src/locales/*.json` : 3 phrases, 2 retirées ;
+  - `src/locales/backend-messages.json` ;
+  - `src-tauri/src/lib.rs` : une commande desktop ;
+  - `src-tauri/tests/shared_commands.rs` : un commentaire.
+- Fichiers du fork touchés : `council/evidence.rs`,
+  `CodeReviewPanel.tsx` et `code-mode.ts` (une raison de plus).
+
 ### Vingt-septième passe (2026-11-03, audit 26)
 
 Règle : l'identité du dossier git de la personne est relevée une fois, à

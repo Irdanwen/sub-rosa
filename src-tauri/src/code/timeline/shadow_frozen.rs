@@ -100,6 +100,10 @@ pub enum LeftOutWhy {
     /// (under any name), or `.git` when it is not at its place. Never
     /// recorded, and a rewind refuses until it is back.
     GitMoved,
+    /// A store an earlier version made, whose git folder no one recorded:
+    /// `.git` is named, every step partial, and a rewind refused until the
+    /// person confirms the repository there (`Store::confirm_git`).
+    GitUnverified,
     /// What git runs or reads as rules (a hook, `config`, `info/`) changed
     /// in this step: never recorded, the step is uncertain and names it.
     /// Only ever a reason, never left out.
@@ -150,7 +154,7 @@ pub struct Taken {
     pub unnested: Vec<String>,
     /// What git runs or reads as rules, printed (`Store::git_print`);
     /// `None` when the snapshot was not taken.
-    pub git_print: Option<super::git::GitPrint>,
+    pub git_print: Option<super::print::GitPrint>,
 }
 
 /// What a capture leaves out, frozen: files, and the folders left out whole
@@ -213,7 +217,7 @@ impl Store {
     /// and the evidence says so.
     pub fn freeze(&self, key: &str) -> Result<Frozen, AppError> {
         let mut frozen = Frozen {
-            git: self.git,
+            git: self.git_identity(),
             ..Frozen::default()
         };
         for path in self.ignored_now()? {

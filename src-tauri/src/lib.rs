@@ -719,6 +719,7 @@ pub fn run() {
             code::commands::code_timeline_restore,
             code::commands::code_timeline_restore_kept,
             code::commands::code_timeline_set_aside_journal,
+            code::commands::code_timeline_confirm_git,
             code::commands::code_timeline_store_size,
             code::guard::commands::code_run_guard,
             code::guard::commands::code_run_set_budget,

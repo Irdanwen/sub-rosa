@@ -155,8 +155,8 @@ impl Store {
     /// git takes one: a folder holding `HEAD`, or a `gitdir:` file. Read
     /// through descriptors.
     fn is_repository(&self, entry: &str) -> bool {
-        use crate::code::confined::{Kind, Root};
-        let Ok(root) = Root::open(&self.folder) else {
+        use crate::code::confined::{Kind, ReadRoot};
+        let Ok(root) = ReadRoot::open(&self.folder) else {
             return false;
         };
         match root.kind(entry) {
@@ -193,6 +193,9 @@ impl Store {
                 found.insert(nfc(folder));
             }
         }
+        // A known nested repository met under another folder's name (renamed
+        // whole): still a repository, its files never the timeline's.
+        found.extend(self.nested_moved_whole(survey));
         let all_nested: BTreeSet<String> = nested.union(&found).cloned().collect();
         let walked: BTreeSet<String> = survey
             .files

@@ -80,6 +80,7 @@ export type CodeReviewLeftOut = {
     | "inside_git"
     | "git_moved"
     | "git_changed"
+    | "git_unverified"
     | "failed"
     | "more"
     | "set_aside";

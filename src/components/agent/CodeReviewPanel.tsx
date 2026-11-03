@@ -58,6 +58,10 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t(
         "(your repository's git folder was moved or replaced: it is never compared, and nothing is put back until it is back where it was)",
       );
+    case "git_unverified":
+      return t(
+        "(this folder's git repository is not verified since an update: nothing is put back until you confirm it is yours)",
+      );
     case "git_changed":
       return t(
         "(something git runs or reads as rules changed here: look at it before your next git command)",

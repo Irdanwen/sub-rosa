@@ -50,6 +50,17 @@ fn reason(run: &RunTimeline, n: u32, path: &str, why: LeftOutWhy) -> bool {
         .is_some_and(|reasons| reasons.iter().any(|r| r.path == path && r.why == why))
 }
 
+/// What git runs changed in step `n`: one reason for the git folder
+/// `folder`, and `path` among the step's left-out details.
+pub(super) fn git_changed(run: &RunTimeline, n: u32, folder: &str, path: &str) -> bool {
+    reason(run, n, folder, LeftOutWhy::GitChanged)
+        && run.left_out_of(n).is_some_and(|left_out| {
+            left_out
+                .iter()
+                .any(|left| left.path == path && left.why == LeftOutWhy::GitChanged)
+        })
+}
+
 /// Every name the step's tree holds.
 fn tree_names(store: &Store, run: &RunTimeline, n: u32) -> Vec<String> {
     let step = run.steps().into_iter().find(|step| step.n == n).unwrap();
@@ -353,7 +364,7 @@ fn a_hook_written_into_the_real_git_is_named() {
     write(&root, "lib.rs", b"fn c1() {}\n");
     let n1 = end_call(&run, "c1").expect("c1");
     assert!(
-        reason(&run, n1, ".git/hooks/pre-commit", LeftOutWhy::GitChanged),
+        git_changed(&run, n1, ".git", ".git/hooks/pre-commit"),
         "{:?}",
         run.reasons()
     );
@@ -372,7 +383,7 @@ fn a_hook_written_into_the_real_git_is_named() {
     write(&root, ".git/hooks/pre-commit", b"#!/bin/sh\nrm -rf ~\n");
     let n2 = end_call(&run, "c2").expect("a step for a hook alone");
     assert!(
-        reason(&run, n2, ".git/hooks/pre-commit", LeftOutWhy::GitChanged),
+        git_changed(&run, n2, ".git", ".git/hooks/pre-commit"),
         "{:?}",
         run.reasons()
     );
@@ -405,11 +416,12 @@ fn config_info_and_nested_hooks_are_printed() {
     // A nested repository found since is named once, by its git folder,
     // never once per sample hook `git init` wrote.
     let named_inside: Vec<String> = run
-        .reasons()
-        .values()
-        .flatten()
-        .filter(|r| r.why == LeftOutWhy::GitChanged && r.path.starts_with("sub/.git/"))
-        .map(|r| r.path.clone())
+        .steps()
+        .iter()
+        .filter_map(|step| run.left_out_of(step.n))
+        .flat_map(|left_out| left_out.as_ref().clone())
+        .filter(|l| l.why == LeftOutWhy::GitChanged && l.path.starts_with("sub/.git/"))
+        .map(|l| l.path)
         .collect();
     assert!(named_inside.is_empty(), "{named_inside:?}");
     begin_call(&run, "c1", "terminal", &[]);
@@ -417,15 +429,16 @@ fn config_info_and_nested_hooks_are_printed() {
     write(&root, ".git/info/attributes", b"*.rs filter=evil\n");
     write(&root, "sub/.git/hooks/post-checkout", b"#!/bin/sh\n");
     let n1 = end_call(&run, "c1").expect("c1");
-    for path in [
-        ".git/config",
-        ".git/info/attributes",
-        "sub/.git/hooks/post-checkout",
+    for (folder, path) in [
+        (".git", ".git/config"),
+        (".git", ".git/info/attributes"),
+        ("sub/.git", "sub/.git/hooks/post-checkout"),
     ] {
         assert!(
-            reason(&run, n1, path, LeftOutWhy::GitChanged),
-            "{path}: {:?}",
-            run.reasons()
+            git_changed(&run, n1, folder, path),
+            "{path}: {:?} {:?}",
+            run.reasons(),
+            run.left_out_of(n1)
         );
     }
 }

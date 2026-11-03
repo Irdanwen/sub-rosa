@@ -176,10 +176,10 @@ pub struct Store {
     /// An index of its own instead of the store's (a council's capture,
     /// `Store::with_index`).
     index: Option<PathBuf>,
-    /// The person's git folder by device and inode, read when the store was
-    /// opened, or the one a run kept (`Store::for_run`): never read again
-    /// through `.git` (`git::GitIdentity`).
-    git: Option<git::GitIdentity>,
+    /// The folder's git folders by device and inode, as the store keeps
+    /// them by folder (`git::GitKnown`): shared by the store's clones, so a
+    /// confirmation reaches a run followed live.
+    git: Arc<Mutex<git::GitKnown>>,
 }
 
 /// What one snapshot gives every git it runs, on the thread that takes it
@@ -262,6 +262,9 @@ mod walked;
 
 #[path = "shadow_git.rs"]
 pub(crate) mod git;
+
+#[path = "shadow_print.rs"]
+pub(crate) mod print;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
 pub use walked::Kept;
 #[cfg(test)]
@@ -445,14 +448,16 @@ impl Store {
         let dir = root.join(&id[..32]);
         let git_dir = dir.join("git");
         let repo = find_repo(folder);
+        // The folder's git folders, as the store keeps them; read through
+        // `.git` only the first time the app sees the folder.
+        let existed = git_dir.join("HEAD").exists();
+        let known = git::known_at_open(&dir, existed, folder, repo.as_ref());
         let store = Self {
             lock: lock_for(&git_dir),
             dir,
             git_dir,
             folder: folder.to_path_buf(),
-            git: repo
-                .as_ref()
-                .and_then(|repo| git::identity_of(folder, repo)),
+            git: Arc::new(Mutex::new(known)),
             repo,
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
@@ -482,14 +487,13 @@ impl Store {
             return Err(failed("no store there"));
         }
         let repo = folder.is_dir().then(|| find_repo(folder)).flatten();
+        let known = git::known_at_open(dir, true, folder, repo.as_ref());
         Ok(Self {
             lock: lock_for(&git_dir),
             dir: dir.to_path_buf(),
             git_dir,
             folder: folder.to_path_buf(),
-            git: repo
-                .as_ref()
-                .and_then(|repo| git::identity_of(folder, repo)),
+            git: Arc::new(Mutex::new(known)),
             repo,
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
@@ -935,7 +939,7 @@ impl Store {
         // app knows (`d/.git/hook` in a plain folder), named; and the
         // person's git folder where it is not at its place (`git_moved`).
         left_out.extend(self.git_entries_left_out(&survey, &nested));
-        left_out.extend(self.git_moved(&survey, &nested));
+        left_out.extend(self.git_checked(&survey, &nested));
         let unnested = nested_before.difference(&nested).cloned().collect();
         Ok(frozen::Taken {
             tree,
@@ -1084,8 +1088,8 @@ impl Store {
     /// the index holds that has a `.git` entry (a folder, a `gitdir:` file,
     /// anything named so), read through descriptors.
     fn find_nested(&self) -> Result<BTreeSet<String>, AppError> {
-        use crate::code::confined::{Kind, Root};
-        let Ok(root) = Root::open(&self.folder) else {
+        use crate::code::confined::{Kind, ReadRoot};
+        let Ok(root) = ReadRoot::open(&self.folder) else {
             return Ok(self.nested_on_file());
         };
         // A `.git` entry seen on the disk. A folder that cannot be read is

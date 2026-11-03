@@ -46,7 +46,8 @@ fn platform_specific(name: &str) -> bool {
         // only the desktop runs (ADR-0124), `code_timeline_restore_kept`
         // (putting back what a rewind kept aside) and
         // `code_timeline_set_aside_journal` (a stopped rewind's record that
-        // cannot be read, set aside) included.
+        // cannot be read, set aside) and `code_timeline_confirm_git` (the
+        // person confirms the repository there) included.
         "code::commands::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",

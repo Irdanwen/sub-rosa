@@ -19,6 +19,7 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code timeline restore-kept <run_id> --kept <id>
                            [--data-dir <folder>]
        subrosa-code timeline set-aside-journal <run_id> [--data-dir <folder>]
+       subrosa-code timeline confirm-git <run_id> [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
@@ -30,7 +31,10 @@ wrote, that nothing else holds); `timeline restore-kept` puts one back at
 its name, keeping aside what stands there first. `timeline
 set-aside-journal` sets aside the record of a stopped rewind that cannot be
 read, after you kept or deleted the files it set aside: the folder's rewind
-works again, and those files are recorded as ordinary files.
+works again, and those files are recorded as ordinary files. `timeline
+confirm-git` confirms that the repository at .git now (and each nested
+repository's) is yours, after it was moved, replaced, or never verified:
+the folder's rewind works again.
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -60,6 +64,7 @@ pub enum Invocation {
     Kept(TimelineArgs),
     RestoreKept(TimelineArgs),
     SetAsideJournal(TimelineArgs),
+    ConfirmGit(TimelineArgs),
     Help,
     Version,
 }
@@ -222,8 +227,11 @@ where
                 Some("set-aside-journal") => {
                     parse_timeline(args, "set-aside-journal").map(Invocation::SetAsideJournal)
                 }
+                Some("confirm-git") => {
+                    parse_timeline(args, "confirm-git").map(Invocation::ConfirmGit)
+                }
                 _ => Err(
-                    "`timeline` takes `kept`, `restore-kept` or `set-aside-journal`. Try `subrosa-code --help`."
+                    "`timeline` takes `kept`, `restore-kept`, `set-aside-journal` or `confirm-git`. Try `subrosa-code --help`."
                         .into(),
                 ),
             }

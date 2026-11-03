@@ -156,8 +156,8 @@ impl Store {
     /// Whether the folder `name` holds a `.git` entry, read through
     /// descriptors (no link followed on the way).
     pub(super) fn holds_git(&self, name: &str) -> bool {
-        use crate::code::confined::{Kind, Root};
-        Root::open(&self.folder)
+        use crate::code::confined::{Kind, ReadRoot};
+        ReadRoot::open(&self.folder)
             .ok()
             .and_then(|root| root.kind(&format!("{name}/.git")).ok())
             .is_some_and(|kind| kind != Kind::Missing)
@@ -175,8 +175,8 @@ impl Store {
         sides: &super::super::journal::Sides,
         deadline: std::time::Instant,
     ) -> crate::code::confined::Survey {
-        use crate::code::confined::{Root, Survey};
-        let Ok(root) = Root::open(&self.folder) else {
+        use crate::code::confined::{ReadRoot, Survey};
+        let Ok(root) = ReadRoot::open(&self.folder) else {
             return Survey {
                 cut: true,
                 ..Survey::default()
@@ -194,7 +194,7 @@ impl Store {
             |name, leaf| sides.is_aside(name, leaf),
             // The person's git folder, by the identity taken when the run
             // opened: wherever it stands, never by the name `.git`.
-            &self.git.map(|git| git.marks()).unwrap_or_default(),
+            &self.git_marks(),
             survey_cap(),
             deadline,
         )

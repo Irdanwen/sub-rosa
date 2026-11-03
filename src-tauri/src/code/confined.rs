@@ -190,10 +190,11 @@ pub struct Survey {
     /// Files and folders past what git can record ([`MAX_PATH`]), or past
     /// [`MAX_DEPTH`]: never given to git, never gone into, named.
     pub too_long: Vec<String>,
-    /// Where the walk met the person's own git folder (or its `gitdir:`
-    /// file), known by its device and inode (`own`), whatever its name:
-    /// never gone into, never taken for a file.
-    pub own_git: Vec<String>,
+    /// Where the walk met a git folder it knows (the person's, a nested
+    /// repository's, or a `gitdir:` file), by its device and inode (`own`),
+    /// whatever its name, with that identity: never gone into, never taken
+    /// for a file.
+    pub own_git: Vec<(String, (u64, u64))>,
 }
 
 #[cfg(test)]
@@ -268,8 +269,11 @@ fn random_suffix() -> String {
 #[cfg(unix)]
 pub use unix::{Root, Staged, Stager};
 
+#[path = "confined/read.rs"]
+mod read;
 #[path = "confined/replace.rs"]
 mod replace;
+pub use read::ReadRoot;
 pub use replace::{Aside, New, Old, Replaced, Verdict};
 #[cfg(all(test, unix))]
 pub(crate) use replace::{TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
@@ -1028,8 +1032,8 @@ mod unix {
                     let found = CString::new(raw.clone())
                         .ok()
                         .and_then(|part| identity_at(&frame.dir, &part));
-                    if found.is_some_and(|found| own.contains(&found)) {
-                        survey.own_git.push(name);
+                    if let Some(found) = found.filter(|found| own.contains(found)) {
+                        survey.own_git.push((name, found));
                         continue;
                     }
                 }
@@ -1089,7 +1093,7 @@ mod unix {
                         // The person's git folder, met through a name whose
                         // inode `readdir` did not give as its own.
                         Some(identity) if own.contains(&identity) => {
-                            survey.own_git.push(name);
+                            survey.own_git.push((name, identity));
                             continue;
                         }
                         Some(_) => child,

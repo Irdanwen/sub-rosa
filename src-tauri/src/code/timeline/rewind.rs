@@ -374,6 +374,18 @@ impl RunTimeline {
         self.store.restore_kept(id)
     }
 
+    /// The person's decision that the repository at `.git` now (and each
+    /// nested repository's) is theirs (`Store::confirm_git`): under the
+    /// run's state, refused while a call is open.
+    pub fn confirm_git(&self) -> Result<super::shadow::git::GitKnown, AppError> {
+        let mut state = self.lock_state();
+        self.expire_locked(&mut state)?;
+        if let Some(refusal) = self.rewind_refusal() {
+            return Err(refusal);
+        }
+        self.store.confirm_git()
+    }
+
     /// Sets aside the journals of this folder that cannot be read (the
     /// person decided: [`journal::set_aside_unreadable`]), under the run's
     /// state so no snapshot runs meanwhile, and refused while a call is
@@ -655,9 +667,23 @@ impl RunTimeline {
     }
 }
 
-/// Why a rewind is refused while the person's git folder is away from its
-/// place: where it stands now, when the walk met it (`GitMoved`).
+/// Why a rewind is refused while a git folder the store knows (the
+/// person's, or a nested repository's) is away from its place, or while
+/// the folder's repository is not verified: where, and what to do.
 fn git_moved_refusal(left_out: &[LeftOut]) -> Option<AppError> {
+    if left_out
+        .iter()
+        .any(|left| left.why == LeftOutWhy::GitUnverified)
+    {
+        let mut refused = AppError::new(
+            "code_timeline_git_unverified",
+            crate::tr!(
+                "This folder's git repository has not been verified since an update, so nothing was put back. If the .git there is yours, confirm it (subrosa-code timeline confirm-git), then rewind again."
+            ),
+        );
+        refused.details = Some(serde_json::json!({ "action": "confirm_git" }));
+        return Some(refused);
+    }
     let moved: Vec<&str> = left_out
         .iter()
         .filter(|left| left.why == LeftOutWhy::GitMoved)
@@ -666,17 +692,14 @@ fn git_moved_refusal(left_out: &[LeftOut]) -> Option<AppError> {
     if moved.is_empty() {
         return None;
     }
-    let message = match moved.iter().find(|path| **path != ".git") {
-        Some(place) => crate::tr!(
-            "Your repository's git folder was moved to {place}, so nothing was put back. Move it back where it was, then rewind again.",
-            place = place
+    let mut refused = AppError::new(
+        "code_timeline_git_moved",
+        crate::tr!(
+            "A git folder of this folder was moved or replaced ({paths}), so nothing was put back. Put it back where it was and rewind again, or confirm the repository as it stands now (subrosa-code timeline confirm-git).",
+            paths = moved.join(", ")
         ),
-        None => crate::tr!(
-            "Your repository's git folder is no longer where it was, so nothing was put back. Put it back, then rewind again."
-        ),
-    };
-    let mut refused = AppError::new("code_timeline_git_moved", message);
-    refused.details = Some(serde_json::json!({ "moved": moved }));
+    );
+    refused.details = Some(serde_json::json!({ "moved": moved, "action": "confirm_git" }));
     Some(refused)
 }
 
