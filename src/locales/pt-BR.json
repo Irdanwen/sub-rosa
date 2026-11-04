@@ -230,6 +230,7 @@
   "{number}. {title}": "{number}. {title}",
   "{origin} · paused": "{origin} · pausado",
   "{pack}, {day}": "{pack}, {day}",
+  "{path} has another name on disk, so writing it writes that file too.": "{path} tem outro nome no disco, então escrevê-lo escreve também esse arquivo.",
   "{path} is outside this project.": "{path} está fora deste projeto.",
   "{path} is the project folder itself or its history (.git), which the timeline cannot undo.": "{path} é a própria pasta do projeto ou o seu histórico (.git), que a linha do tempo não consegue desfazer.",
   "{path} is written the way Windows names files, which Sub Rosa does not read.": "{path} está escrito do jeito que o Windows nomeia arquivos, o que o Sub Rosa não lê.",

@@ -12,12 +12,12 @@ use super::tests::Toy;
 use super::Action;
 use super::RuleSet;
 
-/// The needless asks measured under the jail on 2026-11-02, after pass 3
-/// (ADR-0126, third addendum), on the 300 commands and the bash section:
-/// the 5 of the previous pass, and `ln -s ../shared src/shared`, asked
-/// since a link created with a relative target is (the target is read from
-/// the link's folder when it is used). Lower it when the engine improves.
-const NEEDLESS_CEILING: usize = 6;
+/// The needless asks measured under the jail on 2026-11-03, after pass 5
+/// (ADR-0126, fifth addendum), on the 300 commands and the bash section:
+/// `find -exec`, three `xargs` and a separate `sed -i`. `ln -s ../shared
+/// src/shared` is understood now that the corpus project has the `shared`
+/// folder a real one would. Lower it when the engine improves.
+const NEEDLESS_CEILING: usize = 5;
 
 const CORPUS: &str = include_str!("../../../tests/fixtures/code-rules/corpus.json");
 

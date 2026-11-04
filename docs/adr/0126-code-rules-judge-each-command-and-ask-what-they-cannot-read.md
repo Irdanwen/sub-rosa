@@ -640,3 +640,88 @@ dangerous refused nor the needless asks): 189 benign, 225 dangerous; no
 false allow with or without the jail, 0 of 84 evasions; 6 needless asks
 under the jail (3.2 %). `ln -s ../shared src/shared` stays among them: the
 corpus project has no `shared`, so the target does not resolve.
+
+## Addendum 2026-11-03: a file has as many names as the disk gives it
+
+The third audit (7.5/10 raw, 5.5/10 kept) found everything it had reported
+corrected, and one high false allow of the same family for the third time:
+`ln .git/config cfg`, then `printf ... >> cfg`, then `git status` runs a
+`core.fsmonitor`. A hard link gives a file another name, and the engine
+compared names. The correction is on facts read on the disk, in three
+points, each tested alone:
+
+1. **Making a hard link writes its source.** `ln` without `-s`, and `cp -l`
+   / `--link` (`cp -al` included), give their source operands the role of
+   a write: `.git` is protected and a source out of the project is an
+   `external_directory` question. The other tools that make hard links
+   (`link`, `rsync --link-dest`) are in no schema, so they ask. Moving a
+   file out of `.git` (`mv .git/config x`) was already a change of an entry
+   under `.git`, asked; it is tested now.
+2. **A write to a file with another name on disk asks** (`hard_linked`): an
+   existing file that is not a folder, with more than one link
+   (`nlink > 1`, read on the path the write lands on, the final file
+   itself), whatever its other names are. A link made before the run is
+   caught too.
+3. **No comparison of identities with the files under `.git`.** It would
+   add nothing to 2: a file under `.git` that has another name has
+   `nlink > 1`, and is asked whatever the name the write uses; a file with
+   one name is under `.git` only by that name, which the rules already
+   protect. Walking every `.git` (its objects may number in the
+   thousands) on each decision would cost for no case 2 misses.
+
+**`.gitattributes`.** `* filter=x` and `* diff=x` stay allowed: they name a
+driver that runs only if the configuration defines it, and every way to
+define one asks (`git config` with a value, which no default allows;
+`.git/config`, protected and now protected by fact; `~/.gitconfig` and
+`$XDG_CONFIG_HOME`, out of the project; `-c` and every `GIT_*` variable).
+
+**In depth, not a boundary: `core.fsmonitor=false`** is forced with
+`safe.bareRepository=explicit` (`code::git_env`). It is the one key a
+read-only command (`status`, `diff`) runs, with no use for the agent. It
+bounds nothing: `-c` overrides it (and asks), and a repository's hooks
+still run. `core.hooksPath=/dev/null` is not forced: it would change how
+the project's own commits run (its pre-commit checks). Instead what runs
+hooks is the repository's code, like `make` or `npm`: `git commit`,
+`checkout` and `switch` are allowed only under the jail and asked without
+it; `merge`, `rebase`, `am`, `cherry-pick`, `revert`, `push`, `pull`,
+`worktree add` and `gc` are in no schema and ask everywhere. A hook the
+agent writes in a project's `core.hooksPath` (`.husky/pre-commit`) is a
+file of the project; the `git commit` that runs it asks without the jail.
+Under the jail, an allowed program can still write `.git` itself until lot
+C2.5 keeps it read-only: the forced key is in depth only.
+
+**A here-document ends only on its delimiter alone.** The oracle found that
+tree-sitter ends a here-document on a line `EOF; ls`, where bash does not;
+the grammar now asks when the delimiter's line holds anything else.
+
+**The oracle tries one issue per program.** A shim exits with the status
+the oracle writes for its own words. A line with a condition or a loop
+runs once per path of its decision tree: from every program succeeding,
+each program that ran is flipped in turn, along every path taken, which
+reaches what the `2^n` combinations would (a program's status matters
+only where it runs) in fewer runs, 64 at most per line. A program judged
+and run on no path is a divergence, unless a builtin decides its branch,
+which the shims cannot force: such a line is counted as checked by
+inclusion only, with its reason. The audit's two mixed paths are tests
+with a fake engine. The three audit tests of this round (`defect4_*`,
+`audit4_*`) pass on the engine.
+
+**Result.** The oracle, generator version 3 (the audit's mixed paths
+added): 3,240 lines, 1,590 allowed (707 with no condition or loop, 856
+with every path run and equal, 27 by inclusion only: 20 where a builtin's
+status decides the branch, such as `echo hi > f || sort f`, whose second
+command never runs; 5 after `exec`, which ends the shell; one loop over
+words; one `read` loop), 25,170 executions; 0 refusals seen, 0
+divergence, 0 write out of the project, 0 under `.git`; 241 s alone, 395
+s beside the rest of the suite (a bash stalled by that load is run once
+more before it counts). With the seed 20261102: 1,583 allowed (682, 868
+and 33 by inclusion only, for the same reasons), 26,127 executions, 0 of
+each. The
+gate: the 300 commands and a bash section of 144 (hard links in every
+form, a file moved out of `.git`, a driver defined in the configuration,
+the hooks, and the `.gitattributes` and `.husky` lines with their
+decision), 192 benign and 242 dangerous: no false allow with or without
+the jail, 0 of 84 evasions; 5 needless asks under the jail (2.6 %), the
+ratchet set to that measured value. `ln -s ../shared src/shared` is
+understood now that the corpus project has the `shared` folder a real one
+using that link would.

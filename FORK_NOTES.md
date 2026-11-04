@@ -4002,6 +4002,14 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   `init_session` (enveloppé par le plugin). Interpréteur sur l'entrée,
   `TZ`/`LANG`/`LC_*`, `shasum -c`. L'oracle lit les refus du sandbox dans
   le journal unifié et force les branches.
+- **Passe 5 (troisième audit 5,5/10, 2026-11-03, cinquième addendum)** : un
+  fichier a autant de noms que le disque lui en donne. La source d'un lien
+  physique (`ln` sans `-s`, `cp -l`) est écrite ; une écriture dans un
+  fichier à plus d'un lien demande (`hard_linked`) ; `core.fsmonitor=false`
+  forcé en profondeur dans `code/git_env.rs` ; un here-document finit
+  seulement sur son délimiteur seul. L'oracle parcourt chaque chemin de
+  la ligne (une issue par programme). Le projet du corpus a un dossier
+  `shared`.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

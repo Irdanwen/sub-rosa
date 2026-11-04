@@ -8,14 +8,21 @@
 //! under any name, found by git when a command runs in it. The rules cannot
 //! protect it by its name; git can refuse to find it.
 //!
-//! One key, `safe.bareRepository=explicit`, set through
-//! `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`: the
-//! "command line" scope, which wins over every file. A bare repository is
-//! then used only when named (`--git-dir`, `GIT_DIR`), and naming one is
-//! asked by the rules. A repository found otherwise is a `.git`, which the
-//! rules protect at any depth: its configuration came from no command the
-//! agent ran without a question. No list of dangerous keys: the one key
-//! closes the way in.
+//! `safe.bareRepository=explicit`, set through `GIT_CONFIG_COUNT` /
+//! `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`: the "command line" scope,
+//! which wins over every file. A bare repository is then used only when
+//! named (`--git-dir`, `GIT_DIR`), and naming one is asked by the rules. A
+//! repository found otherwise is a `.git`, which the rules protect by name
+//! at any depth, and by fact: a write to a file with another name on disk
+//! (a hard link) is asked (fifth addendum).
+//!
+//! `core.fsmonitor=false`, in depth (fifth addendum): the one key a
+//! read-only command (`status`, `diff`) runs, with no use for the agent. It
+//! is no boundary: a command the rules allow can still be given another
+//! value (`-c`, asked), and a repository's hooks run on `commit` and
+//! `checkout`, which the rules allow only under the jail. The jail does not
+//! yet keep `.git` read-only (lot C2.5); until then a program allowed under
+//! it can still write `.git`.
 //!
 //! The terminal inherits the runtime's environment; a line that changes
 //! these variables is asked (they are not in the environment list), and the
@@ -24,9 +31,11 @@
 use std::ffi::OsString;
 use std::process::Command;
 
-/// The key and its value.
-pub const KEY: &str = "safe.bareRepository";
-pub const VALUE: &str = "explicit";
+/// The keys and their values.
+pub const FORCED: &[(&str, &str)] = &[
+    ("safe.bareRepository", "explicit"),
+    ("core.fsmonitor", "false"),
+];
 
 /// The `GIT_CONFIG_*` variables to give a process whose environment holds
 /// `existing` (the count already set, if any): ours is appended, so a
@@ -36,14 +45,22 @@ pub fn variables(existing: Option<&str>) -> Vec<(String, OsString)> {
     let count = existing
         .and_then(|count| count.trim().parse::<usize>().ok())
         .unwrap_or(0);
-    vec![
-        (format!("GIT_CONFIG_KEY_{count}"), OsString::from(KEY)),
-        (format!("GIT_CONFIG_VALUE_{count}"), OsString::from(VALUE)),
-        (
-            "GIT_CONFIG_COUNT".to_string(),
-            OsString::from((count + 1).to_string()),
-        ),
-    ]
+    let mut out = Vec::with_capacity(FORCED.len() * 2 + 1);
+    for (n, (key, value)) in FORCED.iter().enumerate() {
+        out.push((
+            format!("GIT_CONFIG_KEY_{}", count + n),
+            OsString::from(*key),
+        ));
+        out.push((
+            format!("GIT_CONFIG_VALUE_{}", count + n),
+            OsString::from(*value),
+        ));
+    }
+    out.push((
+        "GIT_CONFIG_COUNT".to_string(),
+        OsString::from((count + FORCED.len()).to_string()),
+    ));
+    out
 }
 
 /// Sets git's forced configuration on a runtime about to be spawned.
@@ -68,17 +85,29 @@ mod tests {
         assert_eq!(
             variables(None),
             vec![
-                ("GIT_CONFIG_KEY_0".to_string(), OsString::from(KEY)),
-                ("GIT_CONFIG_VALUE_0".to_string(), OsString::from(VALUE)),
-                ("GIT_CONFIG_COUNT".to_string(), OsString::from("1")),
+                (
+                    "GIT_CONFIG_KEY_0".to_string(),
+                    OsString::from("safe.bareRepository")
+                ),
+                ("GIT_CONFIG_VALUE_0".to_string(), OsString::from("explicit")),
+                (
+                    "GIT_CONFIG_KEY_1".to_string(),
+                    OsString::from("core.fsmonitor")
+                ),
+                ("GIT_CONFIG_VALUE_1".to_string(), OsString::from("false")),
+                ("GIT_CONFIG_COUNT".to_string(), OsString::from("2")),
             ]
         );
         let after = variables(Some("2"));
         assert_eq!(after[0].0, "GIT_CONFIG_KEY_2");
-        assert_eq!(after[2].1, OsString::from("3"));
+        assert_eq!(after[4].1, OsString::from("4"));
     }
 
     fn git_available() -> bool {
+        if !Path::new("/usr/bin/sandbox-exec").exists() {
+            // A trap runs only under the sandbox.
+            return false;
+        }
         Command::new("git")
             .arg("--version")
             .output()
@@ -104,8 +133,22 @@ mod tests {
         meta
     }
 
+    /// Git, run on a trap under `sandbox-exec`, writing nowhere but in
+    /// `confined` (the trap's own folder).
+    fn trapped_git(confined: &Path) -> Command {
+        let profile = format!(
+            "(version 1)(allow default)(deny file-write*)\
+             (allow file-write* (subpath \"{}\") (literal \"/dev/null\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/(tty|fd/)\"))",
+            confined.display()
+        );
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args(["-p", &profile, "git"]);
+        command
+    }
+
     fn git_in(meta: &Path, home: &Path, forced: bool, args: &[&str]) {
-        let mut command = Command::new("git");
+        let confined = home.parent().unwrap_or(home).to_path_buf();
+        let mut command = trapped_git(&confined);
         command
             .args(args)
             .current_dir(meta)
@@ -152,6 +195,40 @@ mod tests {
             control,
             "the control did not run the trap: git found no repository at all"
         );
+    }
+
+    /// In depth: a `.git/config` that names a `core.fsmonitor` (written
+    /// some way the rules did not see) runs nothing on `git status` with
+    /// the runtime's environment. Not a boundary (the module's comment).
+    #[test]
+    fn a_repository_fsmonitor_runs_nothing_with_the_runtime_environment() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let project = root.join("project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let witness = root.join("witness");
+        git_in(&project, &home, true, &["init", "-q"]);
+        let config = project.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[core]\n\tfsmonitor = \"touch '{}'; false\"\n",
+            witness.display()
+        ));
+        std::fs::write(&config, text).unwrap();
+        git_in(&project, &home, false, &["status"]);
+        let control = witness.exists();
+        let _ = std::fs::remove_file(&witness);
+        git_in(&project, &home, true, &["status"]);
+        assert!(
+            !witness.exists(),
+            "git status ran the repository's fsmonitor"
+        );
+        assert!(control, "the control did not run the fsmonitor");
     }
 
     /// The agent's ordinary git work still runs with it.

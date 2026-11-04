@@ -268,6 +268,20 @@ fn folder_pattern(shown: &str, real: &Path) -> String {
 }
 
 /// Judges the path `raw` names from `cwd` (`None`: not known).
+/// How many names a file has on disk.
+#[cfg(unix)]
+fn hard_links(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    meta.nlink()
+}
+
+/// How many names a file has on disk: not read on this system, so taken
+/// as one.
+#[cfg(not(unix))]
+fn hard_links(_: &std::fs::Metadata) -> u64 {
+    1
+}
+
 /// How a command uses a path it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Use {
@@ -302,6 +316,18 @@ fn judge_path(
         verdict.floor("unresolved_path", raw);
         return;
     };
+    // A file that has another name on disk (a hard link, made before the
+    // run or during it): writing it writes the file under every name,
+    // `.git/config` included. A fact read on the disk, without following
+    // a link, never a list.
+    if matches!(use_, Use::Write | Use::Entry) {
+        let real = super::paths::resolve(raw, cwd, &ctx.home);
+        if std::fs::symlink_metadata(&real)
+            .is_ok_and(|meta| !meta.is_dir() && hard_links(&meta) > 1)
+        {
+            verdict.floor("hard_linked", raw);
+        }
+    }
     match place(raw, cwd, &ctx.home, ctx.root.as_deref()) {
         Place::Inside | Place::Device => {}
         Place::Unresolved => verdict.floor("unresolved_path", raw),

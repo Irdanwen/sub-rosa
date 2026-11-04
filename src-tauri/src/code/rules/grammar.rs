@@ -377,6 +377,21 @@ fn node<'t>(
                     let t = text(src, *start);
                     t.contains(['\'', '"', '\\'])
                 });
+            // Bash ends a here-document only on a line that holds its
+            // delimiter alone: a delimiter tree-sitter reads with more on
+            // its line (`EOF; ls`) ends nothing for bash.
+            for end in children(node_).iter().filter(|c| c.kind() == "heredoc_end") {
+                let line_start = src[..end.start_byte()].rfind('\n').map_or(0, |at| at + 1);
+                let line_end = src[end.end_byte()..]
+                    .find('\n')
+                    .map_or(src.len(), |at| end.end_byte() + at);
+                let line = &src[line_start..line_end];
+                let delimiter = text(src, *end);
+                if line.trim_start_matches('\t') != delimiter {
+                    found.push(outside("unparsed", line));
+                    return;
+                }
+            }
             for child in children(node_) {
                 if child.kind() == "heredoc_body" {
                     let body = text(src, child);
@@ -572,6 +587,7 @@ mod tests {
             ("cat <<EOF\n$(id)\nEOF", "heredoc_expansion"),
             ("for ((i=0;i<1;i++)); do ls; done", "arithmetic"),
             ("echo `echo \\`ls\\``", "unparsed_expansion"),
+            ("cat <<'EOF' > x\nplain\nEOF; ls", "unparsed"),
         ] {
             let got = read(line);
             assert!(got.contains(&code), "{line}: want {code}, got {got:?}");

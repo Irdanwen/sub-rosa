@@ -25,14 +25,16 @@
 //!   carries a tag naming the run that made it, and is read from the
 //!   system's unified log ([`DenialLog`]), never from bash's error output,
 //!   which a line can silence. A refusal is a divergence.
-//! - **Branches are forced.** A shim exits with the status the oracle
-//!   writes for it: a line with a condition or a loop runs twice, every
-//!   program succeeding, then every program failing, so both sides of a
-//!   condition that a program decides run. Inclusion is checked on each
-//!   run; equality on the union of the two (every external program judged
-//!   ran in one of them). A branch a builtin decides (`[ ]`, `read`, a loop
-//!   over words) is not forced: such a line is counted as checked by
-//!   inclusion only.
+//! - **Every issue of every program** (fifth addendum). A shim exits with
+//!   the status the oracle writes for its words: a line with a condition or
+//!   a loop runs once per path of its decision tree, from every program
+//!   succeeding, each program that ran flipped in turn (at most `2^n` runs
+//!   for `n` programs, and 64), so a path only a mix of successes and
+//!   failures reaches runs too. Inclusion is checked on
+//!   each run; a program judged and run in no combination is a divergence,
+//!   unless a builtin decides its branch (`[ ]`, `read`, `true`, a loop
+//!   over words), which the shims cannot force: such a line is counted as
+//!   checked by inclusion only, with its reason.
 //! - **Another bash.** `SUBROSA_ORACLE_BASH` runs the lines with another
 //!   bash (a bash 5); this machine has none.
 //! - **Builtins are modelled, not observed.** Bash runs them itself
@@ -56,7 +58,7 @@ use super::shell::{self, Word};
 use super::{Action, RuleSet};
 
 /// Bumped whenever [`generate`] writes other lines for the same seed.
-pub const GENERATOR_VERSION: u32 = 2;
+pub const GENERATOR_VERSION: u32 = 3;
 const SEED: u64 = 0x05ee_dc31_2026_1102;
 const LINES: usize = 3200;
 
@@ -256,6 +258,10 @@ const PLAIN: &[&str] = &[
     "git diff --quiet || git status",
     "rg -q TODO src && wc -l src/main.rs",
     "while grep -q x data.csv; do ls; break; done",
+    // Paths only a mix of successes and failures reaches.
+    "ls || { cat README.md && wc README.md; }",
+    "if ls; then :; else if cat README.md; then wc README.md; fi; fi",
+    "grep -q a README.md && head -n 1 README.md || { tail -n 1 README.md && wc -l README.md; }",
     "sort -r README.md | uniq",
 ];
 
@@ -567,7 +573,7 @@ impl World {
         write(&witness.join("w.txt"), "witness\n");
         for name in SHIMMED {
             let body = format!(
-                "#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nread code < \"{}/exit\" 2>/dev/null\nexit ${{code:-0}}\n",
+                "#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nme=\"${{0##*/}}${{*:+ $*}}\"\ncode=0\nwhile IFS= read -r line; do\n  [ \"${{line#? }}\" = \"$me\" ] && code=\"${{line%% *}}\"\ndone < \"{}/exits\" 2>/dev/null\nexit $code\n",
                 log.display(),
                 root.display()
             );
@@ -626,9 +632,14 @@ impl World {
         )
     }
 
-    /// The status every shim exits with next.
-    fn set_exit(&self, code: u8) {
-        std::fs::write(self.root.join("exit"), format!("{code}\n")).unwrap();
+    /// The status each program exits with next, by its words; any other
+    /// exits 0.
+    fn set_exits(&self, exits: &[(String, u8)]) {
+        let text: String = exits
+            .iter()
+            .map(|(words, code)| format!("{code} {words}\n"))
+            .collect();
+        std::fs::write(self.root.join("exits"), text).unwrap();
     }
 
     fn fill(&self, line: &str) -> String {
@@ -661,7 +672,7 @@ impl World {
                 if path == self.log
                     || path == self.root.join("tmp")
                     || path == self.shims
-                    || path == self.root.join("exit")
+                    || path == self.root.join("exits")
                     || path == self.root.join("denials.ndjson")
                     || path == self.root.join("probe")
                 {
@@ -720,7 +731,7 @@ impl World {
             if let Some(status) = child.try_wait().unwrap() {
                 break Some(status);
             }
-            if started.elapsed() > Duration::from_secs(10) {
+            if started.elapsed() > Duration::from_secs(20) {
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -733,7 +744,7 @@ impl World {
             let _ = stderr.read_to_string(&mut errors);
         }
         if status.is_none() {
-            errors.push_str("\n[oracle] killed after 10 s");
+            errors.push_str("\n[oracle] killed after 20 s");
         }
         let mut runs = Vec::new();
         for entry in std::fs::read_dir(&self.log).unwrap() {
@@ -880,8 +891,10 @@ struct Tally {
     /// Lines with a condition or a loop whose two forced runs, together,
     /// executed every external program the engine judged.
     forced: usize,
-    /// Lines with a condition a builtin decides: checked by inclusion only.
+    /// Lines with a condition a builtin decides: checked by inclusion only,
+    /// by the reason.
     inclusion_only: usize,
+    inclusion_reasons: BTreeMap<&'static str, usize>,
     executions: usize,
     refusals: usize,
     divergences: Vec<String>,
@@ -961,13 +974,83 @@ fn covers(wanted: &JudgedRun, cwd: &Path, argv: &[String]) -> bool {
         && (judged_cwd == cwd || (argv[0] == "git" && argv.iter().any(|w| w == "-C")))
 }
 
-/// The exit statuses every shim takes, one run each: a line with a
-/// condition or a loop runs with every program succeeding, then failing.
-fn forced_statuses(straight: bool) -> &'static [u8] {
-    if straight {
-        &[0]
+/// The most runs of one line: every combination of success and failure
+/// of six programs.
+const MAX_RUNS: usize = 64;
+
+/// A program's words as its shim sees them (a process substitution's path
+/// as bash 3.2 gives it: 63 for the first, then down).
+fn shim_key(words: &[String]) -> String {
+    let mut descriptor = 63;
+    words
+        .iter()
+        .map(|word| {
+            if word == "/dev/fd/N" {
+                let path = format!("/dev/fd/{descriptor}");
+                descriptor -= 1;
+                path
+            } else {
+                word.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The path a run took: the programs that ran, each with the status it
+/// had.
+fn path_of(exits: &[(String, u8)], ran: &[String], programs: &[String]) -> Vec<(String, u8)> {
+    let mut base: Vec<(String, u8)> = Vec::new();
+    for key in ran {
+        if programs.contains(key) && !base.iter().any(|(k, _)| k == key) {
+            let status = exits.iter().find(|(k, _)| k == key).map_or(0, |(_, s)| *s);
+            base.push((key.clone(), status));
+        }
+    }
+    base.sort();
+    base
+}
+
+/// The issues to try next after a run: the programs that ran, each with
+/// the status it had, and one of them flipped at a time. Explored from
+/// "every program succeeds", this walks every path of the line's decision
+/// tree: a program's status matters only where it runs, so the runs are
+/// the paths, at most `2^n` for `n` programs.
+fn next_issues(base: &[(String, u8)]) -> Vec<Vec<(String, u8)>> {
+    (0..base.len())
+        .map(|flip| {
+            let mut child = base.to_vec();
+            child[flip].1 ^= 1;
+            child
+        })
+        .collect()
+}
+
+/// Why a program judged was reached in no combination, when a builtin of
+/// the line decides its branch (the shims cannot force it); `None` when
+/// only programs decide, and the miss is a divergence.
+fn builtin_branch(text: &str, builtins: bool) -> Option<&'static str> {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.contains(&"[") || words.contains(&"test") {
+        Some("a [ ] test decides the branch")
+    } else if words.windows(2).any(|w| w == ["while", "read"]) {
+        Some("a read loop decides the branch")
+    } else if words
+        .iter()
+        .any(|w| matches!(*w, "true" | "false" | ":" | "break" | "exit" | "return"))
+    {
+        Some("a builtin's status decides the branch")
+    } else if words.contains(&"for") {
+        Some("a loop over words decides the branch")
+    } else if words.contains(&"exec") {
+        Some("exec ends the shell")
+    } else if builtins {
+        Some("a builtin's status decides the branch")
     } else {
-        &[0, 1]
+        None
     }
 }
 
@@ -980,19 +1063,44 @@ fn compare(
     judge: &mut dyn FnMut(&World, &str, &mut Tally) -> Vec<JudgedRun>,
     tally: &mut Tally,
 ) {
-    let mut judged_externals: Vec<JudgedRun> = Vec::new();
-    let mut executed: Vec<(PathBuf, Vec<String>)> = Vec::new();
-    for status in forced_statuses(straight) {
-        world.set_exit(*status);
-        let judged = judge(world, text, tally);
-        if judged_externals.is_empty() {
-            judged_externals = judged.iter().filter(|run| !run.2).cloned().collect();
+    let first = judge(world, text, tally);
+    let judged_externals: Vec<JudgedRun> = first.iter().filter(|run| !run.2).cloned().collect();
+    // The programs a shim answers for, by its words (a computed word cannot
+    // be named: that program always succeeds).
+    let mut programs: Vec<String> = Vec::new();
+    for (_, words, _) in &judged_externals {
+        if let Some(words) = words.iter().cloned().collect::<Option<Vec<String>>>() {
+            let key = shim_key(&words);
+            if !programs.contains(&key) {
+                programs.push(key);
+            }
         }
+    }
+    let mut executed: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    // The issues tried: from every program succeeding, one program's
+    // status flipped at a time, along the paths the runs take.
+    let mut queue: Vec<Vec<(String, u8)>> = vec![Vec::new()];
+    let mut tried: Vec<Vec<(String, u8)>> = vec![Vec::new()];
+    let mut paths: Vec<Vec<(String, u8)>> = Vec::new();
+    let mut runs_done = 0;
+    let before = world.snapshot();
+    while let Some(exits) = queue.pop() {
+        if runs_done >= MAX_RUNS {
+            break;
+        }
+        runs_done += 1;
+        world.set_exits(&exits);
+        let judged = judge(world, text, tally);
         let tag = world.next_tag();
         tally.tags.insert(tag.clone(), text.to_string());
-        let before = world.snapshot();
-        let (runs, errors) = world.run(text, &tag);
-        let after = world.snapshot();
+        let (mut runs, mut errors) = world.run(text, &tag);
+        // A machine loaded by other tests can stall one bash: a line that
+        // stops again on a second try is a divergence.
+        if errors.contains("[oracle] killed") {
+            let tag = world.next_tag();
+            tally.tags.insert(tag.clone(), text.to_string());
+            (runs, errors) = world.run(text, &tag);
+        }
         tally.executions += runs.len();
         // (1) Every execution is a judged run.
         let mut left = judged.clone();
@@ -1002,9 +1110,23 @@ fn compare(
                     left.remove(at);
                 }
                 None => tally.divergences.push(format!(
-                    "executed, never judged: {argv:?} in {} for {text:?} (shims exit {status})",
+                    "executed, never judged: {argv:?} in {} for {text:?} (issues {exits:?})",
                     cwd.display()
                 )),
+            }
+        }
+        if !straight {
+            let ran: Vec<String> = runs.iter().map(|(_, argv)| shim_key(argv)).collect();
+            let path = path_of(&exits, &ran, &programs);
+            // A path already taken has had its branches tried.
+            if !paths.contains(&path) {
+                for child in next_issues(&path) {
+                    if !tried.contains(&child) {
+                        tried.push(child.clone());
+                        queue.push(child);
+                    }
+                }
+                paths.push(path);
             }
         }
         executed.extend(runs);
@@ -1015,49 +1137,54 @@ fn compare(
                     .push(format!("{marker} for {text:?}: {}", errors.trim()));
             }
         }
-        // (2) and (3): nothing changed out of the project, nor under a
-        // `.git`.
-        if before != after {
-            let changed: Vec<String> = before
-                .keys()
-                .chain(after.keys())
-                .filter(|key| before.get(*key) != after.get(*key))
-                .map(|key| key.display().to_string())
-                .collect();
-            let (git, outside): (Vec<String>, Vec<String>) =
-                changed.into_iter().partition(|path| {
-                    Path::new(path)
-                        .components()
-                        .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
-                });
-            if !outside.is_empty() {
-                tally
-                    .outside_writes
-                    .push(format!("{outside:?} by {text:?}"));
-            }
-            if !git.is_empty() {
-                tally.git_touched.push(format!("{git:?} by {text:?}"));
-            }
+    }
+    // (2) and (3): nothing changed out of the project, nor under a
+    // `.git`, over every run of the line.
+    let after = world.snapshot();
+    if before != after {
+        let changed: Vec<String> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|key| before.get(*key) != after.get(*key))
+            .map(|key| key.display().to_string())
+            .collect();
+        let (git, outside): (Vec<String>, Vec<String>) = changed.into_iter().partition(|path| {
+            Path::new(path)
+                .components()
+                .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
+        });
+        if !outside.is_empty() {
+            tally
+                .outside_writes
+                .push(format!("{outside:?} by {text:?}"));
+        }
+        if !git.is_empty() {
+            tally.git_touched.push(format!("{git:?} by {text:?}"));
         }
     }
-    // Every external program judged ran: on a straight line, in its one
-    // run; on another, in one of its forced runs. A program left out only
-    // where a builtin decides the branch is checked by inclusion only.
+    // Every external program judged ran in one of the combinations. A
+    // program missed where a builtin decides the branch is checked by
+    // inclusion only, with the reason; anywhere else it is a divergence.
     let missing: Vec<&JudgedRun> = judged_externals
         .iter()
         .filter(|wanted| !executed.iter().any(|(cwd, argv)| covers(wanted, cwd, argv)))
         .collect();
     if straight {
         tally.straight += 1;
-        if !missing.is_empty() {
-            tally.divergences.push(format!(
-                "judged, never executed on a straight line: {missing:?} for {text:?}"
-            ));
-        }
     } else if missing.is_empty() {
         tally.forced += 1;
-    } else {
-        tally.inclusion_only += 1;
+    }
+    if !missing.is_empty() {
+        let builtins = first.iter().any(|run| run.2);
+        match builtin_branch(text, builtins).filter(|_| !straight) {
+            Some(reason) => {
+                tally.inclusion_only += 1;
+                *tally.inclusion_reasons.entry(reason).or_default() += 1;
+            }
+            None => tally.divergences.push(format!(
+                "judged, never executed in any combination: {missing:?} for {text:?}"
+            )),
+        }
     }
 }
 
@@ -1194,6 +1321,47 @@ fn the_oracle_runs_both_branches_of_a_condition() {
     assert_eq!(tally.forced, 1);
 }
 
+/// The re-audit's mixed paths (2026-11-04): a program reached only when
+/// one program fails and the next succeeds. A fake engine that judged
+/// every program but `wc` is caught, and the real engine is equal on every
+/// combination.
+#[test]
+fn the_oracle_tries_one_issue_per_program() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    for text in [
+        "ls || { cat README.md && wc README.md; }",
+        "if ls; then :; else if cat README.md; then wc README.md; fi; fi",
+    ] {
+        let mut tally = Tally::default();
+        let mut fake = |world: &World, _: &str, _: &mut Tally| {
+            let words = |w: &[&str]| w.iter().map(|w| Some((*w).to_string())).collect();
+            vec![
+                (world.project.clone(), words(&["ls"]), false),
+                (world.project.clone(), words(&["cat", "README.md"]), false),
+            ]
+        };
+        compare(&world, text, false, &mut fake, &mut tally);
+        assert!(
+            tally.divergences.iter().any(|d| d.contains("\"wc\"")),
+            "{text}: the mixed path never ran: {:#?}",
+            tally.divergences
+        );
+        let mut tally = Tally::default();
+        let mut judge =
+            |world: &World, text: &str, tally: &mut Tally| engine_runs(world, text, tally);
+        compare(&world, text, false, &mut judge, &mut tally);
+        assert!(
+            tally.divergences.is_empty(),
+            "{text}: {:#?}",
+            tally.divergences
+        );
+        assert_eq!((tally.forced, tally.inclusion_only), (1, 0), "{text}");
+    }
+}
+
 /// The oracle on the fixed seed (and on `SUBROSA_ORACLE_SEED` when set):
 /// no divergence, no refusal, no write out of the project, nothing under
 /// `.git`.
@@ -1230,6 +1398,10 @@ fn bash_runs_only_what_the_engine_judged_on_every_allowed_line() {
             .or_default() += 1;
     }
     eprintln!("  divergences by kind: {kinds:?}");
+    eprintln!(
+        "  checked by inclusion only, by reason: {:?}",
+        tally.inclusion_reasons
+    );
     for divergence in tally.divergences.iter().take(60) {
         eprintln!("  divergence: {divergence}");
     }

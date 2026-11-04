@@ -312,10 +312,15 @@ fn roles(schema: &Schema, start: usize, rest: &[Word], parsed: &Parsed, reading:
             .filter_map(Word::lit)
             .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
     let symbolic = matches!(schema.command, "ln" | "cp") && creates_symbolic_link(rest);
+    // A hard link (`ln` without `-s`, `cp -l`): the source gets a second
+    // name, and a write to that name writes the source. The source is
+    // written as far as the rules know, so `.git` and the paths out of
+    // the project are protected as for any write.
+    let hard = creates_hard_link(schema.command, rest);
     let count = parsed.operands.len();
     for (n, &at) in parsed.operands.iter().enumerate() {
         let mut role = operand_role(&tokens, n, count);
-        if in_place && role == Role::Read {
+        if (in_place || hard) && role == Role::Read {
             role = Role::Write;
         }
         // A symbolic link's relative target: asked about by the shell's
@@ -381,6 +386,23 @@ fn roles(schema: &Schema, start: usize, rest: &[Word], parsed: &Parsed, reading:
             role,
             text: attached.clone(),
         });
+    }
+}
+
+/// Whether `command`, given these words after its name, creates hard
+/// links: `ln` without `-s`, `cp -l` / `--link`.
+#[must_use]
+pub fn creates_hard_link(command: &str, words: &[Word]) -> bool {
+    match command {
+        "ln" => !creates_symbolic_link(words),
+        "cp" => words
+            .iter()
+            .filter_map(Word::lit)
+            .take_while(|w| *w != "--")
+            .any(|w| {
+                w == "--link" || (w.starts_with('-') && !w.starts_with("--") && w.contains('l'))
+            }),
+        _ => false,
     }
 }
 

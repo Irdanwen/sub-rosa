@@ -230,6 +230,7 @@
   "{number}. {title}": "{number}. {title}",
   "{origin} · paused": "{origin} · paused",
   "{pack}, {day}": "{pack}, {day}",
+  "{path} has another name on disk, so writing it writes that file too.": "{path} has another name on disk, so writing it writes that file too.",
   "{path} is outside this project.": "{path} is outside this project.",
   "{path} is the project folder itself or its history (.git), which the timeline cannot undo.": "{path} is the project folder itself or its history (.git), which the timeline cannot undo.",
   "{path} is written the way Windows names files, which Sub Rosa does not read.": "{path} is written the way Windows names files, which Sub Rosa does not read.",

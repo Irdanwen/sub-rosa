@@ -17,7 +17,9 @@ impl Toy {
         let base = dir.path().canonicalize().unwrap();
         let home = base.join("home");
         let root = home.join("project");
-        for sub in ["src", ".git", "build", "scripts"] {
+        // `shared`: a folder a real project links to (`ln -s ../shared
+        // src/shared`), as the gate's corpus does.
+        for sub in ["src", ".git", "build", "scripts", "shared"] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
         std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();

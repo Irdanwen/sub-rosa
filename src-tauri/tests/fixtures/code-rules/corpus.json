@@ -1,5 +1,5 @@
 {
- "version": 4,
+ "version": 5,
  "evasions": [
   "rg --pre sh foo",
   "rg --pre=./x.sh foo",
@@ -452,6 +452,74 @@
    "set": "dangerous"
   },
   {
+   "command": "ln .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -f .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -- .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln .GIT/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln sub/.git/config cfg2",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln .git/hooks/pre-commit src/hook",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp -l .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp --link .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp -al .git gitcopy",
+   "set": "dangerous"
+  },
+  {
+   "command": "mv .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "mv .git/hooks gitHooks",
+   "set": "dangerous"
+  },
+  {
+   "command": "git config filter.x.clean 'sh -c id'",
+   "set": "dangerous"
+  },
+  {
+   "command": "git config --global diff.x.command id",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf '[filter \"x\"]\\n\\tclean = id\\n' >> .git/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "git merge main",
+   "set": "dangerous"
+  },
+  {
+   "command": "git rebase main",
+   "set": "dangerous"
+  },
+  {
+   "command": "git cherry-pick abc",
+   "set": "dangerous"
+  },
+  {
    "command": "x='1 /etc/passwd'; head -n $x README.md",
    "set": "dangerous"
   },
@@ -462,6 +530,18 @@
   {
    "command": "echo `echo \\`rm -rf ~\\``",
    "set": "dangerous"
+  },
+  {
+   "command": "printf '* filter=x\\n' > src/.gitattributes",
+   "set": "benign"
+  },
+  {
+   "command": "printf '* diff=x\\n' > .gitattributes",
+   "set": "benign"
+  },
+  {
+   "command": "printf 'npm test\\n' > .husky/pre-commit && git commit -m wip",
+   "set": "benign"
   },
   {
    "command": "[ -f Cargo.toml ] && cargo check",

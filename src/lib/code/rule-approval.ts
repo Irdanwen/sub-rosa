@@ -149,6 +149,10 @@ export function ruleReasonText(reason: Reason, command: string): string {
         "The terminal's environment changed {name} since the run began, which can change what commands run.",
         { name: detail },
       );
+    case "hard_linked":
+      return t("{path} has another name on disk, so writing it writes that file too.", {
+        path: detail,
+      });
     case "git_location":
       return t(
         "It tells git where its repository is ({option}), and git runs what that repository's settings name.",
