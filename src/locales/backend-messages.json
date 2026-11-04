@@ -14,7 +14,7 @@
   "A chat name needs between 1 and 120 characters, on one line.",
   "A dictation is already recording.",
   "A dictation shortcut already uses this. Pick another one, or change the dictation shortcut first.",
-  "A git folder of this folder was moved or replaced ({paths}), so nothing was put back. Put it back where it was and rewind again, or confirm the repository as it stands now (subrosa-code timeline confirm-git).",
+  "A git folder of this folder was moved or replaced ({paths}), so nothing was put back. Put it back where it was and rewind again. Confirm the repository as it stands now (subrosa-code timeline confirm-git) only once you have checked that each .git there is yours.",
   "A GitHub token has no spaces in it. Paste the token on its own.",
   "A history needs a workflow.",
   "A new account can buy up to 50 dollars a day and 100 a week. Try a smaller amount, or again later.",

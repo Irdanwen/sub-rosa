@@ -3496,6 +3496,33 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Vingt-neuvième passe (2026-11-04, audit 28)
+
+Règle : rien n'est cru sans preuve, et l'empreinte compte tout ce qu'elle lit.
+
+- **V2** : `GitKnown::checked` est un invariant. L'état est soit une
+  identité, soit le fait enregistré « aucun dépôt », soit « non vérifié ».
+  Un magasin ancien est toujours non vérifié.
+- **A1c** : `NestedGit` garde aussi l'inode du dossier du dépôt. Une
+  re-cartographie n'a lieu que sur un renommage prouvé (`renamed_whole`).
+  Un dépôt antérieur dont le `.git` est absent reste opaque.
+- **DoS** : `Frozen::prior_nested` (lignes `p` et `n`) liste les dépôts
+  imbriqués connus à l'ouverture du run. Un dépôt créé par le run est nommé
+  `GitMovedNew`, ne bloque pas le rewind, et son dossier est relâché.
+- **B et N** : l'imprimeur compte chaque listage, chaque ouverture et chaque
+  racine dans le budget, et suit l'échéance de l'instantané. Une empreinte
+  coupée donne une seule raison `GitPrintCut`. `grouped` et `changed`
+  cherchent la racine par préfixes.
+- Mesures :
+  - 20 000 `worktrees/` : fin d'appel 0,34 s, `observe` 0,22 s (138 s
+    avant) ;
+  - 20 000 `modules/` sans `HEAD` : 0,41 s et 0,23 s.
+- Fichiers upstream touchés :
+  - `src/locales/*.json` : 2 phrases, une remplacée ;
+  - `src/locales/backend-messages.json`.
+- Fichiers du fork touchés : `council/evidence.rs`, `CodeReviewPanel.tsx`,
+  `code-mode.ts`.
+
 ### Vingt-huitième passe (2026-11-04, audit 27)
 
 Règle : chaque dossier git a son identité, gardée par dossier dans le

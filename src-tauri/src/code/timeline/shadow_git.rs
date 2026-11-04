@@ -76,33 +76,88 @@ impl GitIdentity {
     }
 }
 
+/// A nested repository's `.git`, as the store keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NestedGit {
+    /// Its `.git` entry (a folder, or a `gitdir:` file).
+    pub entry: (u64, u64),
+    /// The repository's folder itself: a move of the `.git` is taken for a
+    /// rename of the repository only when the folder it lands in IS this
+    /// one (`Store::git_checked`). `None` for one an earlier version kept.
+    pub folder: Option<(u64, u64)>,
+    /// The person confirmed it (`Store::confirm_git`): it holds the rewind
+    /// of every run, not only of the runs it predates.
+    pub confirmed: bool,
+}
+
+impl NestedGit {
+    /// Whether its moving away holds the rewind of a run: one the person
+    /// confirmed, or one known when the run opened (`prior`, the `.git`
+    /// entries its frozen record lists; `None`, a record an earlier version
+    /// wrote, every one). One the run made never does.
+    #[must_use]
+    pub fn holds_rewind(&self, prior: Option<&BTreeSet<(u64, u64)>>) -> bool {
+        self.confirmed || prior.is_none_or(|prior| prior.contains(&self.entry))
+    }
+}
+
 /// The git folders a store knows for its folder (`git-identities`).
+///
+/// Invariant (`GitKnown::checked`): exactly one of `top` (the person's git
+/// folder is known), `no_repository` (the folder was in no repository when
+/// the app first saw it, a fact) and `unverified` holds. Never "verified"
+/// without an identity: whatever is missing or unreadable is unverified.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitKnown {
     /// The person's git folder.
     pub top: Option<GitIdentity>,
-    /// The folder is in a repository whose git folder no one recorded (a
-    /// store an earlier version made): nothing is taken through `.git`
-    /// until the person confirms it.
+    /// The folder was in no repository when the app first saw it, or when
+    /// the person confirmed it: a `.git` there since is no one's.
+    pub no_repository: bool,
+    /// Nothing is known of the person's git folder: a store an earlier
+    /// version made, a record that cannot be read, a `.git` that could not
+    /// be read when the folder was first seen. Nothing is taken through
+    /// `.git` until the person confirms it.
     pub unverified: bool,
-    /// Each nested repository's `.git` entry, by its folder.
-    pub nested: BTreeMap<String, (u64, u64)>,
+    /// Each nested repository's `.git`, by its folder.
+    pub nested: BTreeMap<String, NestedGit>,
 }
 
 /// The file, in the store, that keeps [`GitKnown`].
 const KNOWN_FILE: &str = "git-identities";
 
 impl GitKnown {
+    /// The invariant (see the type): an identity, or the recorded fact of
+    /// no repository, or unverified; nothing else.
+    #[must_use]
+    pub fn checked(mut self) -> Self {
+        if self.top.is_some() {
+            self.no_repository = false;
+            self.unverified = false;
+        } else {
+            self.unverified = !self.no_repository;
+        }
+        self
+    }
+
     /// Every identity the walk and the writes know.
     #[must_use]
     pub fn marks(&self) -> Vec<(u64, u64)> {
         let mut marks: Vec<(u64, u64)> = self.top.map(|top| top.marks()).unwrap_or_default();
-        for identity in self.nested.values() {
-            if !marks.contains(identity) {
-                marks.push(*identity);
+        for nested in self.nested.values() {
+            if !marks.contains(&nested.entry) {
+                marks.push(nested.entry);
             }
         }
         marks
+    }
+
+    /// The nested repository whose `.git` is `identity`.
+    fn owner_of(&self, identity: &(u64, u64)) -> Option<(String, NestedGit)> {
+        self.nested
+            .iter()
+            .find(|(_, nested)| nested.entry == *identity)
+            .map(|(folder, nested)| (folder.clone(), *nested))
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -114,13 +169,25 @@ impl GitKnown {
         if let Some(top) = &self.top {
             line(format!("top {}", top.encode()));
         }
+        if self.no_repository {
+            line("none".to_string());
+        }
         if self.unverified {
             line("unverified".to_string());
         }
-        for (name, (dev, ino)) in &self.nested {
-            if !name.chars().any(char::is_control) {
-                line(format!("nest {dev} {ino} {name}"));
+        for (name, nested) in &self.nested {
+            if name.chars().any(char::is_control) {
+                continue;
             }
+            let folder = nested
+                .folder
+                .map_or_else(|| "- -".to_string(), |(dev, ino)| format!("{dev} {ino}"));
+            line(format!(
+                "nest2 {} {} {folder} {} {name}",
+                nested.entry.0,
+                nested.entry.1,
+                u8::from(nested.confirmed)
+            ));
         }
         bytes
     }
@@ -133,20 +200,46 @@ impl GitKnown {
             };
             if text == "unverified" {
                 known.unverified = true;
+            } else if text == "none" {
+                known.no_repository = true;
             } else if let Some(rest) = text.strip_prefix("top ") {
                 known.top = GitIdentity::decode(rest);
+            } else if let Some(rest) = text.strip_prefix("nest2 ") {
+                let parts: Vec<&str> = rest.splitn(6, ' ').collect();
+                let [dev, ino, fdev, fino, confirmed, name] = parts.as_slice() else {
+                    continue;
+                };
+                let (Ok(dev), Ok(ino)) = (dev.parse(), ino.parse()) else {
+                    continue;
+                };
+                known.nested.insert(
+                    (*name).to_string(),
+                    NestedGit {
+                        entry: (dev, ino),
+                        folder: fdev.parse().ok().zip(fino.parse().ok()),
+                        confirmed: *confirmed == "1",
+                    },
+                );
             } else if let Some(rest) = text.strip_prefix("nest ") {
+                // As the 28th pass kept it: no folder, never confirmed.
                 let mut parts = rest.splitn(3, ' ');
                 if let (Some(dev), Some(ino), Some(name)) =
                     (parts.next(), parts.next(), parts.next())
                 {
                     if let (Ok(dev), Ok(ino)) = (dev.parse(), ino.parse()) {
-                        known.nested.insert(name.to_string(), (dev, ino));
+                        known.nested.insert(
+                            name.to_string(),
+                            NestedGit {
+                                entry: (dev, ino),
+                                folder: None,
+                                confirmed: false,
+                            },
+                        );
                     }
                 }
             }
         }
-        known
+        known.checked()
     }
 }
 
@@ -159,10 +252,15 @@ fn write_known(dir: &Path, known: &GitKnown) -> Result<(), AppError> {
 }
 
 /// What a store knows of its folder's git folders when it is opened
-/// (`existed`: the store was there before): what it kept; else, for a store
-/// made now (the first time the app sees the folder), the person's `.git`
-/// read now and kept; else, a store an earlier version made, unverified.
-pub(super) fn known_at_open(
+/// (`existed`: the store was there before). Every branch ends in
+/// [`GitKnown::checked`]:
+/// - what the store kept;
+/// - else, a store an earlier version made: unverified, whatever `.git`
+///   holds now (a valid repository, one that is not, none);
+/// - else (the first time the app sees the folder): the person's `.git`
+///   read now, or the fact that there is no repository; a `.git` that
+///   cannot be read is unverified.
+pub(crate) fn known_at_open(
     dir: &Path,
     existed: bool,
     folder: &Path,
@@ -171,19 +269,15 @@ pub(super) fn known_at_open(
     if let Ok(bytes) = std::fs::read(dir.join(KNOWN_FILE)) {
         return GitKnown::decode(&bytes);
     }
-    let Some(repo) = repo else {
-        return GitKnown::default();
-    };
     if existed {
-        return GitKnown {
-            unverified: true,
-            ..GitKnown::default()
-        };
+        return GitKnown::default().checked();
     }
     let known = GitKnown {
-        top: identity_of(folder, repo),
+        top: repo.and_then(|repo| identity_of(folder, repo)),
+        no_repository: repo.is_none(),
         ..GitKnown::default()
-    };
+    }
+    .checked();
     if let Err(error) = write_known(dir, &known) {
         tracing::warn!(code = %error.code, "timeline: the folder's git identity was not kept");
     }
@@ -236,9 +330,9 @@ impl Store {
             .and_then(|frozen| frozen.git);
         {
             let mut known = self.lock_git();
-            if let Some(git) = frozen.filter(|_| known.unverified && known.top.is_none()) {
+            if let Some(git) = frozen.filter(|_| known.unverified) {
                 known.top = Some(git);
-                known.unverified = false;
+                *known = known.clone().checked();
                 if let Err(error) = write_known(&self.dir, &known) {
                     tracing::warn!(code = %error.code, "timeline: the run's git identity was not kept");
                 }
@@ -264,24 +358,69 @@ impl Store {
         self.lock_git().marks()
     }
 
+    /// The `.git` entries of the nested repositories known now: what a run
+    /// freezes when it opens (`Frozen::prior_nested`), the ones that hold
+    /// its rewind when they move.
+    pub(super) fn nested_git_entries(&self) -> BTreeSet<(u64, u64)> {
+        self.lock_git()
+            .nested
+            .values()
+            .map(|nested| nested.entry)
+            .collect()
+    }
+
+    /// The folders, that stand, of the nested repositories that hold the
+    /// rewind (that predate the run, `prior`, or were confirmed): such a
+    /// repository stays opaque while its `.git` is away, so the person's
+    /// files in it are never taken for the call's (a rewind would remove
+    /// them). One the run made is let go instead: what is in it is recorded,
+    /// late and uncertain, and nothing can be hidden in it.
+    pub(super) fn known_nested_folders(
+        &self,
+        prior: Option<&BTreeSet<(u64, u64)>>,
+    ) -> BTreeSet<String> {
+        let Ok(root) = crate::code::confined::ReadRoot::open(&self.folder) else {
+            return BTreeSet::new();
+        };
+        self.lock_git()
+            .nested
+            .iter()
+            .filter(|(_, nested)| nested.holds_rewind(prior))
+            .filter(|(folder, _)| {
+                matches!(root.kind(folder), Ok(crate::code::confined::Kind::Folder))
+            })
+            .map(|(folder, _)| folder.clone())
+            .collect()
+    }
+
     /// The person's decision: the repository at `.git` now, and each
-    /// nested repository's `.git`, are theirs. Read now and kept for the
-    /// folder, replacing what was kept (the only way an identity changes).
+    /// nested repository's `.git`, are theirs (every one then holds the
+    /// rewind of every run). Read now and kept for the folder, replacing
+    /// what was kept (the only way an identity changes).
     pub fn confirm_git(&self) -> Result<GitKnown, AppError> {
         let repo = super::find_repo(&self.folder);
         let mut fresh = GitKnown {
             top: repo
                 .as_ref()
                 .and_then(|repo| identity_of(&self.folder, repo)),
+            no_repository: repo.is_none(),
             ..GitKnown::default()
         };
         if let Ok(root) = crate::code::confined::ReadRoot::open(&self.folder) {
             for repository in self.nested() {
-                if let Some(identity) = root.identity(&format!("{repository}/.git")) {
-                    fresh.nested.insert(repository, identity);
+                if let Some(entry) = root.identity(&format!("{repository}/.git")) {
+                    fresh.nested.insert(
+                        repository.clone(),
+                        NestedGit {
+                            entry,
+                            folder: root.identity(&repository),
+                            confirmed: true,
+                        },
+                    );
                 }
             }
         }
+        let fresh = fresh.checked();
         write_known(&self.dir, &fresh)?;
         *self.lock_git() = fresh.clone();
         Ok(fresh)
@@ -295,79 +434,119 @@ impl Store {
         Ok(root.fenced(&self.git_marks()))
     }
 
-    /// The nested repositories the walk met under another name than
-    /// their own folder's `.git`, whole (a nested repository renamed): its
-    /// files are not the timeline's.
+    /// Whether the nested repository at `owner` was renamed whole to
+    /// `folder`: `owner` is gone, and `folder` IS the repository's folder
+    /// (its device and inode). Nothing else moves an identity.
+    fn renamed_whole(
+        root: Option<&crate::code::confined::ReadRoot>,
+        owner: &str,
+        nested: &NestedGit,
+        folder: &str,
+    ) -> bool {
+        let Some(root) = root else {
+            return false;
+        };
+        nested.folder.is_some()
+            && matches!(root.kind(owner), Ok(crate::code::confined::Kind::Missing))
+            && root.identity(folder) == nested.folder
+    }
+
+    /// The nested repositories the walk met renamed whole (proved, see
+    /// `renamed_whole`): still repositories, their files not the
+    /// timeline's.
     pub(super) fn nested_moved_whole(
         &self,
         survey: &crate::code::confined::Survey,
     ) -> BTreeSet<String> {
         let known = self.lock_git();
+        let root = crate::code::confined::ReadRoot::open(&self.folder).ok();
         survey
             .own_git
             .iter()
-            .filter(|(_, identity)| known.nested.values().any(|own| own == identity))
-            .filter_map(|(name, _)| name.strip_suffix("/.git").map(str::to_string))
+            .filter_map(|(name, identity)| {
+                let folder = name.strip_suffix("/.git")?;
+                let (owner, nested) = known.owner_of(identity)?;
+                Self::renamed_whole(root.as_ref(), &owner, &nested, folder)
+                    .then(|| folder.to_string())
+            })
             .collect()
     }
 
     /// Where the walk met a known git folder away from its place, and the
-    /// place of one it did not meet: named `GitMoved`, never recorded; and
-    /// `.git` named `GitUnverified` while the folder is. Keeps what the walk
-    /// learnt: a nested repository found since (its identity read now, the
-    /// first time), one renamed whole, one gone with its folder.
+    /// place of one it did not meet: never recorded, named. The person's,
+    /// one that predates the run (`prior`: the `.git` entries the run froze
+    /// when it opened; `None`, every one) or one the person confirmed holds
+    /// the rewind (`GitMoved`); one the run made is named without holding
+    /// it (`GitMovedNew`). And `.git` named `GitUnverified` while the folder
+    /// is. Keeps what the walk learnt: a nested repository found since (its
+    /// identities read now, the first time), one renamed whole (proved), one
+    /// gone with its folder.
     pub(super) fn git_checked(
         &self,
         survey: &crate::code::confined::Survey,
         nested: &BTreeSet<String>,
+        prior: Option<&BTreeSet<(u64, u64)>>,
     ) -> Vec<LeftOut> {
         let mut known = self.lock_git();
         let before = known.clone();
         let root = crate::code::confined::ReadRoot::open(&self.folder).ok();
         let identity_at = |name: &str| root.as_ref().and_then(|root| root.identity(name));
-        let mut moved: Vec<String> = Vec::new();
+        let holds = |nested: &NestedGit| nested.holds_rewind(prior);
+        let mut moved: Vec<LeftOut> = Vec::new();
+        let mut name = |path: String, holds_rewind: bool| {
+            moved.push(LeftOut {
+                path,
+                why: if holds_rewind {
+                    LeftOutWhy::GitMoved
+                } else {
+                    LeftOutWhy::GitMovedNew
+                },
+            });
+        };
         let mut top_in_place = false;
         let mut top_elsewhere = false;
-        for (name, identity) in &survey.own_git {
+        for (path, identity) in &survey.own_git {
             if let Some(top) = known.top.filter(|top| top.marks().contains(identity)) {
-                if top.at_top && name == ".git" {
+                if top.at_top && path == ".git" {
                     top_in_place = true;
                 } else {
                     top_elsewhere = true;
-                    moved.push(name.clone());
+                    name(path.clone(), true);
                 }
                 continue;
             }
-            let owner = known
-                .nested
-                .iter()
-                .find(|(_, own)| *own == identity)
-                .map(|(folder, _)| folder.clone());
-            match (owner, name.strip_suffix("/.git")) {
-                // At its place, or its folder renamed whole.
-                (Some(owner), Some(folder)) => {
-                    if owner != folder {
-                        known.nested.remove(&owner);
-                        known.nested.insert(folder.to_string(), *identity);
-                    }
+            let Some((owner, found)) = known.owner_of(identity) else {
+                name(path.clone(), true);
+                continue;
+            };
+            match path.strip_suffix("/.git") {
+                Some(folder) if folder == owner => {}
+                Some(folder) if Self::renamed_whole(root.as_ref(), &owner, &found, folder) => {
+                    known.nested.remove(&owner);
+                    known.nested.insert(folder.to_string(), found);
                 }
-                _ => moved.push(name.clone()),
+                // Moved, or into a folder that is not the repository's own:
+                // never adopted by its path.
+                _ => name(path.clone(), holds(&found)),
             }
         }
-        // The nested repositories the walk does not go into: their `.git`
-        // is looked up; one found since gets its identity now.
+        // The nested repositories the walk does not go into (opaque): their
+        // `.git` is looked up.
         let met: BTreeSet<(u64, u64)> = survey.own_git.iter().map(|(_, id)| *id).collect();
-        let folders: Vec<(String, (u64, u64))> = known
-            .nested
-            .iter()
-            .map(|(f, id)| (f.clone(), *id))
-            .collect();
-        for (folder, identity) in folders {
-            if met.contains(&identity) {
+        let folders: Vec<(String, NestedGit)> =
+            known.nested.iter().map(|(f, n)| (f.clone(), *n)).collect();
+        for (folder, found) in folders {
+            if met.contains(&found.entry) {
                 continue;
             }
-            let now = identity_at(&format!("{folder}/.git"));
-            if now == Some(identity) {
+            if identity_at(&format!("{folder}/.git")) == Some(found.entry) {
+                if found.folder.is_none() {
+                    // Kept by an earlier pass without its folder: read now,
+                    // while its `.git` is at its place.
+                    if let Some(own) = known.nested.get_mut(&folder) {
+                        own.folder = identity_at(&folder);
+                    }
+                }
                 continue;
             }
             let gone = root.as_ref().is_some_and(|root| {
@@ -377,49 +556,51 @@ impl Store {
                 // The repository went with its folder: nothing left to keep.
                 known.nested.remove(&folder);
             } else {
-                moved.push(format!("{folder}/.git"));
+                name(format!("{folder}/.git"), holds(&found));
             }
         }
+        // A nested repository found since: its identities read now, the
+        // first time.
         for folder in nested {
             if known.nested.contains_key(folder) {
                 continue;
             }
-            let Some(identity) = identity_at(&format!("{folder}/.git")) else {
+            let Some(entry) = identity_at(&format!("{folder}/.git")) else {
                 continue;
             };
             // The person's git folder, moved into a folder whose files git
             // tracks (which makes it a nested repository for the walk).
-            if known.top.is_some_and(|top| top.marks().contains(&identity)) {
+            if known.top.is_some_and(|top| top.marks().contains(&entry)) {
                 top_elsewhere = true;
-                moved.push(format!("{folder}/.git"));
+                name(format!("{folder}/.git"), true);
                 continue;
             }
-            if !known.nested.values().any(|own| *own == identity) {
-                known.nested.insert(folder.clone(), identity);
+            if known.owner_of(&entry).is_none() {
+                known.nested.insert(
+                    folder.clone(),
+                    NestedGit {
+                        entry,
+                        folder: identity_at(folder),
+                        confirmed: false,
+                    },
+                );
             }
         }
         // Not at its place and met nowhere: replaced, or moved out of sight.
         if known.top.is_some_and(|top| top.at_top) && !top_in_place && !top_elsewhere {
-            moved.push(".git".to_string());
+            name(".git".to_string(), true);
         }
         if *known != before {
             if let Err(error) = write_known(&self.dir, &known) {
                 tracing::warn!(code = %error.code, "timeline: the nested repositories' identities were not kept");
             }
         }
-        let mut left_out: Vec<LeftOut> = moved
-            .into_iter()
-            .map(|path| LeftOut {
-                path,
-                why: LeftOutWhy::GitMoved,
-            })
-            .collect();
         if known.unverified {
-            left_out.push(LeftOut {
+            moved.push(LeftOut {
                 path: ".git".to_string(),
                 why: LeftOutWhy::GitUnverified,
             });
         }
-        left_out
+        moved
     }
 }

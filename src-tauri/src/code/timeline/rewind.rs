@@ -667,9 +667,10 @@ impl RunTimeline {
     }
 }
 
-/// Why a rewind is refused while a git folder the store knows (the
-/// person's, or a nested repository's) is away from its place, or while
-/// the folder's repository is not verified: where, and what to do.
+/// Why a rewind is refused while a git folder that holds it (the person's,
+/// or a nested repository's that predates the run or was confirmed) is away
+/// from its place, or while the folder's repository is not verified: where,
+/// and what to do. One the run made (`GitMovedNew`) never refuses it.
 fn git_moved_refusal(left_out: &[LeftOut]) -> Option<AppError> {
     if left_out
         .iter()
@@ -695,7 +696,7 @@ fn git_moved_refusal(left_out: &[LeftOut]) -> Option<AppError> {
     let mut refused = AppError::new(
         "code_timeline_git_moved",
         crate::tr!(
-            "A git folder of this folder was moved or replaced ({paths}), so nothing was put back. Put it back where it was and rewind again, or confirm the repository as it stands now (subrosa-code timeline confirm-git).",
+            "A git folder of this folder was moved or replaced ({paths}), so nothing was put back. Put it back where it was and rewind again. Confirm the repository as it stands now (subrosa-code timeline confirm-git) only once you have checked that each .git there is yours.",
             paths = moved.join(", ")
         ),
     );

@@ -879,8 +879,10 @@ impl RunTimeline {
             let fresh: Vec<Uncertainty> = fresh
                 .into_iter()
                 .map(|mut reason| {
-                    reason.partial =
-                        !matches!(reason.why, LeftOutWhy::Complained | LeftOutWhy::GitChanged);
+                    reason.partial = !matches!(
+                        reason.why,
+                        LeftOutWhy::Complained | LeftOutWhy::GitChanged | LeftOutWhy::GitPrintCut
+                    );
                     reason
                 })
                 .collect();
@@ -1206,7 +1208,10 @@ impl RunTimeline {
                 left.why.unrecorded()
                     || matches!(
                         left.why,
-                        LeftOutWhy::InsideGit | LeftOutWhy::GitMoved | LeftOutWhy::GitUnverified
+                        LeftOutWhy::InsideGit
+                            | LeftOutWhy::GitMoved
+                            | LeftOutWhy::GitMovedNew
+                            | LeftOutWhy::GitUnverified
                     )
             })
             .map(|left| (left.path.clone(), left.why))
@@ -1229,22 +1234,27 @@ impl RunTimeline {
         // fact of this moment, never one that persists (the next print is
         // compared with this one). One reason per git folder changed; the
         // changed paths, at most fifty of each, in the step's left-out list.
-        let groups = match (&state.git_print, &taken.git_print) {
+        // A print cut short (its budget, or the snapshot's time) is one
+        // reason, uncertain, and nothing else.
+        let compared = match (&state.git_print, &taken.git_print) {
             (Some(before), Some(now)) => shadow::print::grouped(before, now),
-            _ => BTreeMap::new(),
+            _ => shadow::print::Grouped::default(),
         };
         if let Some(print) = taken.git_print.take() {
             state.git_print = Some(print);
         }
-        let mut git_changed: Vec<String> = Vec::new();
-        for (folder, (detail, _count)) in groups {
+        let mut git_changed: Vec<(String, LeftOutWhy)> = Vec::new();
+        if let Some(folder) = compared.cut {
+            git_changed.push((folder, LeftOutWhy::GitPrintCut));
+        }
+        for (folder, (detail, _count)) in compared.groups {
             taken
                 .left_out
                 .extend(detail.into_iter().map(|path| LeftOut {
                     path,
                     why: LeftOutWhy::GitChanged,
                 }));
-            git_changed.push(folder);
+            git_changed.push((folder, LeftOutWhy::GitChanged));
         }
         if !state.fresh.is_empty() || !git_changed.is_empty() {
             let mut reasons: Vec<Uncertainty> = taken
@@ -1259,9 +1269,9 @@ impl RunTimeline {
                     more: 0,
                 })
                 .collect();
-            reasons.extend(git_changed.into_iter().map(|path| Uncertainty {
+            reasons.extend(git_changed.into_iter().map(|(path, why)| Uncertainty {
                 path,
-                why: LeftOutWhy::GitChanged,
+                why,
                 caught_up: false,
                 partial: false,
                 more: 0,
@@ -1292,6 +1302,7 @@ impl RunTimeline {
                     LeftOutWhy::InsideGit
                         | LeftOutWhy::Nested
                         | LeftOutWhy::GitMoved
+                        | LeftOutWhy::GitMovedNew
                         | LeftOutWhy::GitUnverified
                 )
             {
@@ -1753,3 +1764,6 @@ mod git_identity_tests;
 
 #[cfg(test)]
 mod folder_identity_tests;
+
+#[cfg(test)]
+mod proof_tests;

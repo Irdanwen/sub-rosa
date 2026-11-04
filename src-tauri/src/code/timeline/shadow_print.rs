@@ -25,9 +25,10 @@ use crate::code::confined::{Found, Kind, ReadRoot, Visit};
 /// `lstat` says of each.
 pub type GitPrint = BTreeMap<String, String>;
 
-/// How many entries a print reads at most. Past it, the git folder being
-/// read is printed as changed at every snapshot: a hook cannot be hidden
-/// behind thousands of files.
+/// How many entries a print reads at most: every entry listed, every
+/// folder opened, every git folder printed counts. Past it, or past the
+/// snapshot's deadline, the reading stops and the print is cut: one
+/// reason, uncertain ([`grouped`]).
 pub const PRINT_CAP: usize = 2_000;
 
 /// How many changed paths of one git folder a step names.
@@ -39,12 +40,32 @@ const DEPTH_CAP: usize = 16;
 /// The value a printed git folder itself has (its root label).
 const ROOT: &str = "dir:";
 
+/// The key of a print that was cut: its value names the git folder being
+/// read when it stopped (then a random part: never the same twice).
+const CUT_KEY: &str = "\u{1}cut";
+
+/// The labels in `set` that are `label` or one of its prefixes, longest
+/// first: as many lookups as `label` has parts (never a scan of `set`).
+fn prefixes_in<'a>(label: &'a str, set: &BTreeSet<&str>) -> Option<&'a str> {
+    if set.contains(label) {
+        return Some(label);
+    }
+    let mut end = label.len();
+    while let Some(slash) = label[..end].rfind('/') {
+        end = slash;
+        if set.contains(&label[..end]) {
+            return Some(&label[..end]);
+        }
+    }
+    None
+}
+
 /// The labels whose print differs between two snapshots. A git folder that
 /// appears (a nested repository found since) or goes is named by itself
-/// alone.
+/// alone. Linear in the prints' sizes.
 #[must_use]
 pub fn changed(before: &GitPrint, now: &GitPrint) -> Vec<String> {
-    let lone: Vec<String> = now
+    let lone: BTreeSet<&str> = now
         .iter()
         .filter(|(label, value)| value.starts_with(ROOT) && !before.contains_key(*label))
         .chain(
@@ -52,48 +73,66 @@ pub fn changed(before: &GitPrint, now: &GitPrint) -> Vec<String> {
                 .iter()
                 .filter(|(label, value)| value.starts_with(ROOT) && !now.contains_key(*label)),
         )
-        .map(|(label, _)| format!("{label}/"))
+        .map(|(label, _)| label.as_str())
         .collect();
-    let inside_lone = |label: &str| lone.iter().any(|root| label.starts_with(root.as_str()));
+    // Inside a lone root (not the root itself): left to the root.
+    let inside_lone = |label: &str| {
+        label
+            .rfind('/')
+            .is_some_and(|slash| prefixes_in(&label[..slash], &lone).is_some())
+    };
     let mut labels: BTreeSet<&String> = BTreeSet::new();
     for (label, value) in now {
-        if before.get(label) != Some(value) && !inside_lone(label) {
+        if label != CUT_KEY && before.get(label) != Some(value) && !inside_lone(label) {
             labels.insert(label);
         }
     }
     for label in before.keys() {
-        if !now.contains_key(label) && !inside_lone(label) {
+        if label != CUT_KEY && !now.contains_key(label) && !inside_lone(label) {
             labels.insert(label);
         }
     }
     labels.into_iter().cloned().collect()
 }
 
-/// [`changed`], grouped by the git folder each label is in (its root
-/// label): one entry per git folder changed, at most [`DETAIL_CAP`] paths
-/// each, with how many there were.
+/// Two prints compared ([`grouped`]).
+#[derive(Debug, Default)]
+pub struct Grouped {
+    /// The print now was cut: the git folder being read when it stopped.
+    /// Then nothing else is said.
+    pub cut: Option<String>,
+    /// Each git folder changed (its root label): at most [`DETAIL_CAP`]
+    /// changed paths, and how many there were.
+    pub groups: BTreeMap<String, (Vec<String>, usize)>,
+}
+
+/// [`changed`], grouped by the git folder each label is in (its longest
+/// root label, found by its prefixes): one entry per git folder changed.
+/// A print cut short is one entry alone ([`Grouped::cut`]).
 #[must_use]
-pub fn grouped(before: &GitPrint, now: &GitPrint) -> BTreeMap<String, (Vec<String>, usize)> {
-    let roots: BTreeSet<&String> = now
+pub fn grouped(before: &GitPrint, now: &GitPrint) -> Grouped {
+    if let Some(cut) = now.get(CUT_KEY) {
+        return Grouped {
+            cut: Some(cut.split('\n').next().unwrap_or_default().to_string()),
+            groups: BTreeMap::new(),
+        };
+    }
+    let roots: BTreeSet<&str> = now
         .iter()
         .chain(before.iter())
         .filter(|(_, value)| value.starts_with(ROOT))
-        .map(|(label, _)| label)
+        .map(|(label, _)| label.as_str())
         .collect();
     let mut groups: BTreeMap<String, (Vec<String>, usize)> = BTreeMap::new();
     for label in changed(before, now) {
-        let root = roots
-            .iter()
-            .filter(|root| label == ***root || label.starts_with(&format!("{root}/")))
-            .max_by_key(|root| root.len())
-            .map_or_else(|| label.clone(), |root| (*root).clone());
+        let root = prefixes_in(&label, &roots).unwrap_or(&label).to_string();
         let group = groups.entry(root).or_default();
         group.1 += 1;
         if group.0.len() < DETAIL_CAP {
             group.0.push(label);
         }
     }
-    groups
+    Grouped { cut: None, groups }
 }
 
 fn nanos(time: Option<std::time::SystemTime>) -> u128 {
@@ -112,138 +151,157 @@ fn value_of(found: &Found) -> String {
     )
 }
 
-/// One printing pass, within [`PRINT_CAP`] entries.
+/// One printing pass, within [`PRINT_CAP`] entries and a deadline.
 struct Printer {
     print: GitPrint,
     budget: usize,
+    deadline: std::time::Instant,
+    /// The git folder being read when the pass stopped.
+    cut: Option<String>,
 }
 
 impl Printer {
-    fn record(&mut self, label: String, value: String) -> bool {
-        if self.budget == 0 {
+    /// One more entry read (listed, opened, or printed) for the git folder
+    /// `label`: false, and the pass cut, past the budget or the deadline.
+    fn spend(&mut self, label: &str) -> bool {
+        if self.cut.is_some() {
+            return false;
+        }
+        if self.budget == 0 || std::time::Instant::now() >= self.deadline {
+            self.cut = Some(label.to_string());
             return false;
         }
         self.budget -= 1;
-        self.print.insert(label, value);
         true
     }
 
-    /// Printed as changed every time, never as the same: a git folder past
-    /// the cap, or one not read whole.
-    fn unread(&mut self, label: &str) {
-        self.print.insert(
-            format!("{label}/"),
-            format!("unread:{}", uuid::Uuid::new_v4().simple()),
-        );
-    }
-
-    /// The entries directly in `root`, with what `lstat` says of each.
-    fn listing(root: &ReadRoot) -> std::io::Result<Vec<(String, Kind, String)>> {
+    /// The entries directly in `root`, each one counted, with what `lstat`
+    /// says of each; `None` once the pass is cut.
+    fn listing(&mut self, root: &ReadRoot, label: &str) -> Option<Vec<(String, Kind, String)>> {
         let mut here = Vec::new();
-        root.visit(|found| {
+        let listed = root.visit(|found| {
+            if !self.spend(label) {
+                return Visit::Stop;
+            }
             here.push((found.name.clone(), found.kind, value_of(found)));
             Visit::Skip
-        })?;
-        Ok(here)
+        });
+        if listed.is_err() {
+            self.print.insert(
+                format!("{label}/"),
+                format!("unread:{}", uuid::Uuid::new_v4().simple()),
+            );
+        }
+        self.cut.is_none().then_some(here)
     }
 
-    /// Everything under `root`, recorded under `label`. False when cut.
-    fn all(&mut self, root: &ReadRoot, label: &str) -> bool {
-        let mut whole = true;
+    /// A folder of `root` opened, counted.
+    fn open(&mut self, root: &ReadRoot, name: &str, label: &str) -> Option<ReadRoot> {
+        if !self.spend(label) {
+            return None;
+        }
+        root.folder(name).ok().flatten()
+    }
+
+    /// Everything under `root`, recorded under `at`, for the git folder
+    /// `label`.
+    fn all(&mut self, root: &ReadRoot, at: &str, label: &str) {
         let walked = root.visit(|found| {
-            if self.record(format!("{label}/{}", found.name), value_of(found)) {
-                Visit::Descend
-            } else {
-                whole = false;
-                Visit::Stop
+            if !self.spend(label) {
+                return Visit::Stop;
             }
+            self.print
+                .insert(format!("{at}/{}", found.name), value_of(found));
+            Visit::Descend
         });
-        whole && walked.is_ok()
+        if walked.is_err() {
+            self.print.insert(
+                format!("{at}/"),
+                format!("unread:{}", uuid::Uuid::new_v4().simple()),
+            );
+        }
     }
 
     /// One git folder held open (see the module).
     fn git_folder(&mut self, root: &ReadRoot, label: &str, depth: usize) {
-        let Ok(here) = Self::listing(root) else {
-            self.unread(label);
+        let Some(here) = self.listing(root, label) else {
             return;
         };
-        let mut whole = true;
         for (name, kind, value) in here {
+            if self.cut.is_some() {
+                return;
+            }
             let at = format!("{label}/{name}");
-            let folder = || {
-                (kind == Kind::Folder)
-                    .then(|| root.folder(&name).ok().flatten())
-                    .flatten()
-            };
+            let is_folder = kind == Kind::Folder;
             match name.as_str() {
                 "config" | "config.worktree" | "commondir" => {
-                    whole &= self.record(at, value);
+                    self.print.insert(at, value);
                 }
                 "hooks" | "info" => {
-                    whole &= self.record(at.clone(), value);
-                    if let Some(inside) = folder() {
-                        whole &= self.all(&inside, &at);
-                    }
-                }
-                "objects" => {
-                    if let Some(info) =
-                        folder().and_then(|objects| objects.folder("info").ok().flatten())
+                    self.print.insert(at.clone(), value);
+                    if let Some(inside) = is_folder.then(|| self.open(root, &name, label)).flatten()
                     {
-                        whole &= self.record(format!("{at}/info"), String::new());
-                        whole &= self.all(&info, &format!("{at}/info"));
+                        self.all(&inside, &at, label);
                     }
                 }
-                "modules" if depth < DEPTH_CAP => {
-                    if let Some(inside) = folder() {
-                        self.modules(&inside, &at, depth + 1);
-                    }
-                }
-                "worktrees" if depth < DEPTH_CAP => {
-                    if let Some(inside) = folder() {
-                        if let Ok(trees) = Self::listing(&inside) {
-                            for (tree, kind, value) in trees {
-                                let Some(one) = (kind == Kind::Folder)
-                                    .then(|| inside.folder(&tree).ok().flatten())
-                                    .flatten()
-                                else {
-                                    continue;
-                                };
-                                let tree_label = format!("{at}/{tree}");
-                                self.print
-                                    .insert(tree_label.clone(), format!("{ROOT}{value}"));
-                                self.git_folder(&one, &tree_label, depth + 1);
-                            }
+                "objects" if is_folder => {
+                    if let Some(objects) = self.open(root, &name, label) {
+                        if let Some(info) = self.open(&objects, "info", label) {
+                            self.print.insert(format!("{at}/info"), String::new());
+                            self.all(&info, &format!("{at}/info"), label);
                         }
+                    }
+                }
+                "modules" if is_folder && depth < DEPTH_CAP => {
+                    if let Some(inside) = self.open(root, &name, label) {
+                        self.modules(&inside, &at, label, depth + 1);
+                    }
+                }
+                "worktrees" if is_folder && depth < DEPTH_CAP => {
+                    let Some(inside) = self.open(root, &name, label) else {
+                        continue;
+                    };
+                    let Some(trees) = self.listing(&inside, label) else {
+                        return;
+                    };
+                    for (tree, kind, value) in trees {
+                        if kind != Kind::Folder {
+                            continue;
+                        }
+                        let tree_label = format!("{at}/{tree}");
+                        let Some(one) = self.open(&inside, &tree, &tree_label) else {
+                            continue;
+                        };
+                        self.print
+                            .insert(tree_label.clone(), format!("{ROOT}{value}"));
+                        self.git_folder(&one, &tree_label, depth + 1);
                     }
                 }
                 _ => {}
             }
         }
-        if !whole {
-            self.unread(label);
-        }
     }
 
     /// `modules/`: a folder holding `HEAD` is a submodule's git folder,
-    /// printed as one; any other is part of a submodule's name.
-    fn modules(&mut self, root: &ReadRoot, label: &str, depth: usize) {
-        let Ok(here) = Self::listing(root) else {
-            self.unread(label);
+    /// printed as one; any other is part of a submodule's name. Every
+    /// folder listed and opened is counted, `HEAD` or not.
+    fn modules(&mut self, root: &ReadRoot, at: &str, label: &str, depth: usize) {
+        let Some(here) = self.listing(root, label) else {
             return;
         };
         for (name, kind, value) in here {
-            if kind != Kind::Folder {
+            if kind != Kind::Folder || self.cut.is_some() {
                 continue;
             }
-            let Some(inside) = root.folder(&name).ok().flatten() else {
+            let Some(inside) = self.open(root, &name, label) else {
                 continue;
             };
-            let at = format!("{label}/{name}");
+            let module = format!("{at}/{name}");
             if matches!(inside.kind("HEAD"), Ok(Kind::File)) {
-                self.print.insert(at.clone(), format!("{ROOT}{value}"));
-                self.git_folder(&inside, &at, depth);
+                self.print.insert(module.clone(), format!("{ROOT}{value}"));
+                self.git_folder(&inside, &module, depth);
             } else if depth < DEPTH_CAP {
-                self.modules(&inside, &at, depth + 1);
+                self.modules(&inside, &module, label, depth + 1);
             }
         }
     }
@@ -333,26 +391,48 @@ impl Store {
         out
     }
 
-    /// The print of what git runs or reads as rules (see the module).
-    pub(crate) fn git_print(&self, nested: &BTreeSet<String>) -> GitPrint {
+    /// The print of what git runs or reads as rules (see the module),
+    /// within [`PRINT_CAP`] entries and `deadline` (the snapshot's): past
+    /// either, the reading stops and the print says it was cut.
+    pub(crate) fn git_print(
+        &self,
+        nested: &BTreeSet<String>,
+        deadline: std::time::Instant,
+    ) -> GitPrint {
         let mut printer = Printer {
             print: GitPrint::new(),
             budget: PRINT_CAP,
+            deadline,
+            cut: None,
         };
         for (label, path) in self.printed_git_folders(nested) {
-            let own = match std::fs::symlink_metadata(&path) {
-                Ok(meta) => format!("{ROOT}{}", entry_print(&meta)),
+            if !printer.spend(&label) {
+                break;
+            }
+            let meta = std::fs::symlink_metadata(&path);
+            let own = match &meta {
+                Ok(meta) => format!("{ROOT}{}", entry_print(meta)),
                 Err(_) => format!("{ROOT}missing"),
             };
-            let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
             printer.print.insert(label.clone(), own);
-            if !is_dir {
+            if !meta.is_ok_and(|meta| meta.is_dir()) {
                 continue;
             }
             match ReadRoot::open(&path) {
                 Ok(root) => printer.git_folder(&root, &label, 0),
-                Err(_) => printer.unread(&label),
+                Err(_) => {
+                    printer.print.insert(
+                        format!("{label}/"),
+                        format!("unread:{}", uuid::Uuid::new_v4().simple()),
+                    );
+                }
             }
+        }
+        if let Some(folder) = printer.cut.take() {
+            printer.print.insert(
+                CUT_KEY.to_string(),
+                format!("{folder}\n{}", uuid::Uuid::new_v4().simple()),
+            );
         }
         printer.print
     }

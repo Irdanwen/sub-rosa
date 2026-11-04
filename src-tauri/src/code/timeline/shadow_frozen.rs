@@ -96,6 +96,10 @@ pub enum LeftOutWhy {
     /// A `.git` entry (any case) that is no repository the app knows: git
     /// records nothing under it, so it is named, never read.
     InsideGit,
+    /// A nested repository's git folder the run itself made, moved: named,
+    /// never recorded, its repository opaque; it does not hold the rewind
+    /// (only one that predates the run, or one confirmed, does).
+    GitMovedNew,
     /// The person's git folder, moved or replaced: where it stands now
     /// (under any name), or `.git` when it is not at its place. Never
     /// recorded, and a rewind refuses until it is back.
@@ -104,6 +108,10 @@ pub enum LeftOutWhy {
     /// `.git` is named, every step partial, and a rewind refused until the
     /// person confirms the repository there (`Store::confirm_git`).
     GitUnverified,
+    /// What git runs or reads as rules could not all be read within the
+    /// print's budget or the snapshot's time: one reason, uncertain, named
+    /// by the git folder being read when it stopped. Only ever a reason.
+    GitPrintCut,
     /// What git runs or reads as rules (a hook, `config`, `info/`) changed
     /// in this step: never recorded, the step is uncertain and names it.
     /// Only ever a reason, never left out.
@@ -166,6 +174,10 @@ pub struct Frozen {
     /// The person's git folder, by device and inode, as the run found it
     /// when it opened (`Store::for_run`).
     pub git: Option<super::git::GitIdentity>,
+    /// The `.git` entries of the nested repositories known when the run
+    /// opened: those hold its rewind when they move (`Store::git_checked`).
+    /// `None` in a record an earlier version wrote: every one holds it.
+    pub prior_nested: Option<BTreeSet<(u64, u64)>>,
 }
 
 impl Frozen {
@@ -218,6 +230,7 @@ impl Store {
     pub fn freeze(&self, key: &str) -> Result<Frozen, AppError> {
         let mut frozen = Frozen {
             git: self.git_identity(),
+            prior_nested: Some(self.nested_git_entries()),
             ..Frozen::default()
         };
         for path in self.ignored_now()? {
@@ -253,6 +266,14 @@ impl Store {
             text.extend_from_slice(format!("g {}", git.encode()).as_bytes());
             text.push(0);
         }
+        if let Some(prior) = &frozen.prior_nested {
+            text.extend_from_slice(b"p -");
+            text.push(0);
+            for (dev, ino) in prior {
+                text.extend_from_slice(format!("n {dev} {ino}").as_bytes());
+                text.push(0);
+            }
+        }
         std::fs::write(dir.join(file_name(key)), text).map_err(failed)?;
         Ok(frozen)
     }
@@ -268,6 +289,23 @@ impl Store {
             };
             if tag == "g" {
                 frozen.git = super::git::GitIdentity::decode(path);
+                continue;
+            }
+            if tag == "p" {
+                frozen.prior_nested.get_or_insert_with(BTreeSet::new);
+                continue;
+            }
+            if tag == "n" {
+                let mut parts = path.split(' ');
+                if let (Some(Ok(dev)), Some(Ok(ino))) = (
+                    parts.next().map(str::parse::<u64>),
+                    parts.next().map(str::parse::<u64>),
+                ) {
+                    frozen
+                        .prior_nested
+                        .get_or_insert_with(BTreeSet::new)
+                        .insert((dev, ino));
+                }
                 continue;
             }
             if relative_name(Path::new(path)).is_none() {

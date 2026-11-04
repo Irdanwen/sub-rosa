@@ -495,10 +495,16 @@ fn measure_the_git_print() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::open(&data.path().join("code-timeline"), &folder).unwrap();
     let nested = std::collections::BTreeSet::new();
-    let print = store.git_print(&nested);
+    let print = store.git_print(
+        &nested,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    );
     let started = std::time::Instant::now();
     for _ in 0..100 {
-        let _ = store.git_print(&nested);
+        let _ = store.git_print(
+            &nested,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
     }
     let each = started.elapsed() / 100;
     eprintln!("MEASURE git print: {} entries, {each:?} each", print.len());

@@ -2261,3 +2261,67 @@ with one cause: the identity was kept in the wrong place.
 
   `settle` now goes through the fence. A temporary whose way goes through a
   known git folder is left in place and named.
+
+## Addendum 2026-11-04: proofs before a git folder is believed, and a print that counts
+
+The audit of the addendum "an identity kept by folder" rated it 7/10. The
+P1 gate stayed shut on three local defects and one remaining case of V2.
+
+- **Never "verified" without an identity (V2).** `GitKnown` holds exactly
+  one of three things. Every way of opening a store ends in
+  `GitKnown::checked`, and each branch is tested.
+  - **An identity**: the person's git folder is known.
+  - **The recorded fact of no repository**: the folder was in none when the
+    app first saw it, or when the person confirmed it.
+  - **Unverified**: everything else. That covers a store an earlier version
+    made, whatever `.git` holds now (valid, invalid or gone), an unreadable
+    record, a record with nothing about the top, and a first sight whose
+    `.git` cannot be read.
+- **A nested repository's identity follows a new path only on a proved
+  rename (A1c).**
+  - The store also keeps the nested repository's folder identity.
+  - A `.git` met in another folder is the repository's rename only when the
+    old folder is gone **and** the folder it is in now IS the repository's
+    folder (same device and inode). The second condition implies the first
+    on any file system without hard-linked folders; it stays as a guard.
+  - Anything else is `GitMoved`, and the identity is never adopted for the
+    new path.
+  - A nested repository that holds the rewind stays opaque while its `.git`
+    is away. Its folder is not walked into, so the person's files in it are
+    never taken for the call's, and a rewind cannot remove them.
+  - A store that kept a nested identity without its folder (pass 28) reads
+    the folder while the `.git` is at its place.
+- **Only the repositories that predate the run, or were confirmed, hold its
+  rewind (DoS).** The run freezes, when it opens, the `.git` entries of
+  the nested repositories known then (`p` and `n` lines of its frozen
+  record; a record without them means every one holds).
+  - A repository the agent made during the run, whose `.git` moves, is
+    named `GitMovedNew`. It is never recorded and never removed, and it does
+    not refuse the rewind of the rest.
+  - Its folder is let go rather than kept opaque: what is in it is recorded,
+    late and uncertain, so nothing can be hidden behind a `git init` and an
+    `rm`.
+  - The refusal for a repository that holds the rewind asks the person to
+    check that each `.git` there is theirs before confirming.
+- **The print counts every read, and stops at the snapshot's deadline
+  (B, N).**
+  - Every entry listed, every folder opened (`modules/`, `worktrees/`,
+    `objects/`) and every git folder printed counts in the same budget of
+    2,000. The snapshot's deadline is the printer's.
+  - Past either, the reading stops. The comparison then gives one reason
+    only, `GitPrintCut`: uncertain, named by the git folder being read.
+  - The comparison finds each label's git folder by its prefixes, never by
+    scanning every git folder, so it is linear (10,000 new git folders
+    compared in well under a second; the scan took minutes).
+
+  Measured on the scratch volume:
+
+  | Case | Call end | `observe` |
+  |---|---|---|
+  | 20,000 `worktrees/w*/worktrees/z` (138 s before) | 0.34 s, cut | 0.22 s |
+  | 20,000 `modules/m*/x/y` without `HEAD` (1.96 s before) | 0.41 s, cut | 0.23 s |
+
+  This repository prints 57 entries in about 1 ms.
+- Shape recognition of a git folder under any name, which the audit
+  proposed for V2, is not done: it would decide on the shape of a name. An
+  unverified folder refuses the rewind instead, until the person confirms.

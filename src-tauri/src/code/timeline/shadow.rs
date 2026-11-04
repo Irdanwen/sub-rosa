@@ -845,6 +845,11 @@ impl Store {
         // recorded from now on, late.
         let nested_before = self.nested_on_file();
         let mut nested = self.find_nested()?;
+        // A nested repository the store knows stays opaque while its `.git`
+        // is away: its files are never the call's (`git_checked` names it).
+        nested.extend(
+            self.known_nested_folders(frozen.and_then(|frozen| frozen.prior_nested.as_ref())),
+        );
         self.drop_nested(&mut nested)?;
         self.keep_nested(&nested)?;
         // One walk of the folder by the app (`Store::survey`), and git fed
@@ -939,13 +944,17 @@ impl Store {
         // app knows (`d/.git/hook` in a plain folder), named; and the
         // person's git folder where it is not at its place (`git_moved`).
         left_out.extend(self.git_entries_left_out(&survey, &nested));
-        left_out.extend(self.git_checked(&survey, &nested));
+        left_out.extend(self.git_checked(
+            &survey,
+            &nested,
+            frozen.and_then(|frozen| frozen.prior_nested.as_ref()),
+        ));
         let unnested = nested_before.difference(&nested).cloned().collect();
         Ok(frozen::Taken {
             tree,
             left_out,
             unnested,
-            git_print: Some(self.git_print(&nested)),
+            git_print: Some(self.git_print(&nested, deadline)),
         })
     }
 

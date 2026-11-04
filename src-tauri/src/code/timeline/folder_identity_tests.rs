@@ -232,8 +232,10 @@ fn a_nested_repository_s_git_moved_is_named_and_never_taken() {
     std::fs::rename(root.join("vendor/lib/.git"), root.join("vendor/lib/.gitx")).unwrap();
     write(&root, "lib.rs", b"fn c1() {}\n");
     end_call(&run, "c1").expect("c1");
+    // The repository stays opaque while its `.git` is away (29th pass):
+    // named where it is missing from, its folder never walked into.
     assert!(
-        named(&run, "vendor/lib/.gitx", LeftOutWhy::GitMoved),
+        named(&run, "vendor/lib/.git", LeftOutWhy::GitMoved),
         "{:?}",
         run.left_out()
     );

@@ -62,6 +62,14 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t(
         "(this folder's git repository is not verified since an update: nothing is put back until you confirm it is yours)",
       );
+    case "git_moved_new":
+      return t(
+        "(a git folder the agent made in this run, moved: never compared, and it does not stop a rewind of the rest)",
+      );
+    case "git_print_cut":
+      return t(
+        "(more git files than one comparison reads, or out of time: what git runs here was not checked, look at it before your next git command)",
+      );
     case "git_changed":
       return t(
         "(something git runs or reads as rules changed here: look at it before your next git command)",
