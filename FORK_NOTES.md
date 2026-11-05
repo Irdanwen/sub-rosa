@@ -3496,6 +3496,30 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trentième passe (2026-11-05, audit 29)
+
+Règle : un dépôt créé par le run est l'œuvre du run.
+
+- **D1 et D2** : `Store::prior` est le relevé gelé du run, posé par
+  `for_run`.
+  - `GitKnown::marks(prior)` (la clôture et la marche),
+    `Store::holds_nested` (l'opacité, et la découverte dans `add_walked`) et
+    `has_git_on_the_way` (désormais par identité) ne valent que pour les
+    dépôts gelés ou confirmés.
+  - Un dépôt créé par le run est enregistré et défait. Son `.git` en place
+    est nommé `InsideGit`, car git ne peut pas l'enregistrer.
+- **D3** : l'imprimeur lit d'abord, avec son propre budget (`EXEC_CAP`,
+  1 000), sans coupe, `hooks/`, `config`, `config.worktree` et `commondir`.
+  Les racines de premier rang portent la valeur `dir:x:`. Une empreinte
+  coupée nomme encore ce que git exécute (`is_executed`).
+- **D4** : l'inode du dossier d'un dépôt imbriqué fait partie des marques.
+  Rencontré sous un autre nom, ce dossier reste opaque et la clé suit
+  (`owner_of_folder`).
+- Tests adaptés à la règle (dépôts créés avant le run), dans
+  `tests.rs` (T4), `complaint_tests.rs` (F-1), `frozen_tests.rs`,
+  `identity_tests.rs`, `git_identity_tests.rs` et `proof_tests.rs`.
+- Fichiers upstream touchés : aucun.
+
 ### Vingt-neuvième passe (2026-11-04, audit 28)
 
 Règle : rien n'est cru sans preuve, et l'empreinte compte tout ce qu'elle lit.

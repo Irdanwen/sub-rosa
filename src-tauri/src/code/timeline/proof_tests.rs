@@ -303,21 +303,15 @@ fn a_repository_the_run_made_never_holds_the_rewind() {
     std::fs::rename(root.join("tmpx/.git"), root.join("tmpx/.gitx")).unwrap();
     end_call(&run, "c2");
     run.observe().unwrap();
-    // Let go (the run made it): its `.git` named where the walk met it.
-    assert!(
-        run.left_out()
-            .iter()
-            .any(|l| l.why == LeftOutWhy::GitMovedNew && l.path.starts_with("tmpx/")),
-        "{:?}",
-        run.left_out()
-    );
+    // The run made it: its moved `.git` is an ordinary folder (30th pass),
+    // recorded, and the rewind of everything takes it away too.
     run.rewind(n0, false)
         .expect("the rewind of everything else");
     assert_eq!(
         std::fs::read(root.join("lib.rs")).unwrap(),
         b"fn honest() {}\n"
     );
-    assert!(root.join("tmpx/.gitx/HEAD").exists());
+    assert!(!root.join("tmpx/.gitx/HEAD").exists());
 }
 
 /// B: every entry listed counts in the print's budget: a git folder with
@@ -344,9 +338,19 @@ fn a_listing_counts_in_the_budget_and_a_cut_print_is_one_reason() {
         .filter(|r| matches!(r.why, LeftOutWhy::GitChanged | LeftOutWhy::GitPrintCut))
         .map(|r| (r.path.clone(), r.why, r.partial))
         .collect();
-    assert_eq!(about_git.len(), 1, "{about_git:?}");
-    assert_eq!(about_git[0].1, LeftOutWhy::GitPrintCut);
-    assert!(!about_git[0].2, "a cut print is uncertain, not partial");
+    // One reason for the cut, uncertain; what git executes (the hook) is
+    // read apart and named all the same (30th pass), nothing else.
+    let cut: Vec<_> = about_git
+        .iter()
+        .filter(|r| r.1 == LeftOutWhy::GitPrintCut)
+        .collect();
+    assert_eq!(cut.len(), 1, "{about_git:?}");
+    assert!(!cut[0].2, "a cut print is uncertain, not partial");
+    let changed: Vec<_> = about_git
+        .iter()
+        .filter(|r| r.1 == LeftOutWhy::GitChanged)
+        .collect();
+    assert_eq!(changed.len(), 1, "{about_git:?}");
 }
 
 /// B: the print stops at the snapshot's deadline, and says it was cut.

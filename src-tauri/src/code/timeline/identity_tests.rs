@@ -90,18 +90,27 @@ fn only_a_nested_repository_s_own_git_is_exempt() {
         return;
     };
     let root = bench.folder.clone();
+    // The person's nested repository, there before the run (one the run
+    // makes is not opaque: 30th pass).
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    git(&root.join("sub"), &["init", "-q"]).expect("git init");
     let store = Store::open(&bench.root, &root).unwrap();
     let run = RunTimeline::start("run_nested_git", store).unwrap();
     begin_call(&run, "c1", "terminal", &[]);
-    std::fs::create_dir_all(root.join("sub")).unwrap();
-    git(&root.join("sub"), &["init", "-q"]).expect("git init");
     write(&root, "sub/GIT~1/payload.sh", b"evil\n");
     end_call(&run, "c1").expect("c1");
+    // The person's repository is opaque: nothing in it is read or
+    // recorded, and the step names it (partial).
+    let n = run.steps().last().unwrap().n;
     assert!(
         named(&run, "sub/GIT~1", LeftOutWhy::InsideGit)
-            || run.left_out().iter().any(|left| left.path == "sub"),
-        "{:?}",
-        run.left_out()
+            || run
+                .reasons()
+                .get(&n)
+                .is_some_and(|reasons| reasons.iter().any(|r| r.path == "sub" && r.partial)),
+        "{:?} {:?}",
+        run.left_out(),
+        run.reasons()
     );
     assert!(
         !named(&run, "sub/.git", LeftOutWhy::InsideGit),
@@ -420,6 +429,10 @@ fn restoring_a_kept_version_passes_the_rewind_s_checks() {
         return;
     };
     let root = bench.folder.clone();
+    // The person's nested repository, there before the run.
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    git(&root.join("sub"), &["init", "-q"]).expect("git init");
+    write(&root, "sub/x.rs", b"x\n");
     let store = Store::open(&bench.root, &root).unwrap();
     let run = RunTimeline::start("run_restore_checks", store.clone()).unwrap();
     let (id, _) = store.keep_pinned("f.rs", "100644", b"kept\n").unwrap();
@@ -427,10 +440,6 @@ fn restoring_a_kept_version_passes_the_rewind_s_checks() {
     let busy = run.restore_kept(&id).map(|_| ()).unwrap_err();
     assert_eq!(busy.code, "code_timeline_busy");
     end_call(&run, "c1");
-    std::fs::create_dir_all(root.join("sub")).unwrap();
-    git(&root.join("sub"), &["init", "-q"]).expect("git init");
-    write(&root, "sub/x.rs", b"x\n");
-    run.observe().unwrap();
     let (inside, _) = store.keep_pinned("sub/x.rs", "100644", b"kept\n").unwrap();
     let refused = run.restore_kept(&inside).map(|_| ()).unwrap_err();
     assert_eq!(refused.code, "code_timeline_kept_refused");

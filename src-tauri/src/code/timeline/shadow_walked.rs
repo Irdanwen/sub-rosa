@@ -189,7 +189,13 @@ impl Store {
             };
             // Git takes a folder for a repository by a `.git` spelled so,
             // nothing else: another spelling hides content, it nests none.
-            if leaf == ".git" && !nested.contains(folder) && self.is_repository(entry) {
+            // And only the person's: one the run made is recorded like the
+            // rest (`Store::holds_nested`).
+            if leaf == ".git"
+                && !nested.contains(folder)
+                && self.is_repository(entry)
+                && self.holds_nested(&nfc(folder))
+            {
                 found.insert(nfc(folder));
             }
         }

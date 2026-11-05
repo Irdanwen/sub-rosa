@@ -1323,10 +1323,10 @@ fn a_filter_defined_in_the_store_configuration_never_runs() {
 /// T4: a folder the repository tracks becomes a nested repository between
 /// two snapshots (`git init x`), armed with every trap its own git could
 /// run (fsmonitor, filters from `info/attributes` and `.gitattributes`, an
-/// index hook). The store finds it from its `.git` entry before `add`,
-/// stops recording its files, runs nothing of it, never restores into it,
-/// reports it exactly, and still knows it once reopened. Then the same with
-/// a gitlink the agent planted in the person's index before the seed.
+/// index hook). The store runs nothing of it. Made by the run, it is not
+/// opaque (30th pass): its files stay recorded and a rewind puts them back.
+/// Then a gitlink the agent planted in the person's index before the seed,
+/// in a store opened for no run: opaque.
 #[cfg(unix)]
 #[test]
 fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
@@ -1375,33 +1375,27 @@ fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
         end_call(&run, id);
     }
     assert!(!witness.exists(), "the nested repository's git ran");
-    assert_eq!(store.nested(), vec!["x"]);
-    let index = Command::new("git")
-        .env("GIT_DIR", store.dir().join("git"))
-        .env("GIT_INDEX_FILE", store.dir().join("index"))
-        .args(["ls-files", "-s"])
-        .output()
-        .unwrap();
-    let index = String::from_utf8_lossy(&index.stdout);
-    assert!(
-        index
-            .lines()
-            .all(|line| !line.ends_with("\tx/a") && !line.ends_with("\tx")),
-        "recorded inside the nested repository: {index}"
-    );
+    // The run made it (30th pass): never opaque, never fenced. Its files
+    // stay the timeline's, recorded, and a rewind puts them back; its own
+    // git never runs, and nothing is written into its `.git`.
+    assert!(store.nested().is_empty(), "{:?}", store.nested());
     let last = run.steps().last().unwrap().tree.clone();
-    assert!(store.file_at(&last, "x/a").unwrap().is_none());
-    let report = run.rewind(0, true).unwrap();
     assert_eq!(
-        report.nested_repositories,
-        vec!["x"],
-        "{report:?} {:?}",
-        run.steps()
+        store.file_at(&last, "x/a").unwrap().as_deref(),
+        Some(&b"a\nb\nc\n"[..])
+    );
+    let report = run.rewind(0, true).unwrap();
+    assert!(report.nested_repositories.is_empty(), "{report:?}");
+    // Written between calls: the person's hand, kept as theirs.
+    assert!(
+        report.kept_by_hand.contains(&"x/a".to_string()),
+        "{report:?}"
     );
     assert_eq!(
         std::fs::read(x.join("a")).unwrap(),
         b"a\nb\nc\n",
-        "restored into"
+        "{report:?} {:?}",
+        run.steps()
     );
     assert_eq!(
         std::fs::read(outer.join("r")).unwrap(),
@@ -1410,9 +1404,7 @@ fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
         run.steps()
     );
     assert!(!witness.exists());
-    // Known again once reopened, before any snapshot.
-    let reopened = Store::open(&bench.root, outer).unwrap();
-    assert_eq!(reopened.nested(), vec!["x"]);
+    assert!(x.join(".git/hooks/post-index-change").exists());
     drop(run);
 
     // A gitlink planted in the person's index, then a store seeded from it.

@@ -180,6 +180,10 @@ pub struct Store {
     /// them by folder (`git::GitKnown`): shared by the store's clones, so a
     /// confirmation reaches a run followed live.
     git: Arc<Mutex<git::GitKnown>>,
+    /// The `.git` entries of the nested repositories the run this store is
+    /// opened for froze when it opened (`Store::for_run`): with the
+    /// confirmed ones, the only ones opaque and fenced. `None`: every one.
+    prior: Option<BTreeSet<(u64, u64)>>,
 }
 
 /// What one snapshot gives every git it runs, on the thread that takes it
@@ -391,7 +395,14 @@ fn is_inside_any(name: &str, repositories: &BTreeSet<String>) -> bool {
 }
 
 /// Whether a folder on the way to `name` holds a `.git` entry now.
-fn has_git_on_the_way(root: &crate::code::confined::Root, name: &str) -> bool {
+fn has_git_on_the_way(
+    root: &crate::code::confined::Root,
+    name: &str,
+    marks: &[(u64, u64)],
+) -> bool {
+    // A `.git` the store knows as a repository that holds the rewind (its
+    // device and inode): never by its name, so a repository the run made
+    // is undone like the rest.
     let parts: Vec<&str> = name.split('/').collect();
     let mut prefix = String::new();
     for part in &parts[..parts.len().saturating_sub(1)] {
@@ -399,10 +410,10 @@ fn has_git_on_the_way(root: &crate::code::confined::Root, name: &str) -> bool {
             prefix.push('/');
         }
         prefix.push_str(part);
-        if !matches!(
-            root.kind(&format!("{prefix}/.git")),
-            Ok(crate::code::confined::Kind::Missing)
-        ) {
+        if root
+            .identity(&format!("{prefix}/.git"))
+            .is_some_and(|found| marks.contains(&found))
+        {
             return true;
         }
     }
@@ -464,6 +475,7 @@ impl Store {
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
+            prior: None,
         };
         // The nested repositories recorded before (another process, an
         // earlier launch): known before the first snapshot here.
@@ -500,6 +512,7 @@ impl Store {
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
+            prior: None,
         }
         .with_nested_on_file())
     }
@@ -845,6 +858,10 @@ impl Store {
         // recorded from now on, late.
         let nested_before = self.nested_on_file();
         let mut nested = self.find_nested()?;
+        // Opaque: the nested repositories of the person (known when the run
+        // opened, or confirmed). One the run made is not: its content is
+        // recorded and undone like the rest (`Store::holds_nested`).
+        nested.retain(|folder| self.holds_nested(folder));
         // A nested repository the store knows stays opaque while its `.git`
         // is away: its files are never the call's (`git_checked` names it).
         nested.extend(
@@ -1393,7 +1410,7 @@ impl Store {
             // Inside a nested repository: opaque, never restored into,
             // whether it was one at the last snapshot or has become one
             // since (a `.git` on the way).
-            if is_inside_any(name, &nested) || has_git_on_the_way(&root, name) {
+            if is_inside_any(name, &nested) || has_git_on_the_way(&root, name, &self.git_marks()) {
                 done.refused.push(name.clone());
                 continue;
             }
@@ -1427,7 +1444,7 @@ impl Store {
     ) -> bool {
         relative_name(Path::new(name)).as_deref() == Some(name)
             && !is_inside_any(name, nested)
-            && !has_git_on_the_way(root, name)
+            && !has_git_on_the_way(root, name, &self.git_marks())
     }
 
     fn write_entry(

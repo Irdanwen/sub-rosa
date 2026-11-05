@@ -2325,3 +2325,52 @@ P1 gate stayed shut on three local defects and one remaining case of V2.
 - Shape recognition of a git folder under any name, which the audit
   proposed for V2, is not done: it would decide on the shape of a name. An
   unverified folder refuses the rewind instead, until the person confirms.
+
+## Addendum 2026-11-05: a repository the run made is the run's work, and what git executes is read apart
+
+The audit of the addendum "proofs before a git folder is believed" rated
+it 8/10. It found no loss and no "sure" step that lies, but the P1 gate
+stayed shut in the strict sense on three points.
+- **D1, D2.** A repository the agent made was opaque and fenced, so what
+  the run wrote in it, or in its moved `.git`, could not be undone.
+- **D3.** A print cut on purpose hid which hook changed.
+- **D4.** A nested repository's folder lost its opacity once renamed and
+  emptied of its `.git`.
+
+- **Only the person's repositories are opaque and fenced (D1, D2).** The
+  person's repositories are the ones the run froze when it opened (its
+  `p`/`n` lines), or the ones the person confirmed.
+  - The store opened for a run carries that set (`Store::for_run`). The
+    walk's identities, the fence, the nested repositories the walk leaves
+    out, and the check of a `.git` on the way to a write are all limited to
+    those repositories (`Store::holds_nested`, `GitKnown::marks`).
+  - A repository found since is the run's work. Its files are recorded and a
+    rewind takes them away, like the rest. Its moved `.git` is an ordinary
+    folder, recorded and undone.
+  - A `.git` that stays at its place is named `InsideGit`, and the step is
+    partial. Git itself cannot record a path through `.git` (`verify_path`,
+    since the audit of the 18th pass), so its content remains after a
+    rewind. Nothing in it runs for the person unless they work inside that
+    folder, and the step says so.
+  - The check of a `.git` on the way to a write is now an identity, never a
+    name. A store opened for no run (the review's revert) keeps every known
+    repository opaque, as before.
+  - The fence of the person's repositories is whole: their `.git` entries
+    and their folders.
+- **What git executes is read apart (D3).** In every git folder git resolves
+  for the folder, the printer first reads, within its own budget of 1,000
+  entries (`EXEC_CAP`), never cut, the following: `hooks/`, `config`,
+  `config.worktree` and `commondir`.
+  - Only `info/`, `objects/info/`, `modules/` and `worktrees/` share the
+    cuttable budget and the deadline.
+  - When a print is cut, the comparison still names what git executes and
+    changed: `GitChanged`, beside the single `GitPrintCut`.
+  - Past its own budget (thousands of hooks), `<git folder>/hooks/` is
+    named as changed at every snapshot, so the step is uncertain.
+- **Opacity follows the folder's inode (D4).** The identities of a
+  repository the person owns include its folder.
+  - Met under another name, that folder IS the repository: it is not walked
+    into, its new name is kept, and it stays opaque whatever became of its
+    `.git`.
+  - Its files are never the call's. The `.git` moved elsewhere is
+    `GitMoved`, and the rewind refused.

@@ -1767,3 +1767,6 @@ mod folder_identity_tests;
 
 #[cfg(test)]
 mod proof_tests;
+
+#[cfg(test)]
+mod run_repo_tests;

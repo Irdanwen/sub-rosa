@@ -140,16 +140,30 @@ impl GitKnown {
         self
     }
 
-    /// Every identity the walk and the writes know.
+    /// Every identity the walk leaves out and the writes are fenced from:
+    /// the person's git folder, and of each nested repository that holds
+    /// the run's rewind (`prior`, see [`NestedGit::holds_rewind`]) its
+    /// `.git` and its folder. A repository the run made is in none: its
+    /// content is recorded and undone like the rest.
     #[must_use]
-    pub fn marks(&self) -> Vec<(u64, u64)> {
+    pub fn marks(&self, prior: Option<&BTreeSet<(u64, u64)>>) -> Vec<(u64, u64)> {
         let mut marks: Vec<(u64, u64)> = self.top.map(|top| top.marks()).unwrap_or_default();
-        for nested in self.nested.values() {
-            if !marks.contains(&nested.entry) {
-                marks.push(nested.entry);
+        for nested in self.nested.values().filter(|n| n.holds_rewind(prior)) {
+            for mark in [Some(nested.entry), nested.folder].into_iter().flatten() {
+                if !marks.contains(&mark) {
+                    marks.push(mark);
+                }
             }
         }
         marks
+    }
+
+    /// The nested repository whose folder is `identity`.
+    fn owner_of_folder(&self, identity: &(u64, u64)) -> Option<(String, NestedGit)> {
+        self.nested
+            .iter()
+            .find(|(_, nested)| nested.folder == Some(*identity))
+            .map(|(folder, nested)| (folder.clone(), *nested))
     }
 
     /// The nested repository whose `.git` is `identity`.
@@ -323,11 +337,16 @@ impl Store {
     /// takes the one `run` froze when it opened (an earlier version kept it
     /// by run), and keeps it for the folder. A folder that has one keeps
     /// its own: a run never brings an older one back.
+    /// The store also takes the nested repositories `run` froze when it
+    /// opened: those (and the confirmed ones) are its fence and stay opaque;
+    /// any other is the run's own work.
     #[must_use]
-    pub fn for_run(self, run_id: &str) -> Self {
-        let frozen = self
-            .frozen(&super::super::frozen_key(run_id))
-            .and_then(|frozen| frozen.git);
+    pub fn for_run(mut self, run_id: &str) -> Self {
+        let record = self.frozen(&super::super::frozen_key(run_id));
+        self.prior = record
+            .as_ref()
+            .and_then(|frozen| frozen.prior_nested.clone());
+        let frozen = record.and_then(|frozen| frozen.git);
         {
             let mut known = self.lock_git();
             if let Some(git) = frozen.filter(|_| known.unverified) {
@@ -355,7 +374,20 @@ impl Store {
 
     /// The identities the walk leaves out and names (`Survey::own_git`).
     pub(super) fn git_marks(&self) -> Vec<(u64, u64)> {
-        self.lock_git().marks()
+        self.lock_git().marks(self.prior.as_ref())
+    }
+
+    /// Whether the nested repository at `folder` holds this run's rewind:
+    /// known when the run opened, or confirmed. One found since (not known
+    /// yet) does only for a store not opened for a run, or a run whose
+    /// record an earlier version wrote. Only those stay opaque.
+    pub(super) fn holds_nested(&self, folder: &str) -> bool {
+        self.lock_git()
+            .nested
+            .get(folder)
+            .map_or(self.prior.is_none(), |nested| {
+                nested.holds_rewind(self.prior.as_ref())
+            })
     }
 
     /// The `.git` entries of the nested repositories known now: what a run
@@ -464,6 +496,10 @@ impl Store {
             .own_git
             .iter()
             .filter_map(|(name, identity)| {
+                // The repository's folder itself, under another name.
+                if known.owner_of_folder(identity).is_some() {
+                    return Some(name.clone());
+                }
                 let folder = name.strip_suffix("/.git")?;
                 let (owner, nested) = known.owner_of(identity)?;
                 Self::renamed_whole(root.as_ref(), &owner, &nested, folder)
@@ -512,6 +548,16 @@ impl Store {
                 } else {
                     top_elsewhere = true;
                     name(path.clone(), true);
+                }
+                continue;
+            }
+            // A nested repository's folder met under another name: it IS
+            // that folder (its device and inode), renamed, its old name gone.
+            // It stays the repository, opaque, whatever became of its `.git`.
+            if let Some((owner, found)) = known.owner_of_folder(identity) {
+                if *path != owner {
+                    known.nested.remove(&owner);
+                    known.nested.insert(path.clone(), found);
                 }
                 continue;
             }
