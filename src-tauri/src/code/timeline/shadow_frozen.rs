@@ -123,9 +123,9 @@ pub enum LeftOutWhy {
     /// Only ever a reason, never left out.
     GitChanged,
     /// A nested repository of the person's whose `HEAD`, index or refs moved
-    /// while the call was open: the call's changes to its files are
-    /// uncertain (the person may have checked out, committed or reset).
-    /// Only ever a reason.
+    /// while the call was open (the person's checkout, or the agent's
+    /// commit: nothing tells them apart). A rewind undoes the call's changes
+    /// there and names it, unless asked to keep them. Only ever a reason.
     RepoMoved,
     /// The snapshot could not be taken at all: nothing of the folder was
     /// seen (never confused with `Complained`, a snapshot taken with

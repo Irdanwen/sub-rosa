@@ -263,7 +263,7 @@ fn a_git_the_run_made_is_named_and_removed_only_by_the_person() {
         "{report:?}"
     );
     // The person's gesture: archived first, then gone.
-    let discarded = run.discard_git("tools/.git").expect("discarded");
+    let discarded = run.discard_git("tools/.git", false).expect("discarded");
     assert!(discarded.whole, "{discarded:?}");
     assert!(!root.join("tools/.git").exists());
     let archived = store
@@ -290,15 +290,15 @@ fn discarding_refuses_what_is_yours() {
     git(&lib, &["init", "-q"]).expect("git init");
     let run = RunTimeline::start("run_discard", Store::open(&bench.root, &root).unwrap()).unwrap();
     for path in [".git", "vendor/lib/.git"] {
-        let refused = run.discard_git(path).unwrap_err();
+        let refused = run.discard_git(path, true).unwrap_err();
         assert_eq!(refused.code, "code_timeline_git_is_yours", "{path}");
     }
     assert_eq!(
-        run.discard_git("lib.rs").unwrap_err().code,
+        run.discard_git("lib.rs", true).unwrap_err().code,
         "code_timeline_not_a_git"
     );
     assert_eq!(
-        run.discard_git("../x/.git").unwrap_err().code,
+        run.discard_git("../x/.git", true).unwrap_err().code,
         "code_timeline_not_a_git"
     );
     assert!(root.join(".git/HEAD").exists());

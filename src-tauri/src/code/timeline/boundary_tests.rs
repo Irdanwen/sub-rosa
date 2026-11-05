@@ -110,10 +110,13 @@ fn a_change_after_a_process_lived_is_the_backgrounds() {
     let root = bench.folder.clone();
     let run = RunTimeline::start("run_alert2", Store::open(&bench.root, &root).unwrap()).unwrap();
     let n0 = run.steps().last().unwrap().n;
-    // A process that ran and is gone: its pid is dead now.
-    let mut child = std::process::Command::new("true").spawn().unwrap();
+    // A process the call leaves running, which writes after the call and
+    // is gone before anything judges that write.
+    let mut child = std::process::Command::new("sleep")
+        .arg("0.5")
+        .spawn()
+        .unwrap();
     let pid = child.id();
-    child.wait().unwrap();
     begin_call(&run, "c1", "terminal", &[]);
     write(&root, "lib.rs", b"fn c1() {}\n");
     run.end(CallEnd {
@@ -124,6 +127,7 @@ fn a_change_after_a_process_lived_is_the_backgrounds() {
     .unwrap()
     .expect("c1");
     write(&root, "out.log", b"written after the call\n");
+    child.wait().unwrap();
     run.observe().unwrap();
     let step = run.steps().last().unwrap().clone();
     assert!(step.files.contains(&"out.log".to_string()), "{step:?}");
@@ -135,12 +139,12 @@ fn a_change_after_a_process_lived_is_the_backgrounds() {
     );
 }
 
-/// U2: the person checks out another branch of their nested repository
-/// while a call is open. The call's changes to its files are uncertain,
-/// named, and a rewind keeps them unless asked: the repository is never
-/// left in a state the person did not make.
+/// U2, R1 (34th pass, the pilot's decision): the person checks out another
+/// branch of their nested repository while a call is open. Nothing tells it
+/// from an agent's commit: the call's changes there are undone by default,
+/// the repository named; kept when the rewind is asked to keep them.
 #[test]
-fn a_checkout_during_a_call_makes_its_changes_uncertain() {
+fn a_checkout_during_a_call_is_named_and_undone() {
     let Some(bench) = repository() else {
         return;
     };
@@ -156,11 +160,6 @@ fn a_checkout_during_a_call_makes_its_changes_uncertain() {
     begin_call(&run, "c1", "terminal", &[]);
     git(&lib, &["checkout", "-q", "other"]).expect("checkout");
     let n1 = end_call(&run, "c1").expect("c1");
-    let step = run.steps().into_iter().find(|step| step.n == n1).unwrap();
-    assert!(
-        step.uncertain.contains(&"vendor/lib/x.rs".to_string()),
-        "{step:?}"
-    );
     assert!(
         run.reasons().get(&n1).is_some_and(|reasons| reasons
             .iter()
@@ -168,10 +167,29 @@ fn a_checkout_during_a_call_makes_its_changes_uncertain() {
         "{:?}",
         run.reasons()
     );
-    let report = run.rewind(n0, false).expect("a rewind");
+    let kept = run.rewind_with(n0, false, true).expect("a rewind");
     assert_eq!(
         std::fs::read(lib.join("x.rs")).unwrap(),
         b"v2\n",
+        "{kept:?}"
+    );
+    assert!(
+        kept.kept_moved_repo
+            .contains(&"vendor/lib/x.rs".to_string()),
+        "{kept:?}"
+    );
+    let report = run.rewind(n0, false).expect("a rewind");
+    assert_eq!(
+        std::fs::read(lib.join("x.rs")).unwrap(),
+        b"v1\n",
+        "{report:?}"
+    );
+    assert_eq!(report.moved_repos, vec!["vendor/lib".to_string()]);
+    assert!(
+        report
+            .moved_repos_note
+            .as_deref()
+            .is_some_and(|note| note.contains("vendor/lib")),
         "{report:?}"
     );
 }

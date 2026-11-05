@@ -3496,6 +3496,35 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-quatrième passe (2026-11-05, audit 33)
+
+Règle : ce que le rapport nomme, le geste de la personne le défait.
+
+- **F4** : `is_git_entry_path` (shadow_nested.rs) accepte toute variante de
+  `git_names::is_dotgit`. `take_away_git` juge « parti » par ce qui reste
+  sur le disque.
+- **K1** : `State::late` devient `fichier → dossier caché` (`late_under`
+  dans `KeptMissed`). `stood_at` exige que le dossier soit dans l'arbre de
+  l'étape visée, ou dans son `left_out` (inconnu après reprise : gardé).
+- **R1** : `State::repo_moved` (étape → dépôts, gardé dans `KeptMissed`).
+  Le rewind défait par défaut et nomme (`moved_repos`,
+  `moved_repos_note`) ; `rewind_with(…, keep_moved_repos)`, le drapeau CLI
+  `--keep-moved-repos` et `keepMovedRepos` côté Tauri gardent
+  (`kept_moved_repo`).
+- **IDX** : `git_index::entries` borne `count`, chaque nom (4 096 octets)
+  et la somme des noms (min 16 Mio, 8 × le fichier). Le rapport dit
+  `unread_index`.
+- **D2** : `State::git_origins` (`dev:ino` → `foreign` ou `unknown`) par
+  `classify_gits`. `timeline::discard_git` et `Store::discard_git(…,
+  confirmed)` ; `--unknown-origin` et `unknownOrigin`.
+- **P1** : `Attributor::died` (heure de la mort observée) ;
+  `between_at(chemin, ctime)` écarte un processus mort avant le ctime.
+- `timeline.rs` passait le plafond de 2 000 lignes : `RewindReport` va dans
+  `timeline/report.rs`, `classify_gits`, `git_is_foreign` et `discard_git`
+  dans `timeline/origins.rs` (chemins publics inchangés par `pub use`).
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`.
+
 ### Trente-troisième passe (2026-11-05, audit 32)
 
 Règle (décision du pilote) : le rewind ne retire JAMAIS un `.git` de

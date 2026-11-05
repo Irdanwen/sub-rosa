@@ -14,13 +14,14 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
        subrosa-code steps <run_id> [--data-dir <folder>]
        subrosa-code rewind <run_id> --step <n> [--include-uncertain]
-                           [--data-dir <folder>]
+                           [--keep-moved-repos] [--data-dir <folder>]
        subrosa-code timeline kept <run_id> [--data-dir <folder>]
        subrosa-code timeline restore-kept <run_id> --kept <id>
                            [--data-dir <folder>]
        subrosa-code timeline set-aside-journal <run_id> [--data-dir <folder>]
        subrosa-code timeline confirm-git <run_id> [--data-dir <folder>]
-       subrosa-code timeline discard-git <run_id> <path> [--data-dir <folder>]
+       subrosa-code timeline discard-git <run_id> <path> [--unknown-origin]
+                           [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
@@ -37,7 +38,10 @@ confirm-git` confirms that the repository at .git now (and each nested
 repository's) is yours, after it was moved, replaced, or never verified:
 the folder's rewind works again. `timeline discard-git` removes a .git
 that appeared during the work and is not yours (a rewind never removes
-one): it is archived in the timeline first.
+one): it is archived in the timeline first. One that may have been there
+before the run asks for --unknown-origin too. `rewind --keep-moved-repos`
+keeps what a call changed in a nested repository whose branch or commit
+moved during that call (by default it is undone, and named).
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -85,6 +89,11 @@ pub struct TimelineArgs {
     pub kept: Option<String>,
     /// `timeline discard-git <run_id> <path>`: the `.git` to remove.
     pub path: Option<String>,
+    /// `timeline discard-git --unknown-origin`: the second confirmation for
+    /// a `.git` that may predate the run.
+    pub unknown_origin: bool,
+    /// `rewind --keep-moved-repos`.
+    pub keep_moved_repos: bool,
 }
 
 fn parse_timeline<I: Iterator<Item = String>>(
@@ -101,6 +110,8 @@ fn parse_timeline<I: Iterator<Item = String>>(
     let mut include_uncertain = false;
     let mut kept = None;
     let mut path = None;
+    let mut unknown_origin = false;
+    let mut keep_moved_repos = false;
     while let Some(flag) = args.next() {
         if command == "discard-git" && path.is_none() && !flag.starts_with("--") {
             path = Some(flag);
@@ -108,6 +119,14 @@ fn parse_timeline<I: Iterator<Item = String>>(
         }
         if command == "rewind" && flag == "--include-uncertain" {
             include_uncertain = true;
+            continue;
+        }
+        if command == "rewind" && flag == "--keep-moved-repos" {
+            keep_moved_repos = true;
+            continue;
+        }
+        if command == "discard-git" && flag == "--unknown-origin" {
+            unknown_origin = true;
             continue;
         }
         let (name, inline) = match flag.split_once('=') {
@@ -156,6 +175,8 @@ fn parse_timeline<I: Iterator<Item = String>>(
         include_uncertain,
         kept,
         path,
+        unknown_origin,
+        keep_moved_repos,
     })
 }
 
@@ -430,6 +451,8 @@ mod tests {
                 include_uncertain: false,
                 kept: None,
                 path: None,
+                unknown_origin: false,
+                keep_moved_repos: false,
             })
         );
         assert_eq!(
@@ -441,6 +464,8 @@ mod tests {
                 include_uncertain: false,
                 kept: None,
                 path: None,
+                unknown_origin: false,
+                keep_moved_repos: false,
             })
         );
         assert!(matches!(
@@ -460,6 +485,27 @@ mod tests {
             Invocation::DiscardGit(TimelineArgs { path: Some(path), .. }) if path == "tools/.git"
         ));
         assert!(parse(["timeline", "discard-git", "run_1"]).is_err());
+        assert!(matches!(
+            parse([
+                "timeline",
+                "discard-git",
+                "run_1",
+                "a/.git",
+                "--unknown-origin"
+            ])
+            .unwrap(),
+            Invocation::DiscardGit(TimelineArgs {
+                unknown_origin: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(["rewind", "run_1", "--step", "0", "--keep-moved-repos"]).unwrap(),
+            Invocation::Rewind(TimelineArgs {
+                keep_moved_repos: true,
+                ..
+            })
+        ));
     }
 
     fn run(args: &[&str]) -> Result<RunArgs, String> {

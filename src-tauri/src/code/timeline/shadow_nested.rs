@@ -31,16 +31,19 @@ pub struct Discarded {
 }
 
 /// Whether `path` names a `.git` entry inside the folder: plain names, the
-/// last one `.git` (any case), no other one.
+/// last one any name git takes for `.git` (`git_names::is_dotgit`: `.GIT`,
+/// `GIT~1`, `.git.`, …), no other one. Exactly what a snapshot names as a
+/// foreign `.git`, so whatever the report says is removable is.
 fn is_git_entry_path(path: &str) -> bool {
+    let is_dotgit = crate::code::git_names::is_dotgit;
     let parts: Vec<&str> = path.split('/').collect();
     let Some((last, before)) = parts.split_last() else {
         return false;
     };
-    last.eq_ignore_ascii_case(".git")
-        && before.iter().all(|part| {
-            !part.is_empty() && *part != "." && *part != ".." && !part.eq_ignore_ascii_case(".git")
-        })
+    is_dotgit(last)
+        && before
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != ".." && !is_dotgit(part))
 }
 
 impl Store {
@@ -51,7 +54,15 @@ impl Store {
     /// the person's (the folder's, or a nested repository known when the
     /// run opened or confirmed), for one past the archive's bounds, and for
     /// anything that is no `.git`.
-    pub fn discard_git(&self, run_id: &str, path: &str) -> Result<Discarded, AppError> {
+    /// `confirmed`: the `.git` is known to have appeared during the run
+    /// (foreign), or the person confirmed it once more (it may predate the
+    /// run); without it, refused after the other checks.
+    pub fn discard_git(
+        &self,
+        run_id: &str,
+        path: &str,
+        confirmed: bool,
+    ) -> Result<Discarded, AppError> {
         if !is_git_entry_path(path) {
             return Err(AppError::new(
                 "code_timeline_not_a_git",
@@ -83,6 +94,17 @@ impl Store {
                 "code_timeline_git_is_yours",
                 crate::tr!("{path} is one of your repositories (known when the run started, or confirmed): it is never removed here.", path = path),
             ));
+        }
+        if !confirmed {
+            let mut refused = AppError::new(
+                "code_timeline_git_unknown_origin",
+                crate::tr!(
+                    "{path} may have been there before the run (it was met at the start, or under a folder that could not be read): nothing was removed. If you are sure it is not yours, confirm it once more (--unknown-origin).",
+                    path = path
+                ),
+            );
+            refused.details = Some(serde_json::json!({ "action": "confirm_unknown_origin" }));
+            return Err(refused);
         }
         let archive = match reader.kind(path) {
             Ok(Kind::Folder) => self.archive_git(path),
@@ -278,7 +300,13 @@ impl Store {
         for folder in folders {
             let _ = root.remove_empty_folder(&format!("{path}/{folder}"));
         }
-        let gone = root.remove_empty_folder(path).unwrap_or(false);
+        let removed = root.remove_empty_folder(path).unwrap_or(false);
+        // Gone, by this removal or already: nothing of it stands.
+        let gone = removed
+            || matches!(
+                ReadRoot::open(&self.folder).map(|reader| reader.kind(path)),
+                Ok(Ok(Kind::Missing))
+            );
         Ok(whole && gone)
     }
 }

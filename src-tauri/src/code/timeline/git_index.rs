@@ -14,6 +14,14 @@ use std::collections::BTreeMap;
 
 /// The most of an index read (an index past it is not read).
 pub const INDEX_BYTES: u64 = 64 * 1024 * 1024;
+/// The longest name one entry may decode to.
+const NAME_BYTES: usize = 4096;
+/// The most bytes of names one index may decode to, whatever its size: a
+/// version 4 index can make each name its previous one plus a byte, which
+/// would otherwise grow with the square of its entries.
+const NAMES_BYTES: usize = 16 * 1024 * 1024;
+/// The fewest bytes one entry takes (its stat, id and flags, a name byte).
+const ENTRY_BYTES: usize = 63;
 
 /// Each path at stage 0 of `bytes` (a git index), with its blob id in hex.
 #[must_use]
@@ -50,6 +58,14 @@ pub fn entries(bytes: &[u8]) -> Option<BTreeMap<String, Entry>> {
         return None;
     }
     let count = u32::from_be_bytes(bytes[8..12].try_into().ok()?) as usize;
+    // Bounds, each read as "not read" when passed: as many entries as the
+    // file can hold, names of at most `NAME_BYTES`, and all names together
+    // within `NAMES_BYTES` and eight times the file.
+    if count > bytes.len() / ENTRY_BYTES {
+        return None;
+    }
+    let names_budget = NAMES_BYTES.min(bytes.len().saturating_mul(8));
+    let mut names_spent = 0usize;
     let mut at = 12usize;
     let mut out = BTreeMap::new();
     let mut previous: Vec<u8> = Vec::new();
@@ -84,6 +100,9 @@ pub fn entries(bytes: &[u8]) -> Option<BTreeMap<String, Entry>> {
             at += used;
             let end = at + bytes.get(at..)?.iter().position(|byte| *byte == 0)?;
             let keep = previous.len().checked_sub(strip)?;
+            if keep + (end - at) > NAME_BYTES {
+                return None;
+            }
             let mut name = previous[..keep].to_vec();
             name.extend_from_slice(&bytes[at..end]);
             at = end + 1;
@@ -95,12 +114,19 @@ pub fn entries(bytes: &[u8]) -> Option<BTreeMap<String, Entry>> {
             } else {
                 at + bytes.get(at..)?.iter().position(|byte| *byte == 0)?
             };
+            if end - at > NAME_BYTES {
+                return None;
+            }
             let name = bytes.get(at..end)?.to_vec();
             // NUL padding: the entry is a multiple of 8 bytes, 1 to 8 NULs.
             let entry = end - start;
             at = start + (entry + 8) / 8 * 8;
             name
         };
+        names_spent = names_spent.saturating_add(name.len());
+        if names_spent > names_budget {
+            return None;
+        }
         if stage == 0 {
             let hex: String = sha.iter().map(|byte| format!("{byte:02x}")).collect();
             out.insert(
@@ -199,6 +225,70 @@ mod tests {
                 "index version {version}"
             );
         }
+    }
+
+    /// Git's offset varint, written (the inverse of `varint`).
+    fn put_varint(mut value: usize, out: &mut Vec<u8>) {
+        let mut bytes = vec![(value & 0x7f) as u8];
+        while value >> 7 != 0 {
+            value = (value >> 7) - 1;
+            bytes.push(0x80 | (value & 0x7f) as u8);
+        }
+        bytes.reverse();
+        out.extend_from_slice(&bytes);
+    }
+
+    /// A version 4 index of `count` entries, each name the previous one
+    /// plus a byte, back to one byte every `cycle` entries.
+    fn forged(count: usize, cycle: usize) -> Vec<u8> {
+        let mut bytes = b"DIRC".to_vec();
+        bytes.extend_from_slice(&4u32.to_be_bytes());
+        bytes.extend_from_slice(&u32::try_from(count).unwrap().to_be_bytes());
+        let mut previous = 0usize;
+        for index in 0..count {
+            bytes.extend_from_slice(&[0u8; 40]);
+            bytes.extend_from_slice(&[0xab; 20]);
+            bytes.extend_from_slice(&0u16.to_be_bytes());
+            let strip = if index % cycle == 0 { previous } else { 0 };
+            put_varint(strip, &mut bytes);
+            bytes.extend_from_slice(b"a\0");
+            previous = previous - strip + 1;
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_varint_round_trips() {
+        for value in [0usize, 1, 127, 128, 255, 4000, 16_511, 1 << 20] {
+            let mut out = Vec::new();
+            put_varint(value, &mut out);
+            assert_eq!(varint(&out), Some((value, out.len())), "{value}");
+        }
+    }
+
+    /// IDX: a forged version 4 index whose every name is the previous one
+    /// plus a byte would decode to names growing with the square of its
+    /// entries. Names kept under `NAME_BYTES` each, their sum passes the
+    /// budget: not read, quickly. And one name past `NAME_BYTES` alone is
+    /// not read either.
+    #[test]
+    fn a_forged_index_is_not_read() {
+        let bytes = forged(20_000, 4_000);
+        let started = std::time::Instant::now();
+        assert_eq!(entries(&bytes), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // One name past `NAME_BYTES`, alone in a version 2 index.
+        let mut long = b"DIRC".to_vec();
+        long.extend_from_slice(&2u32.to_be_bytes());
+        long.extend_from_slice(&1u32.to_be_bytes());
+        long.extend_from_slice(&[0u8; 40]);
+        long.extend_from_slice(&[0xab; 20]);
+        long.extend_from_slice(&0x0fffu16.to_be_bytes());
+        long.extend(std::iter::repeat_n(b'a', NAME_BYTES + 1));
+        long.extend_from_slice(&[0u8; 8]);
+        assert_eq!(entries(&long), None);
+        // A small one of the same shape reads.
+        assert!(entries(&forged(50, 10)).is_some());
     }
 
     #[test]

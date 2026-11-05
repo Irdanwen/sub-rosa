@@ -1685,12 +1685,15 @@ file).
 **Foreign `.git`** — a `.git` that is no repository of the person's: not
 the folder's own, nor a nested one known when the run started, nor one they
 confirmed. Named, the step uncertain; a rewind never removes it, the person
-does (`discard-git`, archived first). Its working files are ordinary files.
+does (`discard-git`, archived first; one that may predate the run, met at
+the start or under a folder that could not be read, asks a second
+confirmation). Its working files are ordinary files.
 _Avoid:_ "the run's repository" (nothing proves who made it).
 
 **Seen late** — a file first seen under a folder a snapshot of the run could
-not read or left out: it may have been there all along, so a rewind never
-removes it.
+not read or left out, when that folder already stood at the step a rewind
+goes back to: it may have been there all along, so the rewind never removes
+it. A folder the agent made after the step, then hid, is not.
 
 **Code event** — one line of what a run did (`CodeEvent`: `tool.completed`,
 `terminal.output`, `usage`, …), the same whatever the engine; each engine

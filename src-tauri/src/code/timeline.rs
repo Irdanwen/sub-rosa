@@ -29,6 +29,8 @@ mod git_index;
 mod journal;
 pub mod lock;
 pub mod maintain;
+mod origins;
+mod report;
 mod rewind;
 pub mod shadow;
 mod watch;
@@ -46,6 +48,8 @@ pub use attribution::Between;
 use attribution::{Attributor, Owner, Window};
 pub use lock::FolderLock;
 pub use maintain::{maintain, size as store_size, StoreSize};
+pub use origins::{discard_git, git_is_foreign};
+pub use report::RewindReport;
 pub use shadow::nested::Discarded;
 pub use shadow::{ChangeKind, LeftOut, LeftOutWhy, Store};
 pub(crate) use watch::pid_alive;
@@ -172,94 +176,6 @@ pub struct CallEnd {
     pub background: Option<(Option<String>, Option<u32>)>,
 }
 
-/// What a rewind did.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RewindReport {
-    pub to: u32,
-    /// The step that records the rewind, when anything changed.
-    pub step: Option<u32>,
-    pub restored: Vec<String>,
-    pub removed: Vec<String>,
-    /// Changed by hand after the step: the person's last version is kept
-    /// (put back when a call changed it after them).
-    pub kept_by_hand: Vec<String>,
-    /// Changed after the step by a background process, or by a call that
-    /// may not have made the change: kept like the person's, unless the
-    /// rewind was asked to include them.
-    pub kept_uncertain: Vec<String>,
-    pub refused: Vec<String>,
-    /// Their content at that step is no longer kept.
-    pub gone: Vec<String>,
-    /// A background process of the run was still alive: what it wrote is
-    /// uncertain (kept unless asked), and it may still be writing. The
-    /// interface says so. `None` (`null`) when no process follows the run
-    /// (a rewind of a run read back from its rows): its processes are not
-    /// known there, which is not the same as none being alive.
-    pub background_alive: Option<bool>,
-    /// Repositories nested in the folder: opaque to the timeline, nothing
-    /// inside them is recorded or restored.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub nested_repositories: Vec<String>,
-    /// What the snapshot taken before the rewind could not record (a file
-    /// git could not read, a folder past the cap): the rewind could not see
-    /// it, so left it as it is, and says so.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_seen: Vec<LeftOut>,
-    /// Files whose content on the disk was not the store's version of them
-    /// in the snapshot the rewind took: changed since, left as they are.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub changed_since: Vec<String>,
-    /// Files a content was set aside from that the store did not have: a
-    /// copy of it was written into the store first, pinned with the rewind
-    /// (`runs/<run>/kept-<step>`), so nothing is lost.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept_in_store: Vec<String>,
-    /// For each name kept in the store, the id to put it back with
-    /// (`Store::restore_kept`, `subrosa-code timeline restore-kept`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub kept_ids: BTreeMap<String, String>,
-    /// Why each name in `refused` was refused (`folder_in_the_way`,
-    /// `link_on_the_way`, `nested_repository`, `not_inside`, `io`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub refused_reasons: BTreeMap<String, String>,
-    /// The rewind ran without an exchange in the system (Windows: a
-    /// quarantine move stands in for it).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub without_exchange: bool,
-    /// The rewind stopped after writing (an error): what it did is above,
-    /// and the next snapshot records its writes as its own step.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interrupted: Option<String>,
-    /// Nested repositories of the person's the agent renamed, moved back to
-    /// their name, whole.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub renamed_back: Vec<String>,
-    /// Nested repositories whose `.git` is missing: never made again (clone
-    /// it again, or restore it from a backup).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub nested_git_missing: Vec<String>,
-    /// The `.git` entries that are no repository of the person's: a rewind
-    /// never removes one (the person does, `discard-git`); named, with
-    /// what to do (`foreign_git_note`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub foreign_git: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub foreign_git_note: Option<String>,
-    /// Files first seen under a folder a snapshot of the run could not read
-    /// or left out (recorded late): never removed, they may have been there
-    /// at the step. Seen late, kept.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept_late: Vec<String>,
-    /// The person's nested repositories whose working files the rewind
-    /// wrote away from what their index (their commit) holds: each now
-    /// differs from its commit, and the note says so.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub differs_from_commit: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub differs_from_commit_note: Option<String>,
-}
-
 /// Why a rewind keeps a file instead of undoing it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
@@ -357,7 +273,17 @@ struct State {
     /// The files first seen under a folder an earlier snapshot of the run
     /// could not read or skipped (recorded late): a rewind never removes
     /// one, it may have been there at the step it goes back to.
-    late: BTreeSet<String>,
+    /// Each with the folder the snapshot could not read or left out.
+    late: BTreeMap<String, String>,
+    /// Where each foreign `.git` comes from, by its identity (`dev:ino`):
+    /// `foreign` when it appeared during the run where the walk sees
+    /// everything, `unknown` when it may have been there before (met at the
+    /// start, or under a folder a snapshot could not read). `discard-git`
+    /// asks for one more confirmation for the second (D2).
+    git_origins: BTreeMap<String, String>,
+    /// For each call's step, the nested repositories of the person's whose
+    /// `HEAD`, index or refs moved while it was open (R1).
+    repo_moved: BTreeMap<u32, Vec<String>>,
     /// The state of each nested repository of the person's (`HEAD`, index,
     /// refs) at the last snapshot (`Store::repo_states`).
     repo_states: BTreeMap<String, String>,
@@ -441,12 +367,19 @@ struct KeptMissed {
     /// again still sees a change made while it was away.
     #[serde(default)]
     git_print: Option<shadow::print::GitPrint>,
-    /// The files recorded late (`State::late`), kept across a restart.
+    /// The files recorded late, each with its hidden folder (`State::late`),
+    /// kept across a restart.
     #[serde(default)]
-    late: BTreeSet<String>,
+    late_under: BTreeMap<String, String>,
     /// The files over the size threshold, as last seen (`State::large`).
     #[serde(default)]
     large: BTreeMap<String, String>,
+    /// Where each foreign `.git` comes from (`State::git_origins`).
+    #[serde(default)]
+    git_origins: BTreeMap<String, String>,
+    /// The repositories that moved during each step (`State::repo_moved`).
+    #[serde(default)]
+    repo_moved: BTreeMap<u32, Vec<String>>,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -558,6 +491,7 @@ impl RunTimeline {
             // The print every later step is compared with.
             state.git_print = taken.git_print;
             state.repo_states = timeline.store.repo_states();
+            timeline.classify_gits(&mut state, &left_out, true);
             state.large = large_states(
                 timeline.store.folder(),
                 left_out
@@ -604,7 +538,9 @@ impl RunTimeline {
             caught_up: BTreeMap::new(),
             git_print: None,
             renamed: Vec::new(),
-            late: BTreeSet::new(),
+            late: BTreeMap::new(),
+            git_origins: BTreeMap::new(),
+            repo_moved: BTreeMap::new(),
             repo_states: BTreeMap::new(),
             repo_windows: BTreeMap::new(),
             large: BTreeMap::new(),
@@ -624,7 +560,9 @@ impl RunTimeline {
             state.fresh_pending = kept.fresh_pending;
             state.caught_up = kept.caught_up;
             state.git_print = kept.git_print;
-            state.late = kept.late;
+            state.late = kept.late_under;
+            state.git_origins = kept.git_origins;
+            state.repo_moved = kept.repo_moved;
             state.large = kept.large;
             view.repeats = kept.repeats;
         }
@@ -816,6 +754,8 @@ impl RunTimeline {
             && repeats.is_empty()
             && state.git_print.is_none()
             && state.late.is_empty()
+            && state.git_origins.is_empty()
+            && state.repo_moved.is_empty()
             && state.large.is_empty()
         {
             Vec::new()
@@ -826,7 +766,9 @@ impl RunTimeline {
                 caught_up: state.caught_up.clone(),
                 repeats,
                 git_print: state.git_print.clone(),
-                late: state.late.clone(),
+                late_under: state.late.clone(),
+                git_origins: state.git_origins.clone(),
+                repo_moved: state.repo_moved.clone(),
                 large: state.large.clone(),
             })
             .unwrap_or_default()
@@ -1040,7 +982,7 @@ impl RunTimeline {
             for file in &step.files {
                 if is_under(file, &prefix) {
                     if hidden {
-                        late_grew |= state.late.insert(file.clone());
+                        late_grew |= state.late.insert(file.clone(), prefix.clone()).is_none();
                     }
                     if uncertain.insert(file.clone()) {
                         step.uncertain.push(file.clone());
@@ -1189,6 +1131,10 @@ impl RunTimeline {
             }
         }
         let mut groups: BTreeMap<Between, Vec<String>> = BTreeMap::new();
+        // When each changed file last changed, by its ctime (set by the
+        // kernel, never by the agent, unlike its mtime): a process of the
+        // run seen dead before that did not change it.
+        let reader = crate::code::confined::ReadRoot::open(self.store.folder()).ok();
         {
             let mut attributor = self.lock_attributor();
             for name in changes.keys() {
@@ -1202,7 +1148,11 @@ impl RunTimeline {
                 {
                     Between::Background(None)
                 } else {
-                    attributor.between(name)
+                    let written = reader
+                        .as_ref()
+                        .and_then(|reader| reader.stat(name))
+                        .and_then(|found| found.status_changed);
+                    attributor.between_at(name, written)
                 };
                 groups.entry(who).or_default().push(name.clone());
             }
@@ -1490,6 +1440,9 @@ impl RunTimeline {
             state
                 .caught_up
                 .insert(folder.clone(), (LeftOutWhy::Nested, 0));
+        }
+        if shared {
+            self.classify_gits(state, &taken.left_out, false);
         }
         if *state.left_out != taken.left_out {
             state.left_out = Arc::new(taken.left_out);
@@ -1834,7 +1787,7 @@ impl RunTimeline {
                 .fresh_pending
                 .values()
                 .any(|why| *why == LeftOutWhy::Complained);
-        let mut uncertain: Vec<String> = if doubted || !received {
+        let uncertain: Vec<String> = if doubted || !received {
             window.files.iter().cloned().collect()
         } else {
             window
@@ -1844,13 +1797,15 @@ impl RunTimeline {
                 .cloned()
                 .collect()
         };
+        // R1 (the pilot's decision): nothing tells a `git checkout` of the
+        // person from a `git commit` of the agent during a call. The call's
+        // changes there stay its own (a rewind puts them back, and names
+        // the repository); the step remembers which repositories moved, so
+        // a rewind asked to keep them (`keep_moved_repos`) can.
+        let mut moved_here: Vec<String> = Vec::new();
         for folder in &repos_moved {
-            for file in window.files.iter().filter(|file| is_under(file, folder)) {
-                if !uncertain.contains(file) {
-                    uncertain.push(file.clone());
-                }
-            }
             if window.files.iter().any(|file| is_under(file, folder)) {
+                moved_here.push(folder.clone());
                 carried.push(Uncertainty {
                     path: folder.clone(),
                     why: LeftOutWhy::RepoMoved,
@@ -1859,6 +1814,9 @@ impl RunTimeline {
                     more: 0,
                 });
             }
+        }
+        if !moved_here.is_empty() {
+            state.repo_moved.insert(n, moved_here);
         }
         self.record(
             state,
@@ -1976,3 +1934,6 @@ mod unified_nested_tests;
 
 #[cfg(test)]
 mod boundary_tests;
+
+#[cfg(test)]
+mod gesture_tests;

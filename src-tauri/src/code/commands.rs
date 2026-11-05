@@ -284,6 +284,14 @@ pub struct CodeTimelineRequest {
     /// run's folder.
     #[serde(default)]
     pub path: Option<String>,
+    /// The person's second confirmation for a `.git` that may predate the
+    /// run (`code_timeline_discard_git`).
+    #[serde(default)]
+    pub unknown_origin: bool,
+    /// Keep what a call changed in a nested repository whose branch or
+    /// commit moved during that call (`code_timeline_restore`).
+    #[serde(default)]
+    pub keep_moved_repos: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -524,8 +532,9 @@ pub async fn code_timeline_discard_git(
         ));
     };
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let unknown_origin = request.unknown_origin;
     let discarded = if let Some(live) = service::run_by_id(&run.id) {
-        blocking(move || live.discard_git(&path)).await?
+        blocking(move || live.discard_git(&path, unknown_origin)).await?
     } else {
         let store = open_store(&app, &validated.path).await?.for_run(&run.id);
         let run_id = run.id.clone();
@@ -535,7 +544,7 @@ pub async fn code_timeline_discard_git(
             } else {
                 Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
             };
-            let discarded = store.discard_git(&run_id, &path);
+            let discarded = timeline::discard_git(&store, &run_id, &path, unknown_origin);
             drop(held);
             discarded
         })
@@ -579,7 +588,8 @@ pub async fn code_timeline_restore(
             ));
         }
         let include = request.include_uncertain;
-        return blocking(move || live.rewind(to, include)).await;
+        let keep_moved = request.keep_moved_repos;
+        return blocking(move || live.rewind_with(to, include, keep_moved)).await;
     }
     let pool = crate::commands::repositories(&app).await?.pool.clone();
     let store = open_store(&app, &validated.path).await?;
@@ -593,7 +603,8 @@ pub async fn code_timeline_restore(
         Arc::new(blocking(move || RunTimeline::with_steps(&run_id, store, steps)).await?);
     let rewinding = timeline.clone();
     let include = request.include_uncertain;
-    let report = blocking(move || rewinding.rewind(to, include)).await?;
+    let keep_moved = request.keep_moved_repos;
+    let report = blocking(move || rewinding.rewind_with(to, include, keep_moved)).await?;
     for step in timeline.drain() {
         runs::put_step(&pool, &run.id, &step).await?;
     }

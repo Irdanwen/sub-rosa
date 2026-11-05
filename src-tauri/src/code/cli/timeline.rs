@@ -460,9 +460,10 @@ pub(super) async fn discard_git(args: &TimelineArgs, data_dir: &Path) -> Result<
     let store = store_of(args, data_dir).await?;
     let run_id = args.run_id.clone();
     let path = args.path.clone().unwrap_or_default();
+    let unknown_origin = args.unknown_origin;
     let discarded = blocking(move || {
         let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
-        let discarded = store.discard_git(&run_id, &path);
+        let discarded = timeline::discard_git(&store, &run_id, &path, unknown_origin);
         drop(held);
         discarded
     })
@@ -520,7 +521,8 @@ pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), S
     );
     let rewinding = timeline.clone();
     let include = args.include_uncertain;
-    let report = blocking(move || rewinding.rewind(to, include))
+    let keep_moved = args.keep_moved_repos;
+    let report = blocking(move || rewinding.rewind_with(to, include, keep_moved))
         .await
         .map_err(|error| error.message)?;
     for step in timeline.drain() {

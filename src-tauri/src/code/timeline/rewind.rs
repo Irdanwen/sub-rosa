@@ -397,13 +397,20 @@ impl RunTimeline {
     /// The person's gesture on a `.git` that is no repository of theirs
     /// (`Store::discard_git`): archived with the run, then taken away. Under
     /// the run's state, refused while a call is open.
-    pub fn discard_git(&self, path: &str) -> Result<super::shadow::nested::Discarded, AppError> {
+    pub fn discard_git(
+        &self,
+        path: &str,
+        unknown_origin: bool,
+    ) -> Result<super::shadow::nested::Discarded, AppError> {
         let mut state = self.lock_state();
         self.expire_locked(&mut state)?;
         if let Some(refusal) = self.rewind_refusal() {
             return Err(refusal);
         }
-        self.store.discard_git(&self.run_id, path)
+        // The origins this session learnt, on disk first: one reading for
+        // a run followed here and one taken up elsewhere.
+        self.keep_missed(&state);
+        super::discard_git(&self.store, &self.run_id, path, unknown_origin)
     }
 
     /// Sets aside the journals of this folder that cannot be read (the
@@ -427,6 +434,19 @@ impl RunTimeline {
     /// whose change after it is uncertain, which keep theirs too. See the
     /// module for the three rules and the journal.
     pub fn rewind(&self, to: u32, include_uncertain: bool) -> Result<RewindReport, AppError> {
+        self.rewind_with(to, include_uncertain, false)
+    }
+
+    /// [`Self::rewind`]; `keep_moved_repos`: what a call changed in a nested
+    /// repository of the person's whose branch, index or commit moved during
+    /// that call is kept as the call left it (by default it is undone like
+    /// any change of the call, and the repository is named).
+    pub fn rewind_with(
+        &self,
+        to: u32,
+        include_uncertain: bool,
+        keep_moved_repos: bool,
+    ) -> Result<RewindReport, AppError> {
         let mut state = self.lock_state();
         // A call that never ended is ended first.
         self.expire_locked(&mut state)?;
@@ -529,6 +549,9 @@ impl RunTimeline {
             })
         };
         let changes = self.store.diff(&target.tree, &state.last_tree)?;
+        // What the target step's snapshot could not record (this session's
+        // record; `None` when the run was taken up again since).
+        let step_left_out = self.lock_view().step_left_out.get(&to).cloned();
         // What the snapshot named and could not record, whatever the reason
         // (a folder it could not read, a file over the size threshold, a
         // folder left out whole): the rewind did not see it, so leaves it.
@@ -581,8 +604,28 @@ impl RunTimeline {
             // read or left out): it may have been there at the step, so it
             // is never removed, even with the uncertain changes. Seen late,
             // kept; a later version of it may still go back to its first.
-            if *kind == super::shadow::ChangeKind::Added && state.late.contains(name) {
-                report.kept_late.push(name.clone());
+            // Only when its hidden folder already stood at the step (in its
+            // tree, or left out by its snapshot): a folder the agent made
+            // after it, then hid, is the run's, undone like the rest (K1).
+            if *kind == super::shadow::ChangeKind::Added {
+                if let Some(folder) = state.late.get(name) {
+                    if self.stood_at(&target, folder, &step_left_out)? {
+                        report.kept_late.push(name.clone());
+                        continue;
+                    }
+                }
+            }
+            // A call's change in a repository of the person's that moved
+            // during that call (R1): undone and named, or kept when asked.
+            let moved = steps
+                .iter()
+                .filter(|step| step.n > to && step.files.iter().any(|f| f == name))
+                .filter_map(|step| state.repo_moved.get(&step.n))
+                .flatten()
+                .find(|folder| super::is_under(name, folder))
+                .cloned();
+            if moved.is_some() && keep_moved_repos {
+                report.kept_moved_repo.push(name.clone());
                 continue;
             }
             let known_as = alias(name);
@@ -601,10 +644,17 @@ impl RunTimeline {
                 })
                 .next();
             match keeper {
-                None => sources
-                    .entry(target.tree.clone())
-                    .or_default()
-                    .push(name.clone()),
+                None => {
+                    if let Some(folder) = moved {
+                        if !report.moved_repos.contains(&folder) {
+                            report.moved_repos.push(folder);
+                        }
+                    }
+                    sources
+                        .entry(target.tree.clone())
+                        .or_default()
+                        .push(name.clone());
+                }
                 Some((why, step)) => {
                     match why {
                         Keep::Hand => report.kept_by_hand.push(name.clone()),
@@ -751,6 +801,12 @@ impl RunTimeline {
             }
         }
         report.renamed_back = renamed_back;
+        if !report.moved_repos.is_empty() {
+            report.moved_repos_note = Some(crate::tr!(
+                "The repository {repositories} changed branch or commit during a call: its files were put back as before that call. If that was you, run your git command again.",
+                repositories = report.moved_repos.join(", ")
+            ));
+        }
         self.say_differs_from_commit(&written, &mut report);
         if report.step.is_none() {
             report.step = renamed_step;
@@ -851,6 +907,31 @@ impl RunTimeline {
         Ok(step)
     }
 
+    /// Whether `folder` stood at the step `target`: in its tree, or under
+    /// what its snapshot left out. Unknown (a run taken up again, its record
+    /// of that snapshot gone): taken as standing, the side that keeps.
+    fn stood_at(
+        &self,
+        target: &Step,
+        folder: &str,
+        left_out: &Option<std::sync::Arc<Vec<LeftOut>>>,
+    ) -> Result<bool, AppError> {
+        if folder == "." {
+            return Ok(true);
+        }
+        if !self
+            .store
+            .entries(&target.tree, &[folder.to_string()])?
+            .is_empty()
+        {
+            return Ok(true);
+        }
+        Ok(match left_out {
+            Some(left) => left.iter().any(|left| super::is_under(folder, &left.path)),
+            None => true,
+        })
+    }
+
     /// The renames back a rewind can make: each repository of the person's
     /// the agent renamed, whose folder and `.git` are still the ones kept,
     /// and whose name is free.
@@ -921,6 +1002,7 @@ impl RunTimeline {
             return;
         };
         let mut differs: Vec<String> = Vec::new();
+        let mut unread: Vec<String> = Vec::new();
         for folder in self.store.repo_states().into_keys() {
             let prefix = format!("{folder}/");
             let ours: Vec<(&String, &Option<TreeEntry>)> = written
@@ -930,13 +1012,17 @@ impl RunTimeline {
             if ours.is_empty() {
                 continue;
             }
+            let name = format!("{folder}/.git/index");
+            if matches!(reader.kind(&name), Ok(crate::code::confined::Kind::Missing)) {
+                continue;
+            }
+            // Past its bounds (a forged one), or unreadable: said, never
+            // guessed.
             let Some(index) = reader
-                .read(
-                    &format!("{folder}/.git/index"),
-                    super::git_index::INDEX_BYTES,
-                )
+                .read(&name, super::git_index::INDEX_BYTES)
                 .and_then(|bytes| super::git_index::blobs(&bytes))
             else {
+                unread.push(folder);
                 continue;
             };
             let away = ours.iter().any(|(name, entry)| {
@@ -946,6 +1032,13 @@ impl RunTimeline {
             if away {
                 differs.push(folder);
             }
+        }
+        if !unread.is_empty() {
+            report.unread_index_note = Some(crate::tr!(
+                "The index of {repositories} could not be read: whether each one still matches its commit after the rewind is not said.",
+                repositories = unread.join(", ")
+            ));
+            report.unread_index = unread;
         }
         if differs.is_empty() {
             return;

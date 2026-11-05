@@ -68,7 +68,7 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       );
     case "repo_moved":
       return t(
-        "(the branch, index or commit of your repository here moved during this call: its changes here are uncertain, kept unless you ask)",
+        "(the branch, index or commit of your repository here moved during this call: a rewind puts its files back as before the call; if that was you, run your git command again)",
       );
     case "git_print_cut":
       return t(

@@ -2678,3 +2678,61 @@ as a boundary.
   (0.06 s). Both remaining parts grow with the number of files. The next
   step, not taken here, is to skip a folder whose own `lstat` has not
   moved.
+
+## Addendum 2026-11-05: what the report names, the person's gesture undoes
+
+The audit of the addendum "the rewind never takes a `.git` away" rated it
+8/10. The boundary held: no `.git` of the person's is removed any more, and
+R3b, A2, U2, U3 and N5 held. But gate P1 still failed on files of the agent
+that no gesture could undo, and on one place a forged file could take the
+app's memory.
+
+- **Every spelling of a `.git` is removable (F4).** `discard-git` takes any
+  name git takes for `.git` (`git_names::is_dotgit`: `.GIT`, `GIT~1`,
+  `.git.`, …), with the same refusals, the archive first and the removal
+  compared file by file. Whatever the report names as a foreign `.git`,
+  the gesture can remove.
+- **Seen late only where the folder stood (K1).** A file first seen under a
+  folder a snapshot could not read is kept by a rewind only when that
+  folder stood at the step the rewind goes back to: in its tree, or under
+  what its snapshot left out. A folder the agent made after the step, then
+  hid and showed again, is the run's: what it holds is undone. When the
+  run was taken up again and that snapshot's record is gone, the folder is
+  taken as standing (the side that keeps).
+- **A repository that moved during a call is undone and named (R1).** The
+  pilot's decision, against U2's earlier rule:
+  - By default, a rewind undoes what a call changed in a nested repository
+    of the person's whose `HEAD`, index or refs moved during that call,
+    like any change of the call.
+  - The report and the review card name the repository: "The repository …
+    changed branch or commit during a call: its files were put back as
+    before that call. If that was you, run your git command again."
+  - Everything stays in the store, so the rewind can itself be undone.
+  - `rewind --keep-moved-repos` (and the desktop command's
+    `keepMovedRepos`) keeps them as the call left them, the earlier
+    behaviour.
+  - The limit, stated: nothing tells a `git checkout` of the person from a
+    `git commit` of the agent made during a call. Undoing by default keeps
+    the agent from hiding its change behind a commit. The person's own git
+    command, if it was theirs, is one command to run again.
+- **The index reader is bounded (IDX).** At most as many entries as the file
+  can hold (63 bytes each), names of at most 4,096 bytes, and all names
+  together within the smaller of 16 MiB and eight times the file. A forged
+  version 4 index, each name the previous one plus a byte, would otherwise
+  decode to names that grow with the square of its entries (about 500 GB
+  for 64 MiB). Past any bound the index is not read, and the report says
+  so (`unreadIndex`, "The index of … could not be read").
+- **A `.git` of unknown origin asks once more (D2).** The run records where
+  each foreign `.git` comes from, the first time it meets it, by identity:
+  - `foreign` when it appeared where the walk sees everything;
+  - `unknown` when it was met at the start, or under a folder a snapshot
+    could not read or left out (it may have been there before the run).
+  `discard-git` removes the second only with a second confirmation
+  (`--unknown-origin`, the desktop command's `unknownOrigin`). The limit:
+  a `.git` moved out of a folder no snapshot ever lists in full reads as
+  `foreign`. The archive taken first is what keeps it.
+- **A write after the process died is the person's (P1).** The attributor
+  keeps when it first saw each followed process dead. A change between
+  calls whose ctime is later than that (the kernel sets the ctime; the
+  agent cannot set it back) was not that process's: it is the person's
+  again, by hand.
