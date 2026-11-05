@@ -756,11 +756,13 @@ fn link_targets_not_understood(sub: &Sub, reading: &schema::Reading, ctx: &Conte
 /// The most files a copy into a folder may replace before it is asked.
 const MAX_REPLACED: usize = 1_000;
 
-/// The existing files a copy replaces in its destination folder, which no
-/// word names: `dest/<name>` for each source, and for a recursive copy
-/// every file of the source tree at its place under the destination (both
-/// readings of a trailing `/`, BSD's "the contents" and GNU's "the folder
-/// itself"). A destination given by an option, a source not on the disk
+/// The paths a copy writes in its destination folder, which no word names,
+/// existing or not: `dest/<name>` for each source, and for a recursive
+/// copy the folder of the source's name and every file and folder of the
+/// source tree at its place under the destination (both readings of a
+/// trailing `/`, BSD's "the contents" and GNU's "the folder itself"). Each
+/// is judged as a write: a folder on the way that is a link out of the
+/// project is asked about, a file with another name on disk too. A destination given by an option, a source not on the disk
 /// or not known now, or more than [`MAX_REPLACED`] files: not known, asked.
 fn copy_replaces(
     sub: &Sub,
@@ -817,8 +819,11 @@ fn copy_replaces(
         if !recursive {
             continue;
         }
-        // The source's files, under the destination itself and under a
-        // folder of the source's name.
+        // The folder of the source's name the copy writes into, then the
+        // source's files under the destination itself and under it.
+        if let Some(name) = name.filter(|n| *n != Path::new(".")) {
+            replaced.push(dest.join(name));
+        }
         let mut stack = vec![path.clone()];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -842,8 +847,8 @@ fn copy_replaces(
             }
         }
     }
-    // Only what exists is replaced; the rest is created.
-    replaced.retain(|path| std::fs::symlink_metadata(path).is_ok());
+    // Every path, existing or not: a folder on the way that is a link out
+    // of the project, or into `.git`, is a write there (A1).
     Ok(replaced)
 }
 

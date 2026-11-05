@@ -81,7 +81,8 @@ pub(super) fn ansi_c(text: &str) -> Option<String> {
             '\\' => '\\',
             '\'' => '\'',
             '"' => '"',
-            ' ' => ' ',
+            // `\ ` is no escape: bash 3.2 and 5 both keep the backslash
+            // (measured), so any other escape is not read here.
             _ => return None,
         });
     }

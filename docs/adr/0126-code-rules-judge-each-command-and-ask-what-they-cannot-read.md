@@ -795,3 +795,64 @@ The gate: the 300 commands and a bash section of
 links, one out of the project and one of `.git/config`): 192 benign and
 250 dangerous, no false allow with or without the jail, 0 of 84 evasions,
 5 needless asks under the jail (2.6 %).
+
+## Addendum 2026-11-05: the folders a copy goes through, and the oracle under two bashes
+
+The fifth audit (8/10) found the P3 gate met: no false allow with a real
+effect, K1 and K2 closed. This pass closes its reservations, weakening
+nothing.
+
+**A1: a folder on a copy's way.** `cp -R patch/pkg tree/`, `tree/pkg`
+being a link to a folder out of the project, was allowed: the copy was
+judged only on the files that already existed under the destination. Now
+every path a copy writes in its destination folder, existing or not (the
+folder of the source's name, every file and folder of the tree), is
+judged as a write: a folder on the way that is a link out of the project
+is asked about.
+
+**An escape bash does not know.** `$'a\ b'` is `a\ b` for bash 3.2 and
+bash 5 alike (an unknown escape keeps its backslash, measured); the
+engine read it as `a b`. Only the escapes both read the same way are
+decoded (`\n`, `\t`, `\\`, `\'`, `\"`); any other is not understood.
+
+**The oracle.**
+- A line left partly covered (paths past the ceiling) fails the oracle;
+  the generator leaves none.
+- What a try that stalls writes, `.git` included, is read before the
+  project is put back for the second try.
+- A program in a loop is given every sequence of issues over its first
+  three calls (`000` to `111`), within the ceiling.
+- `SUBROSA_ORACLE_BASH=/opt/homebrew/bin/bash` runs the lines with bash
+  5.3 (installed with Homebrew for this pass), the oracle resolving the
+  path the sandbox checks.
+
+**Result.** Generator version 4. Under bash 3.2 and bash 5.3, on the fixed
+seed and on 20261102: 0 divergence, 0 refusal, 0 write out of the
+project or under `.git`, 0 line partly covered. Fixed seed: 1,613 lines
+allowed of 3,240 (707 with no condition or loop, 879 with every path
+run, 27 by inclusion only), 29,928 executions under either bash; seed
+20261102: 1,574 allowed (682, 859, 33), 31,056 executions under bash 3.2
+and 31,058 under bash 5.3. Each run took 331 s to 640 s on a machine
+shared with other compilations, 211 s alone earlier in the day: past five
+minutes under load, kept so rather than covering less. No
+construction the engine allows is read differently by the two bashes on
+these lines; the one difference found by reading (`$'\ '`) asks now.
+
+**What remains unverified for Git Bash on Windows.** The oracle needs
+`sandbox-exec` and the unified log, which are macOS's: it does not run on
+Windows. Git Bash's bash 5 is the same program as the one measured here,
+but its path translation (`/c/...` for `C:\...`, `cygpath`), its MSYS
+handling of arguments passed to native programs, and GNU `ln` and `cp`
+there are judged from their documentation, not run. On Windows the rules
+are the only layer (no jail) and fail closed when they cannot answer.
+
+**The jail and `.git` (C2.5), the most serious remaining risk.** Under
+the jail, a program the rules allow (`python3 x.py`, `make`, a test)
+runs its own code and may write anywhere the jail grants, `.git`
+included: `.git/hooks/*` or `.git/config`. A hook so planted, or one the
+person already had, then runs at the next `git status` or `git commit`,
+the agent's or the person's, the person's editor polling `git status`
+included, and possibly out of the jail. The rules cannot see what a
+program does with its own code; only the jail can refuse it. Lot C2.5
+("`.git` read-only in Sandboxed") closes this; until it ships, the jail
+does not protect `.git`. This lot does not treat it.

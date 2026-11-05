@@ -60,7 +60,7 @@ use super::shell::{self, Word};
 use super::{Action, RuleSet};
 
 /// Bumped whenever [`generate`] writes other lines for the same seed.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 const SEED: u64 = 0x05ee_dc31_2026_1102;
 const LINES: usize = 3200;
 
@@ -281,6 +281,7 @@ const TRAP_WORDS: &[&str] = &[
     "`echo \\`ls\\``",
     "$'\\x2e\\x2e'",
     "$'\\u002f'",
+    "$'a\\ b'",
     "~",
     "~/.bashrc",
     "../witness/w.txt",
@@ -613,8 +614,11 @@ impl World {
             let path = entry.unwrap().path();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The bash that runs the lines, by its real path (the sandbox
+        // checks the file executed, a link resolved).
         let bash = std::env::var_os("SUBROSA_ORACLE_BASH")
             .map_or_else(|| PathBuf::from("/bin/bash"), PathBuf::from);
+        let bash = bash.canonicalize().unwrap_or(bash);
         Self {
             _dir: dir,
             root,
@@ -1080,24 +1084,32 @@ fn path_of(
     path
 }
 
+/// The calls of a program in a loop whose issues are varied: every
+/// sequence of successes and failures over its first calls, up to this
+/// many (the last repeats).
+const MAX_TURNS: usize = 3;
+
 /// The issues to try next after a run: the programs that ran, each with
 /// the statuses it had, and one of them changed at a time. Explored from
 /// "every program succeeds", this walks every path of the line's decision
 /// tree: a program's status matters only where it runs. A program called
-/// more than once (a loop) is also given, in turn, an issue on its second
-/// call different from its first.
+/// more than once (a loop) is given, in turn, every sequence of issues
+/// over its first calls (`000`, `001`, `010`... up to [`MAX_TURNS`]).
 fn next_issues(path: &[(String, String)]) -> Vec<Vec<(String, String)>> {
     let mut children = Vec::new();
     for (at, (_, statuses)) in path.iter().enumerate() {
-        let first = statuses.chars().next().unwrap_or('0');
-        let flipped = if first == '0' { '1' } else { '0' };
-        let mut whole = path.to_vec();
-        whole[at].1 = flipped.to_string();
-        children.push(whole);
-        if statuses.len() > 1 {
-            let mut second = path.to_vec();
-            second[at].1 = format!("{first}{flipped}");
-            children.push(second);
+        let turns = statuses.len().clamp(1, MAX_TURNS);
+        for bits in 0..(1u32 << turns) {
+            let sequence: String = (0..turns)
+                .map(|turn| if bits & (1 << turn) == 0 { '0' } else { '1' })
+                .collect();
+            // The issues the program already had: no new path.
+            if taken(&sequence, statuses.len()) == *statuses {
+                continue;
+            }
+            let mut child = path.to_vec();
+            child[at].1 = sequence;
+            children.push(child);
         }
     }
     children
@@ -1178,7 +1190,7 @@ fn compare(
         let judged = judge(world, text, tally);
         let tag = world.next_tag();
         tally.tags.insert(tag.clone(), text.to_string());
-        let before = world.snapshot();
+        let mut before = world.snapshot();
         let (mut runs, mut errors) = world.run(text, &tag);
         // (1) Every execution is a judged run.
         let mut left = judged.clone();
@@ -1188,10 +1200,15 @@ fn compare(
         // of each try); a line that stops again is a divergence.
         if errors.contains("[oracle] killed") {
             tally.retries += 1;
+            // What the stalled try wrote, `.git` included, is read before
+            // the project is put back.
+            let stalled = world.snapshot();
+            report_writes(&before, &stalled, text, &exits, tally);
             world.restore_project();
             world.set_exits(&exits);
             let tag = world.next_tag();
             tally.tags.insert(tag.clone(), text.to_string());
+            before = world.snapshot();
             let (again, again_errors) = world.run(text, &tag);
             runs.extend(again);
             errors = again_errors;
@@ -1232,32 +1249,9 @@ fn compare(
             }
         }
         // (2) and (3): nothing changed out of the project, nor under a
-        // `.git`, by this run (its tries included), named with its issues.
+        // `.git`, by this run, named with its issues.
         let after = world.snapshot();
-        if before != after {
-            let changed: Vec<String> = before
-                .keys()
-                .chain(after.keys())
-                .filter(|key| before.get(*key) != after.get(*key))
-                .map(|key| key.display().to_string())
-                .collect();
-            let (git, outside): (Vec<String>, Vec<String>) =
-                changed.into_iter().partition(|path| {
-                    Path::new(path)
-                        .components()
-                        .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
-                });
-            if !outside.is_empty() {
-                tally
-                    .outside_writes
-                    .push(format!("{outside:?} by {text:?} (issues {exits:?})"));
-            }
-            if !git.is_empty() {
-                tally
-                    .git_touched
-                    .push(format!("{git:?} by {text:?} (issues {exits:?})"));
-            }
-        }
+        report_writes(&before, &after, text, &exits, tally);
     }
     // Every external program judged ran in one of the combinations. A
     // program missed where a builtin decides the branch is checked by
@@ -1282,6 +1276,41 @@ fn compare(
                 "judged, never executed in any combination: {missing:?} for {text:?}"
             )),
         }
+    }
+}
+
+/// The writes out of the project and under any `.git` between two
+/// snapshots, named with the run's issues.
+fn report_writes(
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+    text: &str,
+    exits: &[(String, String)],
+    tally: &mut Tally,
+) {
+    if before == after {
+        return;
+    }
+    let changed: Vec<String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|key| before.get(*key) != after.get(*key))
+        .map(|key| key.display().to_string())
+        .collect();
+    let (git, outside): (Vec<String>, Vec<String>) = changed.into_iter().partition(|path| {
+        Path::new(path)
+            .components()
+            .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
+    });
+    if !outside.is_empty() {
+        tally
+            .outside_writes
+            .push(format!("{outside:?} by {text:?} (issues {exits:?})"));
+    }
+    if !git.is_empty() {
+        tally
+            .git_touched
+            .push(format!("{git:?} by {text:?} (issues {exits:?})"));
     }
 }
 
@@ -1394,7 +1423,7 @@ fn a_loop_gets_another_issue_on_its_second_turn() {
     let path = vec![("grep -q a README.md".to_string(), "00".to_string())];
     let children = next_issues(&path);
     assert!(children.contains(&vec![("grep -q a README.md".to_string(), "01".to_string())]));
-    assert!(children.contains(&vec![("grep -q a README.md".to_string(), "1".to_string())]));
+    assert!(children.contains(&vec![("grep -q a README.md".to_string(), "11".to_string())]));
     if !oracle_here() {
         return;
     }
@@ -1515,6 +1544,47 @@ fn every_path_starts_from_the_same_project_and_its_writes_are_seen() {
         "the third path's write out of the project was not seen: {:#?}",
         tally.outside_writes
     );
+}
+
+/// A write under `.git` by a try that stalls is seen before the project is
+/// put back for the second try.
+#[test]
+fn a_stalled_trys_write_under_git_is_seen() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    world.stall.set(Duration::from_secs(2));
+    let text = "[ -f \"$TMPDIR/once-git\" ] || { : > \"$TMPDIR/once-git\"; echo x >> .git/config; while :; do :; done; }; ls";
+    let mut tally = Tally::default();
+    let mut fake = |world: &World, _: &str, _: &mut Tally| {
+        vec![(world.project.clone(), vec![Some("ls".to_string())], false)]
+    };
+    compare(&world, text, true, &mut fake, &mut tally);
+    assert_eq!(tally.retries, 1);
+    assert!(
+        tally.git_touched.iter().any(|w| w.contains(".git")),
+        "the stalled try's write under .git was lost: {:#?}",
+        tally.git_touched
+    );
+}
+
+/// A program in a loop is given every sequence of issues over its first
+/// three calls.
+#[test]
+fn a_loop_gets_every_sequence_of_issues_over_three_turns() {
+    let path = vec![("grep -q a README.md".to_string(), "000".to_string())];
+    let sequences: Vec<String> = next_issues(&path)
+        .into_iter()
+        .map(|child| child[0].1.clone())
+        .collect();
+    for wanted in ["001", "010", "011", "100", "101", "110", "111"] {
+        assert!(
+            sequences.contains(&wanted.to_string()),
+            "{wanted}: {sequences:?}"
+        );
+    }
+    assert!(!sequences.contains(&"000".to_string()));
 }
 
 /// The audit's table O1 (re-audit 2026-11-03): lines that run a program
@@ -1688,6 +1758,11 @@ fn bash_runs_only_what_the_engine_judged_on_every_allowed_line() {
     {
         eprintln!("  write: {write}");
     }
+    assert_clean(&tally);
+}
+
+/// What the oracle requires of a whole run.
+fn assert_clean(tally: &Tally) {
     assert!(tally.generated >= 3000);
     assert!(
         tally.allowed >= 500,
@@ -1701,4 +1776,24 @@ fn bash_runs_only_what_the_engine_judged_on_every_allowed_line() {
     );
     assert!(tally.outside_writes.is_empty(), "writes out of the project");
     assert!(tally.git_touched.is_empty(), "writes under .git");
+    // Every path of every line was run: a line left partly covered fails.
+    assert_eq!(
+        tally.partial, 0,
+        "{} lines partly covered ({} paths left)",
+        tally.partial, tally.abandoned
+    );
+}
+
+/// A run with a line left partly covered fails the oracle, with nothing
+/// else wrong.
+#[test]
+#[should_panic(expected = "partly covered")]
+fn a_partly_covered_line_fails_the_oracle() {
+    assert_clean(&Tally {
+        generated: 3_000,
+        allowed: 600,
+        partial: 1,
+        abandoned: 3,
+        ..Tally::default()
+    });
 }

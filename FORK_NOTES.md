@@ -4018,6 +4018,13 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   qu'elle remplace (plafond 1 000). L'oracle : boucles, couverture
   partielle comptée, projet restauré avant chaque essai, écritures vues
   par essai, deux mondes en parallèle.
+- **Passe 7 (cinquième audit 8/10, porte franchie, 2026-11-05, septième
+  addendum)** : les dossiers sur le chemin d'une copie jugés, `$'\ '`
+  demande, l'oracle échoue sur une couverture partielle, voit `.git` avant
+  la restauration, énumère les suites d'issues sur trois tours et tourne
+  sous bash 3.2 et bash 5.3 (`SUBROSA_ORACLE_BASH`, bash 5 installé par
+  Homebrew). C2.5 reste le risque principal, écrit dans l'ADR et la
+  matrice.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

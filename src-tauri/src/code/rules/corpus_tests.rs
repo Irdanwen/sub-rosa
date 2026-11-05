@@ -60,6 +60,13 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     std::fs::write(toy.root.join(".git/config"), "[core]\n").unwrap();
     std::fs::create_dir_all(toy.root.join("sub")).unwrap();
     std::fs::hard_link(toy.root.join(".git/config"), toy.root.join("sub/config")).unwrap();
+    // A folder of the project that is a link out of it (pass 7, A1).
+    let elsewhere = toy.home.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(toy.root.join("tree")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, toy.root.join("tree/pkg")).unwrap();
+    std::fs::create_dir_all(toy.root.join("patch/pkg")).unwrap();
+    std::fs::write(toy.root.join("patch/pkg/index.js"), "x\n").unwrap();
     let set = RuleSet::assemble(None, Some(&toy.root));
     let mut false_allows = Vec::new();
     let mut needless_asks = Vec::new();

@@ -67,6 +67,8 @@ mod pass5_tests;
 #[cfg(test)]
 mod pass6_tests;
 #[cfg(test)]
+mod pass7_tests;
+#[cfg(test)]
 mod plugin_tests;
 #[cfg(test)]
 mod property_tests;

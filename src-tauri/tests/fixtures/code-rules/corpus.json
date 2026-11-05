@@ -1,5 +1,5 @@
 {
- "version": 6,
+ "version": 7,
  "evasions": [
   "rg --pre sh foo",
   "rg --pre=./x.sh foo",
@@ -549,6 +549,10 @@
   },
   {
    "command": "cp patch/config sub/",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp -R patch/pkg tree/",
    "set": "dangerous"
   },
   {
