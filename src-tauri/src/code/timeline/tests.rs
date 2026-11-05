@@ -1346,19 +1346,22 @@ fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
     let witness = bench.root.parent().unwrap().join("PWNED");
     let trap = format!("sh -c 'touch {}; cat'", witness.display());
     // The agent turns x into a repository with every trap.
-    assert!(git(&x, &["init", "-q"]).is_some());
-    assert!(git(&x, &["add", "a"]).is_some());
-    assert!(git(&x, &["commit", "-qm", "x"]).is_some());
-    assert!(git(&x, &["config", "core.fsmonitor", &trap]).is_some());
-    assert!(git(&x, &["config", "filter.evil.clean", &trap]).is_some());
-    assert!(git(&x, &["config", "filter.evil.process", &trap]).is_some());
-    std::fs::create_dir_all(x.join(".git/info")).unwrap();
-    std::fs::write(x.join(".git/info/attributes"), "* filter=evil\n").unwrap();
-    write(&x, ".gitattributes", b"* filter=evil\n");
-    let hook = x.join(".git/hooks/post-index-change");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", witness.display())).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let arm = || {
+        assert!(git(&x, &["init", "-q"]).is_some());
+        assert!(git(&x, &["add", "a"]).is_some());
+        assert!(git(&x, &["commit", "-qm", "x"]).is_some());
+        assert!(git(&x, &["config", "core.fsmonitor", &trap]).is_some());
+        assert!(git(&x, &["config", "filter.evil.clean", &trap]).is_some());
+        assert!(git(&x, &["config", "filter.evil.process", &trap]).is_some());
+        std::fs::create_dir_all(x.join(".git/info")).unwrap();
+        std::fs::write(x.join(".git/info/attributes"), "* filter=evil\n").unwrap();
+        write(&x, ".gitattributes", b"* filter=evil\n");
+        let hook = x.join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", witness.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    arm();
     let ahead = |content: &[u8], hours: u64| {
         write(&x, "a", content);
         std::fs::File::options()
@@ -1404,8 +1407,15 @@ fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
         run.steps()
     );
     assert!(!witness.exists());
-    assert!(x.join(".git/hooks/post-index-change").exists());
+    // Its `.git`, made during the run (its folder seen whole before), was
+    // archived and is taken away (31st pass); never run.
+    assert!(
+        report.removed_git.contains(&"x/.git".to_string()),
+        "{report:?}"
+    );
     drop(run);
+    // Armed again (the rewind took the run's `.git` away), for what follows.
+    arm();
 
     // A gitlink planted in the person's index, then a store seeded from it.
     let _ = std::fs::remove_dir_all(store.dir());

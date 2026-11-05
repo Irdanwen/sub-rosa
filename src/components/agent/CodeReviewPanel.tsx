@@ -70,6 +70,14 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t(
         "(more git files than one comparison reads, or out of time: what git runs here was not checked, look at it before your next git command)",
       );
+    case "git_gone":
+      return t(
+        "(a repository of yours nested here is gone: its working files are kept in the timeline, and going back to an earlier step puts them back)",
+      );
+    case "nested_not_kept":
+      return t(
+        "(a repository of yours nested here could not be recorded this time: going back may not give its files back as they were)",
+      );
     case "git_changed":
       return t(
         "(something git runs or reads as rules changed here: look at it before your next git command)",

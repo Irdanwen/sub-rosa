@@ -25,6 +25,10 @@ impl ReadRoot {
         self.0.identity(name)
     }
 
+    pub fn stat(&self, name: &str) -> Option<Found> {
+        self.0.stat(name)
+    }
+
     pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {
         self.0.read(name, max)
     }

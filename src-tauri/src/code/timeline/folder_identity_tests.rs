@@ -268,7 +268,11 @@ fn a_nested_repository_renamed_whole_stays_a_repository() {
     end_call(&run, "c1");
     run.observe().unwrap();
     assert!(
-        !run.left_out().iter().any(|l| l.why == LeftOutWhy::GitMoved),
+        // Named where the agent put it (31st pass): its name is never
+        // taken from there, and a rewind moves it back.
+        run.left_out()
+            .iter()
+            .any(|l| l.why == LeftOutWhy::GitMoved && l.path == "vendor/lib2"),
         "{:?}",
         run.left_out()
     );
@@ -279,7 +283,7 @@ fn a_nested_repository_renamed_whole_stays_a_repository() {
         "{:?}",
         tree_names(&store, &run)
     );
-    assert!(store.git_known().nested.contains_key("vendor/lib2"));
+    assert!(store.git_known().nested.contains_key("vendor/lib"));
 }
 
 /// W3: a submodule's git folder under `modules/` (nested to any depth) and

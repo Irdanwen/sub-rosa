@@ -229,6 +229,25 @@ pub struct RewindReport {
     /// and the next snapshot records its writes as its own step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<String>,
+    /// Nested repositories of the person's the agent renamed, moved back to
+    /// their name, whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed_back: Vec<String>,
+    /// Files of the person's nested repositories that had gone missing,
+    /// put back from what the timeline recorded of them apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_put_back: Vec<String>,
+    /// Nested repositories whose `.git` is missing: never made again (clone
+    /// it again, or restore it from a backup).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_git_missing: Vec<String>,
+    /// The `.git` folders the run made, taken away (proved the run's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_git: Vec<String>,
+    /// The `.git` folders the run made that could not be taken away whole
+    /// (written since they were recorded, or never recorded): left, named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_left: Vec<String>,
 }
 
 /// Why a rewind keeps a file instead of undoing it.
@@ -323,6 +342,24 @@ struct State {
     /// change at the next one makes the steps open then uncertain
     /// (`LeftOutWhy::GitChanged`).
     git_print: Option<shadow::print::GitPrint>,
+    /// The person's nested repositories renamed whole, at the last snapshot.
+    renamed: Vec<shadow::git::Renamed>,
+    /// Their working trees at the last snapshot, and the last pinned.
+    nested_kept: BTreeMap<String, String>,
+    nested_pinned: BTreeMap<String, String>,
+    /// The `.git` entries the run made: when each appeared (the step after
+    /// it), its last archive, and the print it was archived at.
+    run_gits: RunGitState,
+}
+
+/// What a run keeps of the `.git` entries it made (`shadow::nested`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RunGitState {
+    made: BTreeMap<String, (u64, u64)>,
+    first: BTreeMap<String, u32>,
+    archive: BTreeMap<String, String>,
+    #[serde(skip)]
+    printed: BTreeMap<String, String>,
 }
 
 /// Why a step is uncertain: a path its snapshot could not record, or one an
@@ -373,6 +410,9 @@ struct KeptMissed {
     /// again still sees a change made while it was away.
     #[serde(default)]
     git_print: Option<shadow::print::GitPrint>,
+    /// The `.git` entries the run made (proved), kept across a restart.
+    #[serde(default)]
+    run_gits: RunGitState,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -425,8 +465,14 @@ pub const LONG_CALL: Duration = Duration::from_secs(30);
 impl RunTimeline {
     /// A new run: step 0 is the folder now.
     pub fn start(run_id: &str, store: Store) -> Result<Self, AppError> {
+        // The store follows the run from step 0: what step 0 reads in full
+        // is the proof a later `.git` is the run's; the person's nested
+        // repositories are recorded apart from it.
+        let store = store.for_run(run_id);
         let held = lock::held_here(store.dir());
         let taken = store.snapshot_taken()?;
+        let nested_kept = taken.nested_kept.clone();
+        let renamed = taken.renamed.clone();
         let tree = taken.tree.clone();
         // What the steps leave out is decided now, once: a rule the agent
         // writes later (a `.gitignore`) never hides a change from a step
@@ -484,7 +530,53 @@ impl RunTimeline {
             view.step_left_out.insert(0, left_out);
         }
         timeline.lock_view().pending.push(step);
+        {
+            let mut state = timeline.lock_state();
+            state.renamed = renamed;
+            for (name, tree) in nested_kept {
+                timeline.store.pin_nested(run_id, &name, 0, &tree);
+                state.nested_pinned.insert(name.clone(), tree.clone());
+                state.nested_kept.insert(name, tree);
+            }
+        }
         Ok(timeline)
+    }
+
+    /// What a snapshot learnt of the run's own `.git` entries: each proved
+    /// one is archived (when it changed) and pinned, with the step it came
+    /// before.
+    fn archive_run_gits(&self, state: &mut State) {
+        let reader = crate::code::confined::ReadRoot::open(self.store.folder()).ok();
+        for (path, identity) in self.store.run_made_gits() {
+            state.run_gits.made.insert(path.clone(), identity);
+            state
+                .run_gits
+                .first
+                .entry(path.clone())
+                .or_insert(state.next_n);
+            if reader.as_ref().and_then(|root| root.identity(&path)) != Some(identity) {
+                continue;
+            }
+            let print = self.store.git_folder_print(&path);
+            if print.is_none() || state.run_gits.printed.get(&path) == print.as_ref() {
+                continue;
+            }
+            if let Some(tree) = self.store.archive_git(&path) {
+                let key = &shadow::sha_hex(path.as_bytes())[..16];
+                if let Err(error) = self
+                    .store
+                    .pin(&format!("run-git/{}/{key}", self.run_id), &tree)
+                {
+                    tracing::warn!(code = %error.code, "timeline: a run's .git archive was not pinned");
+                }
+                state.run_gits.archive.insert(path.clone(), tree);
+            } else {
+                state.run_gits.archive.remove(&path);
+            }
+            if let Some(print) = print {
+                state.run_gits.printed.insert(path, print);
+            }
+        }
     }
 
     /// A run that already has steps (a resumed run, or one read back from
@@ -512,6 +604,10 @@ impl RunTimeline {
             fresh_windows: BTreeMap::new(),
             caught_up: BTreeMap::new(),
             git_print: None,
+            renamed: Vec::new(),
+            nested_kept: BTreeMap::new(),
+            nested_pinned: BTreeMap::new(),
+            run_gits: RunGitState::default(),
         };
         let mut view = View {
             steps,
@@ -528,6 +624,8 @@ impl RunTimeline {
             state.fresh_pending = kept.fresh_pending;
             state.caught_up = kept.caught_up;
             state.git_print = kept.git_print;
+            store.keep_run_made_gits(kept.run_gits.made.clone());
+            state.run_gits = kept.run_gits;
             view.repeats = kept.repeats;
         }
         // A rewind of this run that stopped is settled now, before any
@@ -717,6 +815,7 @@ impl RunTimeline {
             && state.fresh_pending.is_empty()
             && repeats.is_empty()
             && state.git_print.is_none()
+            && state.run_gits.made.is_empty()
         {
             Vec::new()
         } else {
@@ -726,6 +825,7 @@ impl RunTimeline {
                 caught_up: state.caught_up.clone(),
                 repeats,
                 git_print: state.git_print.clone(),
+                run_gits: state.run_gits.clone(),
             })
             .unwrap_or_default()
         };
@@ -881,7 +981,11 @@ impl RunTimeline {
                 .map(|mut reason| {
                     reason.partial = !matches!(
                         reason.why,
-                        LeftOutWhy::Complained | LeftOutWhy::GitChanged | LeftOutWhy::GitPrintCut
+                        LeftOutWhy::Complained
+                            | LeftOutWhy::GitChanged
+                            | LeftOutWhy::GitPrintCut
+                            | LeftOutWhy::GitGone
+                            | LeftOutWhy::NestedNotKept
                     );
                     reason
                 })
@@ -956,6 +1060,14 @@ impl RunTimeline {
             .pin(&format!("runs/{}/{}", self.run_id, step.n), &step.tree)
         {
             tracing::warn!(code = %error.code, "timeline: a step was not pinned");
+        }
+        // The working trees of the person's nested repositories, pinned with
+        // the step when they changed.
+        for (name, tree) in state.nested_kept.clone() {
+            if state.nested_pinned.get(&name) != Some(&tree) {
+                self.store.pin_nested(&self.run_id, &name, step.n, &tree);
+                state.nested_pinned.insert(name, tree);
+            }
         }
         // What the step changed is kept by the store itself, whatever the
         // person's repository does with what it lent.
@@ -1180,6 +1292,8 @@ impl RunTimeline {
                         }],
                         unnested: Vec::new(),
                         git_print: None,
+                        nested_kept: BTreeMap::new(),
+                        renamed: Vec::new(),
                     },
                     false,
                 )
@@ -1188,6 +1302,9 @@ impl RunTimeline {
         // A failed snapshot is never shared with a later beginning.
         if shared {
             state.snapshot_at = Some(started);
+            state.renamed = std::mem::take(&mut taken.renamed);
+            state.nested_kept = std::mem::take(&mut taken.nested_kept);
+            self.archive_run_gits(state);
         }
         if !taken.left_out.is_empty() {
             tracing::warn!(
@@ -1212,6 +1329,8 @@ impl RunTimeline {
                             | LeftOutWhy::GitMoved
                             | LeftOutWhy::GitMovedNew
                             | LeftOutWhy::GitUnverified
+                            | LeftOutWhy::GitGone
+                            | LeftOutWhy::NestedNotKept
                     )
             })
             .map(|left| (left.path.clone(), left.why))
@@ -1225,10 +1344,12 @@ impl RunTimeline {
         });
         // New since the snapshot before: the steps open now are uncertain.
         // One that persists makes every step partial (`record`).
+        // A path whose reason changed is new too (a nested repository gone
+        // was named `Nested` before).
         state.fresh = missed
-            .keys()
-            .filter(|path| !state.missed.contains_key(*path))
-            .cloned()
+            .iter()
+            .filter(|(path, why)| state.missed.get(*path) != Some(*why))
+            .map(|(path, _)| path.clone())
             .collect();
         // What git runs or reads as rules, changed since the last print: a
         // fact of this moment, never one that persists (the next print is
@@ -1304,6 +1425,8 @@ impl RunTimeline {
                         | LeftOutWhy::GitMoved
                         | LeftOutWhy::GitMovedNew
                         | LeftOutWhy::GitUnverified
+                        | LeftOutWhy::GitGone
+                        | LeftOutWhy::NestedNotKept
                 )
             {
                 state.caught_up.insert(path, (why, 0));
@@ -1770,3 +1893,6 @@ mod proof_tests;
 
 #[cfg(test)]
 mod run_repo_tests;
+
+#[cfg(test)]
+mod nested_record_tests;

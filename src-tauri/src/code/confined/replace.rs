@@ -175,6 +175,54 @@ mod unix_replace {
         Ok(())
     }
 
+    /// Moves `a` (in `from`) to `b` (in `to`) only when nothing is at `b`.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn rename_new_between(from: &OwnedFd, a: &CStr, to: &OwnedFd, b: &CStr) -> std::io::Result<()> {
+        // SAFETY: renameatx_np between two descriptors we own, with
+        // NUL-terminated names; RENAME_EXCL never replaces.
+        let done = unsafe {
+            libc::renameatx_np(
+                from.as_raw_fd(),
+                a.as_ptr(),
+                to.as_raw_fd(),
+                b.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        if done != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rename_new_between(from: &OwnedFd, a: &CStr, to: &OwnedFd, b: &CStr) -> std::io::Result<()> {
+        // SAFETY: renameat2 between two descriptors we own; NOREPLACE.
+        let done = unsafe {
+            libc::renameat2(
+                from.as_raw_fd(),
+                a.as_ptr(),
+                to.as_raw_fd(),
+                b.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if done != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    fn rename_new_between(
+        _from: &OwnedFd,
+        _a: &CStr,
+        _to: &OwnedFd,
+        _b: &CStr,
+    ) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
     /// A hard link, which never replaces, then the old name removed.
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
     fn rename_new(dir: &OwnedFd, a: &CStr, b: &CStr) -> std::io::Result<()> {
@@ -377,6 +425,49 @@ mod unix_replace {
             let _ = unlink_at(dir, &a, false);
             let _ = unlink_at(dir, &b, false);
             swapped
+        }
+
+        /// Moves the entry `from` to `to`, only when `from` IS `identity`
+        /// (its device and inode) and nothing stands at `to`: a folder the
+        /// fence holds (a repository of the person's, renamed) put back at
+        /// its name, whole, never gone into. The ways to both are checked
+        /// against the fence; the entry itself is the one exception.
+        pub fn move_entry(
+            &self,
+            from: &str,
+            to: &str,
+            identity: (u64, u64),
+        ) -> Result<(), Refusal> {
+            let Some(Walked {
+                parent: from_parent,
+                last: from_last,
+                chain,
+            }) = self.walk_unfenced(from, false)?
+            else {
+                return Err(Refusal::NotInside);
+            };
+            let on_the_way = chain
+                .iter()
+                .skip(1)
+                .map(|(dir, _)| super::super::unix::identity_at(dir, c"."))
+                .chain([super::super::unix::identity_at(&from_parent, c".")]);
+            if on_the_way.flatten().any(|found| self.fenced_by(found)) {
+                return Err(Refusal::RepositoryGit);
+            }
+            if super::super::unix::identity_at(&from_parent, &from_last) != Some(identity) {
+                return Err(Refusal::NotInside);
+            }
+            // The way to `to` goes through no fenced folder; `to` is free.
+            let Some(Walked {
+                parent: to_parent,
+                last: to_last,
+                ..
+            }) = self.walk(to, true)?
+            else {
+                return Err(Refusal::NotInside);
+            };
+            rename_new_between(&from_parent, &from_last, &to_parent, &to_last)?;
+            Ok(())
         }
 
         /// Renames `from` to `to` within one folder (a change of case, a
@@ -798,6 +889,16 @@ mod portable_replace {
         }
 
         /// Renames `from` to `to` within one folder, never over an entry.
+        /// Without descriptors, a fenced folder is never moved.
+        pub fn move_entry(
+            &self,
+            _from: &str,
+            _to: &str,
+            _identity: (u64, u64),
+        ) -> Result<(), Refusal> {
+            Err(Refusal::RepositoryGit)
+        }
+
         pub fn rename_within(&self, from: &str, to: &str) -> Result<(), Refusal> {
             let from = self.place(from, false)?.ok_or(Refusal::NotInside)?;
             let to = self.place(to, false)?.ok_or(Refusal::NotInside)?;

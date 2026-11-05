@@ -3496,6 +3496,43 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente et unième passe (2026-11-05, audit 30)
+
+Règle : ce qu'un rewind peut rendre d'un dépôt, il le rend ; ce qu'il ne
+sait pas rendre, il ne le touche pas et le nomme.
+
+- **E5** : `timeline/shadow_nested.rs` enregistre à part l'arbre de travail
+  des dépôts imbriqués de la personne (`archive_nested`).
+  - Chaque dépôt a son propre index ; les objets sont ceux du magasin, et
+    l'arbre est épinglé `nested/<run>/<clé>/<n>`.
+  - L'enregistrement n'est refait que si le `lstat` des fichiers change.
+  - Au plus 16 dépôts par instantané ; au-delà, `NestedNotKept`.
+  - Une disparition est nommée `GitGone` (étape incertaine).
+  - Le rewind remet les fichiers manquants (`put_back_nested`), jamais
+    par-dessus ce qui est là, et ne recrée jamais un `.git`.
+- **E4, E6 et R** : un dossier de dépôt rencontré sous un autre nom est
+  `GitMoved`, sans re-cartographie.
+  - S'il est entier, le rewind le remet par `Root::move_entry`
+    (`renameatx_np` `RENAME_EXCL`), sinon il refuse.
+  - `confirm-git` garde les dépôts dont le nom porte encore un dossier.
+- **E1** : `RunGits` prouve l'absence par l'instantané précédent du même
+  run (dossiers lus en entier, `.git` rencontrés).
+  - Un `.git` prouvé est archivé (`run-git/<run>/<clé>`) et retiré par le
+    rewind fichier par fichier (`take_back_git`).
+  - Les preuves sont gardées dans `KeptMissed.run_gits`.
+- **A2** : `git_on_the_way` refuse par défaut, sauf sous un `.git` prouvé du
+  run. `holds_rewind` vaut vrai sauf preuve.
+- **H** : le budget « exécuté » couvre les sous-modules, les worktrees et
+  `info/attributes`. `grouped` dit toujours la coupe d'un côté ou de
+  l'autre.
+- Nouveautés dans `confined` : `Survey.listed`, `Root::stat`,
+  `Root::move_entry`, `Root::remove_empty_folder`.
+- Fichiers upstream touchés : `src/locales/*.json` (2 phrases).
+- Mesures (fin d'appel) :
+  - 1 dépôt : 0,43 s ;
+  - 10 dépôts : 1,14 s ;
+  - 50 dépôts (16 enregistrés) : 1,36 s.
+
 ### Trentième passe (2026-11-05, audit 29)
 
 Règle : un dépôt créé par le run est l'œuvre du run.

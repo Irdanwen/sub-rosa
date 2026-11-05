@@ -184,6 +184,9 @@ pub struct Store {
     /// opened for froze when it opened (`Store::for_run`): with the
     /// confirmed ones, the only ones opaque and fenced. `None`: every one.
     prior: Option<BTreeSet<(u64, u64)>>,
+    /// What the run this store is opened for knows of the `.git` entries
+    /// it made (`nested::RunGits`): `None` for a store opened for no run.
+    run: Option<Arc<Mutex<nested::RunGits>>>,
 }
 
 /// What one snapshot gives every git it runs, on the thread that takes it
@@ -269,6 +272,12 @@ pub(crate) mod git;
 
 #[path = "shadow_print.rs"]
 pub(crate) mod print;
+
+#[path = "shadow_nested.rs"]
+pub(crate) mod nested;
+
+/// The empty tree's id.
+pub(crate) const EMPTY_TREE_ID: &str = walked::EMPTY_TREE;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
 pub use walked::Kept;
 #[cfg(test)]
@@ -394,32 +403,6 @@ fn is_inside_any(name: &str, repositories: &BTreeSet<String>) -> bool {
         .any(|repo| name == repo || name.starts_with(&format!("{repo}/")))
 }
 
-/// Whether a folder on the way to `name` holds a `.git` entry now.
-fn has_git_on_the_way(
-    root: &crate::code::confined::Root,
-    name: &str,
-    marks: &[(u64, u64)],
-) -> bool {
-    // A `.git` the store knows as a repository that holds the rewind (its
-    // device and inode): never by its name, so a repository the run made
-    // is undone like the rest.
-    let parts: Vec<&str> = name.split('/').collect();
-    let mut prefix = String::new();
-    for part in &parts[..parts.len().saturating_sub(1)] {
-        if !prefix.is_empty() {
-            prefix.push('/');
-        }
-        prefix.push_str(part);
-        if root
-            .identity(&format!("{prefix}/.git"))
-            .is_some_and(|found| marks.contains(&found))
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// A path written as a gitignore pattern that matches it and nothing else,
 /// or `None` when it cannot be: a gitignore file is read line by line, with
 /// no way to write a control character (a name `x` newline `*` would add a
@@ -476,6 +459,7 @@ impl Store {
             nested: Arc::default(),
             index: None,
             prior: None,
+            run: None,
         };
         // The nested repositories recorded before (another process, an
         // earlier launch): known before the first snapshot here.
@@ -513,6 +497,7 @@ impl Store {
             nested: Arc::default(),
             index: None,
             prior: None,
+            run: None,
         }
         .with_nested_on_file())
     }
@@ -829,6 +814,8 @@ impl Store {
                     left_out: Vec::new(),
                     unnested: Vec::new(),
                     git_print: None,
+                    nested_kept: BTreeMap::new(),
+                    renamed: Vec::new(),
                 });
             }
             Some(checked::SnapshotFault::Slow) => {
@@ -861,6 +848,7 @@ impl Store {
         // Opaque: the nested repositories of the person (known when the run
         // opened, or confirmed). One the run made is not: its content is
         // recorded and undone like the rest (`Store::holds_nested`).
+        self.prove_found(&nested, &self.git_marks());
         nested.retain(|folder| self.holds_nested(folder));
         // A nested repository the store knows stays opaque while its `.git`
         // is away: its files are never the call's (`git_checked` names it).
@@ -898,6 +886,10 @@ impl Store {
                 "The folder holds more than a snapshot looks at, or it changed under the walk. The step was not recorded.",
             ));
         }
+        // A `.git` this walk found where the last snapshot of the run saw
+        // its folder whole without one is the run's (`nested::RunGits`);
+        // the rest is the person's.
+        self.prove_run_made(&survey, &self.git_marks());
         let walked = self.add_walked(&survey, &indexed, &nested, frozen, limit)?;
         nested.extend(walked.nested);
         let mut left_out = walked.left_out;
@@ -961,17 +953,29 @@ impl Store {
         // app knows (`d/.git/hook` in a plain folder), named; and the
         // person's git folder where it is not at its place (`git_moved`).
         left_out.extend(self.git_entries_left_out(&survey, &nested));
-        left_out.extend(self.git_checked(
+        let (moved, renamed) = self.git_checked(
             &survey,
             &nested,
             frozen.and_then(|frozen| frozen.prior_nested.as_ref()),
-        ));
+        );
+        left_out.extend(moved);
+        // The working trees of the person's nested repositories, recorded
+        // apart (for a run only): a rewind gives back what goes missing.
+        let nested_kept = if self.run.is_some() {
+            let (kept, named) = self.nested_kept(&nested, deadline);
+            left_out.extend(named);
+            kept
+        } else {
+            BTreeMap::new()
+        };
         let unnested = nested_before.difference(&nested).cloned().collect();
         Ok(frozen::Taken {
             tree,
             left_out,
             unnested,
             git_print: Some(self.git_print(&nested, deadline)),
+            nested_kept,
+            renamed,
         })
     }
 
@@ -1410,7 +1414,7 @@ impl Store {
             // Inside a nested repository: opaque, never restored into,
             // whether it was one at the last snapshot or has become one
             // since (a `.git` on the way).
-            if is_inside_any(name, &nested) || has_git_on_the_way(&root, name, &self.git_marks()) {
+            if is_inside_any(name, &nested) || self.git_on_the_way(&root, name) {
                 done.refused.push(name.clone());
                 continue;
             }
@@ -1436,6 +1440,32 @@ impl Store {
     /// Whether a rewind may write at `name`: a plain name inside the
     /// folder, outside every nested repository (known, or one a `.git` on
     /// the way makes now).
+    /// Whether a folder on the way to `name` holds a `.git` entry the
+    /// write may not go under: refused by default, allowed only under a
+    /// `.git` proved the run's (`nested::RunGits`), by its identity. An
+    /// identity that cannot be read is refused too.
+    pub(crate) fn git_on_the_way(&self, root: &crate::code::confined::Root, name: &str) -> bool {
+        let parts: Vec<&str> = name.split('/').collect();
+        let mut prefix = String::new();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let git = format!("{prefix}/.git");
+            match root.kind(&git) {
+                Ok(crate::code::confined::Kind::Missing) => {}
+                Ok(_) => {
+                    if !self.is_run_made_git(&git, root.identity(&git)) {
+                        return true;
+                    }
+                }
+                Err(_) => return true,
+            }
+        }
+        false
+    }
+
     pub(crate) fn may_write(
         &self,
         root: &crate::code::confined::Root,
@@ -1444,7 +1474,7 @@ impl Store {
     ) -> bool {
         relative_name(Path::new(name)).as_deref() == Some(name)
             && !is_inside_any(name, nested)
-            && !has_git_on_the_way(root, name, &self.git_marks())
+            && !self.git_on_the_way(root, name)
     }
 
     fn write_entry(

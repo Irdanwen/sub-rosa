@@ -108,6 +108,14 @@ pub enum LeftOutWhy {
     /// `.git` is named, every step partial, and a rewind refused until the
     /// person confirms the repository there (`Store::confirm_git`).
     GitUnverified,
+    /// A nested repository of the person's whose folder is gone: named
+    /// (uncertain), its identity and its recorded working tree kept, so a
+    /// rewind gives the working tree back (never its `.git`).
+    GitGone,
+    /// A nested repository of the person's whose working tree could not be
+    /// recorded at this snapshot (past `NESTED_KEPT_CAP`, or not read
+    /// whole): a rewind may not give it back as it was.
+    NestedNotKept,
     /// What git runs or reads as rules could not all be read within the
     /// print's budget or the snapshot's time: one reason, uncertain, named
     /// by the git folder being read when it stopped. Only ever a reason.
@@ -163,6 +171,11 @@ pub struct Taken {
     /// What git runs or reads as rules, printed (`Store::git_print`);
     /// `None` when the snapshot was not taken.
     pub git_print: Option<super::print::GitPrint>,
+    /// The working tree of each nested repository of the person's, recorded
+    /// apart (`Store::nested_kept`): name to tree.
+    pub nested_kept: std::collections::BTreeMap<String, String>,
+    /// The nested repositories of the person's met renamed whole.
+    pub renamed: Vec<super::git::Renamed>,
 }
 
 /// What a capture leaves out, frozen: files, and the folders left out whole

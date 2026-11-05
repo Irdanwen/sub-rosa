@@ -15,6 +15,8 @@
   "({saved} saved)": "({saved} économisés)",
   "(a git folder the agent made in this run, moved: never compared, and it does not stop a rewind of the rest)": "(un dossier git créé par l’agent pendant ce run, déplacé : jamais comparé, et il n’empêche pas le retour en arrière du reste)",
   "(a repository of its own until now: its files were not compared)": "(un dépôt à part entière jusqu'ici : ses fichiers n'étaient pas comparés)",
+  "(a repository of yours nested here could not be recorded this time: going back may not give its files back as they were)": "(un de vos dépôts imbriqués ici n’a pas pu être enregistré cette fois : revenir en arrière pourrait ne pas remettre ses fichiers tels qu’ils étaient)",
+  "(a repository of yours nested here is gone: its working files are kept in the timeline, and going back to an earlier step puts them back)": "(un de vos dépôts imbriqués ici a disparu : ses fichiers de travail sont gardés dans la chronologie, et revenir à une étape antérieure les remet en place)",
   "(and more, not listed here)": "(et d’autres, non listés ici)",
   "(could not be read)": "(illisible)",
   "(git reported something it skipped here, without saying what)": "(git a signalé avoir sauté quelque chose ici, sans dire quoi)",

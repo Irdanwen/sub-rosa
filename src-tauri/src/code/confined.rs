@@ -195,6 +195,10 @@ pub struct Survey {
     /// whatever its name, with that identity: never gone into, never taken
     /// for a file.
     pub own_git: Vec<(String, (u64, u64))>,
+    /// Every folder whose entries the walk read in full (`""`, the root):
+    /// what a later snapshot takes as proof that a `.git` found under one
+    /// of them was not there before (`journal`-free, by the run).
+    pub listed: Vec<String>,
 }
 
 #[cfg(test)]
@@ -467,6 +471,11 @@ mod unix {
             identity_at(&walked.parent, &walked.last)
         }
 
+        /// Whether `identity` is one the fence holds.
+        pub(super) fn fenced_by(&self, identity: (u64, u64)) -> bool {
+            self.fence.contains(&identity)
+        }
+
         pub fn path(&self) -> &Path {
             &self.path
         }
@@ -501,7 +510,11 @@ mod unix {
         /// one without following a link, with the last component's name.
         /// `create` makes the missing folders. `None` when a folder on the
         /// way is missing and `create` is false.
-        fn walk_unfenced(&self, name: &str, create: bool) -> Result<Option<Walked>, Refusal> {
+        pub(super) fn walk_unfenced(
+            &self,
+            name: &str,
+            create: bool,
+        ) -> Result<Option<Walked>, Refusal> {
             let parts = components(name).ok_or(Refusal::NotInside)?;
             let (last, folders) = parts.split_last().ok_or(Refusal::NotInside)?;
             // The chain of (parent, child name) opened, for removing the
@@ -545,6 +558,22 @@ mod unix {
                 None => Ok(Kind::Missing),
                 Some(walked) => Ok(kind_at(&walked.parent, &walked.last)?),
             }
+        }
+
+        /// What `lstat` says of `name` (not followed), reached through
+        /// descriptors; `None` when it is not there.
+        pub fn stat(&self, name: &str) -> Option<Found> {
+            let walked = self.walk_unfenced(name, false).ok()??;
+            let (kind, modified, size, inode, status_changed) =
+                stat_at(&walked.parent, &walked.last);
+            (kind != Kind::Missing).then(|| Found {
+                name: name.to_string(),
+                kind,
+                modified,
+                size,
+                inode,
+                status_changed,
+            })
         }
 
         /// Puts `bytes` at `name`, replacing whatever entry is there that is
@@ -690,6 +719,15 @@ mod unix {
                 }
             }
             Ok(true)
+        }
+
+        /// Removes the folder `name` only when it is empty (`rmdir`), through
+        /// the fence like every write.
+        pub fn remove_empty_folder(&self, name: &str) -> Result<bool, Refusal> {
+            let Some(Walked { parent, last, .. }) = self.walk(name, false)? else {
+                return Ok(false);
+            };
+            Ok(unlink_at(&parent, &last, true).is_ok())
         }
 
         /// A folder directly inside the root, opened without following a
@@ -996,6 +1034,7 @@ mod unix {
                 Ok(entries) => entries,
                 Err(_) => return cut(survey),
             };
+            survey.listed.push(String::new());
             let mut stack = vec![Frame {
                 dir: top,
                 prefix: String::new(),
@@ -1109,7 +1148,10 @@ mod unix {
                 match entries_of(&child) {
                     Ok(entries) => stack.push(Frame {
                         dir: child,
-                        prefix: name,
+                        prefix: {
+                            survey.listed.push(name.clone());
+                            name
+                        },
                         entries: entries.into_iter(),
                         depth: depth + 1,
                     }),
@@ -1564,6 +1606,10 @@ mod portable {
                 .map_or(Kind::Missing, |path| kind_of(&path)))
         }
 
+        pub fn stat(&self, _name: &str) -> Option<Found> {
+            None
+        }
+
         pub fn write_file(&self, name: &str, bytes: &[u8], _mode: Mode) -> Result<(), Refusal> {
             let path = self.place(name, true)?.ok_or(Refusal::NotInside)?;
             if kind_of(&path) == Kind::Folder {
@@ -1599,6 +1645,13 @@ mod portable {
             // No links to make here: the target's text is written instead,
             // as git does without symlink support.
             self.write_file(name, target.to_string_lossy().as_bytes(), Mode::Keep)
+        }
+
+        pub fn remove_empty_folder(&self, name: &str) -> Result<bool, Refusal> {
+            let Some(path) = self.place(name, false)? else {
+                return Ok(false);
+            };
+            Ok(std::fs::remove_dir(path).is_ok())
         }
 
         pub fn remove(&self, name: &str) -> Result<bool, Refusal> {

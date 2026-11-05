@@ -436,7 +436,17 @@ impl RunTimeline {
         // The person's git folder away from its place (moved, or replaced
         // by another): nothing is put back until it is back. Known by the
         // identity the run took when it opened, never by the name `.git`.
-        if let Some(refused) = git_moved_refusal(&state.left_out) {
+        // A repository of the person's the agent renamed, whole, goes back
+        // to its name first (never gone into); one that cannot (its name
+        // taken) keeps refusing the rewind, named.
+        let renamed_back = self.put_back_renamed(&state);
+        let left_out: Vec<LeftOut> = state
+            .left_out
+            .iter()
+            .filter(|left| !renamed_back.contains(&left.path))
+            .cloned()
+            .collect();
+        if let Some(refused) = git_moved_refusal(&left_out) {
             return Err(refused);
         }
         // Maintenance never unpins a run while it is being rewound.
@@ -660,10 +670,102 @@ impl RunTimeline {
                 state.rewind_pending = Some(Pending { to, id, path });
             }
         }
+        report.renamed_back = renamed_back;
+        // What the person's nested repositories lost since the step, given
+        // back; the `.git` folders the run made after it, taken away.
+        self.put_back_nested(&state, to, &mut report);
+        self.take_back_run_gits(&state, to, &mut report);
         // What the rewind wrote is not the person's: the watcher's reports
         // of it are dropped.
         self.lock_attributor().forget_seen();
         Ok(report)
+    }
+
+    /// Moves each nested repository of the person's that the agent renamed
+    /// back to its name, whole, when the name is free; returns the places it
+    /// moved them from.
+    fn put_back_renamed(&self, state: &State) -> Vec<String> {
+        let Ok(root) = self.store.fenced_root() else {
+            return Vec::new();
+        };
+        let mut moved = Vec::new();
+        for renamed in &state.renamed {
+            if root
+                .move_entry(&renamed.now, &renamed.name, renamed.folder)
+                .is_ok()
+            {
+                moved.push(renamed.now.clone());
+            }
+        }
+        moved
+    }
+
+    /// Puts back, for each nested repository of the person's, what it had
+    /// at step `to` and is missing now (never over what stands, never its
+    /// `.git`).
+    fn put_back_nested(&self, state: &State, to: u32, report: &mut RewindReport) {
+        let known = self.store.git_known();
+        let mut names: BTreeSet<String> = known.nested.keys().cloned().collect();
+        names.extend(state.nested_pinned.keys().cloned());
+        for name in names {
+            let Some(tree) = self.store.nested_tree_at(&self.run_id, &name, to) else {
+                continue;
+            };
+            if tree == super::shadow::EMPTY_TREE_ID {
+                continue;
+            }
+            match self.store.put_back_nested(&name, &tree) {
+                Ok((files, git_missing)) => {
+                    report.nested_put_back.extend(files);
+                    if git_missing {
+                        report.nested_git_missing.push(name);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(code = %error.code, "timeline: a nested repository was not given back");
+                }
+            }
+        }
+    }
+
+    /// Takes away each `.git` the run made after step `to` (proved, see
+    /// `shadow::nested`), compared file by file with its archive.
+    fn take_back_run_gits(&self, state: &State, to: u32, report: &mut RewindReport) {
+        for (path, identity) in &state.run_gits.made {
+            if state
+                .run_gits
+                .first
+                .get(path)
+                .is_none_or(|first| *first <= to)
+            {
+                continue;
+            }
+            let Some(archive) = state.run_gits.archive.get(path) else {
+                report.git_left.push(path.clone());
+                continue;
+            };
+            match self.store.take_back_git(path, *identity, archive) {
+                Ok(true) => {
+                    report.removed_git.push(path.clone());
+                    // Its folder, left empty by the rewind, goes too.
+                    if let (Some((folder, _)), Ok(root)) =
+                        (path.rsplit_once('/'), self.store.fenced_root())
+                    {
+                        let _ = root.remove_empty_folder(folder);
+                    }
+                }
+                Ok(false) => {
+                    if crate::code::confined::ReadRoot::open(self.store.folder())
+                        .ok()
+                        .and_then(|root| root.identity(path))
+                        .is_some()
+                    {
+                        report.git_left.push(path.clone());
+                    }
+                }
+                Err(_) => report.git_left.push(path.clone()),
+            }
+        }
     }
 }
 

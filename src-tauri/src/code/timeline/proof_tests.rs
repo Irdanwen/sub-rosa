@@ -323,34 +323,34 @@ fn a_listing_counts_in_the_budget_and_a_cut_print_is_one_reason() {
         return;
     };
     let root = bench.folder.clone();
+    // Plain files in `worktrees/`: listed, never printed one by one, each
+    // counted (in the budget of what git executes, which the listing that
+    // reaches the worktrees belongs to).
     std::fs::create_dir_all(root.join(".git/worktrees")).unwrap();
-    for index in 0..(super::shadow::print::PRINT_CAP + 500) {
+    for index in 0..(super::shadow::print::EXEC_CAP + 500) {
         std::fs::write(root.join(format!(".git/worktrees/f{index}")), b"").unwrap();
     }
     let store = Store::open(&bench.root, &root).unwrap();
     let run = RunTimeline::start("run_budget", store).unwrap();
     begin_call(&run, "c1", "terminal", &[]);
     write(&root, "lib.rs", b"fn c1() {}\n");
-    write(&root, ".git/hooks/pre-commit", b"#!/bin/sh\n");
     let n1 = end_call(&run, "c1").expect("c1");
+    // Past its budget, `hooks/` is named: one reason for the git folder,
+    // uncertain.
     let about_git: Vec<_> = run.reasons()[&n1]
         .iter()
         .filter(|r| matches!(r.why, LeftOutWhy::GitChanged | LeftOutWhy::GitPrintCut))
         .map(|r| (r.path.clone(), r.why, r.partial))
         .collect();
-    // One reason for the cut, uncertain; what git executes (the hook) is
-    // read apart and named all the same (30th pass), nothing else.
-    let cut: Vec<_> = about_git
-        .iter()
-        .filter(|r| r.1 == LeftOutWhy::GitPrintCut)
-        .collect();
-    assert_eq!(cut.len(), 1, "{about_git:?}");
-    assert!(!cut[0].2, "a cut print is uncertain, not partial");
-    let changed: Vec<_> = about_git
-        .iter()
-        .filter(|r| r.1 == LeftOutWhy::GitChanged)
-        .collect();
-    assert_eq!(changed.len(), 1, "{about_git:?}");
+    assert_eq!(about_git.len(), 1, "{about_git:?}");
+    assert!(!about_git[0].2, "{about_git:?}");
+    assert!(
+        run.left_out_of(n1).is_some_and(|left_out| left_out
+            .iter()
+            .any(|l| l.why == LeftOutWhy::GitChanged && l.path == ".git/hooks/")),
+        "{:?}",
+        run.left_out_of(n1)
+    );
 }
 
 /// B: the print stops at the snapshot's deadline, and says it was cut.
@@ -417,9 +417,10 @@ fn measure_the_print_at_its_limits() {
         let started = std::time::Instant::now();
         let n1 = end_call(&run, "c1").expect("c1");
         let took = started.elapsed();
+        // Cut, or past the budget of what git executes (`hooks/` named).
         let cut = run.reasons()[&n1]
             .iter()
-            .any(|r| r.why == LeftOutWhy::GitPrintCut);
+            .any(|r| matches!(r.why, LeftOutWhy::GitPrintCut | LeftOutWhy::GitChanged));
         eprintln!("MEASURE {case}: 20,000 entries, call end {took:?}, cut {cut}");
         let started = std::time::Instant::now();
         run.observe().unwrap();

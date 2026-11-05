@@ -241,8 +241,9 @@ fn a_renamed_nested_folder_stays_opaque_by_its_inode() {
         names.iter().all(|n| !n.starts_with("vendor/lib2")),
         "{names:?}"
     );
+    // Its name is never taken from where the agent put it (31st pass).
     assert!(
-        store.git_known().nested.contains_key("vendor/lib2"),
+        store.git_known().nested.contains_key("vendor/lib"),
         "{:?}",
         store.git_known()
     );

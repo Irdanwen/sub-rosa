@@ -2374,3 +2374,89 @@ stayed shut in the strict sense on three points.
     `.git`.
   - Its files are never the call's. The `.git` moved elsewhere is
     `GitMoved`, and the rewind refused.
+
+## Addendum 2026-11-05: what a rewind can give back of a repository
+
+The audit of the addendum "a repository the run made is the run's work"
+rated it 7.5/10. No loss was caused by a rewind, but nested repositories
+still held irreversible changes:
+- **E5.** A nested repository of the person's deleted by the agent was
+  lost: nothing of it was ever recorded.
+- **E4.** One renamed was neither moved back nor named.
+- **E1.** The `.git` of a repository the run made stayed after a rewind.
+- **A2.** The fence let any unknown `.git` through.
+- **H.** A comparison with one cut side could say nothing.
+
+- **A nested repository of the person's has its own record (E5).** At
+  every snapshot of a run, its working tree is recorded apart, by the
+  same walk and the same add as a snapshot. Its `.git` is never recorded,
+  and neither is what the fence holds (`Store::archive_nested`).
+  - The record is an index and a tree of its own, built with the store's
+    objects and pinned per step (`nested/<run>/<key>/<n>`) when it
+    changes. It is never part of the folder's steps, so the repository
+    stays opaque to them.
+  - A record is taken again only when what `lstat` says of its files
+    changed.
+  - Its disappearance is named `GitGone`, and the step is uncertain. Its
+    identity is kept until the person confirms.
+  - A rewind gives back, from the record at the step, every file that is
+    **missing**, through the fence (its `.git` still held). It never
+    writes over what stands: the timeline does not attribute changes inside
+    a repository of the person's (their history, not the run's). This is
+    narrower than the three rules applied in full, on purpose.
+  - It never makes a `.git` again. It says so (`nested_git_missing`), and
+    the next snapshot names the repository whose `.git` is away.
+  - At most 16 nested repositories are recorded at each snapshot
+    (`NESTED_KEPT_CAP`). Past that, the others are named `NestedNotKept`
+    and the step is uncertain.
+
+  Measured cost of a call's end (20 files per repository, records unchanged
+  after the first):
+
+  | Nested repositories | First call | Next call |
+  |---|---|---|
+  | 1 | 0.40 s | 0.43 s |
+  | 10 | 1.65 s | 1.14 s |
+  | 50 (16 recorded) | 1.88 s | 1.36 s |
+- **A repository renamed is put back (E4, E6, R).** Its folder is known by
+  its inode. Met under another name, it stays opaque, is named `GitMoved`
+  there, and its name is never taken from where the agent put it.
+  - When it is whole (the `.git` inside still the one kept), the rewind
+    moves it back to its name with `Root::move_entry`. That is a rename
+    with no replace, through the fence, the folder itself being the one
+    exception.
+  - When its name is taken, the rewind is refused, named.
+  - When its `.git` is no longer the one kept (R), there is no rename: it
+    is `GitMoved` and the rewind is refused.
+  - `confirm-git` keeps a nested repository known while its name still
+    holds a folder (E6). One moved away stays named, and an impostor at
+    its name is not taken for it.
+- **A `.git` of the run's is proved, archived and taken away (E1).** A
+  `.git` entry is the run's only when an earlier snapshot of the same run
+  met no entry at that path, and read in full the nearest folder above it
+  that it met (`RunGits::proves_absent`). This holds whether it was found
+  by the walk or through the index. Anything else is the person's.
+  - A proved `.git` is archived in the store when it changes
+    (`run-git/<run>/<key>`).
+  - A rewind to a step before it appeared takes it away file by file.
+    Each file is removed only while it is still its archived content,
+    compared in the exchange. The folders it empties go, and it is named
+    `removed_git`. What was written into it since stays, named
+    `git_left`.
+  - The run's proofs are kept with its record across a restart.
+  - Note: proved means created during the run, by whoever. A `.git` the
+    person made between two calls is taken away too, and kept in the
+    store.
+- **The fence refuses by default (A2).** A write goes under a `.git` only
+  when that `.git` is proved the run's, by its identity. An unknown `.git`,
+  or one whose identity cannot be read, is refused.
+  - A repository found during the run without a proof is the person's:
+    opaque and fenced. That covers one hidden at the opening (a folder it
+    could not read), skipped, or past the length.
+  - A known repository holds the rewind unless it is proved the run's.
+- **What git executes is compared in every git folder, and a cut is never
+  silent (H).** The budget of what git executes (1,000 entries) now covers
+  every submodule and worktree, with the listings that reach them, and
+  `info/attributes`.
+  - A comparison where either side is cut always says so (`GitPrintCut`).
+  - What git executes is still compared in full and named.

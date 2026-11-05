@@ -352,7 +352,7 @@ impl Store {
     /// not add is found on the disk, never in what git said: a path that no
     /// longer opens is set aside and the rest tried again, three times at
     /// most. A refusal no path explains fails the snapshot.
-    fn add_listed(
+    pub(super) fn add_listed(
         &self,
         mut paths: Vec<String>,
         limit: std::time::Duration,
