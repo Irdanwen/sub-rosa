@@ -280,6 +280,10 @@ pub struct CodeTimelineRequest {
     /// The id of a version a rewind kept aside (`code_timeline_restore_kept`).
     #[serde(default)]
     pub kept: Option<String>,
+    /// The `.git` to remove (`code_timeline_discard_git`), relative to the
+    /// run's folder.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -494,6 +498,53 @@ pub async fn code_timeline_confirm_git(
     Ok(serde_json::json!({
         "confirmed": known.top.is_some(),
         "nested": known.nested.keys().collect::<Vec<_>>(),
+    }))
+}
+
+/// Removes a `.git` that appeared during the work and is not the person's
+/// (a rewind never removes one): archived with the run first, then taken
+/// away. Refused for a repository of theirs. Asked only after the person
+/// confirmed it. Desktop only; its surface comes with the timeline panel
+/// (lot C2.3).
+#[tauri::command]
+pub async fn code_timeline_discard_git(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(path) = request.path.clone() else {
+        return Err(AppError::new(
+            "code_timeline_not_a_git",
+            "Name the .git folder to remove.",
+        ));
+    };
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let discarded = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.discard_git(&path)).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?.for_run(&run.id);
+        let run_id = run.id.clone();
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let discarded = store.discard_git(&run_id, &path);
+            drop(held);
+            discarded
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "discarded": discarded.path,
+        "archive": discarded.archive,
+        "whole": discarded.whole,
     }))
 }
 

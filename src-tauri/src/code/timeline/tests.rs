@@ -1410,10 +1410,10 @@ fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
         run.steps()
     );
     assert!(!witness.exists());
-    // Its `.git`, made between two calls (the person's hand, 32nd pass), is
-    // kept like any of their changes; never run.
+    // Its `.git`: a rewind never takes one away (33rd pass), it names it;
+    // never run.
     assert!(
-        report.kept_by_hand.contains(&"x/.git".to_string()),
+        report.foreign_git.contains(&"x/.git".to_string()),
         "{report:?}"
     );
     assert!(x.join(".git/HEAD").exists());

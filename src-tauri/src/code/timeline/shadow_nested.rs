@@ -1,173 +1,133 @@
-//! The `.git` entries a rewind must take away, and only those (ADR-0124,
-//! addenda "what a rewind can give back of a repository" and "one folder of
-//! files, and a `.git` proved by its birth").
-//!
-//! A `.git` entry is the run's only when it is new AS AN ENTRY: its
-//! identity (device and inode) was never met by the run's snapshots,
-//! anywhere (the folders the walk skips included), and it was born after
-//! the last snapshot started (a move keeps a birth time; a system without
-//! one proves nothing). Anything else is a repository of the person's: its
-//! `.git` opaque, fenced, followed by identity. A proved `.git` is archived
-//! in the store (`archive_git`, its own tree, pinned), and a rewind to a
-//! step before it appeared takes it away file by file, each compared with
-//! its archive (`take_back_git`), when it appeared in a call's window.
+//! A `.git` that is no repository of the person's (ADR-0124, addendum "the
+//! rewind never takes a `.git` away"): the person removes it, in one
+//! explicit gesture, archived first (`Store::discard_git`). A rewind never
+//! does, whatever proves it new: the person and the agent act on the same
+//! disk, so neither an absence observed nor a birth time ever proves enough.
 //!
 //! A nested repository's working tree is no business of this module: it is
 //! a folder of files like any other (`Store::snapshot_inner`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::{failed, Store, TreeEntry};
 use crate::code::confined::{Kind, New, Old, Read, ReadRoot, Verdict};
 use crate::domain::types::AppError;
 
-/// The most entries, and bytes, a `.git` the run made is archived with.
-/// Past it, it is not archived: named, and a rewind cannot take it away.
+/// The most entries, and bytes, a `.git` is archived with before it is
+/// discarded. Past it, it is not archived, and so never discarded: the
+/// person removes it themselves.
 const GIT_ARCHIVE_ENTRIES: usize = 4_000;
 const GIT_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// What a run knows of the `.git` entries it made (kept with the run).
-#[derive(Clone, Debug, Default)]
-pub struct RunGits {
-    /// Every `.git` entry this run's snapshots met, by its identity,
-    /// anywhere (in the folders the walk skips too, looked up by name).
-    seen: BTreeSet<(u64, u64)>,
-    /// When the last snapshot of the run started.
-    last: Option<std::time::SystemTime>,
-    /// Each `.git` entry proved the run's, by its path: its identity.
-    pub made: BTreeMap<String, (u64, u64)>,
+/// What `discard-git` did: where the `.git` is archived, and whether it is
+/// gone whole (`false`: something in it changed while it was being taken
+/// away, and stays, named).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Discarded {
+    pub path: String,
+    /// The store's pin that holds the archive (`runs/<run>/discarded-git/…`).
+    pub archive: String,
+    pub whole: bool,
 }
 
-impl RunGits {
-    /// Whether a `.git` entry is new, as an ENTRY: its identity was never
-    /// met by the run, and it was born after the last snapshot started (a
-    /// move keeps a birth time; a system that gives none proves nothing).
-    fn proves_new(&self, identity: (u64, u64), born: Option<std::time::SystemTime>) -> bool {
-        !self.seen.contains(&identity)
-            && matches!((self.last, born), (Some(last), Some(born)) if born > last)
-    }
-}
-
-/// When the entry at `path` was born (`st_birthtime`), when the system
-/// says.
-fn born(path: &std::path::Path) -> Option<std::time::SystemTime> {
-    std::fs::symlink_metadata(path).ok()?.created().ok()
+/// Whether `path` names a `.git` entry inside the folder: plain names, the
+/// last one `.git` (any case), no other one.
+fn is_git_entry_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some((last, before)) = parts.split_last() else {
+        return false;
+    };
+    last.eq_ignore_ascii_case(".git")
+        && before.iter().all(|part| {
+            !part.is_empty() && *part != "." && *part != ".." && !part.eq_ignore_ascii_case(".git")
+        })
 }
 
 impl Store {
-    fn lock_run(&self) -> Option<std::sync::MutexGuard<'_, RunGits>> {
-        self.run.as_ref().map(|run| {
-            run.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The person's explicit gesture on a `.git` that is no repository of
+    /// theirs (`subrosa-code timeline discard-git`): archived in the store
+    /// first, pinned with the run, then taken away file by file, each file
+    /// only while it is still its archived content. Refused for a `.git` of
+    /// the person's (the folder's, or a nested repository known when the
+    /// run opened or confirmed), for one past the archive's bounds, and for
+    /// anything that is no `.git`.
+    pub fn discard_git(&self, run_id: &str, path: &str) -> Result<Discarded, AppError> {
+        if !is_git_entry_path(path) {
+            return Err(AppError::new(
+                "code_timeline_not_a_git",
+                crate::tr!(
+                    "{path} is no .git folder of this folder: nothing was removed.",
+                    path = path
+                ),
+            ));
+        }
+        let reader = ReadRoot::open(&self.folder).map_err(failed)?;
+        let Some(identity) = reader.identity(path) else {
+            return Err(AppError::new(
+                "code_timeline_not_a_git",
+                crate::tr!(
+                    "{path} is no .git folder of this folder: nothing was removed.",
+                    path = path
+                ),
+            ));
+        };
+        let known = self.git_known();
+        let yours = known.top.is_some_and(|top| top.marks().contains(&identity))
+            || known
+                .nested
+                .values()
+                .filter(|nested| nested.holds_rewind(self.prior.as_ref()))
+                .any(|nested| nested.entry == identity);
+        if yours {
+            return Err(AppError::new(
+                "code_timeline_git_is_yours",
+                crate::tr!("{path} is one of your repositories (known when the run started, or confirmed): it is never removed here.", path = path),
+            ));
+        }
+        let archive = match reader.kind(path) {
+            Ok(Kind::Folder) => self.archive_git(path),
+            Ok(Kind::File) => self.archive_git_file(path),
+            _ => None,
+        };
+        let Some(archive) = archive else {
+            return Err(AppError::new(
+                "code_timeline_git_not_archived",
+                crate::tr!("{path} could not be archived (too large, or unreadable), so it was not removed. Remove it yourself if it is not yours.", path = path),
+            ));
+        };
+        let pin = format!(
+            "runs/{run_id}/discarded-git/{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        self.pin(&pin, &archive)?;
+        let whole = self.take_away_git(path, identity, &archive)?;
+        Ok(Discarded {
+            path: path.to_string(),
+            archive: pin,
+            whole,
         })
     }
 
-    /// The identities of the `.git` entries proved the run's.
-    pub(super) fn run_made_entries(&self) -> Vec<(u64, u64)> {
-        self.lock_run()
-            .map(|run| run.made.values().copied().collect())
-            .unwrap_or_default()
-    }
-
-    /// The `.git` entries proved the run's, with their identities.
-    #[must_use]
-    pub fn run_made_gits(&self) -> BTreeMap<String, (u64, u64)> {
-        self.lock_run()
-            .map(|run| run.made.clone())
-            .unwrap_or_default()
-    }
-
-    /// Takes back what a run knew of the `.git` entries it made (a run taken
-    /// up again).
-    pub fn keep_run_made_gits(&self, made: BTreeMap<String, (u64, u64)>) {
-        if let Some(mut run) = self.lock_run() {
-            run.made.extend(made);
-        }
-    }
-
-    /// Whether the `.git` at `path` is one the run made (by its identity).
-    pub(super) fn is_run_made_git(&self, path: &str, identity: Option<(u64, u64)>) -> bool {
-        let Some(identity) = identity else {
-            return false;
+    /// A `.git` that is a file (`gitdir: …`), archived as the one entry
+    /// `.git` of a tree of its own.
+    fn archive_git_file(&self, path: &str) -> Option<String> {
+        let reader = ReadRoot::open(&self.folder).ok()?;
+        let Ok(Read::Bytes(bytes)) = reader.read_file(path, GIT_ARCHIVE_BYTES) else {
+            return None;
         };
-        self.lock_run()
-            .is_some_and(|run| run.made.get(path) == Some(&identity))
+        let sha = self.keep_blob(&bytes).ok()?;
+        let entries = BTreeMap::from([(
+            ".git".to_string(),
+            Some(TreeEntry {
+                mode: "100644".to_string(),
+                sha,
+            }),
+        )]);
+        self.tree_with_many(super::walked::EMPTY_TREE, &entries)
+            .ok()
     }
 
-    /// Before the walk: the repositories found from the index (a folder
-    /// that holds a `.git` entry), proved the run's the same way, so a
-    /// repository the run made is never taken for the person's because it
-    /// was found before the walk.
-    pub(super) fn prove_found(&self, folders: &BTreeSet<String>, known: &[(u64, u64)]) {
-        let Some(mut run) = self.lock_run() else {
-            return;
-        };
-        let root = ReadRoot::open(&self.folder).ok();
-        for folder in folders {
-            let entry = format!("{folder}/.git");
-            if run.made.contains_key(&entry) {
-                continue;
-            }
-            let Some(identity) = root.as_ref().and_then(|root| root.identity(&entry)) else {
-                continue;
-            };
-            if !known.contains(&identity)
-                && run.proves_new(identity, born(&self.folder.join(&entry)))
-            {
-                run.made.insert(entry, identity);
-            }
-        }
-    }
-
-    /// After the walk: each `.git` entry new as an entry (`RunGits::
-    /// proves_new`) is the run's; then every `.git` entry met, in the
-    /// folders the walk skipped too, is seen, and this snapshot's start is
-    /// the time the next one compares births with.
-    pub(super) fn prove_run_made(
-        &self,
-        survey: &crate::code::confined::Survey,
-        known: &[(u64, u64)],
-        started: std::time::SystemTime,
-    ) {
-        let Some(mut run) = self.lock_run() else {
-            return;
-        };
-        let root = ReadRoot::open(&self.folder).ok();
-        let identity_at = |name: &str| root.as_ref().and_then(|root| root.identity(name));
-        for entry in &survey.git_entries {
-            if run.made.contains_key(entry) {
-                continue;
-            }
-            let Some(identity) = identity_at(entry) else {
-                continue;
-            };
-            if !known.contains(&identity)
-                && run.proves_new(identity, born(&self.folder.join(entry)))
-            {
-                run.made.insert(entry.clone(), identity);
-            }
-        }
-        let mut met: Vec<(u64, u64)> = survey
-            .git_entries
-            .iter()
-            .filter_map(|entry| identity_at(entry))
-            .collect();
-        met.extend(survey.own_git.iter().map(|(_, identity)| *identity));
-        // The folders the walk does not go into: their `.git`, by name.
-        met.extend(
-            survey
-                .skipped
-                .iter()
-                .chain(&survey.too_long)
-                .filter_map(|folder| identity_at(&format!("{folder}/.git"))),
-        );
-        run.seen.extend(met);
-        if !survey.cut {
-            run.last = Some(started);
-        }
-    }
-
-    /// The `.git` the run made at `path`, archived: every file and link,
+    /// The `.git` at `path`, archived: every file and link,
     /// read through descriptors, in a tree of its own (paths inside it).
     /// `None` past its bounds, or when it cannot be read.
     pub(crate) fn archive_git(&self, path: &str) -> Option<String> {
@@ -221,38 +181,12 @@ impl Store {
             .ok()
     }
 
-    /// What `lstat` says of everything in the `.git` at `path`, in one
-    /// line: a new archive is taken only when it changed.
-    pub(crate) fn git_folder_print(&self, path: &str) -> Option<String> {
-        let root = ReadRoot::open(&self.folder).ok()?;
-        let git = root.folder(path).ok()??;
-        let mut text = String::new();
-        let mut count = 0usize;
-        git.visit(|entry| {
-            count += 1;
-            if count > GIT_ARCHIVE_ENTRIES {
-                return crate::code::confined::Visit::Stop;
-            }
-            let changed = entry
-                .status_changed
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |since| since.as_nanos());
-            text.push_str(&format!(
-                "{}:{}:{}:{changed}\n",
-                entry.name, entry.size, entry.inode
-            ));
-            crate::code::confined::Visit::Descend
-        })
-        .ok()?;
-        Some(super::sha_hex(text.as_bytes()))
-    }
-
-    /// Takes away the `.git` the run made at `path`, archived as `archive`:
-    /// each file whose content is still the archived one goes (compared at
-    /// the moment of removal, one exchange each); anything else stays, and
-    /// the `.git` is then said left (`false`). Never a `.git` whose identity
-    /// is not the one proved.
-    pub(crate) fn take_back_git(
+    /// Takes away the `.git` at `path`, archived as `archive`: each file
+    /// whose content is still the archived one goes (compared at the moment
+    /// of removal, one exchange each); anything else stays, and the `.git`
+    /// is then said left (`false`). Never a `.git` whose identity is not
+    /// the one archived.
+    pub(super) fn take_away_git(
         &self,
         path: &str,
         identity: (u64, u64),
@@ -262,6 +196,8 @@ impl Store {
         if root.identity(path) != Some(identity) {
             return Ok(false);
         }
+        // A `.git` file (`gitdir: …`) is its archive's one entry.
+        let is_file = matches!(root.kind(path), Ok(Kind::File));
         let listed = self.git(&["ls-tree", "-r", "-z", archive])?;
         let mut files: Vec<(String, TreeEntry)> = Vec::new();
         for line in super::split_nul(&listed) {
@@ -282,7 +218,11 @@ impl Store {
         files.sort_by_key(|(name, _)| std::cmp::Reverse(name.matches('/').count()));
         let mut whole = true;
         for (name, entry) in files {
-            let at = format!("{path}/{name}");
+            let at = if is_file {
+                path.to_string()
+            } else {
+                format!("{path}/{name}")
+            };
             let side =
                 crate::code::confined::temporary_for(name.rsplit('/').next().unwrap_or(&name));
             let mut kept = true;
@@ -319,6 +259,9 @@ impl Store {
                 }
                 Err(_) => whole = false,
             }
+        }
+        if is_file {
+            return Ok(whole);
         }
         // The folders it leaves empty, the deepest first.
         let reader = ReadRoot::open(&self.folder).map_err(failed)?;

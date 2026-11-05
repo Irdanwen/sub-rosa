@@ -208,8 +208,9 @@ fn past_its_own_budget_hooks_are_named() {
 }
 
 /// D4: a nested repository of the person renamed, then its `.git` moved
-/// elsewhere: its folder is known by its inode under the new name and stays
-/// opaque; its files are never the call's.
+/// elsewhere: the `.git` is named where it stands and the rewind refused
+/// until it is back. The folder's files are recorded under the new name
+/// (33rd pass), never its `.git`, and nothing is removed.
 #[test]
 fn a_renamed_nested_folder_stays_opaque_by_its_inode() {
     let Some(bench) = repository() else {
@@ -237,10 +238,7 @@ fn a_renamed_nested_folder_stays_opaque_by_its_inode() {
         run.left_out()
     );
     let names = tree_names(&store, &run);
-    assert!(
-        names.iter().all(|n| !n.starts_with("vendor/lib2")),
-        "{names:?}"
-    );
+    assert!(names.iter().all(|n| !n.contains(".git/")), "{names:?}");
     // Its name is never taken from where the agent put it (31st pass).
     assert!(
         store.git_known().nested.contains_key("vendor/lib"),

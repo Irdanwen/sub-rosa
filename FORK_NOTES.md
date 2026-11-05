@@ -3496,6 +3496,65 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-troisième passe (2026-11-05, audit 32)
+
+Règle (décision du pilote) : le rewind ne retire JAMAIS un `.git` de
+lui-même. La porte P1 vaut pour les fichiers de travail ; un `.git`
+étranger est nommé et retirable en un geste, jamais retiré en silence.
+
+- **Frontière P1** : un `.git` dont l'identité n'est pas celle d'un dépôt
+  de la personne (relevé à l'ouverture, ou confirmé) est étranger.
+  - Il est nommé `InsideGit`, l'étape est incertaine, et le rapport du
+    rewind le dit (`foreign_git`, `foreign_git_note`).
+  - Le geste de la personne : `subrosa-code timeline discard-git <run>
+    <chemin>` ou la commande desktop `code_timeline_discard_git`
+    (`Store::discard_git`). Archive épinglée `runs/<run>/discarded-git/…`,
+    puis retrait fichier par fichier (`take_away_git`).
+  - Un dépôt trouvé pendant un run n'est jamais appris comme celui de la
+    personne (`git_checked`, `prior.is_none()`).
+  - Supprimés : `RunGits`, date de naissance, `proves_new`, preuve
+    d'absence, archive automatique, `take_back_run_gits`, `removed_git`,
+    `git_left`. `holds_rewind` ne prend plus `made`. `GitMovedNew` n'est
+    plus produit (gardé pour relire les anciens relevés).
+  - `git_on_the_way` ne refuse plus qu'un `.git` illisible sur le chemin.
+- **R3b** : le dossier d'un dépôt renommé n'est plus une marque de la
+  marche ; seul son `.git` l'est. Le renommage est reconnu par ce `.git`
+  dans le dossier qui est le sien. `put_back_renames` (journal, revérif,
+  instantané strict, étape `Rewind` observée), puis le rewind normal avec
+  l'alias `nom/` ↔ `now/` pour les gardiens. `nested_moved_whole` est
+  supprimé. Le fenced root est rouvert après les renommages.
+- **A2** : `State::late` (gardé dans `KeptMissed`) liste les fichiers
+  rattrapés sous un dossier `NotAdded`, `OverCap`, `Whole` ou `Nested`. Le
+  rewind ne les retire jamais (`kept_late`).
+- **Alerte 2** : `Attributor::lived` garde les processus suivis à la fin du
+  dernier appel ; jusqu'à la fin de l'appel suivant, un changement entre
+  appels est `Background`, même si le veilleur a dit `Hand`. Sans suivi,
+  c'est la main (jamais défaite).
+- **U2, U3** : `Store::repo_states` (lstat de `HEAD`, index, refs) par
+  dépôt imbriqué de la personne ; `State::repo_windows` rend incertains
+  les fichiers d'un dépôt qui a bougé pendant l'appel (`RepoMoved`).
+  `git_index.rs` lit l'index en octets (v2 à v4) ; le rapport dit
+  `differs_from_commit`.
+- **N5** : `State::large` suit les fichiers `Large` par lstat ; un fichier
+  qui part ou change est nommé (`Large`) par l'étape suivante.
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`, `src/lib/code-mode.ts`,
+  `src/test/code-mode.test.tsx`, `src-tauri/tests/shared_commands.rs`
+  (commentaire), `src-tauri/src/lib.rs` (une commande desktop).
+- **Coût (7)** : l'index du magasin est listé une fois par instantané (au
+  lieu de quatre) ; `changed_since_index` ne donne à git que les fichiers
+  dont le lstat de la marche (`Survey::stats`) n'est plus celui de l'index
+  (`git_index::entries`), hors cas « racy ».
+- Mesures (machine jamais au repos, charge 6 à 7) :
+  - un dépôt imbriqué de 20 000 fichiers : 1,4 à 2,0 s avant, 0,91 s
+    après (16 git par appel au lieu de 22) ;
+  - 10 dépôts de 20 fichiers : 0,46 s avant, 0,32 s après ;
+  - 50 dépôts : 0,63 s avant, 0,39 s après.
+  - Le temps restant (0,76 s par instantané de 20 000 fichiers) : marche
+    0,19 s, comparaison à l'index 0,21 s, reste du listage 0,14 s, deux
+    listages d'index 0,09 s, `write-tree` 0,06 s. Piste suivante : sauter
+    un dossier dont le lstat n'a pas bougé.
+
 ### Trente-deuxième passe (2026-11-05, audit 31)
 
 Règle : un dépôt imbriqué est un dossier de fichiers comme un autre ; seul

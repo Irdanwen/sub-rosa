@@ -252,8 +252,9 @@ fn a_nested_repository_s_git_moved_is_named_and_never_taken() {
     assert_eq!(std::fs::read(root.join("lib.rs")).unwrap(), b"fn c1() {}\n");
 }
 
-/// W2: a nested repository renamed whole is still a repository: its files
-/// never enter the tree, and nothing is named moved.
+/// W2: a nested repository renamed whole is still a repository, named
+/// where the agent put it. Its files are recorded under that name (33rd
+/// pass: what changes in it is seen), its `.git` never.
 #[test]
 fn a_nested_repository_renamed_whole_stays_a_repository() {
     let Some(bench) = repository() else {
@@ -276,12 +277,14 @@ fn a_nested_repository_renamed_whole_stays_a_repository() {
         "{:?}",
         run.left_out()
     );
+    let names = tree_names(&store, &run);
     assert!(
-        tree_names(&store, &run)
-            .iter()
-            .all(|name| !name.starts_with("vendor/lib2")),
-        "{:?}",
-        tree_names(&store, &run)
+        names.iter().any(|name| name == "vendor/lib2/lib.c"),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().all(|name| !name.contains(".git/")),
+        "{names:?}"
     );
     assert!(store.git_known().nested.contains_key("vendor/lib"));
 }

@@ -2555,3 +2555,126 @@ repositories.
   The audit measured 1.66 s and 74 git commands per call with 10. The
   count of git commands no longer grows with the nested repositories
   (counted by `repo_git::GIT_COMMANDS`, a test-only counter).
+
+## Addendum 2026-11-05: the rewind never takes a `.git` away
+
+The audit of the addendum "a nested repository is a folder of files" rated
+it 7.5/10. The unification held, but:
+- **B1, B2, B3.** A birth time can be forged in both directions (`SetFile
+  -d`, and `cp -p` copies it). One way, a `.git` of the person's was
+  removed. The other way, a `.git` the agent planted, hooks included,
+  survived a rewind.
+- **R3b.** A repository renamed back was recorded as rewound without being
+  written or compared: the agent's edit stayed on the disk while the step
+  said otherwise.
+- **A2.** A file of the person's, hidden when the run opened, was removed by
+  a rewind that included the uncertain changes.
+
+Five passes had oscillated: removing a `.git` ends up removing one of the
+person's, keeping it ends up keeping one the agent planted. The person and
+the agent act on the same disk, so neither an absence observed nor a birth
+time is ever proof enough. The pilot decided, and this addendum records it
+as a boundary.
+
+- **The boundary of gate P1.** Gate P1 holds for working files. A `.git`
+  whose identity is not that of a repository of the person's (the
+  folder's own, one nested and known when the run opened, or one
+  confirmed) is **foreign**. A rewind never removes a foreign `.git`, nor
+  anything inside it, by itself.
+  - It is named (`InsideGit`, wherever it stands, moved or not), and the
+    step is uncertain.
+  - The rewind's report names it (`foreignGit`) and says what to do
+    (`foreignGitNote`: "A git repository appeared at … during the work.
+    It was not removed: if it is not yours, delete it"). The review card
+    says the same.
+  - The person removes it in one explicit gesture:
+    `subrosa-code timeline discard-git <run> <path>`, or the desktop-only
+    command `code_timeline_discard_git` (its surface comes with C2.3). It
+    is archived in the store first (pinned with the run,
+    `runs/<run>/discarded-git/<id>`), then taken away file by file, each
+    file only while it is still its archived content. A repository of the
+    person's, anything that is no `.git`, and a `.git` past the archive's
+    bounds are refused.
+  - The working files of a foreign repository are working files: recorded,
+    attributed and undone like any other. Only its `.git` is outside
+    automatic reversibility.
+  - A repository found during a run is never learnt as the person's (it
+    would launder a planted one into theirs). Only a store opened for no
+    run, or a run's step 0, learns the repositories that stand.
+  - Removed: `RunGits` (the birth time, `proves_new`, the observed
+    absence), the automatic archive of `.git` folders, `take_back_run_gits`,
+    and the report's `removedGit` and `gitLeft`. The identity record is
+    kept: it is how the person's repositories are recognised.
+  - Considered and rejected: two proofs together (an absence observed and
+    an identity never seen), with the birth time as a hint only. They still
+    fail when the agent moves a `.git` out of a zone the walk never lists
+    in full. No proof that one disk can give survives that. Leaving the
+    decision to the person is the only rule that cannot be forged.
+- **A renamed repository goes through the rewind (R3b).** Its folder is no
+  longer held whole while it is renamed. Only its `.git` is held, and the
+  rename is known by that `.git` met in the folder that is the
+  repository's own (by identity). So what the agent or the person changes
+  in it under its new name is recorded and attributed.
+  - The rewind moves it back first, after every refusal, journaled and
+    verified again by descriptor.
+  - A strict snapshot then sees it at its name. What that snapshot shows
+    under the renamed folders is the rewind's own step, observed, never
+    assumed.
+  - Its files then go through the rewind like any other: compared,
+    exchanged, kept. A file under its name is matched with the steps that
+    knew it under the agent's name, so the person's edit made there stays
+    theirs.
+- **A file seen late is never removed (A2).** A file first seen under a
+  folder a snapshot of the run could not read or left out (`NotAdded`,
+  `OverCap`, `Whole`, `Nested`) may have been there at the step a rewind
+  goes back to. A rewind never removes it, even with the uncertain
+  changes, and names it (`keptLate`). It can still go back to its recorded
+  version if the agent changed it later. The run keeps the list across a
+  restart.
+- **A change between calls after a process lived is the background's
+  (alert 2).** Until the next call ends, every process a call left running
+  counts, even one that is dead when the write is judged. A change made
+  between calls then belongs to that background (uncertain, kept unless
+  asked), never to the person's hand. When nothing follows a process (one
+  that escaped its guards), the change cannot be told from the person's.
+  It is then taken as the person's, which a rewind never undoes either:
+  the prudent side for what may be their work.
+- **A repository that moved during a call (U2, U3).**
+  - At each snapshot, the state of each nested repository of the person's
+    is printed (`HEAD`, index, `packed-refs`, `refs/`, by `lstat`, never
+    read and never run). If it moved while a call was open, the call's
+    changes to that repository's files are uncertain: kept by default and
+    named (`RepoMoved`). The rewind never leaves the repository in a state
+    the person did not make.
+  - When a rewind writes a file of a nested repository away from what its
+    index holds, the report says that the repository now differs from its
+    commit (`differsFromCommit`, with a note). The index is read as bytes
+    (versions 2 to 4, SHA-1), never with git.
+- **A large file is always named (N5).** Each file over the size threshold
+  (never recorded) is followed by `lstat`. One that goes or changes is
+  named by the next step (`Large`), and the step is uncertain, in a nested
+  repository as anywhere. Nothing disappears in silence.
+
+- **What a call's end costs (7).** The snapshot lists the store's index
+  once (it listed it four times), and no longer gives git a file whose
+  `lstat` in the walk is still the one the index recorded: inode, size,
+  mtime and ctime (a write always changes the ctime), unless the file was
+  written in the same moment as the index (git's "racy" case). Only what
+  changed is hashed and written; the post-condition still checks every
+  file the walk met. The walk keeps each file's `lstat`
+  (`Survey::stats`); the index is read as bytes (`git_index::entries`).
+
+  Measured on a machine never idle (another suite running, load 6 to 7):
+
+  | Folder | Before | After | Git commands per call |
+  |---|---|---|---|
+  | One nested repository of 20,000 files | 1.4 to 2.0 s | 0.91 s | 22, then 16 |
+  | 10 nested repositories of 20 files | 0.46 s | 0.32 s | 22, then 16 |
+  | 50 nested repositories of 20 files | 0.63 s | 0.39 s | 22, then 16 |
+
+  Where the 0.76 s of one snapshot of 20,000 files go now: the walk
+  (0.19 s), comparing each file with the index (0.21 s), the rest of the
+  walk's listing (0.14 s), two index listings (0.09 s), `write-tree`
+  (0.06 s). Both remaining parts grow with the number of files. The next
+  step, not taken here, is to skip a folder whose own `lstat` has not
+  moved.

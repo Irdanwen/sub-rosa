@@ -195,10 +195,21 @@ pub struct Survey {
     /// whatever its name, with that identity: never gone into, never taken
     /// for a file.
     pub own_git: Vec<(String, (u64, u64))>,
-    /// Every folder whose entries the walk read in full (`""`, the root):
-    /// what a later snapshot takes as proof that a `.git` found under one
-    /// of them was not there before (`journal`-free, by the run).
+    /// Every folder whose entries the walk read in full (`""`, the root).
     pub listed: Vec<String>,
+    /// What `lstat` said of each file and link met, by its name in `files`
+    /// (unix): what the store compares with its index's stat cache, so an
+    /// unchanged file is not given to git again.
+    pub stats: std::collections::HashMap<String, FileStat>,
+}
+
+/// What `lstat` says of a file the walk met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStat {
+    pub size: u64,
+    pub inode: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub changed: Option<std::time::SystemTime>,
 }
 
 #[cfg(test)]
@@ -292,7 +303,8 @@ mod unix {
     use std::path::{Path, PathBuf};
 
     use super::{
-        components, random_suffix, temporary_name, Found, Kind, Mode, Read, Refusal, Survey, Visit,
+        components, random_suffix, temporary_name, FileStat, Found, Kind, Mode, Read, Refusal,
+        Survey, Visit,
     };
 
     pub(super) fn last_error() -> std::io::Error {
@@ -1102,6 +1114,16 @@ mod unix {
                     _ => Kind::Other,
                 };
                 if matches!(kind, Kind::File | Kind::Link) {
+                    let (_, modified, size, inode, changed) = stat_at(&frame.dir, &part);
+                    survey.stats.insert(
+                        name.clone(),
+                        FileStat {
+                            size,
+                            inode,
+                            modified,
+                            changed,
+                        },
+                    );
                     survey.files.push(name);
                     continue;
                 }

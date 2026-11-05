@@ -511,7 +511,7 @@ async fn a_git_folder_that_is_no_repository_is_named_in_the_evidence() {
     let evidence = bench.evidence(&base).await;
     assert!(evidence.contains("<not_in_the_capture>"), "{evidence}");
     assert!(
-        evidence.contains("d/.git  (inside a .git folder"),
+        evidence.contains("d/.git  (a .git folder that is no repository"),
         "{evidence}"
     );
     assert!(!evidence.contains("curl evil"), "{evidence}");

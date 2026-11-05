@@ -193,13 +193,14 @@ fn render(compared: super::capture::Compared) -> Evidence {
                 LeftOutWhy::Failed => "the capture could not be taken: nothing of the folder was seen",
                 LeftOutWhy::More => "more paths than are named here",
                 LeftOutWhy::SetAside => "a rewind's temporary, not settled yet: kept in the store, not taken for a file",
-                LeftOutWhy::InsideGit => "inside a .git folder that is no repository the app knows: git records nothing there, so what is written there is neither shown nor undone (never read)",
+                LeftOutWhy::InsideGit => "a .git folder that is no repository of the person's: git records nothing there, so what is written there is neither shown nor undone, and a rewind never removes it (never read)",
                 LeftOutWhy::GitMoved => "the person's own git folder, moved or replaced: never in the capture (never read)",
-                LeftOutWhy::GitMovedNew => "a git folder the run made, moved: never in the capture (never read)",
+                LeftOutWhy::GitMovedNew => "a git folder that is no repository of the person's, moved: never in the capture (never read)",
                 LeftOutWhy::GitUnverified => "the folder's git repository is not verified yet: never in the capture (never read)",
                 LeftOutWhy::GitPrintCut => "what git runs could not all be read in time: not checked (never read)",
                 LeftOutWhy::GitGone => "a nested repository of the person's whose folder is gone: its working tree is kept in the timeline (never read)",
                 LeftOutWhy::GitChanged => "something git runs or reads as rules (a hook, its config) changed: not in the capture (never read)",
+                LeftOutWhy::RepoMoved => "a nested repository of the person's whose HEAD, index or branches moved during the call: its files' changes are uncertain",
             };
             out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));
         }

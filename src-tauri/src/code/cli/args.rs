@@ -20,6 +20,7 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
                            [--data-dir <folder>]
        subrosa-code timeline set-aside-journal <run_id> [--data-dir <folder>]
        subrosa-code timeline confirm-git <run_id> [--data-dir <folder>]
+       subrosa-code timeline discard-git <run_id> <path> [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
@@ -34,7 +35,9 @@ read, after you kept or deleted the files it set aside: the folder's rewind
 works again, and those files are recorded as ordinary files. `timeline
 confirm-git` confirms that the repository at .git now (and each nested
 repository's) is yours, after it was moved, replaced, or never verified:
-the folder's rewind works again.
+the folder's rewind works again. `timeline discard-git` removes a .git
+that appeared during the work and is not yours (a rewind never removes
+one): it is archived in the timeline first.
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -65,6 +68,7 @@ pub enum Invocation {
     RestoreKept(TimelineArgs),
     SetAsideJournal(TimelineArgs),
     ConfirmGit(TimelineArgs),
+    DiscardGit(TimelineArgs),
     Help,
     Version,
 }
@@ -79,6 +83,8 @@ pub struct TimelineArgs {
     pub include_uncertain: bool,
     /// `timeline restore-kept --kept <id>`.
     pub kept: Option<String>,
+    /// `timeline discard-git <run_id> <path>`: the `.git` to remove.
+    pub path: Option<String>,
 }
 
 fn parse_timeline<I: Iterator<Item = String>>(
@@ -94,7 +100,12 @@ fn parse_timeline<I: Iterator<Item = String>>(
     let mut data_dir = None;
     let mut include_uncertain = false;
     let mut kept = None;
+    let mut path = None;
     while let Some(flag) = args.next() {
+        if command == "discard-git" && path.is_none() && !flag.starts_with("--") {
+            path = Some(flag);
+            continue;
+        }
         if command == "rewind" && flag == "--include-uncertain" {
             include_uncertain = true;
             continue;
@@ -135,12 +146,16 @@ fn parse_timeline<I: Iterator<Item = String>>(
     if command == "restore-kept" && kept.is_none() {
         return Err("`timeline restore-kept` needs `--kept <id>`.".into());
     }
+    if command == "discard-git" && path.is_none() {
+        return Err("`timeline discard-git` needs the path of the .git to remove.".into());
+    }
     Ok(TimelineArgs {
         run_id,
         step,
         data_dir,
         include_uncertain,
         kept,
+        path,
     })
 }
 
@@ -230,8 +245,11 @@ where
                 Some("confirm-git") => {
                     parse_timeline(args, "confirm-git").map(Invocation::ConfirmGit)
                 }
+                Some("discard-git") => {
+                    parse_timeline(args, "discard-git").map(Invocation::DiscardGit)
+                }
                 _ => Err(
-                    "`timeline` takes `kept`, `restore-kept`, `set-aside-journal` or `confirm-git`. Try `subrosa-code --help`."
+                    "`timeline` takes `kept`, `restore-kept`, `set-aside-journal`, `confirm-git` or `discard-git`. Try `subrosa-code --help`."
                         .into(),
                 ),
             }
@@ -411,6 +429,7 @@ mod tests {
                 data_dir: None,
                 include_uncertain: false,
                 kept: None,
+                path: None,
             })
         );
         assert_eq!(
@@ -421,6 +440,7 @@ mod tests {
                 data_dir: Some(PathBuf::from("/d")),
                 include_uncertain: false,
                 kept: None,
+                path: None,
             })
         );
         assert!(matches!(
@@ -435,6 +455,11 @@ mod tests {
         assert!(parse(["rewind", "../x", "--step", "1"]).is_err());
         assert!(parse(["steps", "run_1", "--step", "1"]).is_err());
         assert!(parse(["rewind", "run_1", "--step", "-1"]).is_err());
+        assert!(matches!(
+            parse(["timeline", "discard-git", "run_1", "tools/.git"]).unwrap(),
+            Invocation::DiscardGit(TimelineArgs { path: Some(path), .. }) if path == "tools/.git"
+        ));
+        assert!(parse(["timeline", "discard-git", "run_1"]).is_err());
     }
 
     fn run(args: &[&str]) -> Result<RunArgs, String> {

@@ -199,9 +199,6 @@ impl Store {
                 found.insert(nfc(folder));
             }
         }
-        // A known nested repository met under another folder's name (renamed
-        // whole): still a repository, its files never the timeline's.
-        found.extend(self.nested_moved_whole(survey));
         let all_nested: BTreeSet<String> = nested.union(&found).cloned().collect();
         // Every file, a nested repository's included: only its `.git` is
         // left out (the walk never goes into it).
@@ -287,7 +284,14 @@ impl Store {
             command.args(["update-index", "--force-remove", "-z", "--stdin"]);
             stdout_of(run_within(&mut command, Some(&gone), limit)?)?;
         }
-        let (refused, said) = self.add_listed(wanted.clone(), limit)?;
+        // Git's own stat cache, read by the app: a file whose `lstat` is the
+        // one the index recorded (inode, size, mtime, ctime: a write always
+        // changes ctime), and not written in the same moment as the index
+        // (git's "racy" case), is not given to git again. Only what changed
+        // is hashed and written; the post-condition below still checks
+        // every file the walk met.
+        let to_add = self.changed_since_index(&wanted, indexed, survey);
+        let (refused, said) = self.add_listed(to_add, limit)?;
         // The post-condition: everything the walk saw is in the index, or
         // named. Read back in one listing, whatever git's rules (a path it
         // drops in silence, exit 0, is caught here).
@@ -350,6 +354,73 @@ impl Store {
     /// not add is found on the disk, never in what git said: a path that no
     /// longer opens is set aside and the rest tried again, three times at
     /// most. A refusal no path explains fails the snapshot.
+    /// Of `wanted`, what may differ from the store's index: new to it, or
+    /// whose `lstat` in the walk is not the one it recorded, or recorded in
+    /// the same moment the index was written. Everything when the index
+    /// cannot be read.
+    fn changed_since_index(
+        &self,
+        wanted: &[String],
+        indexed: &BTreeSet<String>,
+        survey: &crate::code::confined::Survey,
+    ) -> Vec<String> {
+        let path = self.index_path();
+        let (Ok(bytes), Some(written)) = (
+            std::fs::read(&path),
+            std::fs::metadata(&path)
+                .ok()
+                .and_then(|meta| meta.modified().ok()),
+        ) else {
+            return wanted.to_vec();
+        };
+        let Some(entries) = super::super::git_index::entries(&bytes) else {
+            return wanted.to_vec();
+        };
+        let nfc = crate::code::confined::nfc;
+        let stats: std::collections::HashMap<String, crate::code::confined::FileStat> = survey
+            .stats
+            .iter()
+            .map(|(name, stat)| {
+                // An ASCII name is its own NFC (most of them): no copy made
+                // through the normalizer.
+                let key = if name.is_ascii() {
+                    name.clone()
+                } else {
+                    nfc(name)
+                };
+                (key, *stat)
+            })
+            .collect();
+        let split = |time: Option<std::time::SystemTime>| {
+            time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|since| (since.as_secs(), since.subsec_nanos()))
+        };
+        let index_time = split(Some(written));
+        wanted
+            .iter()
+            .filter(|name| {
+                if !indexed.contains(*name) {
+                    return true;
+                }
+                let (Some(entry), Some(found)) = (entries.get(*name), stats.get(*name)) else {
+                    return true;
+                };
+                let mtime = split(found.modified);
+                let same = mtime == Some((u64::from(entry.mtime.0), entry.mtime.1))
+                    && split(found.changed) == Some((u64::from(entry.ctime.0), entry.ctime.1))
+                    && (found.size & 0xffff_ffff) == u64::from(entry.size)
+                    && (found.inode & 0xffff_ffff) == u64::from(entry.ino);
+                // Racy: written no earlier than the index itself.
+                let racy = match (mtime, index_time) {
+                    (Some(file), Some(index)) => file >= index,
+                    _ => true,
+                };
+                !same || racy
+            })
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn add_listed(
         &self,
         mut paths: Vec<String>,

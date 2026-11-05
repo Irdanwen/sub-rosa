@@ -109,9 +109,9 @@ fn the_persons_edit_in_a_nested_repository_is_kept() {
     );
 }
 
-/// R1: the person's `.git`, moved by the agent out of a folder the walk
-/// skips into a new folder, is no `.git` of the run's (born long before):
-/// never taken away.
+/// R1, B1 (33rd pass): the person's `.git`, moved by the agent out of a
+/// folder the walk skips into a new folder: a rewind never takes a `.git`
+/// away, whatever its birth says. Named, left in place.
 #[test]
 fn a_git_moved_from_a_skipped_folder_is_never_the_runs() {
     let Some(bench) = repository() else {
@@ -132,12 +132,15 @@ fn a_git_moved_from_a_skipped_folder_is_never_the_runs() {
     end_call(&run, "c1");
     run.observe().unwrap();
     let report = run.rewind(n0, true).expect("a rewind");
-    assert!(report.removed_git.is_empty(), "{report:?}");
+    assert!(
+        report.foreign_git.contains(&"tools/.git".to_string()),
+        "{report:?}"
+    );
     assert!(root.join("tools/.git/HEAD").exists(), "{report:?}");
 }
 
 /// R1: the same out of a folder whose name is not UTF-8 (never listed, so
-/// never seen): its birth, before the run, keeps it the person's.
+/// never seen): never taken away.
 #[test]
 fn a_git_moved_from_a_folder_not_named_in_utf8_is_never_the_runs() {
     use std::os::unix::ffi::OsStrExt;
@@ -162,11 +165,15 @@ fn a_git_moved_from_a_folder_not_named_in_utf8_is_never_the_runs() {
     end_call(&run, "c1");
     run.observe().unwrap();
     let report = run.rewind(n0, true).expect("a rewind");
-    assert!(report.removed_git.is_empty(), "{report:?}");
+    assert!(
+        report.foreign_git.contains(&"tools/.git".to_string()),
+        "{report:?}"
+    );
     assert!(root.join("tools/.git/HEAD").exists(), "{report:?}");
 }
 
-/// Écart 2: a `.git` made between two calls is the person's hand: kept.
+/// Écart 2: a `.git` made between two calls is kept, named (a rewind never
+/// takes one away).
 #[test]
 fn a_git_made_between_two_calls_is_kept() {
     let Some(bench) = repository() else {
@@ -183,10 +190,9 @@ fn a_git_made_between_two_calls_is_kept() {
     std::fs::create_dir_all(root.join("proj")).unwrap();
     git(&root.join("proj"), &["init", "-q"]).expect("git init");
     run.observe().unwrap();
-    let report = run.rewind(n0, false).expect("a rewind");
-    assert!(report.removed_git.is_empty(), "{report:?}");
+    let report = run.rewind(n0, true).expect("a rewind");
     assert!(
-        report.kept_by_hand.contains(&"proj/.git".to_string()),
+        report.foreign_git.contains(&"proj/.git".to_string()),
         "{report:?}"
     );
     assert!(root.join("proj/.git/HEAD").exists());

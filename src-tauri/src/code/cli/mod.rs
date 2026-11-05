@@ -59,6 +59,11 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                 Box::pin(timeline::confirm_git(args, dir))
             })
         }
+        Ok(args::Invocation::DiscardGit(timeline_args)) => {
+            run_timeline(&timeline_args, |args, dir| {
+                Box::pin(timeline::discard_git(args, dir))
+            })
+        }
         Ok(args::Invocation::SetAsideJournal(timeline_args)) => {
             run_timeline(&timeline_args, |args, dir| {
                 Box::pin(timeline::set_aside_journal(args, dir))

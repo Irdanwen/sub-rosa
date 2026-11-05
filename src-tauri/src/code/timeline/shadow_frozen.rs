@@ -93,12 +93,13 @@ pub enum LeftOutWhy {
     /// longer one: its files are recorded late. Only ever a reason, never
     /// left out.
     Nested,
-    /// A `.git` entry (any case) that is no repository the app knows: git
-    /// records nothing under it, so it is named, never read.
+    /// A `.git` entry (any case) that is no repository of the person's (a
+    /// foreign one: not known when the run opened, nor confirmed): git
+    /// records nothing under it, so it is named, never read, and a rewind
+    /// never removes it (the person does, `discard-git`).
     InsideGit,
-    /// A nested repository's git folder the run itself made, moved: named,
-    /// never recorded, its repository opaque; it does not hold the rewind
-    /// (only one that predates the run, or one confirmed, does).
+    /// No longer made (33rd pass: a foreign `.git` moved is `InsideGit`
+    /// where it stands); kept so an older record still reads.
     GitMovedNew,
     /// The person's git folder, moved or replaced: where it stands now
     /// (under any name), or `.git` when it is not at its place. Never
@@ -121,6 +122,11 @@ pub enum LeftOutWhy {
     /// in this step: never recorded, the step is uncertain and names it.
     /// Only ever a reason, never left out.
     GitChanged,
+    /// A nested repository of the person's whose `HEAD`, index or refs moved
+    /// while the call was open: the call's changes to its files are
+    /// uncertain (the person may have checked out, committed or reset).
+    /// Only ever a reason.
+    RepoMoved,
     /// The snapshot could not be taken at all: nothing of the folder was
     /// seen (never confused with `Complained`, a snapshot taken with
     /// something skipped). A rewind refuses while it is so.

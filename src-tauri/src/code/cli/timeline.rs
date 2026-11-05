@@ -450,6 +450,37 @@ pub(super) async fn confirm_git(args: &TimelineArgs, data_dir: &Path) -> Result<
     Ok(())
 }
 
+/// `subrosa-code timeline discard-git <run_id> <path>`: the person's
+/// gesture on a `.git` that appeared during the work and is not theirs (a
+/// rewind never removes one): archived with the run, then removed. Refused
+/// for a repository of theirs. Under the data folder's run lock and the
+/// folder's lock.
+pub(super) async fn discard_git(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let run_id = args.run_id.clone();
+    let path = args.path.clone().unwrap_or_default();
+    let discarded = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let discarded = store.discard_git(&run_id, &path);
+        drop(held);
+        discarded
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "discarded": discarded.path,
+            "archive": discarded.archive,
+            "whole": discarded.whole,
+        }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
 /// `subrosa-code rewind <run_id> --step <n>`: the folder back to step `n`,
 /// except what was changed by hand since (and what is uncertain, unless
 /// `--include-uncertain`). Refused while a run holds the data folder, or

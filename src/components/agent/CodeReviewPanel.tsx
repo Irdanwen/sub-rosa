@@ -52,7 +52,7 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t("(set aside by a rewind that stopped midway: kept in the timeline, not compared)");
     case "inside_git":
       return t(
-        "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
+        "(a git repository appeared here during the work: it was not removed. If it is not yours, delete it)",
       );
     case "git_moved":
       return t(
@@ -64,7 +64,11 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       );
     case "git_moved_new":
       return t(
-        "(a git folder the agent made in this run, moved: never compared, and it does not stop a rewind of the rest)",
+        "(a git folder that is not yours, moved: never compared, never removed, and it does not stop a rewind of the rest)",
+      );
+    case "repo_moved":
+      return t(
+        "(the branch, index or commit of your repository here moved during this call: its changes here are uncertain, kept unless you ask)",
       );
     case "git_print_cut":
       return t(

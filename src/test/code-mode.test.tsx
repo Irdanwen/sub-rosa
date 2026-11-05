@@ -399,7 +399,7 @@ describe("the review panel", () => {
     expect(await screen.findByText("d/.git")).toBeTruthy();
     expect(
       screen.getByText(
-        "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
+        "(a git repository appeared here during the work: it was not removed. If it is not yours, delete it)",
         { exact: false },
       ),
     ).toBeTruthy();
