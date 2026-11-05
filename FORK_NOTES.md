@@ -3496,6 +3496,57 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-deuxième passe (2026-11-05, audit 31)
+
+Règle : un dépôt imbriqué est un dossier de fichiers comme un autre ; seul
+son `.git` est à part.
+
+- **Architecture : unification.** L'`update-index` du magasin (son propre
+  `GIT_DIR`, `GIT_WORK_TREE` et index, git 2.50.1) prend
+  `vendor/lib/x.rs` comme blob `100644`, même avec un `.gitmodules` qui
+  déclare `vendor/lib`. Seul le dossier lui-même donne un gitlink, et un
+  chemin par `.git` est ignoré.
+  - La marche entre dans les dépôts imbriqués et leurs fichiers vont dans
+    les étapes du dossier : même attribution, mêmes règles de rewind, même
+    post-condition.
+  - `drop_nested` ne retire plus que les gitlinks (`160000`).
+  - `git_on_the_way` lit le `.git` sur le chemin par un `ReadRoot` et
+    laisse passer un `.git` connu ou du run.
+  - Supprimés : `archive_nested`, `put_back_nested`, les épingles
+    `nested/<run>/…`, `NESTED_KEPT_CAP` et `NestedNotKept` (Rust, TS et
+    libellé UI).
+- **R1** : `RunGits::proves_new` veut une identité jamais vue (y compris
+  les `.git` des dossiers sautés ou trop longs) et une naissance
+  (`st_birthtime`) après le début de l'instantané complet précédent. Sans
+  date de naissance, aucun `.git` n'est retiré. Un nom non UTF-8 n'est
+  jamais listé.
+- **Écart 2** : `RunGitState.window` note la fenêtre où un `.git` est
+  apparu (`call`, `hand`, `background`). Le rewind ne retire que `call` ;
+  `hand` va dans `kept_by_hand`, `background` dans `kept_uncertain` (sauf
+  `include_uncertain`).
+- **R2** : `EXEC_CAP` passe à 4 000, plus `EXEC_PER_FOLDER` (400) par
+  dossier git. Les dossiers de la personne d'abord, puis worktrees et
+  modules (file `queue`). Au-delà, la marque « non lu »
+  `<dossier>/hooks/`.
+- **R3** : `Renamed.git` garde l'identité du `.git`, revérifiée juste
+  avant `move_entry`. Les renommages viennent après tous les refus, et sont
+  écrits dans le journal (`Journal::renamed`, `serde(default)`).
+- **E6** : le refus `code_timeline_git_moved` dit où est allé chaque dépôt
+  gardé (`Store::moved_from`) et prévient que `confirm-git` adopte le
+  `.git` présent.
+- Tests adaptés : `tests.rs` (T4, filtre imbriqué), `identity_tests.rs`
+  (K2), `nested_record_tests.rs`, `proof_tests.rs`,
+  `folder_identity_tests.rs`. Nouveaux : `unified_nested_tests.rs`.
+- Compteur de commandes git pour les mesures :
+  `repo_git::GIT_COMMANDS` (tests seulement).
+- Fichiers upstream touchés : `src/locales/*.json` (2 phrases ajoutées, 1
+  retirée).
+- Mesures (fin d'appel) : 22 commandes git par appel quel que soit le
+  nombre de dépôts (l'audit en comptait 74 avec 10).
+  - 1 dépôt : 0,38 s ;
+  - 10 dépôts : 0,38 s (audit : 1,66 s) ;
+  - 50 dépôts : 0,45 s.
+
 ### Trente et unième passe (2026-11-05, audit 30)
 
 Règle : ce qu'un rewind peut rendre d'un dépôt, il le rend ; ce qu'il ne

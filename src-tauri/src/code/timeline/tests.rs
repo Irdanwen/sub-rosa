@@ -1058,9 +1058,10 @@ fn a_rewind_keeps_a_private_files_mode() {
 /// A repository nested in the folder, whose own configuration (written by
 /// the agent) defines a filter its own `info/attributes` routes every file
 /// to: the store never goes into it, whether it started from a copy of the
-/// person's index or from nothing, over several snapshots. The nested
-/// repository is opaque: out of every tree, never restored into, named in
-/// the rewind's report.
+/// person's index or from nothing, over several snapshots. Its files are
+/// ordinary files of the folder; only its `.git` is opaque. The person's
+/// edits between calls are kept, and the repository is named in the
+/// rewind's report.
 #[cfg(unix)]
 #[test]
 fn a_filter_planted_in_a_nested_repository_never_runs() {
@@ -1122,9 +1123,11 @@ fn a_filter_planted_in_a_nested_repository_never_runs() {
                 ],
             )
             .unwrap();
+        // Its files are files of the folder: recorded as blobs, never a
+        // gitlink, and its filter never ran to record them.
         assert_eq!(
             kept.keys().collect::<Vec<_>>(),
-            vec!["r.txt"],
+            vec!["r.txt", "sub/f.txt"],
             "seeded: {seeded}"
         );
         let report = run.rewind(0, true).unwrap();
@@ -1132,7 +1135,7 @@ fn a_filter_planted_in_a_nested_repository_never_runs() {
         assert_eq!(
             std::fs::read(sub.join("f.txt")).unwrap(),
             b"j\n",
-            "never restored into"
+            "the person's edits between calls are kept"
         );
         assert!(!witness.exists());
         // The trap is real: the person's own git runs it.
@@ -1407,15 +1410,18 @@ fn a_tracked_folder_that_becomes_a_repository_is_left_alone() {
         run.steps()
     );
     assert!(!witness.exists());
-    // Its `.git`, made during the run (its folder seen whole before), was
-    // archived and is taken away (31st pass); never run.
+    // Its `.git`, made between two calls (the person's hand, 32nd pass), is
+    // kept like any of their changes; never run.
     assert!(
-        report.removed_git.contains(&"x/.git".to_string()),
+        report.kept_by_hand.contains(&"x/.git".to_string()),
         "{report:?}"
     );
+    assert!(x.join(".git/HEAD").exists());
     drop(run);
-    // Armed again (the rewind took the run's `.git` away), for what follows.
-    arm();
+    // Armed again if the rewind took it away, for what follows.
+    if !x.join(".git/HEAD").exists() {
+        arm();
+    }
 
     // A gitlink planted in the person's index, then a store seeded from it.
     let _ = std::fs::remove_dir_all(store.dir());

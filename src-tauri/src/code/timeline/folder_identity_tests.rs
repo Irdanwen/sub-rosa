@@ -232,10 +232,10 @@ fn a_nested_repository_s_git_moved_is_named_and_never_taken() {
     std::fs::rename(root.join("vendor/lib/.git"), root.join("vendor/lib/.gitx")).unwrap();
     write(&root, "lib.rs", b"fn c1() {}\n");
     end_call(&run, "c1").expect("c1");
-    // The repository stays opaque while its `.git` is away (29th pass):
-    // named where it is missing from, its folder never walked into.
+    // Its folder is a folder of files (32nd pass): the walk meets its
+    // `.git` under the new name, by its identity, and names it there.
     assert!(
-        named(&run, "vendor/lib/.git", LeftOutWhy::GitMoved),
+        named(&run, "vendor/lib/.gitx", LeftOutWhy::GitMoved),
         "{:?}",
         run.left_out()
     );
@@ -461,6 +461,7 @@ fn settle_never_writes_through_a_git_folder() {
             before: Some(super::journal::blob_sha(content)),
             after: None,
         }],
+        renamed: Vec::new(),
     };
     journal.write(&store).unwrap();
     std::fs::remove_dir_all(root.join("tools")).unwrap();

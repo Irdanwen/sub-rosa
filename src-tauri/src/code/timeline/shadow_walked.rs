@@ -19,8 +19,8 @@ use std::time::Instant;
 
 use super::frozen::{Frozen, LeftOut, LeftOutWhy};
 use super::{
-    failed, is_inside_any, past_deadline, run_within, split_nul, stdout_of, Store, TreeEntry,
-    MAX_UNTRACKED_BYTES, REBUILT_DIRS,
+    failed, past_deadline, run_within, split_nul, stdout_of, Store, TreeEntry, MAX_UNTRACKED_BYTES,
+    REBUILT_DIRS,
 };
 use crate::domain::types::AppError;
 
@@ -203,12 +203,10 @@ impl Store {
         // whole): still a repository, its files never the timeline's.
         found.extend(self.nested_moved_whole(survey));
         let all_nested: BTreeSet<String> = nested.union(&found).cloned().collect();
-        let walked: BTreeSet<String> = survey
-            .files
-            .iter()
-            .map(|name| nfc(name))
-            .filter(|name| !is_inside_any(name, &all_nested))
-            .collect();
+        // Every file, a nested repository's included: only its `.git` is
+        // left out (the walk never goes into it).
+        let _ = &all_nested;
+        let walked: BTreeSet<String> = survey.files.iter().map(|name| nfc(name)).collect();
         let mut wanted: Vec<String> = Vec::new();
         let mut new: Vec<String> = Vec::new();
         for name in &walked {
@@ -279,7 +277,7 @@ impl Store {
         // read. It leaves the index without a look at the disk.
         let mut gone = Vec::new();
         for name in indexed {
-            if !walked.contains(name) && !hidden(name) && !is_inside_any(name, &all_nested) {
+            if !walked.contains(name) && !hidden(name) {
                 gone.extend_from_slice(name.as_bytes());
                 gone.push(0);
             }

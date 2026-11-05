@@ -95,10 +95,11 @@ fn a_nested_repository_deleted_by_the_agent_comes_back() {
     );
 }
 
-/// E5: what stands in the person's nested repository is never written
-/// over (its history is theirs): only what went missing comes back.
+/// Écart 1 (32nd pass): a nested repository is a folder of files like any
+/// other: what the agent changed in it is undone, what it removed comes
+/// back.
 #[test]
-fn a_nested_repository_gets_back_only_what_went_missing() {
+fn an_agents_edit_in_a_nested_repository_is_undone() {
     let Some(bench) = repository() else {
         return;
     };
@@ -120,7 +121,7 @@ fn a_nested_repository_gets_back_only_what_went_missing() {
     );
     assert_eq!(
         std::fs::read(root.join("vendor/lib/x.rs")).unwrap(),
-        b"changed in there\n"
+        b"committed\n"
     );
     assert!(root.join("vendor/lib/.git/HEAD").exists());
 }
@@ -269,7 +270,7 @@ fn a_repository_hidden_at_the_opening_is_never_the_runs() {
     write(&root, "lib.rs", b"fn c1() {}\n");
     end_call(&run, "c1").expect("c1");
     run.observe().unwrap();
-    let report = run.rewind(n0, true).expect("a rewind");
+    let report = run.rewind(n0, false).expect("a rewind");
     assert_eq!(
         std::fs::read(repo.join("x.rs")).unwrap(),
         b"the person's\n",
@@ -348,8 +349,9 @@ fn a_submodule_hook_is_named_during_a_cut() {
     );
 }
 
-/// The cost of recording the person's nested repositories apart, with 1,
-/// 10 and 50 of them (run by hand: `--ignored`).
+/// The cost of a call's end with 1, 10 and 50 nested repositories of the
+/// person's, their files recorded like any other (run by hand:
+/// `--ignored`, alone: the git count is the process's).
 #[test]
 #[ignore = "a measurement"]
 fn measure_nested_repositories() {
@@ -372,23 +374,26 @@ fn measure_nested_repositories() {
         let opened = started.elapsed();
         begin_call(&run, "c1", "terminal", &[]);
         write(&root, "lib.rs", b"fn c1() {}\n");
+        let commands =
+            || crate::code::repo_git::GIT_COMMANDS.load(std::sync::atomic::Ordering::Relaxed);
+        let before = commands();
         let started = std::time::Instant::now();
         let n1 = end_call(&run, "c1").expect("c1");
         let call = started.elapsed();
-        let not_kept = run.reasons()[&n1]
-            .iter()
-            .filter(|r| r.why == LeftOutWhy::NestedNotKept)
-            .count();
+        let gits = commands() - before;
+        let reasons = run.reasons().get(&n1).map_or(0, Vec::len);
         eprintln!(
-            "MEASURE {count} nested: start {opened:?}, call end {call:?}, not kept {not_kept}"
+            "MEASURE {count} nested: start {opened:?}, call end {call:?}, {gits} git, reasons {reasons}"
         );
         begin_call(&run, "c2", "terminal", &[]);
         write(&root, "lib.rs", b"fn c2() {}\n");
+        let before = commands();
         let started = std::time::Instant::now();
         end_call(&run, "c2");
         eprintln!(
-            "MEASURE {count} nested: next call end {:?}",
-            started.elapsed()
+            "MEASURE {count} nested: next call end {:?}, {} git",
+            started.elapsed(),
+            commands() - before
         );
     }
 }

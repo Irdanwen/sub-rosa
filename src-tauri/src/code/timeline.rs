@@ -233,10 +233,6 @@ pub struct RewindReport {
     /// their name, whole.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed_back: Vec<String>,
-    /// Files of the person's nested repositories that had gone missing,
-    /// put back from what the timeline recorded of them apart.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub nested_put_back: Vec<String>,
     /// Nested repositories whose `.git` is missing: never made again (clone
     /// it again, or restore it from a backup).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -344,9 +340,6 @@ struct State {
     git_print: Option<shadow::print::GitPrint>,
     /// The person's nested repositories renamed whole, at the last snapshot.
     renamed: Vec<shadow::git::Renamed>,
-    /// Their working trees at the last snapshot, and the last pinned.
-    nested_kept: BTreeMap<String, String>,
-    nested_pinned: BTreeMap<String, String>,
     /// The `.git` entries the run made: when each appeared (the step after
     /// it), its last archive, and the print it was archived at.
     run_gits: RunGitState,
@@ -358,6 +351,11 @@ struct RunGitState {
     made: BTreeMap<String, (u64, u64)>,
     first: BTreeMap<String, u32>,
     archive: BTreeMap<String, String>,
+    /// The window each appeared in: `call` (taken away by a rewind),
+    /// `hand` (kept, like the person's edits), `background` (kept unless
+    /// the uncertain changes are asked for).
+    #[serde(default)]
+    window: BTreeMap<String, String>,
     #[serde(skip)]
     printed: BTreeMap<String, String>,
 }
@@ -471,7 +469,6 @@ impl RunTimeline {
         let store = store.for_run(run_id);
         let held = lock::held_here(store.dir());
         let taken = store.snapshot_taken()?;
-        let nested_kept = taken.nested_kept.clone();
         let renamed = taken.renamed.clone();
         let tree = taken.tree.clone();
         // What the steps leave out is decided now, once: a rule the agent
@@ -533,11 +530,6 @@ impl RunTimeline {
         {
             let mut state = timeline.lock_state();
             state.renamed = renamed;
-            for (name, tree) in nested_kept {
-                timeline.store.pin_nested(run_id, &name, 0, &tree);
-                state.nested_pinned.insert(name.clone(), tree.clone());
-                state.nested_kept.insert(name, tree);
-            }
         }
         Ok(timeline)
     }
@@ -554,6 +546,25 @@ impl RunTimeline {
                 .first
                 .entry(path.clone())
                 .or_insert(state.next_n);
+            // Where it appeared: in a call's window, it is the call's;
+            // between two calls, the person's hand (or a background process
+            // of a call): kept like any change between calls.
+            if !state.run_gits.window.contains_key(&path) {
+                let mut attributor = self.lock_attributor();
+                let window = if attributor.has_open_windows() {
+                    "call"
+                } else {
+                    match attributor.between(&path) {
+                        Between::Hand => "hand",
+                        Between::Background(_) => "background",
+                    }
+                };
+                drop(attributor);
+                state
+                    .run_gits
+                    .window
+                    .insert(path.clone(), window.to_string());
+            }
             if reader.as_ref().and_then(|root| root.identity(&path)) != Some(identity) {
                 continue;
             }
@@ -605,8 +616,6 @@ impl RunTimeline {
             caught_up: BTreeMap::new(),
             git_print: None,
             renamed: Vec::new(),
-            nested_kept: BTreeMap::new(),
-            nested_pinned: BTreeMap::new(),
             run_gits: RunGitState::default(),
         };
         let mut view = View {
@@ -985,7 +994,6 @@ impl RunTimeline {
                             | LeftOutWhy::GitChanged
                             | LeftOutWhy::GitPrintCut
                             | LeftOutWhy::GitGone
-                            | LeftOutWhy::NestedNotKept
                     );
                     reason
                 })
@@ -1060,14 +1068,6 @@ impl RunTimeline {
             .pin(&format!("runs/{}/{}", self.run_id, step.n), &step.tree)
         {
             tracing::warn!(code = %error.code, "timeline: a step was not pinned");
-        }
-        // The working trees of the person's nested repositories, pinned with
-        // the step when they changed.
-        for (name, tree) in state.nested_kept.clone() {
-            if state.nested_pinned.get(&name) != Some(&tree) {
-                self.store.pin_nested(&self.run_id, &name, step.n, &tree);
-                state.nested_pinned.insert(name, tree);
-            }
         }
         // What the step changed is kept by the store itself, whatever the
         // person's repository does with what it lent.
@@ -1292,7 +1292,6 @@ impl RunTimeline {
                         }],
                         unnested: Vec::new(),
                         git_print: None,
-                        nested_kept: BTreeMap::new(),
                         renamed: Vec::new(),
                     },
                     false,
@@ -1303,7 +1302,6 @@ impl RunTimeline {
         if shared {
             state.snapshot_at = Some(started);
             state.renamed = std::mem::take(&mut taken.renamed);
-            state.nested_kept = std::mem::take(&mut taken.nested_kept);
             self.archive_run_gits(state);
         }
         if !taken.left_out.is_empty() {
@@ -1318,7 +1316,7 @@ impl RunTimeline {
         // what is in them as long as they stand: misses that persist (the
         // steps are partial), fresh when they appear, never caught up when
         // they go (what was in them was never the timeline's).
-        let mut missed: BTreeMap<String, LeftOutWhy> = taken
+        let missed: BTreeMap<String, LeftOutWhy> = taken
             .left_out
             .iter()
             .filter(|left| {
@@ -1330,14 +1328,12 @@ impl RunTimeline {
                             | LeftOutWhy::GitMovedNew
                             | LeftOutWhy::GitUnverified
                             | LeftOutWhy::GitGone
-                            | LeftOutWhy::NestedNotKept
                     )
             })
             .map(|left| (left.path.clone(), left.why))
             .collect();
-        for repository in self.store.nested() {
-            missed.entry(repository).or_insert(LeftOutWhy::Nested);
-        }
+        // A nested repository hides nothing any more (32nd pass): its files
+        // are recorded like the rest.
         state.caught_up.retain(|_, (_, age)| {
             *age += 1;
             *age < 2
@@ -1426,7 +1422,6 @@ impl RunTimeline {
                         | LeftOutWhy::GitMovedNew
                         | LeftOutWhy::GitUnverified
                         | LeftOutWhy::GitGone
-                        | LeftOutWhy::NestedNotKept
                 )
             {
                 state.caught_up.insert(path, (why, 0));
@@ -1896,3 +1891,6 @@ mod run_repo_tests;
 
 #[cfg(test)]
 mod nested_record_tests;
+
+#[cfg(test)]
+mod unified_nested_tests;

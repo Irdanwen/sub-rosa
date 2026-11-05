@@ -421,7 +421,7 @@ fn restoring_a_kept_version_keeps_modes() {
 }
 
 /// K2: restoring a kept version passes the rewind's checks: refused while
-/// a call is open, and inside a nested repository.
+/// a call is open; into a nested repository's working tree like anywhere.
 #[test]
 fn restoring_a_kept_version_passes_the_rewind_s_checks() {
     let _reset = Reset;
@@ -429,7 +429,8 @@ fn restoring_a_kept_version_passes_the_rewind_s_checks() {
         return;
     };
     let root = bench.folder.clone();
-    // The person's nested repository, there before the run.
+    // The person's nested repository: its working tree is a folder of
+    // files (32nd pass), a kept version goes back into it like anywhere.
     std::fs::create_dir_all(root.join("sub")).unwrap();
     git(&root.join("sub"), &["init", "-q"]).expect("git init");
     write(&root, "sub/x.rs", b"x\n");
@@ -441,7 +442,8 @@ fn restoring_a_kept_version_passes_the_rewind_s_checks() {
     assert_eq!(busy.code, "code_timeline_busy");
     end_call(&run, "c1");
     let (inside, _) = store.keep_pinned("sub/x.rs", "100644", b"kept\n").unwrap();
-    let refused = run.restore_kept(&inside).map(|_| ()).unwrap_err();
-    assert_eq!(refused.code, "code_timeline_kept_refused");
-    assert_eq!(std::fs::read(root.join("sub/x.rs")).unwrap(), b"x\n");
+    run.restore_kept(&inside)
+        .expect("into a repository's working tree");
+    assert_eq!(std::fs::read(root.join("sub/x.rs")).unwrap(), b"kept\n");
+    assert!(root.join("sub/.git/HEAD").exists());
 }

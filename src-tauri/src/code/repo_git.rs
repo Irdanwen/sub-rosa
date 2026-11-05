@@ -1454,6 +1454,8 @@ mod global;
 #[path = "repo_git_jail.rs"]
 mod jail;
 pub use jail::Jail;
+#[cfg(test)]
+pub(crate) use jail::GIT_COMMANDS;
 
 #[path = "repo_git_verified.rs"]
 mod verified;

@@ -199,7 +199,6 @@ fn render(compared: super::capture::Compared) -> Evidence {
                 LeftOutWhy::GitUnverified => "the folder's git repository is not verified yet: never in the capture (never read)",
                 LeftOutWhy::GitPrintCut => "what git runs could not all be read in time: not checked (never read)",
                 LeftOutWhy::GitGone => "a nested repository of the person's whose folder is gone: its working tree is kept in the timeline (never read)",
-                LeftOutWhy::NestedNotKept => "a nested repository whose working tree could not be recorded at this capture (never read)",
                 LeftOutWhy::GitChanged => "something git runs or reads as rules (a hook, its config) changed: not in the capture (never read)",
             };
             out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));

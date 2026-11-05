@@ -2460,3 +2460,98 @@ still held irreversible changes:
   `info/attributes`.
   - A comparison where either side is cut always says so (`GitPrintCut`).
   - What git executes is still compared in full and named.
+
+## Addendum 2026-11-05: a nested repository is a folder of files, and only its `.git` is opaque
+
+The audit of the addendum "what a rewind can give back of a repository"
+rated it 7.5/10. E1, E4, E5, A2 and H held, but three defects remained:
+- **Gap 1.** The separate record of nested repositories did not follow the
+  three rules of the folder (attribution, rewind, post-condition), it kept
+  at most 16 of them, and the 17th was only named.
+- **R1.** A `.git` was "the run's" from an absence the walk could not
+  prove: one moved out of a skipped folder, or one whose name is not UTF-8,
+  was taken for the run's and removed.
+- **Gap 2.** A `.git` the person made between two calls was taken away by a
+  rewind.
+
+It also measured 1.66 s and 74 git commands per call with 10 nested
+repositories.
+
+- **One store, one rule (the architecture).** The question was whether the
+  store's own `update-index` takes the files of a nested repository as
+  ordinary files. With its own `GIT_DIR`, `GIT_WORK_TREE` and index (git
+  2.50.1), `update-index --add -z --stdin` records `vendor/lib/x.rs` as a
+  `100644` blob, even with a `.gitmodules` that declares `vendor/lib`. Only
+  the folder itself, given as a path, becomes a gitlink (`160000`), and a
+  path through `.git` is ignored ("Ignoring path", exit 0). So the record
+  apart is gone: the walk goes into a nested repository like any other
+  folder, and its files are recorded in the folder's steps, with the same
+  attribution, the same rewind rules and the same post-condition.
+  - What stays opaque is its `.git` only. It is fenced, never recorded, and
+    followed by its identity (moved, renamed, gone).
+  - A gitlink that a seeded index still carries is removed (`drop_nested`),
+    never recorded.
+  - The fence (`git_on_the_way`) lets a write through under a nested
+    repository's working tree when the `.git` on the way is a known one
+    (read through a `ReadRoot`, since the fenced root refuses to look at
+    it), or the run's own. Any other `.git` refuses the write.
+  - Removed: `archive_nested`, `put_back_nested`, `nested/<run>/…` pins,
+    `NESTED_KEPT_CAP` (16) and `NestedNotKept`. A repository whose
+    `.git` is gone with its folder is still `GitGone`; its files are in the
+    steps, so a rewind gives them back like any file.
+  - The person's edits inside a nested repository between two calls are
+    kept by a rewind; the agent's are undone, as everywhere else.
+- **A `.git` is the run's only when it is new by identity and by birth
+  (R1).** `RunGits::proves_new`: its identity (device, inode) was never seen
+  by an earlier snapshot of the run, and its birth time (`st_birthtime`) is
+  after the start of the previous complete snapshot.
+  - "Seen" covers every `.git` the walk met: the folder's, the nested ones,
+    and the `.git` entries of skipped folders and of paths past the length.
+    A `.git` moved out of a skipped folder keeps its identity, and is never
+    the run's.
+  - Without a birth time (a file system that has none), no `.git` is ever
+    the run's, so none is ever removed.
+  - A name that is not UTF-8 counts as not listed: nothing is proved
+    through it.
+- **A `.git` that appears between two calls is the person's (gap 2).**
+  When a new `.git` is first archived, the attributor says in which window
+  it appeared: during a call (the run's), between calls with no
+  background process (the person's hand), or between calls with one
+  running (uncertain). A rewind removes only the first. The person's is
+  named `kept_by_hand`; the uncertain one is named `kept_uncertain`, and is
+  removed only when the person includes the uncertain ones.
+- **What git executes has a budget per git folder (R2).** The executed
+  part (hooks, `config`, `config.worktree`, `commondir`,
+  `info/attributes`) is read first, with a total budget (`EXEC_CAP`, 4,000
+  entries) and a budget per git folder (`EXEC_PER_FOLDER`, 400). The
+  person's git folders are read first, then their worktrees and
+  submodules. Reaching a worktree or a module counts in the total only.
+  - A git folder whose own budget runs out is marked unread
+    (`<folder>/hooks/`), and so is every git folder left once the total is
+    spent. The mark always differs from the other side's, so the
+    comparison names it (`GitChanged`), never silently.
+- **A rename back keeps the `.git`'s identity, and comes last (R3).** The
+  record of a repository met under another name (`Renamed`) keeps the
+  identity of its `.git`.
+  - Just before the rename, both the folder and the `.git` are checked
+    again by descriptor. If either changed, the renames already made are
+    undone and the rewind is refused.
+  - The renames happen after every refusal (git moved, unreadable
+    journal, changed files), and are written in the journal
+    (`Journal::renamed`) before they happen.
+- **The confirmation says what it adopts (E6).** A rewind refused because
+  a git folder moved names where each kept repository went (`vendor/lib is
+  now at vendor/away`). It warns that confirming (`confirm-git`) adopts
+  the `.git` that is now at each name, not the one moved away.
+
+  Measured cost of a call's end (20 files per repository):
+
+  | Nested repositories | First call | Next call | Git commands per call |
+  |---|---|---|---|
+  | 1 | 0.38 s | 0.33 s | 22 |
+  | 10 | 0.38 s | 0.36 s | 22 |
+  | 50 | 0.45 s | 0.40 s | 22 |
+
+  The audit measured 1.66 s and 74 git commands per call with 10. The
+  count of git commands no longer grows with the nested repositories
+  (counted by `repo_git::GIT_COMMANDS`, a test-only counter).

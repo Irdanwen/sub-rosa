@@ -54,6 +54,14 @@ thread_local! {
     pub(crate) static FAIL_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs after the journal is written and before the renames back
+    /// (tests only: a `.git` swapped in that moment).
+    pub(crate) static BEFORE_RENAMES: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn cut(barrier: u8) -> bool {
     #[cfg(test)]
     {
@@ -437,16 +445,17 @@ impl RunTimeline {
         // by another): nothing is put back until it is back. Known by the
         // identity the run took when it opened, never by the name `.git`.
         // A repository of the person's the agent renamed, whole, goes back
-        // to its name first (never gone into); one that cannot (its name
-        // taken) keeps refusing the rewind, named.
-        let renamed_back = self.put_back_renamed(&state);
+        // to its name, AFTER every refusal, with the journal (below). Here,
+        // only the plan: one whose folder and `.git` are still the ones kept
+        // and whose name is free. Any other keeps refusing the rewind.
+        let renames = self.plan_renames(&state);
         let left_out: Vec<LeftOut> = state
             .left_out
             .iter()
-            .filter(|left| !renamed_back.contains(&left.path))
+            .filter(|left| !renames.iter().any(|renamed| renamed.now == left.path))
             .cloned()
             .collect();
-        if let Some(refused) = git_moved_refusal(&left_out) {
+        if let Some(refused) = git_moved_refusal(&left_out, |path| self.store.moved_from(path)) {
             return Err(refused);
         }
         // Maintenance never unpins a run while it is being rewound.
@@ -484,14 +493,31 @@ impl RunTimeline {
                 "This folder's disk cannot swap two files in one step, so nothing was put back.",
             ));
         }
-        let changes = self.store.diff(&target.tree, &state.last_tree)?;
+        let mut changes = self.store.diff(&target.tree, &state.last_tree)?;
+        // What a rename back gives back whole is no file to write.
+        changes.retain(|name, _| {
+            !renames
+                .iter()
+                .any(|renamed| name.starts_with(&format!("{}/", renamed.name)))
+        });
         // What the snapshot named and could not record, whatever the reason
         // (a folder it could not read, a file over the size threshold, a
         // folder left out whole): the rewind did not see it, so leaves it.
         let mut not_seen: Vec<LeftOut> = state
             .left_out
             .iter()
-            .filter(|left| !matches!(left.why, LeftOutWhy::Complained | LeftOutWhy::More))
+            .filter(|left| {
+                // Not what the snapshot could not see: a reason, or a nested
+                // repository gone whose files ARE recorded (32nd pass).
+                !matches!(
+                    left.why,
+                    LeftOutWhy::Complained
+                        | LeftOutWhy::More
+                        | LeftOutWhy::GitGone
+                        | LeftOutWhy::GitChanged
+                        | LeftOutWhy::GitPrintCut
+                )
+            })
             .cloned()
             .collect();
         if unseen {
@@ -633,6 +659,10 @@ impl RunTimeline {
             before: state.last_tree.clone(),
             after,
             entries,
+            renamed: renames
+                .iter()
+                .map(|renamed| (renamed.now.clone(), renamed.name.clone()))
+                .collect(),
         };
         let path = match journal.write(&self.store) {
             Ok(path) => path,
@@ -642,6 +672,52 @@ impl RunTimeline {
             }
         };
         stop_point();
+        // The renames back, journaled, after every refusal and before the
+        // first exchange: each verified again by descriptor (its folder and
+        // its `.git` still the ones kept). One that fails now refuses the
+        // whole rewind, nothing written.
+        #[cfg(test)]
+        BEFORE_RENAMES.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
+        let mut renamed_back: Vec<(String, String)> = Vec::new();
+        for renamed in &renames {
+            if !self.put_back_renamed(renamed) {
+                for (now, name) in renamed_back.iter().rev() {
+                    let _ = root.move_entry(name, now, self.identity_of_folder(name));
+                }
+                journal::finish(&self.store, &path, &id);
+                let mut refused = git_moved_refusal(
+                    &[LeftOut {
+                        path: renamed.now.clone(),
+                        why: LeftOutWhy::GitMoved,
+                    }],
+                    |path| self.store.moved_from(path),
+                )
+                .unwrap_or_else(|| AppError::new("code_timeline_git_moved", "moved"));
+                refused.details = Some(serde_json::json!({ "moved": [renamed.now.clone()] }));
+                return Err(refused);
+            }
+            renamed_back.push((renamed.now.clone(), renamed.name.clone()));
+        }
+        // What came back whole is the rewind's own: its step records it.
+        let mut back_written: BTreeMap<String, Option<TreeEntry>> = BTreeMap::new();
+        for (_, name) in &renamed_back {
+            let under: Vec<String> = self
+                .store
+                .diff(&state.last_tree, &target.tree)?
+                .into_keys()
+                .filter(|path| path.starts_with(&format!("{name}/")))
+                .collect();
+            back_written.extend(
+                self.store
+                    .entries(&target.tree, &under)?
+                    .into_iter()
+                    .map(|(path, entry)| (path, Some(entry))),
+            );
+        }
         let mut writing = Writing {
             root: &root,
             wanted: &wanted,
@@ -654,7 +730,8 @@ impl RunTimeline {
             wrote_any: false,
         };
         self.apply(&mut writing, &mut report);
-        let written = std::mem::take(&mut writing.written);
+        let mut written = std::mem::take(&mut writing.written);
+        written.extend(back_written);
         let wrote_any = writing.wrote_any;
         match self.record_rewind(&mut state, to, &written, &mut report) {
             Ok(()) => journal::finish(&self.store, &path, &id),
@@ -670,67 +747,88 @@ impl RunTimeline {
                 state.rewind_pending = Some(Pending { to, id, path });
             }
         }
-        report.renamed_back = renamed_back;
-        // What the person's nested repositories lost since the step, given
-        // back; the `.git` folders the run made after it, taken away.
-        self.put_back_nested(&state, to, &mut report);
-        self.take_back_run_gits(&state, to, &mut report);
+        report.renamed_back = renamed_back.into_iter().map(|(now, _)| now).collect();
+        // The `.git` folders the run made after the step, in a call's window,
+        // taken away; the person's nested repositories whose `.git` is
+        // missing, said (never made again).
+        self.take_back_run_gits(&state, to, include_uncertain, &mut report);
+        self.say_missing_gits(&mut report);
         // What the rewind wrote is not the person's: the watcher's reports
         // of it are dropped.
         self.lock_attributor().forget_seen();
         Ok(report)
     }
 
-    /// Moves each nested repository of the person's that the agent renamed
-    /// back to its name, whole, when the name is free; returns the places it
-    /// moved them from.
-    fn put_back_renamed(&self, state: &State) -> Vec<String> {
-        let Ok(root) = self.store.fenced_root() else {
+    /// The renames back a rewind can make: each repository of the person's
+    /// the agent renamed, whose folder and `.git` are still the ones kept,
+    /// and whose name is free.
+    fn plan_renames(&self, state: &State) -> Vec<super::shadow::git::Renamed> {
+        let Ok(root) = crate::code::confined::ReadRoot::open(self.store.folder()) else {
             return Vec::new();
         };
-        let mut moved = Vec::new();
-        for renamed in &state.renamed {
-            if root
-                .move_entry(&renamed.now, &renamed.name, renamed.folder)
-                .is_ok()
-            {
-                moved.push(renamed.now.clone());
-            }
-        }
-        moved
+        state
+            .renamed
+            .iter()
+            .filter(|renamed| {
+                root.identity(&renamed.now) == Some(renamed.folder)
+                    && root.identity(&format!("{}/.git", renamed.now)) == Some(renamed.git)
+                    && matches!(
+                        root.kind(&renamed.name),
+                        Ok(crate::code::confined::Kind::Missing)
+                    )
+            })
+            .cloned()
+            .collect()
     }
 
-    /// Puts back, for each nested repository of the person's, what it had
-    /// at step `to` and is missing now (never over what stands, never its
-    /// `.git`).
-    fn put_back_nested(&self, state: &State, to: u32, report: &mut RewindReport) {
-        let known = self.store.git_known();
-        let mut names: BTreeSet<String> = known.nested.keys().cloned().collect();
-        names.extend(state.nested_pinned.keys().cloned());
-        for name in names {
-            let Some(tree) = self.store.nested_tree_at(&self.run_id, &name, to) else {
-                continue;
-            };
-            if tree == super::shadow::EMPTY_TREE_ID {
-                continue;
-            }
-            match self.store.put_back_nested(&name, &tree) {
-                Ok((files, git_missing)) => {
-                    report.nested_put_back.extend(files);
-                    if git_missing {
-                        report.nested_git_missing.push(name);
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(code = %error.code, "timeline: a nested repository was not given back");
-                }
+    /// Moves one repository back to its name, verified again by descriptor
+    /// just before: its `.git` still the one kept, then its folder (checked
+    /// by `move_entry` itself), never over anything.
+    /// Whether it went back (the refusal that follows says why not).
+    fn put_back_renamed(&self, renamed: &super::shadow::git::Renamed) -> bool {
+        let Ok(root) = self.store.fenced_root() else {
+            return false;
+        };
+        root.identity(&format!("{}/.git", renamed.now)) == Some(renamed.git)
+            && root
+                .move_entry(&renamed.now, &renamed.name, renamed.folder)
+                .is_ok()
+    }
+
+    fn identity_of_folder(&self, name: &str) -> (u64, u64) {
+        crate::code::confined::ReadRoot::open(self.store.folder())
+            .ok()
+            .and_then(|root| root.identity(name))
+            .unwrap_or_default()
+    }
+
+    /// Names, after a rewind, each nested repository of the person's whose
+    /// folder stands and whose `.git` is missing: never made again.
+    fn say_missing_gits(&self, report: &mut RewindReport) {
+        let Ok(root) = crate::code::confined::ReadRoot::open(self.store.folder()) else {
+            return;
+        };
+        for name in self.store.git_known().nested.keys() {
+            if matches!(root.kind(name), Ok(crate::code::confined::Kind::Folder))
+                && matches!(
+                    root.kind(&format!("{name}/.git")),
+                    Ok(crate::code::confined::Kind::Missing)
+                )
+            {
+                report.nested_git_missing.push(name.clone());
             }
         }
     }
 
     /// Takes away each `.git` the run made after step `to` (proved, see
     /// `shadow::nested`), compared file by file with its archive.
-    fn take_back_run_gits(&self, state: &State, to: u32, report: &mut RewindReport) {
+    fn take_back_run_gits(
+        &self,
+        state: &State,
+        to: u32,
+        include_uncertain: bool,
+        report: &mut RewindReport,
+    ) {
         for (path, identity) in &state.run_gits.made {
             if state
                 .run_gits
@@ -739,6 +837,19 @@ impl RunTimeline {
                 .is_none_or(|first| *first <= to)
             {
                 continue;
+            }
+            // Appeared between two calls: the person's hand, kept like any
+            // of their changes; a background process's, kept unless asked.
+            match state.run_gits.window.get(path).map(String::as_str) {
+                Some("hand") => {
+                    report.kept_by_hand.push(path.clone());
+                    continue;
+                }
+                Some("background") if !include_uncertain => {
+                    report.kept_uncertain.push(path.clone());
+                    continue;
+                }
+                _ => {}
             }
             let Some(archive) = state.run_gits.archive.get(path) else {
                 report.git_left.push(path.clone());
@@ -773,7 +884,10 @@ impl RunTimeline {
 /// or a nested repository's that predates the run or was confirmed) is away
 /// from its place, or while the folder's repository is not verified: where,
 /// and what to do. One the run made (`GitMovedNew`) never refuses it.
-fn git_moved_refusal(left_out: &[LeftOut]) -> Option<AppError> {
+fn git_moved_refusal(
+    left_out: &[LeftOut],
+    moved_from: impl Fn(&str) -> Option<String>,
+) -> Option<AppError> {
     if left_out
         .iter()
         .any(|left| left.why == LeftOutWhy::GitUnverified)
@@ -795,11 +909,22 @@ fn git_moved_refusal(left_out: &[LeftOut]) -> Option<AppError> {
     if moved.is_empty() {
         return None;
     }
+    // Where each kept repository went: the place it was kept at, and where
+    // it stands now. Confirming adopts what is at the place, not this.
+    let places: Vec<String> = moved
+        .iter()
+        .map(|now| match moved_from(now) {
+            Some(from) if from != *now => {
+                crate::tr!("{from} is now at {now}", from = from, now = now)
+            }
+            _ => (*now).to_string(),
+        })
+        .collect();
     let mut refused = AppError::new(
         "code_timeline_git_moved",
         crate::tr!(
-            "A git folder of this folder was moved or replaced ({paths}), so nothing was put back. Put it back where it was and rewind again. Confirm the repository as it stands now (subrosa-code timeline confirm-git) only once you have checked that each .git there is yours.",
-            paths = moved.join(", ")
+            "A git folder of this folder was moved or replaced ({paths}), so nothing was put back. Put it back where it was and rewind again. Confirming the repository as it stands (subrosa-code timeline confirm-git) adopts the .git now at each name, not the one moved away: check first that each one is yours.",
+            paths = places.join(", ")
         ),
     );
     refused.details = Some(serde_json::json!({ "moved": moved, "action": "confirm_git" }));

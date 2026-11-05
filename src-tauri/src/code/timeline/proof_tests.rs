@@ -233,15 +233,18 @@ fn a_nested_git_moved_into_a_new_folder_is_never_adopted() {
     assert!(known.nested.contains_key("vendor/lib"), "{known:?}");
     assert!(!known.nested.contains_key("newdir"), "{known:?}");
     let names = tree_names(&store, &run);
+    // The repository's files are the folder's files (32nd pass): none of
+    // them is the call's.
+    let last = run.steps().last().cloned().unwrap();
     assert!(
-        names.iter().all(|n| !n.starts_with("vendor/lib")),
-        "{names:?}"
+        last.files.iter().all(|n| !n.starts_with("vendor/lib")),
+        "{last:?}"
     );
     // The agent's own file beside it is the call's, as any other.
     assert!(names.contains(&"newdir/agent.rs".to_string()), "{names:?}");
     let refused = run.rewind(n0, true).map(|_| ()).unwrap_err();
     assert_eq!(refused.code, "code_timeline_git_moved");
-    assert!(refused.message.contains("checked"), "{}", refused.message);
+    assert!(refused.message.contains("check"), "{}", refused.message);
     assert_eq!(
         std::fs::read(root.join("vendor/lib/x.rs")).unwrap(),
         b"the person's\n"

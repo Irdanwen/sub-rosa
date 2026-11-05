@@ -49,6 +49,10 @@ pub(crate) struct Journal {
     pub before: String,
     pub after: String,
     pub entries: Vec<Entry>,
+    /// The repositories of the person's moved back to their name whole
+    /// (where they were, their name), before the first exchange.
+    #[serde(default)]
+    pub renamed: Vec<(String, String)>,
 }
 
 /// A stopped rewind, settled, whose writes the next snapshot records as a

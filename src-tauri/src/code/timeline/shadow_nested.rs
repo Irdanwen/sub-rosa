@@ -1,34 +1,25 @@
-//! The git folders around the person's work that a rewind must give back
-//! or take away (ADR-0124, addendum "what a rewind can give back of a
-//! repository").
+//! The `.git` entries a rewind must take away, and only those (ADR-0124,
+//! addenda "what a rewind can give back of a repository" and "one folder of
+//! files, and a `.git` proved by its birth").
 //!
-//! - **A `.git` the run made, proved.** A `.git` entry is the run's only
-//!   when an earlier snapshot of the SAME run read its folder (or the
-//!   nearest folder above it that existed then) in full, and found none:
-//!   an observed absence (`RunGits`). Anything else is a repository of the
-//!   person's, opaque and fenced. A proved `.git` is archived in the store
-//!   (`archive_git`, its own tree, pinned), and a rewind to a step before
-//!   it appeared takes it away file by file, each compared with its archive
-//!   (`take_back_git`). Writes go under a `.git` only when it is proved.
-//! - **A nested repository of the person's has its own record.** Its working
-//!   tree (never its `.git`) is recorded at every snapshot in an index and
-//!   a tree of its own (`archive_nested`), with the store's objects, by the
-//!   same walk: never part of the folder's steps, so the repository stays
-//!   opaque to them. A rewind puts back what is MISSING of it at the step,
-//!   never over what stands (its history is the person's, not the
-//!   timeline's), and never makes a `.git` again: it says so.
+//! A `.git` entry is the run's only when it is new AS AN ENTRY: its
+//! identity (device and inode) was never met by the run's snapshots,
+//! anywhere (the folders the walk skips included), and it was born after
+//! the last snapshot started (a move keeps a birth time; a system without
+//! one proves nothing). Anything else is a repository of the person's: its
+//! `.git` opaque, fenced, followed by identity. A proved `.git` is archived
+//! in the store (`archive_git`, its own tree, pinned), and a rewind to a
+//! step before it appeared takes it away file by file, each compared with
+//! its archive (`take_back_git`), when it appeared in a call's window.
+//!
+//! A nested repository's working tree is no business of this module: it is
+//! a folder of files like any other (`Store::snapshot_inner`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::frozen::{LeftOut, LeftOutWhy};
 use super::{failed, Store, TreeEntry};
 use crate::code::confined::{Kind, New, Old, Read, ReadRoot, Verdict};
 use crate::domain::types::AppError;
-
-/// How many nested repositories have their working tree recorded at most
-/// at each snapshot (each costs a few git commands). Past it, the others
-/// are named (`NestedNotKept`) and the step is uncertain.
-pub const NESTED_KEPT_CAP: usize = 16;
 
 /// The most entries, and bytes, a `.git` the run made is archived with.
 /// Past it, it is not archived: named, and a rewind cannot take it away.
@@ -38,40 +29,29 @@ const GIT_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 /// What a run knows of the `.git` entries it made (kept with the run).
 #[derive(Clone, Debug, Default)]
 pub struct RunGits {
-    /// The folders the last snapshot read in full, and those it saw without
-    /// reading them (unreadable, skipped, past the length, opaque).
-    listed: BTreeSet<String>,
-    unlisted: BTreeSet<String>,
-    /// The `.git` entries (any spelling, any identity) it met.
-    gits: BTreeSet<String>,
-    seen: bool,
+    /// Every `.git` entry this run's snapshots met, by its identity,
+    /// anywhere (in the folders the walk skips too, looked up by name).
+    seen: BTreeSet<(u64, u64)>,
+    /// When the last snapshot of the run started.
+    last: Option<std::time::SystemTime>,
     /// Each `.git` entry proved the run's, by its path: its identity.
     pub made: BTreeMap<String, (u64, u64)>,
 }
 
 impl RunGits {
-    /// Whether the `.git` entry `entry` was absent before, as observed: the
-    /// last snapshot met no entry there, and the nearest folder at or above
-    /// it that it met was read in full.
-    fn proves_absent(&self, entry: &str) -> bool {
-        if !self.seen || self.gits.contains(entry) {
-            return false;
-        }
-        let mut at = entry.rsplit_once('/').map_or("", |(parent, _)| parent);
-        loop {
-            if self.listed.contains(at) {
-                return true;
-            }
-            if self.unlisted.contains(at) || at.is_empty() {
-                return false;
-            }
-            at = at.rsplit_once('/').map_or("", |(parent, _)| parent);
-        }
+    /// Whether a `.git` entry is new, as an ENTRY: its identity was never
+    /// met by the run, and it was born after the last snapshot started (a
+    /// move keeps a birth time; a system that gives none proves nothing).
+    fn proves_new(&self, identity: (u64, u64), born: Option<std::time::SystemTime>) -> bool {
+        !self.seen.contains(&identity)
+            && matches!((self.last, born), (Some(last), Some(born)) if born > last)
     }
 }
 
-fn key_of(name: &str) -> String {
-    super::sha_hex(name.as_bytes())[..16].to_string()
+/// When the entry at `path` was born (`st_birthtime`), when the system
+/// says.
+fn born(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::symlink_metadata(path).ok()?.created().ok()
 }
 
 impl Store {
@@ -125,65 +105,66 @@ impl Store {
         let root = ReadRoot::open(&self.folder).ok();
         for folder in folders {
             let entry = format!("{folder}/.git");
-            if run.made.contains_key(&entry) || !run.proves_absent(&entry) {
+            if run.made.contains_key(&entry) {
                 continue;
             }
-            if let Some(identity) = root.as_ref().and_then(|root| root.identity(&entry)) {
-                if !known.contains(&identity) {
-                    run.made.insert(entry, identity);
-                }
+            let Some(identity) = root.as_ref().and_then(|root| root.identity(&entry)) else {
+                continue;
+            };
+            if !known.contains(&identity)
+                && run.proves_new(identity, born(&self.folder.join(&entry)))
+            {
+                run.made.insert(entry, identity);
             }
         }
     }
 
-    /// After the walk: each new `.git` entry whose absence the last
-    /// snapshot observed is the run's; then what this walk read is the proof
-    /// for the next one.
+    /// After the walk: each `.git` entry new as an entry (`RunGits::
+    /// proves_new`) is the run's; then every `.git` entry met, in the
+    /// folders the walk skipped too, is seen, and this snapshot's start is
+    /// the time the next one compares births with.
     pub(super) fn prove_run_made(
         &self,
         survey: &crate::code::confined::Survey,
         known: &[(u64, u64)],
+        started: std::time::SystemTime,
     ) {
         let Some(mut run) = self.lock_run() else {
             return;
         };
         let root = ReadRoot::open(&self.folder).ok();
+        let identity_at = |name: &str| root.as_ref().and_then(|root| root.identity(name));
         for entry in &survey.git_entries {
             if run.made.contains_key(entry) {
                 continue;
             }
-            if !run.proves_absent(entry) {
-                continue;
-            }
-            let Some(identity) = root.as_ref().and_then(|root| root.identity(entry)) else {
+            let Some(identity) = identity_at(entry) else {
                 continue;
             };
-            if !known.contains(&identity) {
+            if !known.contains(&identity)
+                && run.proves_new(identity, born(&self.folder.join(entry)))
+            {
                 run.made.insert(entry.clone(), identity);
             }
         }
-        if survey.cut {
-            run.seen = false;
-            return;
-        }
-        // A folder that held a `.git` entry proves no absence under it.
-        run.gits = survey
+        let mut met: Vec<(u64, u64)> = survey
             .git_entries
             .iter()
-            .chain(survey.own_git.iter().map(|(name, _)| name))
-            .cloned()
+            .filter_map(|entry| identity_at(entry))
             .collect();
-        run.listed = survey.listed.iter().cloned().collect();
-        run.unlisted = survey
-            .unopenable
-            .iter()
-            .chain(&survey.skipped)
-            .chain(&survey.too_long)
-            .chain(&survey.aside)
-            .chain(survey.own_git.iter().map(|(name, _)| name))
-            .cloned()
-            .collect();
-        run.seen = true;
+        met.extend(survey.own_git.iter().map(|(_, identity)| *identity));
+        // The folders the walk does not go into: their `.git`, by name.
+        met.extend(
+            survey
+                .skipped
+                .iter()
+                .chain(&survey.too_long)
+                .filter_map(|folder| identity_at(&format!("{folder}/.git"))),
+        );
+        run.seen.extend(met);
+        if !survey.cut {
+            run.last = Some(started);
+        }
     }
 
     /// The `.git` the run made at `path`, archived: every file and link,
@@ -356,211 +337,5 @@ impl Store {
         }
         let gone = root.remove_empty_folder(path).unwrap_or(false);
         Ok(whole && gone)
-    }
-
-    /// The working tree of the nested repository at `name` (never its
-    /// `.git`, never what the fence holds), recorded in an index and a tree
-    /// of its own: the store's objects, the same walk and the same add as a
-    /// snapshot, paths as the folder names them. `None` when it cannot be
-    /// read whole (cut, unreadable): the step says so.
-    pub(crate) fn archive_nested(
-        &self,
-        name: &str,
-        folder_identity: Option<(u64, u64)>,
-        deadline: std::time::Instant,
-    ) -> Option<String> {
-        let root = ReadRoot::open(&self.folder).ok()?;
-        // Its folder, through descriptors, and the one the store knows.
-        if folder_identity.is_some() && root.identity(name) != folder_identity {
-            return None;
-        }
-        let inside = root.folder(name).ok()??;
-        let survey = inside.survey_with(
-            |sub| {
-                let leaf = sub.rsplit('/').next().unwrap_or(sub);
-                super::REBUILT_DIRS.contains(&leaf)
-            },
-            |_, _| false,
-            &self.git_marks(),
-            super::checked::SURVEY_CAP,
-            deadline,
-        );
-        if survey.cut || !survey.unopenable.is_empty() {
-            return None;
-        }
-        let index = self.dir.join("nested-index").join(key_of(name));
-        std::fs::create_dir_all(index.parent()?).ok()?;
-        let own = self.with_index(index);
-        let mut paths: BTreeSet<String> = survey
-            .files
-            .iter()
-            .map(|file| crate::code::confined::nfc(&format!("{name}/{file}")))
-            .filter(|path| {
-                std::fs::symlink_metadata(self.folder.join(path))
-                    .is_ok_and(|meta| meta.len() <= super::MAX_UNTRACKED_BYTES)
-            })
-            .collect();
-        paths.extend(own.indexed().ok()?);
-        let limit = deadline.saturating_duration_since(std::time::Instant::now());
-        own.add_listed(paths.into_iter().collect(), limit).ok()?;
-        let tree = own.git(&["write-tree"]).ok()?;
-        Some(String::from_utf8_lossy(&tree).trim().to_string())
-    }
-
-    /// The working trees of the person's nested repositories now (see
-    /// `archive_nested`), at most [`NESTED_KEPT_CAP`]; one whose folder is
-    /// gone is the empty tree, and named `GitGone` (its identity kept until
-    /// the person confirms). What could not be recorded is named.
-    pub(super) fn nested_kept(
-        &self,
-        nested: &BTreeSet<String>,
-        deadline: std::time::Instant,
-    ) -> (BTreeMap<String, String>, Vec<LeftOut>) {
-        let known = self.git_known();
-        let made = self.run_made_entries();
-        let root = ReadRoot::open(&self.folder).ok();
-        let mut kept = BTreeMap::new();
-        let mut named = Vec::new();
-        for (index, (name, own)) in known
-            .nested
-            .iter()
-            .filter(|(_, own)| own.holds_rewind(self.prior.as_ref(), &made))
-            .enumerate()
-        {
-            let here = root
-                .as_ref()
-                .is_some_and(|root| matches!(root.kind(name), Ok(Kind::Folder)));
-            if !here {
-                if !nested.contains(name) {
-                    kept.insert(name.clone(), super::walked::EMPTY_TREE.to_string());
-                }
-                continue;
-            }
-            if index >= NESTED_KEPT_CAP {
-                named.push(LeftOut {
-                    path: name.clone(),
-                    why: LeftOutWhy::NestedNotKept,
-                });
-                continue;
-            }
-            match self.archive_nested(name, own.folder, deadline) {
-                Some(tree) => {
-                    kept.insert(name.clone(), tree);
-                }
-                None => named.push(LeftOut {
-                    path: name.clone(),
-                    why: LeftOutWhy::NestedNotKept,
-                }),
-            }
-        }
-        (kept, named)
-    }
-
-    /// The tree the nested repository `name` had at step `to` of `run`:
-    /// the last one recorded at or before it.
-    pub(crate) fn nested_tree_at(&self, run: &str, name: &str, to: u32) -> Option<String> {
-        let prefix = format!("{}nested/{run}/{}/", super::REF_ROOT, key_of(name));
-        let refs = self
-            .git(&["for-each-ref", "--format=%(refname) %(objectname)", &prefix])
-            .ok()?;
-        String::from_utf8_lossy(&refs)
-            .lines()
-            .filter_map(|line| {
-                let (reference, tree) = line.split_once(' ')?;
-                let n: u32 = reference.strip_prefix(&prefix)?.parse().ok()?;
-                (n <= to).then(|| (n, tree.to_string()))
-            })
-            .max_by_key(|(n, _)| *n)
-            .map(|(_, tree)| tree)
-    }
-
-    /// Pins the nested repository `name`'s tree for step `n` of `run`.
-    pub(crate) fn pin_nested(&self, run: &str, name: &str, n: u32, tree: &str) {
-        if let Err(error) = self.pin(&format!("nested/{run}/{}/{n}", key_of(name)), tree) {
-            tracing::warn!(code = %error.code, "timeline: a nested repository's tree was not pinned");
-        }
-    }
-
-    /// Puts back, from `tree` (the nested repository `name` at the step),
-    /// every file that is MISSING now, never over anything that stands, and
-    /// never into its `.git` (the fence holds it). Returns the files put
-    /// back, and whether its `.git` is missing (never made again).
-    pub(crate) fn put_back_nested(
-        &self,
-        name: &str,
-        tree: &str,
-    ) -> Result<(Vec<String>, bool), AppError> {
-        let known = self.git_known();
-        let own = known.nested.get(name).copied();
-        // The fence without this repository's folder (its files are being
-        // put back), its `.git` still held.
-        let root = self
-            .fenced_root_without(own.and_then(|own| own.folder))
-            .map_err(failed)?;
-        let listed = self.git(&["ls-tree", "-r", "-z", tree])?;
-        let mut wanted: Vec<(String, TreeEntry)> = Vec::new();
-        for line in super::split_nul(&listed) {
-            let Some((meta, path)) = line.split_once('\t') else {
-                continue;
-            };
-            let mut meta = meta.split(' ');
-            if let (Some(mode), Some(_), Some(sha)) = (meta.next(), meta.next(), meta.next()) {
-                if path.starts_with(&format!("{name}/")) && !path.contains("/.git/") {
-                    wanted.push((
-                        path.to_string(),
-                        TreeEntry {
-                            mode: mode.to_string(),
-                            sha: sha.to_string(),
-                        },
-                    ));
-                }
-            }
-        }
-        let missing: Vec<(String, TreeEntry)> = wanted
-            .into_iter()
-            .filter(|(path, _)| matches!(root.kind(path), Ok(Kind::Missing)))
-            .collect();
-        let shas: Vec<String> = missing.iter().map(|(_, entry)| entry.sha.clone()).collect();
-        let blobs = self.blobs(&shas)?;
-        let mut done = Vec::new();
-        for (path, entry) in missing {
-            let Some(bytes) = blobs.get(&entry.sha) else {
-                continue;
-            };
-            let new = if entry.mode == "120000" {
-                New::Link(bytes)
-            } else {
-                New::File {
-                    bytes,
-                    mode: crate::code::confined::Mode::Executable(entry.mode == "100755"),
-                }
-            };
-            let side =
-                crate::code::confined::temporary_for(path.rsplit('/').next().unwrap_or(&path));
-            // Only where nothing stands: anything else goes back.
-            let replaced = root.replace(&path, &side, &new, 256 * 1024 * 1024, |old| {
-                if matches!(old, Old::Missing) {
-                    Verdict::Keep
-                } else {
-                    Verdict::Undo
-                }
-            });
-            if let Ok(replaced) = replaced {
-                if let Some(aside) = replaced.aside {
-                    let _ = aside.settle(256 * 1024 * 1024, |old| {
-                        if matches!(old, Old::Missing) {
-                            Verdict::Keep
-                        } else {
-                            Verdict::Undo
-                        }
-                    });
-                }
-                if replaced.stands {
-                    done.push(path);
-                }
-            }
-        }
-        let git_missing = matches!(root.kind(&format!("{name}/.git")), Ok(Kind::Missing));
-        Ok((done, git_missing))
     }
 }

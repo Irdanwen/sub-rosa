@@ -111,6 +111,8 @@ pub struct Renamed {
     pub now: String,
     pub name: String,
     pub folder: (u64, u64),
+    /// Its `.git`, as kept: verified again just before the move back.
+    pub git: (u64, u64),
 }
 
 /// The git folders a store knows for its folder (`git-identities`).
@@ -396,7 +398,42 @@ impl Store {
     /// The identities the walk leaves out and names (`Survey::own_git`).
     pub(super) fn git_marks(&self) -> Vec<(u64, u64)> {
         let made = self.run_made_entries();
-        self.lock_git().marks(self.prior.as_ref(), &made)
+        let known = self.lock_git().clone();
+        let mut marks = known.marks(self.prior.as_ref(), &made);
+        // A nested repository's folder at its own name is a folder of files
+        // like any other (gone into, written): only one met under another
+        // name is held whole (a rename, put back by a rewind).
+        if let Ok(root) = crate::code::confined::ReadRoot::open(&self.folder) {
+            let in_place: Vec<(u64, u64)> = known
+                .nested
+                .iter()
+                .filter_map(|(name, own)| {
+                    own.folder
+                        .filter(|folder| root.identity(name) == Some(*folder))
+                })
+                .collect();
+            marks.retain(|mark| !in_place.contains(mark));
+        }
+        marks
+    }
+
+    /// Where the git folder met at `path` belongs: the place of the
+    /// person's `.git`, or of the nested repository whose `.git` (or whose
+    /// folder) it is. `None` for one no one kept.
+    pub(crate) fn moved_from(&self, path: &str) -> Option<String> {
+        let identity = crate::code::confined::ReadRoot::open(&self.folder)
+            .ok()?
+            .identity(path)?;
+        let known = self.lock_git();
+        if known.top.is_some_and(|top| top.marks().contains(&identity)) {
+            return Some(".git".to_string());
+        }
+        if let Some((owner, _)) = known.owner_of_folder(&identity) {
+            return Some(owner);
+        }
+        known
+            .owner_of(&identity)
+            .map(|(owner, _)| format!("{owner}/.git"))
     }
 
     /// Whether the nested repository at `folder` holds this run's rewind:
@@ -617,6 +654,7 @@ impl Store {
                             now: path.clone(),
                             name: owner,
                             folder: *identity,
+                            git: found.entry,
                         });
                     }
                 }

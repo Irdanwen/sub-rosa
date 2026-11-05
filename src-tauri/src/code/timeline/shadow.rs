@@ -275,9 +275,6 @@ pub(crate) mod print;
 
 #[path = "shadow_nested.rs"]
 pub(crate) mod nested;
-
-/// The empty tree's id.
-pub(crate) const EMPTY_TREE_ID: &str = walked::EMPTY_TREE;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
 pub use walked::Kept;
 #[cfg(test)]
@@ -394,13 +391,6 @@ fn write_list(path: &Path, names: &BTreeSet<String>) -> Result<(), AppError> {
         bytes.push(0);
     }
     std::fs::write(path, bytes).map_err(failed)
-}
-
-/// Whether `name` is one of `repositories` or inside one.
-fn is_inside_any(name: &str, repositories: &BTreeSet<String>) -> bool {
-    repositories
-        .iter()
-        .any(|repo| name == repo || name.starts_with(&format!("{repo}/")))
 }
 
 /// A path written as a gitignore pattern that matches it and nothing else,
@@ -752,13 +742,6 @@ impl Store {
                 text.push('\n');
             }
         }
-        // The nested repositories: never gone into, never recorded.
-        for name in self.nested_on_file() {
-            if let Some(pattern) = exclude_pattern(&name, true) {
-                text.push_str(&pattern);
-                text.push('\n');
-            }
-        }
         let info = self.git_dir.join("info");
         std::fs::create_dir_all(&info).map_err(failed)?;
         std::fs::write(info.join("exclude"), text).map_err(failed)
@@ -789,6 +772,8 @@ impl Store {
     }
 
     fn snapshot_inner(&self, frozen: Option<&frozen::Frozen>) -> Result<frozen::Taken, AppError> {
+        // When it started: a `.git` born after it is new to the next one.
+        let started = std::time::SystemTime::now();
         // The first snapshot hashes every file of the folder (the store
         // starts from no index): it has its own, longer limit, and saying
         // so when it is reached rather than blaming a FIFO.
@@ -814,7 +799,6 @@ impl Store {
                     left_out: Vec::new(),
                     unnested: Vec::new(),
                     git_print: None,
-                    nested_kept: BTreeMap::new(),
                     renamed: Vec::new(),
                 });
             }
@@ -839,19 +823,14 @@ impl Store {
                 tracing::debug!(code = %error.code, "timeline: the store was not seeded");
             }
         }
-        // A repository nested in the folder is opaque: its entries leave
-        // this index and nothing in it is recorded. The repositories nested
-        // at the last snapshot: one whose `.git` is gone since has its files
-        // recorded from now on, late.
-        let nested_before = self.nested_on_file();
+        // A repository nested in the folder is ONE FOLDER OF FILES like any
+        // other (32nd pass): its files are recorded, attributed and rewound
+        // like the rest; only its `.git` is opaque (never gone into, fenced,
+        // known by its identity). `nested` is the list of the person's
+        // repositories (their `.git` printed, followed and fenced).
         let mut nested = self.find_nested()?;
-        // Opaque: the nested repositories of the person (known when the run
-        // opened, or confirmed). One the run made is not: its content is
-        // recorded and undone like the rest (`Store::holds_nested`).
         self.prove_found(&nested, &self.git_marks());
         nested.retain(|folder| self.holds_nested(folder));
-        // A nested repository the store knows stays opaque while its `.git`
-        // is away: its files are never the call's (`git_checked` names it).
         nested.extend(
             self.known_nested_folders(frozen.and_then(|frozen| frozen.prior_nested.as_ref())),
         );
@@ -879,7 +858,7 @@ impl Store {
         // leaves out only the temporaries a journal lists.
         let kept_aside = super::journal::settle(self);
         let sides = super::journal::sides(self);
-        let survey = self.survey(&nested, frozen, &rebuilt_tracked, &sides, deadline);
+        let survey = self.survey(&BTreeSet::new(), frozen, &rebuilt_tracked, &sides, deadline);
         if survey.cut {
             return Err(AppError::new(
                 "code_timeline_walk_cut",
@@ -889,7 +868,7 @@ impl Store {
         // A `.git` this walk found where the last snapshot of the run saw
         // its folder whole without one is the run's (`nested::RunGits`);
         // the rest is the person's.
-        self.prove_run_made(&survey, &self.git_marks());
+        self.prove_run_made(&survey, &self.git_marks(), started);
         let walked = self.add_walked(&survey, &indexed, &nested, frozen, limit)?;
         nested.extend(walked.nested);
         let mut left_out = walked.left_out;
@@ -959,22 +938,13 @@ impl Store {
             frozen.and_then(|frozen| frozen.prior_nested.as_ref()),
         );
         left_out.extend(moved);
-        // The working trees of the person's nested repositories, recorded
-        // apart (for a run only): a rewind gives back what goes missing.
-        let nested_kept = if self.run.is_some() {
-            let (kept, named) = self.nested_kept(&nested, deadline);
-            left_out.extend(named);
-            kept
-        } else {
-            BTreeMap::new()
-        };
-        let unnested = nested_before.difference(&nested).cloned().collect();
         Ok(frozen::Taken {
             tree,
             left_out,
-            unnested,
+            // Nothing in a nested repository was ever left out: nothing is
+            // recorded late when one stops being one.
+            unnested: Vec::new(),
             git_print: Some(self.git_print(&nested, deadline)),
-            nested_kept,
             renamed,
         })
     }
@@ -1153,18 +1123,16 @@ impl Store {
         Ok(nested)
     }
 
-    /// Takes out of the index every gitlink (adding it to `nested`) and
-    /// every entry inside a nested repository.
+    /// Takes out of the index every gitlink (adding it to `nested`): the
+    /// files of a nested repository are recorded one by one, as files (git
+    /// takes a path under a folder holding a `.git` as a plain blob when it
+    /// is given the path, never the folder).
     fn drop_nested(&self, nested: &mut BTreeSet<String>) -> Result<(), AppError> {
         let staged = self.staged()?;
+        let mut input = Vec::new();
         for (mode, name) in &staged {
             if mode == "160000" {
                 nested.insert(name.clone());
-            }
-        }
-        let mut input = Vec::new();
-        for (_, name) in &staged {
-            if is_inside_any(name, nested) {
                 input.extend_from_slice(name.as_bytes());
                 input.push(0);
             }
@@ -1404,17 +1372,15 @@ impl Store {
     pub fn restore(&self, tree: &str, names: &[String]) -> Result<Restored, AppError> {
         let entries = self.entries(tree, names)?;
         let root = self.fenced_root().map_err(failed)?;
-        let nested: BTreeSet<String> = self.nested().into_iter().collect();
         let mut done = Restored::default();
         for name in names {
             if relative_name(Path::new(name)).as_deref() != Some(name.as_str()) {
                 done.refused.push(name.clone());
                 continue;
             }
-            // Inside a nested repository: opaque, never restored into,
-            // whether it was one at the last snapshot or has become one
-            // since (a `.git` on the way).
-            if is_inside_any(name, &nested) || self.git_on_the_way(&root, name) {
+            // Under a `.git` that is neither a repository known nor one the
+            // run made (refused by default).
+            if self.git_on_the_way(&root, name) {
                 done.refused.push(name.clone());
                 continue;
             }
@@ -1445,6 +1411,18 @@ impl Store {
     /// `.git` proved the run's (`nested::RunGits`), by its identity. An
     /// identity that cannot be read is refused too.
     pub(crate) fn git_on_the_way(&self, root: &crate::code::confined::Root, name: &str) -> bool {
+        // Read without the fence (a `.git` it holds is looked at, never
+        // gone into or written).
+        let _ = root;
+        let Ok(reader) = crate::code::confined::ReadRoot::open(&self.folder) else {
+            return true;
+        };
+        let known: Vec<(u64, u64)> = self
+            .git_known()
+            .nested
+            .values()
+            .map(|own| own.entry)
+            .collect();
         let parts: Vec<&str> = name.split('/').collect();
         let mut prefix = String::new();
         for part in &parts[..parts.len().saturating_sub(1)] {
@@ -1453,10 +1431,16 @@ impl Store {
             }
             prefix.push_str(part);
             let git = format!("{prefix}/.git");
-            match root.kind(&git) {
+            match reader.kind(&git) {
                 Ok(crate::code::confined::Kind::Missing) => {}
                 Ok(_) => {
-                    if !self.is_run_made_git(&git, root.identity(&git)) {
+                    // A repository of the person's known by its `.git`: its
+                    // working tree is written like any folder (never its
+                    // `.git`, which the fence holds); one the run made too.
+                    let identity = reader.identity(&git);
+                    let allowed = identity.is_some_and(|identity| known.contains(&identity))
+                        || self.is_run_made_git(&git, identity);
+                    if !allowed {
                         return true;
                     }
                 }
@@ -1472,9 +1456,8 @@ impl Store {
         name: &str,
         nested: &BTreeSet<String>,
     ) -> bool {
-        relative_name(Path::new(name)).as_deref() == Some(name)
-            && !is_inside_any(name, nested)
-            && !self.git_on_the_way(root, name)
+        let _ = nested;
+        relative_name(Path::new(name)).as_deref() == Some(name) && !self.git_on_the_way(root, name)
     }
 
     fn write_entry(

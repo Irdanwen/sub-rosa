@@ -185,7 +185,14 @@ fn value_of(found: &Found) -> String {
 /// included), and the listings that reach them, are read first, never cut
 /// by the rest. Past it, the git folder being read has its `hooks/` named
 /// as changed at every snapshot.
-pub const EXEC_CAP: usize = 1_000;
+pub const EXEC_CAP: usize = 4_000;
+
+/// How many entries each git folder's executed part is read with, at most
+/// (its own budget, R2): one folder full of hooks never hides another's. The
+/// person's git folders are read first, the worktrees and submodules after.
+/// Past it, that folder's `hooks/` is named as unread; past [`EXEC_CAP`],
+/// every git folder left is.
+pub const EXEC_PER_FOLDER: usize = 400;
 
 /// The entries directly in a folder: name, kind, what `lstat` says.
 type Listing = Vec<(String, Kind, String)>;
@@ -198,12 +205,17 @@ struct Printer {
     deadline: std::time::Instant,
     /// The git folder being read when the pass stopped.
     cut: Option<String>,
-    /// Reading what git executes (its own budget, no cut).
+    /// Reading what git executes (its own budgets, no cut).
     executing: bool,
     exec_budget: usize,
-    /// Past [`EXEC_CAP`]: what git executes was not all read.
+    /// What is left of the git folder being read, and its label.
+    folder_left: usize,
+    current: String,
+    /// Past the budget of the git folder being read.
     exec_over: bool,
-    /// Every git folder met while reading what git executes, for the rest.
+    /// The git folders still to read (the person's first), and every git
+    /// folder read, for the rest.
+    queue: std::collections::VecDeque<(String, ReadRoot, usize)>,
     met: Vec<(String, ReadRoot, Listing)>,
 }
 
@@ -213,17 +225,18 @@ impl Printer {
     /// What git executes counts in its own budget, and is never cut.
     fn spend(&mut self, label: &str) -> bool {
         if self.executing {
-            if self.exec_budget == 0 {
+            if self.exec_budget == 0 || self.folder_left == 0 {
                 if !self.exec_over {
                     self.exec_over = true;
                     self.print.insert(
-                        format!("{label}/hooks/"),
+                        format!("{}/hooks/", self.current),
                         format!("unread:{}", uuid::Uuid::new_v4().simple()),
                     );
                 }
                 return false;
             }
             self.exec_budget -= 1;
+            self.folder_left -= 1;
             return true;
         }
         if self.cut.is_some() {
@@ -297,6 +310,9 @@ impl Printer {
     /// submodule and worktree under it: read within [`EXEC_CAP`]. Each git
     /// folder met is kept for the rest (`met`).
     fn executed(&mut self, root: ReadRoot, label: &str, depth: usize) {
+        self.current = label.to_string();
+        self.folder_left = EXEC_PER_FOLDER;
+        self.exec_over = false;
         let Some(here) = self.listing(&root, label) else {
             return;
         };
@@ -325,35 +341,48 @@ impl Printer {
                         }
                     }
                 }
+                // Reaching the submodules and worktrees counts in the whole
+                // budget only: they are git folders of their own, each read
+                // later with its own budget (or named unread).
                 "modules" if is_folder && depth < DEPTH_CAP => {
+                    let left = std::mem::replace(&mut self.folder_left, usize::MAX);
                     if let Some(inside) = self.open(&root, name, label) {
                         self.modules(&inside, &at, label, depth + 1);
                     }
+                    self.folder_left = left;
                 }
                 "worktrees" if is_folder && depth < DEPTH_CAP => {
-                    let Some(inside) = self.open(&root, name, label) else {
-                        continue;
-                    };
-                    let Some(trees) = self.listing(&inside, label) else {
-                        break;
-                    };
-                    for (tree, kind, value) in trees {
-                        if kind != Kind::Folder || self.exec_over {
-                            continue;
-                        }
-                        let tree_label = format!("{at}/{tree}");
-                        let Some(one) = self.open(&inside, &tree, &tree_label) else {
-                            continue;
-                        };
-                        self.print
-                            .insert(tree_label.clone(), format!("{EXEC_ROOT}{value}"));
-                        self.executed(one, &tree_label, depth + 1);
-                    }
+                    let left = std::mem::replace(&mut self.folder_left, usize::MAX);
+                    self.worktrees(&root, name, &at, label, depth);
+                    self.folder_left = left;
                 }
                 _ => {}
             }
         }
         self.met.push((label.to_string(), root, here));
+    }
+
+    /// `worktrees/`: each folder in it is a git folder, queued.
+    fn worktrees(&mut self, root: &ReadRoot, name: &str, at: &str, label: &str, depth: usize) {
+        let Some(inside) = self.open(root, name, label) else {
+            return;
+        };
+        let Some(trees) = self.listing(&inside, label) else {
+            return;
+        };
+        for (tree, kind, value) in trees {
+            if kind != Kind::Folder || self.exec_over {
+                continue;
+            }
+            let tree_label = format!("{at}/{tree}");
+            let Some(one) = self.open(&inside, &tree, &tree_label) else {
+                continue;
+            };
+            self.print
+                .insert(tree_label.clone(), format!("{EXEC_ROOT}{value}"));
+            // Read after the person's git folders.
+            self.queue.push_back((tree_label, one, depth + 1));
+        }
     }
 
     /// `modules/`: a folder holding `HEAD` is a submodule's git folder; any
@@ -374,7 +403,7 @@ impl Printer {
             if matches!(inside.kind("HEAD"), Ok(Kind::File)) {
                 self.print
                     .insert(module.clone(), format!("{EXEC_ROOT}{value}"));
-                self.executed(inside, &module, depth);
+                self.queue.push_back((module, inside, depth));
             } else if depth < DEPTH_CAP {
                 self.modules(&inside, &module, label, depth + 1);
             }
@@ -512,7 +541,10 @@ impl Store {
             cut: None,
             executing: true,
             exec_budget: EXEC_CAP,
+            folder_left: EXEC_PER_FOLDER,
+            current: String::new(),
             exec_over: false,
+            queue: std::collections::VecDeque::new(),
             met: Vec::new(),
         };
         // First, what git executes, of every git folder git resolves for the
@@ -524,13 +556,26 @@ impl Store {
                 Err(_) => format!("{EXEC_ROOT}missing"),
             };
             printer.print.insert(label.clone(), own);
-            if !meta.is_ok_and(|meta| meta.is_dir()) || printer.exec_over {
+            if !meta.is_ok_and(|meta| meta.is_dir()) {
                 continue;
             }
             match ReadRoot::open(&path) {
-                Ok(root) => printer.executed(root, &label, 0),
+                Ok(root) => printer.queue.push_back((label, root, 0)),
                 Err(_) => printer.unread(&label),
             }
+        }
+        // The person's git folders first (in the order above), then the
+        // worktrees and submodules they lead to; past the whole budget, every
+        // git folder left is named unread.
+        while let Some((label, root, depth)) = printer.queue.pop_front() {
+            if printer.exec_budget == 0 {
+                printer.print.insert(
+                    format!("{label}/hooks/"),
+                    format!("unread:{}", uuid::Uuid::new_v4().simple()),
+                );
+                continue;
+            }
+            printer.executed(root, &label, depth);
         }
         // Then the rest, within the common budget and the deadline.
         printer.executing = false;
