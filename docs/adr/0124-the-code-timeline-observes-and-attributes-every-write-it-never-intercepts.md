@@ -2736,3 +2736,61 @@ app's memory.
   calls whose ctime is later than that (the kernel sets the ctime; the
   agent cannot set it back) was not that process's: it is the person's
   again, by hand.
+
+## Addendum 2026-11-06: a removal by descriptor, and a record that outlives the session
+
+The audit of the addendum "what the report names, the person's gesture
+undoes" rated it 8.5/10. Gate P1 held within one session, not across a
+taking up of the run, and `discard-git` could report "whole" while 1,492
+files of the `.git` stood elsewhere.
+
+- **What each step's snapshot hid is kept with the run (K1b).** The folders
+  a snapshot could not read or left out are kept per step with the run's
+  record (`KeptMissed::step_hidden`, from `hidden_from`), not only in the
+  session's memory. The run is let go after ten minutes of quiet and taken
+  up again at the next message, and an agent can wait for that (`sleep
+  900; chmod 755 hid`). A rewind taken up again still knows whether a
+  hidden folder stood at the step.
+  - The record is written with the run's other records, at its first
+    snapshot after the start. A run let go before any call keeps none.
+  - When the record is missing all the same (a run an earlier version
+    began, or one let go before any call), a file seen late is not kept as
+    seen late. It is uncertain:
+    kept by default, undone with the uncertain changes, and named
+    (`lateUnproven`).
+- **`discard-git` removes by descriptor, and says the truth (G2).**
+  - The `.git` first leaves its name whole: it is moved, by descriptor and
+    never over anything, to a quarantine name beside it (`.subrosa-discard-
+    <id>`), only while it is still the one checked.
+  - It is archived from there (its blobs in one `git fast-import`, not one
+    process per file), then emptied through one descriptor held on it
+    (`Root::empty_held`): every folder in it is opened from its parent's
+    descriptor, never by a path from the root again.
+  - Each file is held open, read, compared with its archive, checked to
+    still be the entry at its name, and unlinked. It counts as removed only
+    when the held inode has no link left (`st_nlink == 0`).
+  - A file no longer at its name, or still linked under another, is "gone
+    elsewhere": named (`elsewhere`), never counted as removed.
+  - The `.git` itself goes last, by its parent, only while its name still
+    leads to it. Nothing above it is ever touched. Renamed meanwhile, it
+    is named `elsewhere` (`""`), and the report is not "whole".
+  - The earlier way around ("gone" judged by what stands at the name) is
+    removed: it hid a removal that was not whole.
+  - A folder's link count is not used: on APFS a removed folder still
+    reports two links. A folder counts as removed when its `rmdir`, by its
+    parent and after its identity was checked, succeeds.
+  - Cost: 1,500 files in 0.55 s (39 s before).
+- **A removal never takes away a folder the step has (the climb).** A
+  removal set aside and settled took away every parent folder it emptied,
+  up to the top (`Aside::settle`). For `discard-git` that took away the
+  `.git`'s own parent. For the rewind, a folder the target step has could
+  be emptied by a removal, taken away, then made again by a write: another
+  folder, its mode and identity lost. Now a removal takes away at most
+  the folders, from the deepest, that the target step does not have
+  (`Aside::climb_at_most`), and the rewind computes that bound for each
+  removal. An empty folder the person had at the step is still not known
+  to the store (it records files only), and can still go: the limit,
+  stated.
+- **The R1 card says it plainly.** The note and the review card say that a
+  `git checkout` of the person's during the call is undone too by default,
+  and that `--keep-moved-repos` keeps it.

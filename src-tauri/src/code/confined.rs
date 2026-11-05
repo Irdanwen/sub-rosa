@@ -284,10 +284,15 @@ fn random_suffix() -> String {
 #[cfg(unix)]
 pub use unix::{Root, Staged, Stager};
 
+#[path = "confined/discard.rs"]
+mod discard;
 #[path = "confined/read.rs"]
 mod read;
 #[path = "confined/replace.rs"]
 mod replace;
+pub use discard::Emptied;
+#[cfg(all(test, unix))]
+pub(crate) use discard::DURING_EMPTY;
 pub use read::ReadRoot;
 pub use replace::{Aside, New, Old, Replaced, Verdict};
 #[cfg(all(test, unix))]
@@ -316,7 +321,7 @@ mod unix {
     }
 
     /// `openat(dir, name, O_DIRECTORY | O_NOFOLLOW)`.
-    fn open_dir_at(dir: &OwnedFd, name: &CStr) -> std::io::Result<OwnedFd> {
+    pub(super) fn open_dir_at(dir: &OwnedFd, name: &CStr) -> std::io::Result<OwnedFd> {
         // SAFETY: openat on a descriptor we own and a NUL-terminated name;
         // the returned descriptor, when valid, is owned by the OwnedFd.
         let fd = unsafe {
@@ -906,7 +911,7 @@ mod unix {
     /// The names directly inside the folder `dir` holds open, as bytes,
     /// with the kind `readdir` gives (`DT_*`; `DT_UNKNOWN` when the file
     /// system does not say), so a walk need not stat each one.
-    fn entries_of(dir: &OwnedFd) -> std::io::Result<Vec<(Vec<u8>, u8, u64)>> {
+    pub(super) fn entries_of(dir: &OwnedFd) -> std::io::Result<Vec<(Vec<u8>, u8, u64)>> {
         let fd = dir.try_clone()?;
         let raw = std::os::fd::IntoRawFd::into_raw_fd(fd);
         // SAFETY: fdopendir takes over a descriptor we duplicated; the

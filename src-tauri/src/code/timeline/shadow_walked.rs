@@ -553,6 +553,29 @@ impl Store {
         Ok(sha)
     }
 
+    /// Writes each of `blobs` into the store in one `git fast-import` (one
+    /// process, however many), and returns their ids in order (computed
+    /// here, the way git does).
+    pub(crate) fn keep_blobs(&self, blobs: &[Vec<u8>]) -> Result<Vec<String>, AppError> {
+        if blobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = Vec::new();
+        for bytes in blobs {
+            input.extend_from_slice(format!("blob\ndata {}\n", bytes.len()).as_bytes());
+            input.extend_from_slice(bytes);
+            input.push(b'\n');
+        }
+        input.extend_from_slice(b"done\n");
+        let mut command = self.shadow();
+        command.args(["fast-import", "--quiet", "--done"]);
+        stdout_of(run_within(&mut command, Some(&input), self.limit)?)?;
+        Ok(blobs
+            .iter()
+            .map(|bytes| super::super::journal::blob_sha(bytes))
+            .collect())
+    }
+
     /// `tree` with each name of `changes` set to its entry, or removed: one
     /// index of its own, read, edited in one `update-index`, written.
     pub(crate) fn tree_with_entries(

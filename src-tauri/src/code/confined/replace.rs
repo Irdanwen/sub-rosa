@@ -555,6 +555,7 @@ mod unix_replace {
                 ours: ours.clone(),
                 removal: removing,
                 chain,
+                climb: usize::MAX,
             };
             if removing {
                 match rename_at(&parent, &last, &side) {
@@ -691,9 +692,20 @@ mod unix_replace {
         removal: bool,
         /// The folders on the way (a removal empties them).
         chain: Vec<(OwnedFd, std::ffi::CString)>,
+        /// How many of them, from the deepest, a removal may take away
+        /// once they are empty (`climb_at_most`).
+        climb: usize,
     }
 
     impl Aside {
+        /// Takes away at most `levels` of the folders a removal empties,
+        /// from the deepest: never one the caller says must stand (a folder
+        /// the step a rewind goes back to has).
+        #[must_use]
+        pub fn climb_at_most(mut self, levels: usize) -> Self {
+            self.climb = self.climb.min(levels);
+            self
+        }
         /// Reads the entry again: unchanged, it goes (and the folders a
         /// removal emptied). Changed since it was set aside, a write reached
         /// it late: `judge` sees it (and keeps it), and it is put back in
@@ -715,7 +727,7 @@ mod unix_replace {
                     if self.removal && !put_back {
                         let parent = self.parent;
                         drop(parent);
-                        for (holder, child) in self.chain.iter().rev() {
+                        for (holder, child) in self.chain.iter().rev().take(self.climb) {
                             if unlink_at(holder, child, true).is_err() {
                                 break;
                             }
@@ -852,6 +864,11 @@ mod portable_replace {
     }
 
     impl Aside {
+        /// No folder is taken away here: nothing to bound.
+        #[must_use]
+        pub fn climb_at_most(self, _levels: usize) -> Self {
+            self
+        }
         /// Reads the quarantined entry again: unchanged, it goes; changed, a
         /// write reached it late: `judge` sees it, and it goes back to its
         /// name if the name is free (else it stays under its temporary

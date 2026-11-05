@@ -125,6 +125,10 @@ struct Writing<'a> {
     sides: &'a BTreeMap<String, String>,
     blobs: &'a HashMap<String, Vec<u8>>,
     nested: &'a BTreeSet<String>,
+    /// The folders the target step has: a removal that empties one never
+    /// takes it away (it would come back another folder, its mode and
+    /// identity lost).
+    standing: &'a BTreeSet<String>,
     /// What the rewind wrote, for its own step.
     written: BTreeMap<String, Option<TreeEntry>>,
     wrote_any: bool,
@@ -235,7 +239,12 @@ impl RunTimeline {
             report.kept_in_store.push(name.to_string());
             report.kept_ids.insert(name.to_string(), id);
         }
-        Ok(replaced.aside)
+        // A removal takes away the folders it empties, from the deepest,
+        // up to the first one the target step has.
+        let climb = ancestors(name)
+            .take_while(|folder| !writing.standing.contains(*folder))
+            .count();
+        Ok(replaced.aside.map(|aside| aside.climb_at_most(climb)))
     }
 
     /// Every entry set aside is read again before it goes: a late write
@@ -551,7 +560,16 @@ impl RunTimeline {
         let changes = self.store.diff(&target.tree, &state.last_tree)?;
         // What the target step's snapshot could not record (this session's
         // record; `None` when the run was taken up again since).
-        let step_left_out = self.lock_view().step_left_out.get(&to).cloned();
+        // What the target step's snapshot hid: this session's record, or
+        // the one kept with the run (K1b); `None` when the run began under
+        // an earlier version that kept none.
+        let step_hidden: Option<Vec<String>> = match self.lock_view().step_left_out.get(&to) {
+            Some(left_out) => Some(super::hidden_folders(left_out)),
+            None => state
+                .hidden_from
+                .is_some_and(|from| to >= from)
+                .then(|| state.step_hidden.get(&to).cloned().unwrap_or_default()),
+        };
         // What the snapshot named and could not record, whatever the reason
         // (a folder it could not read, a file over the size threshold, a
         // folder left out whole): the rewind did not see it, so leaves it.
@@ -609,9 +627,22 @@ impl RunTimeline {
             // after it, then hid, is the run's, undone like the rest (K1).
             if *kind == super::shadow::ChangeKind::Added {
                 if let Some(folder) = state.late.get(name) {
-                    if self.stood_at(&target, folder, &step_left_out)? {
-                        report.kept_late.push(name.clone());
-                        continue;
+                    match self.stood_at(&target, folder, step_hidden.as_deref())? {
+                        Some(true) => {
+                            report.kept_late.push(name.clone());
+                            continue;
+                        }
+                        Some(false) => {}
+                        // Not known (a record an earlier version did not
+                        // keep): never kept as seen late. Uncertain, named,
+                        // and undone with the uncertain changes.
+                        None => {
+                            report.late_unproven.push(name.clone());
+                            if !include_uncertain {
+                                report.kept_uncertain.push(name.clone());
+                                continue;
+                            }
+                        }
                     }
                 }
             }
@@ -772,6 +803,21 @@ impl RunTimeline {
             }
         };
         stop_point();
+        // The folders the target step has, on the way to each removal.
+        let on_the_way: Vec<String> = wanted
+            .iter()
+            .filter(|(_, entry)| entry.is_none())
+            .flat_map(|(name, _)| ancestors(name).map(str::to_string).collect::<Vec<_>>())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let standing: BTreeSet<String> = self
+            .store
+            .entries(&target.tree, &on_the_way)?
+            .into_iter()
+            .filter(|(_, entry)| entry.mode == "040000")
+            .map(|(name, _)| name)
+            .collect();
         let mut writing = Writing {
             root: &root,
             wanted: &wanted,
@@ -780,6 +826,7 @@ impl RunTimeline {
             sides: &sides,
             blobs: &blobs,
             nested: &nested,
+            standing: &standing,
             written: BTreeMap::new(),
             wrote_any: false,
         };
@@ -803,7 +850,7 @@ impl RunTimeline {
         report.renamed_back = renamed_back;
         if !report.moved_repos.is_empty() {
             report.moved_repos_note = Some(crate::tr!(
-                "The repository {repositories} changed branch or commit during a call: its files were put back as before that call. If that was you, run your git command again.",
+                "The repository {repositories} changed branch or commit during a call: its files were put back as before that call, even when that was your own git checkout. If it was yours, run your git command again, or rewind with --keep-moved-repos to keep them.",
                 repositories = report.moved_repos.join(", ")
             ));
         }
@@ -910,26 +957,25 @@ impl RunTimeline {
     /// Whether `folder` stood at the step `target`: in its tree, or under
     /// what its snapshot left out. Unknown (a run taken up again, its record
     /// of that snapshot gone): taken as standing, the side that keeps.
+    /// `None` when not known: the target step's hidden folders were never
+    /// kept (a run an earlier version began).
     fn stood_at(
         &self,
         target: &Step,
         folder: &str,
-        left_out: &Option<std::sync::Arc<Vec<LeftOut>>>,
-    ) -> Result<bool, AppError> {
+        hidden: Option<&[String]>,
+    ) -> Result<Option<bool>, AppError> {
         if folder == "." {
-            return Ok(true);
+            return Ok(Some(true));
         }
         if !self
             .store
             .entries(&target.tree, &[folder.to_string()])?
             .is_empty()
         {
-            return Ok(true);
+            return Ok(Some(true));
         }
-        Ok(match left_out {
-            Some(left) => left.iter().any(|left| super::is_under(folder, &left.path)),
-            None => true,
-        })
+        Ok(hidden.map(|hidden| hidden.iter().any(|path| super::is_under(folder, path))))
     }
 
     /// The renames back a rewind can make: each repository of the person's
@@ -1071,6 +1117,16 @@ impl RunTimeline {
         ));
         report.foreign_git = foreign;
     }
+}
+
+/// The folders on the way to `name`, the deepest first.
+fn ancestors(name: &str) -> impl Iterator<Item = &str> {
+    let mut at = name.len();
+    std::iter::from_fn(move || {
+        let slash = name[..at].rfind('/')?;
+        at = slash;
+        Some(&name[..slash])
+    })
 }
 
 /// Why a rewind is refused while a git folder that holds it (the person's,

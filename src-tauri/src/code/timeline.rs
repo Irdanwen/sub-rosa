@@ -284,6 +284,13 @@ struct State {
     /// For each call's step, the nested repositories of the person's whose
     /// `HEAD`, index or refs moved while it was open (R1).
     repo_moved: BTreeMap<u32, Vec<String>>,
+    /// For each step, the folders its snapshot could not read or left out
+    /// (K1b): kept with the run, so a rewind taken up again still knows
+    /// whether a folder stood at the step. An empty list is not kept.
+    step_hidden: BTreeMap<u32, Vec<String>>,
+    /// The first step `step_hidden` is kept for (a run an earlier version
+    /// began has none before it): before it, nothing is known.
+    hidden_from: Option<u32>,
     /// The state of each nested repository of the person's (`HEAD`, index,
     /// refs) at the last snapshot (`Store::repo_states`).
     repo_states: BTreeMap<String, String>,
@@ -380,6 +387,20 @@ struct KeptMissed {
     /// The repositories that moved during each step (`State::repo_moved`).
     #[serde(default)]
     repo_moved: BTreeMap<u32, Vec<String>>,
+    /// The folders each step's snapshot hid (`State::step_hidden`).
+    #[serde(default)]
+    step_hidden: BTreeMap<u32, Vec<String>>,
+    #[serde(default)]
+    hidden_from: Option<u32>,
+}
+
+/// The folders a snapshot could not read or left out (`step_hidden`).
+fn hidden_folders(left_out: &[LeftOut]) -> Vec<String> {
+    left_out
+        .iter()
+        .filter(|left| left.why.unrecorded() || left.why == LeftOutWhy::Whole)
+        .map(|left| left.path.clone())
+        .collect()
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -502,7 +523,13 @@ impl RunTimeline {
             state.left_out = Arc::clone(&left_out);
             let mut view = timeline.lock_view();
             view.left_out = Arc::clone(&left_out);
-            view.step_left_out.insert(0, left_out);
+            view.step_left_out.insert(0, Arc::clone(&left_out));
+            drop(view);
+            state.hidden_from = Some(0);
+            let hidden = hidden_folders(&left_out);
+            if !hidden.is_empty() {
+                state.step_hidden.insert(0, hidden);
+            }
         }
         timeline.lock_view().pending.push(step);
         {
@@ -541,6 +568,10 @@ impl RunTimeline {
             late: BTreeMap::new(),
             git_origins: BTreeMap::new(),
             repo_moved: BTreeMap::new(),
+            step_hidden: BTreeMap::new(),
+            // A run read back with no record of its own: kept from its next
+            // step (a record found below says otherwise).
+            hidden_from: Some(last.n + 1),
             repo_states: BTreeMap::new(),
             repo_windows: BTreeMap::new(),
             large: BTreeMap::new(),
@@ -563,6 +594,8 @@ impl RunTimeline {
             state.late = kept.late_under;
             state.git_origins = kept.git_origins;
             state.repo_moved = kept.repo_moved;
+            state.step_hidden = kept.step_hidden;
+            state.hidden_from = kept.hidden_from.or(state.hidden_from);
             state.large = kept.large;
             view.repeats = kept.repeats;
         }
@@ -756,6 +789,7 @@ impl RunTimeline {
             && state.late.is_empty()
             && state.git_origins.is_empty()
             && state.repo_moved.is_empty()
+            && state.step_hidden.is_empty()
             && state.large.is_empty()
         {
             Vec::new()
@@ -769,6 +803,8 @@ impl RunTimeline {
                 late_under: state.late.clone(),
                 git_origins: state.git_origins.clone(),
                 repo_moved: state.repo_moved.clone(),
+                step_hidden: state.step_hidden.clone(),
+                hidden_from: state.hidden_from,
                 large: state.large.clone(),
             })
             .unwrap_or_default()
@@ -1009,7 +1045,12 @@ impl RunTimeline {
             view.step_left_out
                 .insert(step.n, Arc::clone(&state.left_out));
         }
-        if had_reasons {
+        let hidden = hidden_folders(&state.left_out);
+        let hid = !hidden.is_empty();
+        if hid {
+            state.step_hidden.insert(step.n, hidden);
+        }
+        if had_reasons || hid {
             self.keep_missed(state);
         }
         state.last_empty = None;
@@ -1937,3 +1978,6 @@ mod boundary_tests;
 
 #[cfg(test)]
 mod gesture_tests;
+
+#[cfg(test)]
+mod descriptor_tests;

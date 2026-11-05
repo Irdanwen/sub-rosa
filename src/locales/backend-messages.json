@@ -431,7 +431,7 @@
   "The provider failed.",
   "The rate-limits response is missing balances.",
   "The reply stopped before it was finished. Try again.",
-  "The repository {repositories} changed branch or commit during a call: its files were put back as before that call. If that was you, run your git command again.",
+  "The repository {repositories} changed branch or commit during a call: its files were put back as before that call, even when that was your own git checkout. If it was yours, run your git command again, or rewind with --keep-moved-repos to keep them.",
   "The retouch details are too large to keep with the job.",
   "The rewind put back files in {repositories} that differ from what was committed there: each repository now differs from its commit (git status shows it).",
   "The routines database looks healthy now; nothing was reset.",

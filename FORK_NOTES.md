@@ -3496,6 +3496,31 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-cinquième passe (2026-11-06, audit 34)
+
+Règle : la porte P1 tient à travers une reprise du run, et un geste de
+suppression dit la vérité.
+
+- **K1b** : `State::step_hidden` (étape → dossiers illisibles ou laissés de
+  côté) et `hidden_from`, gardés dans `KeptMissed`. `stood_at` rend
+  `Option<bool>` : sans relevé (ancienne version), le fichier va dans
+  `late_unproven`, gardé par défaut et défait avec les incertains.
+- **G2** : `confined/discard.rs` (`Root::empty_held`,
+  `Root::remove_held_file`, `Emptied`). `Store::discard_git` déplace le
+  `.git` en quarantaine (`.subrosa-discard-<id>`, `move_entry`), l'archive
+  (`keep_blobs` : un seul `git fast-import`), puis le vide par
+  descripteur. `Discarded` gagne `kept`, `elsewhere`, `left_at`.
+  `take_away_git` et le contournement sont supprimés. Crochets de test :
+  `AFTER_QUARANTINE`, `DURING_EMPTY`.
+- **Remontée** : `Aside::climb` et `climb_at_most` (replace.rs). Le rewind
+  borne chaque suppression aux dossiers absents de l'étape visée
+  (`Writing::standing`, `ancestors`).
+- **R1** : la note et la carte disent qu'un `git checkout` de la personne
+  est défait aussi, et que `--keep-moved-repos` le garde.
+- Mesure : `discard-git` de 1 500 fichiers en 0,55 s (39 s avant).
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`.
+
 ### Trente-quatrième passe (2026-11-05, audit 33)
 
 Règle : ce que le rapport nomme, le geste de la personne le défait.

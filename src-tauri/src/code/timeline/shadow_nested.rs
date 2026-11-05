@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use super::{failed, Store, TreeEntry};
-use crate::code::confined::{Kind, New, Old, Read, ReadRoot, Verdict};
+use crate::code::confined::{Kind, Old, Read, ReadRoot};
 use crate::domain::types::AppError;
 
 /// The most entries, and bytes, a `.git` is archived with before it is
@@ -20,14 +20,33 @@ const GIT_ARCHIVE_ENTRIES: usize = 4_000;
 const GIT_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// What `discard-git` did: where the `.git` is archived, and whether it is
-/// gone whole (`false`: something in it changed while it was being taken
-/// away, and stays, named).
+/// gone whole. When it is not, the report says what stays, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discarded {
     pub path: String,
     /// The store's pin that holds the archive (`runs/<run>/discarded-git/…`).
     pub archive: String,
     pub whole: bool,
+    /// Kept: changed since it was archived, or unreadable (paths inside it).
+    pub kept: Vec<String>,
+    /// Gone elsewhere while it was removed: moved, or still linked under
+    /// another name (paths inside it; `""` for the `.git` itself).
+    pub elsewhere: Vec<String>,
+    /// Where what stays of it stands (its quarantine name), when anything
+    /// does.
+    pub left_at: Option<String>,
+}
+
+/// A test's hook, given the quarantine name.
+#[cfg(test)]
+type QuarantineHook = Option<Box<dyn Fn(&str)>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once the `.git` is in quarantine, with its quarantine name
+    /// (tests only).
+    pub(crate) static AFTER_QUARANTINE: std::cell::RefCell<QuarantineHook> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether `path` names a `.git` entry inside the folder: plain names, the
@@ -106,12 +125,43 @@ impl Store {
             refused.details = Some(serde_json::json!({ "action": "confirm_unknown_origin" }));
             return Err(refused);
         }
-        let archive = match reader.kind(path) {
-            Ok(Kind::Folder) => self.archive_git(path),
-            Ok(Kind::File) => self.archive_git_file(path),
+        // Out of the way first, whole: moved by descriptor, never over
+        // anything, to a quarantine name beside it (only while it IS the
+        // one checked). Archived and emptied from there.
+        let kind = reader.kind(path).map_err(failed)?;
+        let quarantine = match path.rsplit_once('/') {
+            Some((parent, _)) => {
+                format!(
+                    "{parent}/.subrosa-discard-{}",
+                    uuid::Uuid::new_v4().simple()
+                )
+            }
+            None => format!(".subrosa-discard-{}", uuid::Uuid::new_v4().simple()),
+        };
+        let root = self.fenced_root().map_err(failed)?;
+        root.move_entry(path, &quarantine, identity).map_err(|_| {
+            AppError::new(
+                "code_timeline_not_a_git",
+                crate::tr!(
+                    "{path} is no .git folder of this folder: nothing was removed.",
+                    path = path
+                ),
+            )
+        })?;
+        #[cfg(test)]
+        AFTER_QUARANTINE.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook(&quarantine);
+            }
+        });
+        let archive = match kind {
+            Kind::Folder => self.archive_git(&quarantine),
+            Kind::File => self.archive_git_file(&quarantine),
             _ => None,
         };
         let Some(archive) = archive else {
+            // Back at its name, as it was.
+            let _ = root.move_entry(&quarantine, path, identity);
             return Err(AppError::new(
                 "code_timeline_git_not_archived",
                 crate::tr!("{path} could not be archived (too large, or unreadable), so it was not removed. Remove it yourself if it is not yours.", path = path),
@@ -122,12 +172,45 @@ impl Store {
             uuid::Uuid::new_v4().simple()
         );
         self.pin(&pin, &archive)?;
-        let whole = self.take_away_git(path, identity, &archive)?;
+        let expected = self.archived_shas(&archive)?;
+        let same = |rel: &str, old: &Old| {
+            let bytes = match old {
+                Old::File(bytes) | Old::Executable(bytes) => bytes,
+                Old::Link(target) => target,
+                _ => return false,
+            };
+            expected.get(rel) == Some(&super::super::journal::blob_sha(bytes))
+        };
+        let emptied = match kind {
+            Kind::Folder => root.empty_held(&quarantine, identity, &mut |rel, old| same(rel, old)),
+            _ => root.remove_held_file(&quarantine, identity, &mut |old| same(".git", old)),
+        }
+        .map_err(failed)?;
+        let whole = emptied.whole();
+        let stands = matches!(
+            ReadRoot::open(&self.folder).map(|reader| reader.kind(&quarantine)),
+            Ok(Ok(Kind::Folder | Kind::File))
+        );
         Ok(Discarded {
             path: path.to_string(),
             archive: pin,
             whole,
+            kept: emptied.kept,
+            elsewhere: emptied.elsewhere,
+            left_at: stands.then_some(quarantine),
         })
+    }
+
+    /// Each path of an archive (a tree of the store) with its blob id.
+    fn archived_shas(&self, archive: &str) -> Result<BTreeMap<String, String>, AppError> {
+        let listed = self.git(&["ls-tree", "-r", "-z", archive])?;
+        Ok(super::split_nul(&listed)
+            .filter_map(|line| {
+                let (meta, name) = line.split_once('\t')?;
+                let sha = meta.split(' ').nth(2)?;
+                Some((name.to_string(), sha.to_string()))
+            })
+            .collect())
     }
 
     /// A `.git` that is a file (`gitdir: …`), archived as the one entry
@@ -170,7 +253,7 @@ impl Store {
             return None;
         }
         let mut total = 0u64;
-        let mut entries: BTreeMap<String, Option<TreeEntry>> = BTreeMap::new();
+        let mut read: Vec<(String, Vec<u8>, &str)> = Vec::new();
         for (name, kind) in found {
             let (bytes, mode) = match kind {
                 Kind::File => {
@@ -190,123 +273,25 @@ impl Store {
             if total > GIT_ARCHIVE_BYTES {
                 return None;
             }
-            let sha = self.keep_blob(&bytes).ok()?;
-            entries.insert(
-                name,
-                Some(TreeEntry {
-                    mode: mode.to_string(),
-                    sha,
-                }),
-            );
+            read.push((name, bytes, mode));
         }
+        // Every blob in one process.
+        let blobs: Vec<Vec<u8>> = read.iter().map(|(_, bytes, _)| bytes.clone()).collect();
+        let shas = self.keep_blobs(&blobs).ok()?;
+        let entries: BTreeMap<String, Option<TreeEntry>> = read
+            .into_iter()
+            .zip(shas)
+            .map(|((name, _, mode), sha)| {
+                (
+                    name,
+                    Some(TreeEntry {
+                        mode: mode.to_string(),
+                        sha,
+                    }),
+                )
+            })
+            .collect();
         self.tree_with_many(super::walked::EMPTY_TREE, &entries)
             .ok()
-    }
-
-    /// Takes away the `.git` at `path`, archived as `archive`: each file
-    /// whose content is still the archived one goes (compared at the moment
-    /// of removal, one exchange each); anything else stays, and the `.git`
-    /// is then said left (`false`). Never a `.git` whose identity is not
-    /// the one archived.
-    pub(super) fn take_away_git(
-        &self,
-        path: &str,
-        identity: (u64, u64),
-        archive: &str,
-    ) -> Result<bool, AppError> {
-        let root = self.fenced_root().map_err(failed)?;
-        if root.identity(path) != Some(identity) {
-            return Ok(false);
-        }
-        // A `.git` file (`gitdir: …`) is its archive's one entry.
-        let is_file = matches!(root.kind(path), Ok(Kind::File));
-        let listed = self.git(&["ls-tree", "-r", "-z", archive])?;
-        let mut files: Vec<(String, TreeEntry)> = Vec::new();
-        for line in super::split_nul(&listed) {
-            let Some((meta, name)) = line.split_once('\t') else {
-                continue;
-            };
-            let mut meta = meta.split(' ');
-            if let (Some(mode), Some(_), Some(sha)) = (meta.next(), meta.next(), meta.next()) {
-                files.push((
-                    name.to_string(),
-                    TreeEntry {
-                        mode: mode.to_string(),
-                        sha: sha.to_string(),
-                    },
-                ));
-            }
-        }
-        files.sort_by_key(|(name, _)| std::cmp::Reverse(name.matches('/').count()));
-        let mut whole = true;
-        for (name, entry) in files {
-            let at = if is_file {
-                path.to_string()
-            } else {
-                format!("{path}/{name}")
-            };
-            let side =
-                crate::code::confined::temporary_for(name.rsplit('/').next().unwrap_or(&name));
-            let mut kept = true;
-            let removed = root.replace(&at, &side, &New::Missing, 256 * 1024 * 1024, |old| {
-                let same = match old {
-                    Old::Missing => true,
-                    Old::File(bytes) | Old::Executable(bytes) => {
-                        super::super::journal::blob_sha(bytes) == entry.sha
-                    }
-                    Old::Link(target) => super::super::journal::blob_sha(target) == entry.sha,
-                    _ => false,
-                };
-                kept = !same;
-                if same {
-                    Verdict::Keep
-                } else {
-                    Verdict::Undo
-                }
-            });
-            match removed {
-                Ok(replaced) => {
-                    if let Some(aside) = replaced.aside {
-                        let late = aside.settle(256 * 1024 * 1024, |old| match old {
-                            Old::Missing => Verdict::Keep,
-                            _ => Verdict::Undo,
-                        });
-                        if matches!(late, Ok(true)) {
-                            whole = false;
-                        }
-                    }
-                    if kept {
-                        whole = false;
-                    }
-                }
-                Err(_) => whole = false,
-            }
-        }
-        if is_file {
-            return Ok(whole);
-        }
-        // The folders it leaves empty, the deepest first.
-        let reader = ReadRoot::open(&self.folder).map_err(failed)?;
-        let mut folders: Vec<String> = Vec::new();
-        if let Some(git) = reader.folder(path).ok().flatten() {
-            let _ = git.visit(|entry| {
-                if entry.kind == Kind::Folder {
-                    folders.push(entry.name.clone());
-                }
-                crate::code::confined::Visit::Descend
-            });
-        }
-        folders.sort_by_key(|name| std::cmp::Reverse(name.matches('/').count()));
-        for folder in folders {
-            let _ = root.remove_empty_folder(&format!("{path}/{folder}"));
-        }
-        let removed = root.remove_empty_folder(path).unwrap_or(false);
-        // Gone, by this removal or already: nothing of it stands.
-        let gone = removed
-            || matches!(
-                ReadRoot::open(&self.folder).map(|reader| reader.kind(path)),
-                Ok(Ok(Kind::Missing))
-            );
-        Ok(whole && gone)
     }
 }

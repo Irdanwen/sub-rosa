@@ -476,6 +476,9 @@ pub(super) async fn discard_git(args: &TimelineArgs, data_dir: &Path) -> Result<
             "discarded": discarded.path,
             "archive": discarded.archive,
             "whole": discarded.whole,
+            "kept": discarded.kept,
+            "elsewhere": discarded.elsewhere,
+            "leftAt": discarded.left_at,
         }),
     );
     let _ = out.write_all(b"\n");

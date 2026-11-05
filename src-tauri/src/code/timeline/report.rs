@@ -85,6 +85,11 @@ pub struct RewindReport {
     /// at the step. Seen late, kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_late: Vec<String>,
+    /// Files seen late whose folder cannot be shown to have stood at the
+    /// step (a record an earlier version did not keep): uncertain, kept
+    /// unless the uncertain changes are asked for, then undone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub late_unproven: Vec<String>,
     /// The person's nested repositories whose working files the rewind
     /// wrote away from what their index (their commit) holds: each now
     /// differs from its commit, and the note says so.

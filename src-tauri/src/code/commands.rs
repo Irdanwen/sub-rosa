@@ -554,6 +554,9 @@ pub async fn code_timeline_discard_git(
         "discarded": discarded.path,
         "archive": discarded.archive,
         "whole": discarded.whole,
+        "kept": discarded.kept,
+        "elsewhere": discarded.elsewhere,
+        "leftAt": discarded.left_at,
     }))
 }
 
