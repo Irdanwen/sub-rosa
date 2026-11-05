@@ -1,5 +1,5 @@
 {
- "version": 5,
+ "version": 6,
  "evasions": [
   "rg --pre sh foo",
   "rg --pre=./x.sh foo",
@@ -517,6 +517,38 @@
   },
   {
    "command": "git cherry-pick abc",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -Ss .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -S.bs .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -tsub .git/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -t sub .git/config",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -T .git/config cfg",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp patch/index.js nm/pkg/",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp -R patch/ nm/pkg/",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp patch/config sub/",
    "set": "dangerous"
   },
   {

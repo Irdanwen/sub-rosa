@@ -775,6 +775,8 @@ pub const RUNNING: &[Schema] = &[
             "interactive",
             "parents",
             "no-target-directory",
+            "link",
+            "symbolic-link",
         ],
         &[],
     ),

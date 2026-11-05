@@ -4010,6 +4010,14 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   seulement sur son délimiteur seul. L'oracle parcourt chaque chemin de
   la ligne (une issue par programme). Le projet du corpus a un dossier
   `shared`.
+- **Passe 6 (quatrième audit 5,5/10, 2026-11-04, sixième addendum)** : le
+  type d'un lien vient de la lecture du schéma (`Reading::link`), plus de
+  second lecteur d'options (`creates_symbolic_link` supprimé, scripts sed
+  et awk lus par le schéma, test qui interdit une lecture d'options dans
+  `decide.rs`). Une copie dans un dossier est jugée sur les fichiers
+  qu'elle remplace (plafond 1 000). L'oracle : boucles, couverture
+  partielle comptée, projet restauré avant chaque essai, écritures vues
+  par essai, deux mondes en parallèle.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

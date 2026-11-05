@@ -178,89 +178,39 @@ pub(super) fn anchor_of(variable: &str, rest: &str) -> Option<String> {
     }
 }
 
-/// The operands of `sed` or `awk` that hold its script: the `-e` and
-/// `--expression` values, or the first operand. `None` when the script is
-/// read from a file or computed.
-pub(super) fn scripts(
-    words: &[Word],
-    expression_flags: &[&str],
-    file_flags: &[&str],
-) -> Option<Vec<String>> {
+/// The scripts of a `sed` or `awk` command, from the schema's reading (the
+/// one reader of options, ADR-0126 sixth addendum): the values of `-e` /
+/// `--expression`, or else the first operand. `None` when a script is
+/// read from a file (`-f`) or computed. And whether `sed` edits in place.
+pub(super) fn scripts(words: &[Word]) -> (Option<Vec<String>>, bool) {
+    let reading = super::schema::read(words);
+    let in_place = reading
+        .options
+        .iter()
+        .any(|option| option == "-i" || option == "--in-place");
     let mut scripts = Vec::new();
-    let mut operands = Vec::new();
-    let mut i = 1;
-    while let Some(word) = words.get(i) {
-        let text = word.shown();
-        if expression_flags.contains(&text) {
-            scripts.push(words.get(i + 1)?.lit()?.to_string());
-            i += 2;
-            continue;
-        }
-        if let Some(value) = expression_flags
-            .iter()
-            .filter(|flag| flag.starts_with("--"))
-            .find_map(|flag| text.strip_prefix(&format!("{flag}=")))
-        {
-            scripts.push(value.to_string());
-            i += 1;
-            continue;
-        }
-        if file_flags
-            .iter()
-            .any(|flag| text == *flag || text.starts_with(&format!("{flag}=")))
-        {
-            return None;
-        }
-        if !text.starts_with('-') || text == "-" {
-            operands.push(word.clone());
-        } else if text == "-v" {
-            // awk's `-v name=value`.
-            i += 1;
-        }
-        i += 1;
-    }
-    if scripts.is_empty() {
-        scripts.push(operands.first()?.lit()?.to_string());
-    }
-    Some(scripts)
-}
-
-/// The scripts of `sed -i` and the words after them, read the way BSD and
-/// GNU agree: a separate `-i` takes an empty or dotted suffix after it.
-/// `None` when a script is read from a file or computed.
-pub(super) fn sed_in_place_scripts(words: &[Word]) -> Option<Vec<String>> {
-    let mut scripts = Vec::new();
-    let mut operands = Vec::new();
-    let mut i = 1;
-    while let Some(word) = words.get(i) {
-        i += 1;
-        let text = word.lit()?;
-        match text {
-            "-i" => {
-                if words
-                    .get(i)
-                    .and_then(Word::lit)
-                    .is_some_and(|next| next.is_empty() || next.starts_with('.'))
-                {
-                    i += 1;
-                }
-            }
-            "-e" | "--expression" => {
-                scripts.push(words.get(i)?.lit()?.to_string());
-                i += 1;
-            }
-            "-f" | "--file" => return None,
-            _ if text.starts_with("--expression=") => {
-                scripts.push(text["--expression=".len()..].to_string())
-            }
-            _ if text.starts_with('-') && text.len() > 1 => {}
-            _ => operands.push(text.to_string()),
+    for (option, text) in &reading.values {
+        match option.as_str() {
+            "-f" | "--file" => return (None, in_place),
+            "-e" | "--expression" => match text {
+                Some(text) => scripts.push(text.clone()),
+                None => return (None, in_place),
+            },
+            _ => {}
         }
     }
     if scripts.is_empty() {
-        scripts.push(operands.first()?.clone());
+        match reading
+            .operands
+            .first()
+            .and_then(|at| words.get(*at))
+            .and_then(Word::lit)
+        {
+            Some(first) => scripts.push(first.to_string()),
+            None => return (None, in_place),
+        }
     }
-    Some(scripts)
+    (Some(scripts), in_place)
 }
 
 // ---------------------------------------------------------------------------
@@ -275,15 +225,7 @@ pub(super) fn sed_in_place_scripts(words: &[Word]) -> Option<Vec<String>> {
 /// `w`, `W`, `e` included, is not understood. A script read from a file,
 /// or computed, is not either.
 pub(super) fn sed_scripts_are_plain(words: &[Word]) -> bool {
-    let in_place = words
-        .iter()
-        .filter_map(Word::lit)
-        .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
-    let scripts = if in_place {
-        sed_in_place_scripts(words)
-    } else {
-        scripts(words, &["-e", "--expression"], &["-f", "--file"])
-    };
+    let (scripts, in_place) = scripts(words);
     let Some(scripts) = scripts else { return false };
     !scripts.is_empty()
         && scripts
@@ -512,7 +454,7 @@ impl SedReader {
 /// no `@` directive, and none of `getline`, `system`, `close`, `ARGV`,
 /// `ARGC`, `ENVIRON`. A program read from a file, or computed, is not.
 pub(super) fn awk_program_is_plain(words: &[Word]) -> bool {
-    let Some(programs) = scripts(words, &[], &["-f", "--file"]) else {
+    let Some(programs) = scripts(words).0 else {
         return false;
     };
     programs.iter().all(|program| awk_plain(program))

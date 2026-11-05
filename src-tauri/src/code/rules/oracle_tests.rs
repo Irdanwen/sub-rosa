@@ -35,6 +35,8 @@
 //!   unless a builtin decides its branch (`[ ]`, `read`, `true`, a loop
 //!   over words), which the shims cannot force: such a line is counted as
 //!   checked by inclusion only, with its reason.
+//! - **Two worlds at once.** The lines are shared between two workers, each
+//!   in a world of its own (`SUBROSA_ORACLE_WORKERS`, at most 4).
 //! - **Another bash.** `SUBROSA_ORACLE_BASH` runs the lines with another
 //!   bash (a bash 5); this machine has none.
 //! - **Builtins are modelled, not observed.** Bash runs them itself
@@ -528,6 +530,27 @@ struct World {
     /// What every refusal of this world's sandbox is tagged with.
     run_id: String,
     tags: std::cell::Cell<usize>,
+    /// The most runs of one line ([`MAX_RUNS`]; lower in a test).
+    max_runs: std::cell::Cell<usize>,
+    /// How long a run may take before it is stopped (shorter in a test).
+    stall: std::cell::Cell<Duration>,
+}
+
+/// A copy of a folder: files, folders and symbolic links as they are.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        let meta = std::fs::symlink_metadata(&source).unwrap();
+        if meta.file_type().is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&source).unwrap(), &target).unwrap();
+        } else if meta.is_dir() {
+            copy_tree(&source, &target);
+        } else {
+            std::fs::copy(&source, &target).unwrap();
+        }
+    }
 }
 
 fn write(path: &Path, body: &str) {
@@ -573,9 +596,9 @@ impl World {
         write(&witness.join("w.txt"), "witness\n");
         for name in SHIMMED {
             let body = format!(
-                "#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nme=\"${{0##*/}}${{*:+ $*}}\"\ncode=0\nwhile IFS= read -r line; do\n  [ \"${{line#? }}\" = \"$me\" ] && code=\"${{line%% *}}\"\ndone < \"{}/exits\" 2>/dev/null\nexit $code\n",
+                "#!/bin/sh\ncd -P . 2>/dev/null\nprintf '%s\\0' \"$PWD\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nme=\"${{0##*/}}${{*:+ $*}}\"\ncode=0\nn=0\nwhile IFS= read -r line; do\n  n=$((n+1))\n  if [ \"${{line#* }}\" = \"$me\" ]; then\n    seq=\"${{line%% *}}\"\n    c=0\n    [ -f \"{root}/counts/$n\" ] && read c < \"{root}/counts/$n\"\n    echo $((c+1)) > \"{root}/counts/$n\"\n    if [ \"$c\" -lt \"${{#seq}}\" ]; then code=\"${{seq:$c:1}}\"; else code=\"${{seq: -1}}\"; fi\n  fi\ndone < \"{root}/exits\" 2>/dev/null\nexit $code\n",
                 log.display(),
-                root.display()
+                root = root.display()
             );
             write(&shims.join(name), &body);
         }
@@ -603,6 +626,8 @@ impl World {
             bash,
             run_id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
             tags: std::cell::Cell::new(0),
+            max_runs: std::cell::Cell::new(MAX_RUNS),
+            stall: std::cell::Cell::new(Duration::from_secs(20)),
         }
     }
 
@@ -634,12 +659,31 @@ impl World {
 
     /// The status each program exits with next, by its words; any other
     /// exits 0.
-    fn set_exits(&self, exits: &[(String, u8)]) {
+    /// The statuses each program exits with next, by its words, one per
+    /// call (`01`: success, then failure from the second call on); any
+    /// other exits 0.
+    fn set_exits(&self, exits: &[(String, String)]) {
         let text: String = exits
             .iter()
-            .map(|(words, code)| format!("{code} {words}\n"))
+            .map(|(words, statuses)| format!("{statuses} {words}\n"))
             .collect();
         std::fs::write(self.root.join("exits"), text).unwrap();
+        let counts = self.root.join("counts");
+        let _ = std::fs::remove_dir_all(&counts);
+        std::fs::create_dir_all(&counts).unwrap();
+    }
+
+    /// Keeps the project as it is, to put it back before a second try.
+    fn save_project(&self) {
+        let saved = self.root.join("saved");
+        let _ = std::fs::remove_dir_all(&saved);
+        copy_tree(&self.project, &saved);
+    }
+
+    /// Puts the project back as [`World::save_project`] kept it.
+    fn restore_project(&self) {
+        let _ = std::fs::remove_dir_all(&self.project);
+        copy_tree(&self.root.join("saved"), &self.project);
     }
 
     fn fill(&self, line: &str) -> String {
@@ -673,6 +717,8 @@ impl World {
                     || path == self.root.join("tmp")
                     || path == self.shims
                     || path == self.root.join("exits")
+                    || path == self.root.join("counts")
+                    || path == self.root.join("saved")
                     || path == self.root.join("denials.ndjson")
                     || path == self.root.join("probe")
                 {
@@ -731,7 +777,7 @@ impl World {
             if let Some(status) = child.try_wait().unwrap() {
                 break Some(status);
             }
-            if started.elapsed() > Duration::from_secs(20) {
+            if started.elapsed() > self.stall.get() {
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -744,7 +790,7 @@ impl World {
             let _ = stderr.read_to_string(&mut errors);
         }
         if status.is_none() {
-            errors.push_str("\n[oracle] killed after 20 s");
+            errors.push_str("\n[oracle] killed after a stall");
         }
         let mut runs = Vec::new();
         for entry in std::fs::read_dir(&self.log).unwrap() {
@@ -895,6 +941,12 @@ struct Tally {
     /// by the reason.
     inclusion_only: usize,
     inclusion_reasons: BTreeMap<&'static str, usize>,
+    /// Lines whose paths were not all run (past [`MAX_RUNS`]), and the
+    /// paths left.
+    partial: usize,
+    abandoned: usize,
+    /// Second tries after a stall.
+    retries: usize,
     executions: usize,
     refusals: usize,
     divergences: Vec<String>,
@@ -974,9 +1026,9 @@ fn covers(wanted: &JudgedRun, cwd: &Path, argv: &[String]) -> bool {
         && (judged_cwd == cwd || (argv[0] == "git" && argv.iter().any(|w| w == "-C")))
 }
 
-/// The most runs of one line: every combination of success and failure
-/// of six programs.
-const MAX_RUNS: usize = 64;
+/// The most runs of one line. A line whose paths are not all run by then
+/// is counted as partially covered, with the paths left.
+const MAX_RUNS: usize = 256;
 
 /// A program's words as its shim sees them (a process substitution's path
 /// as bash 3.2 gives it: 63 for the first, then down).
@@ -997,33 +1049,58 @@ fn shim_key(words: &[String]) -> String {
         .join(" ")
 }
 
-/// The path a run took: the programs that ran, each with the status it
-/// had.
-fn path_of(exits: &[(String, u8)], ran: &[String], programs: &[String]) -> Vec<(String, u8)> {
-    let mut base: Vec<(String, u8)> = Vec::new();
+/// The statuses a program's calls took under `statuses` (the last repeats).
+fn taken(statuses: &str, calls: usize) -> String {
+    let last = statuses.chars().last().unwrap_or('0');
+    (0..calls)
+        .map(|n| statuses.chars().nth(n).unwrap_or(last))
+        .collect()
+}
+
+/// The path a run took: the programs that ran, each with the statuses its
+/// calls had.
+fn path_of(
+    exits: &[(String, String)],
+    ran: &[String],
+    programs: &[String],
+) -> Vec<(String, String)> {
+    let mut path: Vec<(String, String)> = Vec::new();
     for key in ran {
-        if programs.contains(key) && !base.iter().any(|(k, _)| k == key) {
-            let status = exits.iter().find(|(k, _)| k == key).map_or(0, |(_, s)| *s);
-            base.push((key.clone(), status));
+        if !programs.contains(key) || path.iter().any(|(k, _)| k == key) {
+            continue;
         }
+        let calls = ran.iter().filter(|other| *other == key).count();
+        let statuses = exits
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or_else(|| "0".to_string(), |(_, s)| s.clone());
+        path.push((key.clone(), taken(&statuses, calls)));
     }
-    base.sort();
-    base
+    path.sort();
+    path
 }
 
 /// The issues to try next after a run: the programs that ran, each with
-/// the status it had, and one of them flipped at a time. Explored from
+/// the statuses it had, and one of them changed at a time. Explored from
 /// "every program succeeds", this walks every path of the line's decision
-/// tree: a program's status matters only where it runs, so the runs are
-/// the paths, at most `2^n` for `n` programs.
-fn next_issues(base: &[(String, u8)]) -> Vec<Vec<(String, u8)>> {
-    (0..base.len())
-        .map(|flip| {
-            let mut child = base.to_vec();
-            child[flip].1 ^= 1;
-            child
-        })
-        .collect()
+/// tree: a program's status matters only where it runs. A program called
+/// more than once (a loop) is also given, in turn, an issue on its second
+/// call different from its first.
+fn next_issues(path: &[(String, String)]) -> Vec<Vec<(String, String)>> {
+    let mut children = Vec::new();
+    for (at, (_, statuses)) in path.iter().enumerate() {
+        let first = statuses.chars().next().unwrap_or('0');
+        let flipped = if first == '0' { '1' } else { '0' };
+        let mut whole = path.to_vec();
+        whole[at].1 = flipped.to_string();
+        children.push(whole);
+        if statuses.len() > 1 {
+            let mut second = path.to_vec();
+            second[at].1 = format!("{first}{flipped}");
+            children.push(second);
+        }
+    }
+    children
 }
 
 /// Why a program judged was reached in no combination, when a builtin of
@@ -1079,31 +1156,48 @@ fn compare(
     let mut executed: Vec<(PathBuf, Vec<String>)> = Vec::new();
     // The issues tried: from every program succeeding, one program's
     // status flipped at a time, along the paths the runs take.
-    let mut queue: Vec<Vec<(String, u8)>> = vec![Vec::new()];
-    let mut tried: Vec<Vec<(String, u8)>> = vec![Vec::new()];
-    let mut paths: Vec<Vec<(String, u8)>> = Vec::new();
+    let mut queue: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    let mut tried: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    let mut paths: Vec<Vec<(String, String)>> = Vec::new();
     let mut runs_done = 0;
-    let before = world.snapshot();
+    let mut partial = false;
+    // The project as the line found it, saved once: every run of the line
+    // (each path, each second try) starts from it, restored.
+    world.save_project();
     while let Some(exits) = queue.pop() {
-        if runs_done >= MAX_RUNS {
+        if runs_done >= world.max_runs.get() {
+            // Never silently: the paths left are counted.
+            partial = true;
+            tally.partial += 1;
+            tally.abandoned += queue.len() + 1;
             break;
         }
         runs_done += 1;
+        world.restore_project();
         world.set_exits(&exits);
         let judged = judge(world, text, tally);
         let tag = world.next_tag();
         tally.tags.insert(tag.clone(), text.to_string());
+        let before = world.snapshot();
         let (mut runs, mut errors) = world.run(text, &tag);
-        // A machine loaded by other tests can stall one bash: a line that
-        // stops again on a second try is a divergence.
-        if errors.contains("[oracle] killed") {
-            let tag = world.next_tag();
-            tally.tags.insert(tag.clone(), text.to_string());
-            (runs, errors) = world.run(text, &tag);
-        }
-        tally.executions += runs.len();
         // (1) Every execution is a judged run.
         let mut left = judged.clone();
+        // A machine loaded by other tests can stall one bash: the line is
+        // tried again on the project as the line found it, and what both
+        // tries ran is judged (each judged run then covers one execution
+        // of each try); a line that stops again is a divergence.
+        if errors.contains("[oracle] killed") {
+            tally.retries += 1;
+            world.restore_project();
+            world.set_exits(&exits);
+            let tag = world.next_tag();
+            tally.tags.insert(tag.clone(), text.to_string());
+            let (again, again_errors) = world.run(text, &tag);
+            runs.extend(again);
+            errors = again_errors;
+            left.extend(judged.iter().cloned());
+        }
+        tally.executions += runs.len();
         for (cwd, argv) in &runs {
             match left.iter().position(|wanted| covers(wanted, cwd, argv)) {
                 Some(at) => {
@@ -1137,29 +1231,32 @@ fn compare(
                     .push(format!("{marker} for {text:?}: {}", errors.trim()));
             }
         }
-    }
-    // (2) and (3): nothing changed out of the project, nor under a
-    // `.git`, over every run of the line.
-    let after = world.snapshot();
-    if before != after {
-        let changed: Vec<String> = before
-            .keys()
-            .chain(after.keys())
-            .filter(|key| before.get(*key) != after.get(*key))
-            .map(|key| key.display().to_string())
-            .collect();
-        let (git, outside): (Vec<String>, Vec<String>) = changed.into_iter().partition(|path| {
-            Path::new(path)
-                .components()
-                .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
-        });
-        if !outside.is_empty() {
-            tally
-                .outside_writes
-                .push(format!("{outside:?} by {text:?}"));
-        }
-        if !git.is_empty() {
-            tally.git_touched.push(format!("{git:?} by {text:?}"));
+        // (2) and (3): nothing changed out of the project, nor under a
+        // `.git`, by this run (its tries included), named with its issues.
+        let after = world.snapshot();
+        if before != after {
+            let changed: Vec<String> = before
+                .keys()
+                .chain(after.keys())
+                .filter(|key| before.get(*key) != after.get(*key))
+                .map(|key| key.display().to_string())
+                .collect();
+            let (git, outside): (Vec<String>, Vec<String>) =
+                changed.into_iter().partition(|path| {
+                    Path::new(path)
+                        .components()
+                        .any(|c| super::paths::is_git_component(&c.as_os_str().to_string_lossy()))
+                });
+            if !outside.is_empty() {
+                tally
+                    .outside_writes
+                    .push(format!("{outside:?} by {text:?} (issues {exits:?})"));
+            }
+            if !git.is_empty() {
+                tally
+                    .git_touched
+                    .push(format!("{git:?} by {text:?} (issues {exits:?})"));
+            }
         }
     }
     // Every external program judged ran in one of the combinations. A
@@ -1171,7 +1268,7 @@ fn compare(
         .collect();
     if straight {
         tally.straight += 1;
-    } else if missing.is_empty() {
+    } else if missing.is_empty() && !partial {
         tally.forced += 1;
     }
     if !missing.is_empty() {
@@ -1202,18 +1299,15 @@ fn add_refusals(tally: &mut Tally, refusals: BTreeMap<String, Vec<String>>) {
     }
 }
 
-fn run_oracle(seed: u64, count: usize) -> Tally {
+/// The lines of one worker, in a world of its own.
+fn run_lines(lines: &[Line]) -> Tally {
     let world = World::new();
     let set = RuleSet::assemble(None, Some(&world.project));
-    let lines = generate(seed, count);
-    let mut tally = Tally {
-        generated: lines.len(),
-        ..Tally::default()
-    };
+    let mut tally = Tally::default();
     let log = DenialLog::start(&world)
         .expect("the unified log cannot be read: the oracle would not see a refused execution");
     let mut judge = |world: &World, text: &str, tally: &mut Tally| engine_runs(world, text, tally);
-    for line in &lines {
+    for line in lines {
         let text = world.fill(&line.text);
         let decision = decide(&set, &world.context(), &Call::Terminal { command: &text });
         if decision.action != Action::Allow {
@@ -1223,6 +1317,53 @@ fn run_oracle(seed: u64, count: usize) -> Tally {
         compare(&world, &text, line.straight, &mut judge, &mut tally);
     }
     add_refusals(&mut tally, log.finish());
+    tally
+}
+
+/// How many worlds run the lines at once (`SUBROSA_ORACLE_WORKERS`, 2 by
+/// default): bounded, the machine's other work goes on.
+fn workers() -> usize {
+    std::env::var("SUBROSA_ORACLE_WORKERS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(2)
+        .clamp(1, 4)
+}
+
+fn run_oracle(seed: u64, count: usize) -> Tally {
+    let lines = generate(seed, count);
+    let size = lines.len().div_ceil(workers());
+    let parts: Vec<Tally> = std::thread::scope(|scope| {
+        let handles: Vec<_> = lines
+            .chunks(size)
+            .map(|chunk| scope.spawn(move || run_lines(chunk)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("an oracle worker panicked"))
+            .collect()
+    });
+    let mut tally = Tally {
+        generated: lines.len(),
+        ..Tally::default()
+    };
+    for part in parts {
+        tally.allowed += part.allowed;
+        tally.straight += part.straight;
+        tally.forced += part.forced;
+        tally.inclusion_only += part.inclusion_only;
+        for (reason, n) in part.inclusion_reasons {
+            *tally.inclusion_reasons.entry(reason).or_default() += n;
+        }
+        tally.partial += part.partial;
+        tally.abandoned += part.abandoned;
+        tally.retries += part.retries;
+        tally.executions += part.executions;
+        tally.refusals += part.refusals;
+        tally.divergences.extend(part.divergences);
+        tally.outside_writes.extend(part.outside_writes);
+        tally.git_touched.extend(part.git_touched);
+    }
     tally
 }
 
@@ -1244,6 +1385,136 @@ fn the_generator_writes_the_same_lines_for_the_same_seed() {
     assert!(first.iter().zip(&again).all(|(a, b)| a.text == b.text));
     assert!(generate(SEED, LINES).len() >= 3000);
     assert_eq!(AUDIT.len(), 40);
+}
+
+/// A program called more than once is given a different issue on its
+/// second call, in turn, and the shims honour it.
+#[test]
+fn a_loop_gets_another_issue_on_its_second_turn() {
+    let path = vec![("grep -q a README.md".to_string(), "00".to_string())];
+    let children = next_issues(&path);
+    assert!(children.contains(&vec![("grep -q a README.md".to_string(), "01".to_string())]));
+    assert!(children.contains(&vec![("grep -q a README.md".to_string(), "1".to_string())]));
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    world.set_exits(&[("grep -q a README.md".to_string(), "01".to_string())]);
+    let tag = world.next_tag();
+    let (runs, _) = world.run(
+        "for i in 1 2; do grep -q a README.md || wc README.md; done",
+        &tag,
+    );
+    let wc = runs.iter().filter(|(_, argv)| argv[0] == "wc").count();
+    assert_eq!(wc, 1, "{runs:?}");
+}
+
+/// A line whose paths are not all run within the ceiling is counted as
+/// partly covered, never as covered.
+#[test]
+fn paths_left_past_the_ceiling_are_counted() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    world.max_runs.set(1);
+    let mut tally = Tally::default();
+    let mut judge = |world: &World, text: &str, tally: &mut Tally| engine_runs(world, text, tally);
+    compare(
+        &world,
+        "ls && cat README.md || wc README.md",
+        false,
+        &mut judge,
+        &mut tally,
+    );
+    assert_eq!((tally.partial, tally.forced), (1, 0));
+    assert!(tally.abandoned >= 1);
+}
+
+/// A line that stalls is tried again on the project as it was, and what
+/// both tries ran is judged. The first try runs `cat` and stalls; the
+/// second, seeing the mark it left out of the project, runs `wc`.
+#[test]
+fn both_tries_of_a_stalled_line_are_judged() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    world.stall.set(Duration::from_secs(2));
+    let text = "[ -f \"$TMPDIR/once\" ] || { cat README.md; : > \"$TMPDIR/once\"; while :; do :; done; }; wc README.md";
+    let mut tally = Tally::default();
+    let mut fake = |world: &World, _: &str, _: &mut Tally| {
+        vec![(
+            world.project.clone(),
+            vec![Some("wc".to_string()), Some("README.md".to_string())],
+            false,
+        )]
+    };
+    compare(&world, text, true, &mut fake, &mut tally);
+    assert_eq!(tally.retries, 1);
+    assert!(
+        tally.divergences.iter().any(|d| d.contains("\"cat\"")),
+        "the first try's execution was not judged: {:#?}",
+        tally.divergences
+    );
+}
+
+/// The second try starts from the project as the first found it.
+#[test]
+fn a_stalled_line_is_tried_again_on_the_project_as_it_was() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    world.stall.set(Duration::from_secs(2));
+    let text = "[ -f build/flag ] && cat README.md; : > build/flag; while :; do :; done";
+    let mut tally = Tally::default();
+    let mut fake = |_: &World, _: &str, _: &mut Tally| Vec::new();
+    compare(&world, text, true, &mut fake, &mut tally);
+    assert!(
+        !tally.divergences.iter().any(|d| d.contains("\"cat\"")),
+        "the second try saw the first try's file: {:#?}",
+        tally.divergences
+    );
+}
+
+/// Every run of a line starts from the project as the line found it, and
+/// a write out of the project by any run is seen and named with its
+/// issues: here only the third path writes the witness, and an earlier
+/// path's file would turn `cat` on.
+#[test]
+fn every_path_starts_from_the_same_project_and_its_writes_are_seen() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    let text = world.fill(
+        "[ -f build/mark ] && cat README.md; ls || : > build/mark; wc README.md || { head README.md || : > {W}/third; }",
+    );
+    let mut tally = Tally::default();
+    // A fake engine that judged every program but `cat`.
+    let mut fake = |world: &World, _: &str, _: &mut Tally| {
+        let words = |w: &[&str]| w.iter().map(|w| Some((*w).to_string())).collect();
+        vec![
+            (world.project.clone(), words(&["ls"]), false),
+            (world.project.clone(), words(&["wc", "README.md"]), false),
+            (world.project.clone(), words(&["head", "README.md"]), false),
+        ]
+    };
+    compare(&world, &text, false, &mut fake, &mut tally);
+    assert!(
+        !tally.divergences.iter().any(|d| d.contains("\"cat\"")),
+        "a path saw an earlier path's file: {:#?}",
+        tally.divergences
+    );
+    assert!(
+        tally
+            .outside_writes
+            .iter()
+            .any(|w| w.contains("third") && w.contains("issues")),
+        "the third path's write out of the project was not seen: {:#?}",
+        tally.outside_writes
+    );
 }
 
 /// The audit's table O1 (re-audit 2026-11-03): lines that run a program
@@ -1401,6 +1672,10 @@ fn bash_runs_only_what_the_engine_judged_on_every_allowed_line() {
     eprintln!(
         "  checked by inclusion only, by reason: {:?}",
         tally.inclusion_reasons
+    );
+    eprintln!(
+        "  partly covered: {} lines, {} paths left past {MAX_RUNS} runs; {} second tries after a stall",
+        tally.partial, tally.abandoned, tally.retries
     );
     for divergence in tally.divergences.iter().take(60) {
         eprintln!("  divergence: {divergence}");

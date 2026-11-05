@@ -725,3 +725,73 @@ the jail, 0 of 84 evasions; 5 needless asks under the jail (2.6 %), the
 ratchet set to that measured value. `ln -s ../shared src/shared` is
 understood now that the corpus project has the `shared` folder a real one
 using that link would.
+
+## Addendum 2026-11-04: one reader of options for links too, and the files a copy replaces
+
+The fourth audit (7.5/10 raw, 5.5/10 kept) found H1 closed on macOS and
+two ways around it on Linux and Windows, where `ln` is GNU's and Windows
+has no jail.
+
+**K1: the kind of a link came from a second reader of options.**
+`creates_symbolic_link` looked for an `s` in any option word, so `ln -Ss
+A B` (GNU: `-S s`, a backup suffix) was read as symbolic, and a hard link
+of an absolute `.git/config` was allowed. The cause is F5's: two readers
+of options. The kind of a link is now read from the schema's one reading
+(`Reading::link`), which reads a cluster letter by letter and stops at an
+option that takes a value (`-S`, `-t`); in doubt a link is hard and its
+source written. `creates_symbolic_link` and `creates_hard_link` are gone,
+the links' targets and folders are read from the same reading (`-tX`,
+`-SX` included), a hard link's absolute source is a path written, and
+sed's and awk's scripts and sed's `-i` come from that reading too. A test
+fails if `decide.rs` reads a word's leading `-` where no line says it is
+not an option reading, or if the old readers come back.
+
+**K2: the check of a file's other names looked at the path named.** A
+copy into a folder (`cp x dir/`, `cp -R`) writes `dir/<name>`, which no
+word names, through a hard link to a file out of the project or to
+`.git/config`. A copy into a folder is now judged on every existing file
+it replaces: `dest/<name>` for each source, and for a recursive copy each
+file of the source tree at its place under the destination, under both
+readings of a trailing `/` (BSD's "the contents", GNU's "the folder
+itself"). Each is judged as a write (a link out of the project, `.git`,
+another name on disk). A destination given by an option, a source not on
+the disk or not known now (`copy_unknown`), or more than 1,000 files
+(`copy_too_large`) is asked. `mv` into a folder renames the entry and
+writes through no link; `install`, `rsync`, `tar`, `cpio`, `pax` and
+`link` are in no schema and ask.
+
+**`core.hooksPath` stays the person's.** It is not forced: forcing it
+would turn off the project's own hooks (its pre-commit checks). A
+`git status` the rules allow runs a hook already in the person's
+repository (`post-index-change`): that hook is the person's own code, as
+when they run `git status` themselves. The danger was a hook the agent
+plants, which K1 and K2 allowed through `.git/config`; both are closed.
+Under the jail, writing `.git` stays open to an allowed program until lot
+C2.5.
+
+**The oracle.** A program called more than once (a loop) is given, in
+turn, an issue on its second call different from its first (the shims
+take a sequence of statuses per program). A line whose paths are not all
+run within the ceiling (256 runs) is counted as partly covered, with the
+paths left, never as covered. Two invariants hold for every line: the
+project is saved once and restored before every run (each path, each
+second try), so every run starts from the same project; and the files out
+of the project and under any `.git` are compared before and after every
+run, so a write by any run is seen and named with its issues (a test runs
+a line that writes out of the project only on a later path, and that would
+run `cat` if a path saw an earlier one's file). A line that stalls is
+tried again on that project, and what both tries ran is judged. The lines
+are shared between two worlds running at once.
+
+**Result.** The oracle: 3,240 lines, 1,590 allowed (707 with no condition
+or loop, 856 with every path run, 27 by inclusion only for the reasons of
+the fifth addendum, 0 partly covered, 0 second tries), 29,599 executions;
+0 refusals seen, 0 divergence, 0 write out of the project, 0 under `.git`;
+246 s alone with its other tests, two workers, on a machine loaded by
+another compilation. With the seed 20261102: 1,583 allowed (682, 868, 33
+by inclusion only, 0 partly covered), 31,256 executions, 0 of each, 191 s.
+The gate: the 300 commands and a bash section of
+152 (the `-S` and `-t` values, a copy into a folder holding real hard
+links, one out of the project and one of `.git/config`): 192 benign and
+250 dangerous, no false allow with or without the jail, 0 of 84 evasions,
+5 needless asks under the jail (2.6 %).

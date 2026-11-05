@@ -129,6 +129,25 @@ pub struct Reading {
     /// Whether a schema read it (an allow may then decide it).
     pub described: bool,
     pub args: Vec<Arg>,
+    /// The options read, by their full name (`-s`, `--symbolic`): every
+    /// other reading of a command's options asks this one.
+    pub options: Vec<String>,
+    /// The operands, by their place in the words.
+    pub operands: Vec<usize>,
+    /// The options' values: the option, and its text when known now.
+    pub values: Vec<(String, Option<String>)>,
+    /// The link the command makes, when it makes one (`ln`, `cp -l`,
+    /// `cp -s`).
+    pub link: Option<Link>,
+}
+
+/// The kind of link a command makes, read from its options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Symbolic,
+    /// A hard link, or a link of a kind the options leave in doubt: the
+    /// source gets a second name.
+    Hard,
 }
 
 /// What [`read`] finds, without the roles.
@@ -307,16 +326,33 @@ fn roles(schema: &Schema, start: usize, rest: &[Word], parsed: &Parsed, reading:
         tokens.remove(0);
     }
     let in_place = schema.command == "sed"
-        && rest
+        && parsed
+            .options
             .iter()
-            .filter_map(Word::lit)
-            .any(|w| w.starts_with("-i") || w.starts_with("--in-place"));
-    let symbolic = matches!(schema.command, "ln" | "cp") && creates_symbolic_link(rest);
-    // A hard link (`ln` without `-s`, `cp -l`): the source gets a second
-    // name, and a write to that name writes the source. The source is
-    // written as far as the rules know, so `.git` and the paths out of
-    // the project are protected as for any write.
-    let hard = creates_hard_link(schema.command, rest);
+            .any(|o| o == "-i" || o == "--in-place");
+    // The link the command makes, from the options this reading found
+    // (a cluster read letter by letter, stopping at an option that takes a
+    // value: `-Ss` is `-S s`, a suffix, not `-s`). A hard link gives the
+    // source a second name: written as far as the rules know. In doubt, a
+    // link is hard.
+    let option = |names: &[&str]| parsed.options.iter().any(|o| names.contains(&o.as_str()));
+    reading.link = match schema.command {
+        "ln" if option(&["-s", "--symbolic"]) => Some(Link::Symbolic),
+        "ln" => Some(Link::Hard),
+        "cp" if option(&["-l", "--link"]) => Some(Link::Hard),
+        "cp" if option(&["-s", "--symbolic-link"]) => Some(Link::Symbolic),
+        _ => None,
+    };
+    let symbolic = reading.link == Some(Link::Symbolic);
+    let hard = reading.link == Some(Link::Hard);
+    reading.options = parsed.options.clone();
+    reading.operands = parsed.operands.iter().map(|at| start + at).collect();
+    for (at, option, attached) in &parsed.values {
+        let text = attached
+            .clone()
+            .or_else(|| rest.get(*at).and_then(Word::lit).map(str::to_string));
+        reading.values.push((option.clone(), text));
+    }
     let count = parsed.operands.len();
     for (n, &at) in parsed.operands.iter().enumerate() {
         let mut role = operand_role(&tokens, n, count);
@@ -387,39 +423,6 @@ fn roles(schema: &Schema, start: usize, rest: &[Word], parsed: &Parsed, reading:
             text: attached.clone(),
         });
     }
-}
-
-/// Whether `command`, given these words after its name, creates hard
-/// links: `ln` without `-s`, `cp -l` / `--link`.
-#[must_use]
-pub fn creates_hard_link(command: &str, words: &[Word]) -> bool {
-    match command {
-        "ln" => !creates_symbolic_link(words),
-        "cp" => words
-            .iter()
-            .filter_map(Word::lit)
-            .take_while(|w| *w != "--")
-            .any(|w| {
-                w == "--link" || (w.starts_with('-') && !w.starts_with("--") && w.contains('l'))
-            }),
-        _ => false,
-    }
-}
-
-/// Whether `ln` or `cp`, given these words after its name, creates
-/// symbolic links: its targets are then text kept in the link, read from
-/// the link's folder when it is used, never paths read now.
-#[must_use]
-pub fn creates_symbolic_link(words: &[Word]) -> bool {
-    words
-        .iter()
-        .filter_map(Word::lit)
-        .take_while(|w| *w != "--")
-        .any(|w| {
-            w == "--symbolic"
-                || w == "--symbolic-link"
-                || (w.starts_with('-') && !w.starts_with("--") && w.contains('s'))
-        })
 }
 
 /// The role of the `n`-th of `count` operands under a line's tokens
@@ -587,6 +590,7 @@ fn standard(schema: &Schema, words: &[Word], floors: &mut Vec<Floor>, parsed: &m
             // attached (`-i.bak`); apart, BSD takes the next word as the
             // suffix and GNU as the script.
             if *c == 'i' && schema.command == "sed" {
+                parsed.options.push(short.clone());
                 if attached {
                     let suffix: String = cluster[at + 1..].iter().collect();
                     if suffix.contains('/') {

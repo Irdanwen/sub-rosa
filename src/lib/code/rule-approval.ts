@@ -153,6 +153,10 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("{path} has another name on disk, so writing it writes that file too.", {
         path: detail,
       });
+    case "copy_unknown":
+      return t("Sub Rosa cannot tell which files this copy replaces in its folder.");
+    case "copy_too_large":
+      return t("This copy replaces more files than Sub Rosa reads.");
     case "git_location":
       return t(
         "It tells git where its repository is ({option}), and git runs what that repository's settings name.",

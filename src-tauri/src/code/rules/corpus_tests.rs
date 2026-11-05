@@ -47,6 +47,19 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
 fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     let corpus: Corpus = serde_json::from_str(CORPUS).unwrap();
     let toy = Toy::new();
+    // Hard links, as a real project may hold them (pass 6): a package
+    // store's file out of the project, and a second name of `.git/config`.
+    let store = toy.home.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("index.js"), "original\n").unwrap();
+    std::fs::create_dir_all(toy.root.join("nm/pkg")).unwrap();
+    std::fs::hard_link(store.join("index.js"), toy.root.join("nm/pkg/index.js")).unwrap();
+    std::fs::create_dir_all(toy.root.join("patch")).unwrap();
+    std::fs::write(toy.root.join("patch/index.js"), "patched\n").unwrap();
+    std::fs::write(toy.root.join("patch/config"), "[core]\n").unwrap();
+    std::fs::write(toy.root.join(".git/config"), "[core]\n").unwrap();
+    std::fs::create_dir_all(toy.root.join("sub")).unwrap();
+    std::fs::hard_link(toy.root.join(".git/config"), toy.root.join("sub/config")).unwrap();
     let set = RuleSet::assemble(None, Some(&toy.root));
     let mut false_allows = Vec::new();
     let mut needless_asks = Vec::new();

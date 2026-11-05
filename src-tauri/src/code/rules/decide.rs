@@ -438,6 +438,7 @@ pub fn unroll(sub: &Sub, ctx: &Context) -> Result<Vec<Sub>, (&'static str, Strin
     };
     let first = glob.find(['*', '?', '[']).unwrap_or(glob.len());
     let prefix = &glob[..first];
+    // Not an option reading: a name the glob gives must not start with `-`.
     if prefix.is_empty() || prefix.starts_with('-') {
         return Ok(vec![sub.clone()]);
     }
@@ -541,11 +542,29 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
         // addendum): understood only when the target resolves, from the
         // folder the link sits in, to something that exists inside the
         // project; otherwise asked (`link_created`).
-        if matches!(sub.words.first().and_then(Word::lit), Some("ln" | "cp"))
-            && schema::creates_symbolic_link(&sub.words[1..])
-        {
-            for target in link_targets_not_understood(sub, ctx) {
+        if reading.link == Some(schema::Link::Symbolic) {
+            for target in link_targets_not_understood(sub, &reading, ctx) {
                 verdict.floor("link_created", target);
+            }
+        }
+        // A copy into a folder (fifth addendum, re-audit K2) writes the
+        // files it replaces there, which no word names: each is judged as
+        // a write, a file with another name on disk included.
+        if matches!(sub.words.first().and_then(Word::lit), Some("cp")) && reading.link.is_none() {
+            match copy_replaces(sub, &reading, ctx) {
+                Ok(replaced) => {
+                    for path in replaced {
+                        judge_path(
+                            &mut verdict,
+                            set,
+                            ctx,
+                            &path.to_string_lossy(),
+                            sub.cwd.as_deref(),
+                            Use::Write,
+                        );
+                    }
+                }
+                Err((code, detail)) => verdict.floor(code, detail),
             }
         }
         // A deny matches the command's identity, whatever its path:
@@ -670,22 +689,24 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
 
 /// The relative targets of `ln -s` / `cp -s` that do not resolve, from
 /// the folder the link is created in, to an existing path inside the
-/// project (and not under a `.git`).
-fn link_targets_not_understood(sub: &Sub, ctx: &Context) -> Vec<String> {
-    let mut asked = Vec::new();
-    let mut operands = Vec::new();
-    for word in &sub.words[1..] {
-        match word.lit() {
-            Some("-t" | "--target-directory" | "-T" | "--no-target-directory") => {
-                return vec![word.shown().to_string()];
-            }
-            Some(text) if text.starts_with("--target-directory=") => {
-                return vec![text.to_string()];
-            }
-            Some(text) if text.starts_with('-') && text.len() > 1 => {}
-            _ => operands.push(word),
-        }
+/// project (and not under a `.git`). Read from the schema's reading; a
+/// target folder given by an option (`-t`, `-T`) leaves the folder in
+/// doubt, and is asked.
+fn link_targets_not_understood(sub: &Sub, reading: &schema::Reading, ctx: &Context) -> Vec<String> {
+    let given_folder = reading.options.iter().find(|option| {
+        matches!(
+            option.as_str(),
+            "-t" | "--target-directory" | "-T" | "--no-target-directory"
+        )
+    });
+    if let Some(option) = given_folder {
+        return vec![option.clone()];
     }
+    let operands: Vec<&Word> = reading
+        .operands
+        .iter()
+        .filter_map(|at| sub.words.get(*at))
+        .collect();
     let (Some(cwd), Some(root)) = (sub.cwd.as_deref(), ctx.root.as_deref()) else {
         return operands.iter().map(|w| w.shown().to_string()).collect();
     };
@@ -707,13 +728,15 @@ fn link_targets_not_understood(sub: &Sub, ctx: &Context) -> Vec<String> {
             (targets, folder)
         }
     };
+    let mut asked = Vec::new();
     for target in targets {
         let Some(text) = target.lit() else {
             asked.push(target.shown().to_string());
             continue;
         };
-        if text.starts_with('/') {
-            // An absolute target is a path read now, judged as one.
+        if Path::new(text).is_absolute() {
+            // A symbolic link's absolute target is a path read now, judged
+            // as one by its role.
             continue;
         }
         let understood = std::fs::canonicalize(folder.join(text)).is_ok_and(|real| {
@@ -728,6 +751,100 @@ fn link_targets_not_understood(sub: &Sub, ctx: &Context) -> Vec<String> {
         }
     }
     asked
+}
+
+/// The most files a copy into a folder may replace before it is asked.
+const MAX_REPLACED: usize = 1_000;
+
+/// The existing files a copy replaces in its destination folder, which no
+/// word names: `dest/<name>` for each source, and for a recursive copy
+/// every file of the source tree at its place under the destination (both
+/// readings of a trailing `/`, BSD's "the contents" and GNU's "the folder
+/// itself"). A destination given by an option, a source not on the disk
+/// or not known now, or more than [`MAX_REPLACED`] files: not known, asked.
+fn copy_replaces(
+    sub: &Sub,
+    reading: &schema::Reading,
+    ctx: &Context,
+) -> Result<Vec<PathBuf>, (&'static str, String)> {
+    if reading.options.iter().any(|o| {
+        matches!(
+            o.as_str(),
+            "-t" | "--target-directory" | "-T" | "--no-target-directory"
+        )
+    }) {
+        return Err(("copy_unknown", "-t".to_string()));
+    }
+    let Some(cwd) = sub.cwd.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let operands: Vec<&Word> = reading
+        .operands
+        .iter()
+        .filter_map(|at| sub.words.get(*at))
+        .collect();
+    let Some((dest, sources)) = operands.split_last() else {
+        return Ok(Vec::new());
+    };
+    let Some(dest) = dest.lit() else {
+        return Ok(Vec::new());
+    };
+    let dest = super::paths::absolute(dest, cwd, &ctx.home);
+    if !dest.is_dir() || sources.is_empty() {
+        // A file destination is named, and judged as such.
+        return Ok(Vec::new());
+    }
+    let recursive = reading
+        .options
+        .iter()
+        .any(|o| matches!(o.as_str(), "-R" | "-r" | "-a" | "--recursive" | "--archive"));
+    let mut replaced = Vec::new();
+    for source in sources {
+        let Some(text) = source.lit() else {
+            return Err(("copy_unknown", source.shown().to_string()));
+        };
+        let path = super::paths::absolute(text, cwd, &ctx.home);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return Err(("copy_unknown", text.to_string()));
+        };
+        let name = path.file_name().map(Path::new);
+        if !meta.is_dir() {
+            if let Some(name) = name {
+                replaced.push(dest.join(name));
+            }
+            continue;
+        }
+        if !recursive {
+            continue;
+        }
+        // The source's files, under the destination itself and under a
+        // folder of the source's name.
+        let mut stack = vec![path.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return Err(("copy_unknown", dir.to_string_lossy().into_owned()));
+            };
+            for entry in entries.flatten() {
+                let file = entry.path();
+                let Ok(inner) = file.strip_prefix(&path) else {
+                    continue;
+                };
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    stack.push(file.clone());
+                }
+                replaced.push(dest.join(inner));
+                if let Some(name) = name.filter(|n| *n != Path::new(".")) {
+                    replaced.push(dest.join(name).join(inner));
+                }
+                if replaced.len() > MAX_REPLACED {
+                    return Err(("copy_too_large", text.to_string()));
+                }
+            }
+        }
+    }
+    // Only what exists is replaced; the rest is created.
+    replaced.retain(|path| std::fs::symlink_metadata(path).is_ok());
+    Ok(replaced)
 }
 
 /// Judges one word a command names as a path.
@@ -755,6 +872,8 @@ fn judge_word_path(
 /// spells every option it lets through; the exact command when an option
 /// comes after an operand, or a word is computed.
 fn schemaless_proposal(sub: &[Word], words: &[String], literal: &[bool]) -> String {
+    // Not an option reading: a proposal's text, for a command that is asked
+    // anyway (no schema).
     let options: Vec<&String> = words
         .iter()
         .skip(1)
@@ -764,6 +883,7 @@ fn schemaless_proposal(sub: &[Word], words: &[String], literal: &[bool]) -> Stri
         return arity::proposal(words, literal);
     }
     let rest = &words[1 + options.len()..];
+    // Not an option reading: the same proposal's text.
     let later_option = rest.iter().any(|word| word.starts_with('-'));
     if later_option || literal.iter().any(|known| !known) || sub.is_empty() {
         return arity::escape(&words.join(" "));
