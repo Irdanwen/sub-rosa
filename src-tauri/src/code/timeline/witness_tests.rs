@@ -80,7 +80,8 @@ fn forge_witness(store: &Store, root: &std::path::Path, id: &str, name: &str) {
 }
 
 /// W1: a witness alone, no record of its id, naming a folder of the
-/// person's: never heard. Refused, and named.
+/// person's: never heard. Refused; at the next snapshot set aside and its
+/// folder named once, never the whole folder (X1).
 #[test]
 fn a_witness_without_its_record_is_never_heard() {
     let Some(bench) = repository() else {
@@ -98,10 +99,20 @@ fn a_witness_without_its_record_is_never_heard() {
     assert!(
         run.left_out()
             .iter()
-            .any(|l| l.why == super::LeftOutWhy::DiscardStopped && l.path == "."),
+            .any(|l| l.why == super::LeftOutWhy::DiscardStopped && l.path == "src/notes"),
         "{:?}",
         run.left_out()
     );
+    assert!(
+        !run.left_out().iter().any(|l| l.path == "."),
+        "{:?}",
+        run.left_out()
+    );
+    assert!(store
+        .dir()
+        .join("discards/set-aside/lonely.witness")
+        .exists());
+    assert!(root.join("src/notes/a.md").exists());
 }
 
 /// W2: a readable record of a real gesture stopped, and a witness of another

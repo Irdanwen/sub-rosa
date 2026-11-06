@@ -537,6 +537,19 @@ impl RunTimeline {
         journal::set_aside_unreadable(&self.store)
     }
 
+    /// Sets aside a record of `discard-git` that cannot be read (the person
+    /// decided: [`Store::set_aside_discard`]), under the run's state, and
+    /// refused while a call is open. The quarantine it covered is an
+    /// ordinary folder at the next snapshot, named once.
+    pub fn set_aside_discard(&self, id: &str) -> Result<Vec<std::path::PathBuf>, AppError> {
+        let mut state = self.lock_state();
+        self.expire_locked(&mut state)?;
+        if let Some(refusal) = self.rewind_refusal() {
+            return Err(refusal);
+        }
+        self.store.set_aside_discard(id)
+    }
+
     /// Returns the folder to step `to`: every file that differs from that
     /// step's tree is put back (written, or removed when the step did not
     /// have it), except the files changed after it by hand, which keep the
@@ -687,6 +700,9 @@ impl RunTimeline {
                         | LeftOutWhy::GitGone
                         | LeftOutWhy::GitChanged
                         | LeftOutWhy::GitPrintCut
+                        // Only ever a reason: it hides nothing, and never
+                        // freezes the rewind of the folder (X1).
+                        | LeftOutWhy::DiscardStopped
                 )
             })
             .cloned()

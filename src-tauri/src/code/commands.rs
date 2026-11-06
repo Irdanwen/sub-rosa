@@ -284,6 +284,10 @@ pub struct CodeTimelineRequest {
     /// run's folder.
     #[serde(default)]
     pub path: Option<String>,
+    /// The id of a record of `discard-git` that cannot be read, to set
+    /// aside (`code_timeline_set_aside_discard`).
+    #[serde(default)]
+    pub discard: Option<String>,
     /// The person's second confirmation for a `.git` that may predate the
     /// run (`code_timeline_discard_git`).
     #[serde(default)]
@@ -457,6 +461,53 @@ pub async fn code_timeline_set_aside_journal(
                 Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
             };
             let moved = timeline::set_aside_journals(&store);
+            drop(held);
+            moved
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "setAside": moved
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// Sets aside a record of `discard-git` that cannot be read (the id a step
+/// names): the quarantine it covered is an ordinary folder at the next
+/// snapshot, named once, and the folder's rewind takes away and puts back
+/// again. Desktop only; its surface comes with the timeline panel (lot
+/// C2.3), like `code_timeline_set_aside_journal`.
+#[tauri::command]
+pub async fn code_timeline_set_aside_discard(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(id) = request.discard.clone() else {
+        return Err(AppError::new(
+            "code_timeline_discard_not_unreadable",
+            "Name the record to set aside.",
+        ));
+    };
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let moved = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.set_aside_discard(&id)).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?;
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let moved = store.set_aside_discard(&id);
             drop(held);
             moved
         })

@@ -459,6 +459,7 @@ fn an_unreadable_journal_says_what_to_do_and_can_be_set_aside() {
     std::fs::write(&broken, b"{ not json").unwrap();
     begin_call(&run, "c1", "terminal", &[]);
     write(&root, "lib.rs", b"fn c1() {}\n");
+    write(&root, "new.rs", b"fn agent() {}\n");
     end_call(&run, "c1").expect("c1");
     let refused = run.rewind(n0, false).map(|_| ()).unwrap_err();
     assert_eq!(refused.code, "code_timeline_journal_unreadable");
@@ -482,6 +483,8 @@ fn an_unreadable_journal_says_what_to_do_and_can_be_set_aside() {
         std::fs::read(root.join("lib.rs")).unwrap(),
         b"fn honest() {}\n"
     );
+    // Puts back and takes away (X1: a gesture lifts every freeze).
+    assert!(!root.join("new.rs").exists());
 }
 
 /// What one print of the git folders costs, on this repository (run by

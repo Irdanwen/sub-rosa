@@ -387,8 +387,26 @@ thread_local! {
     pub(crate) static DISCARD_STOP_AT: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
     pub(crate) static DISCARD_STOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Stop `finish_discard` between its removals (tests only).
+    pub(crate) static FINISH_STOP_AT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    pub(crate) static FINISH_STOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Stop between the witness written aside and its rename (tests only).
     pub(crate) static WITNESS_TMP_STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A stop inside `finish_discard` (tests only, `FINISH_STOP_AT`).
+fn finish_stop() {
+    #[cfg(test)]
+    {
+        let passed = FINISH_STOPS.with(|stops| {
+            stops.set(stops.get() + 1);
+            stops.get()
+        });
+        if FINISH_STOP_AT.with(std::cell::Cell::get) == Some(passed) {
+            panic!("finish_discard stopped at its point {passed} (a test)");
+        }
+    }
 }
 
 fn discard_stop() {
@@ -429,10 +447,15 @@ impl Store {
         Ok(())
     }
 
+    /// Ends a record: its witness written aside, its witness, and the
+    /// record itself LAST (X1): a stop in between leaves a record without
+    /// a witness, which the next opening settles, never a witness alone.
     fn finish_discard(&self, id: &str) {
-        let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.json")));
-        let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.witness")));
         let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.witness-tmp")));
+        finish_stop();
+        let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.witness")));
+        finish_stop();
+        let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.json")));
     }
 
     /// The second witness of a quarantine's identity (Q1b), apart from its
@@ -680,10 +703,127 @@ impl Store {
                 left.push(record.quarantine.clone());
             }
         }
+        // A witness left without its record (its records all ended above,
+        // save those that cannot be read) is never heard (W): set aside,
+        // kept and never read again, and its quarantine named once where
+        // it stands, an ordinary folder of the walk (X1).
+        left.extend(self.set_aside_strays());
+        // What a person's `set-aside-discard` gave back: named once.
+        left.extend(self.given_back());
         Settled {
             named,
             left,
             unreadable,
         }
     }
+
+    /// Moves each witness never heard to `discards/set-aside/`. Returns
+    /// the quarantine names they witnessed.
+    fn set_aside_strays(&self) -> Vec<String> {
+        let strays = self.stray_witnesses();
+        if strays.is_empty() {
+            return Vec::new();
+        }
+        let witnessed: Vec<(String, String)> = self
+            .witnesses()
+            .into_iter()
+            .map(|(_, name, id)| (id, name))
+            .collect();
+        let aside = self.discard_dir().join(SET_ASIDE);
+        if std::fs::create_dir_all(&aside).is_err() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for id in strays {
+            let name = format!("{id}.witness");
+            if std::fs::rename(self.discard_dir().join(&name), aside.join(&name)).is_err() {
+                continue;
+            }
+            if let Some((_, quarantine)) = witnessed.iter().find(|(own, _)| *own == id) {
+                names.push(quarantine.clone());
+            }
+        }
+        names
+    }
+
+    /// The person's decision on a record of `discard-git` that cannot be
+    /// read (X1): the record, its witness and its witness written aside
+    /// move to `discards/set-aside/` (kept, never read again). The
+    /// quarantine it covered is then an ordinary folder of the walk, named
+    /// once at the next snapshot (its witness says where, when it can be
+    /// read), and rewinds take away and put back again. Refused for an id
+    /// with no record, or one that can be read (the opening settles it).
+    pub(crate) fn set_aside_discard(&self, id: &str) -> Result<Vec<std::path::PathBuf>, AppError> {
+        let unreadable = self.discards_read().1;
+        let well_formed = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !well_formed || !unreadable.iter().any(|own| own == id) {
+            let message = if unreadable.is_empty() {
+                crate::tr!("No record of discard-git here is unreadable, so nothing was set aside.")
+            } else {
+                crate::tr!(
+                    "No record of discard-git that cannot be read has this id ({id}), so nothing was set aside. The records that cannot be read: {ids}.",
+                    id = id,
+                    ids = unreadable.join(", ")
+                )
+            };
+            let mut refused = AppError::new("code_timeline_discard_not_unreadable", message);
+            refused.details = Some(serde_json::json!({ "unreadable": unreadable }));
+            return Err(refused);
+        }
+        let given = self
+            .witnesses()
+            .into_iter()
+            .find(|(_, _, own)| own == id)
+            .map(|(_, name, _)| name);
+        let aside = self.discard_dir().join(SET_ASIDE);
+        std::fs::create_dir_all(&aside).map_err(failed)?;
+        if let Some(name) = &given {
+            let path = self.discard_dir().join(format!("{id}.given"));
+            std::fs::write(&path, format!("{name}\n")).map_err(failed)?;
+        }
+        let mut moved = Vec::new();
+        // The record last: a stop before it leaves the record as it was,
+        // and the gesture can be made again.
+        for name in [
+            format!("{id}.witness-tmp"),
+            format!("{id}.witness"),
+            format!("{id}.json"),
+        ] {
+            let from = self.discard_dir().join(&name);
+            if !from.exists() {
+                continue;
+            }
+            let to = aside.join(&name);
+            std::fs::rename(&from, &to).map_err(failed)?;
+            moved.push(to);
+        }
+        Ok(moved)
+    }
+
+    /// The quarantines a `set-aside-discard` gave back, read once.
+    fn given_back(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.discard_dir()) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.extension().is_none_or(|ext| ext != "given") {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Some(name) = text.strip_suffix('\n').filter(|name| !name.is_empty()) {
+                    names.push(name.to_string());
+                }
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        names
+    }
 }
+
+/// Where witnesses never heard and records set aside by the person are
+/// kept (never read again).
+const SET_ASIDE: &str = "set-aside";

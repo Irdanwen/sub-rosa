@@ -124,7 +124,11 @@ pub enum LeftOutWhy {
     GitChanged,
     /// A `discard-git` a stop interrupted, settled at this snapshot: its
     /// `.git` emptied from its quarantine (it was archived), or put back at
-    /// its name (it was not). Only ever a reason.
+    /// its name (it was not), or the quarantine a witness left alone or a
+    /// set-aside record covered, now an ordinary folder. On `.`: a record
+    /// of `discard-git` that cannot be read, until the person sets it aside
+    /// (`set-aside-discard`), every step partial for it. Only ever a
+    /// reason: it never hides a file, nor stops a rewind (X1).
     DiscardStopped,
     /// A nested repository of the person's whose `HEAD`, index or refs moved
     /// while the call was open (the person's checkout, or the agent's

@@ -1317,6 +1317,9 @@ impl RunTimeline {
                             | LeftOutWhy::GitUnverified
                             | LeftOutWhy::GitGone
                     )
+                    // A record of `discard-git` that cannot be read: while
+                    // it lasts, every step says so (X1).
+                    || (left.why == LeftOutWhy::DiscardStopped && left.path == ".")
             })
             .map(|left| (left.path.clone(), left.why))
             .collect();
@@ -1352,9 +1355,11 @@ impl RunTimeline {
         if let Some(folder) = compared.cut {
             git_changed.push((folder, LeftOutWhy::GitPrintCut));
         }
-        // A `discard-git` a stop interrupted, settled now: named (Q1).
+        // A `discard-git` a stop interrupted, settled now: named (Q1). Not
+        // a record that cannot be read (on `.`): a miss that persists,
+        // every step partial for it while it lasts (X1).
         for left in &taken.left_out {
-            if left.why == LeftOutWhy::DiscardStopped {
+            if left.why == LeftOutWhy::DiscardStopped && left.path != "." {
                 git_changed.push((left.path.clone(), LeftOutWhy::DiscardStopped));
             }
         }
@@ -1442,6 +1447,7 @@ impl RunTimeline {
                         | LeftOutWhy::GitMovedNew
                         | LeftOutWhy::GitUnverified
                         | LeftOutWhy::GitGone
+                        | LeftOutWhy::DiscardStopped
                 )
             {
                 state.caught_up.insert(path, (why, 0));
@@ -1965,3 +1971,6 @@ mod print_tests;
 
 #[cfg(test)]
 mod witness_tests;
+
+#[cfg(test)]
+mod freeze_tests;

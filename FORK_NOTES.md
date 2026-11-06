@@ -3496,6 +3496,28 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Quarante-et-unième passe (2026-11-06, audit 40)
+
+Règle : aucun état du magasin ne gèle le rewind de tout le dossier sans
+un geste prévu pour le lever.
+
+- **Ordre** : `finish_discard` retire `<id>.witness-tmp`, puis
+  `<id>.witness`, puis `<id>.json` en dernier. Crochet de test
+  `FINISH_STOP_AT` entre les retraits.
+- **Témoin seul** : `set_aside_strays` (dans `settle_discards`) le
+  déplace dans `discards/set-aside/` et nomme une fois sa quarantaine ;
+  plus d'entrée sur `.`.
+- **Relevé illisible** : `DiscardStopped` exclu de `not_seen` (rewind.rs),
+  compté comme manque persistant sur `.` seulement (pas partiels, gardé à
+  la reprise par `KeptMissed`), et plus raison ponctuelle sur `.` ; geste
+  `Store::set_aside_discard` (CLI `timeline set-aside-discard <run> <id>`,
+  commande Tauri desktop `code_timeline_set_aside_discard`, champ
+  `discard` de `CodeTimelineRequest`). `<id>.given` porte le nom de la
+  quarantaine jusqu'au prochain cliché.
+- Essais : `freeze_tests.rs` ; W1 (witness_tests.rs) et JU
+  (git_identity_tests.rs) adaptés.
+- Fichiers upstream touchés : aucun.
+
 ### Quarantième passe (2026-11-06, audit 39)
 
 Règle : une entrée ne part que si elle est encore exactement celle

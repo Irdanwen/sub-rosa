@@ -2992,3 +2992,61 @@ held, the peak memory stayed at 37 MiB. Two points remained:
   witness of another id beside a readable record).
 - A gesture's end also removes its witness written aside
   (`<id>.witness-tmp`), left by a stop before its rename.
+
+## Addendum 2026-11-06: nothing freezes the folder without a gesture to lift it
+
+The audit of the addendum "removed only while it is still the one
+printed" rated it 8.5/10. P1, W and the witness written aside held. One
+point remained, and it was a cliff (X1): a witness left without its
+record, or a record of `discard-git` that cannot be read, named
+`DiscardStopped` on `.`. An entry on `.` covers the whole folder: from
+then on no rewind put anything back or took anything away, no gesture of
+the app lifted it, and the steps still read as sure. A witness alone was
+born of a stop between the first two removals of the gesture's end.
+
+The rule now: **no state of the store may freeze the rewind of the whole
+folder unless a gesture of the person's is there to lift it.**
+
+- **A record ends last.** The gesture's end removes the witness written
+  aside, then the witness, then the record. A stop between them leaves a
+  record without its witness, the ordinary state the next opening settles,
+  never a witness alone. Tested with a stop after each removal, then a
+  rewind that puts back and takes away.
+- **A witness alone freezes nothing.** It can no longer be heard (W). At
+  the next opening it moves to `discards/set-aside/` (kept, never read
+  again, as `set_aside_unreadable` does for a rewind's journal), and the
+  quarantine it names is named once (`DiscardStopped` on that path), an
+  ordinary folder of the walk. Never an entry on `.`.
+- **A record that cannot be read is a reason, never a freeze.**
+  `DiscardStopped` hides nothing: a rewind's `not_seen` never holds it, so
+  rewinds put back and take away while it lasts. On `.` it is a miss that
+  persists: every step is partial and says why (`DiscardStopped`), not only
+  the rewind's report. The files under a quarantine's shape stay named
+  `InsideGit` (removable by `discard-git`), as since the 37th pass.
+- **The gesture: `set-aside-discard`.** `subrosa-code timeline
+  set-aside-discard <run> <id>`, and the desktop-only Tauri command
+  `code_timeline_set_aside_discard`. It moves the record, its witness and
+  its witness written aside to `discards/set-aside/`, the record last, and
+  is refused for an id that is not one of an unreadable record (the
+  refusal lists those that are, and the steps name the folder). The
+  quarantine its witness named is an ordinary folder at the next snapshot,
+  named once; what it holds is recorded as a change no call made
+  (`Background`), kept by a rewind unless the uncertain changes are asked.
+- **The other states on `.`, under the same rule.**
+  - A rewind's journal that cannot be read (`SetAside`): the rewind is
+    refused, and `set-aside-journal` lifts it (tested: it puts back and
+    takes away again).
+  - The person's `.git` unverified or moved (`GitUnverified`, `GitMoved`):
+    refused until it is put back, or `confirm-git` (tested).
+  - `Complained` (git said something, a name not UTF-8) and `More` (the
+    reasons capped) are reasons, never in `not_seen`.
+  - `Failed`: a snapshot that could not be taken. The rewind's own
+    snapshot is strict, so a rewind is refused (`code_timeline_unseen`, try
+    again) rather than run blind; nothing stays.
+
+A limit, said and not tested: a write through a shared memory mapping
+(`mmap`) does not always change the time the inode last changed before its
+pages are written back. Written after the print, it can escape the stamp
+checked before the removal (P1). An agent's program that writes this way
+while a rewind takes its file away may lose that write; its earlier
+contents are in the store, and the file's going is seen at the next step.

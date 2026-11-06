@@ -423,6 +423,37 @@ pub(super) async fn set_aside_journal(args: &TimelineArgs, data_dir: &Path) -> R
     Ok(())
 }
 
+/// `subrosa-code timeline set-aside-discard <run_id> <id>`: the record of
+/// a `discard-git` that cannot be read goes aside in the store; what it
+/// covered is an ordinary folder at the next snapshot, and the folder's
+/// rewind takes away and puts back again. Under the data folder's run lock
+/// and the folder's lock.
+pub(super) async fn set_aside_discard(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let id = args.path.clone().unwrap_or_default();
+    let moved = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let moved = store.set_aside_discard(&id);
+        drop(held);
+        moved
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "setAside": moved
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
 /// `subrosa-code timeline confirm-git <run_id>`: the repository at `.git`
 /// in the run's folder now, and each nested repository's, are the
 /// person's: their identities are kept for the folder. Under the data

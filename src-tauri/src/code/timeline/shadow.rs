@@ -937,8 +937,10 @@ impl Store {
                 why: frozen::LeftOutWhy::DiscardStopped,
             });
         }
-        // A record that cannot be read, or a witness never heard (W).
-        if !discards.unreadable.is_empty() || !self.stray_witnesses().is_empty() {
+        // A record that cannot be read: named on the folder while it lasts
+        // (every step says so), never a freeze of its rewind (X1), until
+        // the person sets it aside (`set-aside-discard`).
+        if !discards.unreadable.is_empty() {
             left_out.push(frozen::LeftOut {
                 path: ".".to_string(),
                 why: frozen::LeftOutWhy::DiscardStopped,
