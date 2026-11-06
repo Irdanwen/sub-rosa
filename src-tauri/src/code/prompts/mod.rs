@@ -17,7 +17,9 @@
 //!   for the GPT and Codex models, search and replace for the others
 //!   (docs/hermes-code-surface.md, section 7: the runtime offers both modes to
 //!   every model, so only the prompt chooses);
-//! - the surface (`app.md` for Code mode in a chat);
+//! - the surface (`app.md` for Code mode in a chat), and, in a folder the
+//!   person has not trusted, the note that its instruction files are not
+//!   approved (`untrusted.md`, lot C3.2, `code::trust::instructions_note`);
 //! - when to stop (`done.md`, or `plan.md` for a read-only run). The bench
 //!   found the agent still running checks a hundred tool calls after the task
 //!   was done, so the stop rule comes last, where it weighs most.
@@ -53,7 +55,7 @@ use crate::domain::types::AppError;
 
 /// The version of every text in this module. `src/lib/code-mode.ts` holds the
 /// same string, and `src/test/code-prompts.test.ts` keeps the two equal.
-pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v3";
+pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v4";
 
 /// The notes every family gets.
 const CODE_MD: &str = include_str!("code.md");
@@ -221,10 +223,19 @@ pub struct CodePrompt {
     pub version: &'static str,
 }
 
-fn prompt_for(model: String, folder: &str) -> CodePrompt {
+fn prompt_for(model: String, folder: &str, untrusted: Option<String>) -> CodePrompt {
     let family = family_for_model(&model);
+    let mut block = code_block(&model, Surface::App { folder });
+    if let Some(note) = untrusted {
+        // Before the stop rule, which comes last where it weighs most.
+        let done = DONE_MD.trim();
+        block = match block.strip_suffix(done) {
+            Some(head) => format!("{head}{note}\n\n{done}"),
+            None => format!("{block}\n\n{note}"),
+        };
+    }
     CodePrompt {
-        block: code_block(&model, Surface::App { folder }),
+        block,
         family: family.as_str(),
         edit_format: family.edit_format().as_str(),
         version: CODE_PROMPT_VERSION,
@@ -255,7 +266,21 @@ pub async fn code_prompt_block(
         }
         .unwrap_or_else(crate::providers::generation_model),
     };
-    Ok(prompt_for(model, &request.folder))
+    // The folder's instruction files, marked not approved until the person
+    // trusts the folder (lot C3.2): the runtime shows them to the agent
+    // either way (ADR-0126, addendum "project trust").
+    let folder = request.folder.clone();
+    let untrusted = tokio::task::spawn_blocking(move || {
+        let root = std::path::Path::new(&folder).canonicalize().ok()?;
+        let store = crate::app_paths::app_data_dir(&app)
+            .ok()
+            .map(|dir| dir.join(crate::code::trust::store::FILE_NAME));
+        crate::code::trust::instructions_note(&root, store.as_deref())
+    })
+    .await
+    .ok()
+    .flatten();
+    Ok(prompt_for(model, &request.folder, untrusted))
 }
 
 /// The model `state.db` records for a session, read-only. `None` whenever the
@@ -463,13 +488,25 @@ mod tests {
 
     #[test]
     fn the_command_answers_with_the_family_it_used() {
-        let prompt = prompt_for("openai-gpt-53-codex".into(), "/repo");
+        let prompt = prompt_for("openai-gpt-53-codex".into(), "/repo", None);
         assert_eq!(prompt.family, "codex");
         assert_eq!(prompt.edit_format, "v4a");
         assert_eq!(prompt.version, CODE_PROMPT_VERSION);
         assert!(prompt.block.contains("/repo"));
         let json = serde_json::to_value(&prompt).unwrap();
         assert_eq!(json["editFormat"], "v4a");
+    }
+
+    #[test]
+    fn the_untrusted_note_comes_before_the_stop_rule() {
+        let note = "## Instruction files not approved\nX".to_string();
+        let prompt = prompt_for("claude-sonnet-5-5".into(), "/repo", Some(note.clone()));
+        let at = prompt.block.find(&note).unwrap();
+        assert!(prompt.block.ends_with(DONE_MD.trim()));
+        assert!(at < prompt.block.rfind(DONE_MD.trim()).unwrap());
+        assert!(!prompt_for("claude-sonnet-5-5".into(), "/repo", None)
+            .block
+            .contains("not approved"));
     }
 
     #[tokio::test]

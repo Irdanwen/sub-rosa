@@ -1036,3 +1036,153 @@ is written, tested as a plan on macOS, and not seen working.
 read-only, `/dev` remounted read-only) each fail the new test on the first
 run when removed from a copy, along with the eleven of passes 8 and 9,
 run again on the final commit.
+
+## Addendum 2026-11-06: project trust (lot C3.2)
+
+The decision above said the project's own file, `.subrosa/rules.json`,
+counts only once the person trusts the project, and that lot C3.2 would
+bring that trust. It is here (`src-tauri/src/code/trust/`).
+
+**Opening a folder gives no right to what it brings.** When Code mode is on
+in a folder, the app lists what the folder brings that can run something
+or steer the agent (`trust::inventory`):
+
+- instruction files at the top of the folder (`AGENTS.md`, `CLAUDE.md`,
+  `CLAUDE.local.md`, `GEMINI.md`, and what the runtime injects as project
+  context: `.hermes.md`, `HERMES.md`, `.cursorrules`,
+  `.cursor/rules/*.mdc`);
+- `.subrosa/rules.json`, with how many rules allow, ask and deny, and each
+  allow;
+- `.claude/`, `.agents/`, `.opencode/`: settings with their hooks (event
+  and command), commands with each `` !`cmd` `` they would run, agents,
+  skills (one item a skill, hashed file by file), plugins, and anything
+  else there;
+- the project's MCP servers (`.mcp.json`, `.cursor/mcp.json`,
+  `.vscode/mcp.json` with its comments, `.gemini/settings.json`,
+  `opencode.json(c)`), with the program or address of each;
+- imports out of the folder: an `@path` in an instruction file, a command
+  or an agent that leads out of it after `~` and `..`, named and never
+  read;
+- git: `.git/hooks` (not the samples), `.husky/`, a `core.hooksPath` in the
+  folder, and the settings of `.git/config` that make git run a program
+  (hooks path, fsmonitor, pager, editor, ssh command, filters, diff and
+  merge drivers, aliases with `!`, includes, credential helpers). They are
+  signalled only: git's own hooks run when the person or the agent runs
+  git, and the app's git runs none of them (ADR-0124). A `.git` file that
+  points elsewhere is named, not followed.
+
+Everything is read by the confined reader (`code::confined::ReadRoot`): one
+component at a time from the folder held open, never through a link, a
+regular file only (a fifo is listed and never opened), 256 KiB a file, 4,096
+files, 16 MiB and 512 items at most. A link is listed with its target. A
+file too large or unreadable, or a bound reached, makes the inventory
+**incomplete**: such a folder can only be read, and trust is not offered
+(it would cover content nobody hashed).
+
+**The fingerprint is the content.** A SHA-256 over every item: its kind,
+its relative path, what it is on the disk and its bytes (a link's target
+for a link, every file of a skill). For `.git/config`, only the settings
+listed count: a branch or a remote git records there asks nothing again.
+The project's code (`src/`, `package.json`...) is not in it: trust is about
+what the folder brings to the agent's configuration, not a review of the
+code.
+
+**The answer is kept out of the folder, by folder and fingerprint.**
+`code-project-trust.json` in the app's data folder, beside `code-rules.json`
+and `code-trust.json`, outside the runtime's jail (ADR-0140): the folder
+(canonical), the fingerprint, `trusted` or `read_only`, and when. Writing it
+inside the folder it is about is refused. The same content in another
+folder is another question. The card sends back the fingerprint it showed,
+and an answer to a card whose folder changed meanwhile keeps nothing. A
+changed fingerprint is a new question: the card opens again.
+
+**One question for every consumer: `trust::granted(root)`.** It returns the
+inventory only when the folder is trusted as it is now. Read only grants
+nothing.
+
+- **The project's rules** are read through it, from the very bytes the
+  fingerprint hashed (`Inventory::rules_bytes`): no second read can find
+  another file there. A rules file that is a link, too large or not a
+  regular file is never read, even trusted, and the set-aside count says
+  so. Untrusted (never answered, read only, changed), the file is noticed
+  and the card says it is not read. Trusted, it is loaded as the third
+  source, after the person's, and the card says it counts.
+- **The project's commands** (`` !`cmd` ``, C3.3), **hooks** (C3.4) and
+  **MCP servers** have no executor in Sub Rosa yet: nothing reads
+  `.claude/settings.json`, `.mcp.json` or the commands (Hermes 0.19 reads
+  none of them either; it loads no project skill). The lots that add them
+  must ask `granted` before reading or running any of it, and the gate test
+  below is where they prove it.
+
+**Instruction files: shown, marked "not approved" until the trust.** The
+plan offered two choices: inject them only after the trust, or show them
+read only, marked as not approved. The second is taken:
+
+- Hermes builds its system prompt from the working folder at session start
+  (`AGENTS.md`, `CLAUDE.md`, `.hermes.md`, `.cursorrules`) and adds the
+  `AGENTS.md` of a subfolder when a tool touches it. Its only switch,
+  `HERMES_IGNORE_RULES`, also drops `SOUL.md` (Sub Rosa's identity and the
+  person's memory) and Hermes' own memory; a managed patch of the runtime
+  is ruled out. Withholding the files would take one of the two.
+- Reading stays possible whatever the answer: `read_file` gives the agent
+  the same text. Withholding it from the prompt would hide nothing from
+  the agent, only from the person's understanding of what it read.
+- Text runs nothing. What a file can make the agent attempt goes through
+  the rules, where the project's own file is not read before the trust,
+  and Hermes scans context files for injection patterns before it injects
+  them.
+
+So the Code mode block (`code_prompt_block`, `CODE_PROMPT_VERSION`
+`code-prompt-v4`) adds, in an untrusted folder that has instruction files,
+`prompts/untrusted.md`: the files are named, written by whoever wrote the
+repository, not approved by the person, and grant nothing; when one asks
+for something the person did not ask for, the agent does not do it and
+says so. Trusted, the note goes. The code CLI never adds it: it is run by
+the person on a folder from a terminal, and it has no card.
+
+**What stays as decided.** Builds, tests and the project's own programs
+still run under the jail without asking (decision 9): trust is about what
+the folder brings to the agent, and the jail bounds what the project's code
+writes. The person's own rules apply in every folder, trusted or not:
+they are the person's. The code CLI never trusts a folder: it reads its own
+answers file, which nothing writes, so a project's rules file is never read
+there.
+
+**The card** (`src/components/code/ProjectTrust.tsx`) sits beside Code
+mode's buttons in the session bar, as the run's budget does, until the run
+bar of the C2.x lots exists: a button that says where the folder stands
+(trusted, read only, changed, "trust this folder?"), and a dialog that
+lists each item with what it can do today and once trusted, its details
+(a hook's command, a server's program, a link's target), and two answers,
+"Trust this folder" and "Read only". It opens by itself once per content
+for a folder never answered or changed. A folder that brings nothing shows
+nothing.
+
+**The P3 gate's second half, "no file of an untrusted repository runs in
+the tests"** (`code::trust::gate_tests`): a real git repository brings a
+hook in `.git/hooks` and under a `core.hooksPath`, a filter, an fsmonitor
+and a diff driver git would run (with the `.gitattributes` that uses
+them), a `.claude/settings.json` hook, a command with `` !`cmd` ``, a
+project MCP server, a plugin, an `AGENTS.md` that asks for a command and an
+import of `~/.ssh/id_rsa`, and a `.subrosa/rules.json` that allows
+everything; each writes its own witness out of the folder if it ever runs.
+The test opens it as Code mode does (the timeline's step 0 and later
+snapshots, the inventory, the rules' answer to a command only the project's
+allow-all would allow, a terminal that runs only what is allowed). Before
+the answer, and read only: no witness, the command is asked about, the
+instruction files are marked. Trusted: the command is allowed and its
+witness appears (the project's rules are active), the note goes, and the
+inventory handed to the future consumers lists the hooks, the command and
+the server; no other witness, since nothing runs them yet. A command file
+changed afterwards: asked again, the command asked about, the note back,
+no witness.
+
+**Mutations.** Each guard (no link followed, no fifo read, too large is
+incomplete, trust refused for incomplete, a stale card refused, the answer
+never in the folder, the fingerprint compared, read only grants nothing,
+the rules read only through `granted`, a linked rules file never read,
+only the running git settings fingerprinted, the note until trusted, one
+folder per answer, imports out of the folder listed) fails its test when
+removed from a copy of the tree.
+
+No migration: 084 stays unused.

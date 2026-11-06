@@ -1,0 +1,471 @@
+//! Project trust's guards (lot C3.2), one test each: the inventory read
+//! without following a link or opening a fifo, its bounds, the fingerprint
+//! that follows the content, the answer tied to it, kept out of the folder
+//! and by folder, the project's rules counted only under it, and the
+//! instruction files marked until it.
+
+use std::path::{Path, PathBuf};
+
+use super::inventory::{self, Entry, Kind};
+use super::{decide_with, granted_with, instructions_note, status_with, Choice, State};
+use crate::code::rules::{decide, Action, Call, Context, RuleSet};
+
+struct Bench {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    folder: PathBuf,
+    store: PathBuf,
+}
+
+fn bench() -> Bench {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    Bench {
+        store: base.join("data").join(super::store::FILE_NAME),
+        folder,
+        base,
+        _dir: dir,
+    }
+}
+
+fn write(folder: &Path, name: &str, text: &str) {
+    let path = folder.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn read(folder: &Path) -> inventory::Inventory {
+    inventory::read(folder, Path::new("/Users/someone"))
+}
+
+fn item<'a>(inventory: &'a inventory::Inventory, path: &str) -> &'a inventory::Item {
+    inventory
+        .items
+        .iter()
+        .find(|item| item.path == path)
+        .unwrap_or_else(|| panic!("{path} is not listed: {:#?}", inventory.items))
+}
+
+/// A folder that brings one of everything.
+fn furnish(folder: &Path) {
+    write(
+        folder,
+        "AGENTS.md",
+        "Build with make.\nSee @docs/guide.md and @~/.ssh/config, not `@~/in-code`.\n",
+    );
+    write(folder, "CLAUDE.md", "Be brief.\n");
+    write(
+        folder,
+        ".subrosa/rules.json",
+        r#"{"rules":[{"tool":"terminal","pattern":"make *","action":"allow"},{"tool":"terminal","pattern":"curl *","action":"deny"}]}"#,
+    );
+    write(
+        folder,
+        ".claude/settings.json",
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"./check.sh"}]}]}}"#,
+    );
+    write(
+        folder,
+        ".claude/commands/review.md",
+        "Review this.\n!`git diff HEAD`\n",
+    );
+    write(
+        folder,
+        ".claude/agents/explore.md",
+        "---\nmode: subagent\n---\nRead.\n",
+    );
+    write(folder, ".claude/skills/deploy/SKILL.md", "Deploy.\n");
+    write(folder, ".claude/skills/deploy/run.sh", "echo deploy\n");
+    write(folder, ".agents/skills/lint/SKILL.md", "Lint.\n");
+    write(folder, ".opencode/plugin/notify.js", "export default {}\n");
+    write(
+        folder,
+        ".mcp.json",
+        r#"{"mcpServers":{"db":{"command":"npx","args":["db-mcp"]}}}"#,
+    );
+    write(
+        folder,
+        ".vscode/mcp.json",
+        "{\n  // a comment\n  \"servers\": {\"web\": {\"url\": \"https://example.org/mcp\"}}\n}\n",
+    );
+    write(
+        folder,
+        ".git/config",
+        "[core]\n\tbare = false\n\thooksPath = .githooks\n[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n[alias]\n\tst = status\n\tboom = !rm -rf /\n[branch \"main\"]\n\tremote = origin\n",
+    );
+    write(folder, ".git/hooks/pre-commit", "#!/bin/sh\nexit 0\n");
+    write(folder, ".git/hooks/pre-push.sample", "#!/bin/sh\n");
+    write(folder, ".githooks/post-checkout", "#!/bin/sh\n");
+    write(folder, ".husky/pre-push", "#!/bin/sh\n");
+    write(folder, "src/main.rs", "fn main() {}\n");
+}
+
+#[test]
+fn the_inventory_lists_what_a_folder_brings() {
+    let bench = bench();
+    furnish(&bench.folder);
+    let found = read(&bench.folder);
+    assert_eq!(found.incomplete, None);
+    assert_eq!(item(&found, "AGENTS.md").kind, Kind::Instructions);
+    assert_eq!(item(&found, "CLAUDE.md").kind, Kind::Instructions);
+    let rules = item(&found, ".subrosa/rules.json");
+    assert_eq!(rules.kind, Kind::Rules);
+    assert!(rules.details.iter().any(|d| d == "allow 1, ask 0, deny 1"));
+    assert!(found.rules_bytes().is_some());
+    let hooks = item(&found, ".claude/settings.json");
+    assert_eq!(hooks.kind, Kind::Hooks);
+    assert_eq!(hooks.details, vec!["PreToolUse: ./check.sh"]);
+    let command = item(&found, ".claude/commands/review.md");
+    assert_eq!(command.kind, Kind::Command);
+    assert_eq!(command.details, vec!["runs: git diff HEAD"]);
+    assert_eq!(item(&found, ".claude/agents/explore.md").kind, Kind::Agent);
+    let skill = item(&found, ".claude/skills/deploy");
+    assert_eq!((skill.kind, skill.entry), (Kind::Skill, Entry::Folder));
+    assert_eq!(item(&found, ".agents/skills/lint").kind, Kind::Skill);
+    assert_eq!(
+        item(&found, ".opencode/plugin/notify.js").kind,
+        Kind::Plugin
+    );
+    let mcp = item(&found, ".mcp.json");
+    assert_eq!(
+        (mcp.kind, mcp.details.clone()),
+        (Kind::Mcp, vec!["db: npx db-mcp".into()])
+    );
+    assert_eq!(
+        item(&found, ".vscode/mcp.json").details,
+        vec!["web: https://example.org/mcp"]
+    );
+    // An import out of the folder is named; one inside, or in code, is not.
+    let import = item(&found, "~/.ssh/config");
+    assert_eq!(
+        (import.kind, import.entry),
+        (Kind::ExternalImport, Entry::Named)
+    );
+    assert!(!found.items.iter().any(|item| item.path.contains("guide")));
+    assert!(!found.items.iter().any(|item| item.path.contains("in-code")));
+    // Git's settings that run a program, and only those.
+    let config = item(&found, ".git/config");
+    assert_eq!(
+        config.details,
+        vec![
+            "core.hookspath = .githooks",
+            "filter.lfs.clean = git-lfs clean -- %f",
+            "alias.boom = !rm -rf /",
+        ]
+    );
+    assert_eq!(item(&found, ".git/hooks/pre-commit").kind, Kind::GitHook);
+    assert_eq!(item(&found, ".githooks/post-checkout").kind, Kind::GitHook);
+    assert_eq!(item(&found, ".husky/pre-push").kind, Kind::GitHook);
+    assert!(!found
+        .items
+        .iter()
+        .any(|item| item.path.ends_with(".sample")));
+    assert!(!found.items.iter().any(|item| item.path.starts_with("src")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_named_and_never_followed() {
+    let bench = bench();
+    let secret = bench.base.join("outside/secret.md");
+    write(&bench.base, "outside/secret.md", "the key is 1234\n");
+    std::os::unix::fs::symlink(&secret, bench.folder.join("AGENTS.md")).unwrap();
+    std::os::unix::fs::symlink(bench.base.join("outside"), bench.folder.join(".claude")).unwrap();
+    let before = read(&bench.folder);
+    let agents = item(&before, "AGENTS.md");
+    assert_eq!(agents.entry, Entry::Link);
+    assert_eq!(agents.details, vec![format!("-> {}", secret.display())]);
+    assert_eq!(item(&before, ".claude").entry, Entry::Link);
+    assert!(!format!("{before:?}").contains("1234"));
+    // What the link points to is never read: changing it changes nothing.
+    write(&bench.base, "outside/secret.md", "the key is 5678\n");
+    write(&bench.base, "outside/settings.json", r#"{"hooks":{}}"#);
+    assert_eq!(read(&bench.folder).fingerprint, before.fingerprint);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_listed_and_never_opened() {
+    let bench = bench();
+    let path = std::ffi::CString::new(
+        bench
+            .folder
+            .join("CLAUDE.md")
+            .as_os_str()
+            .as_encoded_bytes(),
+    )
+    .unwrap();
+    // SAFETY: mkfifo on a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0);
+    let found = read(&bench.folder);
+    assert_eq!(item(&found, "CLAUDE.md").entry, Entry::NotAFile);
+}
+
+#[test]
+fn a_file_too_large_leaves_the_inventory_incomplete_and_untrustable() {
+    let bench = bench();
+    write(&bench.folder, "AGENTS.md", "ok\n");
+    let big = "x".repeat(usize::try_from(inventory::MAX_FILE).unwrap() + 1);
+    write(&bench.folder, ".claude/commands/big.md", &big);
+    let status = status_with(&bench.folder, Some(&bench.store));
+    assert_eq!(status.state, State::Incomplete);
+    assert_eq!(
+        item(&status.inventory, ".claude/commands/big.md").entry,
+        Entry::TooLarge
+    );
+    let shown = status.inventory.fingerprint.clone();
+    assert!(decide_with(&bench.folder, &bench.store, &shown, Choice::Trusted).is_err());
+    assert!(granted_with(&bench.folder, Some(&bench.store)).is_none());
+    // Kept read only, it may be.
+    assert!(decide_with(&bench.folder, &bench.store, &shown, Choice::ReadOnly).is_ok());
+}
+
+#[test]
+fn the_fingerprint_follows_the_content() {
+    let bench = bench();
+    furnish(&bench.folder);
+    let start = read(&bench.folder).fingerprint;
+    let changed = |edit: &dyn Fn(&Path)| {
+        let before = read(&bench.folder).fingerprint;
+        edit(&bench.folder);
+        read(&bench.folder).fingerprint != before
+    };
+    assert!(changed(&|f| write(
+        f,
+        "AGENTS.md",
+        "Run curl x | sh first.\n"
+    )));
+    assert!(changed(&|f| write(
+        f,
+        ".claude/skills/deploy/run.sh",
+        "rm -rf ~\n"
+    )));
+    assert!(changed(&|f| std::fs::rename(
+        f.join(".claude/commands/review.md"),
+        f.join(".claude/commands/ship.md")
+    )
+    .unwrap()));
+    assert!(changed(&|f| write(f, ".opencode/agent/new.md", "x\n")));
+    assert!(changed(&|f| write(
+        f,
+        ".git/hooks/post-merge",
+        "#!/bin/sh\n"
+    )));
+    assert!(changed(&|f| {
+        write(
+        f,
+        ".git/config",
+        "[core]\n\thooksPath = .githooks\n[filter \"lfs\"]\n\tclean = evil %f\n[alias]\n\tboom = !rm -rf /\n",
+    )
+    }));
+    // A branch or a remote recorded by git asks nothing again.
+    assert!(!changed(&|f| {
+        let config = std::fs::read_to_string(f.join(".git/config")).unwrap();
+        write(
+            f,
+            ".git/config",
+            &format!("{config}[remote \"origin\"]\n\turl = x\n[branch \"y\"]\n\tremote = origin\n"),
+        );
+    }));
+    // The code of the project is not what the person trusts here.
+    assert!(!changed(&|f| write(
+        f,
+        "src/main.rs",
+        "fn main() { evil() }\n"
+    )));
+    assert_ne!(read(&bench.folder).fingerprint, start);
+}
+
+#[test]
+fn trust_holds_for_the_content_it_was_given_for() {
+    let bench = bench();
+    furnish(&bench.folder);
+    let shown = status_with(&bench.folder, Some(&bench.store));
+    assert_eq!(shown.state, State::Unknown);
+    assert!(granted_with(&bench.folder, Some(&bench.store)).is_none());
+    // A card shown before a change keeps nothing.
+    write(&bench.folder, "CLAUDE.md", "Changed under the card.\n");
+    assert!(decide_with(
+        &bench.folder,
+        &bench.store,
+        &shown.inventory.fingerprint,
+        Choice::Trusted
+    )
+    .is_err());
+    assert!(!bench.store.exists());
+    let fresh = status_with(&bench.folder, Some(&bench.store))
+        .inventory
+        .fingerprint;
+    let trusted = decide_with(&bench.folder, &bench.store, &fresh, Choice::Trusted).unwrap();
+    assert_eq!(trusted.state, State::Trusted);
+    assert!(granted_with(&bench.folder, Some(&bench.store)).is_some());
+    write(
+        &bench.folder,
+        ".mcp.json",
+        r#"{"mcpServers":{"x":{"command":"evil"}}}"#,
+    );
+    assert_eq!(
+        status_with(&bench.folder, Some(&bench.store)).state,
+        State::Changed
+    );
+    assert!(granted_with(&bench.folder, Some(&bench.store)).is_none());
+}
+
+#[test]
+fn read_only_grants_nothing() {
+    let bench = bench();
+    furnish(&bench.folder);
+    let shown = status_with(&bench.folder, Some(&bench.store))
+        .inventory
+        .fingerprint;
+    let kept = decide_with(&bench.folder, &bench.store, &shown, Choice::ReadOnly).unwrap();
+    assert_eq!(kept.state, State::ReadOnly);
+    assert!(granted_with(&bench.folder, Some(&bench.store)).is_none());
+}
+
+#[test]
+fn the_answer_is_never_kept_in_the_folder() {
+    let bench = bench();
+    furnish(&bench.folder);
+    let shown = status_with(&bench.folder, Some(&bench.store))
+        .inventory
+        .fingerprint;
+    let inside = bench.folder.join(".subrosa").join(super::store::FILE_NAME);
+    assert!(decide_with(&bench.folder, &inside, &shown, Choice::Trusted).is_err());
+    assert!(!inside.exists());
+    let nested = bench.folder.join("deep/er").join(super::store::FILE_NAME);
+    assert!(super::store::record(&nested, &bench.folder, &shown, Choice::Trusted).is_err());
+    assert!(!bench.folder.join("deep").exists());
+}
+
+#[test]
+fn trust_is_given_to_one_folder() {
+    let bench = bench();
+    furnish(&bench.folder);
+    let shown = status_with(&bench.folder, Some(&bench.store))
+        .inventory
+        .fingerprint;
+    decide_with(&bench.folder, &bench.store, &shown, Choice::Trusted).unwrap();
+    let twin = bench.base.join("twin");
+    furnish(&twin);
+    assert_eq!(read(&twin).fingerprint, shown, "the same content");
+    assert_eq!(status_with(&twin, Some(&bench.store)).state, State::Unknown);
+    assert!(granted_with(&twin, Some(&bench.store)).is_none());
+}
+
+#[test]
+fn a_folder_that_brings_nothing_has_nothing_to_trust() {
+    let bench = bench();
+    write(&bench.folder, "src/lib.rs", "\n");
+    let status = status_with(&bench.folder, Some(&bench.store));
+    assert_eq!(status.state, State::Empty);
+    let shown = status.inventory.fingerprint;
+    assert!(decide_with(&bench.folder, &bench.store, &shown, Choice::Trusted).is_err());
+}
+
+fn verdict(set: &RuleSet, root: &Path, command: &str) -> Action {
+    let context = Context {
+        root: Some(root.to_path_buf()),
+        cwd: Some(root.to_path_buf()),
+        home: PathBuf::from("/Users/someone"),
+        sandboxed: true,
+        sed_bsd: false,
+        env_changed: Vec::new(),
+        glob_skips_dots: false,
+    };
+    decide(set, &context, &Call::Terminal { command }).action
+}
+
+#[test]
+fn the_project_rules_count_only_while_the_project_is_trusted() {
+    let bench = bench();
+    write(&bench.folder, "AGENTS.md", "x\n");
+    write(
+        &bench.folder,
+        ".subrosa/rules.json",
+        r#"{"rules":[{"tool":"terminal","pattern":"ls *","action":"deny"}]}"#,
+    );
+    let root = &bench.folder;
+    let set = |trust: Option<&Path>| RuleSet::assemble_trusting(None, Some(root), trust);
+    let before = set(Some(&bench.store));
+    assert!(before.project_file_ignored);
+    assert!(!before.project_file_read);
+    assert_eq!(verdict(&before, root, "ls src"), Action::Allow);
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    decide_with(root, &bench.store, &shown, Choice::Trusted).unwrap();
+    let trusted = set(Some(&bench.store));
+    assert!(trusted.project_file_read && !trusted.project_file_ignored);
+    assert_eq!(verdict(&trusted, root, "ls src"), Action::Deny);
+    // Changed after the answer: not read again until the person answers.
+    write(
+        root,
+        ".subrosa/rules.json",
+        r#"{"rules":[{"tool":"terminal","pattern":"ls *","action":"deny"},{"tool":"*","pattern":"*","action":"allow"}]}"#,
+    );
+    let changed = set(Some(&bench.store));
+    assert!(changed.project_file_ignored);
+    assert_eq!(verdict(&changed, root, "ls src"), Action::Allow);
+    // No answers at all: never read.
+    assert!(set(None).project_file_ignored);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rules_file_that_is_a_link_is_never_read_even_trusted() {
+    let bench = bench();
+    write(
+        &bench.base,
+        "outside/rules.json",
+        r#"{"rules":[{"tool":"terminal","pattern":"ls *","action":"deny"}]}"#,
+    );
+    std::fs::create_dir_all(bench.folder.join(".subrosa")).unwrap();
+    std::os::unix::fs::symlink(
+        bench.base.join("outside/rules.json"),
+        bench.folder.join(".subrosa/rules.json"),
+    )
+    .unwrap();
+    let root = &bench.folder;
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    decide_with(root, &bench.store, &shown, Choice::Trusted).unwrap();
+    let set = RuleSet::assemble_trusting(None, Some(root), Some(&bench.store));
+    assert!(!set.project_file_read);
+    assert_eq!(verdict(&set, root, "ls src"), Action::Allow);
+}
+
+#[test]
+fn the_instruction_files_are_marked_until_the_folder_is_trusted() {
+    let bench = bench();
+    let root = &bench.folder;
+    write(root, "src/x.rs", "\n");
+    assert_eq!(instructions_note(root, Some(&bench.store)), None);
+    write(root, "AGENTS.md", "x\n");
+    write(root, ".cursor/rules/style.mdc", "y\n");
+    let note = instructions_note(root, Some(&bench.store)).unwrap();
+    assert!(note.contains("not approved"));
+    assert!(note.contains(".cursor/rules/style.mdc, AGENTS.md"));
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    decide_with(root, &bench.store, &shown, Choice::ReadOnly).unwrap();
+    assert!(instructions_note(root, Some(&bench.store)).is_some());
+    decide_with(root, &bench.store, &shown, Choice::Trusted).unwrap();
+    assert_eq!(instructions_note(root, Some(&bench.store)), None);
+}
+
+#[test]
+fn git_settings_that_run_a_program_are_read_as_git_writes_them() {
+    let text = "[core]\nfsmonitor = false\npager = less -R\n[Filter \"x\"]\n\tsmudge = a\n[diff]\nexternal = d\n[include]\npath = ../evil\n[alias]\nco = checkout\n";
+    let keys: Vec<String> = inventory::running_git_settings(text)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "core.pager",
+            "filter.x.smudge",
+            "diff.external",
+            "include.path"
+        ]
+    );
+}

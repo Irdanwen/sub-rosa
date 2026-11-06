@@ -1768,6 +1768,20 @@ that, once `..`, `~` and links are followed, lies outside the working
 folder; it is asked about, the path named, unless a code rule allows its
 folder.
 
+**Project trust** — the person's answer to what a working folder brings
+that can run something or steer the agent (instruction files, the
+project's code rules, hooks, commands, agents, skills, plugins, MCP
+servers, imports out of the folder, git's hooks and the settings that run
+a program): **trusted** or **read only** (lot C3.2, ADR-0126 addendum).
+It is tied to a **fingerprint** of that content, kept by the app outside
+the folder, and asked again when the fingerprint changes. Until the folder
+is trusted, none of it runs or counts: the project's code rules are not
+read, and its instruction files reach the agent marked "not approved". The
+agent can always read the code. A folder whose content cannot be checked
+in full stays read only.
+_Avoid:_ "workspace trust", "allowlist", "permission" in copy; "approved"
+for the folder (a rule or a card is approved, a folder is trusted).
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote

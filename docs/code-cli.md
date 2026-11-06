@@ -237,7 +237,7 @@ the code notes for the run's model family from `src-tauri/src/code/prompts/`
 the edit format the family was trained on (V4A `patch` for the GPT and Codex
 models, search and replace for the others) and end on when to stop; a plan
 run gets a plan ending instead. Their first line names the version and the
-family, `<!-- Sub Rosa code-prompt-v3, family kimi, edits replace -->`, so a
+family, `<!-- Sub Rosa code-prompt-v4, family kimi, edits replace -->`, so a
 bench result can be traced to the prompt that produced it.
 
 ## What it does not do yet

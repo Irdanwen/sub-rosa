@@ -4733,6 +4733,38 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::rules::commands::code_rules_keep` (desktop seulement) | Réappliquer |
 | `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` | `tree-sitter = "0.27"`, `tree-sitter-bash = "0.25"` (section desktop) | Réappliquer |
 
+## Confiance du projet (lot C3.2, 2026-11-06, addendum d'ADR-0126)
+
+- **Module** : `src-tauri/src/code/trust/` (nouveau, desktop) :
+  `inventory.rs` (ce qu'un dossier apporte, lu par `code::confined::ReadRoot`
+  sans suivre de lien, fichier ordinaire, 256 Kio, bornes de fichiers,
+  d'octets et d'éléments ; empreinte SHA-256 du contenu ; seuls les réglages
+  de `.git/config` qui exécutent comptent), `store.rs`
+  (`code-project-trust.json` dans le dossier de données, à côté de
+  `code-rules.json`, refus d'écrire dans le dossier concerné), `mod.rs`
+  (`granted`, la seule question ; `instructions_note`), `commands.rs`
+  (`code_project_trust_status`, `code_project_trust_decide`, desktop
+  seulement), `tests.rs` (gardes), `gate_tests.rs` (porte P3, dépôt piégé).
+- **Règles** : `RuleSet::assemble` lit `.subrosa/rules.json` seulement par
+  `trust::granted`, depuis les octets hachés (`assemble_trusting`,
+  `answer_trusting` pour les tests) ; la carte porte `project_rules_read`.
+- **Instructions** : affichées, marquées « non approuvées »
+  (`prompts/untrusted.md`, ajoutée au bloc Code mode avant la règle d'arrêt ;
+  `CODE_PROMPT_VERSION` passe à `code-prompt-v4`). Hermes les injecte depuis
+  le dossier de travail ; `HERMES_IGNORE_RULES` retirerait aussi `SOUL.md`.
+- **Carte** : `src/components/code/ProjectTrust.tsx`,
+  `src/lib/code/project-trust.ts`, `src/styles/code-trust.css`, à côté des
+  boutons du mode Code (en attendant la barre de run de C2.x).
+- Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
+  patch Hermes.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::trust::commands::code_project_trust_status` et `code_project_trust_decide` (desktop seulement) | Réappliquer |
+| `src/components/agent/CodeModeControls.tsx` | `<ProjectTrust folder>` à côté de `RunGuards` quand le mode Code est actif | Réappliquer |
+| `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v4` | Réappliquer |
+| `src/locales/*.json`, `src/locales/backend-messages.json` | Textes de la carte de confiance dans les six langues | `pnpm i18n:extract` puis traduire |
+
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)
 
 Correctif de sécurité de 1.97.0, sorti seul. Le profil Seatbelt ferme le home

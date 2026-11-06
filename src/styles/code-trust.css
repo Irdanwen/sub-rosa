@@ -1,0 +1,81 @@
+/* Project trust (lot C3.2): the folder's standing beside Code mode's buttons,
+ * and the card that lists what the folder brings. */
+
+.code-trust-chip[data-attention="true"] {
+  color: var(--warning);
+}
+
+.code-trust-dialog {
+  width: min(560px, calc(100vw - var(--sp-8)));
+}
+
+.code-trust-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: min(60vh, 640px);
+  overflow: auto;
+}
+
+.code-trust-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-trust-error {
+  margin: 0;
+  color: var(--destructive);
+  font-size: var(--fs-sm);
+}
+
+.code-trust-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-trust-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+}
+
+.code-trust-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+.code-trust-item-title {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.code-trust-item-path {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.code-trust-item-effect {
+  color: var(--muted-foreground);
+}
+
+.code-trust-item-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.code-trust-item-details code {
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+}

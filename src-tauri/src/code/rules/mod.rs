@@ -13,8 +13,10 @@
 //!   person's settings (`code-rules.json` in the app's data folder, outside
 //!   the runtime's jail, beside the checks' confirmations), then the
 //!   project's own file (`.subrosa/rules.json`). The project's file counts
-//!   only once the person trusted the project, which lot C3.2 brings: until
-//!   then it is never read, and every decision says it was not.
+//!   only once the person trusts the project as it is now (lot C3.2,
+//!   `code::trust::granted`), and then from the very bytes the trust's
+//!   fingerprint hashed: until then it is never read, and every decision
+//!   says it was not.
 //! - **The last rule that matches wins**, and with no rule the answer is
 //!   `ask`. Within one command line, every command is judged and the most
 //!   restrictive answer is the line's ([`decide`]).
@@ -95,7 +97,8 @@ pub use decide::{decide, Call, Context, Decision};
 
 /// The person's rules, in the app's data folder.
 pub const FILE_NAME: &str = "code-rules.json";
-/// The project's rules, read only once the project is trusted (C3.2).
+/// The project's rules, read only once the project is trusted (C3.2,
+/// `code::trust`).
 pub const PROJECT_FILE: &str = ".subrosa/rules.json";
 /// The most rules a file holds.
 pub const MAX_RULES: usize = 512;
@@ -285,15 +288,29 @@ fn read_file(path: &Path) -> Result<Vec<Written>, String> {
 pub struct RuleSet {
     pub rules: Vec<Rule>,
     pub set_aside: Vec<SetAside>,
-    /// The project's file, present but not read (C3.2).
+    /// The project's file, present but not read: the person does not
+    /// trust the project as it is now (C3.2).
     pub project_file_ignored: bool,
+    /// The project's file was read: the person trusts the project.
+    pub project_file_read: bool,
 }
 
 impl RuleSet {
     /// The defaults, the person's file at `person`, and the project at
-    /// `root` (whose file is only noticed).
+    /// `root`, whose file counts only when this process's answers trust it
+    /// (`code::trust::granted`).
     #[must_use]
     pub fn assemble(person: Option<&Path>, root: Option<&Path>) -> Self {
+        Self::assemble_trusting(person, root, crate::code::trust::store_path().as_deref())
+    }
+
+    /// [`RuleSet::assemble`] against the trust answers in `trust`.
+    #[must_use]
+    pub fn assemble_trusting(
+        person: Option<&Path>,
+        root: Option<&Path>,
+        trust: Option<&Path>,
+    ) -> Self {
         let (mut rules, mut set_aside) = DEFAULT_RULES.clone();
         if let Some(path) = person {
             match read_file(path) {
@@ -309,11 +326,43 @@ impl RuleSet {
                 }),
             }
         }
-        let project_file_ignored = root.is_some_and(|root| root.join(PROJECT_FILE).is_file());
+        // Whatever stands at the project's file's name (a link included) is
+        // noticed; it is read only through the trust, never here.
+        let present = root.filter(|root| {
+            std::fs::symlink_metadata(root.join(PROJECT_FILE)).is_ok()
+                || std::fs::symlink_metadata(root.join(".subrosa")).is_ok_and(|meta| !meta.is_dir())
+        });
+        let granted = present.and_then(|root| crate::code::trust::granted_with(root, trust));
+        let mut project_file_read = false;
+        if let Some(inventory) = &granted {
+            match inventory.rules_bytes() {
+                Some(bytes) => match serde_json::from_slice::<File>(bytes) {
+                    Ok(file) => {
+                        let (project, refused) = load(&file.rules, Source::Project);
+                        rules.extend(project);
+                        set_aside.extend(refused);
+                        project_file_read = true;
+                    }
+                    Err(error) => set_aside.push(SetAside {
+                        source: Source::Project,
+                        index: 0,
+                        message: format!("{PROJECT_FILE} could not be read: {error}"),
+                    }),
+                },
+                None => set_aside.push(SetAside {
+                    source: Source::Project,
+                    index: 0,
+                    message: format!(
+                        "{PROJECT_FILE} is not a regular file Sub Rosa read in full, so it is not used"
+                    ),
+                }),
+            }
+        }
         Self {
             rules,
             set_aside,
-            project_file_ignored,
+            project_file_ignored: present.is_some() && granted.is_none(),
+            project_file_read,
         }
     }
 
@@ -480,10 +529,26 @@ const MAX_SHOWN: usize = 2000;
 /// is (or is not) under the jail.
 #[must_use]
 pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Value {
+    answer_trusting(
+        ask,
+        root,
+        sandboxed,
+        crate::code::trust::store_path().as_deref(),
+    )
+}
+
+/// [`answer`] against the project trust answers in `trust` (lot C3.2).
+#[must_use]
+pub fn answer_trusting(
+    ask: &Ask,
+    root: Option<&Path>,
+    sandboxed: bool,
+    trust: Option<&Path>,
+) -> serde_json::Value {
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let root = root.and_then(|root| root.canonicalize().ok());
-    let mut set = RuleSet::assemble(person_path().as_deref(), root.as_deref());
+    let mut set = RuleSet::assemble_trusting(person_path().as_deref(), root.as_deref(), trust);
     // What "this session" kept, for the session and the sessions it came
     // from, after the person's file: the last match wins.
     let sessions: Vec<&str> = std::iter::once(ask.session_id.as_str())
@@ -588,6 +653,9 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
     });
     if set.project_file_ignored {
         card["project_rules"] = serde_json::json!(PROJECT_FILE);
+    }
+    if set.project_file_read {
+        card["project_rules_read"] = serde_json::json!(PROJECT_FILE);
     }
     if !set.set_aside.is_empty() {
         card["set_aside"] = serde_json::json!(set.set_aside.len());
