@@ -178,15 +178,54 @@ impl Inventory {
         self.rules.as_deref()
     }
 
-    /// The instruction files listed.
+    /// The instruction files listed, said with fixed words only: a name
+    /// read from the disk never reaches the agent's prompt. A file at the
+    /// top is named by the known name it matches (`Agents.MD` is
+    /// `AGENTS.md`); the rules folders' files are counted.
     #[must_use]
-    pub fn instruction_files(&self) -> Vec<&str> {
-        self.items
+    pub fn instruction_labels(&self) -> Vec<String> {
+        let mut labels: Vec<String> = Vec::new();
+        let mut in_folders = 0usize;
+        for item in self
+            .items
             .iter()
             .filter(|item| item.kind == Kind::Instructions)
-            .map(|item| item.path.as_str())
-            .collect()
+        {
+            if item.path.contains('/') {
+                in_folders += 1;
+                continue;
+            }
+            let known = INSTRUCTION_FILES
+                .iter()
+                .find(|known| is(&item.path, known))
+                .map_or("an instruction file", |known| known);
+            if !labels.iter().any(|label| label == known) {
+                labels.push(known.to_string());
+            }
+        }
+        match in_folders {
+            0 => {}
+            1 => labels.push("1 file in .cursor/rules".to_string()),
+            n => labels.push(format!("{n} files in .cursor/rules")),
+        }
+        labels
     }
+}
+
+/// A name as a case-insensitive file system compares it: Unicode
+/// normalized (NFC and NFD give the same) and lowercased, so `Agents.MD`,
+/// `.CLAUDE` and a decomposed accent are the names agents and git read on
+/// APFS. Used on every platform.
+#[must_use]
+pub fn fold(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let lower = name.nfd().collect::<String>().to_lowercase();
+    lower.nfc().collect()
+}
+
+/// Whether `name` is `known` as such a file system compares names.
+fn is(name: &str, known: &str) -> bool {
+    fold(name) == fold(known)
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -261,6 +300,7 @@ struct Reader {
     bytes: u64,
     incomplete: Option<&'static str>,
     rules: Option<Vec<u8>>,
+    rules_exact: bool,
 }
 
 impl Reader {
@@ -338,6 +378,16 @@ impl Reader {
         };
         match listed {
             Ok(mut entries) => {
+                // A name with a control character (a line break, an escape)
+                // is no name an agent's file has; it is how text gets
+                // smuggled into what is shown. Such a folder is incomplete.
+                if !rel.is_empty()
+                    && entries
+                        .iter()
+                        .any(|(name, _)| name.chars().any(char::is_control))
+                {
+                    self.cut("control_character");
+                }
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
                 entries
             }
@@ -370,17 +420,19 @@ impl Reader {
     }
 
     fn read_all(&mut self) {
+        // Names compared as APFS compares them (`fold`), on every platform:
+        // each variant on the disk is listed under its kind, by its own name.
         for (name, kind) in self.entries("") {
-            match name.as_str() {
-                name if INSTRUCTION_FILES.contains(&name) => {
-                    let got = self.get(name);
+            match fold(&name).as_str() {
+                folded if INSTRUCTION_FILES.iter().any(|known| fold(known) == folded) => {
+                    let got = self.get(&name);
                     let text = got.text();
-                    self.push(Kind::Instructions, name.to_string(), &got, Vec::new());
+                    self.push(Kind::Instructions, name.clone(), &got, Vec::new());
                     if let Some(text) = text {
-                        self.imports(name, &text);
+                        self.imports(&name, &text);
                     }
                 }
-                ".subrosa" => self.subrosa(kind),
+                ".subrosa" => self.subrosa(&name, kind),
                 ".claude" | ".agents" | ".opencode" => self.agent_folder(&name, kind),
                 ".cursor" => self.tool_folder(&name, kind, &["mcp.json"]),
                 ".vscode" => self.tool_folder(&name, kind, &["mcp.json"]),
@@ -390,31 +442,39 @@ impl Reader {
                     self.settings_file(&name, &got);
                 }
                 ".husky" => self.hook_folder(&name, kind),
-                ".git" => self.git(kind),
+                ".git" => self.git(&name, kind),
                 _ => {}
             }
         }
     }
 
-    fn subrosa(&mut self, kind: Disk) {
+    fn subrosa(&mut self, name: &str, kind: Disk) {
         if kind != Disk::Folder {
-            let got = self.get(".subrosa");
-            self.push(Kind::Rules, ".subrosa".to_string(), &got, Vec::new());
+            let got = self.get(name);
+            self.push(Kind::Rules, name.to_string(), &got, Vec::new());
             return;
         }
-        let path = crate::code::rules::PROJECT_FILE;
-        let got = self.get(path);
-        if matches!(got, Got::Missing) {
-            return;
+        for (file, _) in self.entries(name) {
+            if !is(&file, "rules.json") {
+                continue;
+            }
+            let path = format!("{name}/{file}");
+            let got = self.get(&path);
+            let details = got
+                .text()
+                .map(|text| rules_summary(&text))
+                .unwrap_or_default();
+            if let Got::Bytes(bytes) = &got {
+                // The rules read are those of the exact name when it is
+                // there, else of the one variant a case-insensitive disk has.
+                let exact = path == crate::code::rules::PROJECT_FILE;
+                if exact || !self.rules_exact && self.rules.is_none() {
+                    self.rules = Some(bytes.clone());
+                    self.rules_exact = exact;
+                }
+            }
+            self.push(Kind::Rules, path, &got, details);
         }
-        let details = got
-            .text()
-            .map(|text| rules_summary(&text))
-            .unwrap_or_default();
-        if let Got::Bytes(bytes) = &got {
-            self.rules = Some(bytes.clone());
-        }
-        self.push(Kind::Rules, path.to_string(), &got, details);
     }
 
     /// `.claude/`, `.agents/`, `.opencode/`: one item a file, one a skill.
@@ -430,7 +490,7 @@ impl Reader {
             std::collections::BTreeMap::new();
         for (path, got) in files {
             let parts: Vec<&str> = path.split('/').collect();
-            if parts.len() >= 3 && parts[1] == "skills" {
+            if parts.len() >= 3 && is(parts[1], "skills") {
                 let skill = parts[..3].join("/");
                 skills.entry(skill).or_default().push((path, got));
                 continue;
@@ -443,8 +503,8 @@ impl Reader {
     }
 
     fn agent_file(&mut self, parts: &[&str], path: &str, got: &Got) {
-        let section = parts.get(1).copied().unwrap_or_default();
-        let leaf = parts.last().copied().unwrap_or_default();
+        let section = fold(parts.get(1).copied().unwrap_or_default());
+        let leaf = fold(parts.last().copied().unwrap_or_default());
         let nested = parts.len() > 2;
         if parts.len() == 2 && leaf.starts_with("settings") && leaf.ends_with(".json") {
             self.settings_file(path, got);
@@ -454,7 +514,7 @@ impl Reader {
             self.settings_file(path, got);
             return;
         }
-        let kind = match section {
+        let kind = match section.as_str() {
             "commands" | "command" if nested => Kind::Command,
             "agents" | "agent" if nested => Kind::Agent,
             "plugins" | "plugin" if nested => Kind::Plugin,
@@ -520,19 +580,21 @@ impl Reader {
         if kind != Disk::Folder {
             return;
         }
-        for file in files {
-            let path = format!("{name}/{file}");
-            let got = self.get(&path);
-            if !matches!(got, Got::Missing) {
+        for (entry, entry_kind) in self.entries(name) {
+            let path = format!("{name}/{entry}");
+            if files.iter().any(|file| is(&entry, file)) {
+                let got = self.get(&path);
                 self.settings_file(&path, &got);
+                continue;
             }
-        }
-        if name == ".cursor" && matches!(self.disk.kind(".cursor/rules"), Ok(Disk::Folder)) {
-            for (rule, kind) in self.entries(".cursor/rules") {
-                if kind == Disk::Folder || !rule.ends_with(".mdc") {
+            if !is(name, ".cursor") || !is(&entry, "rules") || entry_kind != Disk::Folder {
+                continue;
+            }
+            for (rule, kind) in self.entries(&path) {
+                if kind == Disk::Folder || !fold(&rule).ends_with(".mdc") {
                     continue;
                 }
-                let path = format!(".cursor/rules/{rule}");
+                let path = format!("{path}/{rule}");
                 let got = self.get(&path);
                 let text = got.text();
                 self.push(Kind::Instructions, path.clone(), &got, Vec::new());
@@ -592,25 +654,35 @@ impl Reader {
         }
     }
 
-    fn git(&mut self, kind: Disk) {
+    fn git(&mut self, name: &str, kind: Disk) {
         match kind {
             Disk::Folder => {}
             Disk::File => {
-                let got = self.get(".git");
+                let got = self.get(name);
                 let details = got
                     .text()
                     .map(|text| vec![short(text.lines().next().unwrap_or_default())])
                     .unwrap_or_default();
-                self.push(Kind::GitElsewhere, ".git".to_string(), &got, details);
+                self.push(Kind::GitElsewhere, name.to_string(), &got, details);
                 return;
             }
             _ => {
-                let got = self.get(".git");
-                self.push(Kind::GitElsewhere, ".git".to_string(), &got, Vec::new());
+                let got = self.get(name);
+                self.push(Kind::GitElsewhere, name.to_string(), &got, Vec::new());
                 return;
             }
         }
-        let config = self.get(".git/config");
+        let entries = self.entries(name);
+        let config_name = entries
+            .iter()
+            .find(|(entry, _)| is(entry, "config"))
+            .map(|(entry, _)| format!("{name}/{entry}"));
+        let hooks_name = entries
+            .iter()
+            .find(|(entry, kind)| is(entry, "hooks") && *kind == Disk::Folder)
+            .map(|(entry, _)| format!("{name}/{entry}"));
+        let config_path = config_name.unwrap_or_else(|| format!("{name}/config"));
+        let config = self.get(&config_path);
         let mut hooks_path = None;
         match &config {
             Got::Missing => {}
@@ -631,7 +703,7 @@ impl Reader {
                         // Only the settings that run something count.
                         self.items.push(Item {
                             kind: Kind::GitConfig,
-                            path: ".git/config".to_string(),
+                            path: config_path.clone(),
                             entry: Entry::File,
                             digest: sha(details.join("\n").as_bytes()),
                             details,
@@ -639,26 +711,22 @@ impl Reader {
                     }
                 }
             }
-            other => self.push(
-                Kind::GitConfig,
-                ".git/config".to_string(),
-                other,
-                Vec::new(),
-            ),
+            other => self.push(Kind::GitConfig, config_path.clone(), other, Vec::new()),
         }
-        if matches!(self.disk.kind(".git/hooks"), Ok(Disk::Folder)) {
-            for (name, kind) in self.entries(".git/hooks") {
-                if name.ends_with(".sample") || kind == Disk::Folder {
+        if let Some(hooks) = hooks_name {
+            for (hook, kind) in self.entries(&hooks) {
+                if fold(&hook).ends_with(".sample") || kind == Disk::Folder {
                     continue;
                 }
-                let path = format!(".git/hooks/{name}");
+                let path = format!("{hooks}/{hook}");
                 let got = self.get(&path);
                 self.push(Kind::GitHook, path, &got, Vec::new());
             }
         }
         if let Some(hooks) = hooks_path.and_then(|value| self.inside(&value, "")) {
             // `.git/hooks` was listed above, `.husky` is listed by its name.
-            let listed = hooks == ".husky" || hooks == ".git" || hooks.starts_with(".git/");
+            let first = fold(hooks.split('/').next().unwrap_or_default());
+            let listed = first == ".husky" || first == ".git";
             if !hooks.is_empty() && !listed {
                 let kind = self.disk.kind(&hooks).unwrap_or(Disk::Missing);
                 if kind != Disk::Missing {
@@ -1071,6 +1139,7 @@ pub fn read(root: &Path, home: &Path) -> Inventory {
         bytes: 0,
         incomplete: None,
         rules: None,
+        rules_exact: false,
     };
     reader.read_all();
     let mut items = reader.items;

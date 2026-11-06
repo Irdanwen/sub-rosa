@@ -171,7 +171,8 @@ pub fn decide_with(
 #[must_use]
 pub fn instructions_note(root: &Path, store: Option<&Path>) -> Option<String> {
     let status = status_with(root, store);
-    let files = status.inventory.instruction_files();
+    // Fixed words only: a name read from the disk never reaches the prompt.
+    let files = status.inventory.instruction_labels();
     if files.is_empty() || status.state == State::Trusted {
         return None;
     }

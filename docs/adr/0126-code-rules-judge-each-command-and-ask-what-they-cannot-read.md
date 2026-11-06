@@ -1071,6 +1071,15 @@ or steer the agent (`trust::inventory`):
   git, and the app's git runs none of them (ADR-0124). A `.git` file that
   points elsewhere is named, not followed.
 
+**Names are compared as APFS compares them, on every platform**
+(`inventory::fold`: Unicode normalized, so NFC and NFD agree, then
+lowercased). `Agents.MD`, `.CLAUDE/settings.json`, `.Subrosa/Rules.JSON` or
+`.Git/CONFIG` are what an agent or git reads on a Mac's default disk: each
+variant on the disk is listed under its kind, by its own name, and held
+like the usual spelling. On a disk that tells cases apart, the rules read
+are those of the exact name `.subrosa/rules.json`; a variant alone is
+listed and never read as rules there.
+
 Everything is read by the confined reader (`code::confined::ReadRoot`): one
 component at a time from the folder held open, never through a link, a
 regular file only (a fifo is listed and never opened), 256 KiB a file, 4,096
@@ -1134,8 +1143,14 @@ read only, marked as not approved. The second is taken:
 
 So the Code mode block (`code_prompt_block`, `CODE_PROMPT_VERSION`
 `code-prompt-v4`) adds, in an untrusted folder that has instruction files,
-`prompts/untrusted.md`: the files are named, written by whoever wrote the
-repository, not approved by the person, and grant nothing; when one asks
+`prompts/untrusted.md`. **No name read from the disk enters the prompt**: a
+file at the top is said by the known name it matches (`Agents.MD` is said
+`AGENTS.md`), and the files of `.cursor/rules` are counted ("2 files in
+.cursor/rules"), so a file named like an instruction cannot become one. A
+walked name with a control character (a line break, an escape) makes the
+inventory incomplete, so such a folder can only be read; the card shows
+names as text, never as markup. The note says the files are written by
+whoever wrote the repository, not approved by the person, and grant nothing; when one asks
 for something the person did not ask for, the agent does not do it and
 says so. Trusted, the note goes. The code CLI never adds it: it is run by
 the person on a folder from a terminal, and it has no card.
@@ -1182,7 +1197,15 @@ incomplete, trust refused for incomplete, a stale card refused, the answer
 never in the folder, the fingerprint compared, read only grants nothing,
 the rules read only through `granted`, a linked rules file never read,
 only the running git settings fingerprinted, the note until trusted, one
-folder per answer, imports out of the folder listed) fails its test when
+folder per answer, imports out of the folder listed, no disk name in the
+prompt, a control character making the inventory incomplete, names folded
+as APFS folds them) fails its test when
 removed from a copy of the tree.
+
+**Cost.** The inventory is read for a rules decision only when the project
+has a rules file. Measured on this repository (146 items, its vendored
+skills hashed file by file), debug build: p50 50 ms, p95 53 ms, against the
+plugin's 2 s budget; a folder with only a few files costs well under a
+millisecond.
 
 No migration: 084 stays unused.
