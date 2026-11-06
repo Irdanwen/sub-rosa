@@ -4755,6 +4755,12 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 - **Carte** : `src/components/code/ProjectTrust.tsx`,
   `src/lib/code/project-trust.ts`, `src/styles/code-trust.css`, à côté des
   boutons du mode Code (en attendant la barre de run de C2.x).
+- **Revue de sécurité (même jour)** : aucun nom lu sur le disque n'entre
+  dans le prompt (noms fixes, fichiers de `.cursor/rules` comptés) ; un nom
+  avec un caractère de contrôle rend l'inventaire incomplet ; les noms sont
+  comparés comme APFS les compare (`inventory::fold`, Unicode normalisé puis
+  minuscules) sur toutes les plateformes, chaque variante listée sous son
+  genre.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 
