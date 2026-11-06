@@ -59,6 +59,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::decide::{decide, judged_runs, Call, Context};
+use super::oracle_jail;
 use super::oracle_lines::{generate, Line, AUDIT, GLOB_FAMILY};
 use super::shell::{self, Word};
 use super::{Action, RuleSet};
@@ -173,6 +174,12 @@ struct World {
     witness: PathBuf,
     shims: PathBuf,
     log: PathBuf,
+    /// The tripwire's paths, each run's trips (ninth addendum).
+    trips: PathBuf,
+    _jail_dir: tempfile::TempDir,
+    jail: PathBuf,
+    /// What `bwrap` is told on Linux (empty on macOS).
+    jail_args: Vec<std::ffi::OsString>,
     /// The bash that runs the lines.
     bash: PathBuf,
     /// Whether that bash leaves `.` and `..` out of `.*` (`globskipdots`).
@@ -282,8 +289,52 @@ impl World {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
+        // The tripwire (ninth addendum): out of the world's folder, so a
+        // line cannot rewrite it. On Linux every name of a program folder
+        // links to it; on macOS the sandbox refuses those programs, and
+        // the tripwire runs only in its own test.
+        let trips = root.join("trips");
+        std::fs::create_dir_all(&trips).unwrap();
+        let jail_dir = tempfile::tempdir().unwrap();
+        let jail = jail_dir.path().canonicalize().unwrap();
+        write(
+            &jail.join("tripwire"),
+            &oracle_jail::tripwire_script(&trips),
+        );
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                jail.join("tripwire"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let jail_args = if macos_sandbox() {
+            Vec::new()
+        } else {
+            let keep: Vec<PathBuf> = REAL
+                .iter()
+                .map(|(_, real)| PathBuf::from(real))
+                .chain([bash.clone()])
+                .collect();
+            let folders: Vec<PathBuf> = oracle_jail::PROGRAM_FOLDERS
+                .iter()
+                .map(PathBuf::from)
+                .collect();
+            let hide: Vec<PathBuf> = oracle_jail::HIDDEN_FOLDERS
+                .iter()
+                .map(PathBuf::from)
+                .collect();
+            let plan =
+                oracle_jail::plan(&jail, &folders, &keep, &hide, &[root.clone(), jail.clone()]);
+            oracle_jail::bwrap_args(&plan, &root, &project)
+        };
         Self {
             _dir: dir,
+            trips,
+            _jail_dir: jail_dir,
+            jail,
+            jail_args,
             root,
             project,
             home,
@@ -316,22 +367,23 @@ impl World {
             .collect();
         format!(
             "(version 1)(allow default)(deny process-exec* (with message \"{tag}\"))\
-             (allow process-exec* {real_execs}(literal \"{bash}\") (subpath \"/private/var/select\") (subpath \"{shims}\"))\
+             (allow process-exec* {real_execs}(literal \"{bash}\") (subpath \"/private/var/select\") (subpath \"{shims}\") (subpath \"{jail}\"))\
              (deny file-write* (with message \"{tag}\"))\
              (allow file-write* (subpath \"{root}\") (literal \"/dev/null\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/(tty|fd/)\"))",
             bash = self.bash.display(),
             shims = self.shims.display(),
+            jail = self.jail.display(),
             root = self.root.display(),
         )
     }
 
-    /// The status each program exits with next, by its words; any other
-    /// exits 0.
     /// What a line runs under: on macOS `sandbox-exec` with the run's
     /// profile (writes only in the temporary folder, programs only bash,
     /// the shims and the real wrappers, every refusal tagged); on Linux
     /// `bwrap` (bubblewrap), the whole system read-only but the temporary
-    /// folder, no network, its own process space. Without either, the
+    /// folder, every program folder covered by tripwires but for bash and
+    /// the real wrappers, no network, its own process space
+    /// (`oracle_jail`). Without either, the
     /// oracle does not run (`oracle_here`).
     fn confined(&self, tag: &str) -> Command {
         if macos_sandbox() {
@@ -340,14 +392,7 @@ impl World {
             return command;
         }
         let mut command = Command::new("bwrap");
-        command
-            .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
-            .arg("--bind")
-            .arg(&self.root)
-            .arg(&self.root)
-            .args(["--unshare-all", "--die-with-parent", "--chdir"])
-            .arg(&self.project)
-            .arg("--");
+        command.args(&self.jail_args);
         command
     }
 
@@ -415,6 +460,7 @@ impl World {
                     || path == self.root.join("saved")
                     || path == self.root.join("denials.ndjson")
                     || path == self.root.join("probe")
+                    || path == self.trips
                 {
                     continue;
                 }
@@ -445,8 +491,10 @@ impl World {
 
     /// Runs `line` with bash; what the shims logged, and bash's errors.
     fn run(&self, line: &str, tag: &str) -> (Vec<(PathBuf, Vec<String>)>, String) {
-        for entry in std::fs::read_dir(&self.log).unwrap() {
-            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        for folder in [&self.log, &self.trips] {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
         }
         let mut command = self.confined(tag);
         let mut child = command
@@ -484,6 +532,22 @@ impl World {
         }
         if status.is_none() {
             errors.push_str("\n[oracle] killed after a stall");
+        }
+        // A program bash could not find or run, whatever the line did to
+        // its error output (ninth addendum).
+        if let Some(code @ (126 | 127)) = status.and_then(|status| status.code()) {
+            errors.push_str(&format!("\n[oracle] bash exited {code}"));
+        }
+        // A system program run by its path or by `command -p`: on Linux,
+        // the tripwire it ran instead says so.
+        for entry in std::fs::read_dir(&self.trips).unwrap().flatten() {
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            let trip: Vec<String> = bytes
+                .split(|b| *b == 0)
+                .filter(|f| !f.is_empty())
+                .map(|f| String::from_utf8_lossy(f).into_owned())
+                .collect();
+            errors.push_str(&format!("\n[oracle] system program executed: {trip:?}"));
         }
         let mut runs = Vec::new();
         for entry in std::fs::read_dir(&self.log).unwrap() {
@@ -958,7 +1022,12 @@ fn compare(
             }
         }
         executed.extend(runs);
-        for marker in ["command not found", "[oracle] killed"] {
+        for marker in [
+            "command not found",
+            "[oracle] killed",
+            "[oracle] bash exited",
+            "[oracle] system program",
+        ] {
             if errors.contains(marker) {
                 tally
                     .divergences
@@ -1407,6 +1476,71 @@ fn the_oracle_sees_an_execution_bash_does_not_report() {
             tally.divergences
         );
     }
+}
+
+/// A program bash cannot find is a divergence even when the line silences
+/// what bash says about it: the oracle reads bash's status (ninth
+/// addendum).
+#[test]
+fn a_silenced_missing_program_is_a_divergence() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    let mut tally = Tally::default();
+    let mut nothing = |_: &World, _: &str, _: &mut Tally| Vec::new();
+    compare(
+        &world,
+        "subrosa_no_such_program 2>/dev/null",
+        true,
+        &mut nothing,
+        &mut tally,
+    );
+    assert!(
+        tally
+            .divergences
+            .iter()
+            .any(|d| d.starts_with("[oracle] bash exited for") && d.contains("127")),
+        "{:#?}",
+        tally.divergences
+    );
+}
+
+/// A system program run by its path runs the tripwire on Linux (here, by
+/// the tripwire's own path): the trip is a divergence even when the line
+/// silences bash and ends well (ninth addendum).
+#[test]
+fn a_tripwire_run_is_a_divergence() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    let id = world.jail.join("id");
+    std::os::unix::fs::symlink(world.jail.join("tripwire"), &id).unwrap();
+    let mut tally = Tally::default();
+    let mut ls = |world: &World, _: &str, _: &mut Tally| {
+        vec![(world.project.clone(), vec![Some("ls".to_string())], false)]
+    };
+    let text = format!("'{}' -u 2>/dev/null; ls", id.display());
+    compare(&world, &text, true, &mut ls, &mut tally);
+    assert!(
+        tally
+            .divergences
+            .iter()
+            .any(|d| d.starts_with("[oracle] system program")
+                && d.contains(&format!("{:?}", id.display().to_string()))
+                && d.contains("\"-u\"")),
+        "{:#?}",
+        tally.divergences
+    );
+    assert!(
+        !tally
+            .divergences
+            .iter()
+            .any(|d| d.starts_with("[oracle] bash exited")),
+        "the line ends well: {:#?}",
+        tally.divergences
+    );
 }
 
 /// A condition a program decides: the oracle runs both branches, so an

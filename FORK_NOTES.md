@@ -4035,6 +4035,12 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   machine, moins d’une minute) dans chaque `cargo test` ; oracle complet en
   `#[ignore]`, lancé à la main (commandes dans l'ADR) et chaque semaine sous
   Linux (`code-rules-oracle.yml`, bubblewrap, refus non observés là-bas).
+- **Passe 9 (septième audit 9/10, 2026-11-06, neuvième addendum)** : sous Linux,
+  chaque dossier de programmes est couvert de pièges (`rules/oracle_jail.rs`)
+  sauf bash, `sh`, `env`, `nice`, `nohup` ; un piège déclenché et un bash qui
+  sort en 126 ou 127 sont des divergences. Jamais exécuté sous Linux : le
+  premier lancement de `code-rules-oracle.yml` se fait à la main après la
+  fusion dans `main`. Les mutations échouent sur un motif introuvable.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

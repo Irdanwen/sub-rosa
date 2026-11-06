@@ -59,6 +59,9 @@ mod corpus_tests;
 mod glob_tests;
 #[cfg(test)]
 #[cfg(unix)]
+mod oracle_jail;
+#[cfg(test)]
+#[cfg(unix)]
 mod oracle_lines;
 #[cfg(test)]
 #[cfg(unix)]

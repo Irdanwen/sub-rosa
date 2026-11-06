@@ -929,3 +929,50 @@ the pass's five guards (`.` and `..` in the expansion, the union of both
 bashes, the generator's family, a loop's fifth call, the fast sample
 catching an injected divergence) fails its test on the first run when
 removed from a copy.
+
+## Addendum 2026-11-06: the Linux oracle's tripwires
+
+The seventh audit (9/10) found the P3 gate holding and nothing blocking it.
+This pass closes what it left for a 10.
+
+**On Linux, no system program runs.** Under `bwrap` the whole system was
+read-only but executable: a line running `/usr/bin/id` or `command -p id`
+ran it, and the oracle saw only its writes. Now every folder of programs
+(`/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`,
+`/usr/local/sbin`, the games folders; a link such as `/bin` on a merged
+`/usr` is covered through its target) is covered by a tree of the same
+names, each a link to a tripwire, and bash, `sh`, `env`, `nice` and `nohup`
+are bound back over an empty file of their name. The tripwire writes the
+path and arguments it was run with to the world's `trips` folder, nothing
+else, and exits 127; the oracle reads every trip after the run, whatever
+the line did to bash's error output. `/opt`, `/snap`, the `libexec`
+folders, `/usr/lib/git-core`, `/home` and `/root` are hidden under an empty
+tmpfs, never when they hold the world or a program kept. The tripwire lives
+out of the world's folder, read-only to the line. On both systems, bash
+exiting 126 or 127 is a divergence, so a missing program is seen even when
+the line silences what bash says (`rules/oracle_jail.rs`).
+
+**Not verified, and not covered.** No Linux machine ran this: it is written
+against bubblewrap's documented behaviour (sources resolved in the old
+root, so a kept program is bound back from the real file; a bind over an
+empty file that already exists in a read-only tree). What is tested on
+macOS: the plan and the arguments built from a fake system (a merged
+`/usr`, `sh` as a link to `dash`, a folder holding the world never
+hidden), the tripwire run by its own path under the macOS sandbox, and the
+status rule. A program under a library folder (`/usr/lib/...`, which bash
+needs) still runs when a line names its path; only its writes are seen.
+
+**Mutations** now fail when a pattern is not found exactly once, before
+anything is mutated, and count a guard proven only when its very test is
+reported failed: B3 had aimed at a file the generator had left, and its
+first proof was stale. The eleven mutations of passes 8 and 9 were run
+again on the final commit.
+
+**The CI lane** checks out without persisting its credentials
+(`persist-credentials: false`). The repository is private again since
+2026-11-05, so the lane stays on Linux, weekly and on demand.
+
+**Remaining step:** the lane's first run. `workflow_dispatch` needs the file
+on the default branch: the coordinator starts it by hand once this lot is
+merged into `main`, and its first run will tell whether the crate builds
+within thirty minutes and whether the jail behaves as written.
