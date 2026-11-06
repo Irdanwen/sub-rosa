@@ -4864,25 +4864,50 @@ refus F2 par nom) n'existe plus.
   panneau Fichiers, contre un `Root` tenu, des parcours, des écritures en
   deux temps et le `.git` de la personne gardé). Une seule fonction de
   lecture reste à faire.
-- `repo_git_jail` (profil du git de la vue et du store d'ombre) autorise
-  par défaut puis refuse lectures hors chemins nommés, écritures, réseau et
-  Launch Services ; `jailed_git` refuse par défaut. Sur les filtres et les
-  hooks la vue est au moins équivalente (la configuration du dépôt n'est
-  jamais lue, `core.hooksPath=/dev/null`, `GIT_ATTR_SOURCE` vide) ; passer
-  la vue sous le profil de `jailed_git`, puis supprimer l'un des deux.
-  `jailed_git` reste compilé (`allow(dead_code)`) pour cela.
+- `repo_git_jail` (profil du git de la vue et du store d'ombre) : durci
+  après l'audit (D3) : seuls git et ses aides s'exécutent, services système
+  de la liste mesurée, signaux et préférences refusés. Reste la base
+  `(allow default)` : passer au `deny default` de `jailed_git`, puis
+  supprimer l'un des deux. `jailed_git` reste compilé (`allow(dead_code)`).
 - Serveurs de langage en mode sandboxé et dans le CLI : les installer hors
   prison avec un `npm` de confiance, dans un dossier à côté du home.
 - Deux listes de formes secrètes (`is_secret_file`,
   `shaped_like_a_secret`) : en garder une.
 - Le CLI n'affiche pas l'avis de mise de côté (`quarantine`) de son home.
-- Défaut constaté à la fusion (pas causé par elle) : sous la charge de la
-  suite complète à 4 fils, `jail_reaper::tests::a_process_that_keeps_changing_pid_dies_with_the_runtime`
-  a échoué 2 fois sur 3 (une boucle de `fork` a survécu au balayage borné à
-  5 s) ; seul, 5 fois sur 5 vert. En production, un processus de la prison
-  qui boucle en `fork` sur une machine chargée peut donc survivre à l'arrêt.
 - Essais : depuis ADR-0140 un dossier temporaire n'est plus un dossier de
   travail (les tests du CLI prennent `~/Library/Caches`), et un `TMPDIR`
   long (`subrosa-scratch.noindex`) dépasse la limite des chemins de socket
-  (104 octets) : `the_jail_reaches_no_agent_or_engine_socket` et la sonde
-  `multiprocessing` de `runtime_lives.py` passent avec le `TMPDIR` du système.
+  (104 octets) : les tests de socket et la sonde `multiprocessing` de
+  `runtime_lives.py` prennent un dossier court à eux (`/private/tmp/sr-<pid>-…`).
+
+### Audit de la fusion (2026-11-07, 6/10) : corrections D1 à D8
+
+Détail et raisons dans l'addendum « the merge's security audit » d'ADR-0140.
+
+- D1 : `home_prep::prepare` réécrit les dossiers de plugins du home partagé
+  juste après la mise de côté, quel que soit le home qui démarre, et
+  `home_prep::before_the_gateway` avant chaque `gateway start` ;
+  `quarantine::APP_PLUGINS` n'épargne plus que `subrosa_guard`. Même
+  correctif (pour `subrosa_guard` seul) sur `fix/jail-shared-plugins`,
+  partie de `origin/main`, pour un éventuel 1.97.2 (commit seulement).
+- D2 : `repo_git_jail::GIT_CANDIDATES`, `resolve_git`, `trusted_file` : git
+  jamais cherché dans le `PATH` ; les binaires des Command Line Tools et de
+  Xcode sont candidats après le shim `/usr/bin/git`, et une recherche ratée
+  n'est pas gardée (cause du « git introuvable sous charge » du rewind :
+  l'ancien repli sur le shim, qui interroge `xcodebuild` à chaque appel) ; `/opt/homebrew` rejoint les dossiers de
+  travail refusés (`hermes_working_dir`).
+- D3 : `repo_git_jail::render_profile` (exécution, services, signaux,
+  préférences) ; `ALLOWED_MACH_SERVICES` en `pub(crate)`, module
+  `sandbox_profile` en `pub(crate)`.
+- D4 : `repo_git_global::read_followed` (`O_NONBLOCK`, fichier ordinaire,
+  borne).
+- D5 : `jail_reaper` gèle un groupe reconnu par n'importe quel membre vivant
+  (`living_member`) ; essai `a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone`.
+  Les tests du reaper passent dans `jail_reaper_tests.rs` (le module
+  dépassait le plafond de 2 000 lignes) ; la barrière n'a pas bougé.
+- D6 : `code/cli/run.rs` : `hermes.mark`, `headless::reap_an_earlier_run`,
+  `SIGHUP`.
+- D7 : `sandbox_profile::CLI_JAIL_TMP_NAME` (`sr-jcli`).
+- D8 : essai `each_home_has_its_own_launcher` ; ADR sur le `tsc` du projet.
+- Conseil : `capture::ignored_by_the_person`, `Compared::withheld`,
+  `without_sections` ; essai `a_globally_ignored_file_is_not_read`.

@@ -103,8 +103,11 @@ impl<'a> Aside<'a> {
         Ok(())
     }
 }
-/// The plugins the app installs (and rewrites whole at each start).
-const APP_PLUGINS: &[&str] = &["plugins/subrosa_guard", "plugins/subrosa_code"];
+/// The one plugin a published version installed before ADR-0140, spared
+/// here and made exactly the app's files right after (`home_prep::prepare`,
+/// `guard::install_plugin`). `subrosa_code` is not: no published version
+/// wrote it, so whatever is there is set aside, and the app writes it anew.
+const APP_PLUGINS: &[&str] = &["plugins/subrosa_guard"];
 
 /// What was set aside, as the record keeps it.
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, Serialize)]
@@ -856,7 +859,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_or_a_socket_is_never_put_back() {
-        let dir = tempfile::tempdir().unwrap();
+        // Short: a socket's path stays under 104 bytes whatever `TMPDIR` is.
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("sr-{}-", std::process::id()))
+            .tempdir_in("/tmp")
+            .unwrap();
         let home = dir.path().join("hermes");
         std::fs::create_dir_all(home.join("hooks/h")).unwrap();
         assert!(std::process::Command::new("mkfifo")

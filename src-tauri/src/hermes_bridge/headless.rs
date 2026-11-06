@@ -164,12 +164,20 @@ pub(crate) struct HeadlessRuntime {
     pub port: u16,
     pub token: String,
     pub sandboxed: bool,
+    /// The jail mark its processes carry, when it is jailed.
+    mark: Option<String>,
 }
 
 impl HeadlessRuntime {
     /// The gateway socket's path and query, for `agent_browser::ws::connect`.
     pub(crate) fn gateway_path(&self) -> String {
         format!("/api/ws?token={}", urlencoding::encode(&self.token))
+    }
+
+    /// The jail mark its processes carry, when it is jailed: recorded by the
+    /// CLI, so a crashed run's leftovers are found at the next run.
+    pub(crate) fn jail_mark(&self) -> Option<&str> {
+        self.mark.as_deref()
     }
 
     /// The runtime's pid, which is also its process group's id.
@@ -258,6 +266,24 @@ impl Drop for HeadlessRuntime {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+// Tests only: the marks a sweep was asked for, on this thread.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REAPED_MARKS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the jail of a CLI runtime of an earlier run left behind, by its
+/// mark (`jail_reaper::reap_an_earlier_run`, the belt's floor its birth).
+pub(crate) fn reap_an_earlier_run(mark: &str) {
+    #[cfg(test)]
+    REAPED_MARKS.with(|marks| marks.borrow_mut().push(mark.to_string()));
+    #[cfg(unix)]
+    super::jail_reaper::reap_an_earlier_run(Some(mark));
+    #[cfg(not(unix))]
+    let _ = mark;
 }
 
 /// SIGKILL to the process group `pid` leads (a child spawned with
@@ -374,7 +400,10 @@ pub(crate) async fn start_runtime(
         cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
         super::sandbox_profile::apply_jail_env(
             &mut cmd,
-            super::sandbox_profile::jail_tmp_for_env().as_deref(),
+            super::sandbox_profile::jail_tmp_named_for_env(
+                super::sandbox_profile::CLI_JAIL_TMP_NAME,
+            )
+            .as_deref(),
         );
     }
     // The code service learns this runtime's process (ADR-0125 addendum).
@@ -385,8 +414,8 @@ pub(crate) async fn start_runtime(
         )
     })?;
     // `shutdown` reaps what carries the mark with the group.
-    if let Some(mark) = jail_mark {
-        super::jail_reaper::remember(child.id(), mark);
+    if let Some(mark) = &jail_mark {
+        super::jail_reaper::remember(child.id(), mark.clone());
     }
     crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
     let mut runtime = HeadlessRuntime {
@@ -394,6 +423,7 @@ pub(crate) async fn start_runtime(
         port,
         token,
         sandboxed,
+        mark: jail_mark,
     };
     let base_url = format!("http://127.0.0.1:{port}");
     if let Err(error) = super::wait_for_hermes(&base_url, &runtime.token).await {
@@ -412,7 +442,9 @@ fn write_sandbox_profile_for_cli(
     port: u16,
 ) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let jail_tmp = super::sandbox_profile::prepare_jail_tmp().ok()?;
+    let jail_tmp =
+        super::sandbox_profile::prepare_jail_tmp_named(super::sandbox_profile::CLI_JAIL_TMP_NAME)
+            .ok()?;
     let mut loopback = vec![options.proxy_port, port];
     loopback.extend(super::sandbox_profile::code_service_ports());
     let profile = cli_sandbox_profile(
@@ -964,6 +996,15 @@ mod tests {
                 "  (subpath \"{}\")\n",
                 data.join("hermes-runtime").display()
             )));
+            // Its own temp folder, never the app's jail's (D7).
+            assert!(
+                profile.contains("/sr-jcli\")"),
+                "the CLI's jail has no temp folder of its own"
+            );
+            assert!(
+                !profile.contains("/sr-jail\")"),
+                "the CLI's jail shares the app's temp folder"
+            );
             // It listens on its own dashboard's port only.
             assert!(profile.contains("(allow network-bind (local ip \"localhost:4242\"))"));
             let denied = profile.contains(&format!(

@@ -958,12 +958,90 @@ What was weighed and kept as this ADR has it:
   defines can run; the council compares the app's own captures and runs no
   git on the person's repository at all. Tested against `jailed_git`'s
   planted repositories. What `jailed_git` adds and the view's own profile
-  (`repo_git_jail`) does not: a profile that refuses by default (the view's
-  allows by default, then refuses file contents outside the named paths,
-  writes outside the view, the network and Launch Services). With nothing
-  of the repository's configuration read, no planted setting can name a
-  program; the stricter profile is a follow-up, `jailed_git` kept compiled
-  for it.
+  (`repo_git_jail`) did not: a profile that refuses by default. As merged,
+  the view's profile allowed by default, then refused file contents outside
+  the named paths, writes outside the view and the network; it refused only
+  one name of Launch Services (`launchservicesd`), and `open` still reached
+  it through others (measured by the audit below). With nothing of the
+  repository's configuration read, no planted setting can name a program;
+  the audit's addendum below closes the rest.
 - **Secret files.** The review flags them (`sensitive`, no diff); the
   council's capture leaves out what `path_confinement::is_secret_file`
   names on top of its own, wider shapes.
+
+## Addendum 2026-11-07: the merge's security audit (D1 to D8)
+
+An independent audit of the merge (6/10) found what follows; each point
+has a test, and each fix was checked by a mutation on a copy, caught at the
+first run.
+
+- **D1, the shared home's plugins.** The set-aside spared the app's plugin
+  folders of the shared home, but only the home that starts was rewritten:
+  when the sandboxed home started first, a plugin planted before this ADR
+  stayed, for the gateway to load outside the jail. `home_prep::prepare`
+  now makes the shared home's plugin folders exactly the app's files right
+  after the set-aside, whichever home starts, and so does every gateway
+  start (`before_the_gateway`). `subrosa_code` is no longer spared: no
+  published version wrote it. Present in 1.97.1 for `subrosa_guard`: the
+  same fix is on `fix/jail-shared-plugins` for a 1.97.2, not published.
+- **D2, git found on the `PATH`.** The view's and the timeline's git was
+  found by `git --exec-path` on the process's `PATH`, which can hold a
+  folder the jail writes (a project's `.venv/bin`); its `git` then ran
+  outside every jail. It is now looked for at fixed places only
+  (`/usr/bin/git`, then the Command Line Tools' and Xcode's own git,
+  `/opt/homebrew/bin/git`, `/usr/local/bin/git`), each checked (a regular
+  file of root or the person, written by neither group nor others, under a
+  prefix no working folder can be: `/opt/homebrew` joined the refused
+  working folders), found with an empty environment, within a time limit
+  and under the view's profile; the real binary behind Apple's shim is
+  the one run. None found, every git fails closed, and the next command
+  looks again: a search that failed is not kept. Before, a failed search
+  fell back to `git` on the `PATH`, Apple's shim, which asks `xcodebuild`
+  at every call and cannot cache its answer under the profile: on a
+  loaded machine it answered "git not found" (reported by the rewind).
+- **D3, the view's profile.** It now runs git and its helpers only, reaches
+  only the jail's measured list of system services (no Launch Services, no
+  Apple events, no pasteboard, no window server), signals only its own
+  sandbox and writes no preference. Its tests run a program written where
+  git may write and a signal to a process of the test, nothing of the
+  person's desktop.
+- **D4, a pipe in the person's configuration.** The person's global git
+  configuration and ignore file are opened with `O_NONBLOCK` and read only
+  when the opened file is a regular one of at most 1 MiB: a FIFO swapped in
+  after a check no longer holds the review, the council or the timeline.
+- **D5, the reaper against a fork loop under load.** A group was frozen
+  only through the member that had it recognized, which a loop's member
+  never outlives on a loaded machine. The group is now frozen through any
+  living member, in the same session as far as it was seen, that the belt
+  lets through; a group's number is not reused while it has a member.
+- **D6, a crashed CLI's leftovers.** The CLI records its runtime's jail
+  mark and, at the next run, reaps what carries it, as the app does; a
+  hang-up stops a run as `SIGTERM` does.
+- **D7, the CLI's temp folder.** The CLI's jail has its own (`sr-jcli`),
+  never the app's jail's `sr-jail`.
+- **D8, the launcher.** Each home has its own TypeScript launcher (tested).
+  In an unrestricted session that launcher runs the project's own `tsc`,
+  and rust-analyzer runs its build scripts and procedural macros: the
+  project's code, run by the app's tooling without an approval, as the
+  unrestricted mode runs it anyway. A working folder is the person's
+  project; this ADR does not make it safe to run.
+- **The council and globally ignored files.** The capture records what
+  changed since the bind whatever rule was written since; a file the
+  person ignores everywhere, made after the bind, was therefore read into
+  the evidence. Its content is now withheld and the file named
+  (`capture::ignored_by_the_person`, matched against the person's ignore
+  file alone, over an empty folder, so no rule the agent writes can
+  withhold anything); `a_globally_ignored_file_is_not_read` is back.
+- **Tests.** The measurement harness `lsp_latency_under_the_jail` is now
+  `lsp_latency_in_the_jail_with_servers_installed_outside` (since this ADR
+  the jail never writes `lsp/`); the view's test reads the jail's write
+  roots from the real profile; the socket tests use a short folder of
+  their own; `the_runtime_lives_with_its_authorizations_read_only` failed
+  at the merge's gate because its harness did not lay the home out (the
+  runtime then tries to write its default `SOUL.md`) nor open its
+  dashboard's port, both of which the app does before a start; fixed in
+  the merge commit.
+- **The audit's own incident.** One of its probes wrote the person's
+  pasteboard and opened an application. From now on no probe touches the
+  person's desktop: a refusal is measured on a harmless operation and a
+  target the test made.

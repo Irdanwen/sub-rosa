@@ -249,11 +249,24 @@ pub(super) struct KernelJail {
 
 impl KernelJail {
     pub fn new(agent_cli_access: bool, working_dir: Option<&str>) -> Option<KernelJail> {
+        Self::new_in(tempfile::tempdir().ok()?, agent_cli_access, working_dir)
+    }
+
+    /// [`KernelJail::new`] in a short folder (`short_dir`), for a test whose
+    /// socket paths would pass the 104-byte limit under a long `TMPDIR`.
+    pub fn new_short(agent_cli_access: bool, working_dir: Option<&str>) -> Option<KernelJail> {
+        Self::new_in(short_dir(), agent_cli_access, working_dir)
+    }
+
+    fn new_in(
+        dir: tempfile::TempDir,
+        agent_cli_access: bool,
+        working_dir: Option<&str>,
+    ) -> Option<KernelJail> {
         if !Path::new(SANDBOX_EXEC_PATH).exists() {
             eprintln!("sandbox-exec is not available; skipped");
             return None;
         }
-        let dir = tempfile::tempdir().ok()?;
         let root = std::fs::canonicalize(dir.path()).ok()?;
         let hermes_home = root.join("hermes-sandboxed");
         let shared_home = root.join("hermes");
@@ -336,6 +349,17 @@ impl KernelJail {
         let after = std::fs::read(path).ok();
         out.status.success() || (after.is_some() && after != before)
     }
+}
+
+/// A short folder of the test's own (`/private/tmp/sr-<pid>-…`, removed
+/// when dropped): a unix socket's path must stay under 104 bytes, which a
+/// long `TMPDIR` (`subrosa-scratch.noindex`) passes. The `TMPDIR` of the
+/// test process is left as it is.
+pub(super) fn short_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("sr-{}-", std::process::id()))
+        .tempdir_in("/private/tmp")
+        .expect("a short folder")
 }
 
 pub(super) fn shell_quote(path: &Path) -> String {
@@ -1037,7 +1061,7 @@ fn a_runtime_still_resolves_users_and_names_in_the_jail() {
 /// sockets and name resolution still work.
 #[test]
 fn the_jail_reaches_no_agent_or_engine_socket() {
-    let Some(jail) = KernelJail::new(false, None) else {
+    let Some(jail) = KernelJail::new_short(false, None) else {
         return;
     };
     let mut refused = vec![
@@ -1081,7 +1105,7 @@ fn the_jail_reaches_no_agent_or_engine_socket() {
     assert!(said.contains("NAMES"), "{said}");
     // A working folder spanning them does not reopen the agents' or the
     // engines' sockets.
-    let spanning = KernelJail::new(false, Some(".")).unwrap();
+    let spanning = KernelJail::new_short(false, Some(".")).unwrap();
     let mut listeners2 = Vec::new();
     let inside = [
         spanning.root.join(".gnupg/S.gpg-agent"),
@@ -1326,7 +1350,7 @@ fn a_private_folder_is_never_made_through_a_link() {
 /// working folder that spans them.
 #[test]
 fn the_jail_reaches_no_app_container_socket() {
-    let Some(jail) = KernelJail::new(false, Some(".")) else {
+    let Some(jail) = KernelJail::new_short(false, Some(".")) else {
         return;
     };
     let sockets = [

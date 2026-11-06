@@ -7,7 +7,7 @@ profile, the runtime's toolchain environment, the `lsp:` key of
 runtime's own Python inside `sandbox-exec`:
 
     cd src-tauri && cargo test --lib --features code-cli \\
-        lsp_latency_under_the_jail -- --ignored --nocapture
+        lsp_latency_in_the_jail_with_servers_installed_outside -- --ignored --nocapture
 
 Options of the harness, through the environment: `SUBROSA_LSP_ITERATIONS`
 (default 20), `SUBROSA_LSP_LANGS` (default `ts7,ts,py,rs`),

@@ -221,13 +221,14 @@ fn render(compared: super::capture::Compared) -> Evidence {
     // the patch last: the reading limit cuts the patch, never these.
     let (patch, secrets) = match compared.patch.as_deref() {
         Some(patch) => {
-            let (kept, secrets) = super::capture::without_secrets(patch, &compared.names);
+            let (kept, secrets) =
+                super::capture::without_sections(patch, &compared.names, &compared.withheld);
             (Some(kept), secrets)
         }
         None => (None, Vec::new()),
     };
     if !secrets.is_empty() {
-        out.push_str("<secret_files>\nThese files changed; their content is never shown (they are shaped like secrets: keys, credentials, environment files, dotfiles; or their section of the patch matched no changed path):\n");
+        out.push_str("<secret_files>\nThese files changed; their content is never shown (they are shaped like secrets: keys, credentials, environment files, dotfiles; or the person ignores them everywhere; or their section of the patch matched no changed path):\n");
         for name in secrets {
             out.push_str(&escaped(&name));
             out.push('\n');
@@ -376,6 +377,7 @@ mod order_tests {
                 why: LeftOutWhy::OverCap,
             }],
             notes: vec!["~/.gitconfig could not be read".to_string()],
+            withheld: Vec::new(),
         };
         let evidence = super::render(compared);
         assert!(evidence.truncated);

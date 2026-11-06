@@ -441,7 +441,7 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
 /// event), the TCC daemon (every privacy preflight answers no), the
 /// pasteboard and the keychain daemon.
 #[cfg(target_os = "macos")]
-pub(super) const ALLOWED_MACH_SERVICES: &[&str] = &[
+pub(crate) const ALLOWED_MACH_SERVICES: &[&str] = &[
     "com.apple.system.opendirectoryd.libinfo",
     "com.apple.cfprefsd.agent",
     "com.apple.cfprefsd.daemon",
@@ -484,6 +484,49 @@ pub(super) fn prepare(
         (&ports, listen_ports),
         RUNTIME_PROFILE_FILE,
     )
+}
+
+/// Tests only: every folder or file the real profile lets a jail over
+/// `hermes_home` write, with `jail_tmp` its temp folder and no working
+/// folder, read from the profile's own `(allow file-write* ...)` forms
+/// (`subpath` and `literal` paths; the device rules aside).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn write_roots_of_the_profile(hermes_home: &Path, jail_tmp: &Path) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let temp_roots = jail_write_temp_roots(Some(jail_tmp));
+    let profile = build_sandbox_profile(&SandboxGrants {
+        home: &home,
+        hermes_home,
+        runtime_dir: &hermes_home.with_file_name("hermes-runtime"),
+        closed_homes: &[],
+        temp_roots: &temp_roots,
+        agent_cli_access: false,
+        working_dir: None,
+        result_dir: None,
+        jail_tmp: Some(jail_tmp),
+        loopback_ports: &[],
+        listen_ports: &[],
+    });
+    let mut roots = Vec::new();
+    let mut inside = false;
+    for line in profile.lines().map(str::trim) {
+        if line == "(allow file-write*" {
+            inside = true;
+        } else if inside && line == ")" {
+            inside = false;
+        } else if inside {
+            let path = line
+                .strip_prefix("(subpath \"")
+                .or_else(|| line.strip_prefix("(literal \""))
+                .and_then(|rest| rest.strip_suffix("\")"));
+            if let Some(path) = path.filter(|path| !path.starts_with("/dev/")) {
+                roots.push(PathBuf::from(path));
+            }
+        }
+    }
+    roots
 }
 
 /// The code service's two loopback ports (ADR-0124): the `subrosa_code`
@@ -833,17 +876,31 @@ pub(super) const JAIL_TMP_NAME: &str = "sr-jail";
 /// The jail's temp folder as given in `TMPDIR`: the short, non-canonical
 /// form (`/var/folders/...`), made fresh first.
 pub(super) fn jail_tmp_for_env() -> Option<std::path::PathBuf> {
-    prepare_jail_tmp().ok()?;
-    Some(std::env::temp_dir().join(JAIL_TMP_NAME))
+    jail_tmp_named_for_env(JAIL_TMP_NAME)
+}
+
+/// The code CLI's own temp folder (ADR-0140, addendum 2026-11-07, D7): its
+/// jail never shares a temp folder (and the sockets in it) with the app's.
+pub(super) const CLI_JAIL_TMP_NAME: &str = "sr-jcli";
+
+/// [`jail_tmp_for_env`] for the folder named `name`.
+pub(super) fn jail_tmp_named_for_env(name: &str) -> Option<std::path::PathBuf> {
+    prepare_jail_tmp_named(name).ok()?;
+    Some(std::env::temp_dir().join(name))
 }
 
 /// The jail's own temp folder, inside the app's: given to the runtime as its
 /// `TMPDIR`. Made fresh by the app (a link or a file in its place is
 /// removed), private to the account.
 pub(super) fn prepare_jail_tmp() -> std::io::Result<std::path::PathBuf> {
+    prepare_jail_tmp_named(JAIL_TMP_NAME)
+}
+
+/// [`prepare_jail_tmp`] for the folder named `name`.
+pub(super) fn prepare_jail_tmp_named(name: &str) -> std::io::Result<std::path::PathBuf> {
     let base = std::env::temp_dir();
     let base = std::fs::canonicalize(&base).unwrap_or(base);
-    let dir = base.join(JAIL_TMP_NAME);
+    let dir = base.join(name);
     create_private_dir(&dir)?;
     Ok(dir)
 }

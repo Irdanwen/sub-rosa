@@ -154,7 +154,7 @@ profile, environment, `lsp:` key and preinstall, then runs the script with the
 installed runtime's Python inside `sandbox-exec`:
 
     cd src-tauri && cargo test --lib --features code-cli \
-      lsp_latency_under_the_jail -- --ignored --nocapture
+      lsp_latency_in_the_jail_with_servers_installed_outside -- --ignored --nocapture
 
 `SUBROSA_LSP_ITERATIONS`, `SUBROSA_LSP_LANGS`, `SUBROSA_LSP_RUST_ANALYZER`,
 `SUBROSA_LSP_OUT` and `SUBROSA_HERMES_RUNTIME` are described at the top of the

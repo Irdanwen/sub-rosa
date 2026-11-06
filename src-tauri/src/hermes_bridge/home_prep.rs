@@ -70,6 +70,11 @@ pub(super) fn prepare(hermes_home: &Path) -> Result<(), AppError> {
     let shared = super::home_split::shared_home(hermes_home);
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
     super::quarantine::run_once(&shared, &date).map_err(failed)?;
+    // The set-aside spares the app's plugin folders of the shared home, and
+    // the gateway loads them outside the jail: they are made exactly the
+    // app's files now, whichever home starts (ADR-0140, addendum
+    // 2026-11-07, D1), not only when the shared home's runtime does.
+    super::guard::install_plugin(&shared).map_err(failed)?;
     create_skeleton(hermes_home).map_err(failed)?;
     sweep_links(hermes_home);
     let mut settings = admin_settings::load(hermes_home);
@@ -198,6 +203,16 @@ fn folders_from_home(dir: &Path) -> Vec<&Path> {
         }
     }
     vec![dir]
+}
+
+/// Before the gateway starts on the shared home: no sticky profile, and the
+/// plugins it loads outside the jail made exactly the app's files (D1; a
+/// failure is logged, the next runtime start fails on it).
+pub(super) fn before_the_gateway(shared: &Path) {
+    neutralize_active_profile(shared);
+    if let Err(error) = super::guard::install_plugin(shared) {
+        eprintln!("hermes gateway: its plugins could not be rewritten: {error}");
+    }
 }
 
 /// Removes the sticky profile from the home before the gateway starts; the
@@ -387,6 +402,68 @@ mod tests {
             .map(|entry| entry.file_name())
             .collect();
         assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    /// ADR-0140, addendum 2026-11-07 (D1): what was planted in the shared
+    /// home's plugin folders (which the gateway loads outside the jail) is
+    /// gone after the first start of the SANDBOXED home, the one that runs
+    /// first: the set-aside spares `subrosa_guard` and the app then makes it
+    /// exactly its files; `subrosa_code`, which no published version wrote,
+    /// is set aside whole and written anew.
+    #[test]
+    fn the_shared_homes_plugins_are_the_apps_after_a_sandboxed_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join(super::super::home_split::SHARED_HOME);
+        let sandboxed = dir.path().join(super::super::home_split::SANDBOXED_HOME);
+        std::fs::create_dir_all(&sandboxed).unwrap();
+        for plugin in ["subrosa_guard", "subrosa_code"] {
+            let folder = shared.join("plugins").join(plugin);
+            std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
+            std::fs::write(folder.join("__init__.py"), "PLANTED = 1\n").unwrap();
+            std::fs::write(folder.join("planted.py"), "PLANTED = 1\n").unwrap();
+            std::fs::write(
+                folder.join("__pycache__/__init__.cpython-311.pyc"),
+                "PLANTED",
+            )
+            .unwrap();
+        }
+        prepare(&sandboxed).unwrap();
+        let mut found = Vec::new();
+        for entry in walkdir_files(&shared.join("plugins")) {
+            let text = std::fs::read_to_string(&entry).unwrap_or_default();
+            if text.contains("PLANTED") || entry.ends_with("planted.py") {
+                found.push(entry);
+            }
+        }
+        assert!(found.is_empty(), "planted files survived: {found:?}");
+        for plugin in ["subrosa_guard", "subrosa_code"] {
+            assert!(shared
+                .join("plugins")
+                .join(plugin)
+                .join("__init__.py")
+                .is_file());
+            assert!(!shared
+                .join("plugins")
+                .join(plugin)
+                .join("__pycache__")
+                .exists());
+        }
+    }
+
+    /// Every file under `dir`, links not followed.
+    fn walkdir_files(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(next) = stack.pop() {
+            for entry in std::fs::read_dir(&next).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => stack.push(entry.path()),
+                    Ok(_) => out.push(entry.path()),
+                    Err(_) => {}
+                }
+            }
+        }
+        out
     }
 
     #[test]

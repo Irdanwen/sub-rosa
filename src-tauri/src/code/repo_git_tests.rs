@@ -669,15 +669,22 @@ fn a_view_lives_outside_every_write_root_of_the_jail() {
             .expect("opening a view waited on a FIFO")
     };
     let view_dir = opened.expect("a view");
-    // What the jail may write (ADR-0140): its runtime's home (only its
-    // state is reopened, the whole home is named here) and its temp folder.
+    // What the jail may write, read from the real profile (ADR-0140): the
+    // app's sandboxed home and the code CLI's, each with its own temp
+    // folder (`sr-jail`, `sr-jcli`).
     let temp = std::env::temp_dir();
-    let roots = [
-        data.join("hermes"),
-        data.join("hermes-sandboxed"),
-        data.join("code-cli").join("hermes"),
-        std::fs::canonicalize(&temp).unwrap_or(temp),
-    ];
+    let temp = std::fs::canonicalize(&temp).unwrap_or(temp);
+    let mut roots = crate::hermes_bridge::sandbox_profile::write_roots_of_the_profile(
+        &data.join("hermes-sandboxed"),
+        &temp.join("sr-jail"),
+    );
+    roots.extend(
+        crate::hermes_bridge::sandbox_profile::write_roots_of_the_profile(
+            &data.join("code-cli").join("hermes"),
+            &temp.join("sr-jcli"),
+        ),
+    );
+    assert!(roots.len() > 10, "{roots:?}");
     for root in &roots {
         assert!(
             !view_dir.starts_with(root),

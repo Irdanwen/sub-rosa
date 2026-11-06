@@ -323,14 +323,14 @@ fn objects_a_gc_removes_while_a_view_opens_are_skipped() {
     let fan = objects.folder(&blob[..2]).unwrap().unwrap();
     let target = into.join(&blob[..2]);
     std::fs::create_dir_all(&target).unwrap();
-    let doomed = folder
-        .join(".git/objects")
-        .join(&blob[..2])
-        .join(&blob[2..]);
+    // Every object of that fan-out goes as it is listed: the commit's or
+    // the tree's name can share the blob's first two digits (one run in a
+    // hundred or so), and must not be linked either.
+    let fan_dir = folder.join(".git/objects").join(&blob[..2]);
     let linked = fan
         .link_files_into(
-            |_| {
-                let _ = std::fs::remove_file(&doomed);
+            |leaf| {
+                let _ = std::fs::remove_file(fan_dir.join(leaf));
                 true
             },
             &target,

@@ -268,12 +268,14 @@ fn a_run_type_checks_a_typescript_project_with_npx_in_the_jail() {
 }
 
 /// The P1 gate's measurement (docs/hermes-code-surface.md, measurements):
-/// the real profile, environment, `lsp:` key and preinstall, then
+/// the real profile, environment and `lsp:` key, the servers installed
+/// OUTSIDE the jail (since ADR-0140 the jail never writes `lsp/`: this
+/// measures their latency, not their install), then
 /// `scripts/code-eval/lsp_latency.py` inside the jail with the installed
 /// runtime's Python. See that script for the options.
 #[test]
 #[ignore = "measures for a few minutes; needs the installed runtime and npm"]
-fn lsp_latency_under_the_jail() {
+fn lsp_latency_in_the_jail_with_servers_installed_outside() {
     let runtime = std::env::var_os("SUBROSA_HERMES_RUNTIME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

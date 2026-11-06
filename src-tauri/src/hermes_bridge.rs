@@ -5344,8 +5344,9 @@ fn hermes_gateway_start_command(connection: &HermesBridgeConnection) -> Command 
     // ADR-0140: the gateway lives in the shared home, never the jail's,
     // whichever runtime asks for it.
     let hermes_home = home_split::shared_home(Path::new(&connection.hermes_home));
-    // The service the runtime registers restarts without a profile flag.
-    home_prep::neutralize_active_profile(&hermes_home);
+    // The service the runtime registers restarts without a profile flag,
+    // and loads the app's plugins, exactly (`home_prep::before_the_gateway`).
+    home_prep::before_the_gateway(&hermes_home);
     let mut cmd = gateway_start::start_command(connection, &hermes_home);
     match open_gateway_start_log(&hermes_home) {
         Some((log_for_stdout, log_for_stderr)) => {
@@ -8070,7 +8071,7 @@ mod project_memory;
 mod provider_proxy;
 use provider_proxy::provider_models_body;
 pub mod quarantine;
-mod sandbox_profile;
+pub(crate) mod sandbox_profile;
 pub mod session_owner;
 
 #[cfg(test)]
