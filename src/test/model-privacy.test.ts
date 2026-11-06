@@ -4,7 +4,9 @@ import {
   E2EE_MODEL_DESCRIPTION,
   PRIVATE_MODEL_DESCRIPTION,
   modelPrivacyBadge,
+  modelRunsInTee,
   modelSupportsImageInput,
+  TEE_ATTESTATION_CAPABILITY,
 } from "../lib/model-privacy";
 import type { VeniceModelDto } from "../lib/tauri";
 
@@ -116,5 +118,26 @@ describe("model image input support", () => {
   it("is false when no capabilities are reported", () => {
     expect(modelSupportsImageInput({})).toBe(false);
     expect(modelSupportsImageInput({ capabilities: [] })).toBe(false);
+  });
+});
+
+describe("a model that runs in a TEE", () => {
+  it("is one the catalog lists with TEE attestation, or as end-to-end encrypted", () => {
+    expect(TEE_ATTESTATION_CAPABILITY).toBe("supportsTeeAttestation");
+    // The `e2ee-` builds are published as private, with the attestation.
+    expect(
+      modelRunsInTee({
+        privacy: "private",
+        traits: [],
+        capabilities: ["supportsFunctionCalling", "supportsTeeAttestation"],
+      }),
+    ).toBe(true);
+    expect(modelRunsInTee({ privacy: "e2ee", traits: [], capabilities: [] })).toBe(true);
+    expect(
+      modelRunsInTee({ privacy: "private", traits: [], capabilities: ["supportsFunctionCalling"] }),
+    ).toBe(false);
+    expect(modelRunsInTee({ privacy: "anonymized", traits: ["tee"], capabilities: [] })).toBe(
+      false,
+    );
   });
 });

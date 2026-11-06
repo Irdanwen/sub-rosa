@@ -1933,6 +1933,38 @@ def terminal_env(task_id: str) -> tuple:
     return (found if isinstance(found, str) else None), changed, False
 
 
+# The model of each session's last completion (lot C3.5, ADR-0126 addendum
+# of 2026-11-06): the one that reads what a call returns, so a secret file's
+# content goes to it only when the catalog lists it in a TEE. Bounded.
+_session_models: dict = {}
+_session_models_lock = threading.Lock()
+MAX_SESSION_MODELS = 256
+
+
+def _note_model(session_id: str = "", model: Any = "", **_: Any) -> None:
+    """`post_api_request`: the model that answered the session's request."""
+    session = str(session_id or "")
+    name = model.strip() if isinstance(model, str) else ""
+    if not session or not name:
+        return
+    with _session_models_lock:
+        if session not in _session_models and len(_session_models) >= MAX_SESSION_MODELS:
+            _session_models.pop(next(iter(_session_models)))
+        _session_models[session] = name[:256]
+
+
+def session_model(session: str) -> Optional[str]:
+    """The model of the session's last completion, else of the nearest
+    session it came from; None when no completion was seen."""
+    candidates = [session, *lineage(session)]
+    with _session_models_lock:
+        for candidate in candidates:
+            name = _session_models.get(candidate)
+            if name:
+                return name
+    return None
+
+
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
     """What `/rules/decide` is asked about this call; None when no rule
     speaks about it (`process` only when it writes to a process)."""
@@ -1950,6 +1982,9 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         body["path"] = path
     body["env_changed"] = changed
     body["env_unknown"] = unknown
+    model = session_model(session)
+    if model is not None:
+        body["model"] = model
     if name == "terminal":
         command = args.get("command")
         body["command"] = command if isinstance(command, str) else ""
@@ -1966,6 +2001,8 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         path = args.get("path")
         path = path if isinstance(path, str) and path.strip() else "."
         body["paths"] = [str(_resolve(path))]
+        if name == "search_files" and args.get("target") == "files":
+            body["target"] = "files"
     elif name in ("write_file", "patch"):
         body["paths"] = paths_of(name, args)
         if not body["paths"]:
@@ -2149,6 +2186,9 @@ def register(ctx) -> None:
     # middleware that resolves a call's checks, the gate refuses every run.
     if register_hook is not None:
         register_hook("pre_tool_call", _pre_tool_call)
+        # The model each session's completions go to: the rules read a
+        # secret file only for one that runs in a TEE (lot C3.5).
+        register_hook("post_api_request", _note_model)
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")

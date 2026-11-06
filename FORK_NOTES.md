@@ -4733,6 +4733,33 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::rules::commands::code_rules_keep` (desktop seulement) | Réappliquer |
 | `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` | `tree-sitter = "0.27"`, `tree-sitter-bash = "0.25"` (section desktop) | Réappliquer |
 
+## Fichiers secrets (lot C3.5, 2026-11-07, addendum d'ADR-0126)
+
+- **Module** : `src-tauri/src/code/rules/secrets.rs` (nouveau) et ses essais
+  `secrets_tests.rs`. Lire un fichier de `SECRET_FILE_PATTERNS` (sans casse,
+  modèles `.env.example`/`.sample`/`.template` à part) demande : rôle « lu »
+  de la lecture unique, opérande d'usage inconnu, redirection d'entrée,
+  glob, lecteur récursif (dossier parcouru, 20 000 entrées au plus), code
+  écrit dans l'appel (chaînes entre guillemets), `read_file`, `patch`,
+  recherche de contenu. Seule une règle de l'outil `secret_file` y répond ;
+  jamais un « allow » du projet, même approuvé.
+- **Modèle en TEE** : le contenu ne part que vers un modèle listé avec
+  `supportsTeeAttestation` (ou `e2ee`) sur le rail V1 ; sinon refus, avec les
+  modèles qui conviennent. Le modèle est celui de la dernière complétion de la
+  session (`post_api_request` dans `subrosa_code.py`), le catalogue lu par le
+  backend du processus (`june_api::list_models`, gardé 5 min, 1,2 s au plus),
+  le rail noté dans `carpe_diem::sidecar::configure_backend`.
+- **Piège** : Hermes refuse lui-même `read_file` de `.env`, `.env.local`,
+  `.envrc`… même après l'accord (`agent/file_safety.py`) ; la lecture
+  approuvée passe alors par le terminal.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/lib/model-privacy.ts` | `TEE_ATTESTATION_CAPABILITY` et `modelRunsInTee`, tenus égaux à la constante Rust par un test | Réappliquer |
+| `src-tauri/src/path_confinement.rs` | `SECRET_FILE_TEMPLATES` et `is_secret_to_read` (le conseil et la revue gardent `is_secret_file`) | Réappliquer |
+| `src/locales/*.json` | Les phrases de la carte des secrets dans les six langues | `node scripts/i18n/extract.mjs` puis traduire |
+| `src-tauri/src/carpe_diem/sidecar.rs` | `configure_backend` note le rail du backend (`secrets::use_backend_base`) | Réappliquer |
+
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)
 
 Correctif de sécurité de 1.97.0, sorti seul. Le profil Seatbelt ferme le home

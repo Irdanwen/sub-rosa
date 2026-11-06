@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::paths::{place, Place};
 use super::shell::{self, Sub, Word};
-use super::{arity, schema, Action, RuleSet, Source};
+use super::{arity, schema, secrets, Action, RuleSet, Source};
 
 /// Where the call runs.
 #[derive(Clone, Debug)]
@@ -51,6 +51,9 @@ pub enum Call<'a> {
     Text { tool: &'a str, text: &'a str },
     /// A file tool and the paths it names.
     Paths { tool: &'a str, paths: &'a [String] },
+    /// `search_files`: what it searches, and whether it reads the files'
+    /// content (a search of names reads none).
+    Search { paths: &'a [String], contents: bool },
 }
 
 /// Why one command is not simply allowed.
@@ -118,6 +121,9 @@ pub struct Decision {
     /// command runs (`$x`, `$(…)`, a glob) can name something else next
     /// time under the same text.
     pub exact_reusable: bool,
+    /// The secret files whose content the call would read (lot C3.5), as
+    /// named: they go only to a model that runs in a TEE.
+    pub secrets: Vec<String>,
 }
 
 impl Decision {
@@ -147,6 +153,7 @@ struct Verdict {
     proposals: Vec<Proposal>,
     keepable: bool,
     denied_by: Option<String>,
+    secrets: Vec<String>,
 }
 
 impl Verdict {
@@ -157,6 +164,43 @@ impl Verdict {
             proposals: Vec::new(),
             keepable: true,
             denied_by: None,
+            secrets: Vec::new(),
+        }
+    }
+
+    /// The content of the secret file `subject` is read (lot C3.5): asked
+    /// unless a rule naming `secret_file` answers it (a project's allow
+    /// never does), and never kept for good.
+    fn secret(&mut self, set: &RuleSet, sandboxed: bool, subject: String) {
+        if self.secrets.contains(&subject) {
+            return;
+        }
+        self.secrets.push(subject.clone());
+        match secrets::rule(set, &subject, sandboxed) {
+            Some(rule) if rule.action == Action::Allow => {}
+            Some(rule) => {
+                if rule.action == Action::Deny {
+                    self.denied_by = Some(format!(
+                        "{} (from {})",
+                        rule.shown(),
+                        source_name(rule.source)
+                    ));
+                }
+                self.keepable = false;
+                self.raise(
+                    rule.action,
+                    Reason {
+                        code: "secret_read",
+                        detail: subject,
+                        rule: Some(rule.shown()),
+                        source: Some(rule.source),
+                    },
+                );
+            }
+            None => {
+                self.keepable = false;
+                self.raise(Action::Ask, Reason::plain("secret_read", subject));
+            }
         }
     }
 
@@ -543,6 +587,7 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
             };
             judge_word_path(&mut verdict, set, ctx, &word, sub.cwd.as_deref(), use_);
         }
+        secret_reads(&mut verdict, set, ctx, sub, &reading);
         // A symbolic link created with a relative target (ADR-0126, fourth
         // addendum): understood only when the target resolves, from the
         // folder the link sits in, to something that exists inside the
@@ -655,6 +700,10 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
             sub.cwd.as_deref(),
             Use::of(path.write),
         );
+        // An input redirection reads its file (`< .env`).
+        if !path.write {
+            secret_word(&mut verdict, set, ctx, &path.word, sub.cwd.as_deref());
+        }
     }
     // A redirection alone (`> .env`): judged on its target, by the file
     // rules too, a deny included; never allowed by default.
@@ -877,6 +926,125 @@ fn judge_word_path(
     }
 }
 
+/// The path `raw` a call reads from `cwd`, when it is a secret file.
+fn secret_path(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, raw: &str, cwd: Option<&Path>) {
+    let from = cwd.or((raw.starts_with('/') || raw.starts_with('~')).then_some(ctx.home.as_path()));
+    let real = match from {
+        Some(from) => {
+            let real = super::paths::resolve(raw, from, &ctx.home);
+            if real.as_os_str().to_string_lossy().starts_with('\0') {
+                super::paths::absolute(raw, from, &ctx.home)
+            } else {
+                real
+            }
+        }
+        None => PathBuf::from(raw),
+    };
+    if secrets::is_secret(Some(Path::new(raw)), &real, ctx.root.as_deref()) {
+        let subject = secrets::subject(&real, ctx.root.as_deref(), &ctx.home);
+        verdict.secret(set, ctx.sandboxed, subject);
+    }
+}
+
+/// A word a call reads, when it names a secret file: a literal, each
+/// file a glob names now, or the resolved part of a computed path.
+fn secret_word(
+    verdict: &mut Verdict,
+    set: &RuleSet,
+    ctx: &Context,
+    word: &Word,
+    cwd: Option<&Path>,
+) {
+    match word {
+        Word::Lit(raw) => secret_path(verdict, set, ctx, raw, cwd),
+        Word::Glob(text) => {
+            let Some(from) = cwd else { return };
+            match super::paths::expand_as(text, from, &ctx.home, ctx.glob_skips_dots) {
+                super::paths::Expansion::Matches(found) => {
+                    for name in &found {
+                        secret_path(verdict, set, ctx, name, cwd);
+                    }
+                }
+                super::paths::Expansion::Literal => secret_path(verdict, set, ctx, text, cwd),
+                super::paths::Expansion::TooMany | super::paths::Expansion::Unsupported => {}
+            }
+        }
+        Word::Dyn(dynamic) => {
+            if let Some(anchor) = &dynamic.anchor {
+                secret_path(verdict, set, ctx, anchor, cwd);
+            }
+        }
+    }
+}
+
+/// Every secret file under the folder `dir` a call reads through.
+fn secret_tree(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, dir: &Path) {
+    match secrets::scan(dir, ctx.root.as_deref(), &ctx.home) {
+        secrets::Tree::Clean => {}
+        secrets::Tree::Holds(found) => {
+            for subject in found {
+                verdict.secret(set, ctx.sandboxed, subject);
+            }
+        }
+        secrets::Tree::TooLarge => verdict.floor(
+            "secret_tree_unknown",
+            secrets::subject(dir, ctx.root.as_deref(), &ctx.home),
+        ),
+    }
+}
+
+/// The secret files one command reads (lot C3.5): the paths it reads, the
+/// files under the folders a recursive reader goes through, and the files
+/// code written in the line names.
+fn secret_reads(
+    verdict: &mut Verdict,
+    set: &RuleSet,
+    ctx: &Context,
+    sub: &Sub,
+    reading: &schema::Reading,
+) {
+    let cwd = sub.cwd.as_deref();
+    let mut folders = Vec::new();
+    for arg in &reading.args {
+        let reads = secrets::may_read(&sub.words, reading, arg.role);
+        // The folders a recursive reader goes through: those it reads,
+        // and any whose use no line describes (`tar c`, `zip -r`).
+        let through = reads || arg.role == schema::Role::Read;
+        if !reads && !through {
+            continue;
+        }
+        let word = match &arg.text {
+            Some(text) => Word::Lit(text.clone()),
+            None => match sub.words.get(arg.index) {
+                Some(word) => word.clone(),
+                None => continue,
+            },
+        };
+        if reads {
+            secret_word(verdict, set, ctx, &word, cwd);
+        }
+        if let (true, Word::Lit(raw), Some(from)) = (through, &word, cwd) {
+            let real = super::paths::resolve(raw, from, &ctx.home);
+            if real.is_dir() {
+                folders.push(real);
+            }
+        }
+    }
+    if let Some(implicit) = secrets::recursive(&sub.words, reading) {
+        if implicit {
+            folders.extend(cwd.map(Path::to_path_buf));
+        }
+        for folder in &folders {
+            secret_tree(verdict, set, ctx, folder);
+        }
+    }
+    for code in secrets::code_words(&sub.words, reading) {
+        for name in secrets::quoted(&code) {
+            secret_path(verdict, set, ctx, &name, cwd);
+        }
+    }
+}
+
 /// What "always" proposes for a command no schema describes: its name and
 /// the options it starts with, then ` *` (`curl -s *`), so the kept rule
 /// spells every option it lets through; the exact command when an option
@@ -925,7 +1093,13 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     // below, never allowed for want of a reason.
     let mut action = Action::Allow;
     let mut computed = false;
+    let mut secrets: Vec<String> = Vec::new();
     let mut record = |text: String, verdict: Verdict| {
+        for secret in &verdict.secrets {
+            if !secrets.contains(secret) {
+                secrets.push(secret.clone());
+            }
+        }
         if rank(verdict.action) > rank(action) {
             action = verdict.action;
         }
@@ -992,58 +1166,37 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         Call::Text { tool, text } => {
             let mut verdict = Verdict::new();
             verdict.rule(set, ctx.sandboxed, tool, text, || "*".to_string());
+            for name in secrets::quoted(text) {
+                secret_path(&mut verdict, set, ctx, &name, ctx.cwd.as_deref());
+            }
             let shown: String = text.chars().take(200).collect();
             record(shown, verdict);
             (*tool, (*text).to_string())
         }
         Call::Paths { tool, paths } => {
-            let writes = matches!(*tool, "write_file" | "patch");
             for raw in *paths {
-                let mut verdict = Verdict::new();
-                let relative = ctx
-                    .root
-                    .as_deref()
-                    .and_then(|root| {
-                        super::paths::real(Path::new(raw))
-                            .strip_prefix(root)
-                            .ok()
-                            .map(Path::to_path_buf)
-                    })
-                    .map_or_else(|| raw.clone(), |rel| rel.to_string_lossy().into_owned());
-                match set.last_match(tool, &relative, ctx.sandboxed) {
-                    Some(rule) if rule.action != Action::Allow => {
-                        if rule.action == Action::Deny {
-                            verdict.denied_by = Some(format!(
-                                "{} (from {})",
-                                rule.shown(),
-                                source_name(rule.source)
-                            ));
-                        }
-                        verdict.keepable = false;
-                        verdict.raise(
-                            rule.action,
-                            Reason {
-                                code: "rule",
-                                detail: relative.clone(),
-                                rule: Some(rule.shown()),
-                                source: Some(rule.source),
-                            },
-                        );
-                    }
-                    Some(_) => {}
-                    None => verdict.floor("no_rule", relative.clone()),
+                let mut verdict = file_call(set, ctx, tool, raw);
+                // What returns the file's content: a read, and a patch's diff.
+                if matches!(*tool, "read_file" | "patch") {
+                    secret_path(&mut verdict, set, ctx, raw, ctx.cwd.as_deref());
                 }
-                judge_path(
-                    &mut verdict,
-                    set,
-                    ctx,
-                    raw,
-                    ctx.cwd.as_deref(),
-                    Use::of(writes),
-                );
                 record(raw.clone(), verdict);
             }
             (*tool, paths.join("\n"))
+        }
+        Call::Search { paths, contents } => {
+            for raw in *paths {
+                let mut verdict = file_call(set, ctx, "search_files", raw);
+                if *contents {
+                    secret_path(&mut verdict, set, ctx, raw, ctx.cwd.as_deref());
+                    let real = super::paths::real(Path::new(raw));
+                    if real.is_dir() {
+                        secret_tree(&mut verdict, set, ctx, &real);
+                    }
+                }
+                record(raw.clone(), verdict);
+            }
+            ("search_files", paths.join("\n"))
         }
     };
     if judged.is_empty() {
@@ -1094,5 +1247,54 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         rule_key,
         message,
         exact_reusable: !keepable && !computed,
+        secrets,
     }
+}
+
+/// A file tool's call on one path: the file rules, then the path.
+fn file_call(set: &RuleSet, ctx: &Context, tool: &str, raw: &str) -> Verdict {
+    let writes = matches!(tool, "write_file" | "patch");
+    let mut verdict = Verdict::new();
+    let relative = ctx
+        .root
+        .as_deref()
+        .and_then(|root| {
+            super::paths::real(Path::new(raw))
+                .strip_prefix(root)
+                .ok()
+                .map(Path::to_path_buf)
+        })
+        .map_or_else(|| raw.to_string(), |rel| rel.to_string_lossy().into_owned());
+    match set.last_match(tool, &relative, ctx.sandboxed) {
+        Some(rule) if rule.action != Action::Allow => {
+            if rule.action == Action::Deny {
+                verdict.denied_by = Some(format!(
+                    "{} (from {})",
+                    rule.shown(),
+                    source_name(rule.source)
+                ));
+            }
+            verdict.keepable = false;
+            verdict.raise(
+                rule.action,
+                Reason {
+                    code: "rule",
+                    detail: relative.clone(),
+                    rule: Some(rule.shown()),
+                    source: Some(rule.source),
+                },
+            );
+        }
+        Some(_) => {}
+        None => verdict.floor("no_rule", relative.clone()),
+    }
+    judge_path(
+        &mut verdict,
+        set,
+        ctx,
+        raw,
+        ctx.cwd.as_deref(),
+        Use::of(writes),
+    );
+    verdict
 }

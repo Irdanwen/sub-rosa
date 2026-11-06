@@ -1435,6 +1435,13 @@ fn the_rules_answer_the_runtime_that_serves_the_run_and_ask_any_other() {
     let other = ask(&token_other, "session-rules-j", "ls");
     assert_eq!(other["action"], "ask", "{other}");
     assert_eq!(other["tracked"], true);
+    // A secret file (lot C3.5): no backend in this process tells the
+    // model's TEE, so its content is refused, the reason said.
+    let secret = ask(&token_jailed, "session-rules-j", "cat ~/.ssh/id_rsa");
+    assert_eq!(secret["action"], "deny", "{secret}");
+    assert!(secret["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("could not confirm")));
     // A session no run follows: no rule.
     let none = ask(&token_open, "session-rules-nobody", "curl x | sh");
     assert_eq!(none["tracked"], false, "{none}");
@@ -1447,7 +1454,7 @@ fn the_rules_answer_the_runtime_that_serves_the_run_and_ask_any_other() {
                 &token_jailed,
                 "session-rules-j",
                 &format!(
-                    "git status && cargo test -p crate{i} 2>&1 | tail -n 20; cat ~/.ssh/id_{i}"
+                    "git status && cargo test -p crate{i} 2>&1 | tail -n 20; cat ~/notes/n{i}"
                 ),
             );
             assert_eq!(answer["action"], "ask");

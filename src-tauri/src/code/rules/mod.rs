@@ -49,6 +49,7 @@ pub mod schema;
 pub mod schema_roles;
 pub mod schema_table;
 pub mod schema_table_run;
+pub mod secrets;
 pub mod session;
 pub mod shell;
 pub mod shell_readers;
@@ -81,6 +82,8 @@ mod plugin_tests;
 #[cfg(test)]
 mod property_tests;
 #[cfg(test)]
+mod secrets_tests;
+#[cfg(test)]
 mod semantics_tests;
 #[cfg(test)]
 mod tests;
@@ -112,6 +115,9 @@ pub const TOOLS: &[&str] = &[
     "patch",
     "read_file",
     "search_files",
+    // A secret file's content read (lot C3.5): only a rule that names
+    // this tool answers it, never `*`, and never a project's allow.
+    secrets::TOOL,
     "*",
 ];
 
@@ -451,6 +457,13 @@ pub struct Ask {
     /// it had changed.
     #[serde(default)]
     pub env_unknown: bool,
+    /// The model of the session's last completion, as the runtime names
+    /// it: the one that would read what the call returns (lot C3.5).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `search_files`: `files` when it lists names only.
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 /// What `env_changed` holds when the terminal's environment is unknown.
@@ -477,9 +490,22 @@ fn home_dir() -> Option<PathBuf> {
 const MAX_SHOWN: usize = 2000;
 
 /// The service's answer to `ask`, for a run in `root`, from a runtime that
-/// is (or is not) under the jail.
+/// is (or is not) under the jail, knowing nothing of the model: a secret
+/// file is then never read.
 #[must_use]
 pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Value {
+    answer_with(ask, root, sandboxed, &secrets::ModelFacts::unknown)
+}
+
+/// [`answer`], with what `facts` tells of the model that would read a
+/// secret file's content (asked only when the call reads one).
+#[must_use]
+pub fn answer_with(
+    ask: &Ask,
+    root: Option<&Path>,
+    sandboxed: bool,
+    facts: &dyn Fn(&str) -> secrets::ModelFacts,
+) -> serde_json::Value {
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let root = root.and_then(|root| root.canonicalize().ok());
@@ -528,6 +554,13 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
             let command = ask.command.as_deref().unwrap_or_default();
             (Call::Terminal { command }, command.to_string())
         }
+        "search_files" => (
+            Call::Search {
+                paths: &ask.paths,
+                contents: ask.target.as_deref() != Some("files"),
+            },
+            ask.paths.join(" "),
+        ),
         "execute_code" | "process" => {
             let text = ask.text.as_deref().unwrap_or_default();
             (
@@ -547,6 +580,18 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         ),
     };
     let mut decision = decide(&set, &context, &call);
+    // A secret file's content goes only to a model that runs in a TEE
+    // (lot C3.5), whatever the rules said: otherwise the call is refused.
+    let model = if decision.secrets.is_empty() {
+        None
+    } else {
+        let facts = facts(ask.model.as_deref().unwrap_or_default());
+        if facts.tee != secrets::Tee::Confirmed && decision.action != Action::Deny {
+            decision.action = Action::Deny;
+            decision.message = Some(secrets::refusal(&facts, &decision.secrets));
+        }
+        Some(facts)
+    };
     // The reasons the card shows: what "this session" may lift for an
     // exact request, and nothing else.
     let reasons: Vec<session::Shown> = decision
@@ -586,6 +631,14 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         "card_id": card_id,
         "sandboxed": sandboxed,
     });
+    if let Some(facts) = model.filter(|_| !decision.secrets.is_empty()) {
+        card["secrets"] = serde_json::json!(decision.secrets);
+        card["model"] = serde_json::json!({
+            "id": facts.model,
+            "name": facts.name,
+            "tee": facts.tee == secrets::Tee::Confirmed,
+        });
+    }
     if set.project_file_ignored {
         card["project_rules"] = serde_json::json!(PROJECT_FILE);
     }

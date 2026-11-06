@@ -461,3 +461,36 @@ fn a_live_terminal_keeps_its_baseline() {
     let answers = toy.decide(&prelude, &[], None);
     assert!(answers.is_empty());
 }
+
+/// Lot C3.5: the plugin tells the rules the model of the session's last
+/// completion; a secret file read for a model no catalog confirms in a TEE
+/// is refused, with the model named, and a template is let through.
+#[test]
+fn a_secret_read_is_refused_for_a_model_not_confirmed_in_a_tee() {
+    let Some(toy) = Toy::new("rules-plugin-secret") else {
+        return;
+    };
+    std::fs::write(toy.folder.join(".env"), "API_KEY=x\n").unwrap();
+    std::fs::write(toy.folder.join(".env.example"), "API_KEY=\n").unwrap();
+    let answers = toy.decide(
+        "plugin._note_model(session_id=SESSION, model='claude-opus-5-5@reasoning-effort=high')\n\
+         assert plugin.session_model(SESSION) == 'claude-opus-5-5@reasoning-effort=high'\n\
+         assert plugin.rules_question('terminal', {'command': 'ls'}, SESSION, 't')['model'].startswith('claude')\n\
+         assert plugin.rules_question('search_files', {'path': '.', 'target': 'files'}, SESSION, 't')['target'] == 'files'",
+        &[
+            terminal("cat .env"),
+            terminal("cat .env.example"),
+            ("read_file", serde_json::json!({ "path": ".env" })),
+        ],
+        None,
+    );
+    assert_eq!(answers[0]["action"], "block", "{answers:?}");
+    let message = answers[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`.env`") && message.contains("claude-opus-5-5"),
+        "{message}"
+    );
+    assert!(!message.contains("@reasoning"), "{message}");
+    assert_eq!(answers[1], Value::Null, "{answers:?}");
+    assert_eq!(answers[2]["action"], "block", "{answers:?}");
+}

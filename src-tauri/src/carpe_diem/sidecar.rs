@@ -564,6 +564,9 @@ fn apply_june_api_env(
 /// uses it too, ADR-0123).
 #[cfg(desktop)]
 pub(crate) fn configure_backend(command: &mut Command, port: u16, base_url: &str) {
+    // The endpoint the backend serves on: the code rules read a secret file
+    // only for a model that runs in a TEE, on the V1 endpoint (lot C3.5).
+    crate::code::rules::secrets::use_backend_base(base_url);
     // The environment names the port and the mode. The two credentials, the
     // session bearer and the upstream key, are written to the child's stdin
     // by `spawn_with_secrets` (`JUNE_SECRETS_ON_STDIN`): a process's

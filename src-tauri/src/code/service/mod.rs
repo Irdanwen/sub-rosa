@@ -1164,8 +1164,14 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
+            // What the catalog says of the model that would read a secret
+            // file (lot C3.5): asked only when the call reads one, from
+            // this blocking task, on the runtime the route runs on.
+            let handle = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(move || {
-                crate::code::rules::answer(&ask, root.as_deref(), jailed)
+                let facts =
+                    |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
+                crate::code::rules::answer_with(&ask, root.as_deref(), jailed, &facts)
             })
             .await
             {

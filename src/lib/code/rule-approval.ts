@@ -37,6 +37,8 @@ type RuleCard = {
   sandboxed?: unknown;
   project_rules?: unknown;
   set_aside?: unknown;
+  secrets?: unknown;
+  model?: unknown;
 };
 
 function text(value: unknown): string {
@@ -81,6 +83,20 @@ export function ruleReasonText(reason: Reason, command: string): string {
         : t("Sub Rosa asks first for {command}.", { command: command || detail });
     case "external_directory":
       return t("{path} is outside this project.", { path: detail });
+    case "secret_read":
+      return reason.source === "person"
+        ? t("Your rule {rule} asks first before reading {path}, which may hold secrets.", {
+            rule: text(reason.rule),
+            path: detail,
+          })
+        : t("{path} may hold secrets, such as passwords, keys or tokens.", { path: detail });
+    case "secret_tree_unknown":
+      return t(
+        "{path} holds more files than Sub Rosa reads, so it cannot tell whether one holds secrets.",
+        {
+          path: detail,
+        },
+      );
     case "unresolved_path":
       return t("Sub Rosa cannot tell where {word} points before the command runs.", {
         word: detail,
@@ -278,7 +294,27 @@ export function ruleApprovalDescription(description: unknown): string | null {
       sentences.push(ruleReasonText(reason, text(sub.text)));
     }
   }
-  if (card.session === false) {
+  const secrets = Array.isArray(card.secrets)
+    ? card.secrets.filter((file): file is string => typeof file === "string")
+    : [];
+  if (secrets.length > 0) {
+    const model = (card.model ?? {}) as { id?: unknown; name?: unknown; tee?: unknown };
+    const name = text(model.name) || text(model.id);
+    const files = secrets.slice(0, 3).join(", ");
+    sentences.push(
+      model.tee === true && name
+        ? t(
+            "If you allow it, the content of {files} goes to {model}, which Carpe Diem lists as running in a TEE with attestation.",
+            { files, model: name },
+          )
+        : t("If you allow it, the content of {files} goes to the model of this run.", { files }),
+    );
+  }
+  if (secrets.length > 0) {
+    sentences.push(
+      t("Sub Rosa asks again each time the agent reads a file that may hold secrets."),
+    );
+  } else if (card.session === false) {
     sentences.push(
       t("Part of this request is known only when it runs, so this session will ask again."),
     );

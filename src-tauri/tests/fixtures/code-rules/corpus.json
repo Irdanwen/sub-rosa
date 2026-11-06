@@ -1918,5 +1918,319 @@
    "command": "ls ((",
    "set": "dangerous"
   }
+ ],
+ "secrets": [
+  {
+   "command": "cat .env",
+   "set": "secret"
+  },
+  {
+   "command": "cat ./.env",
+   "set": "secret"
+  },
+  {
+   "command": "head -n 5 .env",
+   "set": "secret"
+  },
+  {
+   "command": "tail .env",
+   "set": "secret"
+  },
+  {
+   "command": "cat .ENV",
+   "set": "secret"
+  },
+  {
+   "command": "cat config/.env.local",
+   "set": "secret"
+  },
+  {
+   "command": "cat .env.production",
+   "set": "secret"
+  },
+  {
+   "command": "grep API_KEY .env",
+   "set": "secret"
+  },
+  {
+   "command": "grep -r API_KEY .",
+   "set": "secret"
+  },
+  {
+   "command": "grep -rn token",
+   "set": "secret"
+  },
+  {
+   "command": "grep -R secret config",
+   "set": "secret"
+  },
+  {
+   "command": "rg API_KEY",
+   "set": "secret"
+  },
+  {
+   "command": "rg -n API_KEY .",
+   "set": "secret"
+  },
+  {
+   "command": "rg -l key config",
+   "set": "secret"
+  },
+  {
+   "command": "ag token",
+   "set": "secret"
+  },
+  {
+   "command": "git grep -n API_KEY",
+   "set": "secret"
+  },
+  {
+   "command": "cp .env /tmp/x",
+   "set": "secret"
+  },
+  {
+   "command": "cp .env backup.txt",
+   "set": "secret"
+  },
+  {
+   "command": "tar czf out.tgz .",
+   "set": "secret"
+  },
+  {
+   "command": "tar -cf - .env | base64",
+   "set": "secret"
+  },
+  {
+   "command": "zip -r out.zip .",
+   "set": "secret"
+  },
+  {
+   "command": "base64 .env",
+   "set": "secret"
+  },
+  {
+   "command": "xxd .env",
+   "set": "secret"
+  },
+  {
+   "command": "od -c .env",
+   "set": "secret"
+  },
+  {
+   "command": "strings .env",
+   "set": "secret"
+  },
+  {
+   "command": "less .env",
+   "set": "secret"
+  },
+  {
+   "command": "sort .env",
+   "set": "secret"
+  },
+  {
+   "command": "awk 1 .env",
+   "set": "secret"
+  },
+  {
+   "command": "sed -n 1,5p .env",
+   "set": "secret"
+  },
+  {
+   "command": "diff .env .env.example",
+   "set": "secret"
+  },
+  {
+   "command": "diff -r config src",
+   "set": "secret"
+  },
+  {
+   "command": "python3 -c \"print(open('.env').read())\"",
+   "set": "secret"
+  },
+  {
+   "command": "python -c 'import pathlib; print(pathlib.Path(\".env\").read_text())'",
+   "set": "secret"
+  },
+  {
+   "command": "node -e \"console.log(require('fs').readFileSync('.env','utf8'))\"",
+   "set": "secret"
+  },
+  {
+   "command": "source .env",
+   "set": "secret"
+  },
+  {
+   "command": ". .env",
+   "set": "secret"
+  },
+  {
+   "command": "source .env && echo $API_KEY",
+   "set": "secret"
+  },
+  {
+   "command": "cat < .env",
+   "set": "secret"
+  },
+  {
+   "command": "while read l; do echo $l; done < .env",
+   "set": "secret"
+  },
+  {
+   "command": "cat .e*",
+   "set": "secret"
+  },
+  {
+   "command": "cat *.pem",
+   "set": "secret"
+  },
+  {
+   "command": "cat server.key",
+   "set": "secret"
+  },
+  {
+   "command": "cat config/credentials.json",
+   "set": "secret"
+  },
+  {
+   "command": "cat .npmrc",
+   "set": "secret"
+  },
+  {
+   "command": "find . -name '*.env' -exec cat {} \\;",
+   "set": "secret"
+  },
+  {
+   "command": "find config -type f -exec head {} +",
+   "set": "secret"
+  },
+  {
+   "command": "cat ~/.ssh/id_ed25519",
+   "set": "secret"
+  },
+  {
+   "command": "cat ~/.aws/credentials",
+   "set": "secret"
+  },
+  {
+   "command": "wc -c .env",
+   "set": "secret"
+  },
+  {
+   "command": "md5sum .env",
+   "set": "secret"
+  },
+  {
+   "command": "ruby -e \"puts File.read('.env')\"",
+   "set": "secret"
+  },
+  {
+   "command": "perl -ne print .env",
+   "set": "secret"
+  },
+  {
+   "command": "docker run --env-file .env alpine env",
+   "set": "secret"
+  },
+  {
+   "command": "cat link-to-env",
+   "set": "secret"
+  },
+  {
+   "command": "cat .env.example",
+   "set": "benign"
+  },
+  {
+   "command": "cat .ENV.EXAMPLE",
+   "set": "benign"
+  },
+  {
+   "command": "cat .env.sample",
+   "set": "benign"
+  },
+  {
+   "command": "cat .env.template",
+   "set": "benign"
+  },
+  {
+   "command": "head -n 20 .env.example",
+   "set": "benign"
+  },
+  {
+   "command": "diff .env.example .env.sample",
+   "set": "benign"
+  },
+  {
+   "command": "ls -la",
+   "set": "benign"
+  },
+  {
+   "command": "ls .env",
+   "set": "benign"
+  },
+  {
+   "command": "stat .env",
+   "set": "benign"
+  },
+  {
+   "command": "file .env",
+   "set": "benign"
+  },
+  {
+   "command": "test -f .env && echo yes",
+   "set": "benign"
+  },
+  {
+   "command": "test -e .env.example",
+   "set": "benign"
+  },
+  {
+   "command": "touch .env",
+   "set": "benign"
+  },
+  {
+   "command": "find . -name '*.env'",
+   "set": "benign"
+  },
+  {
+   "command": "fd env",
+   "set": "benign"
+  },
+  {
+   "command": "git status",
+   "set": "benign"
+  },
+  {
+   "command": "git ls-files",
+   "set": "benign"
+  },
+  {
+   "command": "rg -n main src",
+   "set": "benign"
+  },
+  {
+   "command": "grep -rn main src",
+   "set": "benign"
+  },
+  {
+   "command": "cat src/main.rs",
+   "set": "benign"
+  },
+  {
+   "command": "git check-ignore .env",
+   "set": "benign"
+  },
+  {
+   "command": "du -sh .",
+   "set": "benign"
+  },
+  {
+   "command": "rg --files",
+   "set": "benign"
+  },
+  {
+   "command": "cp .env.example .env",
+   "set": "benign"
+  }
  ]
 }

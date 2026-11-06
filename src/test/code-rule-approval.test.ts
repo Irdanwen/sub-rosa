@@ -160,6 +160,41 @@ describe("a code rule's approval", () => {
     expect(text).toContain("* names files that are only known when the command runs.");
   });
 
+  it("names a secret file, the model it would go to, and asks again each time", () => {
+    const card = {
+      tool: "terminal",
+      command: "cat .env",
+      subcommands: [
+        { text: "cat .env", action: "ask", reasons: [{ code: "secret_read", detail: ".env" }] },
+      ],
+      proposals: [],
+      keepable: false,
+      session: false,
+      secrets: [".env"],
+      model: { id: "e2ee-glm-5-2-p", name: "GLM 5.2", tee: true },
+    };
+    const text = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(card)) ?? "";
+    expect(text).toContain(".env may hold secrets, such as passwords, keys or tokens.");
+    expect(text).toContain(
+      "If you allow it, the content of .env goes to GLM 5.2, which Carpe Diem lists as running in a TEE with attestation.",
+    );
+    expect(text).toContain(
+      "Sub Rosa asks again each time the agent reads a file that may hold secrets.",
+    );
+    expect(text).not.toContain("known only when it runs");
+    expect(ruleApprovalAllowsAlways(RULE_APPROVAL_CODE + JSON.stringify(card))).toBe(false);
+    // Never a TEE claim the card does not carry.
+    const unknown = { ...card, model: { id: "", tee: false } };
+    const plain = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(unknown)) ?? "";
+    expect(plain).toContain("goes to the model of this run.");
+    expect(plain).not.toContain("TEE");
+  });
+
+  it("asks the rules with the model of the session's last completion", () => {
+    expect(plugin).toContain('register_hook("post_api_request", _note_model)');
+    expect(plugin).toContain('body["model"] = model');
+  });
+
   it("says what always means on a rule's card", () => {
     expect(approvalAlwaysNote("<terminal> (plugin approval rule)")).toContain(
       "rules shown above in your settings",

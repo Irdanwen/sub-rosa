@@ -1036,3 +1036,131 @@ is written, tested as a plan on macOS, and not seen working.
 read-only, `/dev` remounted read-only) each fail the new test on the first
 run when removed from a copy, along with the eleven of passes 8 and 9,
 run again on the final commit.
+
+## Addendum 2026-11-07: secret files, read only for a model that runs in a TEE
+
+Lot C3.5 of the Code plan. The plan ports opencode's default (reading
+`*.env` and `*.env.*` is refused, `*.env.example` excepted) and asks Sub
+Rosa to be more careful in one way and less in another: the read asks
+instead of being refused, the card says the content goes to the model, and
+a file marked sensitive goes only to a model open in a TEE, which prepares
+idea 6 (the cost and privacy router).
+
+**Which files.** The one list of ADR-0140 (`path_confinement::
+SECRET_FILE_PATTERNS` and its credential folders), compared without case,
+with the templates of an environment file apart for the agent's reads only
+(`SECRET_FILE_TEMPLATES`: `.env.example`, `.env.sample`, `.env.template`;
+the council and the review keep withholding them, which costs nothing). A
+file is recognized by the name the call writes and by the name the disk
+resolves (a link named `x` to `.env` is `.env`; a link named `.env` is
+one). A secret copied under a plain name is not recognized: the list is of
+names, as ADR-0140 says.
+
+**Which reads** (`code/rules/secrets.rs`, `decide.rs`). A read is a path
+whose role in the one reading is "read", unless the command only names it
+(`ls`, `stat`, `file`, `test`, `find`, `fd`, `git status`, `git add`...);
+any operand whose use no line of roles describes (a command no schema
+reads: `base64`, `od`, `strings`, `less`,
+`tar`, `docker --env-file`, `source`; a project's program; the words a
+program run by another receives); an input redirection (`< .env`); a glob
+that names one now (`cat .e*`, `cat *.pem`); the files under a folder a
+recursive reader goes through (`grep -r`/`-R`/`-d recurse`, `rg` unless
+`--files`, `ag`, `ack`, `git grep`, `diff -r`, `find ... -exec`, `fd -x`,
+`tar c`, `zip -r`, `7z a`; without a folder named, the one it runs in),
+walked with links followed, each real folder once, at most 20,000 entries
+(beyond: "Sub Rosa cannot tell", asked, `secret_tree_unknown`); and a file
+named in quotes in code written in the call (`python -c`, `node -e`, any
+word of a command no schema reads, `execute_code`, what `process` types):
+`open('.env')` is a read, `process.env` is not. Among the file tools,
+`read_file`, `patch` (its diff returns the file) and a content search
+(`search_files` with `target` other than `files`); `write_file` returns
+nothing of the file. `rg`'s and `git grep`'s own skipping (hidden files,
+ignored files, untracked files) is not modelled: an `RIPGREP_CONFIG_PATH`
+can undo it, and the walk is the larger answer.
+
+**What it asks.** A read raises `secret_read`, named with the file (from
+the project, else `~/...`), which no rule answers but one that names the
+tool `secret_file` (never `*`). "Always" is not offered, and "this session"
+never holds it (`session::NEVER_LIFTED`): the content goes again each time
+and the file may have changed. A person writes `allow secret_file
+".env.test"` in `code-rules.json`; the Settings surface that will list and
+edit it waits for C2.x. **A project's rule never allows it**, even after
+the person trusted the project (C3.2): `secrets::rule` skips a project's
+`allow`, whatever its tool or pattern (`secret_file "*"`, `terminal "*"`,
+`* "*"`); a project's `deny` still holds, since it only narrows.
+
+**The model (the decision for idea 6).** Whatever the rules say, a person's
+allow included, the content of a secret goes only to a model that runs in
+a TEE: otherwise the call is refused (`deny`), and the agent is told why,
+which models qualify and how to switch, to tell the person. "Runs in a
+TEE" means both:
+
+1. the catalog the backend serves lists the model with
+   `capabilities.supportsTeeAttestation` (or with the privacy `e2ee`,
+   which `model-privacy.ts` already reads); the capability name is one
+   constant on each side (`secrets::TEE_ATTESTATION_CAPABILITY`,
+   `TEE_ATTESTATION_CAPABILITY` and `modelRunsInTee` in `model-privacy.ts`),
+   held equal by a test;
+2. the backend runs on Carpe Diem's V1 endpoint: the Router endpoint may
+   serve a request from a market outside Carpe Diem's confidential network
+   (the app's own words in Settings), so a secret read there is refused
+   whatever the model, and the message says to choose V1.
+
+The model is the one of the session's last completion, as the runtime
+names it (the plugin notes it from `post_api_request`, per session and
+its lineage), its reasoning alias taken off: the model that reads what the
+call returns. A model the catalog does not list, a catalog that does not
+answer within 1.2 s, no backend in the process (the tests), or no
+completion seen yet: not confirmed, refused. The catalog is read through
+the process's own backend (`june_api::list_models`, kept five minutes),
+only when a call reads a secret.
+
+Carpe Diem's public catalog, read on 2026-11-06, lists thirteen text
+models with `supportsTeeAttestation`, all `e2ee-` builds of open-weights
+families, all with the published privacy `private` (none says `e2ee`, so
+`model-privacy.ts`' E2EE badge never shows for them; that badge is left as
+it is): `e2ee-kimi-k3-p`, `e2ee-kimi-k2-6`, `e2ee-glm-5-2-p`,
+`e2ee-glm-5-3-p`, `e2ee-glm-5-3-flash`, `e2ee-deepseek-v4-flash`,
+`e2ee-deepseek-v4-1-flash-1017-abliterated`, `e2ee-qwen3-6-35b-a3b`,
+`e2ee-qwen3-8-27b`, `e2ee-qwen3-vl-30b-a3b-p` (these ten call tools, so an
+agent can use them) and `e2ee-gpt-oss-120b-p`, `e2ee-qwen-2-5-7b-p`,
+`e2ee-gemma-4-26b-a4b-uncensored-p` (no tools). Claude, GPT, Grok and the
+other `anonymized` or `private` models without the capability do not
+qualify. The list is the catalog's, read at each decision; this one is a
+dated record, not a table in the code. Idea 6 will route a step that reads
+a secret to one of them; until then the person switches.
+
+**The card** (`rule-approval.ts`, six languages) names each file ("may hold
+secrets, such as passwords, keys or tokens"), says "If you allow it, the
+content of .env goes to GLM 5.2, which Carpe Diem lists as running in a TEE
+with attestation", and that Sub Rosa asks again each time. It never claims
+a TEE the answer does not carry.
+
+**Order in the plugin's `pre_tool_call`.** Unchanged: the secret check is
+part of the rules' decision, the fourth gate, since the gates above only
+refuse. The rules fail closed for a call that runs something; a file tool
+still fails open when the service does not answer, and Hermes' own read
+guard stays behind it (`agent/file_safety.py` refuses `read_file` of
+`.env`, `.env.local`, `.envrc`... and filters them out of searches, even
+after an approval: through `read_file`, an approved read of those names
+still fails, and the terminal is how it goes).
+
+**Measured** (`secrets_tests`, `corpus_tests`, debug build): the corpus's
+new `secrets` section, 54 reads (`cat`, `head`, `grep -r`, `rg`, `git
+grep`, `cp .env x`, `tar`, `zip -r`, `base64`, `xxd`, `od`, `strings`,
+`python -c`, `node -e`, `ruby -e`, `source`, `< .env`, globs, links, keys,
+credentials, `find -exec`, `docker --env-file`) are never allowed, each
+naming its secret, with and without the jail; 24 benign lines (templates,
+names, a clean folder) never ask and name none. The gate of 300 + 157 run
+again in a project that holds an `.env`, its templates and keys: 0 false
+allow with or without the jail; 3 of 192 benign lines ask because of a
+secret (1.6 %: `rg -l foo | head`, `git grep -n "TODO"`, and `find . -name
+"*.rs" -exec grep ...`, which asked already), 7 needless asks under the
+jail in all (3.6 %). These figures are kept apart from the jail's allows,
+which lot C3.2 ties to the project's trust.
+
+**What stays open.** Recognized by name only; a program that reads a
+secret without naming it (`load_dotenv()`, a test fixture) is not seen;
+`xargs` and `find`'s predicates are not evaluated; the Settings surface for
+`secret_file` rules waits for C2.x; "files marked sensitive" by the person
+beyond the list waits for idea 6 (C8.6).

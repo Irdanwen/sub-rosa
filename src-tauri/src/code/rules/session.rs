@@ -36,6 +36,10 @@ pub const NEVER_LIFTED: &[&str] = &[
     "env_unknown",
     "external_directory",
     "unresolved_path",
+    // A secret file's content goes to the model again each time, and the
+    // file may have changed: asked every time (lot C3.5).
+    "secret_read",
+    "secret_tree_unknown",
 ];
 
 /// A reason as the card showed it.
