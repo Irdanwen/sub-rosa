@@ -68,7 +68,7 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       );
     case "discard_stopped":
       return t(
-        "(a .git you were removing when the app stopped: finished from its archive, or put back where it was)",
+        "(a .git you were removing when the app stopped: finished from its archive, put back where it was, or left here as an ordinary folder you can delete)",
       );
     case "repo_moved":
       return t(

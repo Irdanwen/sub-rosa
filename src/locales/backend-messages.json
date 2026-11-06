@@ -6,6 +6,7 @@
   "{count} runs that failed",
   "{credits} credits left.",
   "{from} is now at {now}",
+  "{path} could not be archived (too large, or unreadable), and its name was taken meanwhile: it now stands at {quarantine}, an ordinary folder of the timeline. Delete it there if it is not yours.",
   "{path} could not be archived (too large, or unreadable), so it was not removed. Remove it yourself if it is not yours.",
   "{path} is no .git folder of this folder: nothing was removed.",
   "{path} is one of your repositories (known when the run started, or confirmed): it is never removed here.",

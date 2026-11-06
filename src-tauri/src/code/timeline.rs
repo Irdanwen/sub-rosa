@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::types::AppError;
 pub use attribution::Between;
 use attribution::{Attributor, Owner, Window};
-use kept::{hidden_folders, large_states};
+use kept::{hidden_folders, large_states, EmptyRecord};
 pub use lock::FolderLock;
 pub use maintain::{maintain, size as store_size, StoreSize};
 pub use origins::{discard_git, git_is_foreign};
@@ -293,12 +293,15 @@ struct State {
     /// The first step `step_hidden` is kept for (a run an earlier version
     /// began has none before it): before it, nothing is known.
     hidden_from: Option<u32>,
+    /// The quarantines of `discard-git` the last snapshot gave back to the
+    /// walk (and the `.git` paths it named): what stays of them is the
+    /// agent's, recorded as a background's change, never by hand (Q1c).
+    from_quarantine: BTreeSet<String>,
     /// The empty folders the last snapshot met (`Taken::empty_folders`).
     empty_now: Vec<String>,
-    /// The empty folders behind each step, kept only where the list changed
-    /// (a step has the list of the last entry at or before it), from
-    /// `hidden_from` (Q2).
-    step_empty: BTreeMap<u32, Vec<String>>,
+    /// The empty folders behind each step, by differences, bounded, from
+    /// `hidden_from` (Q2, E).
+    empty: EmptyRecord,
     /// The state of each nested repository of the person's (`HEAD`, index,
     /// refs) at the last snapshot (`Store::repo_states`).
     repo_states: BTreeMap<String, String>,
@@ -378,9 +381,9 @@ struct KeptMissed {
     step_hidden: BTreeMap<u32, Vec<String>>,
     #[serde(default)]
     hidden_from: Option<u32>,
-    /// The empty folders behind each step (`State::step_empty`).
+    /// The empty folders behind each step (`State::empty`).
     #[serde(default)]
-    step_empty: BTreeMap<u32, Vec<String>>,
+    empty_record: EmptyRecord,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -512,7 +515,7 @@ impl RunTimeline {
             }
             state.empty_now = taken.empty_folders;
             let empty = state.empty_now.clone();
-            state.step_empty.insert(0, empty);
+            state.empty.note(0, &empty);
         }
         timeline.lock_view().pending.push(step);
         {
@@ -553,7 +556,8 @@ impl RunTimeline {
             repo_moved: BTreeMap::new(),
             step_hidden: BTreeMap::new(),
             empty_now: Vec::new(),
-            step_empty: BTreeMap::new(),
+            from_quarantine: BTreeSet::new(),
+            empty: EmptyRecord::default(),
             // A run read back with no record of its own: kept from its next
             // step (a record found below says otherwise).
             hidden_from: Some(last.n + 1),
@@ -580,7 +584,7 @@ impl RunTimeline {
             state.git_origins = kept.git_origins;
             state.repo_moved = kept.repo_moved;
             state.step_hidden = kept.step_hidden;
-            state.step_empty = kept.step_empty;
+            state.empty = kept.empty_record.rebuilt();
             state.hidden_from = kept.hidden_from.or(state.hidden_from);
             state.large = kept.large;
             view.repeats = kept.repeats;
@@ -776,7 +780,7 @@ impl RunTimeline {
             && state.git_origins.is_empty()
             && state.repo_moved.is_empty()
             && state.step_hidden.is_empty()
-            && state.step_empty.is_empty()
+            && state.empty.is_empty()
             && state.large.is_empty()
         {
             Vec::new()
@@ -791,7 +795,7 @@ impl RunTimeline {
                 git_origins: state.git_origins.clone(),
                 repo_moved: state.repo_moved.clone(),
                 step_hidden: state.step_hidden.clone(),
-                step_empty: state.step_empty.clone(),
+                empty_record: state.empty.clone(),
                 hidden_from: state.hidden_from,
                 large: state.large.clone(),
             })
@@ -1038,17 +1042,9 @@ impl RunTimeline {
         if hid {
             state.step_hidden.insert(step.n, hidden);
         }
-        // The empty folders behind it, kept when they changed (Q2).
-        if state
-            .step_empty
-            .range(..=step.n)
-            .next_back()
-            .map(|(_, list)| list)
-            != Some(&state.empty_now)
-        {
-            state.step_empty.insert(step.n, state.empty_now.clone());
-            hid = true;
-        }
+        // The empty folders behind it, by their differences (Q2, E).
+        let empty = state.empty_now.clone();
+        hid |= state.empty.note(step.n, &empty);
         if had_reasons || hid {
             self.keep_missed(state);
         }
@@ -1185,6 +1181,9 @@ impl RunTimeline {
                     .values()
                     .any(|why| *why == LeftOutWhy::Complained)
                     || state.caught_up.keys().any(|prefix| is_under(name, prefix))
+                    // What stays of a quarantine (Q1c): the agent's `.git`,
+                    // never the person's hand.
+                    || state.from_quarantine.iter().any(|prefix| is_under(name, prefix))
                 {
                     Between::Background(None)
                 } else {
@@ -1302,6 +1301,12 @@ impl RunTimeline {
             state.snapshot_at = Some(started);
             state.renamed = std::mem::take(&mut taken.renamed);
             state.empty_now = std::mem::take(&mut taken.empty_folders);
+            state.from_quarantine = taken
+                .left_out
+                .iter()
+                .filter(|left| left.why == LeftOutWhy::DiscardStopped && left.path != ".")
+                .map(|left| left.path.clone())
+                .collect();
             // A nested repository of the person's whose `HEAD`, index or
             // refs moved since the last snapshot: each call open now may
             // have run beside the person's checkout or commit.

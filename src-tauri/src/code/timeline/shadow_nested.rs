@@ -82,7 +82,14 @@ impl Store {
         path: &str,
         confirmed: bool,
     ) -> Result<Discarded, AppError> {
-        if !is_git_entry_path(path) {
+        // A folder of a quarantine's shape while a record cannot be read
+        // is a foreign `.git` too (Q1b): removable the same way.
+        let quarantine_shaped = path
+            .rsplit('/')
+            .next()
+            .is_some_and(|leaf| leaf.starts_with(QUARANTINE_PREFIX))
+            && self.has_unreadable_discards();
+        if !is_git_entry_path(path) && !quarantine_shaped {
             return Err(AppError::new(
                 "code_timeline_not_a_git",
                 crate::tr!(
@@ -132,11 +139,11 @@ impl Store {
         let quarantine = match path.rsplit_once('/') {
             Some((parent, _)) => {
                 format!(
-                    "{parent}/.subrosa-discard-{}",
+                    "{parent}/{QUARANTINE_PREFIX}{}",
                     uuid::Uuid::new_v4().simple()
                 )
             }
-            None => format!(".subrosa-discard-{}", uuid::Uuid::new_v4().simple()),
+            None => format!("{QUARANTINE_PREFIX}{}", uuid::Uuid::new_v4().simple()),
         };
         let root = self.fenced_root().map_err(failed)?;
         // Journaled before it moves (Q1): a stop anywhere after leaves a
@@ -190,10 +197,16 @@ impl Store {
             _ => None,
         };
         let Some(archive) = archive else {
-            // Back at its name, as it was.
-            if root.move_entry(&quarantine, path, identity).is_ok() {
-                self.finish_discard(&id);
+            // Back at its name, as it was. Its name taken meanwhile: it stays
+            // where it is, an ordinary folder from the next snapshot on
+            // (named there), and the person is told where (A3).
+            if root.move_entry(&quarantine, path, identity).is_err() {
+                return Err(AppError::new(
+                    "code_timeline_git_not_archived",
+                    crate::tr!("{path} could not be archived (too large, or unreadable), and its name was taken meanwhile: it now stands at {quarantine}, an ordinary folder of the timeline. Delete it there if it is not yours.", path = path, quarantine = quarantine),
+                ));
             }
+            self.finish_discard(&id);
             return Err(AppError::new(
                 "code_timeline_git_not_archived",
                 crate::tr!("{path} could not be archived (too large, or unreadable), so it was not removed. Remove it yourself if it is not yours.", path = path),
@@ -347,6 +360,21 @@ struct DiscardRecord {
 /// Where the records of `discard-git` live in the store.
 const DISCARD_DIR: &str = "discards";
 
+/// The shape of a quarantine's name (beside the `.git` it holds).
+pub(crate) const QUARANTINE_PREFIX: &str = ".subrosa-discard-";
+
+/// What settling the records of `discard-git` found.
+#[derive(Debug, Default)]
+pub(crate) struct Settled {
+    /// The `.git` paths a stop interrupted (finished, put back, or left).
+    pub named: Vec<String>,
+    /// The quarantines given back to the walk as ordinary folders: what
+    /// stays of a settled one, or one neither emptied nor put back (A3).
+    pub left: Vec<String>,
+    /// The records that cannot be read (Q1b).
+    pub unreadable: Vec<String>,
+}
+
 #[cfg(test)]
 thread_local! {
     /// Stop `discard-git` at its n-th stop point (a panic, as a process
@@ -398,20 +426,39 @@ impl Store {
         let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.json")));
     }
 
-    fn discards(&self) -> Vec<(String, DiscardRecord)> {
+    /// The records left, and the ids of those that cannot be read.
+    fn discards_read(&self) -> (Vec<(String, DiscardRecord)>, Vec<String>) {
         let Ok(entries) = std::fs::read_dir(self.discard_dir()) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let id = path.file_stem()?.to_str()?.to_string();
-                (path.extension()? == "json").then_some(())?;
-                let record = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-                Some((id, record))
-            })
-            .collect()
+        let mut read = Vec::new();
+        let mut unreadable = Vec::new();
+        for path in entries.flatten().map(|entry| entry.path()) {
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            match std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                Some(record) => read.push((id.to_string(), record)),
+                None => unreadable.push(id.to_string()),
+            }
+        }
+        (read, unreadable)
+    }
+
+    fn discards(&self) -> Vec<(String, DiscardRecord)> {
+        self.discards_read().0
+    }
+
+    /// Whether a record of `discard-git` cannot be read (Q1b): a folder of
+    /// a quarantine's shape is then taken for a foreign `.git`.
+    pub(crate) fn has_unreadable_discards(&self) -> bool {
+        !self.discards_read().1.is_empty()
     }
 
     /// The quarantine names of the `discard-git` still journaled: the walk
@@ -428,9 +475,11 @@ impl Store {
     /// archive, by descriptor); not archived, it goes back to its name when
     /// the name is free. Returns the `.git` paths to name either way; one
     /// that cannot be settled now stays journaled (and out of the walk).
-    pub(crate) fn settle_discards(&self) -> Vec<String> {
+    pub(crate) fn settle_discards(&self) -> Settled {
         let mut named = Vec::new();
-        for (id, record) in self.discards() {
+        let mut left = Vec::new();
+        let (records, unreadable) = self.discards_read();
+        for (id, record) in records {
             let Ok(reader) = ReadRoot::open(&self.folder) else {
                 continue;
             };
@@ -446,6 +495,10 @@ impl Store {
             }
             named.push(record.path.clone());
             let Ok(root) = self.fenced_root() else {
+                // Given back to the walk all the same (A3): never out of it
+                // past the gesture.
+                self.finish_discard(&id);
+                left.push(record.quarantine.clone());
                 continue;
             };
             let settled = match &record.archive {
@@ -487,10 +540,25 @@ impl Store {
                             .is_ok()
                 }
             };
-            if settled {
-                self.finish_discard(&id);
+            // Settled or not, the record ends here (A3): a quarantine is out
+            // of the walk only during the gesture. What stays of it (changed
+            // since it was archived, or neither emptied nor put back) is
+            // given back to the walk as an ordinary folder, named where it
+            // stands: the `.git` of someone else, checked by its identity,
+            // never fenced.
+            self.finish_discard(&id);
+            let stands = matches!(
+                reader.kind(&record.quarantine),
+                Ok(Kind::Folder | Kind::File)
+            );
+            if !settled || stands {
+                left.push(record.quarantine.clone());
             }
         }
-        named
+        Settled {
+            named,
+            left,
+            unreadable,
+        }
     }
 }

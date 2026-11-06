@@ -2838,3 +2838,47 @@ included. Three points stood between it and the end:
   archived and emptied through that descriptor, whatever its name becomes
   meanwhile. A `.git` that is a file is read through a descriptor held on
   it at the same moment.
+
+## Addendum 2026-11-06: a quarantine is out of the walk only during the gesture
+
+The audit of the addendum "a removal that survives a stop" rated it
+8.5/10: Q1, Q2 and G2b held. But the previous addendum's rule "one that
+cannot be settled now stays where it is, journaled", with the walk leaving
+it out by its record, was exploitable (A3). The agent filled its `.git`
+past what an archive holds and kept taking its name back. The quarantine
+then stayed journaled forever, out of the walk, and the agent hid files in
+it that no gesture undid. This addendum replaces that rule.
+
+- **A quarantine is out of the walk only during the gesture (A3).** Every
+  snapshot settles the records of `discard-git` first, and each record
+  ends there, settled or not.
+  - What cannot be emptied or put back is given back to the walk as an
+    ordinary folder, named where it stands (`DiscardStopped` with its
+    path). It is the `.git` of someone else, checked by its identity, and
+    nothing justifies fencing it.
+  - When the gesture itself cannot archive it and its name was taken
+    meanwhile, the person is told where it now stands and that they can
+    delete it there.
+  - What the agent writes into it afterwards is a working file like any
+    other, recorded and undone by a rewind.
+- **What stays of a settled quarantine is the background's (Q1c).** The
+  files a settlement gives back to the walk were the agent's `.git`: the
+  step that records them is `Background` (uncertain), never `Hand`.
+- **An unreadable record (Q1b)** is named (`DiscardStopped` on `.`). Every
+  folder of a quarantine's shape is then a foreign `.git`: named, never
+  recorded as files of the folder, removable by `discard-git`.
+- **The record of empty folders is kept by differences, and bounded (E).**
+  For each step where they changed, only the folders that appeared and
+  those that went are kept. The record holds at most 10,000 entries per
+  run. Past that it stops, and a rewind to a step past it takes no folder
+  away. It says so (`emptyFoldersUnknown`).
+  - Measured on the audit's case, 20,000 empty folders and one more at each
+    call: the record stays at about 2 KB (it stops at the start), against
+    1.68 MB after five calls before. A call's end takes 0.8 to 0.95 s
+    (load 2 to 3).
+- **A rewind settles what it sets aside by batches.** Each entry a rewind
+  sets aside holds descriptors (its folder and the folders on the way)
+  until it is settled. A rewind that removed every file of a large folder
+  (the 4,100 files of A3's `.git`, now ordinary files) held them all at
+  once, used up the process's descriptors, and made other work of the
+  process fail (`EBADF`, `EMFILE`). It now settles every 128 entries.

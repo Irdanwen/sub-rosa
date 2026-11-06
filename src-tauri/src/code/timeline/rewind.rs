@@ -35,6 +35,8 @@ use crate::code::confined::{Aside, Mode, New, Old, Refusal, Root, Verdict};
 
 /// The most of one file a rewind reads to compare and keep it.
 const COMPARED: u64 = 256 * 1024 * 1024;
+/// The most entries set aside at once before they are settled.
+const ASIDES_AT_ONCE: usize = 128;
 
 /// Barriers a test switches off one by one, to see each hold alone.
 pub(crate) const CUT_FRESH: u8 = 1;
@@ -296,12 +298,19 @@ impl RunTimeline {
             .filter(|(_, entry)| entry.is_some())
             .map(|(name, _)| name.clone())
             .collect();
+        // Each entry set aside holds descriptors (its folder and those on
+        // the way) until it is settled: settled by batches, never thousands
+        // held at once (a rewind of every file of a large folder would use
+        // up the process's descriptors, for every thread).
         let mut asides = Vec::new();
         for name in &removals {
             match self.write_one(writing, report, name) {
                 Ok(Some(aside)) => asides.push((name.clone(), aside)),
                 Ok(None) => {}
                 Err(refusal) => refuse(report, name, &refusal),
+            }
+            if asides.len() >= ASIDES_AT_ONCE {
+                self.settle_all(writing, report, std::mem::take(&mut asides));
             }
         }
         self.settle_all(writing, report, std::mem::take(&mut asides));
@@ -312,6 +321,9 @@ impl RunTimeline {
                 Ok(None) => {}
                 Err(Refusal::FolderInTheWay) => blocked.push(name.clone()),
                 Err(refusal) => refuse(report, name, &refusal),
+            }
+            if asides.len() >= ASIDES_AT_ONCE {
+                self.settle_all(writing, report, std::mem::take(&mut asides));
             }
         }
         for name in &blocked {
@@ -821,13 +833,19 @@ impl RunTimeline {
         // And the empty folders it had (the store records files only): kept
         // with the run (Q2). Not known (a run an earlier version began):
         // every folder on the way stands, the side that never takes one.
-        match state.hidden_from.filter(|from| to >= *from) {
-            Some(_) => {
-                if let Some((_, empty)) = state.step_empty.range(..=to).next_back() {
-                    standing.extend(empty.iter().cloned());
+        // Past the record's cap (E), the same: and said.
+        match state
+            .hidden_from
+            .filter(|from| to >= *from)
+            .and_then(|_| state.empty.at(to))
+        {
+            Some(empty) => standing.extend(empty),
+            None => {
+                if !on_the_way.is_empty() {
+                    report.empty_folders_unknown = true;
                 }
+                standing.extend(on_the_way.iter().cloned());
             }
-            None => standing.extend(on_the_way.iter().cloned()),
         }
         let mut writing = Writing {
             root: &root,

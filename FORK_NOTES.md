@@ -3496,6 +3496,35 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-septième passe (2026-11-06, audit 36)
+
+Règle : une quarantaine n'est hors de la marche que pendant le geste.
+
+- **A3** : `settle_discards` termine toujours le relevé, et rend
+  `Settled { named, left, unreadable }`. Ce qui reste d'une quarantaine,
+  ou une quarantaine ni vidée ni remise, est rendue à la marche et nommée
+  (`DiscardStopped` avec son chemin). Le geste qui ne peut ni archiver ni
+  remettre le dit (« it now stands at … »).
+- **Q1c** : `State::from_quarantine` ; `record_between` attribue ce qui
+  est dessous à `Background`.
+- **Q1b** : `discards_read` rend aussi les relevés illisibles ; un dossier
+  de la forme d'une quarantaine devient alors un `.git` étranger
+  (`InsideGit`), retirable par `discard-git`
+  (`QUARANTINE_PREFIX`, `has_unreadable_discards`).
+- **E** : `kept::EmptyRecord` (différences par étape, `EMPTY_CAP` = 10 000,
+  `overflow_from`) remplace `step_empty` ; le rapport dit
+  `empty_folders_unknown`.
+- L'essai `a_quarantine_that_cannot_be_settled_stays_out_of_the_walk`
+  devient `…_is_given_back_to_the_walk`.
+- Défaut trouvé en route : un rewind qui retire des milliers de fichiers
+  tenait tous leurs descripteurs de mise de côté à la fois, épuisant ceux
+  du processus (`EBADF` dans d'autres essais). `apply` règle maintenant
+  par lots de 128 (`ASIDES_AT_ONCE`, rewind.rs).
+- Mesure : 20 000 dossiers vides, un de plus par appel : relevé d'environ
+  2 Ko (1,68 Mo avant), fin d'appel de 0,8 à 0,95 s.
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`.
+
 ### Trente-sixième passe (2026-11-06, audit 35)
 
 Règle : un geste interrompu se règle à l'ouverture suivante, et un dossier

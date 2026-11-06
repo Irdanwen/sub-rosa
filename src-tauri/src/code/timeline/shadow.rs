@@ -895,7 +895,25 @@ impl Store {
         // A `discard-git` a stop left is settled first (Q1), and named.
         let discards = self.settle_discards();
         let sides = super::journal::sides(self);
-        let survey = self.survey(&BTreeSet::new(), frozen, &rebuilt_tracked, &sides, deadline);
+        let mut survey = self.survey(&BTreeSet::new(), frozen, &rebuilt_tracked, &sides, deadline);
+        // A record of `discard-git` that cannot be read (Q1b): every folder
+        // of a quarantine's shape is a foreign `.git` (named, never taken
+        // for files of the folder, removable by `discard-git`).
+        let mut foreign_quarantines: BTreeSet<String> = BTreeSet::new();
+        if !discards.unreadable.is_empty() {
+            let prefix = nested::QUARANTINE_PREFIX;
+            survey.files.retain(|file| {
+                let parts: Vec<&str> = file.split('/').collect();
+                match parts.iter().position(|part| part.starts_with(prefix)) {
+                    Some(at) if at + 1 < parts.len() => {
+                        foreign_quarantines
+                            .insert(crate::code::confined::nfc(&parts[..=at].join("/")));
+                        false
+                    }
+                    _ => true,
+                }
+            });
+        }
         if survey.cut {
             return Err(AppError::new(
                 "code_timeline_walk_cut",
@@ -911,10 +929,24 @@ impl Store {
                 why: frozen::LeftOutWhy::SetAside,
             });
         }
-        for path in discards {
+        // Named: each `.git` a stop interrupted, each quarantine given back
+        // to the walk (A3), each record that cannot be read (Q1b).
+        for path in discards.named.into_iter().chain(discards.left) {
             left_out.push(frozen::LeftOut {
                 path,
                 why: frozen::LeftOutWhy::DiscardStopped,
+            });
+        }
+        if !discards.unreadable.is_empty() {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::DiscardStopped,
+            });
+        }
+        for path in foreign_quarantines {
+            left_out.push(frozen::LeftOut {
+                path,
+                why: frozen::LeftOutWhy::InsideGit,
             });
         }
         // A journal that cannot be read is never passed over: the folder is

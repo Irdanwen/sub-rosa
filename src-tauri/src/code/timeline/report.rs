@@ -90,6 +90,11 @@ pub struct RewindReport {
     /// unless the uncertain changes are asked for, then undone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub late_unproven: Vec<String>,
+    /// The empty folders the step had are not known (a run an earlier
+    /// version began, or more of them than the record keeps): the rewind
+    /// took no folder away, empty or not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_folders_unknown: bool,
     /// The person's nested repositories whose working files the rewind
     /// wrote away from what their index (their commit) holds: each now
     /// differs from its commit, and the note says so.
