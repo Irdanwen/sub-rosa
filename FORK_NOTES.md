@@ -3496,6 +3496,18 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Quarante-quatrième passe (2026-11-06, audit 43)
+
+Règle : après un rewind, l'index du magasin tient ce que tient son pas.
+
+- **RW** : `record_rewind` (rewind.rs) applique les mêmes entrées à
+  l'index du magasin (`Store::index_with_entries`, shadow_walked.rs, sous
+  la garde ; `index_info` partagé avec `tree_with_entries`). Lecteurs de
+  l'index alignés : règle de forme, dossiers reconstruits suivis, ajout
+  de la marche.
+- Essai : `given_back_tests.rs` (RW de l'auditeur).
+- Fichiers upstream touchés : aucun.
+
 ### Quarante-troisième passe (2026-11-06, audit 42)
 
 Règle : ce qu'un arbre tient n'est jamais caché par un relevé abîmé.

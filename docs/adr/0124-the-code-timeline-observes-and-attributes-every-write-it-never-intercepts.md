@@ -3112,3 +3112,36 @@ remained:
   and a rewind with the uncertain changes keeps every file of the folder)
   and with a file made through the fault beside an edit of a known one at
   the moment of the gesture: only the new file is caught up.
+
+## Addendum 2026-11-06: after a rewind, the index holds what its step holds
+
+The audit of the addendum "what a tree holds is never hidden by a broken
+record" rated it 9/10. R1 was closed, and the choice of the last tree
+over every tree was held sound. One point of implementation remained:
+- **RW.** The shape rule read the store's index, the record of what the
+  last snapshot indexed. A rewind builds its step's tree in an index of its
+  own and left the store's index as it was before. After a rewind through
+  a record that cannot be read, what it put back under a folder of a
+  quarantine's shape was unknown to the next snapshot: hidden again, and
+  shown as removed by the person's hand.
+
+- **The index follows the rewind.** Once the rewind's tree is built, the
+  same entries are set in the store's index (`index_with_entries`, under
+  the store's guard): the index holds what the last tree holds. The entries
+  it sets carry no stat, so the next walk hashes them again rather than
+  trust a cache it did not take. Chosen over passing the last tree to the
+  shape rule, because the index has other readers with the same lag:
+  - the shape rule of Q1b (what no tree recorded);
+  - the rebuilt folders the timeline follows (`node_modules`, `target`
+    and the like, followed when the index tracks a file in them): by
+    reading, a file a rewind put back there was not tracked (not tested);
+  - the walk's add (what is new, what is gone, git's stat cache).
+  Every one now reads the last tree after a rewind. No other place moves
+  the last tree past the index: every other step's tree is a snapshot's,
+  taken through the index, and the step of a stopped rewind is followed in
+  the same record by the snapshot's tree.
+- Should the index fail to follow (logged), the walk still reads the disk:
+  the next snapshot is the previous behavior, never worse.
+- Tested with the auditor's RW: a rewind through the fault puts a file
+  back under a folder of that shape; no later step shows it gone, and the
+  folder is not named.

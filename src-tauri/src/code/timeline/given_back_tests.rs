@@ -5,7 +5,8 @@
 //! through a fake of the walk declared as such. The 43rd pass (audit 42,
 //! R1): a folder of the person's in a quarantine's shape keeps what the
 //! trees hold through a record that cannot be read, and its catch-up takes
-//! only what no tree held.
+//! only what no tree held. The 44th pass (audit 43, RW): after a rewind,
+//! the index the walk reads holds what the rewind's step holds.
 
 #![cfg(unix)]
 
@@ -365,4 +366,46 @@ fn the_catch_up_of_a_folder_given_back_takes_only_what_no_tree_held() {
         "{report:?}"
     );
     assert!(!root.join(&draft).exists(), "{report:?}");
+}
+
+/// RW (the auditor's): a rewind through the fault puts back a file of a
+/// folder in a quarantine's shape. The next steps never show it gone, and
+/// it stays in the walk (the folder is not named).
+#[test]
+fn a_file_a_rewind_puts_back_through_the_fault_stays_in_the_walk() {
+    let _reset = Reset;
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let shaped = format!("{QUARANTINE_PREFIX}{}", "e".repeat(32));
+    let known = format!("{shaped}/known.sh");
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_rw", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, &known, b"#!/bin/sh\n");
+    let n1 = end_call(&run, "c1").expect("c1");
+    let dir = store.dir().join("discards");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("broken.json"), b"{not json").unwrap();
+    begin_call(&run, "c2", "terminal", &[]);
+    std::fs::remove_file(root.join(&known)).unwrap();
+    write(&root, "lib.rs", b"fn c2() {}\n");
+    end_call(&run, "c2").expect("c2");
+    let report = run.rewind(n1, false).expect("a rewind");
+    assert!(root.join(&known).exists(), "{report:?}");
+    let rewound = report.step.expect("a rewind step");
+    begin_call(&run, "c3", "terminal", &[]);
+    write(&root, "other.rs", b"fn c3() {}\n");
+    end_call(&run, "c3").expect("c3");
+    run.observe().unwrap();
+    for step in run.steps().into_iter().filter(|step| step.n > rewound) {
+        assert!(!step.files.contains(&known), "shown gone: {step:?}");
+    }
+    assert!(
+        !run.left_out().iter().any(|left| left.path == shaped),
+        "{:?}",
+        run.left_out()
+    );
+    assert!(root.join(&known).exists());
 }

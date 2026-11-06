@@ -591,24 +591,43 @@ impl Store {
         };
         let result = (|| {
             self.git_with(&["read-tree", tree], with_index)?;
-            let mut input = Vec::new();
-            for (name, entry) in changes {
-                let line = match entry {
-                    Some(entry) => format!("{} {}\t{name}", entry.mode, entry.sha),
-                    None => format!("0 {}\t{name}", "0".repeat(40)),
-                };
-                input.extend_from_slice(line.as_bytes());
-                input.push(0);
-            }
             let mut command = self.shadow();
             with_index(&mut command);
             command.args(["update-index", "-z", "--index-info"]);
-            stdout_of(run_within(&mut command, Some(&input), self.limit)?)?;
+            stdout_of(run_within(
+                &mut command,
+                Some(&index_info(changes)),
+                self.limit,
+            )?)?;
             let out = self.git_with(&["write-tree"], with_index)?;
             Ok(String::from_utf8_lossy(&out).trim().to_string())
         })();
         let _ = std::fs::remove_file(&index);
         result
+    }
+
+    /// Sets each name of `changes` in the store's own index, the walk's
+    /// record of what it knows, as `tree_with_entries` sets it in a tree
+    /// (RW): after a rewind, the index holds what the rewind's step holds,
+    /// never the tree before it. Every reader of the index (the shape rule
+    /// of Q1b, the rebuilt folders followed, the nested repositories)
+    /// then reads the last tree. Under the store's guard.
+    pub(crate) fn index_with_entries(
+        &self,
+        changes: &BTreeMap<String, Option<TreeEntry>>,
+    ) -> Result<(), AppError> {
+        let _guard = self.guard();
+        if changes.is_empty() || !self.index_path().exists() {
+            return Ok(());
+        }
+        let mut command = self.shadow();
+        command.args(["update-index", "-z", "--index-info"]);
+        stdout_of(run_within(
+            &mut command,
+            Some(&index_info(changes)),
+            self.limit,
+        )?)?;
+        Ok(())
     }
 
     /// Writes `bytes` into the store as the content of `name` (`mode`), and
@@ -779,4 +798,19 @@ impl Store {
         self.git(&["config", "--get", "core.ignorecase"])
             .is_ok_and(|out| String::from_utf8_lossy(&out).trim() == "true")
     }
+}
+
+/// `changes` as `update-index -z --index-info` reads them: an entry set,
+/// or a name removed.
+fn index_info(changes: &BTreeMap<String, Option<TreeEntry>>) -> Vec<u8> {
+    let mut input = Vec::new();
+    for (name, entry) in changes {
+        let line = match entry {
+            Some(entry) => format!("{} {}\t{name}", entry.mode, entry.sha),
+            None => format!("0 {}\t{name}", "0".repeat(40)),
+        };
+        input.extend_from_slice(line.as_bytes());
+        input.push(0);
+    }
+    input
 }

@@ -446,6 +446,12 @@ impl RunTimeline {
         if tree == state.last_tree {
             return Ok(());
         }
+        // The index follows the step (RW): what the rewind wrote is known
+        // to the next snapshot as it is to the last tree. Should it fail,
+        // the next snapshot's walk still reads the disk; said.
+        if let Err(error) = self.store.index_with_entries(written) {
+            tracing::warn!(code = %error.code, "timeline: the index could not follow a rewind");
+        }
         let files: Vec<String> = self
             .store
             .diff(&state.last_tree, &tree)?
