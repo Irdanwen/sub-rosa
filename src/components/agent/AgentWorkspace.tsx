@@ -326,6 +326,7 @@ import {
   rememberSessionMode,
   sessionUnrestricted,
 } from "../../lib/agent-session-modes";
+import { filesystemRootWords, filterFilesystemEntries } from "./filesystem-root-words";
 import {
   forgetSessionWorkingDir,
   pushRecentWorkingDir,
@@ -8072,6 +8073,7 @@ export function FilesystemPanel({
   const roots = (snapshot?.roots ?? [])
     .map((root) => ({
       ...root,
+      ...filesystemRootWords(root),
       entries: filterFilesystemEntries(root.entries, q),
     }))
     .filter(
@@ -11066,20 +11068,6 @@ function capabilityMatches(
     values.push(...item.tools);
   }
   return values.some((value) => safeText(value).toLowerCase().includes(query));
-}
-
-function filterFilesystemEntries(
-  entries: HermesFilesystemEntry[],
-  query: string,
-): HermesFilesystemEntry[] {
-  if (!query) return entries;
-  return entries.flatMap((entry) => {
-    const children = filterFilesystemEntries(entry.children ?? [], query);
-    if (includesQuery(entry.name, query) || includesQuery(entry.path, query) || children.length) {
-      return [{ ...entry, children }];
-    }
-    return [];
-  });
 }
 
 function artifactsFromFilesystemSnapshot(

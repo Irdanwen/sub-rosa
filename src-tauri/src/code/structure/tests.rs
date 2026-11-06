@@ -1268,6 +1268,7 @@ fn a_real_runtime_offers_the_structural_tools() {
         })
         .await
         .unwrap();
+        hermes.test_owns_its_session();
         let mut gateway =
             crate::code::cli::gateway::Gateway::connect(hermes.port, &hermes.gateway_path())
                 .await
@@ -1293,6 +1294,7 @@ fn a_real_runtime_offers_the_structural_tools() {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         gateway.close().await;
+        hermes.test_owns_its_tree();
         hermes.shutdown();
         offered
     });

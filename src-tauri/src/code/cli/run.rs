@@ -1321,10 +1321,21 @@ mod tests {
         }
     }
 
+    /// A working folder outside the temp folders, which ADR-0140 refuses as
+    /// working folders (other programs keep their sockets there).
+    fn work_folder() -> tempfile::TempDir {
+        let caches =
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches");
+        tempfile::Builder::new()
+            .prefix("subrosa-work-")
+            .tempdir_in(caches)
+            .unwrap()
+    }
+
     #[test]
     fn a_new_run_gets_a_canonical_folder_and_build_by_default() {
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let work = work_folder();
         let args = run_args(&[
             "--dir",
             &work.path().to_string_lossy(),
@@ -1346,8 +1357,8 @@ mod tests {
     #[test]
     fn a_resume_keeps_the_runs_folder_and_model_and_may_change_mode_and_budget() {
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
+        let work = work_folder();
+        let other = work_folder();
         let mut saved = RunState::new(
             "run_resume".into(),
             work.path().canonicalize().unwrap(),
@@ -1640,6 +1651,7 @@ mod tests {
             })
             .await
             .unwrap();
+            hermes.test_owns_its_session();
             assert!(hermes.sandboxed);
             let mut gateway = Gateway::connect(hermes.port, &hermes.gateway_path())
                 .await
@@ -1649,6 +1661,7 @@ mod tests {
                 .await;
             assert!(listed.is_ok(), "the gateway did not answer: {listed:?}");
             gateway.close().await;
+            hermes.test_owns_its_tree();
             hermes.shutdown();
         });
         let profile =

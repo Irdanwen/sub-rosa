@@ -52,11 +52,62 @@ pub(super) fn config_block(memory_off: bool) -> String {
 /// runtime start, so an app update carries its guard with it.
 /// The code timeline's plugin goes beside it (ADR-0124).
 pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
-    let dir = hermes_home.join("plugins").join(PLUGIN_NAME);
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("plugin.yaml"), PLUGIN_MANIFEST)?;
-    std::fs::write(dir.join("__init__.py"), PLUGIN_SOURCE)?;
-    crate::code::plugin::install(hermes_home)
+    // A link in place of `plugins` or of the plugin's folder (planted before
+    // ADR-0140) goes first: nothing is written through it.
+    let plugins = hermes_home.join("plugins");
+    if plugins
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        std::fs::remove_file(&plugins)?;
+    }
+    own_plugin_dir(
+        &plugins.join(PLUGIN_NAME),
+        &[
+            ("plugin.yaml", PLUGIN_MANIFEST),
+            ("__init__.py", PLUGIN_SOURCE),
+        ],
+    )?;
+    own_plugin_dir(
+        &plugins.join(crate::code::plugin::PLUGIN_NAME),
+        &crate::code::plugin::files(),
+    )
+}
+
+/// One of the app's plugin folders, made exactly `files`: a link or a file
+/// in its place is removed, and so is anything else in it, `__pycache__`
+/// first (a bytecode file compiled unchecked is loaded without its source),
+/// then each file is written new (`write_owned`). Before ADR-0140 the jail
+/// could write here, and the gateway loads these plugins outside it.
+fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
+    if dir
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        std::fs::remove_file(dir)?;
+    }
+    std::fs::create_dir_all(dir)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if files
+            .iter()
+            .any(|(own, _)| name == std::ffi::OsStr::new(own))
+        {
+            continue;
+        }
+        // `file_type` does not follow a link, and neither does
+        // `remove_dir_all`.
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    for (name, contents) in files {
+        super::home_prep::write_owned(&dir.join(name), contents)?;
+    }
+    Ok(())
 }
 
 pub fn render_ledger(
@@ -113,14 +164,19 @@ pub async fn publish(app: &tauri::AppHandle) -> Result<(), AppError> {
     let pool = crate::commands::repositories(app).await?.pool.clone();
     let sessions = crate::temporary_chat::session_ids(&pool).await?;
     let connector_rules = crate::connectors::hermes::ledger_rules(&pool).await;
-    write_ledger(
-        &hermes_home,
-        &render_ledger_with(
-            &sessions,
-            &crate::protected_mode::restrictions(),
-            &connector_rules,
-        ),
-    )
+    let ledger = render_ledger_with(
+        &sessions,
+        &crate::protected_mode::restrictions(),
+        &connector_rules,
+    );
+    // Both homes' runtimes read it (ADR-0140); the sandboxed one only once
+    // it exists.
+    for home in super::home_split::both_homes(&hermes_home) {
+        if home.is_dir() {
+            write_ledger(&home, &ledger)?;
+        }
+    }
+    Ok(())
 }
 
 /// The plugin and a fresh ledger, before a runtime starts.
@@ -157,6 +213,44 @@ fn failed(error: std::io::Error) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-0140, at the merge with the code plan: the app's plugin folders
+    /// are exactly their files at each start; a bytecode cache or a module
+    /// planted beside them (when the jail could write there) goes.
+    #[test]
+    fn the_plugin_folders_hold_only_the_apps_files() {
+        let home = tempfile::tempdir().unwrap();
+        for plugin in [PLUGIN_NAME, crate::code::plugin::PLUGIN_NAME] {
+            let dir = home.path().join("plugins").join(plugin);
+            std::fs::create_dir_all(dir.join("__pycache__")).unwrap();
+            std::fs::write(dir.join("__pycache__/__init__.cpython-311.pyc"), "x").unwrap();
+            std::fs::write(dir.join("planted.py"), "import os").unwrap();
+            std::fs::write(dir.join("__init__.py"), "# planted").unwrap();
+        }
+        install_plugin(home.path()).unwrap();
+        let names = |plugin: &str| -> Vec<String> {
+            let mut names: Vec<String> =
+                std::fs::read_dir(home.path().join("plugins").join(plugin))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(PLUGIN_NAME), vec!["__init__.py", "plugin.yaml"]);
+        assert_eq!(
+            names(crate::code::plugin::PLUGIN_NAME),
+            vec!["__init__.py", "guards.py", "plugin.yaml"]
+        );
+        let source = std::fs::read_to_string(
+            home.path()
+                .join("plugins")
+                .join(PLUGIN_NAME)
+                .join("__init__.py"),
+        )
+        .unwrap();
+        assert_eq!(source, PLUGIN_SOURCE);
+    }
     use crate::protected_mode::Restrictions;
     use std::process::Command;
 
@@ -545,5 +639,32 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod plugin_tests {
+    use super::*;
+
+    /// Review 4: a link in place of `plugins` is replaced by a real folder;
+    /// the plugin is never written where it points.
+    #[test]
+    fn the_plugin_is_never_written_through_a_linked_plugins_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hermes");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join(PLUGIN_NAME)).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join("plugins")).unwrap();
+        install_plugin(&home).unwrap();
+        let plugins = home.join("plugins").symlink_metadata().unwrap();
+        assert!(plugins.is_dir() && !plugins.file_type().is_symlink());
+        assert!(home
+            .join("plugins")
+            .join(PLUGIN_NAME)
+            .join("plugin.yaml")
+            .is_file());
+        assert!(!elsewhere.join(PLUGIN_NAME).join("plugin.yaml").exists());
     }
 }

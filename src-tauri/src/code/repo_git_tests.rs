@@ -669,10 +669,15 @@ fn a_view_lives_outside_every_write_root_of_the_jail() {
             .expect("opening a view waited on a FIFO")
     };
     let view_dir = opened.expect("a view");
-    let roots = crate::hermes_bridge::sandbox_write_roots(
-        &data.join("hermes"),
-        &data.join("hermes-runtime"),
-    );
+    // What the jail may write (ADR-0140): its runtime's home (only its
+    // state is reopened, the whole home is named here) and its temp folder.
+    let temp = std::env::temp_dir();
+    let roots = [
+        data.join("hermes"),
+        data.join("hermes-sandboxed"),
+        data.join("code-cli").join("hermes"),
+        std::fs::canonicalize(&temp).unwrap_or(temp),
+    ];
     for root in &roots {
         assert!(
             !view_dir.starts_with(root),

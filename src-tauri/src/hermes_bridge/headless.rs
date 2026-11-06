@@ -16,8 +16,10 @@
 //!   its handle; a code run has no use for them, and the CLI registers none of
 //!   the MCP servers that call them.
 //!
-//! The app's own spawn calls [`runtime_current`] and
-//! [`write_sandbox_profile`] too, so the two paths cannot drift on the jail.
+//! The app's own spawn calls [`runtime_current`] too. Both jail their
+//! runtime with the one profile, `sandbox_profile::build_sandbox_profile`
+//! (ADR-0140): the CLI's grants are its own home, its working folder (a
+//! build run only) and its ports, so the two paths cannot drift on the jail.
 
 use std::{
     io,
@@ -65,30 +67,6 @@ pub(super) fn runtime_current(runtime_dir: &Path) -> bool {
         r#""commit":"{}""#,
         super::HERMES_AGENT_INSTALL_COMMIT
     )) && metadata.contains(&format!(r#""patches":"{}""#, super::HERMES_MANAGED_PATCHES))
-}
-
-/// Builds the Seatbelt profile for a runtime whose home is `hermes_home` and
-/// writes it to `profile_path`, which must sit outside every write root so the
-/// jailed agent cannot rewrite the policy that governs it. `None` means "spawn
-/// unsandboxed", which the caller reports.
-#[cfg(target_os = "macos")]
-pub(super) fn write_sandbox_profile(
-    profile_path: &Path,
-    runtime_dir: &Path,
-    hermes_home: &Path,
-    agent_cli_access: bool,
-    working_dir: Option<&Path>,
-) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let profile = super::build_sandbox_profile(
-        &home,
-        &super::sandbox_write_roots(hermes_home, runtime_dir),
-        &super::sandbox_config_write_path(hermes_home),
-        &super::sandbox_config_temp_prefix(hermes_home),
-        agent_cli_access,
-        working_dir,
-    );
-    write_profile_file(profile_path, &profile)
 }
 
 /// Writes a rendered profile where `sandbox-exec -f` will read it.
@@ -199,6 +177,72 @@ impl HeadlessRuntime {
         self.child.as_ref().map(Child::id)
     }
 
+    /// Tests only: registers the runtime's session with the reaper's test
+    /// barrier (`jail_reaper_gate`), as a test that started it itself, so
+    /// the reaper may stop what runs in it at shutdown.
+    #[cfg(all(test, unix))]
+    pub(crate) fn test_owns_its_session(&self) {
+        if let Some(pid) = self.pid() {
+            super::jail_reaper_gate::created_session(pid);
+        }
+    }
+
+    /// Tests only, right before `shutdown`: also registers with the
+    /// barrier the session and the group of every process descending from
+    /// the runtime (its MCP servers may start their own), all of them the
+    /// test's own runtime started. One started after this call is still
+    /// refused by the barrier, and fails the test.
+    #[cfg(all(test, unix))]
+    pub(crate) fn test_owns_its_tree(&self) {
+        let Some(leader) = self.pid() else {
+            return;
+        };
+        super::jail_reaper_gate::created_session(leader);
+        let Ok(listed) = Command::new("/bin/ps")
+            .args(["-axo", "pid=,ppid="])
+            .output()
+        else {
+            return;
+        };
+        let pairs: Vec<(u32, u32)> = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+            })
+            .collect();
+        let mut tree = vec![leader];
+        let mut index = 0;
+        while index < tree.len() {
+            let parent = tree[index];
+            tree.extend(
+                pairs
+                    .iter()
+                    .filter(|(_, ppid)| *ppid == parent)
+                    .map(|(pid, _)| *pid),
+            );
+            index += 1;
+        }
+        for &pid in &tree {
+            super::jail_reaper_gate::created_process(pid);
+            // SAFETY: getsid(2) and getpgid(2) only read.
+            let (session, group) = unsafe {
+                (
+                    libc::getsid(pid as libc::pid_t),
+                    libc::getpgid(pid as libc::pid_t),
+                )
+            };
+            // Only a session or a group the tree leads itself: never the
+            // test's own (a child left in it would otherwise open the
+            // terminal's processes to the reaper).
+            for id in [session, group] {
+                if id > 1 && tree.contains(&(id as u32)) {
+                    super::jail_reaper_gate::created_session(id as u32);
+                }
+            }
+        }
+    }
+
     /// Stops the runtime and every process it started.
     pub(crate) fn shutdown(&mut self) {
         if let Some(mut child) = self.child.take() {
@@ -250,21 +294,27 @@ pub(crate) async fn start_runtime(
     let checks_entry = crate::code::checks::mcp::install(&mcp_dir)
         .map(|script| crate::code::checks::mcp::entry(&python, &script))
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
-    std::fs::write(
-        hermes_home.join(super::HERMES_CONFIG_FILE),
-        render_code_config(
+    // Written new, never through what is in its place (ADR-0140): the home
+    // was the jail's to write before, so a link may wait there.
+    super::home_prep::write_owned(
+        &hermes_home.join("config.yaml"),
+        &(render_code_config(
             options.model,
             options.proxy_port,
             options.proxy_token,
             &code_mcp,
             &checks_entry,
-        ) + &crate::code::toolchain::lsp_config_block(&hermes_home),
+        ) + &crate::code::toolchain::lsp_config_block(&hermes_home)),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;
+    // The home's folders, its `.env` and no sticky profile, as the app's.
+    super::home_prep::prepare(&hermes_home)?;
 
+    // Picked before the profile: the jail may listen on it and nothing else.
+    let port = super::pick_port()?;
     let sandbox_profile = if sandbox_available() {
-        write_sandbox_profile_for_cli(&options, &hermes_home)
+        write_sandbox_profile_for_cli(&options, &hermes_home, port)
     } else {
         None
     };
@@ -273,23 +323,15 @@ pub(crate) async fn start_runtime(
     // the jail: if the profile could not be written, refuse to start rather
     // than spawn an agent that can write the folder after all.
     require_jail_for_read_only(options.write_grant, sandboxed)?;
-    std::fs::write(
-        hermes_home.join("SOUL.md"),
-        render_code_soul(sandboxed, options.model, !options.write_grant),
+    super::home_prep::write_owned(
+        &hermes_home.join("SOUL.md"),
+        &render_code_soul(sandboxed, options.model, !options.write_grant),
     )
     .map_err(|error| AppError::new("hermes_bridge_soul_failed", error.to_string()))?;
 
-    let port = super::pick_port()?;
     let token = super::random_token();
     let port_string = port.to_string();
-    let hermes_args = [
-        "dashboard",
-        "--no-open",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        port_string.as_str(),
-    ];
+    let hermes_args = super::dashboard_args(&port_string);
     let mut cmd = match &sandbox_profile {
         Some(profile) => {
             let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
@@ -322,10 +364,18 @@ pub(crate) async fn start_runtime(
     cmd.env("PYTHONDONTWRITEBYTECODE", "1")
         .env_remove("HERMES_DESKTOP");
     cmd.current_dir(options.working_dir);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
+    // Its own session, as the app's runtime: the jail cannot signal the CLI
+    // or join its group, and the whole tree goes at shutdown.
+    super::sandbox_profile::own_session(&mut cmd);
+    // What the jail starts carries its mark, inherits no way to the
+    // person's agents and has its own temp folder (ADR-0140, D5 and M1).
+    let jail_mark = sandboxed.then(super::jail_reaper::new_mark);
+    if let Some(mark) = &jail_mark {
+        cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
+        super::sandbox_profile::apply_jail_env(
+            &mut cmd,
+            super::sandbox_profile::jail_tmp_for_env().as_deref(),
+        );
     }
     // The code service learns this runtime's process (ADR-0125 addendum).
     let child = crate::code::service::spawn(&mut cmd).map_err(|error| {
@@ -334,13 +384,11 @@ pub(crate) async fn start_runtime(
             format!("Could not start the agent runtime. {error}"),
         )
     })?;
-    crate::code::toolchain::start_preinstall(
-        &hermes_home,
-        Some(options.working_dir),
-        sandbox_profile
-            .as_deref()
-            .map(|profile| (Path::new(super::SANDBOX_EXEC_PATH), profile)),
-    );
+    // `shutdown` reaps what carries the mark with the group.
+    if let Some(mark) = jail_mark {
+        super::jail_reaper::remember(child.id(), mark);
+    }
+    crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
     let mut runtime = HeadlessRuntime {
         child: Some(child),
         port,
@@ -361,14 +409,23 @@ pub(crate) async fn start_runtime(
 fn write_sandbox_profile_for_cli(
     options: &HeadlessOptions<'_>,
     hermes_home: &Path,
+    port: u16,
 ) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let jail_tmp = super::sandbox_profile::prepare_jail_tmp().ok()?;
+    let mut loopback = vec![options.proxy_port, port];
+    loopback.extend(super::sandbox_profile::code_service_ports());
     let profile = cli_sandbox_profile(
-        &home,
-        &options.data_dir.join("hermes-runtime"),
-        hermes_home,
-        options.working_dir,
-        options.write_grant,
+        &CliJail {
+            home: &home,
+            data_dir: options.data_dir,
+            hermes_home,
+            working_dir: options.working_dir,
+            write_grant: options.write_grant,
+            jail_tmp: &jail_tmp,
+        },
+        &loopback,
+        &[port],
     );
     write_profile_file(
         &options
@@ -379,87 +436,83 @@ fn write_sandbox_profile_for_cli(
     )
 }
 
-/// The app's profile, with two differences that only the CLI needs:
-///
-/// - The app's runtime folder (`<data>/hermes-runtime`, the venv the app
-///   itself executes) is not a write root: a code run reads it and runs it,
-///   and an injected instruction must not be able to change code the app will
-///   run later. It is also denied by name at the end, so a data folder that
-///   happens to sit under a temp root (`--data-dir /tmp/...`) does not
-///   re-open it. `PYTHONDONTWRITEBYTECODE` keeps Python from trying to write
-///   its `.pyc` files there.
-/// - A run without the write grant ends on a deny of the folder itself. The
-///   base profile re-grants the temp folders whatever the mode, so a folder
-///   under `/private/tmp` or `$TMPDIR` would stay writable from them; in
-///   SBPL the last rule that matches wins, so a deny written after every
-///   grant takes the folder back. A write root strictly inside the folder
-///   (the run's scratch, when the folder spans `$TMPDIR`) is granted again
-///   after it, or the runtime could not start; one that is the folder itself
-///   stays denied.
+/// Where a run of the CLI is jailed.
 #[cfg(target_os = "macos")]
-fn cli_sandbox_profile(
-    home: &Path,
-    runtime_dir: &Path,
-    hermes_home: &Path,
-    working_dir: &Path,
+struct CliJail<'a> {
+    home: &'a Path,
+    data_dir: &'a Path,
+    hermes_home: &'a Path,
+    working_dir: &'a Path,
     write_grant: bool,
-) -> String {
-    let runtime = std::fs::canonicalize(runtime_dir).unwrap_or_else(|_| runtime_dir.to_path_buf());
-    let roots: Vec<PathBuf> = super::sandbox_write_roots(hermes_home, runtime_dir)
-        .into_iter()
-        .filter(|root| root != &runtime)
-        .collect();
-    let mut profile = super::build_sandbox_profile(
-        home,
-        &roots,
-        &super::sandbox_config_write_path(hermes_home),
-        &super::sandbox_config_temp_prefix(hermes_home),
-        false,
-        write_grant.then_some(working_dir),
-    );
-    if !write_grant {
+    jail_tmp: &'a Path,
+}
+
+/// The app's sandboxed profile (ADR-0140) over the CLI's home, with what
+/// only the CLI needs:
+///
+/// - The whole data folder is closed (`closed_homes`): the app's runtime
+///   (the venv the app itself executes), its two homes, the step timeline's
+///   stores and git's views of the repository (git runs there outside the
+///   jail with the configuration they hold), the CLI's own profile and MCP
+///   scripts. Only the CLI home's working state is reopened, after it.
+/// - A run without the write grant ends on a deny of the folder itself. The
+///   profile re-grants the jail's temp folder whatever the mode, so a folder
+///   that spans it would stay writable from there; in SBPL the last rule
+///   that matches wins, so a deny written after every grant takes the folder
+///   back. The jail's temp folder strictly inside the folder is granted
+///   again after it, or the runtime could not start.
+#[cfg(target_os = "macos")]
+fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports: &[u16]) -> String {
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let data = canonical(jail.data_dir);
+    let hermes_home = canonical(jail.hermes_home);
+    let runtime = data.join("hermes-runtime");
+    let working_dir = canonical(jail.working_dir);
+    let jail_tmp = canonical(jail.jail_tmp);
+    let temp_roots = super::sandbox_profile::jail_write_temp_roots(Some(&jail_tmp));
+    let closed = [data];
+    let mut profile =
+        super::sandbox_profile::build_sandbox_profile(&super::sandbox_profile::SandboxGrants {
+            home: jail.home,
+            hermes_home: &hermes_home,
+            runtime_dir: &runtime,
+            closed_homes: &closed,
+            temp_roots: &temp_roots,
+            agent_cli_access: false,
+            working_dir: jail.write_grant.then_some(working_dir.as_path()),
+            result_dir: None,
+            jail_tmp: Some(&jail_tmp),
+            loopback_ports,
+            listen_ports,
+        });
+    if !jail.write_grant {
         profile
             .push_str("\n;; Read-only run (plan mode): the folder is denied after every grant\n");
         profile.push_str(";; above, temp folders included. The last matching rule wins.\n");
         profile.push_str(&format!(
             "(deny file-write* (subpath {}))\n",
-            super::sbpl_quote(&working_dir.to_string_lossy())
+            super::sandbox_profile::sbpl_quote(&working_dir.to_string_lossy())
         ));
-        let inside: Vec<&PathBuf> = roots
+        let inside: Vec<&PathBuf> = temp_roots
             .iter()
-            .filter(|root| root.starts_with(working_dir) && root.as_path() != working_dir)
+            .filter(|root| root.starts_with(&working_dir) && root.as_path() != working_dir)
             .collect();
         if !inside.is_empty() {
             profile.push_str("(allow file-write*\n");
             for root in inside {
                 profile.push_str(&format!(
                     "  (subpath {})\n",
-                    super::sbpl_quote(&root.to_string_lossy())
+                    super::sandbox_profile::sbpl_quote(&root.to_string_lossy())
                 ));
             }
             profile.push_str(")\n");
-        }
-    }
-    // Last, so no grant above (the scratch re-granted inside a plan run's
-    // folder included) can reach the venv.
-    profile.push_str("\n;; The app's own runtime (its venv): read and run, never written.\n");
-    profile.push_str(&format!(
-        "(deny file-write* (subpath {}))\n",
-        super::sbpl_quote(&runtime.to_string_lossy())
-    ));
-    // The step timeline's stores and git's views of the repository run git
-    // outside the jail with the configuration they hold: never written by
-    // the agent, even when a temporary root spans the data folder.
-    if let Some(data) = runtime.parent() {
-        profile.push_str(";; The code timeline's stores and git views: never written.\n");
-        profile.push_str("(deny file-write*\n");
-        for name in ["code-timeline", "code-git-views"] {
+            // Its own name stays the app's, as the profile's last rule says.
             profile.push_str(&format!(
-                "  (subpath {})\n",
-                super::sbpl_quote(&data.join(name).to_string_lossy())
+                "(deny file-write* (literal {}))\n",
+                super::sandbox_profile::sbpl_quote(&jail_tmp.to_string_lossy())
             ));
         }
-        profile.push_str(")\n");
     }
     profile
 }
@@ -540,13 +593,32 @@ pub(crate) fn data_dir_jail_root(data_dir: &Path) -> Option<PathBuf> {
     let Some(data) = resolve_as_far_as_it_exists(data_dir) else {
         return Some(PathBuf::from("/"));
     };
-    super::sandbox_write_roots(
-        &data.join(CODE_CLI_DIR).join("hermes"),
-        &data.join("hermes-runtime"),
-    )
-    .into_iter()
-    .filter(|root| !root.starts_with(&data))
-    .find(|root| data.starts_with(root))
+    shared_temp_roots()
+        .into_iter()
+        .filter(|root| !root.starts_with(&data))
+        .find(|root| data.starts_with(root))
+}
+
+/// The temp folders other programs share, canonical. The jail writes only
+/// its own folder in one of them (ADR-0140, H1), but a data folder in any
+/// of them is refused all the same: other programs may write there.
+#[cfg(target_os = "macos")]
+fn shared_temp_roots() -> Vec<PathBuf> {
+    let mut roots = vec![
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/private/var/tmp"),
+    ];
+    if let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|value| !value.is_empty()) {
+        roots.push(PathBuf::from(tmpdir));
+    }
+    let mut canonical: Vec<PathBuf> = Vec::with_capacity(roots.len());
+    for root in roots {
+        let resolved = std::fs::canonicalize(&root).unwrap_or(root);
+        if !canonical.contains(&resolved) {
+            canonical.push(resolved);
+        }
+    }
+    canonical
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -558,6 +630,7 @@ pub(crate) fn data_dir_jail_root(_data_dir: &Path) -> Option<PathBuf> {
 fn write_sandbox_profile_for_cli(
     _options: &HeadlessOptions<'_>,
     _hermes_home: &Path,
+    _port: u16,
 ) -> Option<PathBuf> {
     None
 }
@@ -874,21 +947,25 @@ mod tests {
                 proxy_token: "t",
                 offer_checks: true,
             };
-            let path = write_sandbox_profile_for_cli(&options, &home).unwrap();
+            let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
             assert!(
                 !path.starts_with(&home),
                 "the profile must sit outside the jail"
             );
             let profile = std::fs::read_to_string(path).unwrap();
-            let runtime = runtime.canonicalize().unwrap();
-            assert!(
-                !profile.contains(&format!("  (subpath \"{}\")\n", runtime.display())),
-                "the app's venv is never a write root of a code run"
-            );
-            assert!(profile.contains(&format!(
-                "(deny file-write* (subpath \"{}\"))",
-                runtime.display()
+            // The whole data folder is closed (the app's venv and homes, the
+            // timeline's stores), after every grant: ADR-0140's closure.
+            let data = data.path().canonicalize().unwrap();
+            let closure = profile
+                .find(";; The runtime's home and installation: closed as a whole")
+                .expect("the closure");
+            assert!(profile[closure..].contains(&format!("  (subpath \"{}\")\n", data.display())));
+            assert!(profile[closure..].contains(&format!(
+                "  (subpath \"{}\")\n",
+                data.join("hermes-runtime").display()
             )));
+            // It listens on its own dashboard's port only.
+            assert!(profile.contains("(allow network-bind (local ip \"localhost:4242\"))"));
             let denied = profile.contains(&format!(
                 "(deny file-write* (subpath \"{}\"))",
                 work_dir.display()
@@ -916,9 +993,22 @@ mod tests {
         std::fs::create_dir_all(&hermes_home).unwrap();
         let runtime = data.path().join("hermes-runtime");
         std::fs::create_dir_all(&runtime).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let jail_tmp = temp.path().canonicalize().unwrap().join("sr-jail");
+        std::fs::create_dir_all(&jail_tmp).unwrap();
         let try_write = |write_grant: bool, target: &Path| -> bool {
-            let profile =
-                cli_sandbox_profile(&home, &runtime, &hermes_home, &work_dir, write_grant);
+            let profile = cli_sandbox_profile(
+                &CliJail {
+                    home: &home,
+                    data_dir: data.path(),
+                    hermes_home: &hermes_home,
+                    working_dir: &work_dir,
+                    write_grant,
+                    jail_tmp: &jail_tmp,
+                },
+                &[],
+                &[],
+            );
             let profile_path = data.path().join(format!("p-{write_grant}.sb"));
             std::fs::write(&profile_path, profile).unwrap();
             let _ = std::fs::remove_file(target);
@@ -944,12 +1034,22 @@ mod tests {
             !try_write(true, &in_runtime),
             "a code run wrote the app's venv"
         );
-        // The run's own scratch stays writable in plan mode.
-        let scratch = hermes_home.canonicalize().unwrap().join("scratch");
+        // The run's own scratch stays writable in plan mode: its workspace
+        // and its temp folder, never what configures the runtime.
+        let scratch = hermes_home.canonicalize().unwrap().join("workspace");
+        std::fs::create_dir_all(&scratch).unwrap();
         assert!(
-            try_write(false, &scratch),
-            "plan run could not write its home"
+            try_write(false, &scratch.join("scratch")),
+            "plan run could not write its workspace"
         );
+        assert!(
+            try_write(false, &jail_tmp.join("scratch")),
+            "plan run could not write its temp folder"
+        );
+        for name in ["config.yaml", "SOUL.md", ".env", "subrosa-guard.json"] {
+            let target = hermes_home.canonicalize().unwrap().join(name);
+            assert!(!try_write(true, &target), "a code run wrote {name}");
+        }
         // The timeline's stores and git's views, even under $TMPDIR, never.
         for name in ["code-timeline", "code-git-views"] {
             let dir = data.path().canonicalize().unwrap().join(name);

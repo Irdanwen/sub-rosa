@@ -38,6 +38,10 @@ pub struct Evidence {
     /// read half the work will report on half the work as though it were all
     /// of it.
     pub truncated: bool,
+    /// What the person must read about how the evidence was gathered: git
+    /// refused on this folder (ADR-0140). The English literal of the
+    /// refusal, which the interface translates.
+    pub notice: Option<String>,
 }
 
 impl Evidence {
@@ -46,6 +50,7 @@ impl Evidence {
             text: String::new(),
             kind,
             truncated: false,
+            notice: None,
         }
     }
 }
@@ -81,6 +86,7 @@ pub fn from_reply(reply: &str) -> Evidence {
         text: fenced("agent_reply", &body),
         kind: "reply",
         truncated,
+        notice: None,
     }
 }
 
@@ -165,6 +171,7 @@ fn note(kind: &'static str, why: &str) -> Evidence {
         text: format!("<capture_note>\n{why}\n</capture_note>"),
         kind,
         truncated: false,
+        notice: None,
     }
 }
 
@@ -338,6 +345,7 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
         text,
         kind,
         truncated,
+        notice: None,
     }
 }
 
@@ -794,5 +802,102 @@ mod tests {
             &evidence.text[..evidence.text.len().min(400)]
         );
         assert!(!evidence.text.contains(&"x".repeat(99)));
+    }
+}
+
+/// ADR-0140, on the council as the code plan made it (ADR-0124, the base is
+/// the app's capture): gathering the evidence of a working folder the jail
+/// wrote runs nothing it planted (an fsmonitor command, a clean filter, an
+/// external diff, a textconv), follows no link it put there, and never sends
+/// a secret file's content to the seats.
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod planted_tests {
+    use crate::hermes_bridge::jailed_git::planted::{planted_repository, Plant};
+
+    async fn sitting(folder: &std::path::Path, data: &std::path::Path) -> String {
+        super::capture(&folder.to_string_lossy(), data, "m1")
+            .await
+            .expect("a capture")
+    }
+
+    async fn evidence(
+        folder: &std::path::Path,
+        data: &std::path::Path,
+        base: &str,
+    ) -> super::Evidence {
+        super::gather(&folder.to_string_lossy(), Some(base), "m1", data).await
+    }
+
+    #[tokio::test]
+    async fn the_council_runs_nothing_the_jail_planted() {
+        for plant in [
+            Plant::Neutralized,
+            Plant::ProgramsInTheTree,
+            Plant::Programs,
+        ] {
+            let planted = planted_repository(plant);
+            planted.forget_marks();
+            let data = tempfile::tempdir().unwrap();
+            let base = sitting(&planted.repo, data.path()).await;
+            std::fs::write(planted.repo.join("a.txt"), "three\n").unwrap();
+            std::fs::write(planted.repo.join("later.txt"), "later\n").unwrap();
+            let evidence = evidence(&planted.repo, data.path(), &base).await;
+            planted.assert_untouched(&[evidence.text.clone().into_bytes()]);
+            assert!(evidence.text.contains("a.txt"), "{}", evidence.text);
+            assert!(evidence.text.contains("later.txt"), "{}", evidence.text);
+        }
+    }
+
+    /// ADR-0140 (audit D1): a link the jail planted in its working folder,
+    /// to a file outside it, is never read.
+    #[tokio::test]
+    async fn a_link_planted_in_a_repository_is_never_read() {
+        let planted = planted_repository(Plant::Neutralized);
+        let data = tempfile::tempdir().unwrap();
+        let base = sitting(&planted.repo, data.path()).await;
+        let secret = planted.dir.path().join("outside-secret.txt");
+        std::fs::write(&secret, "AUDIT-SECRET-OUTSIDE-THE-FOLDER").unwrap();
+        std::os::unix::fs::symlink(&secret, planted.repo.join("leak.md")).unwrap();
+        let evidence = evidence(&planted.repo, data.path(), &base).await;
+        assert!(evidence.text.contains("leak.md"), "{}", evidence.text);
+        assert!(
+            !evidence.text.contains("AUDIT-SECRET-OUTSIDE-THE-FOLDER"),
+            "the council followed the link: {}",
+            evidence.text
+        );
+    }
+
+    /// ADR-0140: a secret file's content never goes to the seats: the
+    /// shapes of the one list (`path_confinement::SECRET_FILE_PATTERNS`)
+    /// and the capture's own (`capture::shaped_like_a_secret`), both named.
+    #[tokio::test]
+    async fn a_secret_file_is_named_never_sent() {
+        let planted = planted_repository(Plant::Neutralized);
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(planted.repo.join(".env"), "TOKEN=committed-value\n").unwrap();
+        let base = sitting(&planted.repo, data.path()).await;
+        std::fs::write(planted.repo.join(".env"), "TOKEN=SECRET-IN-THE-DIFF\n").unwrap();
+        std::fs::write(planted.repo.join("id_ed25519"), "SECRET-UNTRACKED-KEY").unwrap();
+        std::fs::write(planted.repo.join("prod.env"), "SECRET-STAR-ENV").unwrap();
+        std::fs::write(planted.repo.join("main.tfvars"), "SECRET-TFVARS").unwrap();
+        std::fs::write(planted.repo.join("a.txt"), "three\n").unwrap();
+        let evidence = evidence(&planted.repo, data.path(), &base).await;
+        for secret in [
+            "SECRET-IN-THE-DIFF",
+            "committed-value",
+            "SECRET-UNTRACKED-KEY",
+            "SECRET-STAR-ENV",
+            "SECRET-TFVARS",
+        ] {
+            assert!(
+                !evidence.text.contains(secret),
+                "{secret}: {}",
+                evidence.text
+            );
+        }
+        for name in [".env", "id_ed25519", "prod.env", "main.tfvars", "a.txt"] {
+            assert!(evidence.text.contains(name), "{name}: {}", evidence.text);
+        }
     }
 }

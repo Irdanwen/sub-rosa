@@ -34,13 +34,25 @@ hooks:\n  - post_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - pre_api_re
 /// timeline is the only record of what a step changed (ADR-0124).
 pub const CONFIG_BLOCK: &str = "checkpoints:\n  enabled: false\n";
 
-/// Writes the plugin under `$HERMES_HOME/plugins/`, at every runtime start.
+/// The plugin's files, by name. The app writes them at every runtime start
+/// through `hermes_bridge::guard`, which owns the plugin folders (ADR-0140).
+pub fn files() -> [(&'static str, &'static str); 3] {
+    [
+        ("plugin.yaml", PLUGIN_MANIFEST),
+        ("guards.py", GUARDS_SOURCE),
+        ("__init__.py", PLUGIN_SOURCE),
+    ]
+}
+
+/// Writes the plugin under `$HERMES_HOME/plugins/` (tests: the app goes
+/// through `hermes_bridge::guard`).
 pub fn install(hermes_home: &Path) -> std::io::Result<()> {
     let dir = hermes_home.join("plugins").join(PLUGIN_NAME);
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("plugin.yaml"), PLUGIN_MANIFEST)?;
-    std::fs::write(dir.join("guards.py"), GUARDS_SOURCE)?;
-    std::fs::write(dir.join("__init__.py"), PLUGIN_SOURCE)
+    for (name, contents) in files() {
+        std::fs::write(dir.join(name), contents)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

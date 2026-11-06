@@ -195,12 +195,15 @@ never those of a run a process follows.
 ## Where things are
 
 Under `<data>/code-cli/`. Everything there is outside the agent's write jail
-except `hermes/`, which is the runtime's own home and so one of its write
-roots:
+except the working state of `hermes/`, the runtime's own home. The run is
+jailed like the app's sandboxed runtime (ADR-0140): the home is closed as a
+whole and only its `workspace/`, `sessions/`, `logs/`, `cache/`, `lsp/`,
+images and session database are reopened, so `config.yaml`, `SOUL.md`,
+`.env`, the plugins and the guard's ledger are the CLI's alone:
 
 - `runs/<run_id>.json`: the run's state (folder, model, mode, budget, spent,
   Hermes session, last line number). `--resume` reads it.
-- `hermes/` (writable by the agent): the CLI's own Hermes home, apart from the
+- `hermes/` (its working state writable by the agent): the CLI's own Hermes home, apart from the
   app's (the app rewrites its home's `config.yaml` with its own proxy port at
   every start). Its `logs/dashboard.log` holds the runtime's output. Its
   `cache/` holds the run's package caches, Cargo home and Cargo target
@@ -210,8 +213,8 @@ roots:
   Its `subrosa-code/` holds, for an instant at each start, the coordinates
   of the code service for that runtime (owner only): the plugin reads the
   file when it loads and deletes it (ADR-0124 addendum).
-- `code-toolchain/typescript-lsp`: the TypeScript language-server launcher
-  Hermes runs (outside the jail's write roots).
+- `code-toolchain/hermes/typescript-lsp`: the TypeScript language-server
+  launcher Hermes runs, one per home (outside what the jail may write).
 - `hermes-sandbox.sb`: the Seatbelt profile of the last run.
 - `june-api.log`: the backend's log.
 - `june-api.pid`, `hermes.pid`: the processes the current run started, for

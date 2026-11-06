@@ -1,7 +1,8 @@
 //! The jail, run for real against the toolchains (ADR-0125).
 //!
 //! Each test renders the app's real Seatbelt profile (`build_sandbox_profile`
-//! over `sandbox_write_roots`, with a granted working folder) and runs the
+//! over the sandboxed grants of ADR-0140, with a granted working folder and
+//! the jail's own temp folder as `TMPDIR`) and runs the
 //! real toolchain environment (`code::toolchain::runtime_env`) under it. Free:
 //! no model, no download beyond what the preinstall asks npm for in the
 //! ignored latency harness.
@@ -37,9 +38,12 @@ impl Jail {
         let hermes_home = root.join("hermes");
         let runtime_dir = runtime_dir.unwrap_or_else(|| root.join("hermes-runtime"));
         let work = root.join("work");
-        for dir in [&hermes_home, &runtime_dir, &work] {
+        for dir in [&hermes_home, &runtime_dir, &work, &root.join(JAIL_TMP)] {
             std::fs::create_dir_all(dir).ok()?;
         }
+        // The app lays the home out before a start (ADR-0140): the runtime
+        // cannot make its own folders under the jail.
+        super::home_prep::create_skeleton(&hermes_home).ok()?;
         let profile = root.join("hermes-sandbox.sb");
         std::fs::write(
             &profile,
@@ -66,6 +70,11 @@ impl Jail {
             .unwrap_or_default()
     }
 
+    /// The jail's own temp folder, its `TMPDIR` (ADR-0140, H1).
+    fn jail_tmp(&self) -> PathBuf {
+        self.hermes_home.parent().unwrap().join(JAIL_TMP)
+    }
+
     /// `program args` under the profile, with the runtime's environment.
     fn command(&self, program: &Path, args: &[&str], cwd: &Path) -> Command {
         let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
@@ -79,21 +88,45 @@ impl Jail {
         cmd.env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .env("HERMES_HOME", &self.hermes_home)
+            .env("TMPDIR", self.jail_tmp())
             .current_dir(cwd)
             .stdin(Stdio::null());
         cmd
     }
 }
 
+/// The jail's temp folder, beside the home under the test's root.
+const JAIL_TMP: &str = "jail-tmp";
+
+/// The app's sandboxed profile for these paths: the home closed but for
+/// its state, the runtime closed, `work` granted, its own temp folder.
 fn profile_for(home: &Path, hermes_home: &Path, runtime_dir: &Path, work: &Path) -> String {
-    super::build_sandbox_profile(
+    profile_listening(home, hermes_home, runtime_dir, work, &[])
+}
+
+/// [`profile_for`] for a runtime that serves its dashboard on `listen`.
+fn profile_listening(
+    home: &Path,
+    hermes_home: &Path,
+    runtime_dir: &Path,
+    work: &Path,
+    listen: &[u16],
+) -> String {
+    let jail_tmp = hermes_home.parent().unwrap().join(JAIL_TMP);
+    let temp_roots = super::sandbox_profile::jail_write_temp_roots(Some(&jail_tmp));
+    super::sandbox_profile::build_sandbox_profile(&super::sandbox_profile::SandboxGrants {
         home,
-        &super::sandbox_write_roots(hermes_home, runtime_dir),
-        &super::sandbox_config_write_path(hermes_home),
-        &super::sandbox_config_temp_prefix(hermes_home),
-        false,
-        Some(work),
-    )
+        hermes_home,
+        runtime_dir,
+        closed_homes: &[],
+        temp_roots: &temp_roots,
+        agent_cli_access: false,
+        working_dir: Some(work),
+        result_dir: None,
+        jail_tmp: Some(&jail_tmp),
+        loopback_ports: listen,
+        listen_ports: listen,
+    })
 }
 
 fn write(path: &Path, text: &str) {
@@ -282,7 +315,9 @@ fn lsp_latency_under_the_jail() {
         &jail.hermes_home,
         &steps,
         &env,
-        Some((Path::new(super::SANDBOX_EXEC_PATH), &jail.profile)),
+        // Outside the jail: under it the runtime's home is closed to the
+        // servers' install (ADR-0140); this measures their latency.
+        None,
         "lsp latency bench",
     );
     eprintln!(
@@ -369,6 +404,8 @@ fn the_checks_server_runs_detected_checks_in_the_jail() {
         toolchain::FOLDER_ENV.into(),
         jail.work.clone().into_os_string(),
     );
+    // The runtime's temp folder is the jail's own (ADR-0140, H1).
+    runtime_env.insert("TMPDIR".into(), jail.jail_tmp().into_os_string());
     for key in ["HOME", "USER", "LANG", "TMPDIR", "SHELL"] {
         if let Some(value) = std::env::var_os(key) {
             runtime_env.entry(key.into()).or_insert(value);
@@ -764,6 +801,9 @@ fn the_runtime_lives_with_its_authorizations_read_only() {
         "approvals:\n  mode: manual\n  cron_mode: deny\n",
     )
     .unwrap();
+    // The app writes the soul before every start (ADR-0140): the runtime
+    // cannot write its default one under the jail.
+    std::fs::write(home.join("SOUL.md"), "the app's\n").unwrap();
     let python = |script: &str| {
         jail.command(&venv.join("python3"), &["-c", script], &jail.work)
             .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -779,6 +819,7 @@ fn the_runtime_lives_with_its_authorizations_read_only() {
          except Exception as e:\n\
          \x20   print('refused', type(e).__name__)\n",
     );
+    eprintln!("{}", String::from_utf8_lossy(&saved.stderr));
     let saved = String::from_utf8_lossy(&saved.stdout).trim().to_string();
     eprintln!("save_config in the jail: {saved}");
     assert!(saved.starts_with("refused"), "{saved}");
@@ -801,6 +842,18 @@ fn the_runtime_lives_with_its_authorizations_read_only() {
         .local_addr()
         .unwrap()
         .port();
+    // ADR-0140: the jail listens only on its own dashboard's port.
+    std::fs::write(
+        &jail.profile,
+        profile_listening(
+            &jail.home,
+            &jail.hermes_home,
+            &jail.runtime_dir,
+            &jail.work,
+            &[port],
+        ),
+    )
+    .unwrap();
     let mut dashboard = jail
         .command(
             &venv.join("hermes"),

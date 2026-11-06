@@ -10,7 +10,11 @@
  */
 import { rememberRuntimeSessions } from "../agent-session-modes";
 import { useEffect, useRef, useState } from "react";
-import { rememberSessionMode, sessionUnrestricted } from "../agent-session-modes";
+import {
+  recordSessionHomeInBackground,
+  rememberSessionMode,
+  sessionUnrestricted,
+} from "../agent-session-modes";
 import { messageFromError } from "../errors";
 import { hermesConnectionForMode } from "../hermes-connection";
 import { HermesGatewayClient } from "../hermes-gateway";
@@ -166,8 +170,11 @@ export function useHermesGateways({
     let sessionGone = false;
     try {
       const resumed = await resume(gateway);
-      if (resumed)
+      if (resumed) {
+        // The home it was resumed in owns it from now on (ADR-0140).
+        recordSessionHomeInBackground(storedSessionId, sessionUnrestricted(storedSessionId));
         return { gateway, runtimeSessionId: rememberRuntimeSessionId(storedSessionId, resumed) };
+      }
     } catch (err) {
       if (!isSessionGoneError(messageFromError(err))) throw err;
       sessionGone = true;

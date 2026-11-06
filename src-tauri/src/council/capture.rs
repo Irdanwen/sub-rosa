@@ -496,7 +496,9 @@ fn appeared(store: &Store, base: &str, path: &str) -> Appeared {
 /// `.netrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `.git-credentials`,
 /// `.dockercfg`, `kubeconfig`), anything under a credential folder (`.ssh`,
 /// `.aws`, `.gnupg`, `.kube`, `.docker`), and every dotfile but a short list
-/// of well-known configuration (`.gitignore`, `.gitattributes`, ...).
+/// of well-known configuration (`.gitignore`, `.gitattributes`, ...). And,
+/// first, whatever the app's one list names (`path_confinement::
+/// is_secret_file`, ADR-0140): `*.env`, `*.tfvars`, `*.ppk`, `.azure`...
 #[must_use]
 pub fn shaped_like_a_secret(path: &str) -> bool {
     const SAFE_DOTFILES: &[&str] = &[
@@ -520,6 +522,11 @@ pub fn shaped_like_a_secret(path: &str) -> bool {
     ];
     const SAFE_DOT_FOLDERS: &[&str] = &[".github", ".gitlab", ".vscode", ".devcontainer", ".husky"];
     const SECRET_FOLDERS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker", ".gcloud"];
+    // The app's one list first (ADR-0140): whatever it names is a secret
+    // here too; the shapes below only widen it.
+    if crate::path_confinement::is_secret_file(std::path::Path::new(path)) {
+        return true;
+    }
     let parts: Vec<String> = path.split('/').map(str::to_ascii_lowercase).collect();
     if parts
         .iter()

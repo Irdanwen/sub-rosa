@@ -58,6 +58,9 @@ const PATH_START: &str = "__SUBROSA_PATH__";
 const PATH_END: &str = "__SUBROSA_PATH_END__";
 /// Beside the Hermes home, never inside it: the jail cannot write there, so
 /// the launcher the runtime executes cannot be rewritten from inside a run.
+/// One per home (`code-toolchain/<home>/`): each launcher runs its own
+/// home's servers, and the sandboxed home's are the jail's to write
+/// (ADR-0140, addendum 2026-11-06), never the unrestricted runtime's.
 const LAUNCHER_DIR: &str = "code-toolchain";
 const TYPESCRIPT_LAUNCHER: &str = "typescript-lsp";
 const NPM_TIMEOUT: Duration = Duration::from_secs(300);
@@ -666,7 +669,10 @@ fn write_typescript_launcher(hermes_home: &Path) -> Option<PathBuf> {
     if !cfg!(unix) {
         return None;
     }
-    let dir = hermes_home.parent()?.join(LAUNCHER_DIR);
+    let dir = hermes_home
+        .parent()?
+        .join(LAUNCHER_DIR)
+        .join(hermes_home.file_name()?);
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(TYPESCRIPT_LAUNCHER);
     let body = typescript_launcher_script(
@@ -940,15 +946,43 @@ pub(crate) fn preinstall_plan(
     steps
 }
 
-/// Installs, in the background, the servers `working_dir`'s languages need.
-/// `jail` is the runtime's own `(sandbox-exec, profile)`, `None` when the
-/// runtime runs unjailed. Best-effort and logged to
-/// `$HERMES_HOME/logs/lsp-preinstall.log`; nothing waits for it.
-pub(crate) fn start_preinstall(
-    hermes_home: &Path,
-    working_dir: Option<&Path>,
-    jail: Option<(&Path, &Path)>,
-) {
+/// A jail for the commands `run_steps` runs (the measurement harness under
+/// the app's profile): `sandbox-exec`, a profile, and the environment a
+/// jailed process gets (ADR-0140): `set` (its own temp folder) and `unset`
+/// (no way to the person's agents).
+#[derive(Clone, Debug)]
+pub(crate) struct Jail {
+    pub exec: PathBuf,
+    pub profile: PathBuf,
+    pub set: Vec<(&'static str, OsString)>,
+    pub unset: &'static [&'static str],
+}
+
+impl Jail {
+    /// `program` under the jail, with the jail's environment applied last.
+    fn command(&self, program: &Path) -> Command {
+        let mut cmd = Command::new(&self.exec);
+        cmd.arg("-f").arg(&self.profile).arg(program);
+        cmd
+    }
+
+    fn apply_env(&self, cmd: &mut Command) {
+        for name in self.unset {
+            cmd.env_remove(name);
+        }
+        for (key, value) in &self.set {
+            cmd.env(key, value);
+        }
+    }
+}
+
+/// Installs, in the background, the servers `working_dir`'s languages need,
+/// for a runtime that runs unjailed. Under the jail nothing is installed
+/// (ADR-0140): the runtime's home is closed but for its working state, and
+/// the servers it runs are the person's, from their `PATH`. Best-effort and
+/// logged to `$HERMES_HOME/logs/lsp-preinstall.log`; nothing waits for it.
+/// The Cargo targets are pruned either way.
+pub(crate) fn start_preinstall(hermes_home: &Path, working_dir: Option<&Path>, jailed: bool) {
     {
         let hermes_home = hermes_home.to_path_buf();
         let working_dir = working_dir.map(Path::to_path_buf);
@@ -968,13 +1002,15 @@ pub(crate) fn start_preinstall(
     let Some(working_dir) = working_dir else {
         return;
     };
+    if jailed {
+        return;
+    }
     let languages = detect_languages(working_dir);
     if !languages.any() {
         return;
     }
     let hermes_home = hermes_home.to_path_buf();
     let working_dir = working_dir.to_path_buf();
-    let jail = jail.map(|(exec, profile)| (exec.to_path_buf(), profile.to_path_buf()));
     std::thread::spawn(move || {
         let _one_at_a_time = PREINSTALL.lock();
         let path = runtime_path(&hermes_home);
@@ -988,10 +1024,7 @@ pub(crate) fn start_preinstall(
             return;
         }
         let env = runtime_env(&hermes_home, Some(&working_dir));
-        let jail = jail
-            .as_ref()
-            .map(|(exec, profile)| (exec.as_path(), profile.as_path()));
-        run_steps(&hermes_home, &steps, &env, jail, &format!("{languages:?}"));
+        run_steps(&hermes_home, &steps, &env, None, &format!("{languages:?}"));
     });
 }
 
@@ -1000,7 +1033,7 @@ pub(crate) fn run_steps(
     hermes_home: &Path,
     steps: &[Step],
     env: &[(&'static str, OsString)],
-    jail: Option<(&Path, &Path)>,
+    jail: Option<&Jail>,
     context: &str,
 ) -> Vec<Option<i32>> {
     let log_dir = hermes_home.join("logs");
@@ -1036,17 +1069,16 @@ pub(crate) fn run_steps(
                 timeout,
             } => {
                 let mut cmd = match jail {
-                    Some((exec, profile)) => {
-                        let mut cmd = Command::new(exec);
-                        cmd.arg("-f").arg(profile).arg(program);
-                        cmd
-                    }
+                    Some(jail) => jail.command(program),
                     None => Command::new(program),
                 };
                 cmd.args(args);
                 crate::child_env::scrub(&mut cmd);
                 for (key, value) in env.iter().chain(step_env) {
                     cmd.env(key, value);
+                }
+                if let Some(jail) = jail {
+                    jail.apply_env(&mut cmd);
                 }
                 cmd.current_dir(hermes_home).stdin(Stdio::null());
                 let output = std::fs::OpenOptions::new()

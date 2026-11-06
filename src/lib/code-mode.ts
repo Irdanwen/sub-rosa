@@ -52,6 +52,8 @@ export type FileChange = {
   truncated: boolean;
   /** Why it cannot be reverted here, when that is not a missing copy. */
   notRevertible?: "filtered" | "too_large" | "git_too_old" | null;
+  /** A secret file (`.env`, a key...): named, its content never shown. */
+  sensitive?: boolean;
 };
 
 export type CodeReviewChanges = {

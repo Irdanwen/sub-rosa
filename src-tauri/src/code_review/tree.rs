@@ -53,7 +53,9 @@ pub(super) fn relative_name(path: &Path) -> Option<String> {
 }
 
 /// What a regular file holds now, or `None` when there is no regular file
-/// there (missing, a folder, a link, or too large to read).
+/// there (missing, a folder, a link, or too large to read). Read without
+/// following a link on any part of the path (ADR-0140): a folder on the way
+/// the jail replaced by a link is refused, not followed.
 pub(super) fn read_current(folder: &Path, name: &str) -> Option<Vec<u8>> {
     // Through descriptors: a link on the way or at the name (to a key
     // outside the folder) is never followed, a FIFO never waited on.
@@ -243,6 +245,7 @@ impl<'a> Git<'a> {
                 .and_then(|bytes| crate::code::repo_git::lfs_pointer(&bytes));
             return Ok(BaseEntry::Filtered { pointer });
         }
+        // The bytes as committed: never through a filter the folder names.
         let spec = format!("{head}:./{name}");
         match self.run_capped(&["cat-file", "--filters", &spec], MAX_FILE_BYTES) {
             Ok(bytes) => Ok(BaseEntry::Content(bytes)),
@@ -385,6 +388,69 @@ mod tests {
         assert_eq!(
             walk(dir.path(), 1).unwrap_err().code,
             "code_review_too_large"
+        );
+    }
+}
+
+/// ADR-0140 (final pass): the code review reads a folder the jail wrote
+/// without running what it planted, and reads a past file as committed.
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod planted_tests {
+    use super::Git;
+    use crate::hermes_bridge::jailed_git::planted::{planted_repository, Plant};
+
+    /// The review's git runs in a view of the app's own (`repo_git::View`):
+    /// the repository's configuration is never read, so neither what the
+    /// command's configuration outranks nor the programs `.git/config`
+    /// defines (named by `.gitattributes` or `.git/info/attributes`) run.
+    /// The scenarios of `jailed_git` (ADR-0140), on the merged review.
+    #[test]
+    fn the_review_runs_nothing_the_jail_planted() {
+        for plant in [
+            Plant::Neutralized,
+            Plant::ProgramsInTheTree,
+            Plant::Programs,
+        ] {
+            let planted = planted_repository(plant);
+            planted.forget_marks();
+            let data = tempfile::tempdir().unwrap();
+            let git = Git::new(&planted.repo, data.path());
+            let head = git.head().expect("a head");
+            let changed = git.changed_since(&head).unwrap();
+            let before = git.file_at(&head, "a.txt");
+            let outputs = match &before {
+                Ok(bytes) => vec![bytes.clone().unwrap_or_default()],
+                Err(error) => vec![error.message.clone().into_bytes()],
+            };
+            planted.assert_untouched(&outputs);
+            assert!(
+                changed.contains("a.txt") && changed.contains("new.txt"),
+                "{changed:?}"
+            );
+            if plant == Plant::Neutralized {
+                assert_eq!(before.unwrap().as_deref(), Some(&b"one\n"[..]));
+            }
+        }
+    }
+
+    /// ADR-0140 (audit D5): a folder on the way replaced by a link to a
+    /// folder outside is not read through.
+    #[test]
+    fn a_folder_replaced_by_a_link_is_not_read_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("work");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("id_ed25519"), "AUDIT-KEY-CONTENT").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("d")).unwrap();
+        assert_eq!(super::read_current(&folder, "d/id_ed25519"), None);
+        std::fs::create_dir_all(folder.join("e")).unwrap();
+        std::fs::write(folder.join("e/f.txt"), "inside").unwrap();
+        assert_eq!(
+            super::read_current(&folder, "e/f.txt").as_deref(),
+            Some(&b"inside"[..])
         );
     }
 }

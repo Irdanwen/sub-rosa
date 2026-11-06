@@ -81,6 +81,9 @@ pub struct FileChange {
     /// LFS for one) or `too_large`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_revertible: Option<&'static str>,
+    /// A secret file (`path_confinement::is_secret_file`): named, its
+    /// content never shown (ADR-0140).
+    pub sensitive: bool,
 }
 
 /// What a file held at the start.
@@ -333,6 +336,7 @@ pub(super) fn describe(
     revertible: bool,
 ) -> FileChange {
     let binary = !revertible || !is_text(old) || !is_text(new);
+    let sensitive = crate::path_confinement::is_secret_file(Path::new(name));
     let mut change = FileChange {
         path: name.to_string(),
         status,
@@ -343,8 +347,9 @@ pub(super) fn describe(
         revertible,
         truncated: false,
         not_revertible: None,
+        sensitive,
     };
-    if !binary {
+    if !binary && !sensitive {
         let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
         let mut options = diffy::DiffOptions::new();
         options
@@ -465,6 +470,14 @@ pub(super) fn not_changed() -> AppError {
     )
 }
 
+// Tests only: what happens between the checks and the write (the jail
+// writing the folder meanwhile).
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_THE_WRITE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Reverts a change: the file goes back to its starting content, or away if
 /// it did not exist. Only a file listed as changed now can be reverted, and
 /// only inside the folder.
@@ -485,6 +498,8 @@ pub(super) fn revert(store: &Path, review: &Review, name: &str) -> Result<(), Ap
         ));
     }
     let _ = path;
+    #[cfg(test)]
+    BEFORE_THE_WRITE.with(|hook| hook.take().map(|hook| hook()));
     let refused = || {
         AppError::new(
             "code_review_path_refused",
