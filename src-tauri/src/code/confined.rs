@@ -294,7 +294,7 @@ pub use discard::Emptied;
 #[cfg(all(test, unix))]
 pub(crate) use discard::DURING_EMPTY;
 pub use read::ReadRoot;
-pub use replace::{Aside, New, Old, Replaced, Verdict};
+pub use replace::{Aside, Detached, New, Old, Replaced, Settle, Verdict};
 #[cfg(all(test, unix))]
 pub(crate) use replace::{TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
 

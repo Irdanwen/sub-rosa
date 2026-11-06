@@ -296,7 +296,8 @@ fn what_stays_of_a_quarantine_is_never_by_hand() {
 }
 
 /// Q1b: a record of `discard-git` that cannot be read is named, and the
-/// quarantine is a foreign `.git`: never files of the folder, removable.
+/// quarantine is a foreign `.git`: never files of the folder. It stays
+/// named; the gesture never takes it by the shape of its name (RQ).
 #[test]
 fn an_unreadable_record_makes_the_quarantine_a_foreign_git() {
     let _reset = Reset;
@@ -345,8 +346,34 @@ fn an_unreadable_record_makes_the_quarantine_a_foreign_git() {
             .any(|l| l.why == LeftOutWhy::InsideGit && l.path == quarantine),
         "{left:?}"
     );
-    let discarded = again.discard_git(&quarantine, true).expect("removable");
-    assert!(discarded.whole, "{discarded:?}");
+    // Named, never taken for a `.git` by the shape of its name (RQ): the
+    // gesture applies only to a `.git` it recognises.
+    let refused = again.discard_git(&quarantine, true).unwrap_err();
+    assert_eq!(refused.code, "code_timeline_not_a_git");
+}
+
+/// RQ: with a record that cannot be read, a folder of a quarantine's shape
+/// is never taken for one: an ordinary folder of the person's, or one in
+/// their `.git`, is refused.
+#[test]
+fn a_folder_shaped_like_a_quarantine_is_never_discarded() {
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let shaped = format!(".subrosa-discard-{}", "a".repeat(32));
+    write(&root, &format!("src/{shaped}/notes.md"), b"the person's\n");
+    write(&root, &format!(".git/{shaped}/x"), b"the person's\n");
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_rq", store.clone()).unwrap();
+    std::fs::create_dir_all(store.dir().join("discards")).unwrap();
+    std::fs::write(store.dir().join("discards/broken.json"), b"{not json").unwrap();
+    for path in [format!("src/{shaped}"), format!(".git/{shaped}")] {
+        let refused = run.discard_git(&path, true).unwrap_err();
+        assert_eq!(refused.code, "code_timeline_not_a_git", "{path}");
+    }
+    assert!(root.join(format!("src/{shaped}/notes.md")).exists());
+    assert!(root.join(format!(".git/{shaped}/x")).exists());
 }
 
 /// Q2: an empty folder of the person's, where the agent writes a file: the

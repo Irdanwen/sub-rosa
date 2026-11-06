@@ -105,3 +105,43 @@ impl EmptyRecord {
         self.diffs.is_empty() && self.overflow_from.is_none()
     }
 }
+
+/// What a run's snapshots missed and caught up, kept in its store
+/// (`Store::keep_missed`).
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct KeptMissed {
+    pub(super) missed: BTreeMap<String, LeftOutWhy>,
+    pub(super) caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
+    /// Fresh misses no step carried yet: after a restart, the next step
+    /// still carries them (uncertain), never only partial.
+    #[serde(default)]
+    pub(super) fresh_pending: BTreeMap<String, LeftOutWhy>,
+    /// How many calls each empty, partial step stands for (`View::repeats`).
+    #[serde(default)]
+    pub(super) repeats: BTreeMap<u32, u32>,
+    /// The last print of what git runs (`State::git_print`): a run taken up
+    /// again still sees a change made while it was away.
+    #[serde(default)]
+    pub(super) git_print: Option<super::shadow::print::GitPrint>,
+    /// The files recorded late, each with its hidden folder (`State::late`),
+    /// kept across a restart.
+    #[serde(default)]
+    pub(super) late_under: BTreeMap<String, String>,
+    /// The files over the size threshold, as last seen (`State::large`).
+    #[serde(default)]
+    pub(super) large: BTreeMap<String, String>,
+    /// Where each foreign `.git` comes from (`State::git_origins`).
+    #[serde(default)]
+    pub(super) git_origins: BTreeMap<String, String>,
+    /// The repositories that moved during each step (`State::repo_moved`).
+    #[serde(default)]
+    pub(super) repo_moved: BTreeMap<u32, Vec<String>>,
+    /// The folders each step's snapshot hid (`State::step_hidden`).
+    #[serde(default)]
+    pub(super) step_hidden: BTreeMap<u32, Vec<String>>,
+    #[serde(default)]
+    pub(super) hidden_from: Option<u32>,
+    /// The empty folders behind each step (`State::empty`).
+    #[serde(default)]
+    pub(super) empty_record: EmptyRecord,
+}

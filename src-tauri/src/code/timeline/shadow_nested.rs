@@ -82,14 +82,12 @@ impl Store {
         path: &str,
         confirmed: bool,
     ) -> Result<Discarded, AppError> {
-        // A folder of a quarantine's shape while a record cannot be read
-        // is a foreign `.git` too (Q1b): removable the same way.
-        let quarantine_shaped = path
-            .rsplit('/')
-            .next()
-            .is_some_and(|leaf| leaf.starts_with(QUARANTINE_PREFIX))
-            && self.has_unreadable_discards();
-        if !is_git_entry_path(path) && !quarantine_shaped {
+        // A quarantine is taken only as the one a readable record names, by
+        // the identity it recorded (RQ), never by the shape of its name: a
+        // folder named like one is no `.git`. Its parents are checked like
+        // any `.git`'s.
+        let journaled = self.journaled_quarantine(path);
+        if !is_git_entry_path(path) && !journaled {
             return Err(AppError::new(
                 "code_timeline_not_a_git",
                 crate::tr!(
@@ -455,10 +453,33 @@ impl Store {
         self.discards_read().0
     }
 
-    /// Whether a record of `discard-git` cannot be read (Q1b): a folder of
-    /// a quarantine's shape is then taken for a foreign `.git`.
-    pub(crate) fn has_unreadable_discards(&self) -> bool {
-        !self.discards_read().1.is_empty()
+    /// Whether `path` is the quarantine a readable record names, still the
+    /// entry it recorded (its identity), on a way that holds no `.git`.
+    fn journaled_quarantine(&self, path: &str) -> bool {
+        let parents_ok = path
+            .split('/')
+            .collect::<Vec<_>>()
+            .split_last()
+            .is_some_and(|(_, before)| {
+                before.iter().all(|part| {
+                    !part.is_empty()
+                        && *part != "."
+                        && *part != ".."
+                        && !crate::code::git_names::is_dotgit(part)
+                })
+            });
+        if !parents_ok {
+            return false;
+        }
+        let Some(identity) = ReadRoot::open(&self.folder)
+            .ok()
+            .and_then(|reader| reader.identity(path))
+        else {
+            return false;
+        };
+        self.discards()
+            .iter()
+            .any(|(_, record)| record.quarantine == path && record.identity == identity)
     }
 
     /// The quarantine names of the `discard-git` still journaled: the walk

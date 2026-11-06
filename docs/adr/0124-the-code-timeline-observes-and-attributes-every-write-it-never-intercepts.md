@@ -2882,3 +2882,45 @@ it that no gesture undid. This addendum replaces that rule.
   (the 4,100 files of A3's `.git`, now ordinary files) held them all at
   once, used up the process's descriptors, and made other work of the
   process fail (`EBADF`, `EMFILE`). It now settles every 128 entries.
+
+## Addendum 2026-11-06: every entry set aside is read again before any goes
+
+The audit of the addendum "a quarantine is out of the walk only during the
+gesture" rated it 9/10. Gate P1 held, and a rewind of 20,000 files under a
+limit of 256 descriptors succeeded. Three points stood between it and the
+end:
+- **L.** Settling by batches (the previous addendum) widened the window of
+  the rule "read again before it goes" to the whole rewind (23 s on 20,000
+  files). A write that a process kept open made into a file of the first
+  batch, while the rewind went on, landed on an inode already removed:
+  lost, unsaid.
+- **RQ.** `discard-git` accepted, while a record of a quarantine could not
+  be read, any folder whose name had a quarantine's shape: a folder of the
+  person's named that way could go.
+- **The blocked writes' loop** was not bounded like the two others.
+
+- **Every entry is read again only once all are set aside (L).**
+  - The entries a rewind sets aside are kept in one place
+    (`SetAside`, the only function that bounds their descriptors, for
+    every loop). Past 64 descriptors held, a batch lets go of its
+    descriptors and keeps only the entry's name, its temporary name and its
+    identity (device and inode) (`Aside::detach`).
+  - Removals and writes are all set aside first. Only then is each entry
+    opened again by its name, checked to still BE the one set aside, read
+    again, and removed or put back (`Root::settle_detached`). One whose
+    identity no longer matches is kept where it is and named
+    (`changedSince`), never removed.
+  - Removals are no longer settled before the writes. A write a folder
+    blocks waits until everything is settled (which takes the emptied
+    folders away), then is tried once more, bounded the same way.
+  - The window of a late write is now the settling alone, not the rewind.
+    Tested with a write into a file of the first batch made when the
+    second batch lets go.
+- **A quarantine is taken only by its recorded identity (RQ).** `discard-git`
+  takes a quarantine only when a readable record names it and its identity
+  is the one the record holds, on a way that holds no `.git`. The shape of
+  a name never opens the gesture. With a record that cannot be read, a
+  folder of a quarantine's shape stays named (a foreign `.git`, never
+  files of the folder), and the person removes it themselves.
+- **The bound holds for every loop.** Tested with 300 files the agent
+  turned into folders, rewound in a process limited to 256 descriptors.

@@ -548,6 +548,8 @@ mod unix_replace {
                 }
             };
             let aside = |parent: OwnedFd, held: Old, chain| Aside {
+                identity: super::super::unix::identity_at(&parent, &side),
+                name: name.to_string(),
                 parent,
                 side: side.clone(),
                 last: last.clone(),
@@ -684,6 +686,10 @@ mod unix_replace {
     /// it held when last read. It is removed only by [`Aside::settle`].
     /// Dropped unsettled, it stays where it is (a stray file, never a loss).
     pub struct Aside {
+        /// The name it was set aside from (relative to the root).
+        name: String,
+        /// What it IS (device and inode), as set aside.
+        identity: Option<(u64, u64)>,
         parent: OwnedFd,
         side: std::ffi::CString,
         last: std::ffi::CString,
@@ -697,7 +703,89 @@ mod unix_replace {
         climb: usize,
     }
 
+    /// An [`Aside`] without its descriptors (L): what it held, its names
+    /// and identity. Settled by [`Root::settle_detached`], which opens it
+    /// again by its name and settles it only while it IS the one set aside.
+    pub struct Detached {
+        name: String,
+        identity: Option<(u64, u64)>,
+        side: std::ffi::CString,
+        held: Old,
+        ours: Old,
+        removal: bool,
+        climbs: bool,
+        climb: usize,
+    }
+
+    /// What settling a detached entry did.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Settle {
+        /// Settled: whether a late write was put back.
+        Done(bool),
+        /// No longer the one set aside (its identity changed, or it went):
+        /// kept where it is, never removed.
+        Changed,
+    }
+
+    impl Root {
+        /// Settles a detached entry: the way to it opened again, and only
+        /// while the entry under its temporary name IS the one set aside
+        /// (else it is kept, `Settle::Changed`).
+        pub fn settle_detached(
+            &self,
+            detached: Detached,
+            max: u64,
+            judge: impl FnMut(&Old) -> Verdict,
+        ) -> Result<Settle, Refusal> {
+            let Some(Walked {
+                chain,
+                parent,
+                last,
+            }) = self.walk(&detached.name, false)?
+            else {
+                return Ok(Settle::Changed);
+            };
+            if super::super::unix::identity_at(&parent, &detached.side) != detached.identity {
+                return Ok(Settle::Changed);
+            }
+            let aside = Aside {
+                name: detached.name,
+                identity: detached.identity,
+                parent,
+                side: detached.side,
+                last,
+                held: detached.held,
+                ours: detached.ours,
+                removal: detached.removal,
+                chain: if detached.climbs { chain } else { Vec::new() },
+                climb: detached.climb,
+            };
+            aside.settle(max, judge).map(Settle::Done)
+        }
+    }
+
     impl Aside {
+        /// Lets go of its descriptors, keeping what it IS (L).
+        #[must_use]
+        pub fn detach(self) -> Detached {
+            Detached {
+                climbs: !self.chain.is_empty(),
+                name: self.name,
+                identity: self.identity,
+                side: self.side,
+                held: self.held,
+                ours: self.ours,
+                removal: self.removal,
+                climb: self.climb,
+            }
+        }
+
+        /// How many descriptors it holds.
+        #[must_use]
+        pub fn descriptors(&self) -> usize {
+            1 + self.chain.len()
+        }
+
         /// Takes away at most `levels` of the folders a removal empties,
         /// from the deepest: never one the caller says must stand (a folder
         /// the step a rewind goes back to has).
@@ -777,12 +865,12 @@ impl Replaced {
 }
 
 #[cfg(unix)]
-pub use unix_replace::Aside;
+pub use unix_replace::{Aside, Detached, Settle};
 #[cfg(all(test, unix))]
 pub(crate) use unix_replace::{TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
 
 #[cfg(not(unix))]
-pub use portable_replace::Aside;
+pub use portable_replace::{Aside, Detached, Settle};
 
 #[cfg(not(unix))]
 mod portable_replace {
@@ -863,7 +951,38 @@ mod portable_replace {
         held: Old,
     }
 
+    /// Without descriptors, an aside holds none: detached as it is.
+    pub struct Detached(Aside);
+
+    /// What settling a detached entry did.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Settle {
+        Done(bool),
+        Changed,
+    }
+
+    impl Root {
+        pub fn settle_detached(
+            &self,
+            detached: Detached,
+            max: u64,
+            judge: impl FnMut(&Old) -> Verdict,
+        ) -> Result<Settle, Refusal> {
+            detached.0.settle(max, judge).map(Settle::Done)
+        }
+    }
+
     impl Aside {
+        #[must_use]
+        pub fn detach(self) -> Detached {
+            Detached(self)
+        }
+
+        #[must_use]
+        pub fn descriptors(&self) -> usize {
+            0
+        }
+
         /// No folder is taken away here: nothing to bound.
         #[must_use]
         pub fn climb_at_most(self, _levels: usize) -> Self {

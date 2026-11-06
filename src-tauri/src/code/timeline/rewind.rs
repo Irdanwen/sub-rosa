@@ -31,12 +31,71 @@ use super::{
     keep_reason, lock, now, AppError, Attribution, Keep, LeftOut, LeftOutWhy, RewindReport,
     RunTimeline, State, Step,
 };
-use crate::code::confined::{Aside, Mode, New, Old, Refusal, Root, Verdict};
+use crate::code::confined::{Aside, Detached, Mode, New, Old, Refusal, Root, Settle, Verdict};
 
 /// The most of one file a rewind reads to compare and keep it.
 const COMPARED: u64 = 256 * 1024 * 1024;
-/// The most entries set aside at once before they are settled.
-const ASIDES_AT_ONCE: usize = 128;
+/// The most descriptors the entries set aside may hold at once: past it,
+/// they let go of theirs (and are opened again by name to be settled).
+const DESCRIPTORS_AT_ONCE: usize = 64;
+
+/// The entries a rewind set aside, kept until all are set aside (L): the
+/// one place that bounds the descriptors they hold, for every loop.
+#[derive(Default)]
+struct SetAside {
+    attached: Vec<(String, Aside)>,
+    held: usize,
+    detached: Vec<(String, Detached)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs when the second batch lets go of its descriptors (tests only:
+    /// a late write into an entry of the first).
+    pub(crate) static AT_SECOND_BATCH: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+    pub(crate) static BATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl SetAside {
+    fn keep(&mut self, name: &str, aside: Aside) {
+        self.held += aside.descriptors();
+        self.attached.push((name.to_string(), aside));
+        if self.held >= DESCRIPTORS_AT_ONCE {
+            self.let_go();
+        }
+    }
+
+    /// The batch held lets go of its descriptors.
+    fn let_go(&mut self) {
+        for (name, aside) in self.attached.drain(..) {
+            self.detached.push((name, aside.detach()));
+        }
+        self.held = 0;
+        #[cfg(test)]
+        {
+            let batches = BATCHES.with(|batches| {
+                batches.set(batches.get() + 1);
+                batches.get()
+            });
+            if batches == 2 {
+                AT_SECOND_BATCH.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().take() {
+                        hook();
+                    }
+                });
+            }
+        }
+    }
+
+    /// Every entry, in the order set aside.
+    fn all(mut self) -> Vec<(String, Detached)> {
+        if !self.attached.is_empty() {
+            self.let_go();
+        }
+        self.detached
+    }
+}
 
 /// Barriers a test switches off one by one, to see each hold alone.
 pub(crate) const CUT_FRESH: u8 = 1;
@@ -251,19 +310,23 @@ impl RunTimeline {
 
     /// Every entry set aside is read again before it goes: a late write
     /// to it is kept, put back in place, and the name is no longer the
-    /// rewind's.
+    /// rewind's. Each is opened again by its name and settled only while it
+    /// IS the one set aside; one that is no longer is kept where it is and
+    /// named, never removed.
     fn settle_all(
         &self,
         writing: &mut Writing<'_>,
         report: &mut RewindReport,
-        asides: Vec<(String, Aside)>,
+        asides: Vec<(String, Detached)>,
     ) {
         for (name, aside) in asides {
             let want = writing.expected.get(&name);
             let mut seen = Seen::default();
-            let late = aside.settle(COMPARED, |old| self.judge(&name, old, want, &mut seen));
+            let settled = writing.root.settle_detached(aside, COMPARED, |old| {
+                self.judge(&name, old, want, &mut seen)
+            });
             stop_point();
-            if matches!(late, Ok(true)) {
+            if matches!(settled, Ok(Settle::Done(true) | Settle::Changed)) {
                 writing.written.remove(&name);
                 report.restored.retain(|restored| *restored != name);
                 report.removed.retain(|removed| *removed != name);
@@ -280,10 +343,13 @@ impl RunTimeline {
         }
     }
 
-    /// Removals first, the deepest first, settled (so the folders they
-    /// empty are gone), then writes; a write a folder blocked is tried
-    /// once more after them, and named `refused` with its reason if it is
-    /// still blocked.
+    /// Removals first, the deepest first, then writes: every entry they
+    /// set aside is kept, without its descriptors past a batch, and read
+    /// again only once all of them are set aside (L): a late write to any
+    /// of them is seen, whenever in the rewind it landed. Then they are
+    /// settled (the folders removals empty go), and a write a folder
+    /// blocked is tried once more, and named `refused` with its reason if
+    /// it is still blocked.
     fn apply(&self, writing: &mut Writing<'_>, report: &mut RewindReport) {
         let mut removals: Vec<String> = writing
             .wanted
@@ -298,42 +364,33 @@ impl RunTimeline {
             .filter(|(_, entry)| entry.is_some())
             .map(|(name, _)| name.clone())
             .collect();
-        // Each entry set aside holds descriptors (its folder and those on
-        // the way) until it is settled: settled by batches, never thousands
-        // held at once (a rewind of every file of a large folder would use
-        // up the process's descriptors, for every thread).
-        let mut asides = Vec::new();
+        let mut kept = SetAside::default();
         for name in &removals {
             match self.write_one(writing, report, name) {
-                Ok(Some(aside)) => asides.push((name.clone(), aside)),
+                Ok(Some(aside)) => kept.keep(name, aside),
                 Ok(None) => {}
                 Err(refusal) => refuse(report, name, &refusal),
             }
-            if asides.len() >= ASIDES_AT_ONCE {
-                self.settle_all(writing, report, std::mem::take(&mut asides));
-            }
         }
-        self.settle_all(writing, report, std::mem::take(&mut asides));
         let mut blocked = Vec::new();
         for name in &writes {
             match self.write_one(writing, report, name) {
-                Ok(Some(aside)) => asides.push((name.clone(), aside)),
+                Ok(Some(aside)) => kept.keep(name, aside),
                 Ok(None) => {}
                 Err(Refusal::FolderInTheWay) => blocked.push(name.clone()),
                 Err(refusal) => refuse(report, name, &refusal),
             }
-            if asides.len() >= ASIDES_AT_ONCE {
-                self.settle_all(writing, report, std::mem::take(&mut asides));
-            }
         }
+        self.settle_all(writing, report, kept.all());
+        let mut kept = SetAside::default();
         for name in &blocked {
             match self.write_one(writing, report, name) {
-                Ok(Some(aside)) => asides.push((name.clone(), aside)),
+                Ok(Some(aside)) => kept.keep(name, aside),
                 Ok(None) => {}
                 Err(refusal) => refuse(report, name, &refusal),
             }
         }
-        self.settle_all(writing, report, asides);
+        self.settle_all(writing, report, kept.all());
     }
 
     /// The rewind's own step, from what it wrote (never from a snapshot

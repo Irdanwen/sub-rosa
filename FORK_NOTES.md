@@ -3496,6 +3496,27 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-huitième passe (2026-11-06, audit 37)
+
+Règle : toute entrée mise de côté est relue avant qu'aucune ne parte.
+
+- **L** : `SetAside` (rewind.rs) garde toutes les mises de côté ;
+  au-delà de 64 descripteurs (`DESCRIPTORS_AT_ONCE`), un lot lâche les
+  siens (`Aside::detach`, `Detached`, replace.rs). Le règlement final
+  rouvre chaque entrée par son nom et vérifie son identité
+  (`Root::settle_detached`, `Settle::Changed` : gardée et nommée).
+  Retraits puis écritures sont tous mis de côté avant tout règlement ; les
+  écritures bloquées viennent après. Crochet de test : `AT_SECOND_BATCH`.
+- **RQ** : `journaled_quarantine` (shadow_nested.rs) remplace l'acceptation
+  par la forme du nom ; `has_unreadable_discards` est supprimé.
+- **Boucle bloquée** : passe par `SetAside` comme les deux autres.
+- `timeline.rs` repassait le plafond : `KeptMissed` va dans
+  `timeline/kept.rs` (champs `pub(super)`).
+- Essais : `batch_tests.rs` (écriture tardive, 300 fichiers devenus
+  dossiers sous 256 descripteurs dans un processus à part),
+  `a_folder_shaped_like_a_quarantine_is_never_discarded`.
+- Fichiers upstream touchés : aucun.
+
 ### Trente-septième passe (2026-11-06, audit 36)
 
 Règle : une quarantaine n'est hors de la marche que pendant le geste.

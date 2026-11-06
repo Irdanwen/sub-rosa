@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::types::AppError;
 pub use attribution::Between;
 use attribution::{Attributor, Owner, Window};
-use kept::{hidden_folders, large_states, EmptyRecord};
+use kept::{hidden_folders, large_states, EmptyRecord, KeptMissed};
 pub use lock::FolderLock;
 pub use maintain::{maintain, size as store_size, StoreSize};
 pub use origins::{discard_git, git_is_foreign};
@@ -345,46 +345,6 @@ fn is_zero(value: &u32) -> bool {
 /// How many hidden paths a step names; past it, one entry says how many
 /// more (the full list is the snapshot's `left_out`).
 pub const REASONS_CAP: usize = 50;
-
-/// What a run's snapshots missed and caught up, kept in its store
-/// (`Store::keep_missed`).
-#[derive(Default, Serialize, Deserialize)]
-struct KeptMissed {
-    missed: BTreeMap<String, LeftOutWhy>,
-    caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
-    /// Fresh misses no step carried yet: after a restart, the next step
-    /// still carries them (uncertain), never only partial.
-    #[serde(default)]
-    fresh_pending: BTreeMap<String, LeftOutWhy>,
-    /// How many calls each empty, partial step stands for (`View::repeats`).
-    #[serde(default)]
-    repeats: BTreeMap<u32, u32>,
-    /// The last print of what git runs (`State::git_print`): a run taken up
-    /// again still sees a change made while it was away.
-    #[serde(default)]
-    git_print: Option<shadow::print::GitPrint>,
-    /// The files recorded late, each with its hidden folder (`State::late`),
-    /// kept across a restart.
-    #[serde(default)]
-    late_under: BTreeMap<String, String>,
-    /// The files over the size threshold, as last seen (`State::large`).
-    #[serde(default)]
-    large: BTreeMap<String, String>,
-    /// Where each foreign `.git` comes from (`State::git_origins`).
-    #[serde(default)]
-    git_origins: BTreeMap<String, String>,
-    /// The repositories that moved during each step (`State::repo_moved`).
-    #[serde(default)]
-    repo_moved: BTreeMap<u32, Vec<String>>,
-    /// The folders each step's snapshot hid (`State::step_hidden`).
-    #[serde(default)]
-    step_hidden: BTreeMap<u32, Vec<String>>,
-    #[serde(default)]
-    hidden_from: Option<u32>,
-    /// The empty folders behind each step (`State::empty`).
-    #[serde(default)]
-    empty_record: EmptyRecord,
-}
 
 /// Whether `file` is `prefix` or under it.
 fn is_under(file: &str, prefix: &str) -> bool {
@@ -1996,3 +1956,6 @@ mod descriptor_tests;
 
 #[cfg(test)]
 mod settle_tests;
+
+#[cfg(test)]
+mod batch_tests;
