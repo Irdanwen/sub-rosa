@@ -898,11 +898,17 @@ impl Store {
         let mut survey = self.survey(&BTreeSet::new(), frozen, &rebuilt_tracked, &sides, deadline);
         // A record of `discard-git` that cannot be read (Q1b): every folder
         // of a quarantine's shape is a foreign `.git` (named, never taken
-        // for files of the folder, removable by `discard-git`).
+        // for files of the folder, removable by `discard-git`). Only for
+        // what no tree recorded (R1): a file the last tree holds stays in
+        // the walk, recorded and attributed as ever, never shown as gone
+        // because a record of the store broke.
         let mut foreign_quarantines: BTreeSet<String> = BTreeSet::new();
         if !discards.unreadable.is_empty() {
             let prefix = nested::QUARANTINE_PREFIX;
             survey.files.retain(|file| {
+                if indexed.contains(file) {
+                    return true;
+                }
                 let parts: Vec<&str> = file.split('/').collect();
                 match parts.iter().position(|part| part.starts_with(prefix)) {
                     Some(at) if at + 1 < parts.len() => {
@@ -1351,6 +1357,13 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => Ok(None),
             Err(error) => Err(failed(error)),
         }
+    }
+
+    /// The files `tree` holds under `prefix` (none when it cannot be read).
+    pub(crate) fn files_under(&self, tree: &str, prefix: &str) -> BTreeSet<String> {
+        self.git(&["ls-tree", "-r", "-z", "--name-only", tree, "--", prefix])
+            .map(|out| split_nul(&out).map(str::to_string).collect())
+            .unwrap_or_default()
     }
 
     /// The entries `tree` has at `names` (absent ones are left out).

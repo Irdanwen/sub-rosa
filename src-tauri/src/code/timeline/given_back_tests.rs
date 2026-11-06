@@ -2,7 +2,10 @@
 //! for the walk is a background's change, whatever let it go, never a
 //! control file of the store (T3); the gesture with a record and a witness
 //! both unreadable; and `Complained` (a name that is not UTF-8) measured,
-//! through a fake of the walk declared as such.
+//! through a fake of the walk declared as such. The 43rd pass (audit 42,
+//! R1): a folder of the person's in a quarantine's shape keeps what the
+//! trees hold through a record that cannot be read, and its catch-up takes
+//! only what no tree held.
 
 #![cfg(unix)]
 
@@ -251,4 +254,115 @@ fn a_name_that_is_not_utf8_never_freezes_the_rewind() {
         std::fs::read(root.join("bad-name.txt")).unwrap(),
         b"the person's\n"
     );
+}
+
+/// A folder of the person's in a quarantine's shape, its files recorded at
+/// the start, then a record of `discard-git` that cannot be read.
+fn persons_shaped_folder(bench: &Bench) -> (RunTimeline, String, u32) {
+    let root = bench.folder.clone();
+    let shaped = format!("src/{QUARANTINE_PREFIX}{}", "a".repeat(32));
+    write(&root, &format!("{shaped}/notes.md"), b"notes v1\n");
+    write(&root, &format!("{shaped}/plan.md"), b"plan\n");
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_r1", store.clone()).unwrap();
+    begin_call(&run, "c1", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    end_call(&run, "c1").expect("c1");
+    let dir = store.dir().join("discards");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("broken.json"), b"{not json").unwrap();
+    begin_call(&run, "c2", "terminal", &[]);
+    write(&root, "lib.rs", b"fn c2() {}\n");
+    let n2 = end_call(&run, "c2").expect("c2");
+    (run, shaped, n2)
+}
+
+/// R1 (the auditor's): through the record that cannot be read, the
+/// person's files stay in the walk (never shown as gone), the person's
+/// edit is theirs, nothing of it comes back uncertain after the gesture,
+/// and a rewind with the uncertain changes keeps every one of them.
+#[test]
+fn a_persons_folder_in_a_quarantines_shape_is_never_taken_out_of_the_walk() {
+    let _reset = Reset;
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let (run, shaped, n2) = persons_shaped_folder(&bench);
+    let notes = format!("{shaped}/notes.md");
+    let plan = format!("{shaped}/plan.md");
+    write(&root, &notes, b"notes v2\n");
+    run.observe().unwrap();
+    run.set_aside_discard("broken").expect("set aside");
+    run.observe().unwrap();
+    assert!(
+        !run.left_out().iter().any(|left| left.path == shaped),
+        "{:?}",
+        run.left_out()
+    );
+    for step in run.steps().into_iter().filter(|step| step.n > n2) {
+        let mine = step.files.iter().any(|f| *f == notes || *f == plan);
+        if mine {
+            assert_eq!(step.attribution, Attribution::Hand, "{step:?}");
+            assert_eq!(
+                step.files,
+                std::slice::from_ref(&notes),
+                "only the edit: {step:?}"
+            );
+            assert!(step.uncertain.is_empty(), "{step:?}");
+        }
+    }
+    let report = run.rewind(n2, true).expect("a rewind with the uncertain");
+    assert!(!report.removed.contains(&plan), "{report:?}");
+    assert_eq!(std::fs::read(root.join(&plan)).unwrap(), b"plan\n");
+    assert_eq!(
+        std::fs::read(root.join(&notes)).unwrap(),
+        b"notes v2\n",
+        "{report:?}"
+    );
+}
+
+/// R1, the catch-up: the same folder holds a file no tree recorded (made
+/// through the fault, hidden) when the gesture lets it go, and the person
+/// edits a file the trees hold just before. Only the new file is caught up
+/// (a background's change); the edit stays the person's.
+#[test]
+fn the_catch_up_of_a_folder_given_back_takes_only_what_no_tree_held() {
+    let _reset = Reset;
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let (run, shaped, n2) = persons_shaped_folder(&bench);
+    let notes = format!("{shaped}/notes.md");
+    let draft = format!("{shaped}/draft.md");
+    write(&root, &draft, b"new through the fault\n");
+    run.observe().unwrap();
+    assert!(
+        run.left_out()
+            .iter()
+            .any(|left| left.path == shaped && left.why == LeftOutWhy::InsideGit),
+        "{:?}",
+        run.left_out()
+    );
+    write(&root, &notes, b"notes v3\n");
+    run.set_aside_discard("broken").expect("set aside");
+    run.observe().unwrap();
+    let after: Vec<_> = run.steps().into_iter().filter(|s| s.n > n2).collect();
+    let of = |name: &str| {
+        after
+            .iter()
+            .find(|step| step.files.iter().any(|f| f == name))
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}: {after:?}"))
+    };
+    assert_eq!(of(&draft).attribution, Attribution::Background, "{after:?}");
+    assert_eq!(of(&notes).attribution, Attribution::Hand, "{after:?}");
+    let report = run.rewind(n2, true).expect("a rewind with the uncertain");
+    assert_eq!(
+        std::fs::read(root.join(&notes)).unwrap(),
+        b"notes v3\n",
+        "{report:?}"
+    );
+    assert!(!root.join(&draft).exists(), "{report:?}");
 }

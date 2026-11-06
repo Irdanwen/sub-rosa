@@ -3081,3 +3081,34 @@ lift it" rated it 9/10, with nothing blocking. Two points of polish remained:
   of macOS keeps such a name (APFS refuses it, HFS+ and FAT rewrite it as
   `%FF`, measured on disk images). The folder is named, the steps say so,
   the rewind puts back and takes away, and the file is never touched.
+
+## Addendum 2026-11-06: what a tree holds is never hidden by a broken record
+
+The audit of the addendum "a folder given back to the walk is known by the
+walk" rated it 9/10. T3 was closed without a control file. One point
+remained:
+- **R1.** While a record of `discard-git` could not be read, the shape rule
+  of Q1b took out of the walk every file under a folder named like a
+  quarantine, including files the trees already held. A folder of the
+  person's of that shape then lost its files in the step (shown as removed
+  by the person's hand while they stood on the disk), and the catch-up of
+  T3 brought them back uncertain: a rewind with the uncertain changes to a
+  step of the fault removed them.
+
+- **The shape rule hides only what no tree recorded.** A file the last
+  tree holds stays in the walk through the fault, recorded and attributed
+  as ever (the person's edit is the person's). A file absent from the last
+  tree is new to the timeline, wherever an earlier tree had it (its going
+  was recorded), and is hidden under the shape like any other until the
+  record is set aside. A folder whose files the trees all hold is not
+  named `InsideGit` at all.
+- **The catch-up takes only what no tree held.** When a folder leaves
+  `InsideGit` (or is named `DiscardStopped`), the files the last tree held
+  under it are listed once (`caught_known`, as long as its catch-up lasts):
+  a change to one of them keeps its own attribution, by its window, and
+  only the files no tree held are a background's change, uncertain, undone
+  with the uncertain changes.
+- Tested with the auditor's R1 (no step of removal, the edit the person's,
+  and a rewind with the uncertain changes keeps every file of the folder)
+  and with a file made through the fault beside an edit of a known one at
+  the moment of the gesture: only the new file is caught up.

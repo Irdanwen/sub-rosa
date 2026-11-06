@@ -295,6 +295,8 @@ struct State {
     hidden_from: Option<u32>,
     /// The empty folders the last snapshot met (`Taken::empty_folders`).
     empty_now: Vec<String>,
+    /// What the last tree held under a folder given back (R1, `kept`).
+    caught_known: BTreeSet<String>,
     /// The empty folders behind each step, by differences, bounded, from
     /// `hidden_from` (Q2, E).
     empty: EmptyRecord,
@@ -512,6 +514,7 @@ impl RunTimeline {
             repo_moved: BTreeMap::new(),
             step_hidden: BTreeMap::new(),
             empty_now: Vec::new(),
+            caught_known: BTreeSet::new(),
             empty: EmptyRecord::default(),
             // A run read back with no record of its own: kept from its next
             // step (a record found below says otherwise).
@@ -949,7 +952,11 @@ impl RunTimeline {
         let caught: Vec<(String, LeftOutWhy)> = state
             .caught_up
             .iter()
-            .filter(|(prefix, _)| step.files.iter().any(|file| is_under(file, prefix)))
+            .filter(|(prefix, (why, _))| {
+                step.files
+                    .iter()
+                    .any(|file| kept::catches(state, file, prefix, *why))
+            })
             .map(|(prefix, (why, _))| (prefix.clone(), *why))
             .collect();
         let mut uncertain: BTreeSet<String> = step.uncertain.iter().cloned().collect();
@@ -963,7 +970,7 @@ impl RunTimeline {
                 LeftOutWhy::NotAdded | LeftOutWhy::OverCap | LeftOutWhy::Whole | LeftOutWhy::Nested
             );
             for file in &step.files {
-                if is_under(file, &prefix) {
+                if kept::catches(state, file, &prefix, why) {
                     if hidden {
                         late_grew |= state.late.insert(file.clone(), prefix.clone()).is_none();
                     }
@@ -1137,8 +1144,9 @@ impl RunTimeline {
                     .any(|why| *why == LeftOutWhy::Complained)
                     // Recorded late, or what a folder given back to the walk
                     // holds (Q1c, T3): never the person's hand.
-                    || state.caught_up.keys().any(|prefix| is_under(name, prefix))
-                {
+                    || state.caught_up.iter().any(|(prefix, (why, _))| {
+                        kept::catches(state, name, prefix, *why)
+                    }) {
                     Between::Background(None)
                 } else {
                     let written = reader
@@ -1459,6 +1467,7 @@ impl RunTimeline {
                 state.caught_up.insert(path, (why, 0));
             }
         }
+        kept::know_given_back(&self.store, state);
         // A folder no longer a nested repository: what it holds was never
         // recorded, so whoever wrote it, it is recorded late.
         for folder in &taken.unnested {

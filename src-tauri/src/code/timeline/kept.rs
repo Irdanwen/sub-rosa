@@ -6,7 +6,41 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LeftOut, LeftOutWhy};
+use super::{is_under, LeftOut, LeftOutWhy, State, Store};
+
+/// A folder given back to the walk: one that left `InsideGit`, or one
+/// named `DiscardStopped` (T3).
+fn given_back(why: LeftOutWhy) -> bool {
+    matches!(why, LeftOutWhy::InsideGit | LeftOutWhy::DiscardStopped)
+}
+
+/// Whether the catch-up of `prefix` (for `why`) takes `name`: a folder
+/// given back to the walk catches only what no tree held before it (R1);
+/// a file the last tree held keeps its own attribution.
+pub(super) fn catches(state: &State, name: &str, prefix: &str, why: LeftOutWhy) -> bool {
+    is_under(name, prefix) && !(given_back(why) && state.caught_known.contains(name))
+}
+
+/// The files the last tree held under each folder given back to the walk
+/// at this snapshot (`caught_known`), kept as long as its catch-up lasts.
+pub(super) fn know_given_back(store: &Store, state: &mut State) {
+    let caught = &state.caught_up;
+    state.caught_known.retain(|name| {
+        caught
+            .iter()
+            .any(|(prefix, (why, _))| given_back(*why) && is_under(name, prefix))
+    });
+    let fresh: Vec<String> = state
+        .caught_up
+        .iter()
+        .filter(|(_, (why, age))| *age == 0 && given_back(*why))
+        .map(|(prefix, _)| prefix.clone())
+        .collect();
+    for prefix in fresh {
+        let known = store.files_under(&state.last_tree, &prefix);
+        state.caught_known.extend(known);
+    }
+}
 
 /// The folders a snapshot could not read or left out (`step_hidden`).
 pub(super) fn hidden_folders(left_out: &[LeftOut]) -> Vec<String> {

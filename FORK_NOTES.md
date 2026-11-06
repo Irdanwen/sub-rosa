@@ -3496,6 +3496,20 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Quarante-troisième passe (2026-11-06, audit 42)
+
+Règle : ce qu'un arbre tient n'est jamais caché par un relevé abîmé.
+
+- **R1, forme** : la règle de forme de Q1b (shadow.rs, `snapshot`)
+  garde dans la marche tout fichier de l'index (le dernier arbre).
+- **R1, rattrapage** : `kept::know_given_back` liste une fois les
+  fichiers que le dernier arbre tient sous un dossier rendu
+  (`State::caught_known`, `Store::files_under`) ; `kept::catches` les
+  exclut du rattrapage (attribution normale par la fenêtre).
+- Essais : `given_back_tests.rs` (R1 de l'auditeur, et un fichier neuf à
+  côté d'une modification d'un fichier connu au moment du geste).
+- Fichiers upstream touchés : aucun.
+
 ### Quarante-deuxième passe (2026-11-06, audit 41)
 
 Règle : un dossier rendu à la marche est reconnu par la marche, jamais par
