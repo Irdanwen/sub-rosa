@@ -97,3 +97,30 @@ fn the_rules_judge_what_either_bash_gives() {
         "{out}"
     );
 }
+
+/// The Linux jail's limits (ADR-0126, tenth addendum) hold because the
+/// engine never allows a line that uses them: a program under a library
+/// folder, the dynamic loader, `/proc/<pid>/exe`.
+#[test]
+fn the_linux_jails_limits_are_never_allowed() {
+    let toy = world();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in [
+        "/usr/lib/git-core/git status",
+        "/lib64/ld-linux-x86-64.so.2 /usr/bin/id",
+        "/lib/ld-linux-aarch64.so.1 /usr/bin/id",
+        "/proc/1/exe --ro-bind / / -- /usr/bin/id",
+        "/proc/self/exe -c id",
+        "x=/proc/1/exe; $x -c id",
+    ] {
+        for sandboxed in [true, false] {
+            let decision = toy.run_with(&set, command, sandboxed);
+            assert_ne!(
+                decision.action,
+                Action::Allow,
+                "{command} (sandboxed {sandboxed}): {:?}",
+                codes(&decision)
+            );
+        }
+    }
+}

@@ -12,8 +12,14 @@
 //!   trip after the run, whatever the line did to bash's error output.
 //! - **What the oracle keeps** (bash, `sh`, `env`, `nice`, `nohup`) is
 //!   bound back over an empty file of its name in that tree.
-//! - **Folders hidden whole** ([`HIDDEN_FOLDERS`]): an empty tmpfs, never
-//!   over a folder that holds the world or a program kept.
+//! - **Folders hidden whole** ([`HIDDEN_FOLDERS`]): an empty folder bound
+//!   read-only over them, never over a folder that holds the world or a
+//!   program kept. Not a tmpfs, which a line could write: a write there
+//!   would vanish with the sandbox, unseen by the snapshot (eighth audit,
+//!   J2). `/dev` is a tmpfs of bubblewrap's: `/dev/shm` gets the same
+//!   empty folder and `/dev` is remounted read-only (writing to a device
+//!   such as `/dev/null` is not a write to the folder). The world's folder
+//!   is the only place a line can write.
 //!
 //! Not covered: a program under a library folder (`/usr/lib/...`), which
 //! bash needs and which stays readable, runs if a line names its path;
@@ -60,8 +66,10 @@ pub(super) struct Plan {
     pub masks: Vec<(PathBuf, PathBuf)>,
     /// A program kept, and where it is bound back in a covered folder.
     pub kept: Vec<(PathBuf, PathBuf)>,
-    /// Folders under an empty tmpfs.
+    /// Folders under the empty folder, read-only.
     pub hidden: Vec<PathBuf>,
+    /// The empty folder (in the jail, read-only to a line).
+    pub empty: PathBuf,
 }
 
 /// Where `path` is seen once its folder's links are resolved (the file
@@ -83,7 +91,11 @@ pub(super) fn plan(
     spare: &[PathBuf],
 ) -> Plan {
     let tripwire = jail.join("tripwire");
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        empty: jail.join("empty"),
+        ..Plan::default()
+    };
+    std::fs::create_dir_all(&plan.empty).unwrap();
     // The programs kept: their real file, and where they are seen.
     let mut kept: Vec<(PathBuf, PathBuf)> = Vec::new();
     for program in keep {
@@ -148,13 +160,18 @@ pub(super) fn plan(
 
 /// The arguments of `bwrap` for a world: the system read-only, the
 /// program folders covered, the kept programs bound back, the hidden
-/// folders emptied, the world's folder writable, no network, a process
-/// space of its own.
+/// folders emptied, `/dev` read-only, the world's folder the only one
+/// writable, no network, a process space of its own.
 pub(super) fn bwrap_args(plan: &Plan, root: &Path, project: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
         .iter()
         .map(OsString::from)
         .collect();
+    args.extend([
+        "--ro-bind".into(),
+        plan.empty.clone().into(),
+        "/dev/shm".into(),
+    ]);
     for (tree, folder) in &plan.masks {
         args.extend(["--ro-bind".into(), tree.into(), folder.into()]);
     }
@@ -162,8 +179,9 @@ pub(super) fn bwrap_args(plan: &Plan, root: &Path, project: &Path) -> Vec<OsStri
         args.extend(["--ro-bind".into(), real.into(), seen.into()]);
     }
     for folder in &plan.hidden {
-        args.extend(["--tmpfs".into(), folder.into()]);
+        args.extend(["--ro-bind".into(), plan.empty.clone().into(), folder.into()]);
     }
+    args.extend(["--remount-ro".into(), "/dev".into()]);
     args.extend(["--bind".into(), root.into(), root.into()]);
     args.extend(
         ["--unshare-all", "--die-with-parent", "--chdir"]
@@ -253,7 +271,8 @@ fn the_jail_covers_every_program_folder_and_binds_back_the_kept_ones() {
     assert_eq!(at(&["--ro-bind", "/", "/"]), 0);
     let mask = at(&["--ro-bind", &tree_s, &usr_bin_s]);
     let kept = at(&["--ro-bind", &bash_s, &bash_s]);
-    let hidden = at(&["--tmpfs", &opt_s]);
+    let empty_s = jail.join("empty").display().to_string();
+    let hidden = at(&["--ro-bind", &empty_s, &opt_s]);
     let world_at = at(&["--bind", &world_s, &world_s]);
     assert!(
         mask < kept && kept < hidden && hidden < world_at,
@@ -261,4 +280,77 @@ fn the_jail_covers_every_program_folder_and_binds_back_the_kept_ones() {
     );
     at(&["--unshare-all"]);
     assert_eq!(args.last().map(String::as_str), Some("--"));
+}
+
+/// Nothing but the world's folder is writable under the jail: no tmpfs, a
+/// hidden folder is an empty folder bound read-only, `/dev/shm` too, and
+/// `/dev` is remounted read-only (eighth audit, J2).
+#[test]
+fn nothing_but_the_world_is_writable_in_the_jail() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().canonicalize().unwrap();
+    for folder in ["usr/bin", "opt/tool", "home/x", "root", "jail", "world"] {
+        std::fs::create_dir_all(fake.join(folder)).unwrap();
+    }
+    std::fs::write(fake.join("usr/bin/bash"), "").unwrap();
+    let jail = fake.join("jail");
+    let world = fake.join("world");
+    let hide: Vec<PathBuf> = ["opt", "home", "root"]
+        .iter()
+        .map(|f| fake.join(f))
+        .collect();
+    let plan = plan(
+        &jail,
+        &[fake.join("usr/bin")],
+        &[fake.join("usr/bin/bash")],
+        &hide,
+        &[world.clone(), jail.clone()],
+    );
+    assert_eq!(plan.hidden, hide);
+    assert_eq!(
+        std::fs::read_dir(&plan.empty).unwrap().count(),
+        0,
+        "the empty folder is empty"
+    );
+    let args: Vec<String> = bwrap_args(&plan, &world, &world.join("project"))
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    // Each operation with its operands, as bubblewrap reads them.
+    let mut ops: Vec<(String, Vec<String>)> = Vec::new();
+    let mut i = 0;
+    while i < args.len() && args[i] != "--" {
+        let arity = match args[i].as_str() {
+            "--ro-bind" | "--bind" | "--dev-bind" | "--symlink" => 2,
+            "--dev" | "--proc" | "--tmpfs" | "--remount-ro" | "--chdir" | "--dir" => 1,
+            "--unshare-all" | "--die-with-parent" => 0,
+            other => panic!("an operation this test does not know: {other}"),
+        };
+        ops.push((args[i].clone(), args[i + 1..i + 1 + arity].to_vec()));
+        i += 1 + arity;
+    }
+    let empty = plan.empty.display().to_string();
+    let world_s = world.display().to_string();
+    for (op, operands) in &ops {
+        match op.as_str() {
+            "--tmpfs" | "--dev-bind" => panic!("{op} {operands:?} is writable"),
+            "--bind" => assert_eq!(operands, &vec![world_s.clone(), world_s.clone()]),
+            _ => {}
+        }
+    }
+    let has = |op: &str, operands: &[&str]| {
+        ops.iter()
+            .position(|(o, x)| o == op && x.iter().map(String::as_str).eq(operands.iter().copied()))
+    };
+    for folder in &hide {
+        let folder = folder.display().to_string();
+        assert!(
+            has("--ro-bind", &[&empty, &folder]).is_some(),
+            "{folder} hidden read-only: {ops:?}"
+        );
+    }
+    let dev = has("--dev", &["/dev"]).expect("a /dev of its own");
+    let shm = has("--ro-bind", &[&empty, "/dev/shm"]).expect("/dev/shm read-only");
+    let remount = has("--remount-ro", &["/dev"]).expect("/dev remounted read-only");
+    assert!(dev < shm && shm < remount, "{ops:?}");
 }

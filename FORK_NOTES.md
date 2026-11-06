@@ -4041,6 +4041,12 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   sort en 126 ou 127 sont des divergences. Jamais exécuté sous Linux : le
   premier lancement de `code-rules-oracle.yml` se fait à la main après la
   fusion dans `main`. Les mutations échouent sur un motif introuvable.
+- **Passe 10 (huitième audit 9,5/10, 2026-11-06, dixième addendum)** : sous
+  `bwrap`, plus rien d'inscriptible hors du monde (dossiers masqués par un
+  dossier vide en lecture seule, `/dev/shm` aussi, `/dev` remonté en lecture
+  seule). Limites écrites (bibliothèques, `ld.so`, `/proc/*/exe`), couvertes
+  par le moteur et le couloir macOS. Mode témoin `witness: true` du workflow,
+  à lancer à la main après la fusion, avant l'oracle complet.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

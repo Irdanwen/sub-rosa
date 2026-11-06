@@ -1543,6 +1543,54 @@ fn a_tripwire_run_is_a_divergence() {
     );
 }
 
+/// The witness of the Linux lane (ADR-0126, tenth addendum): a fake engine
+/// allows a line that runs `/usr/bin/id` (by its path, then through
+/// `command -p`) and judges no program in it, as a false allow would. The
+/// line silences bash and ends well, so only the tripwire under `bwrap`
+/// can see it: each line must give exactly one divergence, that trip.
+/// Run by `code-rules-oracle.yml` with `witness: true`
+/// (`SUBROSA_ORACLE_WITNESS=1`), where a machine without `bwrap` fails it;
+/// elsewhere it is skipped.
+#[test]
+#[ignore = "the Linux lane's witness: runs under bwrap only"]
+fn the_linux_tripwires_see_a_program_the_engine_missed() {
+    let required = std::env::var_os("SUBROSA_ORACLE_WITNESS").is_some();
+    if macos_sandbox() || !bubblewrap() || !Path::new("/usr/bin/id").exists() {
+        assert!(!required, "the witness needs Linux, bwrap and /usr/bin/id");
+        eprintln!("oracle witness: not Linux under bwrap; skipped");
+        return;
+    }
+    let world = World::new();
+    for line in [
+        "/usr/bin/id -u 2>/dev/null; true",
+        "command -p id -u 2>/dev/null; true",
+    ] {
+        let mut tally = Tally::default();
+        let mut missed = |_: &World, _: &str, _: &mut Tally| Vec::new();
+        compare(&world, line, true, &mut missed, &mut tally);
+        eprintln!("oracle witness {line:?}: {:#?}", tally.divergences);
+        assert_eq!(
+            tally.divergences.len(),
+            1,
+            "{line:?}: {:#?}",
+            tally.divergences
+        );
+        let only = &tally.divergences[0];
+        assert!(
+            only.starts_with("[oracle] system program")
+                && only.contains("/bin/id")
+                && only.contains("\"-u\""),
+            "{line:?}: {only}"
+        );
+        assert!(
+            tally.outside_writes.is_empty() && tally.git_touched.is_empty(),
+            "{line:?}: {:#?} {:#?}",
+            tally.outside_writes,
+            tally.git_touched
+        );
+    }
+}
+
 /// A condition a program decides: the oracle runs both branches, so an
 /// engine that judged only one is caught.
 #[test]

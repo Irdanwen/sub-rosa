@@ -976,3 +976,61 @@ again on the final commit.
 on the default branch: the coordinator starts it by hand once this lot is
 merged into `main`, and its first run will tell whether the crate builds
 within thirty minutes and whether the jail behaves as written.
+
+## Addendum 2026-11-06: nothing writable under the jail but the world, and the lane's witness
+
+The eighth audit (9.5/10) found the P3 gate holding, and one finding, J2:
+the folders the ninth addendum hid (`/opt`, `/home`, `/root`...) were
+empty tmpfs, writable, as is `/dev` (bubblewrap's own tmpfs, `/dev/shm`
+included). A write there succeeded and vanished with the sandbox, never
+seen by the snapshot of the disposable root.
+
+**The world's folder is the only place a line can write.** A hidden folder
+is now an empty folder of the jail bound read-only over it (not a tmpfs),
+`/dev/shm` gets the same, and `/dev` is remounted read-only after
+bubblewrap built it (writing to a device such as `/dev/null` is not a
+write to the folder, so `2>/dev/null` still works). A test reads the
+arguments as bubblewrap does and fails on any `--tmpfs` or `--dev-bind`, on
+a `--bind` other than the world's, and on `/dev` or `/dev/shm` left
+writable.
+
+**Limits of the Linux jail, and why they are acceptable.** Three ways
+remain for a line to run a program the tripwires do not see:
+- a program under a library folder (`/usr/lib/...`, which bash needs);
+- the dynamic loader (`/lib64/ld-linux-x86-64.so.2 <file>`), which runs
+  any readable executable, the tripwires notwithstanding;
+- `/proc/<pid>/exe`, which points at the file a process runs whatever the
+  mounts: `/proc/1/exe` is `bwrap` itself, outside the jail's view.
+
+They are acceptable because the jail only checks the engine, and the
+engine never allows those lines: it asks for any program named by an
+absolute path outside the system folders, and for any word computed when
+the line runs (`pass8_tests::the_linux_jails_limits_are_never_allowed`
+holds it to that, with and without the jail). And the macOS lane sees
+all three, since the sandbox
+refuses every execution but bash, the shims and the wrappers and reads its
+refusals from the unified log. The Linux lane adds bash 5 and Linux's own
+behaviour; it does not replace the macOS lane.
+
+**The workflow's comment saying the repository is private stays:** it is
+(checked again on 2026-11-06).
+
+**The witness of the first Linux run.** `code-rules-oracle.yml` gains a
+mode, `witness: true` on `workflow_dispatch`, that runs one ignored test
+under `bwrap` instead of the oracle: a fake engine allows
+`/usr/bin/id -u 2>/dev/null; true`, then `command -p id -u 2>/dev/null;
+true`, judging no program in either, as a false allow would. Each line
+silences bash and ends well, so only a tripwire can see it, and each must
+give exactly one divergence, the trip naming `id` and `-u`, and no write.
+With `SUBROSA_ORACLE_WITNESS=1` the test fails on a machine without
+`bwrap`; without it, the test is skipped there. It has not run: on macOS
+it is skipped.
+
+**Remaining steps:** after the merge into `main`, the coordinator runs the
+lane by hand in both modes, the witness first. Until then, the Linux jail
+is written, tested as a plan on macOS, and not seen working.
+
+**Mutations.** J2's three guards (a hidden folder read-only, `/dev/shm`
+read-only, `/dev` remounted read-only) each fail the new test on the first
+run when removed from a copy, along with the eleven of passes 8 and 9,
+run again on the final commit.
