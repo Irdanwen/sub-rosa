@@ -4608,3 +4608,127 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 - Fixture `code-events.v1.json` : union, les cas des checks passent après
   ceux des garde-fous (leur `seq` suit leur rang, contenu inchangé).
   `OPEN_CEILING` 36 (compte réel de la matrice réunie).
+
+## Règles de code (lot C3.1, 2026-11-02, ADR-0126)
+
+- **Moteur** : `src-tauri/src/code/rules/` (nouveau, desktop). Règles
+  `allow`/`ask`/`deny` sur (outil, motif), sources défauts de l'app <
+  réglages de la personne (`code-rules.json` dans le dossier de données,
+  hors jail, à côté de `code-trust.json`) < fichier du projet
+  (`.subrosa/rules.json`, jamais lu avant la confiance du projet, C3.2, et
+  la carte le dit). La dernière règle qui correspond gagne ; entre les
+  commandes d'une ligne, la plus restrictive. Les trois réponses sont
+  `connectors::policy::Rule`, reprises telles quelles.
+- **Shell** : `tree-sitter` et `tree-sitter-bash` nommés directement dans
+  `Cargo.toml` (mêmes versions que celles qu'`ast-grep-language` compilait
+  déjà : rien de neuf à compiler). Ce qui ne s'analyse pas demande toujours
+  (`eval`, `sh -c "$x"`, shell sur son entrée, `source`, fonction, alias,
+  nom calculé, `sudo`, variable qui change le programme, `git -c`, `sed`
+  `w`/`e`, chemin calculé, `.git` ou racine écrits). PowerShell non lu.
+- **Plugin** : `_rules_gate` est la quatrième porte de l'unique
+  `_pre_tool_call` (après garde-fous, veto, checks : un `ask` placé avant
+  masquerait leurs refus). Échec fermé pour `terminal`, `execute_code`,
+  `process` (carte « unverified ») ; ouvert pour les outils de fichiers.
+  Route `POST /rules/decide` sur le port des plugins, `may_act` comme
+  `/guard/check` ; un autre runtime reçoit `ask`. Le service sait qu'un
+  lancement est sous jail quand son programme est `sandbox-exec`
+  (`Spawn::jailed`).
+- **« Toujours »** : la carte montre les règles proposées (BashArity), la
+  personne peut les modifier ; l'app les garde (`code_rules_keep`, avec la
+  demande comme exemple `match`, refus si l'édition ne la couvre plus) et
+  le runtime reçoit `once`.
+- **Porte P3** : corpus `src-tauri/tests/fixtures/code-rules/corpus.json`
+  (300 commandes) dans `code::rules::corpus_tests` ; générateur gardé hors
+  dépôt (`.worktrees/_pilot/rules/make_corpus.py`).
+- Pas de migration : le numéro 084 réservé reste inutilisé.
+- **Revue de sécurité (2026-11-02, addendum d'ADR-0126)** : un « autoriser »
+  ne décide que ce que le moteur comprend entièrement. `rules/schema.rs`
+  (options sans danger par commande, abréviations getopt_long, options
+  dangereuses nommées, mots calculés, jokers et entrée de xargs en
+  plancher) ; `paths.rs` résout les liens composant par composant avant
+  `..` ; une commande sans schéma n'est comprise que si la règle de la
+  personne écrit ses options. Section « evasions » du corpus (86) et deux
+  tests de propriété ; la liste dangereuse est lue avant la liste sûre.
+- **Décisions du coordinateur (même jour)** : jokers développés sur le disque
+  (préfixe sûr seulement, 1 000 au plus, chaque résultat jugé et résolu),
+  `echo` lu comme du texte, `sed -i` seulement là où BSD et GNU lisent la
+  même chose (le plugin envoie `PATH`). Porte : 3,0 %, cliquet 5. Sous Windows, échec fermé aussi pour les outils de fichiers.
+- **Passe 3 (audit indépendant 3/10, 2026-11-02, troisième addendum
+  d'ADR-0126)** : plus de listes noires. Grammaire positive de l'arbre
+  (`rules/grammar.rs`, octets non couverts, aucune autorisation implicite,
+  liste blanche de variables justifiée, `set` et variable de boucle) ;
+  un seul lecteur d'options avec des rôles (`rules/schema_roles.rs`,
+  rôle inconnu = le plus strict ; `WRITERS` et compagnie supprimés) ;
+  `.git` à toute profondeur, sans casse ; lecteurs stricts de sed et awk ;
+  `deny` par identité ; « toujours » et « cette session » gardés par l'app
+  (`rules/session.rs`), le plugin vide la mémoire d'approbation du runtime
+  pour ses clés ; sans coordonnées, le plugin demande ; l'instantané
+  d'environnement du terminal (`export -p`) est lu par le plugin. Preuve :
+  oracle différentiel avec le vrai `/bin/bash` 3.2 (`rules/oracle_tests.rs`,
+  3 240 lignes, 0 divergence). Porte : 300 + 100 (sémantique de bash),
+  3,2 %, cliquet 6. Hors lot : prison et `.git` (C2.5).
+- **Passe 4 (re-audit 5/10, 2026-11-03, quatrième addendum)** : un dépôt git
+  sous un autre nom. Les options qui désignent le dépôt demandent, et
+  `safe.bareRepository=explicit` est posé dans l'environnement de chaque
+  runtime par `code/git_env.rs`, appelé depuis `code::service::apply_env`
+  (aucune ligne de `hermes_bridge.rs` touchée). « Cette session » : carte
+  à identifiant unique liée à sa session, raisons gardées avec la clé.
+  Instantané d'environnement à échec fermé, base prise par
+  `init_session` (enveloppé par le plugin). Interpréteur sur l'entrée,
+  `TZ`/`LANG`/`LC_*`, `shasum -c`. L'oracle lit les refus du sandbox dans
+  le journal unifié et force les branches.
+- **Passe 5 (troisième audit 5,5/10, 2026-11-03, cinquième addendum)** : un
+  fichier a autant de noms que le disque lui en donne. La source d'un lien
+  physique (`ln` sans `-s`, `cp -l`) est écrite ; une écriture dans un
+  fichier à plus d'un lien demande (`hard_linked`) ; `core.fsmonitor=false`
+  forcé en profondeur dans `code/git_env.rs` ; un here-document finit
+  seulement sur son délimiteur seul. L'oracle parcourt chaque chemin de
+  la ligne (une issue par programme). Le projet du corpus a un dossier
+  `shared`.
+- **Passe 6 (quatrième audit 5,5/10, 2026-11-04, sixième addendum)** : le
+  type d'un lien vient de la lecture du schéma (`Reading::link`), plus de
+  second lecteur d'options (`creates_symbolic_link` supprimé, scripts sed
+  et awk lus par le schéma, test qui interdit une lecture d'options dans
+  `decide.rs`). Une copie dans un dossier est jugée sur les fichiers
+  qu'elle remplace (plafond 1 000). L'oracle : boucles, couverture
+  partielle comptée, projet restauré avant chaque essai, écritures vues
+  par essai, deux mondes en parallèle.
+- **Passe 7 (cinquième audit 8/10, porte franchie, 2026-11-05, septième
+  addendum)** : les dossiers sur le chemin d'une copie jugés, `$'\ '`
+  demande, l'oracle échoue sur une couverture partielle, voit `.git` avant
+  la restauration, énumère les suites d'issues sur trois tours et tourne
+  sous bash 3.2 et bash 5.3 (`SUBROSA_ORACLE_BASH`, bash 5 installé par
+  Homebrew). C2.5 reste le risque principal, écrit dans l'ADR et la
+  matrice.
+- **Passe 8 (sixième audit 6/10 retenu, 2026-11-05, huitième addendum)** :
+  `.*` donne aussi `.` et `..` comme sous bash 3.2 (le bash du runtime sur
+  macOS) ; les règles jugent l'union des deux bash (`Context::glob_skips_dots`
+  à `false`), l'oracle attend les mots du bash qu'il lance (mesuré par
+  `shopt -q globskipdots`). Le générateur (v5) porte une famille par écart
+  connu entre bash 3.2 et 5, les boucles voient leur issue changer jusqu'au
+  cinquième appel. Oracle rapide (environ 300 lignes, tous les bash de la
+  machine, moins d’une minute) dans chaque `cargo test` ; oracle complet en
+  `#[ignore]`, lancé à la main (commandes dans l'ADR) et chaque semaine sous
+  Linux (`code-rules-oracle.yml`, bubblewrap, refus non observés là-bas).
+- **Passe 9 (septième audit 9/10, 2026-11-06, neuvième addendum)** : sous Linux,
+  chaque dossier de programmes est couvert de pièges (`rules/oracle_jail.rs`)
+  sauf bash, `sh`, `env`, `nice`, `nohup` ; un piège déclenché et un bash qui
+  sort en 126 ou 127 sont des divergences. Jamais exécuté sous Linux : le
+  premier lancement de `code-rules-oracle.yml` se fait à la main après la
+  fusion dans `main`. Les mutations échouent sur un motif introuvable.
+- **Passe 10 (huitième audit 9,5/10, 2026-11-06, dixième addendum)** : sous
+  `bwrap`, plus rien d'inscriptible hors du monde (dossiers masqués par un
+  dossier vide en lecture seule, `/dev/shm` aussi, `/dev` remonté en lecture
+  seule). Limites écrites (bibliothèques, `ld.so`, `/proc/*/exe`), couvertes
+  par le moteur et le couloir macOS. Mode témoin `witness: true` du workflow,
+  à lancer à la main après la fusion, avant l'oracle complet.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/components/agent/AgentWorkspace.tsx` | La description de la carte d'approbation passe par `ApprovalDescription` (`components/code/RuleApproval.tsx`), qui réexporte `approvalAlwaysNote` : même nombre de lignes | Réappliquer |
+| `src/lib/agent-chat-runtime.ts` | `rememberRuleApproval`, `ruleApprovalDescription`, `ruleApprovalAllowsAlways` à côté de ceux des checks | Réappliquer |
+| `src/lib/hermes-control-plane/use-session-approvals.ts` | Le runtime reçoit `runtimeChoice` (`once` pour le « toujours » et le « cette session » d'une règle), puis `keepRuleAnswer` | Réappliquer |
+| `src/locales/*.json`, `src/locales/backend-messages.json` | Les raisons des règles de code (passe 3) dans les six langues | `pnpm i18n:extract` puis traduire |
+| `src/test/hermes-session-hooks.test.tsx` | Cas « toujours » d'une règle : `once` au runtime, règle éditée gardée | Réappliquer |
+| `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::rules::commands::code_rules_keep` (desktop seulement) | Réappliquer |
+| `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` | `tree-sitter = "0.27"`, `tree-sitter-bash = "0.25"` (section desktop) | Réappliquer |

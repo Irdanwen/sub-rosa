@@ -6,7 +6,9 @@ subrosa_code/`) and enabled in the `config.yaml` the app writes, beside
 may do. Three gates may refuse a call, in this order, all in the plugin's
 one `pre_tool_call`: the run's guards (`guards.py` beside it, lot C1.6: a
 repetition, or any call once the run reached its budget), the edit veto,
-then the checks' gate (both described below).
+the checks' gate (both described below), then the code rules (lot C3.1,
+ADR-0126: what a command, a code run or a path out of the project may do
+without asking, decided by the service; described at `_rules_gate`).
 
 Every tool call that may change the working folder runs inside the runtime's
 `tool_execution` middleware, which wraps the execution itself (the agent-loop
@@ -1771,13 +1773,306 @@ def _checks_gate(tool_name: str = "", args: Any = None, tool_call_id: str = "", 
     }
 
 
+# The code rules (lot C3.1, ADR-0126). The tools they speak about: those
+# that run something, and the file tools, for a path out of the project.
+RULES_TOOLS = frozenset(
+    {"terminal", "execute_code", "process", "write_file", "patch", "read_file", "search_files"}
+)
+# The tools that run something: when the rules cannot answer for one of
+# them, the person is asked (they fail closed). For the file tools, the
+# jail and the edit veto remain, and the call goes on.
+RUNS_TOOLS = frozenset({"terminal", "execute_code", "process"})
+RULES_TIMEOUT_S = 2.0
+# The description of a rule's approval: a code the app translates
+# (`src/lib/code/rule-approval.ts`), followed by the card as JSON.
+RULE_APPROVAL_CODE = "subrosa-rule-approval "
+RULE_PREFIX = "subrosa_rule:"
+RULE_KEY = re.compile(r"[0-9a-f]{16}")
+MAX_RULE_SHOWN = 2000
+
+
+def _fails_closed(tool_name: str) -> bool:
+    """Whether a call the rules could not judge asks the person: always
+    for a call that runs something; for the file tools too on Windows,
+    where no jail stands behind the rules (they are the only layer)."""
+    return tool_name in RUNS_TOOLS or sys.platform.startswith("win")
+
+
+# The variables bash itself keeps up to date: their change says nothing of
+# what the agent set.
+SHELL_KEPT = frozenset({"PWD", "OLDPWD", "SHLVL", "_"})
+# The start of a variable in `export -p` as bash writes it: `declare`, its
+# attributes (`-x`, `-rx`, `-ix`, `-ax`...: any holding `x`), the name.
+DECLARED = re.compile(r"declare -([A-Za-z]*) ([A-Za-z_][A-Za-z0-9_]*)")
+# The snapshot each terminal had when it was created (`init_session`),
+# by snapshot path: what its later ones are compared with. Never evicted
+# while the terminal's snapshot exists.
+_env_baselines: dict = {}
+MAX_BASELINES = 256
+
+
+def exported(text: str) -> dict:
+    """The exported variables an `export -p` lists, with their values as
+    written (quotes and escapes kept): read line by line, a quoted value
+    across lines followed to its closing quote, so no text inside a value
+    is taken for a variable."""
+    values = {}
+    at = 0
+    while at < len(text):
+        match = DECLARED.match(text, at)
+        if match is None:
+            end = text.find("\n", at)
+            at = len(text) if end < 0 else end + 1
+            continue
+        at = match.end()
+        value = None
+        if text.startswith("=", at):
+            at += 1
+            start = at
+            quote = text[at] if at < len(text) and text[at] in "\"'" else None
+            if quote is None:
+                end = text.find("\n", at)
+                at = len(text) if end < 0 else end
+            else:
+                at += 1
+                while at < len(text) and text[at] != quote:
+                    at += 2 if quote == '"' and text[at] == "\\" else 1
+                at += 1
+            value = text[start:at]
+        if "x" in match.group(1):
+            values[match.group(2)] = value
+        end = text.find("\n", at)
+        at = len(text) if end < 0 else end + 1
+    return values
+
+
+def _read_snapshot(env: Any) -> Optional[dict]:
+    path = getattr(env, "_snapshot_path", None)
+    if not isinstance(path, str) or not getattr(env, "_snapshot_ready", False):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as handle:
+            return exported(handle.read())
+    except OSError:
+        return None
+
+
+def _record_baseline(env: Any) -> None:
+    """Keeps a new terminal's first snapshot, taken by `init_session`
+    before any command of the agent ran in it."""
+    path = getattr(env, "_snapshot_path", None)
+    values = _read_snapshot(env)
+    if not isinstance(path, str) or values is None:
+        return
+    if len(_env_baselines) >= MAX_BASELINES:
+        # Only the baselines of terminals gone (their snapshot deleted).
+        for gone in [known for known in _env_baselines if not os.path.exists(known)]:
+            _env_baselines.pop(gone, None)
+    _env_baselines[path] = values
+
+
+def watch_terminals() -> bool:
+    """Wraps the runtime's `init_session` so every terminal's baseline is
+    its environment at creation. False when the runtime has none: every
+    terminal's environment is then unknown, and asked about."""
+    try:
+        from tools.environments.base import BaseEnvironment
+    except Exception:
+        return False
+    original = getattr(BaseEnvironment, "init_session", None)
+    if original is None:
+        return False
+    if getattr(original, "_subrosa_baseline", False):
+        return True
+
+    def init_session(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        try:
+            _record_baseline(self)
+        except Exception as error:  # noqa: BLE001 - an unknown baseline asks
+            _warn("the terminal's environment could not be read (%s)", error)
+        return result
+
+    init_session._subrosa_baseline = True
+    BaseEnvironment.init_session = init_session
+    return True
+
+
+def terminal_env(task_id: str) -> tuple:
+    """`(PATH, changed, unknown)` for the terminal of `task_id`, read from
+    the snapshot it sources before every command (`export -p`,
+    `tools/environments/base.py`), against its snapshot at creation.
+
+    - No terminal yet: it will start from the runtime's own environment;
+      nothing changed, `PATH` not known.
+    - A terminal whose snapshot or baseline cannot be read: unknown, and
+      the service asks (fail closed)."""
+    if not task_id:
+        return None, [], True
+    try:
+        from tools.terminal_tool import get_active_env
+
+        env = get_active_env(task_id)
+    except Exception:
+        return None, [], True
+    if env is None:
+        return None, [], False
+    path = getattr(env, "_snapshot_path", None)
+    values = _read_snapshot(env)
+    baseline = _env_baselines.get(path) if isinstance(path, str) else None
+    if values is None or baseline is None:
+        return None, [], True
+    changed = sorted(
+        name
+        for name in set(values) | set(baseline)
+        if name not in SHELL_KEPT and values.get(name, "\0") != baseline.get(name, "\0")
+    )
+    found = values.get("PATH")
+    if isinstance(found, str) and len(found) >= 2 and found[0] == found[-1] == '"':
+        found = re.sub(r"\\(.)", r"\1", found[1:-1], flags=re.S)
+    return (found if isinstance(found, str) else None), changed, False
+
+
+def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
+    """What `/rules/decide` is asked about this call; None when no rule
+    speaks about it (`process` only when it writes to a process)."""
+    name = str(tool_name or "")
+    args = args if isinstance(args, dict) else {}
+    body: dict = {"session_id": session, "lineage": lineage(session), "tool_name": name}
+    cwd = _terminal_cwd(task_id) or str(_working_dir())
+    body["cwd"] = cwd
+    # Where the run's commands find their programs (`sed -i` apart is read
+    # alike only by the system's BSD sed), and what the terminal's own
+    # environment changed: from the terminal's snapshot, never from this
+    # process, whose environment is not the terminal's.
+    path, changed, unknown = terminal_env(task_id)
+    if path is not None:
+        body["path"] = path
+    body["env_changed"] = changed
+    body["env_unknown"] = unknown
+    if name == "terminal":
+        command = args.get("command")
+        body["command"] = command if isinstance(command, str) else ""
+        workdir = args.get("workdir")
+        if isinstance(workdir, str) and workdir.strip():
+            body["workdir"] = workdir
+    elif name == "execute_code":
+        body["text"] = str(args.get("code") or "")
+    elif name == "process":
+        if args.get("action") not in ("write", "submit"):
+            return None
+        body["text"] = str(args.get("data") or "")
+    elif name in ("read_file", "search_files"):
+        path = args.get("path")
+        path = path if isinstance(path, str) and path.strip() else "."
+        body["paths"] = [str(_resolve(path))]
+    elif name in ("write_file", "patch"):
+        body["paths"] = paths_of(name, args)
+        if not body["paths"]:
+            return None
+    else:
+        return None
+    return body
+
+
+def forget_runtime_answer(rule_key: str) -> None:
+    """Takes a rule's key out of the runtime's memory of answers before it
+    is asked: the app keeps "this session" and "always" itself, as the rule
+    on the card says (ADR-0126, third addendum), and the runtime is told
+    "once". A client that answered "session" or "always" anyway is thus
+    asked again, never allowed by the text of a past request."""
+    try:
+        from tools import approval as runtime_approval
+    except Exception:
+        return
+    pattern = "plugin_rule:" + rule_key
+    lock = getattr(runtime_approval, "_lock", None)
+    if lock is None:
+        return
+    with lock:
+        permanent = getattr(runtime_approval, "_permanent_approved", None)
+        if isinstance(permanent, set):
+            permanent.discard(pattern)
+        sessions = getattr(runtime_approval, "_session_approved", None)
+        if isinstance(sessions, dict):
+            for keys in sessions.values():
+                if isinstance(keys, set):
+                    keys.discard(pattern)
+
+
+def _rule_approval(card: dict, key: str) -> dict:
+    forget_runtime_answer(RULE_PREFIX + key)
+    return {
+        "action": "approve",
+        "message": RULE_APPROVAL_CODE + json.dumps(card, ensure_ascii=False),
+        "rule_key": RULE_PREFIX + key,
+    }
+
+
+def unverified(tool_name: str, subject: str) -> dict:
+    """The approval for a call the rules could not judge: the person is
+    asked, keyed by the call itself, and "always" is not offered."""
+    key = hashlib.sha256(f"unverified\n{tool_name}\n{subject}".encode("utf-8")).hexdigest()[:16]
+    card = {
+        "tool": tool_name,
+        "command": subject[:MAX_RULE_SHOWN],
+        "subcommands": [{"text": "", "action": "ask", "reasons": [{"code": "unverified"}]}],
+        "proposals": [],
+        "keepable": False,
+    }
+    return _rule_approval(card, key)
+
+
+def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", task_id: str = "", **_: Any):
+    """`pre_tool_call`: the code rules' decision about a call of a run the
+    app follows. `allow` lets it through; `deny` refuses it with the rule
+    named; `ask` goes to the runtime's approval, keyed by the rules the
+    card proposes (or by the call when none can be kept), so "this
+    session" holds for what the card shows. Without the code service there
+    is no code run, and no rule. A service that does not answer, or an
+    answer that cannot be read, asks the person for a call that runs
+    something."""
+    name = str(tool_name or "")
+    if name not in RULES_TOOLS:
+        return None
+    body = rules_question(name, args, str(session_id or ""), str(task_id or ""))
+    if body is None:
+        return None
+    subject = str(body.get("command") or body.get("text") or "\n".join(body.get("paths") or []))
+    if _coordinates() is None:
+        # A runtime the app meant to follow, whose coordinates could not be
+        # read: the rules cannot answer, so a call that runs something is
+        # asked, never let through.
+        return unverified(name, subject) if _fails_closed(name) else None
+    answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
+    if answer is None:
+        return unverified(name, subject) if _fails_closed(name) else None
+    if answer.get("tracked") is False:
+        return None
+    action = answer.get("action")
+    if action == "allow":
+        return None
+    if action == "deny":
+        message = answer.get("message")
+        if not isinstance(message, str) or not message:
+            message = "Sub Rosa's rules refuse this call. Do not run it another way."
+        return {"action": "block", "message": message}
+    card = answer.get("card")
+    key = answer.get("rule_key")
+    if not isinstance(card, dict) or not isinstance(key, str) or not RULE_KEY.fullmatch(key):
+        return unverified(name, subject)
+    return _rule_approval(card, key)
+
+
 # The run's guards (`guards.py`), once `register` loaded them.
 _guards = None
 
 
 def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
-    """The plugin's one `pre_tool_call`, three gates in turn, each on its
-    own, so one that raises never silences the next:
+    """The plugin's one `pre_tool_call`, four gates in turn, each on its
+    own, so one that raises never silences the next. The runtime keeps the
+    first directive, so the gates that only refuse come before the one
+    that asks: an approval must never hide a refusal.
 
     1. the run's guards (lot C1.6): a call repeated a third time in a turn,
        or any call once the run reached its budget. First, because they
@@ -1790,7 +2085,12 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     2. the edit veto (`write_file`, `patch`), which fails open;
     3. the checks' gate (`run_checks`, and a `terminal` command that reruns
        a refused check), which never lets a run of a check through
-       unresolved: a gate that raised blocks the call."""
+       unresolved: a gate that raised blocks the call.
+    4. the code rules (lot C3.1): last, because their `ask` would hide the
+       refusals above (a check the person refused, rerun by hand, must
+       stay refused rather than be offered again), and nothing above asks
+       about a command, so they lose nothing by waiting. They fail closed
+       for a call that runs something: an error asks the person."""
     guards = _guards
     if guards is not None:
         try:
@@ -1808,7 +2108,7 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     if verdict is not None:
         return verdict
     try:
-        return _checks_gate(tool_name=tool_name, **kwargs)
+        verdict = _checks_gate(tool_name=tool_name, **kwargs)
     except Exception as error:  # noqa: BLE001 - said, and a check is refused
         _warn("the checks' gate failed (%s)", error)
         if CHECKS_TOOL.fullmatch(str(tool_name or "")):
@@ -1816,11 +2116,27 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
                 "action": "block",
                 "message": "run_checks could not be verified; call it again.",
             }
+        verdict = None
+    if verdict is not None:
+        return verdict
+    try:
+        return _rules_gate(tool_name=tool_name, **kwargs)
+    except Exception as error:  # noqa: BLE001 - said, and a command is asked
+        _warn("the code rules failed (%s)", error)
+        name = str(tool_name or "")
+        if name in RULES_TOOLS and _fails_closed(name):
+            args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
+            subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
+            return unverified(name, str(subject))
         return None
 
 
 def register(ctx) -> None:
     global _guards
+    # Every terminal's environment at its creation, the baseline its later
+    # snapshots are compared with (ADR-0126, fourth addendum).
+    if not watch_terminals():
+        logger.warning("subrosa_code: no terminal baseline; the code rules ask before every command")
     # The run's guards (C1.6) register their observers (usage, kept
     # outputs); their check of a call is the first gate of the one
     # `pre_tool_call` below, never a hook of its own.

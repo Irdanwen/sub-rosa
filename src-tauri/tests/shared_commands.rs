@@ -59,6 +59,8 @@ fn platform_specific(name: &str) -> bool {
         "code::guard::",
         // The person's lasting confirmations of a folder's checks (C1.5).
         "code::checks::",
+        // The person's code rules, kept from an approval card (C3.1).
+        "code::rules::",
         // A browser extension reaches the desktop app through native
         // messaging; no phone browser loads one that way (ADR-0100).
         "browser_extension::",

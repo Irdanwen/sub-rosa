@@ -13,6 +13,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { runtimeSessionUnrestricted } from "../agent-session-modes";
 import { t } from "../i18n";
+import { RULE_APPROVAL_TARGET } from "./rule-approval";
 
 /** The prefix the plugin's approval descriptions start with
  * (`APPROVAL_CODE` in `src-tauri/src/hermes/subrosa_code.py`). */
@@ -214,6 +215,9 @@ const CHECK_TOOL = /^<mcp_{1,2}subrosa_(checks|code)_{1,2}run_checks>/;
 export function approvalAlwaysNote(command: string, sessionId?: string): string {
   if (CHECK_TOOL.test(command)) {
     return t("Always keeps this folder's check confirmed for good.");
+  }
+  if (RULE_APPROVAL_TARGET.test(command)) {
+    return t("Always keeps the rules shown above in your settings, as you left them.");
   }
   return runtimeSessionUnrestricted(sessionId)
     ? t("Always allows matching requests in every session until the agent restarts.")

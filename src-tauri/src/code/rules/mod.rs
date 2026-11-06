@@ -1,0 +1,606 @@
+//! The code rules (lot C3.1, ADR-0126): what a tool call of a code run may
+//! do without asking.
+//!
+//! A rule says `allow`, `ask` or `deny` for a tool and a pattern: for
+//! `terminal`, a pattern over one command of the line (`git checkout *`);
+//! for `external_directory`, a pattern over a path out of the project
+//! (`~/.cargo/registry/*`); for the file tools, `execute_code` and
+//! `process`, over the path or the text the call carries. The same three
+//! answers as a connector's tool rules (`connectors::policy::Rule`), which
+//! this module takes as they are.
+//!
+//! - **Sources, in order:** the app's defaults ([`defaults`]), then the
+//!   person's settings (`code-rules.json` in the app's data folder, outside
+//!   the runtime's jail, beside the checks' confirmations), then the
+//!   project's own file (`.subrosa/rules.json`). The project's file counts
+//!   only once the person trusted the project, which lot C3.2 brings: until
+//!   then it is never read, and every decision says it was not.
+//! - **The last rule that matches wins**, and with no rule the answer is
+//!   `ask`. Within one command line, every command is judged and the most
+//!   restrictive answer is the line's ([`decide`]).
+//! - **A command no rule can judge is asked about** whatever the rules say
+//!   ([`shell::Floor`]): it does not parse, its program's name is computed,
+//!   it runs text as commands (`eval`, `sh -c "$x"`, a shell reading its
+//!   input, `source`), it defines a function or an alias, it asks for
+//!   privileges, it sets a variable that changes which program runs, it
+//!   names a path that cannot be resolved, or it writes to the project
+//!   folder itself or its `.git`.
+//! - **A path out of the project** (after `..`, `~` and known links) is an
+//!   `external_directory` question, named on the card.
+//! - **Rules carry their tests:** a rule may list commands it must match
+//!   (`match`) and must not (`not_match`); a rule whose example lies is set
+//!   aside when the file is read, and refused when it is kept.
+//!
+//! The runtime's `subrosa_code` plugin asks [`decide`] before every call
+//! of `terminal`, `execute_code`, `process` (when it writes to a process)
+//! and the file tools, through the code service (`/rules/decide`): `allow`
+//! lets the call through, `ask` goes to the runtime's own approval, `deny`
+//! refuses it with the rule named. "Always" on a card keeps the rule the
+//! card shows, edited or not, in the person's settings ([`keep`]).
+
+pub mod arity;
+pub mod commands;
+pub mod decide;
+pub mod defaults;
+pub mod glob;
+pub mod grammar;
+pub mod paths;
+pub mod schema;
+pub mod schema_roles;
+pub mod schema_table;
+pub mod schema_table_run;
+pub mod session;
+pub mod shell;
+pub mod shell_readers;
+
+#[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
+mod glob_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod oracle_jail;
+#[cfg(test)]
+#[cfg(unix)]
+mod oracle_lines;
+#[cfg(test)]
+#[cfg(unix)]
+mod oracle_tests;
+#[cfg(test)]
+mod pass4_tests;
+#[cfg(test)]
+mod pass5_tests;
+#[cfg(test)]
+mod pass6_tests;
+#[cfg(test)]
+mod pass7_tests;
+#[cfg(test)]
+mod pass8_tests;
+#[cfg(test)]
+mod plugin_tests;
+#[cfg(test)]
+mod property_tests;
+#[cfg(test)]
+mod semantics_tests;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::connectors::policy::Rule as Action;
+pub use decide::{decide, Call, Context, Decision};
+
+/// The person's rules, in the app's data folder.
+pub const FILE_NAME: &str = "code-rules.json";
+/// The project's rules, read only once the project is trusted (C3.2).
+pub const PROJECT_FILE: &str = ".subrosa/rules.json";
+/// The most rules a file holds.
+pub const MAX_RULES: usize = 512;
+/// The longest pattern.
+pub const MAX_PATTERN_CHARS: usize = 512;
+
+/// The tools a rule can name. `*` names them all.
+pub const TOOLS: &[&str] = &[
+    "terminal",
+    "external_directory",
+    "execute_code",
+    "process",
+    "write_file",
+    "patch",
+    "read_file",
+    "search_files",
+    "*",
+];
+
+/// Where a rule comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Default,
+    Person,
+    Project,
+}
+
+/// A rule as a file writes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub tool: String,
+    pub pattern: String,
+    pub action: String,
+    /// Only when the runtime runs under the write jail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
+    #[serde(default, rename = "match", skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_match: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
+}
+
+/// A rule, checked and ready.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub tool: String,
+    pub pattern: String,
+    pub action: Action,
+    pub sandboxed: bool,
+    pub source: Source,
+}
+
+impl Rule {
+    /// Whether this rule speaks about `tool` and `subject` in a runtime
+    /// that is (or is not) `sandboxed`.
+    #[must_use]
+    pub fn applies(&self, tool: &str, subject: &str, sandboxed: bool) -> bool {
+        (self.tool == tool || self.tool == "*")
+            && (!self.sandboxed || sandboxed)
+            && glob::matches(&self.pattern, subject)
+    }
+
+    /// The rule as the card and the agent read it.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        format!(
+            "{} {} \"{}\"",
+            self.action.as_str(),
+            self.tool,
+            self.pattern
+        )
+    }
+}
+
+/// A rule set aside because it is malformed or one of its examples lies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SetAside {
+    pub source: Source,
+    pub index: usize,
+    pub message: String,
+}
+
+/// Checks one written rule: its fields, then its examples. The message
+/// names the rule and the example that lies.
+pub fn check(written: &Written, source: Source) -> Result<Rule, String> {
+    let shown = format!(
+        "{} {} \"{}\"",
+        written.action, written.tool, written.pattern
+    );
+    if !TOOLS.contains(&written.tool.as_str()) {
+        return Err(format!("the rule {shown} names no tool Sub Rosa knows"));
+    }
+    if written.pattern.is_empty() || written.pattern.chars().count() > MAX_PATTERN_CHARS {
+        return Err(format!("the rule {shown} has an empty or too long pattern"));
+    }
+    let Some(action) = Action::parse(&written.action) else {
+        return Err(format!("the rule {shown} is neither allow, ask nor deny"));
+    };
+    for example in &written.matches {
+        if !glob::matches(&written.pattern, example) {
+            return Err(format!(
+                "the rule {shown} should match \"{example}\" but does not"
+            ));
+        }
+    }
+    for example in &written.not_match {
+        if glob::matches(&written.pattern, example) {
+            return Err(format!(
+                "the rule {shown} should not match \"{example}\" but does"
+            ));
+        }
+    }
+    Ok(Rule {
+        tool: written.tool.clone(),
+        pattern: written.pattern.clone(),
+        action,
+        sandboxed: written.sandboxed,
+        source,
+    })
+}
+
+/// The app's rules, through the same check as anyone's.
+#[must_use]
+pub fn load_defaults() -> (Vec<Rule>, Vec<SetAside>) {
+    let written: Vec<Written> = defaults::DEFAULTS
+        .iter()
+        .map(|default| Written {
+            tool: default.tool.to_string(),
+            pattern: default.pattern.to_string(),
+            action: default.action.as_str().to_string(),
+            sandboxed: default.sandboxed,
+            matches: default.matches.iter().map(|s| (*s).to_string()).collect(),
+            not_match: default
+                .not_matches
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            justification: None,
+        })
+        .collect();
+    load(&written, Source::Default)
+}
+
+/// The app's rules, checked once per process.
+static DEFAULT_RULES: std::sync::LazyLock<(Vec<Rule>, Vec<SetAside>)> =
+    std::sync::LazyLock::new(load_defaults);
+
+fn load(written: &[Written], source: Source) -> (Vec<Rule>, Vec<SetAside>) {
+    let mut rules = Vec::new();
+    let mut set_aside = Vec::new();
+    for (index, rule) in written.iter().take(MAX_RULES).enumerate() {
+        match check(rule, source) {
+            Ok(rule) => rules.push(rule),
+            Err(message) => set_aside.push(SetAside {
+                source,
+                index,
+                message,
+            }),
+        }
+    }
+    (rules, set_aside)
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct File {
+    #[serde(default)]
+    rules: Vec<Written>,
+}
+
+/// The written rules of a file; an absent file holds none, an unreadable
+/// one is said.
+fn read_file(path: &Path) -> Result<Vec<Written>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<File>(&text)
+            .map(|file| file.rules)
+            .map_err(|error| format!("{} could not be read: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("{} could not be read: {error}", path.display())),
+    }
+}
+
+/// Every rule that applies, in order, with what was set aside.
+#[derive(Clone, Debug, Default)]
+pub struct RuleSet {
+    pub rules: Vec<Rule>,
+    pub set_aside: Vec<SetAside>,
+    /// The project's file, present but not read (C3.2).
+    pub project_file_ignored: bool,
+}
+
+impl RuleSet {
+    /// The defaults, the person's file at `person`, and the project at
+    /// `root` (whose file is only noticed).
+    #[must_use]
+    pub fn assemble(person: Option<&Path>, root: Option<&Path>) -> Self {
+        let (mut rules, mut set_aside) = DEFAULT_RULES.clone();
+        if let Some(path) = person {
+            match read_file(path) {
+                Ok(written) => {
+                    let (person, refused) = load(&written, Source::Person);
+                    rules.extend(person);
+                    set_aside.extend(refused);
+                }
+                Err(message) => set_aside.push(SetAside {
+                    source: Source::Person,
+                    index: 0,
+                    message,
+                }),
+            }
+        }
+        let project_file_ignored = root.is_some_and(|root| root.join(PROJECT_FILE).is_file());
+        Self {
+            rules,
+            set_aside,
+            project_file_ignored,
+        }
+    }
+
+    /// The last rule about `tool` that matches `subject`.
+    #[must_use]
+    pub fn last_match(&self, tool: &str, subject: &str, sandboxed: bool) -> Option<&Rule> {
+        self.rules
+            .iter()
+            .rev()
+            .find(|rule| rule.applies(tool, subject, sandboxed))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The person's file
+// ---------------------------------------------------------------------------
+
+static PERSON_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn person_file() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
+    PERSON_FILE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The file this process's code service reads, set at each runtime spawn
+/// (as `checks::trust::use_home`): the app's data folder for the app, the
+/// CLI's own folder for the code CLI.
+pub fn use_home(hermes_home: &Path) {
+    if let Some(dir) = hermes_home.parent() {
+        *person_file() = Some(dir.join(FILE_NAME));
+    }
+}
+
+/// The person's file for this process, if a runtime was spawned.
+#[must_use]
+pub fn person_path() -> Option<PathBuf> {
+    person_file().clone()
+}
+
+/// A rule "always" keeps: the tool, the pattern the card showed (edited or
+/// not), and the request it answered, which the rule must match.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Kept {
+    pub tool: String,
+    pub pattern: String,
+    pub subject: String,
+}
+
+/// Adds `kept` to the file at `path` as `allow` rules, each with the
+/// request it answered as its `match` example: a pattern that no longer
+/// matches it is refused, and nothing is written. Owner only, replaced
+/// atomically.
+pub fn keep(path: &Path, kept: &[Kept]) -> Result<Vec<Rule>, String> {
+    let mut written = read_file(path)?;
+    let mut added = Vec::new();
+    for rule in kept {
+        let rule = Written {
+            tool: rule.tool.clone(),
+            pattern: rule.pattern.trim().to_string(),
+            action: "allow".to_string(),
+            sandboxed: false,
+            matches: vec![rule.subject.clone()],
+            not_match: Vec::new(),
+            justification: None,
+        };
+        if !["terminal", "external_directory", "execute_code", "process"]
+            .contains(&rule.tool.as_str())
+        {
+            return Err(format!(
+                "the rule {} \"{}\" is not one an approval keeps",
+                rule.tool, rule.pattern
+            ));
+        }
+        added.push(check(&rule, Source::Person)?);
+        if !written.contains(&rule) {
+            written.push(rule);
+        }
+    }
+    if written.len() > MAX_RULES {
+        return Err(format!("your settings already hold {MAX_RULES} rules"));
+    }
+    let body = serde_json::to_string_pretty(&File { rules: written })
+        .map_err(|error| error.to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    let temp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&temp, body).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+    }
+    std::fs::rename(&temp, path).map_err(|error| error.to_string())?;
+    Ok(added)
+}
+
+// ---------------------------------------------------------------------------
+// The service's question
+// ---------------------------------------------------------------------------
+
+/// What the plugin asks before a call (`POST /rules/decide`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct Ask {
+    pub session_id: String,
+    #[serde(default)]
+    pub lineage: Vec<String>,
+    pub tool_name: String,
+    /// `terminal`: the command line.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// `terminal`: the folder the call asks to run in.
+    #[serde(default)]
+    pub workdir: Option<String>,
+    /// The folder the runtime's terminal is in now.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// The file tools: the paths the call names, absolute.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// `execute_code`: the code; `process`: what it writes.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The `PATH` the run's commands resolve their programs in, from the
+    /// terminal's snapshot; absent when it could not be read.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The variables the terminal's environment changed since its first
+    /// snapshot (`export -p`).
+    #[serde(default)]
+    pub env_changed: Vec<String>,
+    /// The terminal's environment could not be read or compared: as if
+    /// it had changed.
+    #[serde(default)]
+    pub env_unknown: bool,
+}
+
+/// What `env_changed` holds when the terminal's environment is unknown.
+pub const ENV_UNKNOWN: &str = "\0unknown";
+
+/// Whether `sed` resolves to the system's BSD sed in `path`.
+#[must_use]
+pub fn sed_is_bsd(path: Option<&str>) -> bool {
+    let Some(path) = path else { return false };
+    crate::code::toolchain::which_in("sed", std::ffi::OsStr::new(path))
+        .and_then(|found| found.canonicalize().ok())
+        .is_some_and(|found| found == Path::new("/usr/bin/sed"))
+}
+
+/// The person's home folder, where `~` points.
+fn home_dir() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// The longest command shown on a card.
+const MAX_SHOWN: usize = 2000;
+
+/// The service's answer to `ask`, for a run in `root`, from a runtime that
+/// is (or is not) under the jail.
+#[must_use]
+pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Value {
+    let started = std::time::Instant::now();
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    let root = root.and_then(|root| root.canonicalize().ok());
+    let mut set = RuleSet::assemble(person_path().as_deref(), root.as_deref());
+    // What "this session" kept, for the session and the sessions it came
+    // from, after the person's file: the last match wins.
+    let sessions: Vec<&str> = std::iter::once(ask.session_id.as_str())
+        .chain(ask.lineage.iter().map(String::as_str))
+        .filter(|session| !session.is_empty())
+        .collect();
+    set.rules.extend(session::rules_for(&sessions));
+    let base = ask
+        .cwd
+        .as_deref()
+        .filter(|cwd| Path::new(cwd).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| root.clone());
+    let cwd = match (&ask.workdir, &base) {
+        (Some(workdir), Some(base)) if !workdir.trim().is_empty() => {
+            Some(paths::absolute(workdir.trim(), base, &home))
+        }
+        _ => base,
+    };
+    let context = Context {
+        root: root.clone(),
+        cwd,
+        home: home.clone(),
+        sandboxed,
+        sed_bsd: sed_is_bsd(ask.path.as_deref()),
+        glob_skips_dots: false,
+        env_changed: ask
+            .env_unknown
+            .then(|| ENV_UNKNOWN.to_string())
+            .into_iter()
+            .chain(
+                ask.env_changed
+                    .iter()
+                    .filter(|name| !grammar::environment_change_allowed(name))
+                    .take(32)
+                    .cloned(),
+            )
+            .collect(),
+    };
+    let (call, shown) = match ask.tool_name.as_str() {
+        "terminal" => {
+            let command = ask.command.as_deref().unwrap_or_default();
+            (Call::Terminal { command }, command.to_string())
+        }
+        "execute_code" | "process" => {
+            let text = ask.text.as_deref().unwrap_or_default();
+            (
+                Call::Text {
+                    tool: &ask.tool_name,
+                    text,
+                },
+                text.to_string(),
+            )
+        }
+        tool => (
+            Call::Paths {
+                tool,
+                paths: &ask.paths,
+            },
+            ask.paths.join(" "),
+        ),
+    };
+    let mut decision = decide(&set, &context, &call);
+    // The reasons the card shows: what "this session" may lift for an
+    // exact request, and nothing else.
+    let reasons: Vec<session::Shown> = decision
+        .asked_subs()
+        .iter()
+        .flat_map(|judged| judged.reasons.iter())
+        .map(|reason| (reason.code.to_string(), reason.detail.clone()))
+        .collect();
+    let session_offered =
+        decision.keepable || (decision.exact_reusable && session::exact_may_be_held(&reasons));
+    let mut card_id = None;
+    if decision.action == Action::Ask {
+        if !decision.keepable
+            && decision.exact_reusable
+            && session::holds_exact(&sessions, &decision.rule_key, &reasons)
+        {
+            decision.action = Action::Allow;
+        } else {
+            card_id = Some(session::issued(
+                &decision.rule_key,
+                &ask.session_id,
+                decision.keepable,
+                decision.exact_reusable,
+                reasons,
+            ));
+        }
+    }
+    let shown: String = shown.chars().take(MAX_SHOWN).collect();
+    let mut card = serde_json::json!({
+        "tool": ask.tool_name,
+        "command": shown,
+        "folder": root.as_deref().map(|root| paths::shown(root, &home)),
+        "subcommands": decision.asked_subs(),
+        "proposals": decision.proposals,
+        "keepable": decision.keepable,
+        "session": session_offered,
+        "card_id": card_id,
+        "sandboxed": sandboxed,
+    });
+    if set.project_file_ignored {
+        card["project_rules"] = serde_json::json!(PROJECT_FILE);
+    }
+    if !set.set_aside.is_empty() {
+        card["set_aside"] = serde_json::json!(set.set_aside.len());
+        for refused in &set.set_aside {
+            tracing::warn!(message = %refused.message, "code rules: a rule was set aside");
+        }
+    }
+    serde_json::json!({
+        "tracked": true,
+        "action": decision.action.as_str(),
+        "rule_key": decision.rule_key,
+        "message": decision.message,
+        "card": card,
+        "elapsed_us": u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+    })
+}

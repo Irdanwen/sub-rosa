@@ -1,0 +1,116 @@
+name: code rules oracle
+
+# The full differential oracle of the code rules (ADR-0126, eighth
+# addendum): every line the engine allows, run by a real bash, compared with
+# what the engine judged. Every local `cargo test` on macOS runs a fixed
+# sample of about 300 lines under the runtime's bash 3.2 and Homebrew's bash
+# 5; this lane runs the whole of it under Linux's bash 5, weekly and on
+# demand. The repository is private: a Linux runner only, kept short.
+#
+# On Linux the lines run under bubblewrap: the whole system read-only but
+# a disposable root, no network, their own processes, and every folder of
+# programs (/usr/bin, /bin, /usr/local/bin...) covered by tripwires but for
+# bash and the oracle's wrappers (rules/oracle_jail.rs). A program run by
+# its path or by `command -p` runs the tripwire, which logs the run and
+# exits 127; a trip, and bash exiting 126 or 127, are divergences. The
+# sandbox's refusals themselves are not observed there (no unified log);
+# the oracle also compares what bash executed with what the engine judged,
+# and the disposable root's disk (out of the project, under `.git`) before
+# and after every run. First run: by hand once this file is on main, in
+# both modes.
+#
+# Witness (weekly before the oracle, alone with `witness: true`): one test under
+# bwrap where a fake engine allows `/usr/bin/id -u 2>/dev/null; true` (and
+# the same through `command -p`) judging no program in it. Each line must
+# give exactly one divergence, the tripwire's: the proof that the
+# tripwires really see on this runner.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      witness:
+        description: "Witness mode: only check that a tripwire sees a program the engine missed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  oracle:
+    name: Full oracle, Linux bash 5, two seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: tauri-cargo-registry-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            tauri-cargo-registry-${{ runner.os }}-
+
+      - name: System packages (Tauri on Linux, bubblewrap)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap pkg-config libssl-dev libwebkit2gtk-4.1-dev \
+            libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
+          # Ubuntu 24.04 keeps unprivileged user namespaces from
+          # bubblewrap unless told otherwise.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / -- /bin/true
+          bash --version | head -1
+
+      - name: Stage placeholder june-api sidecar (externalBin)
+        run: |
+          mkdir -p src-tauri/binaries
+          touch "src-tauri/binaries/june-api-$(rustc -vV | sed -n 's/host: //p')"
+
+      - name: Witness line (exactly one divergence, the tripwire's)
+        # Weekly too, before the oracle: a 0 divergence proves nothing
+        # if the tripwires stopped seeing.
+        if: ${{ inputs.witness || github.event_name == 'schedule' }}
+        env:
+          SUBROSA_ORACLE_WITNESS: "1"
+        run: |
+          set -o pipefail
+          cargo test --manifest-path src-tauri/Cargo.toml --features code-cli --lib \
+            code::rules::oracle_tests::the_linux_tripwires_see_a_program_the_engine_missed \
+            -- --ignored --exact --nocapture 2>&1 | tee witness.log
+          grep -q "1 passed" witness.log
+
+      - name: Run the full oracle
+        if: ${{ !inputs.witness }}
+        run: |
+          set -o pipefail
+          for seed in "" 20261102; do
+            echo "::group::oracle under $(command -v bash), seed ${seed:-fixed}"
+            SUBROSA_ORACLE_SEED="$seed" \
+              cargo test --manifest-path src-tauri/Cargo.toml --features code-cli --lib \
+              code::rules::oracle_tests -- --include-ignored --nocapture \
+              2>&1 | tee -a oracle.log
+            echo "::endgroup::"
+          done
+
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: code-rules-oracle-log
+          path: |
+            oracle.log
+            witness.log
+          if-no-files-found: warn
+          retention-days: 14

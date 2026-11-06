@@ -1711,6 +1711,31 @@ _Avoid:_ "CI", "pipeline", "hook" for it.
 a file (biome, prettier, rustfmt, ruff, gofmt, shfmt), run in the jail right
 after `write_file` or `patch`, inside the call's step.
 
+**Code rule** — what a call of a code run may do without asking: allow, ask
+first or deny, for a tool and a pattern (`terminal "git checkout *"`, a
+folder out of the project, a file tool's path), the same three answers as a
+connector's **tool rule** (lot C3.1, ADR-0126). Sources in order: Sub Rosa's
+defaults, the person's settings, then the project's own file, which counts
+only once the person trusts the project (**project trust**, lot C3.2); the
+last rule that matches wins, and none means ask. A shell command is judged
+command by command and the strictest answer is the line's; what no rule
+can read (`eval`, a computed program, `sh -c "$x"`, `sudo`) is always
+asked about, and an allow decides only a command understood in full: its
+options all in its schema's harmless list, no computed word or glob, every
+path resolved inside the project. "Understood" is a positive description
+(ADR-0126, third addendum): a closed grammar of the shell line, and one
+reading of each command where every operand has a **role** (read,
+written, entry, pattern, text, value; an unknown one is the strictest).
+"Always" on a card keeps the rule the card shows, as the
+person edited it; "this session" keeps it, in the app, for the session.
+_Avoid:_ "permission" (an assistant's, ADR-0058), "policy", "allowlist" in
+copy.
+
+**Path out of the project** (`external_directory`) — a path a call names
+that, once `..`, `~` and links are followed, lies outside the working
+folder; it is asked about, the path named, unless a code rule allows its
+folder.
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote
@@ -1726,7 +1751,7 @@ copy; the "interactive view" is).
 **Tool rule** — what one connector tool may do: allow (runs), ask first (a
 **connector call** waits as a card until the person approves), or off. A
 tool nobody ruled on follows its server's hint: reading runs, anything else
-asks.
+asks. A code run's tools have their own, by pattern: the **code rule**.
 _Avoid:_ "permission" (an assistant's, ADR-0058), "scope" (OAuth's).
 
 **Connector grant** — an assistant's permission to use one connector, a

@@ -8,7 +8,7 @@ import {
   accountConversationGet,
 } from "../../lib/account";
 import { intlLocale, t } from "../../lib/i18n";
-import { approvalAlwaysNote } from "../../lib/code/check-approval";
+import { ApprovalDescription, approvalAlwaysNote } from "../code/RuleApproval";
 import {
   advanceHeroGreeting,
   shuffleAgentShortcuts,
@@ -9891,7 +9891,7 @@ function ApprovalPart({
             {part.status === "pending" ? t("Waiting") : t("Resolved")}
           </span>
         </div>
-        <p>{part.description}</p>
+        <ApprovalDescription part={part} />
         {part.command ? <pre>{part.command}</pre> : null}
         {!resolved && explainOpen ? (
           <div className="agent-approval-explanation" id={explanationId}>

@@ -4840,6 +4840,8 @@ dependencies = [
  "toml 0.8.2",
  "tracing",
  "tracing-subscriber",
+ "tree-sitter",
+ "tree-sitter-bash",
  "unicode-normalization",
  "url",
  "urlencoding",
