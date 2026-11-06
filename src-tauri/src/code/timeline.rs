@@ -293,10 +293,6 @@ struct State {
     /// The first step `step_hidden` is kept for (a run an earlier version
     /// began has none before it): before it, nothing is known.
     hidden_from: Option<u32>,
-    /// The quarantines of `discard-git` the last snapshot gave back to the
-    /// walk (and the `.git` paths it named): what stays of them is the
-    /// agent's, recorded as a background's change, never by hand (Q1c).
-    from_quarantine: BTreeSet<String>,
     /// The empty folders the last snapshot met (`Taken::empty_folders`).
     empty_now: Vec<String>,
     /// The empty folders behind each step, by differences, bounded, from
@@ -516,7 +512,6 @@ impl RunTimeline {
             repo_moved: BTreeMap::new(),
             step_hidden: BTreeMap::new(),
             empty_now: Vec::new(),
-            from_quarantine: BTreeSet::new(),
             empty: EmptyRecord::default(),
             // A run read back with no record of its own: kept from its next
             // step (a record found below says otherwise).
@@ -1140,10 +1135,9 @@ impl RunTimeline {
                     .fresh_pending
                     .values()
                     .any(|why| *why == LeftOutWhy::Complained)
+                    // Recorded late, or what a folder given back to the walk
+                    // holds (Q1c, T3): never the person's hand.
                     || state.caught_up.keys().any(|prefix| is_under(name, prefix))
-                    // What stays of a quarantine (Q1c): the agent's `.git`,
-                    // never the person's hand.
-                    || state.from_quarantine.iter().any(|prefix| is_under(name, prefix))
                 {
                     Between::Background(None)
                 } else {
@@ -1261,12 +1255,6 @@ impl RunTimeline {
             state.snapshot_at = Some(started);
             state.renamed = std::mem::take(&mut taken.renamed);
             state.empty_now = std::mem::take(&mut taken.empty_folders);
-            state.from_quarantine = taken
-                .left_out
-                .iter()
-                .filter(|left| left.why == LeftOutWhy::DiscardStopped && left.path != ".")
-                .map(|left| left.path.clone())
-                .collect();
             // A nested repository of the person's whose `HEAD`, index or
             // refs moved since the last snapshot: each call open now may
             // have run beside the person's checkout or commit.
@@ -1302,8 +1290,10 @@ impl RunTimeline {
         // recorded late: the step that names it is uncertain.
         // A `.git` entry git never records, and a nested repository, hide
         // what is in them as long as they stand: misses that persist (the
-        // steps are partial), fresh when they appear, never caught up when
-        // they go (what was in them was never the timeline's).
+        // steps are partial), fresh when they appear. A nested repository
+        // or a `.git` of the person's is never caught up when it goes (what
+        // was in it was never the timeline's); a folder that leaves
+        // `InsideGit` for the walk is (T3, below).
         let missed: BTreeMap<String, LeftOutWhy> = taken
             .left_out
             .iter()
@@ -1437,12 +1427,28 @@ impl RunTimeline {
                 }
             }
         }
+        // A folder given back to the walk (what stays of a quarantine, a
+        // witness alone, a record set aside: `DiscardStopped` on its path)
+        // holds what was never recorded: the agent's `.git`, or what it put
+        // there. Caught up like a folder that leaves `InsideGit` (below):
+        // a background's change outside a call, uncertain in a call's
+        // step, never the person's hand, and undone with the uncertain
+        // changes (Q1c, T3). Never by a control file of the store alone.
+        for left in &taken.left_out {
+            if left.why == LeftOutWhy::DiscardStopped && left.path != "." {
+                state
+                    .caught_up
+                    .insert(left.path.clone(), (LeftOutWhy::DiscardStopped, 0));
+            }
+        }
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
+            // A folder that leaves `InsideGit` for the walk, whatever let it
+            // go (a record set aside, its witness readable or not): what it
+            // holds is caught up (T3).
             if !state.missed.contains_key(&path)
                 && !matches!(
                     why,
-                    LeftOutWhy::InsideGit
-                        | LeftOutWhy::Nested
+                    LeftOutWhy::Nested
                         | LeftOutWhy::GitMoved
                         | LeftOutWhy::GitMovedNew
                         | LeftOutWhy::GitUnverified
@@ -1974,3 +1980,6 @@ mod witness_tests;
 
 #[cfg(test)]
 mod freeze_tests;
+
+#[cfg(test)]
+mod given_back_tests;

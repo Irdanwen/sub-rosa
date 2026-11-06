@@ -3496,6 +3496,24 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Quarante-deuxième passe (2026-11-06, audit 41)
+
+Règle : un dossier rendu à la marche est reconnu par la marche, jamais par
+un fichier de contrôle du magasin.
+
+- **T3** : dans `snapshot_as` (timeline.rs), un chemin manqué en
+  `InsideGit` au cliché précédent et plus maintenant entre dans
+  `caught_up` (Background hors appel, incertain dans un pas d'appel) ; un
+  chemin `DiscardStopped` (hors `.`) aussi. Le champ `from_quarantine`
+  est retiré.
+- Faux de la marche pour les essais : `FAKE_NOT_UTF8` et
+  `fake_not_utf8` (confined/fake.rs), car aucun volume macOS ne garde un nom
+  non UTF-8 (APFS refuse, HFS+ et FAT réécrivent en `%FF`, mesuré sur des
+  images disque).
+- Essais : `given_back_tests.rs` (T3, geste avec relevé et témoin
+  illisibles, `Complained`).
+- Fichiers upstream touchés : aucun.
+
 ### Quarante-et-unième passe (2026-11-06, audit 40)
 
 Règle : aucun état du magasin ne gèle le rewind de tout le dossier sans

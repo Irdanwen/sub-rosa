@@ -298,6 +298,12 @@ pub use replace::{Aside, Detached, New, Old, Replaced, Settle, Verdict};
 #[cfg(all(test, unix))]
 pub(crate) use replace::{DURING_PRINT, TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
 
+#[cfg(all(test, unix))]
+#[path = "confined/fake.rs"]
+mod fake;
+#[cfg(all(test, unix))]
+pub(crate) use fake::{fake_not_utf8, FAKE_NOT_UTF8};
+
 #[cfg(unix)]
 mod unix {
     use std::ffi::{CStr, CString, OsStr};
@@ -1074,6 +1080,9 @@ mod unix {
                 if seen > cap || std::time::Instant::now() >= deadline {
                     return cut(survey);
                 }
+                // A fake name that is not UTF-8, tests only (`fake.rs`).
+                #[cfg(all(test, unix))]
+                let raw = crate::code::confined::fake_not_utf8(raw);
                 let Ok(leaf) = String::from_utf8(raw.clone()) else {
                     survey.not_utf8 = true;
                     continue;

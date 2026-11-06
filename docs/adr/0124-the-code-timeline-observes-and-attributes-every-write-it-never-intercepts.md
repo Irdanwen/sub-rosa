@@ -3050,3 +3050,34 @@ pages are written back. Written after the print, it can escape the stamp
 checked before the removal (P1). An agent's program that writes this way
 while a rewind takes its file away may lose that write; its earlier
 contents are in the store, and the file's going is seen at the next step.
+
+## Addendum 2026-11-06: a folder given back to the walk is known by the walk, never by a witness
+
+The audit of the addendum "nothing freezes the folder without a gesture to
+lift it" rated it 9/10, with nothing blocking. Two points of polish remained:
+- **T3.** With a record and its witness both unreadable, the gesture
+  `set-aside-discard` left nothing to say where the quarantine was. Its
+  content, the agent's `.git` and anything put there while it was hidden,
+  was then recorded as the person's hand and kept by every rewind. How a
+  folder given back was attributed depended on a control file of the store.
+- **Measures.** The gesture with both files unreadable had no test, and
+  `Complained` from a name that is not UTF-8 was checked by reading only.
+
+- **What a folder that leaves `InsideGit` for the walk holds is caught up
+  (T3).** Whatever let it go (a record set aside, its witness readable or
+  not), the snapshot knows it by its own record of misses: a path missed
+  as `InsideGit` before and no longer now. It is caught up like a folder
+  that could not be read: a background's change outside a call, uncertain
+  in a call's step, never the person's hand, and undone with the uncertain
+  changes. A folder named `DiscardStopped` (a quarantine given back, a
+  witness alone) is caught up the same way, in a call's step too. The
+  previous set of quarantines given back (`from_quarantine`) is gone: one
+  rule, held by the walk's own record. The `.git` of the person's and a
+  nested repository still are never caught up when they go.
+- **Measured.** The gesture with a record and its witness both cut in half:
+  both set aside, no `.given`, the folder no longer named, and a rewind puts
+  back and takes away. `Complained` from a name that is not UTF-8, through a
+  fake of the walk declared as such (`FAKE_NOT_UTF8`, tests only): no volume
+  of macOS keeps such a name (APFS refuses it, HFS+ and FAT rewrite it as
+  `%FF`, measured on disk images). The folder is named, the steps say so,
+  the rewind puts back and takes away, and the file is never touched.
