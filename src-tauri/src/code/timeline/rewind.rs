@@ -326,12 +326,44 @@ impl RunTimeline {
                 self.judge(&name, old, want, &mut seen)
             });
             stop_point();
-            if matches!(settled, Ok(Settle::Done(true) | Settle::Changed)) {
-                writing.written.remove(&name);
-                report.restored.retain(|restored| *restored != name);
-                report.removed.retain(|removed| *removed != name);
-                if !report.changed_since.contains(&name) {
-                    report.changed_since.push(name.clone());
+            // A removal whose entry is no longer the one set aside: kept, the
+            // name never removed. A write's: the name holds what the rewind
+            // wrote (restored); what stood there before, set aside, changed
+            // since and is kept apart, named (S6).
+            let removal = writing.wanted.get(&name).is_some_and(Option::is_none);
+            match settled {
+                Ok(Settle::Done(true)) => {
+                    writing.written.remove(&name);
+                    report.restored.retain(|restored| *restored != name);
+                    report.removed.retain(|removed| *removed != name);
+                    if !report.changed_since.contains(&name) {
+                        report.changed_since.push(name.clone());
+                    }
+                }
+                Ok(Settle::Changed) if removal => {
+                    writing.written.remove(&name);
+                    report.removed.retain(|removed| *removed != name);
+                    if !report.changed_since.contains(&name) {
+                        report.changed_since.push(name.clone());
+                    }
+                }
+                Ok(Settle::Changed) => {
+                    if !report.aside_changed.contains(&name) {
+                        report.aside_changed.push(name.clone());
+                    }
+                }
+                Ok(Settle::Done(false)) => {}
+                // Not settled (the way to it refused, an error): named, never
+                // silent (S5). What was set aside stays where it is.
+                Err(refusal) => {
+                    if removal {
+                        writing.written.remove(&name);
+                        report.removed.retain(|removed| *removed != name);
+                    }
+                    report.not_settled.push(name.clone());
+                    report
+                        .refused_reasons
+                        .insert(name.clone(), format!("not_settled: {refusal}"));
                 }
             }
             if let Some(id) = seen.kept {

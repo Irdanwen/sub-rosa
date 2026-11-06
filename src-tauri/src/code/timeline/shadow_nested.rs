@@ -87,6 +87,7 @@ impl Store {
         // folder named like one is no `.git`. Its parents are checked like
         // any `.git`'s.
         let journaled = self.journaled_quarantine(path);
+        let witnessed = journaled.then(|| self.witnessed_by(path)).flatten();
         if !is_git_entry_path(path) && !journaled {
             return Err(AppError::new(
                 "code_timeline_not_a_git",
@@ -156,6 +157,7 @@ impl Store {
             archive: None,
         };
         self.write_discard(&id, &record)?;
+        self.write_witness(&id, &record)?;
         discard_stop();
         root.move_entry(path, &quarantine, identity).map_err(|_| {
             self.finish_discard(&id);
@@ -244,6 +246,11 @@ impl Store {
         // Over: what stays (changed since it was archived) stays named in
         // the report; the walk records it from now on, never in silence.
         self.finish_discard(&id);
+        // A quarantine taken by its witness: its own record (unreadable)
+        // and witness end with it.
+        if let Some(earlier) = witnessed.filter(|_| whole) {
+            self.finish_discard(&earlier);
+        }
         Ok(Discarded {
             path: path.to_string(),
             archive: pin,
@@ -422,6 +429,51 @@ impl Store {
 
     fn finish_discard(&self, id: &str) {
         let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.json")));
+        let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.witness")));
+    }
+
+    /// The second witness of a quarantine's identity (Q1b), apart from its
+    /// record: one line, its device and inode, then its name. Written with
+    /// the record, before the move; read when the record cannot be.
+    fn write_witness(&self, id: &str, record: &DiscardRecord) -> Result<(), AppError> {
+        use std::io::Write as _;
+        let dir = self.discard_dir();
+        std::fs::create_dir_all(&dir).map_err(failed)?;
+        let path = dir.join(format!("{id}.witness"));
+        let temporary = dir.join(format!("{id}.witness-tmp"));
+        {
+            let mut file = std::fs::File::create(&temporary).map_err(failed)?;
+            write!(
+                file,
+                "{} {}\n{}\n",
+                record.identity.0, record.identity.1, record.quarantine
+            )
+            .map_err(failed)?;
+            file.sync_all().map_err(failed)?;
+        }
+        std::fs::rename(&temporary, &path).map_err(failed)?;
+        Ok(())
+    }
+
+    /// Each witness that can be read: the quarantine's identity and name,
+    /// and the id it shares with its record.
+    fn witnesses(&self) -> Vec<((u64, u64), String, String)> {
+        let Ok(entries) = std::fs::read_dir(self.discard_dir()) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "witness"))
+            .filter_map(|path| {
+                let id = path.file_stem()?.to_str()?.to_string();
+                let text = std::fs::read_to_string(&path).ok()?;
+                let (first, rest) = text.split_once('\n')?;
+                let (dev, ino) = first.split_once(' ')?;
+                let name = rest.strip_suffix('\n')?;
+                Some(((dev.parse().ok()?, ino.parse().ok()?), name.to_string(), id))
+            })
+            .collect()
     }
 
     /// The records left, and the ids of those that cannot be read.
@@ -477,9 +529,25 @@ impl Store {
         else {
             return false;
         };
+        // By its record, or by its second witness when the record cannot
+        // be read (Q1b): the identity either holds, never the name's shape.
         self.discards()
             .iter()
             .any(|(_, record)| record.quarantine == path && record.identity == identity)
+            || self
+                .witnesses()
+                .iter()
+                .any(|(witnessed, name, _)| name == path && *witnessed == identity)
+    }
+
+    /// The id of the witness that names the quarantine at `path` now (its
+    /// record and witness end with the gesture that removes it).
+    fn witnessed_by(&self, path: &str) -> Option<String> {
+        let identity = ReadRoot::open(&self.folder).ok()?.identity(path)?;
+        self.witnesses()
+            .into_iter()
+            .find(|(witnessed, name, _)| name == path && *witnessed == identity)
+            .map(|(_, _, id)| id)
     }
 
     /// The quarantine names of the `discard-git` still journaled: the walk

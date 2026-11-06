@@ -95,6 +95,16 @@ pub struct RewindReport {
     /// took no folder away, empty or not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub empty_folders_unknown: bool,
+    /// Written as the step had it, but what stood there before, set aside,
+    /// is no longer the entry set aside (another one, or changed): kept
+    /// where it is, under its temporary name (S6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aside_changed: Vec<String>,
+    /// Set aside, then not settled (the way to it refused, or an error):
+    /// what was set aside stays under its temporary name; the reason is in
+    /// `refused_reasons` (S5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_settled: Vec<String>,
     /// The person's nested repositories whose working files the rewind
     /// wrote away from what their index (their commit) holds: each now
     /// differs from its commit, and the note says so.

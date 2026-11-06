@@ -62,6 +62,65 @@ impl Old {
     }
 }
 
+/// What an entry set aside held, by its print, never its bytes (M): what
+/// a settle compares the entry with, read again in a stream. Its bytes are
+/// in the store already (the rewind's fresh snapshot, or its judge).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Print {
+    /// A file or a link: its blob id (as git names it) and its kind.
+    Blob {
+        sha: String,
+        executable: bool,
+        link: bool,
+    },
+    /// Anything with no bytes to print (nothing, a folder, a fifo, past
+    /// what is read): itself.
+    Whole(Old),
+}
+
+impl Print {
+    #[must_use]
+    pub fn of(old: &Old) -> Self {
+        let blob = |bytes: &[u8]| {
+            let mut hasher = sha1_smol::Sha1::new();
+            hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
+            hasher.update(bytes);
+            hasher.digest().to_string()
+        };
+        match old {
+            Old::File(bytes) => Self::Blob {
+                sha: blob(bytes),
+                executable: false,
+                link: false,
+            },
+            Old::Executable(bytes) => Self::Blob {
+                sha: blob(bytes),
+                executable: true,
+                link: false,
+            },
+            Old::Link(target) => Self::Blob {
+                sha: blob(target),
+                executable: false,
+                link: true,
+            },
+            other => Self::Whole(other.clone()),
+        }
+    }
+
+    /// Whether what it prints may be removed once judged.
+    #[must_use]
+    pub fn can_go(&self) -> bool {
+        match self {
+            Self::Blob { .. } => true,
+            Self::Whole(old) => old.can_go(),
+        }
+    }
+
+    fn is_missing(&self) -> bool {
+        matches!(self, Self::Whole(Old::Missing))
+    }
+}
+
 /// What the caller decides about what stood at a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -82,7 +141,7 @@ mod unix_replace {
     };
     use super::super::Mode;
     use super::super::{temporary_name, Kind, Refusal};
-    use super::{New, Old, Replaced, Verdict};
+    use super::{New, Old, Print, Replaced, Verdict};
 
     /// Exchanges two names of one folder in one step.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -233,6 +292,67 @@ mod unix_replace {
             return Err(last_error());
         }
         unlink_at(dir, a, false)
+    }
+
+    /// The print of what is at `name` in `dir`: a file read in a stream,
+    /// never held whole (M); never followed, never waited on.
+    fn print_entry(dir: &OwnedFd, name: &CStr, max: u64) -> Print {
+        match kind_at(dir, name) {
+            Ok(Kind::File) => {}
+            _ => return Print::of(&read_entry(dir, name, max)),
+        }
+        // SAFETY: openat for reading on a descriptor we own, never through
+        // a link, never blocking on a fifo.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            return Print::Whole(Old::Other);
+        }
+        // SAFETY: fd is a fresh descriptor nobody else owns.
+        let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let Ok(meta) = file.metadata() else {
+            return Print::Whole(Old::Other);
+        };
+        if meta.len() > max {
+            return Print::Whole(Old::TooLarge);
+        }
+        let executable = {
+            use std::os::unix::fs::PermissionsExt as _;
+            meta.permissions().mode() & 0o111 != 0
+        };
+        // The bytes read, in a stream, under the length `lstat` gave: a
+        // file that changed length meanwhile prints differently, and is
+        // read whole then (it differs).
+        let mut hasher = sha1_smol::Sha1::new();
+        hasher.update(format!("blob {}\0", meta.len()).as_bytes());
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut read_total = 0u64;
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    read_total += read as u64;
+                    if read_total > max {
+                        return Print::Whole(Old::TooLarge);
+                    }
+                    hasher.update(&buffer[..read]);
+                }
+                Err(_) => return Print::Whole(Old::Other),
+            }
+        }
+        if read_total != meta.len() {
+            return Print::Whole(Old::Other);
+        }
+        Print::Blob {
+            sha: hasher.digest().to_string(),
+            executable,
+            link: false,
+        }
     }
 
     /// What is at `name` in `dir`, read whole (up to `max` bytes), never
@@ -553,8 +673,8 @@ mod unix_replace {
                 parent,
                 side: side.clone(),
                 last: last.clone(),
-                held,
-                ours: ours.clone(),
+                held: Print::of(&held),
+                ours: Print::of(&ours),
                 removal: removing,
                 chain,
                 climb: usize::MAX,
@@ -693,8 +813,8 @@ mod unix_replace {
         parent: OwnedFd,
         side: std::ffi::CString,
         last: std::ffi::CString,
-        held: Old,
-        ours: Old,
+        held: Print,
+        ours: Print,
         removal: bool,
         /// The folders on the way (a removal empties them).
         chain: Vec<(OwnedFd, std::ffi::CString)>,
@@ -710,8 +830,8 @@ mod unix_replace {
         name: String,
         identity: Option<(u64, u64)>,
         side: std::ffi::CString,
-        held: Old,
-        ours: Old,
+        held: Print,
+        ours: Print,
         removal: bool,
         climbs: bool,
         climb: usize,
@@ -807,9 +927,9 @@ mod unix_replace {
         ) -> Result<bool, Refusal> {
             let mut put_back = false;
             for _ in 0..4 {
-                let now = read_entry(&self.parent, &self.side, max);
+                let now = print_entry(&self.parent, &self.side, max);
                 if now == self.held {
-                    if now.can_go() && now != Old::Missing {
+                    if now.can_go() && !now.is_missing() {
                         unlink_at(&self.parent, &self.side, false)?;
                     }
                     if self.removal && !put_back {
@@ -823,8 +943,11 @@ mod unix_replace {
                     }
                     return Ok(put_back);
                 }
-                let _ = judge(&now);
-                if !now.can_go() {
+                // Changed since it was set aside: read whole now, once, so the
+                // judge keeps it.
+                let whole = read_entry(&self.parent, &self.side, max);
+                let _ = judge(&whole);
+                if !whole.can_go() {
                     return Ok(put_back);
                 }
                 put_back = true;
@@ -836,9 +959,9 @@ mod unix_replace {
                     }
                     Err(error) => return Err(error.into()),
                 }
-                let displaced = read_entry(&self.parent, &self.side, max);
+                let displaced = print_entry(&self.parent, &self.side, max);
                 if displaced != self.ours && displaced != self.held {
-                    let _ = judge(&displaced);
+                    let _ = judge(&read_entry(&self.parent, &self.side, max));
                 }
                 self.held = displaced;
             }
@@ -878,7 +1001,7 @@ mod portable_replace {
 
     use super::super::portable::{kind_of, Root};
     use super::super::{Kind, Refusal};
-    use super::{New, Old, Replaced, Verdict};
+    use super::{New, Old, Print, Replaced, Verdict};
 
     /// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`: a move that never
     /// replaces what stands at `to` (Windows; elsewhere a plain rename after
@@ -948,7 +1071,7 @@ mod portable_replace {
     pub struct Aside {
         quarantine: PathBuf,
         name: PathBuf,
-        held: Old,
+        held: Print,
     }
 
     /// Without descriptors, an aside holds none: detached as it is.
@@ -998,7 +1121,7 @@ mod portable_replace {
             mut judge: impl FnMut(&Old) -> Verdict,
         ) -> Result<bool, Refusal> {
             let now = read_entry(&self.quarantine, max);
-            if now == self.held {
+            if Print::of(&now) == self.held {
                 if now.can_go() && now != Old::Missing {
                     std::fs::remove_file(&self.quarantine)?;
                 }
@@ -1072,7 +1195,7 @@ mod portable_replace {
             let aside = |held: Old| Aside {
                 quarantine: quarantine.clone(),
                 name: path.clone(),
-                held,
+                held: Print::of(&held),
             };
             // What stands there, moved aside whole first.
             let old = match move_new(&path, &quarantine) {

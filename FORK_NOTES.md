@@ -3496,6 +3496,24 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-neuvième passe (2026-11-06, audit 38)
+
+Règle : une mise de côté garde une empreinte, jamais ses octets, et tout
+règlement est dit.
+
+- **M** : `replace::Print` (empreinte de blob, ou l'entrée elle-même sans
+  octets) ; `Aside` et `Detached` gardent `held` et `ours` en `Print`.
+  `print_entry` relit en flux ; `read_entry` seulement pour une entrée
+  changée. Pic d'un rewind de 600 Mio : 40 Mio (643 Mio avant).
+- **S5, S6** : `settle_all` (rewind.rs) distingue retrait et écriture ;
+  rapport `not_settled`, `aside_changed` (report.rs).
+- **Q1b** : `discards/<id>.witness` (`write_witness`, `witnesses`,
+  `witnessed_by`) ; `journaled_quarantine` accepte aussi le témoin.
+- Essais : `print_tests.rs` (identité changée, lien physique, parent
+  remplacé par un lien, écriture changée, témoin, pic mémoire dans un
+  processus à part).
+- Fichiers upstream touchés : aucun.
+
 ### Trente-huitième passe (2026-11-06, audit 37)
 
 Règle : toute entrée mise de côté est relue avant qu'aucune ne parte.

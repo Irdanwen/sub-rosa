@@ -2924,3 +2924,42 @@ end:
   files of the folder), and the person removes it themselves.
 - **The bound holds for every loop.** Tested with 300 files the agent
   turned into folders, rewound in a process limited to 256 descriptors.
+
+## Addendum 2026-11-06: a print instead of the bytes, and every settling said
+
+The audit of the addendum "every entry set aside is read again before any
+goes" rated it 9/10. P1 held, L, RQ and the blocked writes held both ways.
+It found:
+- **M.** Keeping every entry set aside until the settling kept its bytes
+  too: a rewind that took away 600 MiB peaked at 643 MiB (167 MiB before).
+- **S5, S6.** A settling refused (a parent replaced by a link) was silent.
+  A write whose entry set aside changed dropped its name from `restored`,
+  though the name held what the step had.
+- **Q1b without a gesture.** With a record that cannot be read, a file the
+  agent put in the quarantine was out of every gesture.
+
+- **What is set aside is kept by its print (M).** An entry set aside keeps
+  its print (its blob id, as git names it, and its kind), never its bytes
+  (`replace::Print`): its bytes are in the store already (the rewind's
+  fresh snapshot, or the judge that kept them). The settling reads the
+  entry again in a stream, prints it and compares. Only an entry that
+  changed is read whole, once, for the judge to keep it. The same rewind
+  now peaks at 40 MiB; a test runs it in a process of its own, under a
+  ceiling of 250 MiB.
+- **Every settling is said (S5, S6).**
+  - One that cannot be done (the way to the entry refused, an error) is
+    named (`notSettled`, with its reason in `refusedReasons`). What was
+    set aside stays where it is.
+  - For a removal, an entry that is no longer the one set aside is kept
+    and the name is `changedSince`. For a write, the name stays in
+    `restored` (it holds what the step had), and what stood there before,
+    set aside and changed since, is named apart (`asideChanged`).
+  - Tested: another entry in place of the one set aside, a hard link to it
+    (the same inode, its bytes kept under the other name), and a parent
+    replaced by a link.
+- **A quarantine has a second witness (Q1b).** With its record, the gesture
+  writes a second file in the store (`discards/<id>.witness`): the
+  quarantine's identity and name. When the record cannot be read,
+  `discard-git` knows the quarantine by the identity its witness holds,
+  never by the shape of its name, and the record and witness end with the
+  gesture.

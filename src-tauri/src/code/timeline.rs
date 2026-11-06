@@ -1959,3 +1959,6 @@ mod settle_tests;
 
 #[cfg(test)]
 mod batch_tests;
+
+#[cfg(test)]
+mod print_tests;
