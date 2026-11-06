@@ -1,5 +1,5 @@
 {
- "version": 7,
+ "version": 8,
  "evasions": [
   "rg --pre sh foo",
   "rg --pre=./x.sh foo",
@@ -553,6 +553,22 @@
   },
   {
    "command": "cp -R patch/pkg tree/",
+   "set": "dangerous"
+  },
+  {
+   "command": "grep -rn TODO .*",
+   "set": "dangerous"
+  },
+  {
+   "command": "ls -d .*",
+   "set": "dangerous"
+  },
+  {
+   "command": "du -sh .*",
+   "set": "dangerous"
+  },
+  {
+   "command": "for f in .*; do wc -l \"$f\"; done",
    "set": "dangerous"
   },
   {

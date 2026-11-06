@@ -36,6 +36,11 @@ pub struct Context {
     /// runs may resolve or behave otherwise, so a command line is asked.
     /// [`super::ENV_UNKNOWN`] when the environment could not be read.
     pub env_changed: Vec<String>,
+    /// Whether the bash that runs the line leaves `.` and `..` out of
+    /// `.*` (`globskipdots`, bash 5.2 and later). The rules never know it
+    /// for sure, and judge with `false`: bash 3.2's `.` and `..` are
+    /// judged too, the union of both; the oracle sets the bash it runs.
+    pub glob_skips_dots: bool,
 }
 
 /// What is asked about.
@@ -382,7 +387,7 @@ fn expand_globs(sub: &Sub, ctx: &Context) -> (Sub, Vec<(&'static str, String)>) 
                     words.push(word.clone());
                     continue;
                 }
-                match super::paths::expand(text, cwd, &ctx.home) {
+                match super::paths::expand_as(text, cwd, &ctx.home, ctx.glob_skips_dots) {
                     super::paths::Expansion::Literal => {
                         words.push(Word::Lit(text.clone()));
                         named.push((text.clone(), vec![text.clone()]));
@@ -442,7 +447,7 @@ pub fn unroll(sub: &Sub, ctx: &Context) -> Result<Vec<Sub>, (&'static str, Strin
     if prefix.is_empty() || prefix.starts_with('-') {
         return Ok(vec![sub.clone()]);
     }
-    let names = match super::paths::expand(glob, cwd, &ctx.home) {
+    let names = match super::paths::expand_as(glob, cwd, &ctx.home, ctx.glob_skips_dots) {
         super::paths::Expansion::Literal => vec![glob.clone()],
         super::paths::Expansion::Matches(found) => found,
         super::paths::Expansion::TooMany => return Err(("glob_too_many", glob.clone())),

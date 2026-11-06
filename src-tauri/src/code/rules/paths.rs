@@ -354,6 +354,16 @@ fn wildcard(segment: &str) -> bool {
 /// never matched; with no match, the word stays as written.
 #[must_use]
 pub fn expand(pattern: &str, cwd: &Path, home: &Path) -> Expansion {
+    expand_as(pattern, cwd, home, false)
+}
+
+/// [`expand`] as one bash does: `skips_dots` as bash 5.2 and later
+/// (`globskipdots`: `.*` never gives `.` nor `..`); otherwise as bash 3.2,
+/// the runtime's on macOS, whose `.*` gives `.` and `..` too. The rules
+/// judge the second, the larger: the union of both (ADR-0126, eighth
+/// addendum).
+#[must_use]
+pub fn expand_as(pattern: &str, cwd: &Path, home: &Path, skips_dots: bool) -> Expansion {
     if pattern.contains('[') {
         return Expansion::Unsupported;
     }
@@ -397,6 +407,15 @@ pub fn expand(pattern: &str, cwd: &Path, home: &Path) -> Expansion {
                     .filter(|name| name != "." && name != "..")
                     .filter(|name| super::glob::segment_matches(&segment, name))
                     .collect();
+                // `.` and `..`, which no listing holds: a segment written
+                // with its leading dot matches them under bash 3.2.
+                if !skips_dots && segment.starts_with('.') {
+                    for dots in [".", ".."] {
+                        if super::glob::segment_matches(&segment, dots) {
+                            names.push(dots.to_string());
+                        }
+                    }
+                }
                 names.sort();
                 for name in names {
                     next.push((

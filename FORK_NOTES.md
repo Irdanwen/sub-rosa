@@ -4025,6 +4025,16 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   sous bash 3.2 et bash 5.3 (`SUBROSA_ORACLE_BASH`, bash 5 installé par
   Homebrew). C2.5 reste le risque principal, écrit dans l'ADR et la
   matrice.
+- **Passe 8 (sixième audit 6/10 retenu, 2026-11-05, huitième addendum)** :
+  `.*` donne aussi `.` et `..` comme sous bash 3.2 (le bash du runtime sur
+  macOS) ; les règles jugent l'union des deux bash (`Context::glob_skips_dots`
+  à `false`), l'oracle attend les mots du bash qu'il lance (mesuré par
+  `shopt -q globskipdots`). Le générateur (v5) porte une famille par écart
+  connu entre bash 3.2 et 5, les boucles voient leur issue changer jusqu'au
+  cinquième appel. Oracle rapide (environ 300 lignes, tous les bash de la
+  machine, moins d’une minute) dans chaque `cargo test` ; oracle complet en
+  `#[ignore]`, lancé à la main (commandes dans l'ADR) et chaque semaine sous
+  Linux (`code-rules-oracle.yml`, bubblewrap, refus non observés là-bas).
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

@@ -856,3 +856,76 @@ included, and possibly out of the jail. The rules cannot see what a
 program does with its own code; only the jail can refuse it. Lot C2.5
 ("`.git` read-only in Sandboxed") closes this; until it ships, the jail
 does not protect `.git`. This lot does not treat it.
+
+## Addendum 2026-11-05: `.*` as the runtime's bash reads it, and an oracle in two sizes
+
+The sixth audit (8.5/10 raw, 6/10 kept) found the P3 gate down again on
+one high finding, L1: under bash 3.2, the bash the runtime starts on
+macOS (the first `bash` on the `PATH`, `/bin/bash`), `.*` gives `.` and
+`..`; bash 5.2 and later leave them out (`globskipdots`, on by
+default). The engine expanded globs as bash 5 does, so `grep -rn TODO .*`
+read the folder above the project, `~` itself for a project at the top
+of the home folder, without a question.
+
+**The union of both bashes.** A glob segment written with its leading dot
+now gives `.` and `..` too, as bash 3.2 does; they are then judged as any
+path (`..` at the project's root is out of it, an `external_directory`
+question). The rules never know for sure which bash runs a line (the
+runtime takes the first on the `PATH`, Git Bash ships bash 5, a person
+may have installed one), so they judge the larger set: what either would
+give. The oracle, which knows the bash it runs (it asks it: `shopt -q
+globskipdots`), expects exactly that bash's words.
+
+**The oracle's generator** gains a family for each known difference
+between bash 3.2 and bash 5, in every generated set: `.*`, `x/.*`,
+`.?*`, `..*`, `* .*`, `globskipdots` set and unset, `patsub_replacement`
+(`${x/a/&}`), `nocasematch`, `nocaseglob`. Run under both bashes.
+
+**Loops past three calls.** Besides every sequence over the first three
+calls, a looping program sees its issue change at the fourth and at the
+fifth call (`0001`, `00001`, and the other way).
+
+The generator now lives in `rules/oracle_lines.rs`, the runs and their
+checks in `rules/oracle_tests.rs`.
+
+**Two sizes of oracle.**
+- The fast oracle runs on every `cargo test`: a fixed sample of about 300
+  lines (the bash-version family, the audits' lines, every thirteenth line
+  of the fixed seed) under every bash on the machine at once, the real
+  bash under the real confinement, in under a minute. A test injects a
+  divergence (the last word of every judged run dropped) and requires the
+  sample to report it.
+- The full oracle is ignored by default and run by hand: `SUBROSA_ORACLE_BASH=/bin/bash
+  cargo test --features code-cli --lib code::rules::oracle_tests -- --ignored`,
+  again with `SUBROSA_ORACLE_BASH=/opt/homebrew/bin/bash`, and with
+  `SUBROSA_ORACLE_SEED=20261102` for the second seed. A weekly lane
+  (`code-rules-oracle.yml`, and on demand) runs it on Linux.
+
+**On Linux** there is no `sandbox-exec` and no unified log. The lines run
+under bubblewrap (`bwrap`): the whole system read-only but the disposable
+root, no network, their own processes; a generated line never runs
+without it (the oracle skips on a machine that has neither confinement).
+Refusals are not observed there: what the Linux lane checks is what bash
+executed against what the engine judged, and the disposable root's disk
+(out of the project, under `.git`) before and after every run. An
+execution out of the shims that writes nothing is seen only on macOS. The
+lane is on Linux only because the repository is private and macOS
+minutes cost ten times as much; bash 3.2 is covered by the fast oracle on
+every local `cargo test` and by the commands above. The lane has not run
+yet: its first dispatch will tell whether the crate builds there within
+its thirty minutes.
+
+**Figures.** Gate: 300 commands and 157 of bash semantics (L1's four
+lines added), 0 false allow, 5 needless asks (2.6 %) under the jail; 84
+evasions, 0 allowed. Fast oracle: 303 lines, 127 allowed under bash 3.2
+and 129 under bash 5.3 (the two read `.*` apart), 0 divergence, 0 refusal,
+38 s with both bashes at once alone and 55 s inside the whole `cargo
+test`.
+Full oracle, 3,256 lines a run (generator v5), under bash 3.2 and bash
+5.3 on the fixed seed and on `20261102`: 1,621, 1,623, 1,582 and 1,584
+lines allowed, about 30,000 executions each, 0 divergence, 0 refusal, 0
+write out of the project or under `.git`, 173 s to 265 s a run. Each of
+the pass's five guards (`.` and `..` in the expansion, the union of both
+bashes, the generator's family, a loop's fifth call, the fast sample
+catching an injected divergence) fails its test on the first run when
+removed from a copy.

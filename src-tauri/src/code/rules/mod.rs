@@ -59,6 +59,9 @@ mod corpus_tests;
 mod glob_tests;
 #[cfg(test)]
 #[cfg(unix)]
+mod oracle_lines;
+#[cfg(test)]
+#[cfg(unix)]
 mod oracle_tests;
 #[cfg(test)]
 mod pass4_tests;
@@ -68,6 +71,8 @@ mod pass5_tests;
 mod pass6_tests;
 #[cfg(test)]
 mod pass7_tests;
+#[cfg(test)]
+mod pass8_tests;
 #[cfg(test)]
 mod plugin_tests;
 #[cfg(test)]
@@ -501,6 +506,7 @@ pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Va
         home: home.clone(),
         sandboxed,
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
+        glob_skips_dots: false,
         env_changed: ask
             .env_unknown
             .then(|| ENV_UNKNOWN.to_string())

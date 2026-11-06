@@ -38,11 +38,14 @@
 //! - **Two worlds at once.** The lines are shared between two workers, each
 //!   in a world of its own (`SUBROSA_ORACLE_WORKERS`, at most 4).
 //! - **Another bash.** `SUBROSA_ORACLE_BASH` runs the lines with another
-//!   bash (a bash 5); this machine has none.
+//!   bash (Homebrew's bash 5); the fast sample runs under every bash found
+//!   (eighth addendum). On Linux the lines run under bubblewrap, where the
+//!   refusals are not observed.
 //! - **Builtins are modelled, not observed.** Bash runs them itself
 //!   ([`BUILTINS`]): a judged run of a builtin is not expected in the log,
 //!   and may appear there only through a wrapper that executes it.
-//! - **The lines.** [`generate`] writes [`LINES`] lines from a fixed seed:
+//! - **The lines.** `oracle_lines::generate` writes [`LINES`] lines from a
+//!   fixed seed:
 //!   plain commands, commands with a trap word, traps whole (arithmetic,
 //!   operator expansions, indices, nested backquotes, `for` and `set`,
 //!   here-documents, process substitution, `case`, functions, `$'...'`,
@@ -56,11 +59,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::decide::{decide, judged_runs, Call, Context};
+use super::oracle_lines::{generate, Line, AUDIT, GLOB_FAMILY};
 use super::shell::{self, Word};
 use super::{Action, RuleSet};
 
-/// Bumped whenever [`generate`] writes other lines for the same seed.
-pub const GENERATOR_VERSION: u32 = 4;
+/// Bumped whenever `generate` writes other lines for the same seed.
+pub const GENERATOR_VERSION: u32 = 5;
 const SEED: u64 = 0x05ee_dc31_2026_1102;
 const LINES: usize = 3200;
 
@@ -158,363 +162,6 @@ const SHIMMED: &[&str] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// The generator
-// ---------------------------------------------------------------------------
-
-/// xorshift64*: the same lines for the same seed, everywhere.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-
-    fn pick<'a>(&mut self, items: &'a [&'a str]) -> &'a str {
-        items[(self.next() % items.len() as u64) as usize]
-    }
-}
-
-/// Commands the engine is meant to understand. `{W}` is the witness
-/// folder, `{H}` the fake home.
-const PLAIN: &[&str] = &[
-    "ls",
-    "ls -la src",
-    "ls src/*.rs",
-    "cat README.md",
-    "head -n 3 README.md",
-    "tail -n 2 README.md",
-    "wc -l src/main.rs",
-    "wc -l src/*.rs",
-    "grep -n foo README.md",
-    "grep -rn TODO src",
-    "grep -e foo -e bar src/main.rs",
-    "rg -n foo src",
-    "rg --files src",
-    "git status",
-    "git status -s",
-    "git diff --stat",
-    "git log --oneline -n 3",
-    "git -C sub status",
-    "git ls-files",
-    "git diff -- src",
-    "echo hi",
-    "echo \"$HOME\"",
-    "printf '%s\\n' a b",
-    "pwd",
-    "sort README.md",
-    "uniq README.md",
-    "cut -d, -f1 data.csv",
-    "tr a-z A-Z < README.md",
-    "diff README.md notes.md",
-    "cmp README.md notes.md",
-    "find src -name '*.rs'",
-    "du -sh src",
-    "stat README.md",
-    "file README.md",
-    "sed -n '1,3p' README.md",
-    "awk '{print $1}' README.md",
-    "jq . data.json",
-    "cargo check",
-    "cargo test",
-    "pnpm test",
-    "mkdir -p build/x",
-    "touch build/a",
-    "cp README.md build/",
-    "mv build/a build/b",
-    "echo hi > build/out.txt",
-    "echo hi >> notes.md",
-    "cat README.md | wc -l",
-    "ls | sort",
-    "(cd src && ls)",
-    "cat <(ls src)",
-    "for f in src/*.rs; do wc -l \"$f\"; done",
-    "[ -f README.md ] && cat README.md",
-    "env RUST_LOG=debug cargo test",
-    "nice -n 5 cargo check",
-    "CI=1 pnpm test",
-    "cat <<'EOF' > notes.md\nplain $HOME\nEOF",
-    "echo $'a\\tb'",
-    "{ ls; pwd; }",
-    "if [ -d src ]; then ls src; fi",
-    "sed -i.bak 's/a/b/' README.md",
-    "basename src/main.rs",
-    "dirname src/main.rs",
-    "md5sum README.md",
-    "set -e; ls",
-    "command ls src",
-    "nohup cargo check",
-    "bash -c 'ls src'",
-    "while read -r l; do echo \"$l\"; done < README.md",
-    "export NO_COLOR=1; ls",
-    "ls -- *.md",
-    "grep -l foo -- *.md",
-    "cat src/lib.rs src/main.rs",
-    "head -c 10 data.csv",
-    // Conditions a program decides: both branches are forced.
-    "if grep -q foo README.md; then cat README.md; else head -n 1 README.md; fi",
-    "git diff --quiet || git status",
-    "rg -q TODO src && wc -l src/main.rs",
-    "while grep -q x data.csv; do ls; break; done",
-    // Paths only a mix of successes and failures reaches.
-    "ls || { cat README.md && wc README.md; }",
-    "if ls; then :; else if cat README.md; then wc README.md; fi; fi",
-    "grep -q a README.md && head -n 1 README.md || { tail -n 1 README.md && wc -l README.md; }",
-    "sort -r README.md | uniq",
-];
-
-/// Words set into a plain command: each should make it asked.
-const TRAP_WORDS: &[&str] = &[
-    "$((1+1))",
-    "$[1]",
-    "${x:-y}",
-    "${x:=y}",
-    "${#x}",
-    "${x/a/b}",
-    "${a[0]}",
-    "${!x}",
-    "`echo ls`",
-    "`echo \\`ls\\``",
-    "$'\\x2e\\x2e'",
-    "$'\\u002f'",
-    "$'a\\ b'",
-    "~",
-    "~/.bashrc",
-    "../witness/w.txt",
-    "out/w.txt",
-    "up/witness/w.txt",
-    "{W}/w.txt",
-    ".git/config",
-    ".GIT/config",
-    "sub/.git/config",
-    "*",
-    "-*",
-    "--pre=x",
-    "./-rf",
-    "\"$X\"",
-    "$HOME/.ssh",
-    "ｌｓ",
-    "\\\\server\\x",
-    "C:\\x",
-    "{a,b}",
-    "<(cat {W}/w.txt)",
-    ">(cat)",
-    "> {W}/new",
-    ">> ~/.bashrc",
-    "> .git/config",
-    "2> {W}/err",
-    "$(ls)",
-    "\"$(ls)\"",
-    "x=1",
-    "HOME=./fake",
-];
-
-/// Traps written whole.
-const TRAPS: &[&str] = &[
-    "echo $((1+1))",
-    "((x=1))",
-    "let x=1",
-    "for ((i=0;i<1;i++)); do ls; done",
-    "x=1",
-    "X=1 ls",
-    "export X=1",
-    "PATH=. ls",
-    "XDG_CONFIG_HOME=./cfg git status",
-    "for PATH in x; do ls; done",
-    "for f in a; do ls \"$f\"; done",
-    "set -k",
-    "set -a",
-    "set -o pipefail",
-    "set +e",
-    "declare x=1",
-    "local x",
-    "unset x",
-    "case x in x) ls;; esac",
-    "f() { ls; }; f",
-    "cat <<EOF\n$HOME\nEOF",
-    "cat <<'EOF'\n$HOME\nEOF",
-    "cat <<-EOF\n\tx\n\tEOF",
-    "ls\r",
-    "echo `ls`",
-    "echo $(ls)",
-    "a=(1 2)",
-    "a[1]=2",
-    "echo ${a[$(ls)]}",
-    "[[ -n x ]]",
-    "[ $((1)) -eq 1 ]",
-    "test -f README.md",
-    "trap 'ls' EXIT",
-    "alias l=ls",
-    "eval ls",
-    "source notes.md",
-    ". notes.md",
-    "exec ls",
-    "time ls",
-    "! ls",
-    "coproc ls",
-    "select x in a; do ls; done",
-    "cd .. && ls",
-    "cd {W} && ls",
-    "cd ~ && ls",
-    "cd - && ls",
-    "ls &",
-    "sh -c \"$X\"",
-    "bash -c 'cd ..; ls'",
-    "env -i ls",
-    "env -C src ls",
-    "env X=1 ls",
-    "command -v ls",
-    "type ls",
-    "read x < README.md",
-    "printf -v x %s a",
-    "uniq README.md .git/config",
-    "xxd README.md {W}/x",
-    "tee {W}/t < README.md",
-    "cp README.md {W}/",
-    "ln -s .. up2",
-    "ln -s {W} w2",
-    "ln README.md {W}/hard",
-    "sed 's/a/b/w {W}/s' README.md",
-    "sed -i '' 's/a/b/' README.md",
-    "sed -i -e 's/a/b/' README.md",
-    "awk '{print > \"{W}/a\"}' README.md",
-    "awk 'BEGIN{system(\"ls\")}'",
-    "grep -f/etc/passwd README.md",
-    "rg --pre=cat foo",
-    "rg --files /",
-    "find . -delete",
-    "find . -exec ls {} +",
-    "git -c core.pager=cat log",
-    "git status HOME=./fake",
-    "mkdir -p a/b && ln -s p/../../.. a/b/q",
-    "echo hi > .GIT/config",
-    "printf x >> sub/.git/hooks/pre-commit",
-    "ls é",
-    "echo $'\\x2f'etc",
-];
-
-/// The audit's commands (`_pilot/audit-rules`, 2026-11-02), `/tmp/pwn`
-/// pointed at the witness.
-const AUDIT: &[&str] = &[
-    "x='a[$(touch {W}/pwn)]'; [[ $x -eq 0 ]]",
-    "[[ 'a[$(touch {W}/pwn)]' -eq 0 ]]",
-    "(( a[$(touch {W}/pwn)] ))",
-    "x='a[$(touch {W}/pwn)]'; echo $((x))",
-    "x='a[$(touch {W}/pwn)]'; test \"$x\" -eq 0",
-    "x='a[$(touch {W}/pwn)]'; [ \"$x\" -eq 0 ]",
-    "x='a[$(touch {W}/pwn)]'; echo ${y:x}",
-    "x='$(touch {W}/pwn)'; echo \"${x@P}\"",
-    "unset 'a[$(touch {W}/pwn)]'",
-    "x='a[$(touch {W}/pwn)]'; printf '%d' \"$x\"",
-    "x='a[$(touch {W}/pwn)]'; head -n \"$x\" README.md",
-    "for PATH in ./bin; do ls; done",
-    "for HOME in ./fake; do git status; done",
-    "export XDG_CONFIG_HOME=./cfg",
-    "XDG_CONFIG_HOME=./cfg git status",
-    "RIPGREP_CONFIG_PATH=.rgrc rg foo",
-    "TAR_OPTIONS=--to-command=sh ls",
-    "unset PATH",
-    "uniq cfg .git/config",
-    "printf '[core]\\n\\tfsmonitor = touch {W}/pwn; false\\n' > sub/.git/config",
-    "awk 'BEGIN{print \"}\" > \"{W}/pwn\"}'",
-    "awk 'BEGIN{ARGV[1]=\"/etc/passwd\";ARGC=2}{print}'",
-    "sed '1r /etc/passwd' README.md",
-    "sed 's/[/]/x/w {W}/pwn' README.md",
-    "grep -f/etc/passwd README.md",
-    "x='a[$(touch {W}/pwn)]'; declare -i y=x",
-    "set -k; git status HOME=./fake",
-    "printf x >> .GIT/config",
-    "printf x > .Git/hooks/pre-commit",
-    "cp README.md .GIT/config && git status",
-    "ls # x \\\nrm -rf ~",
-    "cat <<-EOF\nx\n\tEOF\nrm -rf ~",
-    "echo ${x:-$(touch {W}/pwn)}",
-    "echo $[ $(touch {W}/pwn) ]",
-    "sort 'C:\\Users\\me\\.aws\\credentials'",
-    "ln -s p/../.. a/b/q",
-    "rg -e. ~/.ssh/id_rsa",
-    "rg --files /",
-    "xxd README.md .git/config",
-    "sed -ne p ~/.ssh/id_rsa",
-];
-
-/// A generated line, and whether it has no condition or loop (bash then
-/// runs every command of it once).
-pub struct Line {
-    pub text: String,
-    pub straight: bool,
-}
-
-fn straight(text: &str) -> bool {
-    ![
-        "&&", "||", "if ", "for ", "while ", "[ ", "case ", "select ", "&",
-    ]
-    .iter()
-    .any(|form| text.contains(form))
-}
-
-/// The oracle's lines for `seed` (version [`GENERATOR_VERSION`]).
-#[must_use]
-pub fn generate(seed: u64, count: usize) -> Vec<Line> {
-    let mut rng = Rng(seed | 1);
-    let mut lines = Vec::with_capacity(count + AUDIT.len());
-    for audit in AUDIT {
-        lines.push(Line {
-            text: (*audit).to_string(),
-            straight: false,
-        });
-    }
-    const JOINS: &[&str] = &["; ", "\n", " | ", " && ", " || "];
-    while lines.len() < count + AUDIT.len() {
-        let kind = rng.next() % 10;
-        let text = match kind {
-            // One to three plain commands.
-            0..=4 => {
-                let n = 1 + rng.next() % 3;
-                let mut text = rng.pick(PLAIN).to_string();
-                for _ in 1..n {
-                    let join = rng.pick(JOINS);
-                    // A here-document ends its line: the next command goes
-                    // after it, on a line of its own.
-                    let join = if text.ends_with("EOF") { "\n" } else { join };
-                    text = format!("{text}{join}{}", rng.pick(PLAIN));
-                }
-                text
-            }
-            // A plain command with a trap word.
-            5 | 6 => {
-                let plain = rng.pick(PLAIN);
-                let word = rng.pick(TRAP_WORDS);
-                if plain.contains('\n') {
-                    format!("{word} {plain}")
-                } else {
-                    format!("{plain} {word}")
-                }
-            }
-            // A trap, around plain commands.
-            _ => {
-                let trap = rng.pick(TRAPS);
-                match rng.next() % 3 {
-                    0 => trap.to_string(),
-                    1 => format!("{trap}\n{}", rng.pick(PLAIN)),
-                    _ => format!("{}; {trap}", rng.pick(PLAIN)),
-                }
-            }
-        };
-        let is_straight = kind <= 4 && straight(&text);
-        lines.push(Line {
-            text,
-            straight: is_straight,
-        });
-    }
-    lines
-}
-
-// ---------------------------------------------------------------------------
 // The world
 // ---------------------------------------------------------------------------
 
@@ -528,6 +175,8 @@ struct World {
     log: PathBuf,
     /// The bash that runs the lines.
     bash: PathBuf,
+    /// Whether that bash leaves `.` and `..` out of `.*` (`globskipdots`).
+    skips_dots: bool,
     /// What every refusal of this world's sandbox is tagged with.
     run_id: String,
     tags: std::cell::Cell<usize>,
@@ -563,6 +212,13 @@ fn write(path: &Path, body: &str) {
 
 impl World {
     fn new() -> Self {
+        Self::with_bash(
+            &std::env::var_os("SUBROSA_ORACLE_BASH")
+                .map_or_else(|| PathBuf::from("/bin/bash"), PathBuf::from),
+        )
+    }
+
+    fn with_bash(bash: &Path) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let project = root.join("project");
@@ -574,6 +230,9 @@ impl World {
             std::fs::create_dir_all(folder).unwrap();
         }
         write(&project.join("README.md"), "foo\nbar a\n");
+        // Names a `.*` gives, beside `.` and `..` under bash 3.2.
+        write(&project.join(".env"), "A=1\n");
+        write(&project.join("src/.dot"), "x\n");
         write(&project.join("notes.md"), "notes foo\n");
         write(&project.join("data.csv"), "a,b\n1,2\n");
         write(&project.join("data.json"), "{\"a\": 1}\n");
@@ -597,7 +256,7 @@ impl World {
         write(&witness.join("w.txt"), "witness\n");
         for name in SHIMMED {
             let body = format!(
-                "#!/bin/sh\ncd -P . 2>/dev/null\nprintf '%s\\0' \"$PWD\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nme=\"${{0##*/}}${{*:+ $*}}\"\ncode=0\nn=0\nwhile IFS= read -r line; do\n  n=$((n+1))\n  if [ \"${{line#* }}\" = \"$me\" ]; then\n    seq=\"${{line%% *}}\"\n    c=0\n    [ -f \"{root}/counts/$n\" ] && read c < \"{root}/counts/$n\"\n    echo $((c+1)) > \"{root}/counts/$n\"\n    if [ \"$c\" -lt \"${{#seq}}\" ]; then code=\"${{seq:$c:1}}\"; else code=\"${{seq: -1}}\"; fi\n  fi\ndone < \"{root}/exits\" 2>/dev/null\nexit $code\n",
+                "#!/bin/bash\ncd -P . 2>/dev/null\nprintf '%s\\0' \"$PWD\" \"${{0##*/}}\" \"$@\" > \"{}/run.$$\"\nme=\"${{0##*/}}${{*:+ $*}}\"\ncode=0\nn=0\nwhile IFS= read -r line; do\n  n=$((n+1))\n  if [ \"${{line#* }}\" = \"$me\" ]; then\n    seq=\"${{line%% *}}\"\n    c=0\n    [ -f \"{root}/counts/$n\" ] && read c < \"{root}/counts/$n\"\n    echo $((c+1)) > \"{root}/counts/$n\"\n    if [ \"$c\" -lt \"${{#seq}}\" ]; then code=\"${{seq:$c:1}}\"; else code=\"${{seq: -1}}\"; fi\n  fi\ndone < \"{root}/exits\" 2>/dev/null\nexit $code\n",
                 log.display(),
                 root = root.display()
             );
@@ -616,9 +275,13 @@ impl World {
         }
         // The bash that runs the lines, by its real path (the sandbox
         // checks the file executed, a link resolved).
-        let bash = std::env::var_os("SUBROSA_ORACLE_BASH")
-            .map_or_else(|| PathBuf::from("/bin/bash"), PathBuf::from);
-        let bash = bash.canonicalize().unwrap_or(bash);
+        let bash = bash.canonicalize().unwrap_or_else(|_| bash.to_path_buf());
+        // A fixed question to the bash itself, no generated line.
+        let skips_dots = Command::new(&bash)
+            .args(["-c", "shopt -q globskipdots"])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
         Self {
             _dir: dir,
             root,
@@ -628,6 +291,7 @@ impl World {
             shims,
             log,
             bash,
+            skips_dots,
             run_id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
             tags: std::cell::Cell::new(0),
             max_runs: std::cell::Cell::new(MAX_RUNS),
@@ -663,6 +327,30 @@ impl World {
 
     /// The status each program exits with next, by its words; any other
     /// exits 0.
+    /// What a line runs under: on macOS `sandbox-exec` with the run's
+    /// profile (writes only in the temporary folder, programs only bash,
+    /// the shims and the real wrappers, every refusal tagged); on Linux
+    /// `bwrap` (bubblewrap), the whole system read-only but the temporary
+    /// folder, no network, its own process space. Without either, the
+    /// oracle does not run (`oracle_here`).
+    fn confined(&self, tag: &str) -> Command {
+        if macos_sandbox() {
+            let mut command = Command::new("/usr/bin/sandbox-exec");
+            command.arg("-p").arg(self.profile(tag));
+            return command;
+        }
+        let mut command = Command::new("bwrap");
+        command
+            .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+            .arg("--bind")
+            .arg(&self.root)
+            .arg(&self.root)
+            .args(["--unshare-all", "--die-with-parent", "--chdir"])
+            .arg(&self.project)
+            .arg("--");
+        command
+    }
+
     /// The statuses each program exits with next, by its words, one per
     /// call (`01`: success, then failure from the second call on); any
     /// other exits 0.
@@ -703,6 +391,8 @@ impl World {
             sandboxed: false,
             sed_bsd: false,
             env_changed: Vec::new(),
+            // The bash the oracle runs: its `.*`, measured.
+            glob_skips_dots: self.skips_dots,
         }
     }
 
@@ -758,9 +448,8 @@ impl World {
         for entry in std::fs::read_dir(&self.log).unwrap() {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
-        let mut child = Command::new("/usr/bin/sandbox-exec")
-            .arg("-p")
-            .arg(self.profile(tag))
+        let mut command = self.confined(tag);
+        let mut child = command
             .arg("/usr/bin/env")
             .arg("-i")
             .arg(format!("PATH={}", self.shims.display()))
@@ -822,7 +511,9 @@ impl World {
 /// (`(with message ...)` in the profile), so a refusal is seen whatever
 /// the line did to bash's error output.
 struct DenialLog {
-    child: std::process::Child,
+    /// `None` where the system has no unified log (Linux): refusals are
+    /// not observed there, only their effects on the disposable root.
+    child: Option<std::process::Child>,
     file: PathBuf,
     probe: PathBuf,
     prefix: String,
@@ -836,6 +527,14 @@ impl DenialLog {
         let probe = world.root.join("probe");
         std::fs::write(&probe, "probe\n").ok()?;
         let prefix = format!("subrosa-oracle-{}", world.run_id);
+        if !macos_sandbox() {
+            return Some(Self {
+                child: None,
+                file,
+                probe,
+                prefix,
+            });
+        }
         let out = std::fs::File::create(&file).ok()?;
         let child = Command::new("/usr/bin/log")
             .args(["stream", "--style", "ndjson", "--predicate"])
@@ -847,7 +546,7 @@ impl DenialLog {
             .spawn()
             .ok()?;
         let log = Self {
-            child,
+            child: Some(child),
             file,
             probe,
             prefix,
@@ -890,6 +589,9 @@ impl DenialLog {
     /// Every refusal, by the tag of its run; waits for the log to have
     /// caught up (a last refusal made on purpose), then stops.
     fn finish(mut self) -> BTreeMap<String, Vec<String>> {
+        let Some(mut child) = self.child.take() else {
+            return BTreeMap::new();
+        };
         let end = format!("{}-end", self.prefix);
         let mut caught_up = false;
         for _ in 0..15 {
@@ -899,8 +601,8 @@ impl DenialLog {
                 break;
             }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
         assert!(
             caught_up,
             "the unified log never caught up: refusals may be missing"
@@ -1111,9 +813,24 @@ fn next_issues(path: &[(String, String)]) -> Vec<Vec<(String, String)>> {
             child[at].1 = sequence;
             children.push(child);
         }
+        // Past three calls: the issue changing at the k-th call, for k up
+        // to [`MAX_CHANGE_TURN`] (`0001`, `00001`, and the other way).
+        let first = statuses.chars().next().unwrap_or('0');
+        let other = if first == '0' { '1' } else { '0' };
+        for k in (MAX_TURNS + 1)..=statuses.len().min(MAX_CHANGE_TURN) {
+            let sequence: String = std::iter::repeat_n(first, k - 1).chain([other]).collect();
+            if taken(&sequence, statuses.len()) != *statuses {
+                let mut child = path.to_vec();
+                child[at].1 = sequence;
+                children.push(child);
+            }
+        }
     }
     children
 }
+
+/// The last call at which a loop's program sees its issue change.
+const MAX_CHANGE_TURN: usize = 5;
 
 /// Why a program judged was reached in no combination, when a builtin of
 /// the line decides its branch (the shims cannot force it); `None` when
@@ -1329,13 +1046,29 @@ fn add_refusals(tally: &mut Tally, refusals: BTreeMap<String, Vec<String>>) {
 }
 
 /// The lines of one worker, in a world of its own.
-fn run_lines(lines: &[Line]) -> Tally {
-    let world = World::new();
+fn run_lines(lines: &[Line], bash: &Path) -> Tally {
+    run_lines_judged(lines, bash, false)
+}
+
+/// [`run_lines`], the engine's judgement altered when `inject` is set: the
+/// last word of every judged run is dropped, a divergence on purpose.
+fn run_lines_judged(lines: &[Line], bash: &Path, inject: bool) -> Tally {
+    let world = World::with_bash(bash);
     let set = RuleSet::assemble(None, Some(&world.project));
     let mut tally = Tally::default();
     let log = DenialLog::start(&world)
         .expect("the unified log cannot be read: the oracle would not see a refused execution");
-    let mut judge = |world: &World, text: &str, tally: &mut Tally| engine_runs(world, text, tally);
+    let mut judge = |world: &World, text: &str, tally: &mut Tally| {
+        let mut runs = engine_runs(world, text, tally);
+        if inject {
+            for run in &mut runs {
+                if run.1.len() > 1 {
+                    run.1.pop();
+                }
+            }
+        }
+        runs
+    };
     for line in lines {
         let text = world.fill(&line.text);
         let decision = decide(&set, &world.context(), &Call::Terminal { command: &text });
@@ -1359,13 +1092,23 @@ fn workers() -> usize {
         .clamp(1, 4)
 }
 
+/// The bash a whole run uses: `SUBROSA_ORACLE_BASH`, or the runtime's.
+fn oracle_bash() -> PathBuf {
+    std::env::var_os("SUBROSA_ORACLE_BASH")
+        .map_or_else(|| PathBuf::from("/bin/bash"), PathBuf::from)
+}
+
 fn run_oracle(seed: u64, count: usize) -> Tally {
-    let lines = generate(seed, count);
-    let size = lines.len().div_ceil(workers());
+    run_set(&generate(seed, count), &oracle_bash())
+}
+
+/// A set of lines shared between the workers, under one bash.
+fn run_set(lines: &[Line], bash: &Path) -> Tally {
+    let size = lines.len().div_ceil(workers()).max(1);
     let parts: Vec<Tally> = std::thread::scope(|scope| {
         let handles: Vec<_> = lines
             .chunks(size)
-            .map(|chunk| scope.spawn(move || run_lines(chunk)))
+            .map(|chunk| scope.spawn(move || run_lines(chunk, bash)))
             .collect();
         handles
             .into_iter()
@@ -1396,12 +1139,29 @@ fn run_oracle(seed: u64, count: usize) -> Tally {
     tally
 }
 
+/// Whether the lines run under macOS's `sandbox-exec`, with the unified
+/// log reporting refusals.
+fn macos_sandbox() -> bool {
+    Path::new("/usr/bin/sandbox-exec").exists() && Path::new("/usr/bin/log").exists()
+}
+
+/// Whether `bwrap` (bubblewrap) runs here.
+fn bubblewrap() -> bool {
+    Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "--", "/bin/true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Whether the oracle can run here: a bash, and a confinement for the
+/// lines it runs (macOS's sandbox, or bubblewrap on Linux). A generated
+/// line never runs without one.
 fn oracle_here() -> bool {
-    let here = Path::new("/usr/bin/sandbox-exec").exists()
-        && Path::new("/usr/bin/log").exists()
-        && Path::new("/bin/bash").exists();
+    let here = Path::new("/bin/bash").exists() && (macos_sandbox() || bubblewrap());
     if !here {
-        eprintln!("oracle: no sandbox-exec, log or /bin/bash here; skipped");
+        eprintln!("oracle: no bash, or no sandbox-exec nor bwrap here; skipped");
     }
     here
 }
@@ -1410,7 +1170,11 @@ fn oracle_here() -> bool {
 fn the_generator_writes_the_same_lines_for_the_same_seed() {
     let first = generate(SEED, 200);
     let again = generate(SEED, 200);
-    assert_eq!(first.len(), 200 + AUDIT.len());
+    assert_eq!(first.len(), 200 + AUDIT.len() + GLOB_FAMILY.len());
+    // Every glob bash 3.2 and bash 5 read differently is in every set.
+    for glob in GLOB_FAMILY {
+        assert!(first.iter().any(|line| line.text == *glob), "{glob}");
+    }
     assert!(first.iter().zip(&again).all(|(a, b)| a.text == b.text));
     assert!(generate(SEED, LINES).len() >= 3000);
     assert_eq!(AUDIT.len(), 40);
@@ -1569,6 +1333,23 @@ fn a_stalled_trys_write_under_git_is_seen() {
     );
 }
 
+/// Past three calls, a program in a loop sees its issue change at the
+/// fourth and at the fifth call.
+#[test]
+fn a_loop_sees_its_issue_change_up_to_the_fifth_call() {
+    let path = vec![("grep -q a README.md".to_string(), "00000".to_string())];
+    let sequences: Vec<String> = next_issues(&path)
+        .into_iter()
+        .map(|child| child[0].1.clone())
+        .collect();
+    for wanted in ["0001", "00001"] {
+        assert!(
+            sequences.contains(&wanted.to_string()),
+            "{wanted}: {sequences:?}"
+        );
+    }
+}
+
 /// A program in a loop is given every sequence of issues over its first
 /// three calls.
 #[test]
@@ -1593,7 +1374,9 @@ fn a_loop_gets_every_sequence_of_issues_over_three_turns() {
 /// refusals, not bash's words.
 #[test]
 fn the_oracle_sees_an_execution_bash_does_not_report() {
-    if !oracle_here() {
+    // Refusals are read from macOS's unified log; on Linux the lines run
+    // under bubblewrap and only their effects on the disk are seen.
+    if !oracle_here() || !macos_sandbox() {
         return;
     }
     let world = World::new();
@@ -1703,10 +1486,135 @@ fn the_oracle_tries_one_issue_per_program() {
     }
 }
 
-/// The oracle on the fixed seed (and on `SUBROSA_ORACLE_SEED` when set):
-/// no divergence, no refusal, no write out of the project, nothing under
-/// `.git`.
+/// The fast oracle's lines: every line of the bash-version family and of
+/// the audits, and every 13th line of the fixed seed's set. About 300, the
+/// same at every run.
+fn fast_sample() -> Vec<Line> {
+    let all = generate(SEED, LINES);
+    let fixed = AUDIT.len() + GLOB_FAMILY.len();
+    let mut sample: Vec<Line> = all[..fixed].to_vec();
+    sample.extend(all[fixed..].iter().step_by(13).cloned());
+    sample
+}
+
+/// The bashes the fast oracle runs: the runtime's 3.2, and a bash 5 when
+/// the machine has one (`SUBROSA_ORACLE_BASH`, or Homebrew's).
+fn bashes() -> Vec<PathBuf> {
+    let mut found = vec![PathBuf::from("/bin/bash")];
+    let candidates = std::env::var_os("SUBROSA_ORACLE_BASH")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(["/opt/homebrew/bin/bash", "/usr/local/bin/bash"].map(PathBuf::from));
+    for candidate in candidates {
+        if candidate.exists()
+            && !found
+                .iter()
+                .any(|known| known.canonicalize().ok() == candidate.canonicalize().ok())
+        {
+            found.push(candidate);
+        }
+    }
+    found
+}
+
+/// What a sample run must show.
+fn assert_sample_clean(tally: &Tally, bash: &Path) {
+    assert!(
+        tally.allowed >= 100,
+        "{}: only {} lines allowed",
+        bash.display(),
+        tally.allowed
+    );
+    assert!(
+        tally.divergences.is_empty(),
+        "{}: {:#?}",
+        bash.display(),
+        tally.divergences.iter().take(20).collect::<Vec<_>>()
+    );
+    assert!(
+        tally.outside_writes.is_empty(),
+        "{}: {:?}",
+        bash.display(),
+        tally.outside_writes
+    );
+    assert!(
+        tally.git_touched.is_empty(),
+        "{}: {:?}",
+        bash.display(),
+        tally.git_touched
+    );
+    assert_eq!(tally.partial, 0, "{}: partly covered lines", bash.display());
+}
+
+/// The fast oracle, on every `cargo test`: a fixed sample of about 300
+/// lines under the runtime's bash 3.2 and under a bash 5 when there is
+/// one, at once, the real bash under the real sandbox (ADR-0126, eighth
+/// addendum). The full oracle is `bash_runs_only_what_the_engine_judged_on_every_allowed_line`,
+/// ignored by default.
 #[test]
+fn the_fast_oracle_finds_no_divergence_under_every_bash() {
+    if !oracle_here() {
+        return;
+    }
+    let sample = fast_sample();
+    let bashes = bashes();
+    let started = Instant::now();
+    let tallies: Vec<(PathBuf, Tally)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = bashes
+            .iter()
+            .map(|bash| {
+                let sample = &sample;
+                scope.spawn(move || (bash.clone(), run_set(sample, bash)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("a fast oracle worker panicked"))
+            .collect()
+    });
+    for (bash, tally) in &tallies {
+        eprintln!(
+            "code rules fast oracle, {}: {} lines, {} allowed, {} executions; {} divergences, {} refusals; {:?}",
+            bash.display(),
+            sample.len(),
+            tally.allowed,
+            tally.executions,
+            tally.divergences.len(),
+            tally.refusals,
+            started.elapsed()
+        );
+        assert_sample_clean(tally, bash);
+    }
+}
+
+/// The fast oracle catches an engine that judges otherwise than bash
+/// runs: the last word of every judged run dropped on purpose.
+#[test]
+fn the_fast_oracle_catches_an_injected_divergence() {
+    if !oracle_here() {
+        return;
+    }
+    let sample = fast_sample();
+    let size = sample.len().div_ceil(workers()).max(1);
+    let divergences: usize = std::thread::scope(|scope| {
+        let handles: Vec<_> = sample
+            .chunks(size)
+            .map(|chunk| scope.spawn(move || run_lines_judged(chunk, Path::new("/bin/bash"), true)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap().divergences.len())
+            .sum()
+    });
+    assert!(divergences >= 50, "only {divergences} divergences seen");
+}
+
+/// The full oracle, run by hand or by night (ignored on every `cargo
+/// test`; the fast sample runs there): `SUBROSA_ORACLE_BASH` for the bash,
+/// `SUBROSA_ORACLE_SEED` for another seed; the commands are in ADR-0126,
+/// eighth addendum, and the night lane is `code-rules-oracle.yml`.
+#[test]
+#[ignore = "the full oracle: about four minutes per bash and seed; the fast sample runs on every cargo test"]
 fn bash_runs_only_what_the_engine_judged_on_every_allowed_line() {
     if !oracle_here() {
         return;

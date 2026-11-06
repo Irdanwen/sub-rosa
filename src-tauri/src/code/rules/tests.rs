@@ -39,6 +39,7 @@ impl Toy {
             sandboxed,
             sed_bsd: false,
             env_changed: Vec::new(),
+            glob_skips_dots: false,
         }
     }
 
