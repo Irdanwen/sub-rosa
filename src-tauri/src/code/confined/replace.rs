@@ -296,6 +296,38 @@ mod unix_replace {
 
     /// The print of what is at `name` in `dir`: a file read in a stream,
     /// never held whole (M); never followed, never waited on.
+    /// What `lstat` says of `name` in `dir` that a write always changes:
+    /// its device, inode, size and the time its inode changed (P1).
+    fn stamp_at(dir: &OwnedFd, name: &CStr) -> Option<(u64, u64, u64, i64, i64)> {
+        // SAFETY: fstatat into a zeroed buffer we own, never following.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; the name is NUL-terminated.
+        let result = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        #[allow(clippy::unnecessary_cast, clippy::cast_sign_loss)]
+        (result == 0).then_some((
+            stat.st_dev as u64,
+            stat.st_ino as u64,
+            stat.st_size as u64,
+            stat.st_ctime as i64,
+            stat.st_ctime_nsec as i64,
+        ))
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Runs once, after the first block a settle's print reads (tests
+        /// only: a write landing during the print).
+        pub(crate) static DURING_PRINT: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     fn print_entry(dir: &OwnedFd, name: &CStr, max: u64) -> Print {
         match kind_at(dir, name) {
             Ok(Kind::File) => {}
@@ -341,6 +373,12 @@ mod unix_replace {
                         return Print::Whole(Old::TooLarge);
                     }
                     hasher.update(&buffer[..read]);
+                    #[cfg(test)]
+                    DURING_PRINT.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().take() {
+                            hook();
+                        }
+                    });
                 }
                 Err(_) => return Print::Whole(Old::Other),
             }
@@ -927,8 +965,14 @@ mod unix_replace {
         ) -> Result<bool, Refusal> {
             let mut put_back = false;
             for _ in 0..4 {
+                // The entry's stamp before it is printed: removed only while
+                // it is still exactly that one, its inode and the time it
+                // last changed the same just before the removal (P1). A
+                // write during the print, or after it, makes it changed.
+                let stamp = stamp_at(&self.parent, &self.side);
                 let now = print_entry(&self.parent, &self.side, max);
-                if now == self.held {
+                let unchanged = now.is_missing() || stamp_at(&self.parent, &self.side) == stamp;
+                if now == self.held && unchanged {
                     if now.can_go() && !now.is_missing() {
                         unlink_at(&self.parent, &self.side, false)?;
                     }
@@ -990,7 +1034,7 @@ impl Replaced {
 #[cfg(unix)]
 pub use unix_replace::{Aside, Detached, Settle};
 #[cfg(all(test, unix))]
-pub(crate) use unix_replace::{TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
+pub(crate) use unix_replace::{DURING_PRINT, TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
 
 #[cfg(not(unix))]
 pub use portable_replace::{Aside, Detached, Settle};

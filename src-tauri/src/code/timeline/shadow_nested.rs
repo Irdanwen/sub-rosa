@@ -387,6 +387,8 @@ thread_local! {
     pub(crate) static DISCARD_STOP_AT: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
     pub(crate) static DISCARD_STOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Stop between the witness written aside and its rename (tests only).
+    pub(crate) static WITNESS_TMP_STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn discard_stop() {
@@ -430,6 +432,7 @@ impl Store {
     fn finish_discard(&self, id: &str) {
         let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.json")));
         let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.witness")));
+        let _ = std::fs::remove_file(self.discard_dir().join(format!("{id}.witness-tmp")));
     }
 
     /// The second witness of a quarantine's identity (Q1b), apart from its
@@ -450,6 +453,10 @@ impl Store {
             )
             .map_err(failed)?;
             file.sync_all().map_err(failed)?;
+        }
+        #[cfg(test)]
+        if WITNESS_TMP_STOP.with(std::cell::Cell::get) {
+            panic!("stopped with the witness written aside (a test)");
         }
         std::fs::rename(&temporary, &path).map_err(failed)?;
         Ok(())
@@ -535,16 +542,45 @@ impl Store {
             .iter()
             .any(|(_, record)| record.quarantine == path && record.identity == identity)
             || self
-                .witnesses()
+                .witnesses_heard()
                 .iter()
                 .any(|(witnessed, name, _)| name == path && *witnessed == identity)
+    }
+
+    /// The witnesses that count (W): each one whose own record (the same
+    /// id) is there and cannot be read. A witness with no record, or whose
+    /// record can be read, is never heard: the record is the authority.
+    fn witnesses_heard(&self) -> Vec<((u64, u64), String, String)> {
+        let unreadable = self.discards_read().1;
+        self.witnesses()
+            .into_iter()
+            .filter(|(_, _, id)| unreadable.contains(id))
+            .collect()
+    }
+
+    /// The witnesses never heard: with no record of their id, or one that
+    /// can be read and names another quarantine. Named, never received.
+    pub(crate) fn stray_witnesses(&self) -> Vec<String> {
+        let (records, unreadable) = self.discards_read();
+        self.witnesses()
+            .into_iter()
+            .filter(|(identity, name, id)| {
+                if unreadable.contains(id) {
+                    return false;
+                }
+                !records.iter().any(|(own, record)| {
+                    own == id && record.quarantine == *name && record.identity == *identity
+                })
+            })
+            .map(|(_, _, id)| id)
+            .collect()
     }
 
     /// The id of the witness that names the quarantine at `path` now (its
     /// record and witness end with the gesture that removes it).
     fn witnessed_by(&self, path: &str) -> Option<String> {
         let identity = ReadRoot::open(&self.folder).ok()?.identity(path)?;
-        self.witnesses()
+        self.witnesses_heard()
             .into_iter()
             .find(|(witnessed, name, _)| name == path && *witnessed == identity)
             .map(|(_, _, id)| id)

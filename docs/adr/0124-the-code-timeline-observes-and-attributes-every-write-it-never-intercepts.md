@@ -2963,3 +2963,32 @@ It found:
   `discard-git` knows the quarantine by the identity its witness holds,
   never by the shape of its name, and the record and witness end with the
   gesture.
+
+## Addendum 2026-11-06: removed only while it is still the one printed
+
+The audit of the addendum "a print instead of the bytes" rated it 9/10. P1
+held, the peak memory stayed at 37 MiB. Two points remained:
+- **P1.** A write made while the settling printed an entry (or between the
+  print and the removal) went with it, unsaid: the removal acted on the
+  name, without checking the entry again.
+- **W.** The witness of a quarantine counted as an authority of its own: a
+  witness with no record, or one contradicted by a readable record, opened
+  `discard-git` on a folder of the person's (W1, W2), the door RQ closed.
+
+- **An entry goes only while it is still exactly the one printed (P1).**
+  Before printing an entry, the settling takes its stamp (device, inode,
+  size and the time its inode last changed, which every write changes and
+  no program sets back). It removes the entry only if the print matches
+  and, just before the removal, the stamp is still the same. Otherwise the
+  entry is a changed one: read whole, kept by the judge, put back at its
+  name and named (`changedSince`). What remains is a write landing between
+  that last look and the removal: microseconds, not the time to read the
+  file. Tested with one byte written, of the same length, during the print.
+- **A witness counts only for its own record (W).** A witness is heard
+  only when the record of the same id is there and cannot be read. A
+  witness with no record, or whose record can be read, is never heard:
+  the record is the authority. Such a witness is named (`DiscardStopped`
+  on `.`), never received. Tested with W1 (a witness alone) and W2 (a
+  witness of another id beside a readable record).
+- A gesture's end also removes its witness written aside
+  (`<id>.witness-tmp`), left by a stop before its rename.

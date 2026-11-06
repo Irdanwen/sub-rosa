@@ -296,7 +296,7 @@ pub(crate) use discard::DURING_EMPTY;
 pub use read::ReadRoot;
 pub use replace::{Aside, Detached, New, Old, Replaced, Settle, Verdict};
 #[cfg(all(test, unix))]
-pub(crate) use replace::{TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
+pub(crate) use replace::{DURING_PRINT, TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
 
 #[cfg(unix)]
 mod unix {

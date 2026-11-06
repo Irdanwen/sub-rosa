@@ -3496,6 +3496,21 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Quarantième passe (2026-11-06, audit 39)
+
+Règle : une entrée ne part que si elle est encore exactement celle
+empreinte, et un témoin ne compte que pour son propre relevé.
+
+- **P1** : `stamp_at` (replace.rs) avant l'empreinte et juste avant le
+  retrait ; sinon l'entrée est « changée » (relue, gardée, remise, nommée).
+  Crochet de test : `DURING_PRINT`.
+- **W** : `witnesses_heard` (même id, relevé présent et illisible) ;
+  `stray_witnesses` nommés (`DiscardStopped` sur `.`).
+- `finish_discard` retire aussi `<id>.witness-tmp` ; crochet de test
+  `WITNESS_TMP_STOP`.
+- Essais : `witness_tests.rs`.
+- Fichiers upstream touchés : aucun.
+
 ### Trente-neuvième passe (2026-11-06, audit 38)
 
 Règle : une mise de côté garde une empreinte, jamais ses octets, et tout

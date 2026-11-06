@@ -1962,3 +1962,6 @@ mod batch_tests;
 
 #[cfg(test)]
 mod print_tests;
+
+#[cfg(test)]
+mod witness_tests;
