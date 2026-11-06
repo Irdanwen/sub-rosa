@@ -2794,3 +2794,47 @@ files of the `.git` stood elsewhere.
 - **The R1 card says it plainly.** The note and the review card say that a
   `git checkout` of the person's during the call is undone too by default,
   and that `--keep-moved-repos` keeps it.
+
+## Addendum 2026-11-06: a removal that survives a stop, and the empty folders of a step
+
+The audit of the addendum "a removal by descriptor, and a record that
+outlives the session" rated it 9/10: gate P1 held, a taking up of the run
+included. Three points stood between it and the end:
+- **Q1.** A `discard-git` stopped between the quarantine and the emptying
+  (a process killed) left the quarantine, whose files the next snapshot
+  recorded as the person's.
+- **Q2.** An empty folder of the person's went with the agent's file a
+  rewind took away: the store records files only.
+- The archive was read by the quarantine's name, not through the
+  descriptor held on it.
+
+- **The quarantine is journaled (Q1).** Before the `.git` moves, a record
+  is written and synced in the store (`discards/<id>.json`): its path, its
+  quarantine name and identity, and, once pinned, its archive.
+  - At the next snapshot, before its walk (where a stopped rewind's
+    journal is settled too), each record is settled. Archived, the
+    quarantine is emptied, compared with the archive, by descriptor. Not
+    archived, it goes back to its name when the name is free. Either way
+    the `.git` is named (`DiscardStopped`).
+  - One that cannot be settled now (not archived, its name taken since)
+    stays where it is, journaled and named.
+  - A quarantine is never recorded as files of the folder: the walk leaves
+    out the quarantines a record lists, by their record, never by the
+    shape of their name.
+  - Tested by stopping the gesture at each of its points, and inside the
+    emptying, then taking the run up again.
+- **The empty folders of each step are kept (Q2).** The walk already lists
+  every folder it reads; the ones that hold nothing are kept with the run
+  (`step_empty`), and only when the list changes. A removal never takes
+  away an empty folder the target step had. When the record is missing (a
+  run an earlier version began), no folder on the way is taken away: the
+  side that never takes one.
+  - Measured: a call's end on a tree of 20,000 files and 5,000 empty
+    folders takes 0.81 s, against 0.72 s on 20,000 files alone (load 2 to
+    3). The empty folders cost the walk of their own folders, and one pass
+    over the names it already holds.
+- **The archive is read through the held descriptor.** The quarantine is
+  opened once, right after the move, and checked to BE the `.git`; it is
+  archived and emptied through that descriptor, whatever its name becomes
+  meanwhile. A `.git` that is a file is read through a descriptor held on
+  it at the same moment.

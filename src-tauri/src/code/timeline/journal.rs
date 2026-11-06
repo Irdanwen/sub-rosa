@@ -163,6 +163,9 @@ pub(crate) fn sides(store: &Store) -> Sides {
         listed: journals
             .iter()
             .flat_map(|(_, journal)| journal.entries.iter().map(side_of))
+            // And each `discard-git` quarantine still journaled (Q1): out of
+            // the walk by its record, never by the shape of its name.
+            .chain(store.pending_quarantines())
             .collect(),
         unreadable,
     }

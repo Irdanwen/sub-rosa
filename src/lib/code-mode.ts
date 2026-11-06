@@ -85,6 +85,7 @@ export type CodeReviewLeftOut = {
     | "git_print_cut"
     | "git_gone"
     | "repo_moved"
+    | "discard_stopped"
     | "failed"
     | "more"
     | "set_aside";

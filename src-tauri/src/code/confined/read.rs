@@ -45,6 +45,22 @@ impl ReadRoot {
         self.0.mode(name)
     }
 
+    /// The root it reads through (for the module's own descriptor work).
+    pub(super) fn root(&self) -> &Root {
+        &self.0
+    }
+
+    /// The device and inode of the folder held open.
+    pub fn own_identity(&self) -> Option<(u64, u64)> {
+        self.0.own_identity()
+    }
+
+    /// The file `name`, read through a descriptor held on it, only when
+    /// it IS `identity` (never through a link).
+    pub fn read_held(&self, name: &str, identity: (u64, u64), max: u64) -> Option<Vec<u8>> {
+        self.0.read_held(name, identity, max)
+    }
+
     pub fn folder(&self, name: &str) -> Result<Option<Self>, Refusal> {
         self.0.folder(name).map(|found| found.map(Self))
     }

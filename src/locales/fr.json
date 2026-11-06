@@ -13,6 +13,7 @@
   ". Its media lands in the gallery as it finishes.": ". Ses médias arrivent dans la galerie au fur et à mesure.",
   ". Resume it to reach the gate and decide.": ". Reprenez-la pour atteindre la porte et décider.",
   "({saved} saved)": "({saved} économisés)",
+  "(a .git you were removing when the app stopped: finished from its archive, or put back where it was)": "(un .git que vous retiriez quand l’app s’est arrêtée : retrait terminé depuis son archive, ou remis à sa place)",
   "(a git folder that is not yours, moved: never compared, never removed, and it does not stop a rewind of the rest)": "(un dossier git qui n’est pas à vous, déplacé : jamais comparé, jamais retiré, et il n’empêche pas le retour en arrière du reste)",
   "(a git repository appeared here during the work: it was not removed. If it is not yours, delete it)": "(un dépôt git est apparu ici pendant le travail : il n’a pas été retiré. S’il n’est pas à vous, supprimez-le)",
   "(a repository of its own until now: its files were not compared)": "(un dépôt à part entière jusqu'ici : ses fichiers n'étaient pas comparés)",

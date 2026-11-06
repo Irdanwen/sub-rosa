@@ -421,6 +421,40 @@ fn split_nul(bytes: &[u8]) -> impl Iterator<Item = &str> {
         .filter_map(|part| std::str::from_utf8(part).ok())
 }
 
+/// The folders the walk read in full that hold nothing at all: no file, no
+/// link, no folder, nothing it skipped, set aside or named.
+fn empty_folders(survey: &crate::code::confined::Survey) -> Vec<String> {
+    let nfc = crate::code::confined::nfc;
+    let mut holding: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for path in survey
+        .files
+        .iter()
+        .chain(&survey.listed)
+        .chain(&survey.git_entries)
+        .chain(&survey.skipped)
+        .chain(&survey.unopenable)
+        .chain(&survey.too_long)
+        .chain(&survey.aside)
+        .chain(survey.own_git.iter().map(|(path, _)| path))
+    {
+        let mut at = path.len();
+        while let Some(slash) = path[..at].rfind('/') {
+            if !holding.insert(&path[..slash]) {
+                break;
+            }
+            at = slash;
+        }
+    }
+    // A folder whose only entry is a name that is not UTF-8 reads as empty
+    // here: kept as one, the side that never takes it away.
+    survey
+        .listed
+        .iter()
+        .filter(|folder| !folder.is_empty() && !holding.contains(folder.as_str()))
+        .map(|folder| nfc(folder))
+        .collect()
+}
+
 impl Store {
     /// Opens (creating it the first time) the store of `folder` under
     /// `root`. `folder` must already be validated and canonical.
@@ -793,6 +827,7 @@ impl Store {
                     unnested: Vec::new(),
                     git_print: None,
                     renamed: Vec::new(),
+                    empty_folders: Vec::new(),
                 });
             }
             Some(checked::SnapshotFault::Slow) => {
@@ -857,6 +892,8 @@ impl Store {
         // first: its temporaries back at their name or kept; and the walk
         // leaves out only the temporaries a journal lists.
         let kept_aside = super::journal::settle(self);
+        // A `discard-git` a stop left is settled first (Q1), and named.
+        let discards = self.settle_discards();
         let sides = super::journal::sides(self);
         let survey = self.survey(&BTreeSet::new(), frozen, &rebuilt_tracked, &sides, deadline);
         if survey.cut {
@@ -872,6 +909,12 @@ impl Store {
             left_out.push(frozen::LeftOut {
                 path: name,
                 why: frozen::LeftOutWhy::SetAside,
+            });
+        }
+        for path in discards {
+            left_out.push(frozen::LeftOut {
+                path,
+                why: frozen::LeftOutWhy::DiscardStopped,
             });
         }
         // A journal that cannot be read is never passed over: the folder is
@@ -943,6 +986,7 @@ impl Store {
             unnested: Vec::new(),
             git_print: Some(self.git_print(&nested, deadline)),
             renamed,
+            empty_folders: empty_folders(&survey),
         })
     }
 

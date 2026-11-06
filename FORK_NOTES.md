@@ -3496,6 +3496,30 @@ version 1 continue sur ses copies.
   sous charge, dominé par un `git cat-file` par fichier dans
   `Store::restore` (préexistant, non traité ici).
 
+### Trente-sixième passe (2026-11-06, audit 35)
+
+Règle : un geste interrompu se règle à l'ouverture suivante, et un dossier
+vide de l'étape visée n'est jamais retiré.
+
+- **Q1** : `DiscardRecord` (shadow_nested.rs, `discards/<id>.json` dans le
+  magasin), écrit et synchronisé avant le déplacement, réécrit avec
+  l'archive. `settle_discards` règle au début de chaque instantané (vide
+  depuis l'archive, ou remet à son nom), et nomme (`LeftOutWhy::DiscardStopped`).
+  `journal::sides` exclut de la marche les quarantaines listées.
+  Points d'arrêt de test : `DISCARD_STOP_AT`.
+- **Q2** : `Taken::empty_folders` (calculé depuis la marche),
+  `State::step_empty` gardé dans `KeptMissed` seulement quand la liste
+  change. Le rewind ajoute ces dossiers à `standing` ; sans relevé, aucun
+  dossier n'est retiré.
+- **Archive par descripteur** : `ReadRoot::own_identity`,
+  `ReadRoot::read_held`, `Root::empty_through` (confined/discard.rs).
+- `timeline.rs` repassait le plafond de 2 000 lignes : `hidden_folders` et
+  `large_states` vont dans `timeline/kept.rs`.
+- Mesure : 20 000 fichiers et 5 000 dossiers vides, 0,81 s par fin d'appel
+  (0,72 s sans les dossiers vides).
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`, `src/lib/code-mode.ts`.
+
 ### Trente-cinquième passe (2026-11-06, audit 34)
 
 Règle : la porte P1 tient à travers une reprise du run, et un geste de

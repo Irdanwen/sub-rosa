@@ -811,13 +811,24 @@ impl RunTimeline {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let standing: BTreeSet<String> = self
+        let mut standing: BTreeSet<String> = self
             .store
             .entries(&target.tree, &on_the_way)?
             .into_iter()
             .filter(|(_, entry)| entry.mode == "040000")
             .map(|(name, _)| name)
             .collect();
+        // And the empty folders it had (the store records files only): kept
+        // with the run (Q2). Not known (a run an earlier version began):
+        // every folder on the way stands, the side that never takes one.
+        match state.hidden_from.filter(|from| to >= *from) {
+            Some(_) => {
+                if let Some((_, empty)) = state.step_empty.range(..=to).next_back() {
+                    standing.extend(empty.iter().cloned());
+                }
+            }
+            None => standing.extend(on_the_way.iter().cloned()),
+        }
         let mut writing = Writing {
             root: &root,
             wanted: &wanted,

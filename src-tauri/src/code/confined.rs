@@ -488,6 +488,11 @@ mod unix {
             identity_at(&walked.parent, &walked.last)
         }
 
+        /// The device and inode of the folder this root holds open.
+        pub fn own_identity(&self) -> Option<(u64, u64)> {
+            identity_at(&self.fd, c".")
+        }
+
         /// Whether `identity` is one the fence holds.
         pub(super) fn fenced_by(&self, identity: (u64, u64)) -> bool {
             self.fence.contains(&identity)
@@ -1603,6 +1608,10 @@ mod portable {
         }
 
         pub fn identity(&self, _name: &str) -> Option<(u64, u64)> {
+            None
+        }
+
+        pub fn own_identity(&self) -> Option<(u64, u64)> {
             None
         }
 

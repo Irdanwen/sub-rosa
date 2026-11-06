@@ -261,6 +261,51 @@ mod unix_discard {
             Ok(out)
         }
 
+        /// Empties the folder `held` holds open (checked to BE `identity`),
+        /// through that descriptor only, whatever its name is meanwhile;
+        /// then removes it by its parent under `name`, only while `name`
+        /// still leads to it (else it is named elsewhere).
+        pub fn empty_through(
+            &self,
+            held: &super::super::ReadRoot,
+            name: &str,
+            identity: (u64, u64),
+            may_go: &mut dyn FnMut(&str, &Old) -> bool,
+        ) -> Result<Emptied, Refusal> {
+            let dir = &held.root().fd;
+            if fstat(dir).map(|(found, _)| found) != Some(identity) {
+                return Err(Refusal::NotInside);
+            }
+            let mut out = Emptied::default();
+            let mut open_child = |dir: &OwnedFd, child: &CStr, _rel: &str| open_dir_at(dir, child);
+            empty(dir, "", 0, &mut open_child, may_go, &mut out).map_err(Refusal::Io)?;
+            match self.walk_unfenced(name, false)? {
+                Some(Walked { parent, last, .. })
+                    if identity_at(&parent, &last) == Some(identity) =>
+                {
+                    out.gone = unlink_at(&parent, &last, true).is_ok();
+                }
+                _ => out.elsewhere.push(String::new()),
+            }
+            Ok(out)
+        }
+
+        /// The file `name`, read through a descriptor held on it, only when
+        /// it IS `identity`; `None` past `max` or when it cannot be read.
+        pub fn read_held(&self, name: &str, identity: (u64, u64), max: u64) -> Option<Vec<u8>> {
+            let Walked { parent, last, .. } = self.walk_unfenced(name, false).ok()??;
+            let held = hold(&parent, &last)?;
+            if fstat(&held).map(|(found, _)| found) != Some(identity) {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::from(held)
+                .take(max.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() as u64 <= max).then_some(bytes)
+        }
+
         /// Removes the file `name` only when it IS `identity` and `may_go`
         /// says so: held, read, unlinked, removed when no link is left.
         pub fn remove_held_file(
@@ -328,6 +373,20 @@ mod portable_discard {
             _name: &str,
             _identity: (u64, u64),
             _may_go: &mut dyn FnMut(&Old) -> bool,
+        ) -> Result<Emptied, Refusal> {
+            Err(Refusal::NotInside)
+        }
+
+        pub fn read_held(&self, _name: &str, _identity: (u64, u64), _max: u64) -> Option<Vec<u8>> {
+            None
+        }
+
+        pub fn empty_through(
+            &self,
+            _held: &super::super::ReadRoot,
+            _name: &str,
+            _identity: (u64, u64),
+            _may_go: &mut dyn FnMut(&str, &Old) -> bool,
         ) -> Result<Emptied, Refusal> {
             Err(Refusal::NotInside)
         }

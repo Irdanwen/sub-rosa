@@ -66,6 +66,10 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t(
         "(a git folder that is not yours, moved: never compared, never removed, and it does not stop a rewind of the rest)",
       );
+    case "discard_stopped":
+      return t(
+        "(a .git you were removing when the app stopped: finished from its archive, or put back where it was)",
+      );
     case "repo_moved":
       return t(
         "(the branch, index or commit of your repository here moved during this call: a rewind puts its files back as before the call, even after a git checkout of yours; keep them by rewinding with --keep-moved-repos, or run your git command again)",

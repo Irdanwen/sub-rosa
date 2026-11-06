@@ -27,6 +27,7 @@
 mod attribution;
 mod git_index;
 mod journal;
+mod kept;
 pub mod lock;
 pub mod maintain;
 mod origins;
@@ -46,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::types::AppError;
 pub use attribution::Between;
 use attribution::{Attributor, Owner, Window};
+use kept::{hidden_folders, large_states};
 pub use lock::FolderLock;
 pub use maintain::{maintain, size as store_size, StoreSize};
 pub use origins::{discard_git, git_is_foreign};
@@ -291,6 +293,12 @@ struct State {
     /// The first step `step_hidden` is kept for (a run an earlier version
     /// began has none before it): before it, nothing is known.
     hidden_from: Option<u32>,
+    /// The empty folders the last snapshot met (`Taken::empty_folders`).
+    empty_now: Vec<String>,
+    /// The empty folders behind each step, kept only where the list changed
+    /// (a step has the list of the last entry at or before it), from
+    /// `hidden_from` (Q2).
+    step_empty: BTreeMap<u32, Vec<String>>,
     /// The state of each nested repository of the person's (`HEAD`, index,
     /// refs) at the last snapshot (`Store::repo_states`).
     repo_states: BTreeMap<String, String>,
@@ -302,28 +310,6 @@ struct State {
     /// recorded), by what `lstat` says of it: one that goes or changes is
     /// named by the next step, never in silence.
     large: BTreeMap<String, String>,
-}
-
-/// What `lstat` says of each of `paths` that stands (a file over the size
-/// threshold: never read).
-fn large_states(
-    folder: &Path,
-    paths: impl IntoIterator<Item = String>,
-) -> BTreeMap<String, String> {
-    let Ok(reader) = crate::code::confined::ReadRoot::open(folder) else {
-        return BTreeMap::new();
-    };
-    paths
-        .into_iter()
-        .filter_map(|path| {
-            let found = reader.stat(&path)?;
-            let changed = found
-                .status_changed
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |since| since.as_nanos());
-            Some((path, format!("{}:{}:{changed}", found.size, found.inode)))
-        })
-        .collect()
 }
 
 /// Why a step is uncertain: a path its snapshot could not record, or one an
@@ -392,15 +378,9 @@ struct KeptMissed {
     step_hidden: BTreeMap<u32, Vec<String>>,
     #[serde(default)]
     hidden_from: Option<u32>,
-}
-
-/// The folders a snapshot could not read or left out (`step_hidden`).
-fn hidden_folders(left_out: &[LeftOut]) -> Vec<String> {
-    left_out
-        .iter()
-        .filter(|left| left.why.unrecorded() || left.why == LeftOutWhy::Whole)
-        .map(|left| left.path.clone())
-        .collect()
+    /// The empty folders behind each step (`State::step_empty`).
+    #[serde(default)]
+    step_empty: BTreeMap<u32, Vec<String>>,
 }
 
 /// Whether `file` is `prefix` or under it.
@@ -530,6 +510,9 @@ impl RunTimeline {
             if !hidden.is_empty() {
                 state.step_hidden.insert(0, hidden);
             }
+            state.empty_now = taken.empty_folders;
+            let empty = state.empty_now.clone();
+            state.step_empty.insert(0, empty);
         }
         timeline.lock_view().pending.push(step);
         {
@@ -569,6 +552,8 @@ impl RunTimeline {
             git_origins: BTreeMap::new(),
             repo_moved: BTreeMap::new(),
             step_hidden: BTreeMap::new(),
+            empty_now: Vec::new(),
+            step_empty: BTreeMap::new(),
             // A run read back with no record of its own: kept from its next
             // step (a record found below says otherwise).
             hidden_from: Some(last.n + 1),
@@ -595,6 +580,7 @@ impl RunTimeline {
             state.git_origins = kept.git_origins;
             state.repo_moved = kept.repo_moved;
             state.step_hidden = kept.step_hidden;
+            state.step_empty = kept.step_empty;
             state.hidden_from = kept.hidden_from.or(state.hidden_from);
             state.large = kept.large;
             view.repeats = kept.repeats;
@@ -790,6 +776,7 @@ impl RunTimeline {
             && state.git_origins.is_empty()
             && state.repo_moved.is_empty()
             && state.step_hidden.is_empty()
+            && state.step_empty.is_empty()
             && state.large.is_empty()
         {
             Vec::new()
@@ -804,6 +791,7 @@ impl RunTimeline {
                 git_origins: state.git_origins.clone(),
                 repo_moved: state.repo_moved.clone(),
                 step_hidden: state.step_hidden.clone(),
+                step_empty: state.step_empty.clone(),
                 hidden_from: state.hidden_from,
                 large: state.large.clone(),
             })
@@ -1046,9 +1034,20 @@ impl RunTimeline {
                 .insert(step.n, Arc::clone(&state.left_out));
         }
         let hidden = hidden_folders(&state.left_out);
-        let hid = !hidden.is_empty();
+        let mut hid = !hidden.is_empty();
         if hid {
             state.step_hidden.insert(step.n, hidden);
+        }
+        // The empty folders behind it, kept when they changed (Q2).
+        if state
+            .step_empty
+            .range(..=step.n)
+            .next_back()
+            .map(|(_, list)| list)
+            != Some(&state.empty_now)
+        {
+            state.step_empty.insert(step.n, state.empty_now.clone());
+            hid = true;
         }
         if had_reasons || hid {
             self.keep_missed(state);
@@ -1292,6 +1291,7 @@ impl RunTimeline {
                         unnested: Vec::new(),
                         git_print: None,
                         renamed: Vec::new(),
+                        empty_folders: Vec::new(),
                     },
                     false,
                 )
@@ -1301,6 +1301,7 @@ impl RunTimeline {
         if shared {
             state.snapshot_at = Some(started);
             state.renamed = std::mem::take(&mut taken.renamed);
+            state.empty_now = std::mem::take(&mut taken.empty_folders);
             // A nested repository of the person's whose `HEAD`, index or
             // refs moved since the last snapshot: each call open now may
             // have run beside the person's checkout or commit.
@@ -1385,6 +1386,12 @@ impl RunTimeline {
         let mut git_changed: Vec<(String, LeftOutWhy)> = Vec::new();
         if let Some(folder) = compared.cut {
             git_changed.push((folder, LeftOutWhy::GitPrintCut));
+        }
+        // A `discard-git` a stop interrupted, settled now: named (Q1).
+        for left in &taken.left_out {
+            if left.why == LeftOutWhy::DiscardStopped {
+                git_changed.push((left.path.clone(), LeftOutWhy::DiscardStopped));
+            }
         }
         // A file over the size threshold (never recorded) that went or
         // changed since the last snapshot: named, the step uncertain.
@@ -1981,3 +1988,6 @@ mod gesture_tests;
 
 #[cfg(test)]
 mod descriptor_tests;
+
+#[cfg(test)]
+mod settle_tests;

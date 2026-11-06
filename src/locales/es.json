@@ -13,6 +13,7 @@
   ". Its media lands in the gallery as it finishes.": ". Sus medios llegan a la galería a medida que terminan.",
   ". Resume it to reach the gate and decide.": ". Reanúdalo para llegar a la compuerta y decidir.",
   "({saved} saved)": "({saved} ahorrados)",
+  "(a .git you were removing when the app stopped: finished from its archive, or put back where it was)": "(un .git que estabas quitando cuando la app se detuvo: retirada terminada desde su archivo, o devuelto a su sitio)",
   "(a git folder that is not yours, moved: never compared, never removed, and it does not stop a rewind of the rest)": "(una carpeta git que no es tuya, movida: nunca comparada, nunca quitada, y no impide volver atrás el resto)",
   "(a git repository appeared here during the work: it was not removed. If it is not yours, delete it)": "(aquí apareció un repositorio git durante el trabajo: no se quitó. Si no es tuyo, bórralo)",
   "(a repository of its own until now: its files were not compared)": "(un repositorio propio hasta ahora: sus archivos no se comparaban)",

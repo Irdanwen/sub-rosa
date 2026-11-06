@@ -122,6 +122,10 @@ pub enum LeftOutWhy {
     /// in this step: never recorded, the step is uncertain and names it.
     /// Only ever a reason, never left out.
     GitChanged,
+    /// A `discard-git` a stop interrupted, settled at this snapshot: its
+    /// `.git` emptied from its quarantine (it was archived), or put back at
+    /// its name (it was not). Only ever a reason.
+    DiscardStopped,
     /// A nested repository of the person's whose `HEAD`, index or refs moved
     /// while the call was open (the person's checkout, or the agent's
     /// commit: nothing tells them apart). A rewind undoes the call's changes
@@ -176,6 +180,9 @@ pub struct Taken {
     pub git_print: Option<super::print::GitPrint>,
     /// The nested repositories of the person's met renamed whole.
     pub renamed: Vec<super::git::Renamed>,
+    /// The folders the walk read in full and found empty (the store records
+    /// files only): a rewind never takes one of them away (Q2).
+    pub empty_folders: Vec<String>,
 }
 
 /// What a capture leaves out, frozen: files, and the folders left out whole
