@@ -1,5 +1,5 @@
-//! What a capture leaves out, decided once and frozen (ADR-0124, addendum of
-//! 2026-11-04).
+//! What a capture leaves out, decided once and frozen (ADR-0124, addendum
+//! "git under its own profile", 2026-11-01).
 //!
 //! A snapshot leaves out what the repository ignores. Those rules are files
 //! the agent writes: a `.gitignore` in any folder (one saying `*` hides its
@@ -9,7 +9,7 @@
 //! the base is taken (a run's step 0, a council's capture), as a list of
 //! FILES (a folder ignored whole is listed file by file), kept in the
 //! store; a later snapshot records any file ignored since that list was
-//! made (`Store::add_newly_ignored`),
+//! made (`Store::add_walked`),
 //! whatever rule now ignores it, except what the app itself leaves out (the
 //! rebuilt folders, untracked files over the size threshold, nested
 //! repositories, which are said elsewhere).
@@ -18,17 +18,17 @@
 //! the folder: under `core.precomposeunicode` git names a file in NFC, as
 //! the index holds it, where a walk on macOS returns the bytes the file was
 //! made with (NFD, often), which no pathspec would then match (ADR-0124,
-//! addendum of 2026-11-06). And nothing is ever dropped in silence: what a
+//! addendum "what a snapshot cannot record is said", 2026-11-01). And nothing is ever dropped in silence: what a
 //! snapshot cannot record is returned as [`LeftOut`], and said.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::checked::{nul_entries, os_name, shown, Readable};
-use super::{failed, relative_name, run_within, split_nul, Store, REBUILT_DIRS};
+use super::checked::{nul_entries, os_name, shown};
+use super::{failed, relative_name, split_nul, Store, REBUILT_DIRS};
 use crate::domain::types::AppError;
 
 /// Where frozen lists are kept in a store.
@@ -51,17 +51,14 @@ fn file_name(key: &str) -> String {
 
 /// How many files a frozen list holds before a folder stays whole.
 const FROZEN_FILES_CAP: usize = 100_000;
-/// How many files of the folders ignored since one snapshot looks into, all
-/// folders together.
-const NEW_FILES_CAP: usize = 100_000;
 
 #[cfg(test)]
 thread_local! {
     /// A lower cap on the files looked into, for a test's flood.
     pub(crate) static TEST_FILES_CAP: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
-    /// Run between listing the files to add and adding them (a test removes
-    /// one there).
+    /// Run just before the walk's list is given to git (a test removes a
+    /// file there, or lets the time run out).
     pub(crate) static TEST_BEFORE_ADD: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -96,9 +93,59 @@ pub enum LeftOutWhy {
     /// longer one: its files are recorded late. Only ever a reason, never
     /// left out.
     Nested,
-    /// A `.git` entry (any case) that is no repository the app knows: git
-    /// records nothing under it, so it is named, never read.
+    /// A `.git` entry (any case) that is no repository of the person's (a
+    /// foreign one: not known when the run opened, nor confirmed): git
+    /// records nothing under it, so it is named, never read, and a rewind
+    /// never removes it (the person does, `discard-git`).
     InsideGit,
+    /// No longer made (33rd pass: a foreign `.git` moved is `InsideGit`
+    /// where it stands); kept so an older record still reads.
+    GitMovedNew,
+    /// The person's git folder, moved or replaced: where it stands now
+    /// (under any name), or `.git` when it is not at its place. Never
+    /// recorded, and a rewind refuses until it is back.
+    GitMoved,
+    /// A store an earlier version made, whose git folder no one recorded:
+    /// `.git` is named, every step partial, and a rewind refused until the
+    /// person confirms the repository there (`Store::confirm_git`).
+    GitUnverified,
+    /// A nested repository of the person's whose folder is gone: named
+    /// (uncertain), its identity kept. Its files are recorded like any
+    /// other, so a rewind gives them back (never its `.git`).
+    GitGone,
+
+    /// What git runs or reads as rules could not all be read within the
+    /// print's budget or the snapshot's time: one reason, uncertain, named
+    /// by the git folder being read when it stopped. Only ever a reason.
+    GitPrintCut,
+    /// What git runs or reads as rules (a hook, `config`, `info/`) changed
+    /// in this step: never recorded, the step is uncertain and names it.
+    /// Only ever a reason, never left out.
+    GitChanged,
+    /// A `discard-git` a stop interrupted, settled at this snapshot: its
+    /// `.git` emptied from its quarantine (it was archived), or put back at
+    /// its name (it was not), or the quarantine a witness left alone or a
+    /// set-aside record covered, now an ordinary folder. On `.`: a record
+    /// of `discard-git` that cannot be read, until the person sets it aside
+    /// (`set-aside-discard`), every step partial for it. Only ever a
+    /// reason: it never hides a file, nor stops a rewind (X1).
+    DiscardStopped,
+    /// A nested repository of the person's whose `HEAD`, index or refs moved
+    /// while the call was open (the person's checkout, or the agent's
+    /// commit: nothing tells them apart). A rewind undoes the call's changes
+    /// there and names it, unless asked to keep them. Only ever a reason.
+    RepoMoved,
+    /// The snapshot could not be taken at all: nothing of the folder was
+    /// seen (never confused with `Complained`, a snapshot taken with
+    /// something skipped). A rewind refuses while it is so.
+    Failed,
+    /// Only on the last reason of a step that names at most fifty: how
+    /// many more there are (`Uncertainty::more`).
+    More,
+    /// A temporary a rewind set aside and did not settle (stopped midway):
+    /// never a file of the folder; the run's next opening settles it, and
+    /// what it holds is in the store.
+    SetAside,
 }
 
 impl LeftOutWhy {
@@ -106,7 +153,10 @@ impl LeftOutWhy {
     /// than by a rule of the app.
     #[must_use]
     pub fn unrecorded(self) -> bool {
-        matches!(self, Self::OverCap | Self::NotAdded | Self::Complained)
+        matches!(
+            self,
+            Self::OverCap | Self::NotAdded | Self::Complained | Self::Failed | Self::SetAside
+        )
     }
 }
 
@@ -120,14 +170,6 @@ pub struct LeftOut {
 /// Files, then nested repositories, under a folder (`untracked_inside`).
 type Listing = (Vec<Vec<u8>>, Vec<String>);
 
-/// What [`Store::add_newly_ignored`] could not record, and the
-/// repositories it found nested in the folders it looked into.
-#[derive(Debug, Default)]
-pub(super) struct Newly {
-    pub left_out: Vec<LeftOut>,
-    pub nested: BTreeSet<String>,
-}
-
 /// A snapshot with frozen exclusions: its tree, and what it could not
 /// record.
 #[derive(Clone, Debug)]
@@ -137,6 +179,14 @@ pub struct Taken {
     /// Folders that were nested repositories at the last snapshot and are
     /// no longer (their `.git` went): their files are recorded late.
     pub unnested: Vec<String>,
+    /// What git runs or reads as rules, printed (`Store::git_print`);
+    /// `None` when the snapshot was not taken.
+    pub git_print: Option<super::print::GitPrint>,
+    /// The nested repositories of the person's met renamed whole.
+    pub renamed: Vec<super::git::Renamed>,
+    /// The folders the walk read in full and found empty (the store records
+    /// files only): a rewind never takes one of them away (Q2).
+    pub empty_folders: Vec<String>,
 }
 
 /// What a capture leaves out, frozen: files, and the folders left out whole
@@ -145,6 +195,13 @@ pub struct Taken {
 pub struct Frozen {
     pub files: BTreeSet<String>,
     pub whole: BTreeSet<String>,
+    /// The person's git folder, by device and inode, as the run found it
+    /// when it opened (`Store::for_run`).
+    pub git: Option<super::git::GitIdentity>,
+    /// The `.git` entries of the nested repositories known when the run
+    /// opened: those hold its rewind when they move (`Store::git_checked`).
+    /// `None` in a record an earlier version wrote: every one holds it.
+    pub prior_nested: Option<BTreeSet<(u64, u64)>>,
 }
 
 impl Frozen {
@@ -195,7 +252,11 @@ impl Store {
     /// a folder with more files than can be listed, stay whole (`whole`),
     /// and the evidence says so.
     pub fn freeze(&self, key: &str) -> Result<Frozen, AppError> {
-        let mut frozen = Frozen::default();
+        let mut frozen = Frozen {
+            git: self.git_identity(),
+            prior_nested: Some(self.nested_git_entries()),
+            ..Frozen::default()
+        };
         for path in self.ignored_now()? {
             let bare = path.trim_end_matches('/').to_string();
             if !path.ends_with('/') {
@@ -225,6 +286,18 @@ impl Store {
                 text.push(0);
             }
         }
+        if let Some(git) = &frozen.git {
+            text.extend_from_slice(format!("g {}", git.encode()).as_bytes());
+            text.push(0);
+        }
+        if let Some(prior) = &frozen.prior_nested {
+            text.extend_from_slice(b"p -");
+            text.push(0);
+            for (dev, ino) in prior {
+                text.extend_from_slice(format!("n {dev} {ino}").as_bytes());
+                text.push(0);
+            }
+        }
         std::fs::write(dir.join(file_name(key)), text).map_err(failed)?;
         Ok(frozen)
     }
@@ -238,6 +311,27 @@ impl Store {
             let Some((tag, path)) = entry.split_once(' ') else {
                 continue;
             };
+            if tag == "g" {
+                frozen.git = super::git::GitIdentity::decode(path);
+                continue;
+            }
+            if tag == "p" {
+                frozen.prior_nested.get_or_insert_with(BTreeSet::new);
+                continue;
+            }
+            if tag == "n" {
+                let mut parts = path.split(' ');
+                if let (Some(Ok(dev)), Some(Ok(ino))) = (
+                    parts.next().map(str::parse::<u64>),
+                    parts.next().map(str::parse::<u64>),
+                ) {
+                    frozen
+                        .prior_nested
+                        .get_or_insert_with(BTreeSet::new)
+                        .insert((dev, ino));
+                }
+                continue;
+            }
             if relative_name(Path::new(path)).is_none() {
                 continue;
             }
@@ -280,164 +374,6 @@ impl Store {
     #[must_use]
     pub fn missed(&self, key: &str) -> Option<Vec<u8>> {
         std::fs::read(self.dir.join(MISSED_DIR).join(file_name(key))).ok()
-    }
-
-    /// Records every file ignored now that was not when `frozen` was made:
-    /// whatever rule ignores it and whatever folder it is in, it was not left
-    /// out then, so it is not now. A folder ignored now is looked into, file
-    /// by file, through git. The app's own exclusions stay: rebuilt folders,
-    /// files over the size threshold (named), the folders frozen whole.
-    ///
-    /// Failing closed: one snapshot looks into a bounded number of files
-    /// and for a bounded time; a folder past either is returned as left
-    /// out, never dropped in silence. A file git cannot add is returned too.
-    pub(super) fn add_newly_ignored(
-        &self,
-        frozen: &Frozen,
-        limit: Duration,
-    ) -> Result<Newly, AppError> {
-        let deadline = Instant::now() + limit;
-        let mut budget = files_cap(NEW_FILES_CAP);
-        let mut left_out = Vec::new();
-        let mut nested = BTreeSet::new();
-        let mut candidates: Vec<Vec<u8>> = Vec::new();
-        for raw in self.ignored_now_raw()? {
-            let is_folder = raw.ends_with(b"/");
-            let bare_raw = raw.strip_suffix(b"/").unwrap_or(&raw).to_vec();
-            let bare = shown(&bare_raw);
-            if bare.split('/').any(|part| REBUILT_DIRS.contains(&part)) {
-                continue;
-            }
-            // Left out whole at the start, and said: not looked into again.
-            if frozen
-                .whole
-                .iter()
-                .any(|folder| bare == *folder || bare.starts_with(&format!("{folder}/")))
-            {
-                continue;
-            }
-            if !is_folder {
-                // A file listed on its own counts in the budget too (an
-                // agent can write a million `x.log` under a `*.log` rule):
-                // past it, its folder is named, once.
-                if frozen.covers(&bare) {
-                    continue;
-                }
-                if budget == 0 {
-                    let folder = bare.rsplit_once('/').map_or(".", |(folder, _)| folder);
-                    let entry = LeftOut {
-                        path: folder.to_string(),
-                        why: LeftOutWhy::OverCap,
-                    };
-                    if !left_out.contains(&entry) {
-                        left_out.push(entry);
-                    }
-                    continue;
-                }
-                budget -= 1;
-                candidates.push(bare_raw);
-                continue;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let listed = if budget == 0 || remaining.is_zero() {
-                None
-            } else {
-                self.untracked_inside(&bare_raw, budget, remaining)?
-            };
-            match listed {
-                Some((files, repositories)) => {
-                    budget = budget.saturating_sub(files.len());
-                    candidates.extend(files);
-                    nested.extend(repositories);
-                }
-                None => left_out.push(LeftOut {
-                    path: bare,
-                    why: LeftOutWhy::OverCap,
-                }),
-            }
-        }
-        let mut wanted: Vec<Vec<u8>> = Vec::new();
-        for file in candidates {
-            if frozen.covers(&shown(&file)) {
-                continue;
-            }
-            let size = std::fs::symlink_metadata(self.on_disk(&file))
-                .map(|meta| meta.len())
-                .unwrap_or(0);
-            if size > super::MAX_UNTRACKED_BYTES {
-                left_out.push(LeftOut {
-                    path: shown(&file),
-                    why: LeftOutWhy::Large,
-                });
-                continue;
-            }
-            wanted.push(file);
-        }
-        if !wanted.is_empty() {
-            let remaining = deadline
-                .saturating_duration_since(Instant::now())
-                .max(Duration::from_secs(1));
-            for path in self.add_paths(wanted, remaining)? {
-                left_out.push(LeftOut {
-                    path,
-                    why: LeftOutWhy::NotAdded,
-                });
-            }
-        }
-        Ok(Newly { left_out, nested })
-    }
-
-    /// Adds `paths` (git's own names, as bytes, relative to the folder)
-    /// with `update-index`, which records a vanished path as gone rather
-    /// than failing the whole list as `add --pathspec-from-file` does. When
-    /// it fails, what it could not add is found on the disk, never in what
-    /// git said: a path that can no longer be opened as a file or read as a
-    /// link (turned into a folder, made unreadable) is set aside and the
-    /// rest tried again, three times at most. Returns what could not be
-    /// added (empty when all were).
-    fn add_paths(&self, mut paths: Vec<Vec<u8>>, limit: Duration) -> Result<Vec<String>, AppError> {
-        #[cfg(test)]
-        TEST_BEFORE_ADD.with(|hook| {
-            if let Some(hook) = hook.borrow().as_ref() {
-                hook();
-            }
-        });
-        let mut refused: Vec<String> = Vec::new();
-        for _ in 0..3 {
-            if paths.is_empty() {
-                return Ok(refused);
-            }
-            let mut input = Vec::new();
-            for path in &paths {
-                input.extend_from_slice(path);
-                input.push(0);
-            }
-            let mut command = self.shadow();
-            command.args(["update-index", "--add", "--remove", "-z", "--stdin"]);
-            let output = run_within(&mut command, Some(&input), limit)?;
-            if output.status.success() {
-                return Ok(refused);
-            }
-            let before = paths.len();
-            paths.retain(|path| match self.readable(path) {
-                Readable::Gone => false,
-                Readable::Yes => true,
-                Readable::No => {
-                    refused.push(shown(path));
-                    false
-                }
-            });
-            if paths.len() == before {
-                break;
-            }
-        }
-        // Still refused: nothing of the rest is known to be recorded.
-        refused.extend(paths.iter().map(|path| shown(path)));
-        tracing::warn!(
-            count = refused.len(),
-            "timeline: files ignored since the start were not recorded"
-        );
-        Ok(refused)
     }
 
     /// The untracked files under the folder `inside`, ignored or not, as

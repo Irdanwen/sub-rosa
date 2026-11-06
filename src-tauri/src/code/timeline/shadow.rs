@@ -26,7 +26,6 @@
 //!   bounded.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -177,6 +176,81 @@ pub struct Store {
     /// An index of its own instead of the store's (a council's capture,
     /// `Store::with_index`).
     index: Option<PathBuf>,
+    /// The folder's git folders by device and inode, as the store keeps
+    /// them by folder (`git::GitKnown`): shared by the store's clones, so a
+    /// confirmation reaches a run followed live.
+    git: Arc<Mutex<git::GitKnown>>,
+    /// The `.git` entries of the nested repositories the run this store is
+    /// opened for froze when it opened (`Store::for_run`): with the
+    /// confirmed ones, the only ones opaque and fenced. `None`: every one.
+    prior: Option<BTreeSet<(u64, u64)>>,
+}
+
+/// What one snapshot gives every git it runs, on the thread that takes it
+/// (never shared with another clone of the store, nor another snapshot):
+/// one deadline for the whole snapshot.
+struct SnapshotScope {
+    deadline: std::time::Instant,
+    /// The store's first snapshot (its own, longer limit, said so).
+    first: bool,
+}
+
+thread_local! {
+    static SNAPSHOT_SCOPE: std::cell::RefCell<Option<SnapshotScope>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Ends the snapshot's scope when it goes.
+pub(super) struct ScopeGuard;
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        SNAPSHOT_SCOPE.with(|scope| scope.borrow_mut().take());
+    }
+}
+
+/// Opens the scope of a snapshot, to end by `deadline`.
+pub(super) fn begin_scope(deadline: std::time::Instant, first: bool) -> ScopeGuard {
+    SNAPSHOT_SCOPE.with(|scope| {
+        *scope.borrow_mut() = Some(SnapshotScope { deadline, first });
+    });
+    ScopeGuard
+}
+
+/// What a snapshot past its deadline says (a first one, that it is one).
+fn past_deadline(first: bool) -> AppError {
+    if first {
+        AppError::new(
+            "code_timeline_timeout",
+            "Taking a first snapshot of this large folder took too long. The step was not recorded.",
+        )
+    } else {
+        AppError::new(
+            "code_timeline_timeout",
+            "The snapshot took longer than it may. The step was not recorded.",
+        )
+    }
+}
+
+/// The time a git may take now: `limit`, or less, what is left of the
+/// snapshot's deadline on this thread (then also whether the snapshot is
+/// the store's first, for what its end says); an error once it has passed.
+fn time_left(limit: Duration) -> Result<(Duration, Option<bool>), AppError> {
+    SNAPSHOT_SCOPE.with(|scope| match scope.borrow().as_ref() {
+        Some(scope) => {
+            let left = scope
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                Err(past_deadline(scope.first))
+            } else if left < limit {
+                Ok((left, Some(scope.first)))
+            } else {
+                Ok((limit, None))
+            }
+        }
+        None => Ok((limit, None)),
+    })
 }
 
 type Repo = crate::code::repo_git::Location;
@@ -186,7 +260,22 @@ pub(crate) mod frozen;
 
 #[path = "shadow_checked.rs"]
 pub(crate) mod checked;
+
+#[path = "shadow_walked.rs"]
+mod walked;
+
+#[path = "shadow_git.rs"]
+pub(crate) mod git;
+
+#[path = "shadow_print.rs"]
+pub(crate) mod print;
+
+#[path = "shadow_nested.rs"]
+pub(crate) mod nested;
 pub use frozen::{Frozen, LeftOut, LeftOutWhy, Taken};
+pub use walked::Kept;
+#[cfg(test)]
+pub(crate) use walked::TEST_NO_POSTCONDITION;
 
 /// Git on the store's git folder with nothing of the person's
 /// configuration and nothing interactive: the one hardened factory
@@ -211,6 +300,12 @@ fn run(command: &mut Command) -> Result<Output, AppError> {
     run_within(command, None, crate::code::repo_git::GIT_LIMIT)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many gits of a store this thread ran (tests only).
+    pub(crate) static TEST_GIT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Runs git with `input` on its stdin, killed past `limit` (its whole
 /// process group): a snapshot held by a FIFO fails instead of waiting for
 /// ever with the store's lock held.
@@ -219,12 +314,18 @@ fn run_within(
     input: Option<&[u8]>,
     limit: Duration,
 ) -> Result<Output, AppError> {
+    #[cfg(test)]
+    TEST_GIT_RUNS.with(|runs| runs.set(runs.get() + 1));
+    let (limit, bound) = time_left(limit)?;
     crate::code::repo_git::output_within(command, input, limit, STORE_OUTPUT_BYTES).map_err(|error| {
         if error.kind() == std::io::ErrorKind::FileTooLarge {
             AppError::new(
                 "code_timeline_output_too_large",
                 "Git's answer in this folder was too large to read. The step was not recorded.",
             )
+        } else if let (std::io::ErrorKind::TimedOut, Some(first)) = (error.kind(), bound) {
+            // The snapshot's deadline, not this git's own limit, ran out.
+            past_deadline(first)
         } else if error.kind() == std::io::ErrorKind::TimedOut {
             AppError::new(
                 "code_timeline_timeout",
@@ -258,32 +359,35 @@ fn find_repo(folder: &Path) -> Option<Repo> {
 }
 
 /// The file listing the repositories nested in the folder.
-const NESTED_FILE: &str = "nested.txt";
+/// The nested repositories, NUL-separated (a name may hold a newline).
+const NESTED_FILE: &str = "nested.lst";
+/// The large untracked files, NUL-separated.
+const LARGE_FILE: &str = "large.lst";
 
-/// Whether `name` is one of `repositories` or inside one.
-fn is_inside_any(name: &str, repositories: &BTreeSet<String>) -> bool {
-    repositories
-        .iter()
-        .any(|repo| name == repo || name.starts_with(&format!("{repo}/")))
+/// A list kept in the store, NUL-separated; a name with a control
+/// character is never kept there (no ignore line could hold it).
+fn read_list(path: &Path) -> BTreeSet<String> {
+    std::fs::read(path)
+        .map(|bytes| {
+            split_nul(&bytes)
+                .filter(|name| !name.chars().any(char::is_control))
+                .filter(|name| relative_name(Path::new(name)).is_some())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// Whether a folder on the way to `name` holds a `.git` entry now.
-fn has_git_on_the_way(root: &crate::code::confined::Root, name: &str) -> bool {
-    let parts: Vec<&str> = name.split('/').collect();
-    let mut prefix = String::new();
-    for part in &parts[..parts.len().saturating_sub(1)] {
-        if !prefix.is_empty() {
-            prefix.push('/');
+fn write_list(path: &Path, names: &BTreeSet<String>) -> Result<(), AppError> {
+    let mut bytes = Vec::new();
+    for name in names {
+        if name.chars().any(char::is_control) {
+            continue;
         }
-        prefix.push_str(part);
-        if !matches!(
-            root.kind(&format!("{prefix}/.git")),
-            Ok(crate::code::confined::Kind::Missing)
-        ) {
-            return true;
-        }
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
     }
-    false
+    std::fs::write(path, bytes).map_err(failed)
 }
 
 /// A path written as a gitignore pattern that matches it and nothing else,
@@ -317,6 +421,40 @@ fn split_nul(bytes: &[u8]) -> impl Iterator<Item = &str> {
         .filter_map(|part| std::str::from_utf8(part).ok())
 }
 
+/// The folders the walk read in full that hold nothing at all: no file, no
+/// link, no folder, nothing it skipped, set aside or named.
+fn empty_folders(survey: &crate::code::confined::Survey) -> Vec<String> {
+    let nfc = crate::code::confined::nfc;
+    let mut holding: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for path in survey
+        .files
+        .iter()
+        .chain(&survey.listed)
+        .chain(&survey.git_entries)
+        .chain(&survey.skipped)
+        .chain(&survey.unopenable)
+        .chain(&survey.too_long)
+        .chain(&survey.aside)
+        .chain(survey.own_git.iter().map(|(path, _)| path))
+    {
+        let mut at = path.len();
+        while let Some(slash) = path[..at].rfind('/') {
+            if !holding.insert(&path[..slash]) {
+                break;
+            }
+            at = slash;
+        }
+    }
+    // A folder whose only entry is a name that is not UTF-8 reads as empty
+    // here: kept as one, the side that never takes it away.
+    survey
+        .listed
+        .iter()
+        .filter(|folder| !folder.is_empty() && !holding.contains(folder.as_str()))
+        .map(|folder| nfc(folder))
+        .collect()
+}
+
 impl Store {
     /// Opens (creating it the first time) the store of `folder` under
     /// `root`. `folder` must already be validated and canonical.
@@ -324,17 +462,24 @@ impl Store {
         let id = sha_hex(folder.to_string_lossy().as_bytes());
         let dir = root.join(&id[..32]);
         let git_dir = dir.join("git");
+        let repo = find_repo(folder);
+        // The folder's git folders, as the store keeps them; read through
+        // `.git` only the first time the app sees the folder.
+        let existed = git_dir.join("HEAD").exists();
+        let known = git::known_at_open(&dir, existed, folder, repo.as_ref());
         let store = Self {
             lock: lock_for(&git_dir),
             dir,
             git_dir,
             folder: folder.to_path_buf(),
-            repo: find_repo(folder),
+            git: Arc::new(Mutex::new(known)),
+            repo,
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
+            prior: None,
         };
         // The nested repositories recorded before (another process, an
         // earlier launch): known before the first snapshot here.
@@ -357,17 +502,21 @@ impl Store {
         if !git_dir.join("HEAD").exists() {
             return Err(failed("no store there"));
         }
+        let repo = folder.is_dir().then(|| find_repo(folder)).flatten();
+        let known = git::known_at_open(dir, true, folder, repo.as_ref());
         Ok(Self {
             lock: lock_for(&git_dir),
             dir: dir.to_path_buf(),
             git_dir,
             folder: folder.to_path_buf(),
-            repo: folder.is_dir().then(|| find_repo(folder)).flatten(),
+            git: Arc::new(Mutex::new(known)),
+            repo,
             limit: crate::code::repo_git::GIT_LIMIT,
             first_limit: FIRST_SNAPSHOT_LIMIT,
             seed_ceiling: SEED_CEILING,
             nested: Arc::default(),
             index: None,
+            prior: None,
         }
         .with_nested_on_file())
     }
@@ -430,16 +579,6 @@ impl Store {
         limit: Duration,
     ) -> Result<Vec<u8>, AppError> {
         stdout_of(self.git_output_inner(args, configure, limit)?)
-    }
-
-    /// Runs shadow git and returns its output whatever its exit, retrying
-    /// while another process holds the index.
-    pub(super) fn git_output_within(
-        &self,
-        args: &[&str],
-        limit: Duration,
-    ) -> Result<Output, AppError> {
-        self.git_output_inner(args, |_| {}, limit)
     }
 
     fn git_output_inner(
@@ -632,58 +771,23 @@ impl Store {
                 text.push('\n');
             }
         }
-        // The nested repositories: never gone into, never recorded.
-        for name in self.nested_on_file() {
-            if let Some(pattern) = exclude_pattern(&name, true) {
-                text.push_str(&pattern);
-                text.push('\n');
-            }
-        }
         let info = self.git_dir.join("info");
         std::fs::create_dir_all(&info).map_err(failed)?;
         std::fs::write(info.join("exclude"), text).map_err(failed)
     }
 
     fn large_files(&self) -> BTreeSet<String> {
-        std::fs::read_to_string(self.dir.join("large.txt"))
-            .map(|text| text.lines().map(str::to_string).collect())
-            .unwrap_or_default()
-    }
-
-    /// Untracked files over the threshold, found since the last snapshot,
-    /// join the exclusions before `add` could hash them.
-    fn exclude_new_large(&self, limit: Duration) -> Result<(), AppError> {
-        let others = self.git_within(
-            &["ls-files", "-z", "--others", "--exclude-standard"],
-            |_| {},
-            limit,
-        )?;
-        let mut large = self.large_files();
-        let mut found = false;
-        for name in split_nul(&others) {
-            let Ok(metadata) = std::fs::symlink_metadata(self.folder.join(name)) else {
-                continue;
-            };
-            if metadata.is_file()
-                && metadata.len() > MAX_UNTRACKED_BYTES
-                && large.insert(name.to_string())
-            {
-                found = true;
-            }
-        }
-        if found {
-            let mut file = std::fs::File::create(self.dir.join("large.txt")).map_err(failed)?;
-            for name in &large {
-                writeln!(file, "{name}").map_err(failed)?;
-            }
-            self.write_excludes()?;
-        }
-        Ok(())
+        read_list(&self.dir.join(LARGE_FILE))
     }
 
     /// The folder's current state, as a tree.
     pub fn snapshot(&self) -> Result<String, AppError> {
         self.snapshot_inner(None).map(|taken| taken.tree)
+    }
+
+    /// [`Store::snapshot`], with what it could not record.
+    pub fn snapshot_taken(&self) -> Result<frozen::Taken, AppError> {
+        self.snapshot_inner(None)
     }
 
     /// [`Store::snapshot`] with the rules of what is left out frozen
@@ -697,83 +801,195 @@ impl Store {
     }
 
     fn snapshot_inner(&self, frozen: Option<&frozen::Frozen>) -> Result<frozen::Taken, AppError> {
-        let _guard = self.guard();
-        // An `index.lock` left by a git of this store that was killed (a
-        // limit reached mid-`add`) would fail every later snapshot.
-        self.clear_orphan_index_lock();
         // The first snapshot hashes every file of the folder (the store
         // starts from no index): it has its own, longer limit, and saying
         // so when it is reached rather than blaming a FIFO.
         let first = !self.index_path().exists();
         let limit = if first { self.first_limit } else { self.limit };
-        let first_too_long = |error: AppError| {
-            if first && error.code == "code_timeline_timeout" {
-                AppError::new(
-                    "code_timeline_timeout",
-                    "Taking a first snapshot of this large folder took too long. The step was not recorded.",
-                )
-            } else {
-                error
+        // One deadline for the whole snapshot, from before the store's
+        // guard is waited for: every git it runs gets what is left of it
+        // (`run_within`); past it, the snapshot fails.
+        let deadline = std::time::Instant::now() + limit;
+        let _guard = self.guard_until(deadline, first)?;
+        // Faults a test injects (compiled out of every other build): a
+        // snapshot that fails, or one blind to what changed (the tree of
+        // the index as it stands, as git's racy stat cache could give).
+        #[cfg(test)]
+        match checked::test_snapshot_fault(&self.folder) {
+            Some(checked::SnapshotFault::Fails) => {
+                return Err(failed("a snapshot failure injected by a test"));
             }
-        };
-        // A repository nested in the folder is opaque: with its gitlink in
-        // the index, `add` would go into it, and run what its own
-        // configuration names (its filters, from its `info/attributes`),
-        // outside the jail; with its files in the index (a tracked folder
-        // the agent turned into a repository, `git init x`), `add` would go
-        // on recording them one by one. No configuration stops either, so
-        // before `add` every nested repository is found from its `.git`
-        // entry, its entries leave this index and it is excluded; after
-        // `add`, any gitlink it made is dropped the same way.
+            Some(checked::SnapshotFault::Blind) => {
+                let tree = self.git(&["write-tree"])?;
+                return Ok(frozen::Taken {
+                    tree: String::from_utf8_lossy(&tree).trim().to_string(),
+                    left_out: Vec::new(),
+                    unnested: Vec::new(),
+                    git_print: None,
+                    renamed: Vec::new(),
+                    empty_folders: Vec::new(),
+                });
+            }
+            Some(checked::SnapshotFault::Slow) => {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            None => {}
+        }
+        // An `index.lock` left by a git of this store that was killed (a
+        // limit reached mid-add) would fail every later snapshot.
+        self.clear_orphan_index_lock();
+        let _scope = begin_scope(deadline, first);
         // A first snapshot of a folder in a repository starts from the
         // commit's blobs under the folder, packed in a view (its objects
         // linked in, or borrowed in place under a check on another volume)
-        // and copied into the store: `add` then writes only what differs.
+        // and copied into the store: the add then writes only what differs.
         if first {
-            if let Err(error) = self.seed_from_head(limit) {
+            // Within the snapshot's deadline, like every git of it.
+            if let Err(error) =
+                self.seed_from_head(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
                 tracing::debug!(code = %error.code, "timeline: the store was not seeded");
             }
         }
-        // The repositories nested at the last snapshot: one whose `.git`
-        // is gone since has its files recorded from now on, late.
-        let nested_before = self.nested_on_file();
-        let mut nested = self.find_nested()?;
-        self.drop_nested(&mut nested)?;
+        // A repository nested in the folder is ONE FOLDER OF FILES like any
+        // other (32nd pass): its files are recorded, attributed and rewound
+        // like the rest; only its `.git` is opaque (never gone into, fenced,
+        // known by its identity). `nested` is the list of the person's
+        // repositories (their `.git` printed, followed and fenced).
+        // The index, listed once for the whole snapshot (its names and
+        // modes): the nested repositories found on the way to its names,
+        // the gitlinks taken out, and what the walk compares with.
+        let staged = self.staged()?;
+        let mut nested = self.find_nested(&staged);
+        nested.retain(|folder| self.holds_nested(folder));
+        nested.extend(
+            self.known_nested_folders(frozen.and_then(|frozen| frozen.prior_nested.as_ref())),
+        );
+        self.drop_nested(&staged, &mut nested)?;
         self.keep_nested(&nested)?;
-        self.exclude_new_large(limit).map_err(first_too_long)?;
-        // A file that cannot be read is skipped (`--ignore-errors`): the
-        // tree holds everything else. What git skipped is never taken from
-        // what it SAYS (a file name can be made to read like any complaint):
-        // its saying anything only tells THAT something was skipped, and the
-        // store's own state is then read again, in NUL-separated output, and
-        // checked on the disk (`Store::after_complaint`).
-        let before = self.index_path().with_extension("before");
-        let _ = std::fs::remove_file(&before);
-        // The index as it was: a hard link keeps it, since git replaces the
-        // index by a rename rather than writing it in place.
-        let _ = std::fs::hard_link(self.index_path(), &before);
-        let added = self.git_output_within(&["add", "-A", "--ignore-errors", "--", "."], limit);
-        let mut left_out = Vec::new();
-        let complained = match added {
-            Ok(output) => !output.status.success() || !output.stderr.is_empty(),
-            Err(error) => {
-                let _ = std::fs::remove_file(&before);
-                return Err(first_too_long(error));
+        // One walk of the folder by the app (`Store::survey`), and git fed
+        // the list of what it met (`Store::add_walked`): git never walks
+        // the folder, so a folder that cannot be read costs it nothing and
+        // hides nothing beside it. A walk past its cap or its deadline, or
+        // one something moved under, fails the snapshot: nothing it would
+        // record is known whole.
+        let indexed: BTreeSet<String> = staged
+            .into_iter()
+            .filter(|(mode, _)| mode != "160000")
+            .map(|(_, name)| name)
+            .collect();
+        let mut rebuilt_tracked = BTreeSet::new();
+        for name in &indexed {
+            let parts: Vec<&str> = name.split('/').collect();
+            for depth in 1..parts.len() {
+                if REBUILT_DIRS.contains(&parts[depth - 1]) {
+                    rebuilt_tracked.insert(parts[..depth].join("/"));
+                }
             }
-        };
-        if complained {
-            let checked = self.after_complaint(&before, frozen, &nested);
-            let _ = std::fs::remove_file(&before);
-            let checked = checked?;
-            nested.extend(checked.nested);
-            left_out.extend(checked.left_out);
-        } else {
-            let _ = std::fs::remove_file(&before);
+        }
+        rebuilt_tracked.extend(self.followed_rebuilt());
+        // A stopped rewind of this folder, whatever run it was, is settled
+        // first: its temporaries back at their name or kept; and the walk
+        // leaves out only the temporaries a journal lists.
+        let kept_aside = super::journal::settle(self);
+        // A `discard-git` a stop left is settled first (Q1), and named.
+        let discards = self.settle_discards();
+        let sides = super::journal::sides(self);
+        let mut survey = self.survey(&BTreeSet::new(), frozen, &rebuilt_tracked, &sides, deadline);
+        // A record of `discard-git` that cannot be read (Q1b): every folder
+        // of a quarantine's shape is a foreign `.git` (named, never taken
+        // for files of the folder, removable by `discard-git`). Only for
+        // what no tree recorded (R1): a file the last tree holds stays in
+        // the walk, recorded and attributed as ever, never shown as gone
+        // because a record of the store broke.
+        let mut foreign_quarantines: BTreeSet<String> = BTreeSet::new();
+        if !discards.unreadable.is_empty() {
+            let prefix = nested::QUARANTINE_PREFIX;
+            survey.files.retain(|file| {
+                if indexed.contains(file) {
+                    return true;
+                }
+                let parts: Vec<&str> = file.split('/').collect();
+                match parts.iter().position(|part| part.starts_with(prefix)) {
+                    Some(at) if at + 1 < parts.len() => {
+                        foreign_quarantines
+                            .insert(crate::code::confined::nfc(&parts[..=at].join("/")));
+                        false
+                    }
+                    _ => true,
+                }
+            });
+        }
+        if survey.cut {
+            return Err(AppError::new(
+                "code_timeline_walk_cut",
+                "The folder holds more than a snapshot looks at, or it changed under the walk. The step was not recorded.",
+            ));
+        }
+        let walked = self.add_walked(&survey, &indexed, &nested, frozen, limit)?;
+        nested.extend(walked.nested);
+        let mut left_out = walked.left_out;
+        for name in kept_aside {
+            left_out.push(frozen::LeftOut {
+                path: name,
+                why: frozen::LeftOutWhy::SetAside,
+            });
+        }
+        // Named: each `.git` a stop interrupted, each quarantine given back
+        // to the walk (A3), each record that cannot be read (Q1b).
+        for path in discards.named.into_iter().chain(discards.left) {
+            left_out.push(frozen::LeftOut {
+                path,
+                why: frozen::LeftOutWhy::DiscardStopped,
+            });
+        }
+        // A record that cannot be read: named on the folder while it lasts
+        // (every step says so), never a freeze of its rewind (X1), until
+        // the person sets it aside (`set-aside-discard`).
+        if !discards.unreadable.is_empty() {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::DiscardStopped,
+            });
+        }
+        for path in foreign_quarantines {
+            left_out.push(frozen::LeftOut {
+                path,
+                why: frozen::LeftOutWhy::InsideGit,
+            });
+        }
+        // A journal that cannot be read is never passed over: the folder is
+        // named, and its rewind refused until the person decides.
+        if !sides.unreadable.is_empty() {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::SetAside,
+            });
+        }
+        if walked.said {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::Complained,
+            });
+        }
+        if survey.not_utf8 {
+            left_out.push(frozen::LeftOut {
+                path: ".".to_string(),
+                why: frozen::LeftOutWhy::Complained,
+            });
+        }
+        // A repository whose name holds a control character cannot be left
+        // out by any ignore line: named, never kept in the list.
+        for name in nested
+            .iter()
+            .filter(|name| name.chars().any(char::is_control))
+        {
+            left_out.push(frozen::LeftOut {
+                path: name.clone(),
+                why: frozen::LeftOutWhy::NotAdded,
+            });
         }
         if let Some(frozen) = frozen {
-            let newly = self.add_newly_ignored(frozen, limit)?;
-            left_out.extend(newly.left_out);
-            nested.extend(newly.nested);
             // The folders left out whole at the start (not the rebuilt
             // ones): a file written into them since is not recorded either.
             for folder in &frozen.whole {
@@ -785,7 +1001,8 @@ impl Store {
                 }
             }
         }
-        self.drop_nested(&mut nested)?;
+        // A file given to `update-index` never becomes a gitlink: the list
+        // only changes by what the walk found.
         self.keep_nested(&nested)?;
         let tree = self.git(&["write-tree"])?;
         let tree = String::from_utf8_lossy(&tree).trim().to_string();
@@ -793,13 +1010,24 @@ impl Store {
             return Err(failed("git wrote no tree"));
         }
         // What git never records: a `.git` entry that is no repository the
-        // app knows (`d/.git/hook` in a plain folder), named.
-        left_out.extend(self.git_folders(&nested, frozen));
-        let unnested = nested_before.difference(&nested).cloned().collect();
+        // app knows (`d/.git/hook` in a plain folder), named; and the
+        // person's git folder where it is not at its place (`git_moved`).
+        left_out.extend(self.git_entries_left_out(&survey, &nested));
+        let (moved, renamed) = self.git_checked(
+            &survey,
+            &nested,
+            frozen.and_then(|frozen| frozen.prior_nested.as_ref()),
+        );
+        left_out.extend(moved);
         Ok(frozen::Taken {
             tree,
             left_out,
-            unnested,
+            // Nothing in a nested repository was ever left out: nothing is
+            // recorded late when one stops being one.
+            unnested: Vec::new(),
+            git_print: Some(self.git_print(&nested, deadline)),
+            renamed,
+            empty_folders: empty_folders(&survey),
         })
     }
 
@@ -941,10 +1169,10 @@ impl Store {
     /// `.git` entry is still there, and every folder on the way to a name
     /// the index holds that has a `.git` entry (a folder, a `gitdir:` file,
     /// anything named so), read through descriptors.
-    fn find_nested(&self) -> Result<BTreeSet<String>, AppError> {
-        use crate::code::confined::{Kind, Root};
-        let Ok(root) = Root::open(&self.folder) else {
-            return Ok(self.nested_on_file());
+    fn find_nested(&self, staged: &[(String, String)]) -> BTreeSet<String> {
+        use crate::code::confined::{Kind, ReadRoot};
+        let Ok(root) = ReadRoot::open(&self.folder) else {
+            return self.nested_on_file();
         };
         // A `.git` entry seen on the disk. A folder that cannot be read is
         // not taken for a repository (its files would leave the step in
@@ -957,7 +1185,7 @@ impl Store {
             .filter(|dir| holds_git(dir))
             .collect();
         let mut checked = std::collections::HashSet::new();
-        for (_, name) in self.staged()? {
+        for (_, name) in staged {
             let parts: Vec<&str> = name.split('/').collect();
             let mut prefix = String::new();
             for part in &parts[..parts.len().saturating_sub(1)] {
@@ -974,21 +1202,22 @@ impl Store {
                 }
             }
         }
-        Ok(nested)
+        nested
     }
 
-    /// Takes out of the index every gitlink (adding it to `nested`) and
-    /// every entry inside a nested repository.
-    fn drop_nested(&self, nested: &mut BTreeSet<String>) -> Result<(), AppError> {
-        let staged = self.staged()?;
-        for (mode, name) in &staged {
+    /// Takes out of the index every gitlink (adding it to `nested`): the
+    /// files of a nested repository are recorded one by one, as files (git
+    /// takes a path under a folder holding a `.git` as a plain blob when it
+    /// is given the path, never the folder).
+    fn drop_nested(
+        &self,
+        staged: &[(String, String)],
+        nested: &mut BTreeSet<String>,
+    ) -> Result<(), AppError> {
+        let mut input = Vec::new();
+        for (mode, name) in staged {
             if mode == "160000" {
                 nested.insert(name.clone());
-            }
-        }
-        let mut input = Vec::new();
-        for (_, name) in &staged {
-            if is_inside_any(name, nested) {
                 input.extend_from_slice(name.as_bytes());
                 input.push(0);
             }
@@ -1005,6 +1234,13 @@ impl Store {
     /// when the store is opened), and excludes each repository from the
     /// next `add` when the list changed.
     fn keep_nested(&self, nested: &BTreeSet<String>) -> Result<(), AppError> {
+        // A name with a control character is never kept (no ignore line
+        // can hold it): the snapshot names it instead.
+        let nested: &BTreeSet<String> = &nested
+            .iter()
+            .filter(|name| !name.chars().any(char::is_control))
+            .cloned()
+            .collect();
         *self
             .nested
             .lock()
@@ -1012,25 +1248,13 @@ impl Store {
         if self.nested_on_file() == *nested {
             return Ok(());
         }
-        let mut text = String::new();
-        for name in nested {
-            text.push_str(name);
-            text.push('\n');
-        }
-        std::fs::write(self.dir.join(NESTED_FILE), text).map_err(failed)?;
+        write_list(&self.dir.join(NESTED_FILE), nested)?;
         self.write_excludes()
     }
 
     /// The nested repositories the store last recorded.
     fn nested_on_file(&self) -> BTreeSet<String> {
-        std::fs::read_to_string(self.dir.join(NESTED_FILE))
-            .map(|text| {
-                text.lines()
-                    .filter(|line| relative_name(Path::new(line)).is_some())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
+        read_list(&self.dir.join(NESTED_FILE))
     }
 
     /// The repositories nested in the folder at the last snapshot: the
@@ -1135,6 +1359,13 @@ impl Store {
         }
     }
 
+    /// The files `tree` holds under `prefix` (none when it cannot be read).
+    pub(crate) fn files_under(&self, tree: &str, prefix: &str) -> BTreeSet<String> {
+        self.git(&["ls-tree", "-r", "-z", "--name-only", tree, "--", prefix])
+            .map(|out| split_nul(&out).map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
     /// The entries `tree` has at `names` (absent ones are left out).
     pub fn entries(
         &self,
@@ -1182,6 +1413,16 @@ impl Store {
         }
     }
 
+    /// `tree` with each name of `changes` set to its entry, or removed.
+    pub fn tree_with_many(
+        &self,
+        tree: &str,
+        changes: &BTreeMap<String, Option<TreeEntry>>,
+    ) -> Result<String, AppError> {
+        let _guard = self.guard();
+        self.tree_with_entries(tree, changes)
+    }
+
     /// `tree` with `name` set to `entry`, or removed.
     pub fn tree_with(
         &self,
@@ -1222,18 +1463,16 @@ impl Store {
     /// the folder, never inside `.git`.
     pub fn restore(&self, tree: &str, names: &[String]) -> Result<Restored, AppError> {
         let entries = self.entries(tree, names)?;
-        let root = crate::code::confined::Root::open(&self.folder).map_err(failed)?;
-        let nested: BTreeSet<String> = self.nested().into_iter().collect();
+        let root = self.fenced_root().map_err(failed)?;
         let mut done = Restored::default();
         for name in names {
             if relative_name(Path::new(name)).as_deref() != Some(name.as_str()) {
                 done.refused.push(name.clone());
                 continue;
             }
-            // Inside a nested repository: opaque, never restored into,
-            // whether it was one at the last snapshot or has become one
-            // since (a `.git` on the way).
-            if is_inside_any(name, &nested) || has_git_on_the_way(&root, name) {
+            // Under a `.git` that is neither a repository known nor one the
+            // run made (refused by default).
+            if self.git_on_the_way(&root, name) {
                 done.refused.push(name.clone());
                 continue;
             }
@@ -1254,6 +1493,42 @@ impl Store {
             }
         }
         Ok(done)
+    }
+
+    /// Whether a folder on the way to `name` holds a `.git` entry that
+    /// cannot be read: refused. A repository's working tree, the person's
+    /// or a foreign one, is written like any folder; never its `.git`
+    /// (`relative_name` refuses the name, and the fence holds the
+    /// person's).
+    pub(crate) fn git_on_the_way(&self, root: &crate::code::confined::Root, name: &str) -> bool {
+        // Read without the fence (a `.git` it holds is looked at, never
+        // gone into or written).
+        let _ = root;
+        let Ok(reader) = crate::code::confined::ReadRoot::open(&self.folder) else {
+            return true;
+        };
+        let parts: Vec<&str> = name.split('/').collect();
+        let mut prefix = String::new();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if reader.kind(&format!("{prefix}/.git")).is_err() {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn may_write(
+        &self,
+        root: &crate::code::confined::Root,
+        name: &str,
+        nested: &BTreeSet<String>,
+    ) -> bool {
+        let _ = nested;
+        relative_name(Path::new(name)).as_deref() == Some(name) && !self.git_on_the_way(root, name)
     }
 
     fn write_entry(
@@ -1353,15 +1628,30 @@ impl Store {
         self.has_object(sha)
     }
 
+    /// Holds the store's guard, as another snapshot or a prune does
+    /// (tests only).
+    #[cfg(test)]
+    pub(crate) fn hold_guard_for_test(&self) -> MutexGuard<'_, ()> {
+        self.guard()
+    }
+
     /// Packs the store and prunes the unpinned objects older than `prune`
     /// (git's `--prune=` value), merging the copied-in packs first when
     /// there are many.
     pub(super) fn gc(&self, prune: &str) -> Result<(), AppError> {
-        let _guard = self.guard();
-        if let Err(error) = self.merge_rescue_packs() {
-            tracing::debug!(code = %error.code, "timeline: copied-in packs not merged");
+        {
+            let _guard = self.guard();
+            if let Err(error) = self.merge_rescue_packs() {
+                tracing::debug!(code = %error.code, "timeline: copied-in packs not merged");
+            }
         }
-        // Packing a large store takes longer than a snapshot.
+        // Packing a large store takes longer than a snapshot. The daily
+        // pack prunes nothing younger than a week: what a snapshot writes
+        // meanwhile is safe, so it runs without the guard and no snapshot
+        // waits on it. A prune of everything unpinned (`now`, only on a
+        // store no process follows) holds it: a snapshot waits, within its
+        // deadline, or fails.
+        let _guard = (prune == "now").then(|| self.guard());
         let mut command = self.shadow();
         command.args(["gc", "--quiet", &format!("--prune={prune}")]);
         stdout_of(run_within(&mut command, None, Duration::from_secs(600))?).map(|_| ())

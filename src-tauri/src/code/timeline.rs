@@ -25,8 +25,14 @@
 //! with it (`code_review`, ADR-0090 addendum).
 
 mod attribution;
+mod git_index;
+mod journal;
+mod kept;
 pub mod lock;
 pub mod maintain;
+mod origins;
+mod report;
+mod rewind;
 pub mod shadow;
 mod watch;
 
@@ -41,8 +47,12 @@ use serde::{Deserialize, Serialize};
 use crate::domain::types::AppError;
 pub use attribution::Between;
 use attribution::{Attributor, Owner, Window};
+use kept::{hidden_folders, large_states, EmptyRecord, KeptMissed};
 pub use lock::FolderLock;
 pub use maintain::{maintain, size as store_size, StoreSize};
+pub use origins::{discard_git, git_is_foreign};
+pub use report::RewindReport;
+pub use shadow::nested::Discarded;
 pub use shadow::{ChangeKind, LeftOut, LeftOutWhy, Store};
 pub(crate) use watch::pid_alive;
 
@@ -168,42 +178,6 @@ pub struct CallEnd {
     pub background: Option<(Option<String>, Option<u32>)>,
 }
 
-/// What a rewind did.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RewindReport {
-    pub to: u32,
-    /// The step that records the rewind, when anything changed.
-    pub step: Option<u32>,
-    pub restored: Vec<String>,
-    pub removed: Vec<String>,
-    /// Changed by hand after the step: the person's last version is kept
-    /// (put back when a call changed it after them).
-    pub kept_by_hand: Vec<String>,
-    /// Changed after the step by a background process, or by a call that
-    /// may not have made the change: kept like the person's, unless the
-    /// rewind was asked to include them.
-    pub kept_uncertain: Vec<String>,
-    pub refused: Vec<String>,
-    /// Their content at that step is no longer kept.
-    pub gone: Vec<String>,
-    /// A background process of the run was still alive: what it wrote is
-    /// uncertain (kept unless asked), and it may still be writing. The
-    /// interface says so. `None` (`null`) when no process follows the run
-    /// (a rewind of a run read back from its rows): its processes are not
-    /// known there, which is not the same as none being alive.
-    pub background_alive: Option<bool>,
-    /// Repositories nested in the folder: opaque to the timeline, nothing
-    /// inside them is recorded or restored.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub nested_repositories: Vec<String>,
-    /// What the snapshot taken before the rewind could not record (a file
-    /// git could not read, a folder past the cap): the rewind could not see
-    /// it, so left it as it is, and says so.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_seen: Vec<LeftOut>,
-}
-
 /// Why a rewind keeps a file instead of undoing it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Keep {
@@ -226,42 +200,117 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// What readers see of the run (`steps`, `reasons`, `left_out`,
+/// `repeats`, `drain`): published by the writers under its own lock, held
+/// only to copy, never while git runs. A reader never waits for a snapshot.
+#[derive(Default)]
+struct View {
+    steps: Vec<Step>,
+    pending: Vec<Step>,
+    /// Why each step of this session is uncertain, by step number (kept in
+    /// memory only: the rows hold which files are uncertain, not why).
+    reasons: BTreeMap<u32, Vec<Uncertainty>>,
+    /// What the last snapshot could not record.
+    left_out: Arc<Vec<LeftOut>>,
+    /// What the snapshot behind each step of this session could not
+    /// record (the same list shared while it does not change).
+    step_left_out: BTreeMap<u32, Arc<Vec<LeftOut>>>,
+    /// How many calls each empty, partial step stands for, beyond the one
+    /// that made it (kept in the store with what the snapshots missed).
+    repeats: BTreeMap<u32, u32>,
+    /// The steps whose count grew since the last [`RunTimeline::take_repeated`].
+    repeated: BTreeSet<u32>,
+    /// The strategy of each call begun and not yet reported.
+    strategies: HashMap<String, String>,
+}
+
 struct State {
     last_tree: String,
     next_n: u32,
-    steps: Vec<Step>,
-    pending: Vec<Step>,
+    /// A rewind that stopped (an error, or the process killed and its
+    /// journal replayed at this opening): the next changes are its writes,
+    /// recorded as a `Rewind` step, never as the person's.
+    rewind_pending: Option<journal::Pending>,
     begins: HashMap<String, CallBegin>,
     ended: VecDeque<String>,
     /// When the last snapshot of the folder started, so beginnings that
     /// waited for it share it rather than take their own.
     snapshot_at: Option<Instant>,
-    /// What the last snapshot could not record (`Store::snapshot_frozen`).
-    left_out: Vec<LeftOut>,
+    /// What the last snapshot could not record (`Store::snapshot_frozen`),
+    /// shared with the steps it stands behind (`step_left_out`).
+    left_out: Arc<Vec<LeftOut>>,
+    /// The last step recorded when it was an empty, partial step of a call
+    /// (nothing visible changed, something stayed hidden), with the hidden
+    /// set it named: a next one just like it is counted on it, not
+    /// recorded again (`repeats`).
+    last_empty: Option<(u32, Vec<String>)>,
     /// Of it, what a later snapshot may record (a folder past the cap, a
     /// file git could not read), by path.
     missed: BTreeMap<String, LeftOutWhy>,
-    /// What each missed path looked like from outside (`Store::miss_print`:
-    /// the stat of the path, and of every entry the index holds under a
-    /// folder): `None` when it cannot be told (a folder past the cap, an
-    /// unexplained complaint).
-    prints: BTreeMap<String, Option<String>>,
-    /// Of `missed`, what is new since the snapshot before: a path not
-    /// missed then, one whose print changed (a file written under a folder
-    /// that stays unreadable), or one whose print cannot be told. Only
-    /// these make a step uncertain: a folder unreadable for hours and left
-    /// alone does not make every step uncertain, and what it hides is
-    /// caught up, uncertain, when it is recorded.
+    /// Of `missed`, what is new since the snapshot before (not missed
+    /// then): it makes the steps open at that moment uncertain. A miss that
+    /// persists makes every step PARTIAL instead (`Uncertainty::partial`):
+    /// no step is "sure" while something stays hidden, but the files a step
+    /// shows were seen, and stay restorable.
     fresh: BTreeSet<String>,
+    /// Fresh misses no step between calls has carried yet: the next one is
+    /// uncertain and says why.
+    fresh_pending: BTreeMap<String, LeftOutWhy>,
+    /// For each call whose window was open at a snapshot that found a fresh
+    /// miss, those misses: its step is uncertain and says why, whatever
+    /// another window's step already said.
+    fresh_windows: BTreeMap<String, Vec<Uncertainty>>,
     /// What an earlier snapshot missed and a later one recorded, until a
     /// step names it: that step is uncertain for those files (they were
     /// written before it, by whoever). With how many snapshots ago it was
     /// caught up: one no step named within two snapshots changed nothing
     /// visible, and goes.
     caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
-    /// Why each step of this session is uncertain, by step number (kept in
-    /// memory only: the rows hold which files are uncertain, not why).
-    reasons: BTreeMap<u32, Vec<Uncertainty>>,
+    /// What git runs or reads as rules, as the last snapshot printed it: a
+    /// change at the next one makes the steps open then uncertain
+    /// (`LeftOutWhy::GitChanged`).
+    git_print: Option<shadow::print::GitPrint>,
+    /// The person's nested repositories renamed whole, at the last snapshot.
+    renamed: Vec<shadow::git::Renamed>,
+    /// The files first seen under a folder an earlier snapshot of the run
+    /// could not read or skipped (recorded late): a rewind never removes
+    /// one, it may have been there at the step it goes back to.
+    /// Each with the folder the snapshot could not read or left out.
+    late: BTreeMap<String, String>,
+    /// Where each foreign `.git` comes from, by its identity (`dev:ino`):
+    /// `foreign` when it appeared during the run where the walk sees
+    /// everything, `unknown` when it may have been there before (met at the
+    /// start, or under a folder a snapshot could not read). `discard-git`
+    /// asks for one more confirmation for the second (D2).
+    git_origins: BTreeMap<String, String>,
+    /// For each call's step, the nested repositories of the person's whose
+    /// `HEAD`, index or refs moved while it was open (R1).
+    repo_moved: BTreeMap<u32, Vec<String>>,
+    /// For each step, the folders its snapshot could not read or left out
+    /// (K1b): kept with the run, so a rewind taken up again still knows
+    /// whether a folder stood at the step. An empty list is not kept.
+    step_hidden: BTreeMap<u32, Vec<String>>,
+    /// The first step `step_hidden` is kept for (a run an earlier version
+    /// began has none before it): before it, nothing is known.
+    hidden_from: Option<u32>,
+    /// The empty folders the last snapshot met (`Taken::empty_folders`).
+    empty_now: Vec<String>,
+    /// What the last tree held under a folder given back (R1, `kept`).
+    caught_known: BTreeSet<String>,
+    /// The empty folders behind each step, by differences, bounded, from
+    /// `hidden_from` (Q2, E).
+    empty: EmptyRecord,
+    /// The state of each nested repository of the person's (`HEAD`, index,
+    /// refs) at the last snapshot (`Store::repo_states`).
+    repo_states: BTreeMap<String, String>,
+    /// For each open call, the nested repositories of the person's whose
+    /// state moved while it was open: what its step shows of their files
+    /// is uncertain (the person may have checked out, committed, reset).
+    repo_windows: BTreeMap<String, BTreeSet<String>>,
+    /// Each file over the size threshold the snapshots name (`Large`, never
+    /// recorded), by what `lstat` says of it: one that goes or changes is
+    /// named by the next step, never in silence.
+    large: BTreeMap<String, String>,
 }
 
 /// Why a step is uncertain: a path its snapshot could not record, or one an
@@ -274,17 +323,26 @@ pub struct Uncertainty {
     /// Recorded late by this step (an earlier one missed it), rather than
     /// missed by this step.
     pub caught_up: bool,
+    /// The step is partial, not uncertain: this path stayed hidden through
+    /// it (a folder that cannot be read, a `.git` entry, a complaint), so
+    /// what it shows is not everything; the files it shows were seen and
+    /// a rewind restores them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// The step names at most [`REASONS_CAP`] hidden paths: this entry, the
+    /// last, says how many more there are (`path` is then `.`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
 }
 
-/// What a run's snapshots missed and caught up, kept in its store
-/// (`Store::keep_missed`).
-#[derive(Default, Serialize, Deserialize)]
-struct KeptMissed {
-    missed: BTreeMap<String, LeftOutWhy>,
-    #[serde(default)]
-    prints: BTreeMap<String, Option<String>>,
-    caught_up: BTreeMap<String, (LeftOutWhy, u8)>,
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
+
+/// How many hidden paths a step names; past it, one entry says how many
+/// more (the full list is the snapshot's `left_out`).
+pub const REASONS_CAP: usize = 50;
 
 /// Whether `file` is `prefix` or under it.
 fn is_under(file: &str, prefix: &str) -> bool {
@@ -296,6 +354,7 @@ pub struct RunTimeline {
     pub run_id: String,
     store: Store,
     state: Mutex<State>,
+    view: Mutex<View>,
     attributor: Arc<Mutex<Attributor>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     changed: tokio::sync::Notify,
@@ -335,8 +394,14 @@ pub const LONG_CALL: Duration = Duration::from_secs(30);
 impl RunTimeline {
     /// A new run: step 0 is the folder now.
     pub fn start(run_id: &str, store: Store) -> Result<Self, AppError> {
+        // The store follows the run from step 0: what step 0 reads in full
+        // is the proof a later `.git` is the run's; the person's nested
+        // repositories are recorded apart from it.
+        let store = store.for_run(run_id);
         let held = lock::held_here(store.dir());
-        let tree = store.snapshot()?;
+        let taken = store.snapshot_taken()?;
+        let renamed = taken.renamed.clone();
+        let tree = taken.tree.clone();
         // What the steps leave out is decided now, once: a rule the agent
         // writes later (a `.gitignore`) never hides a change from a step
         // (`Store::snapshot_frozen`).
@@ -381,13 +446,49 @@ impl RunTimeline {
         }
         let timeline = Self::with_steps(run_id, store, vec![step.clone()])?;
         timeline.started_held.store(held, Ordering::SeqCst);
-        timeline.lock_state().pending.push(step);
+        // What step 0 could not record is published with it.
+        {
+            let left_out = Arc::new(taken.left_out);
+            let mut state = timeline.lock_state();
+            // The print every later step is compared with.
+            state.git_print = taken.git_print;
+            state.repo_states = timeline.store.repo_states();
+            timeline.classify_gits(&mut state, &left_out, true);
+            state.large = large_states(
+                timeline.store.folder(),
+                left_out
+                    .iter()
+                    .filter(|left| left.why == LeftOutWhy::Large)
+                    .map(|left| left.path.clone()),
+            );
+            state.left_out = Arc::clone(&left_out);
+            let mut view = timeline.lock_view();
+            view.left_out = Arc::clone(&left_out);
+            view.step_left_out.insert(0, Arc::clone(&left_out));
+            drop(view);
+            state.hidden_from = Some(0);
+            let hidden = hidden_folders(&left_out);
+            if !hidden.is_empty() {
+                state.step_hidden.insert(0, hidden);
+            }
+            state.empty_now = taken.empty_folders;
+            let empty = state.empty_now.clone();
+            state.empty.note(0, &empty);
+        }
+        timeline.lock_view().pending.push(step);
+        {
+            let mut state = timeline.lock_state();
+            state.renamed = renamed;
+        }
         Ok(timeline)
     }
 
     /// A run that already has steps (a resumed run, or one read back from
     /// the database to rewind it).
     pub fn with_steps(run_id: &str, store: Store, mut steps: Vec<Step>) -> Result<Self, AppError> {
+        // The person's git folder is the one this run found when it opened,
+        // never the one `.git` names now.
+        let store = store.for_run(run_id);
         steps.sort_by_key(|step| step.n);
         let last = steps.last().ok_or_else(|| {
             AppError::new("code_timeline_empty", "This run has no step to start from.")
@@ -395,17 +496,36 @@ impl RunTimeline {
         let state = State {
             last_tree: last.tree.clone(),
             next_n: last.n + 1,
-            steps,
-            pending: Vec::new(),
+            rewind_pending: None,
             begins: HashMap::new(),
             ended: VecDeque::new(),
             snapshot_at: None,
-            left_out: Vec::new(),
+            left_out: Arc::new(Vec::new()),
+            last_empty: None,
             missed: BTreeMap::new(),
-            prints: BTreeMap::new(),
             fresh: BTreeSet::new(),
+            fresh_pending: BTreeMap::new(),
+            fresh_windows: BTreeMap::new(),
             caught_up: BTreeMap::new(),
-            reasons: BTreeMap::new(),
+            git_print: None,
+            renamed: Vec::new(),
+            late: BTreeMap::new(),
+            git_origins: BTreeMap::new(),
+            repo_moved: BTreeMap::new(),
+            step_hidden: BTreeMap::new(),
+            empty_now: Vec::new(),
+            caught_known: BTreeSet::new(),
+            empty: EmptyRecord::default(),
+            // A run read back with no record of its own: kept from its next
+            // step (a record found below says otherwise).
+            hidden_from: Some(last.n + 1),
+            repo_states: BTreeMap::new(),
+            repo_windows: BTreeMap::new(),
+            large: BTreeMap::new(),
+        };
+        let mut view = View {
+            steps,
+            ..View::default()
         };
         let mut state = state;
         // What the run's snapshots missed survives the session: a run taken
@@ -415,13 +535,30 @@ impl RunTimeline {
             .and_then(|bytes| serde_json::from_slice::<KeptMissed>(&bytes).ok())
         {
             state.missed = kept.missed;
-            state.prints = kept.prints;
+            state.fresh_pending = kept.fresh_pending;
             state.caught_up = kept.caught_up;
+            state.git_print = kept.git_print;
+            state.late = kept.late_under;
+            state.git_origins = kept.git_origins;
+            state.repo_moved = kept.repo_moved;
+            state.step_hidden = kept.step_hidden;
+            state.empty = kept.empty_record.rebuilt();
+            state.hidden_from = kept.hidden_from.or(state.hidden_from);
+            state.large = kept.large;
+            view.repeats = kept.repeats;
+        }
+        // A rewind of this run that stopped is settled now, before any
+        // snapshot: its temporaries never become the person's files.
+        let kept_aside = journal::settle(&store);
+        state.rewind_pending = journal::pending_for(&store, run_id);
+        for name in kept_aside {
+            state.fresh_pending.insert(name, LeftOutWhy::SetAside);
         }
         Ok(Self {
             run_id: run_id.to_string(),
             store,
             state: Mutex::new(state),
+            view: Mutex::new(view),
             attributor: Arc::new(Mutex::new(Attributor::new(watch::pid_alive))),
             watcher: Mutex::new(None),
             changed: tokio::sync::Notify::new(),
@@ -548,6 +685,14 @@ impl RunTimeline {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The readers' side (`View`): taken after the state, never before it,
+    /// and never held while git runs.
+    fn lock_view(&self) -> MutexGuard<'_, View> {
+        self.view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn lock_attributor(&self) -> MutexGuard<'_, Attributor> {
         self.attributor
             .lock()
@@ -583,13 +728,34 @@ impl RunTimeline {
     /// Keeps what this run's snapshots missed in its store (best effort:
     /// a failure is logged, and only the session keeps it).
     fn keep_missed(&self, state: &State) {
-        let bytes = if state.missed.is_empty() && state.caught_up.is_empty() {
+        let repeats = self.lock_view().repeats.clone();
+        let bytes = if state.missed.is_empty()
+            && state.caught_up.is_empty()
+            && state.fresh_pending.is_empty()
+            && repeats.is_empty()
+            && state.git_print.is_none()
+            && state.late.is_empty()
+            && state.git_origins.is_empty()
+            && state.repo_moved.is_empty()
+            && state.step_hidden.is_empty()
+            && state.empty.is_empty()
+            && state.large.is_empty()
+        {
             Vec::new()
         } else {
             serde_json::to_vec(&KeptMissed {
                 missed: state.missed.clone(),
-                prints: state.prints.clone(),
+                fresh_pending: state.fresh_pending.clone(),
                 caught_up: state.caught_up.clone(),
+                repeats,
+                git_print: state.git_print.clone(),
+                late_under: state.late.clone(),
+                git_origins: state.git_origins.clone(),
+                repo_moved: state.repo_moved.clone(),
+                step_hidden: state.step_hidden.clone(),
+                empty_record: state.empty.clone(),
+                hidden_from: state.hidden_from,
+                large: state.large.clone(),
             })
             .unwrap_or_default()
         };
@@ -598,16 +764,59 @@ impl RunTimeline {
         }
     }
 
+    /// The calls whose window keeps fresh reasons (tests only).
+    #[cfg(test)]
+    pub(crate) fn fresh_windows_for_test(&self) -> Vec<String> {
+        self.lock_state().fresh_windows.keys().cloned().collect()
+    }
+
+    /// Plants fresh reasons for a call that is not open (tests only).
+    #[cfg(test)]
+    pub(crate) fn plant_fresh_window_for_test(&self, call: &str) {
+        self.lock_state()
+            .fresh_windows
+            .insert(call.to_string(), Vec::new());
+    }
+
     /// What the last snapshot of this run could not record.
     #[must_use]
     pub fn left_out(&self) -> Vec<LeftOut> {
-        self.lock_state().left_out.clone()
+        self.lock_view().left_out.as_ref().clone()
+    }
+
+    /// What the snapshot behind step `n` could not record (shared, while
+    /// it did not change, with the steps before).
+    #[must_use]
+    pub fn left_out_of(&self, n: u32) -> Option<Arc<Vec<LeftOut>>> {
+        self.lock_view().step_left_out.get(&n).cloned()
+    }
+
+    /// How many more calls each empty, partial step stands for (calls that
+    /// changed nothing visible while the same paths stayed hidden).
+    #[must_use]
+    pub fn repeats(&self) -> BTreeMap<u32, u32> {
+        self.lock_view().repeats.clone()
+    }
+
+    /// The steps whose count of repeats grew since the last call, with the
+    /// count: their event is sent again, with it.
+    pub fn take_repeated(&self) -> Vec<(Step, u32)> {
+        let mut view = self.lock_view();
+        let grown = std::mem::take(&mut view.repeated);
+        grown
+            .into_iter()
+            .filter_map(|n| {
+                let count = *view.repeats.get(&n)?;
+                let step = view.steps.iter().find(|step| step.n == n)?.clone();
+                Some((step, count))
+            })
+            .collect()
     }
 
     /// Why the steps of this session are uncertain, by step number.
     #[must_use]
     pub fn reasons(&self) -> BTreeMap<u32, Vec<Uncertainty>> {
-        self.lock_state().reasons.clone()
+        self.lock_view().reasons.clone()
     }
 
     #[must_use]
@@ -623,74 +832,185 @@ impl RunTimeline {
     /// The steps recorded since the last call, for whoever persists and
     /// reports them.
     pub fn drain(&self) -> Vec<Step> {
-        std::mem::take(&mut self.lock_state().pending)
+        std::mem::take(&mut self.lock_view().pending)
     }
 
     /// Every step so far.
     pub fn steps(&self) -> Vec<Step> {
-        self.lock_state().steps.clone()
+        self.lock_view().steps.clone()
     }
 
     /// The strategy the plugin recomputed for a call.
     pub fn strategy_for(&self, call_id: &str) -> Option<String> {
-        let state = self.lock_state();
-        state
-            .begins
-            .get(call_id)
-            .and_then(|begin| begin.strategy.clone())
-            .or_else(|| {
-                state
-                    .steps
-                    .iter()
-                    .rev()
-                    .find(|step| step.tool_call_id.as_deref() == Some(call_id))
-                    .and_then(|step| step.strategy.clone())
-            })
+        let view = self.lock_view();
+        view.strategies.get(call_id).cloned().or_else(|| {
+            view.steps
+                .iter()
+                .rev()
+                .find(|step| step.tool_call_id.as_deref() == Some(call_id))
+                .and_then(|step| step.strategy.clone())
+        })
     }
 
-    fn record(&self, state: &mut State, mut step: Step) {
+    /// Records `step`. `carried`: the fresh misses a call's window saw
+    /// (`Some`, its own, whatever another window carried), or `None` for a
+    /// step outside a window, which carries the pending ones.
+    fn record(&self, state: &mut State, mut step: Step, carried: Option<Vec<Uncertainty>>) {
         step.n = state.next_n;
         state.next_n += 1;
         let mut reasons: Vec<Uncertainty> = Vec::new();
         if matches!(
             step.attribution,
-            Attribution::Tool | Attribution::Background
+            Attribution::Tool | Attribution::Background | Attribution::Hand
         ) {
-            for left in state
-                .left_out
+            let fresh: Vec<Uncertainty> = match carried {
+                Some(mut carried) => {
+                    for reason in &carried {
+                        state.fresh_pending.remove(&reason.path);
+                    }
+                    // What no step carried yet goes with this one too (a
+                    // miss found between calls, or before a restart).
+                    for (path, why) in std::mem::take(&mut state.fresh_pending) {
+                        carried.push(Uncertainty {
+                            path,
+                            why,
+                            caught_up: false,
+                            partial: false,
+                            more: 0,
+                        });
+                    }
+                    carried
+                }
+                None => std::mem::take(&mut state.fresh_pending)
+                    .into_iter()
+                    .map(|(path, why)| Uncertainty {
+                        path,
+                        why,
+                        caught_up: false,
+                        partial: false,
+                        more: 0,
+                    })
+                    .collect(),
+            };
+            // Partial is not uncertain. A fresh miss (a folder that cannot
+            // be read, a file git refused) is content the step did not see:
+            // the step is partial, and says what. What it saw is still the
+            // call's, and a rewind puts it back. Only a doubt about WHO
+            // wrote what was seen makes it uncertain: git saying something
+            // nothing named explains (`Complained`). A change to what git
+            // runs (`GitChanged`) is uncertain too, for itself: the person
+            // must look at it before their next `git`.
+            let doubted = fresh
                 .iter()
-                .filter(|left| left.why.unrecorded() && state.fresh.contains(&left.path))
-            {
+                .any(|reason| reason.why == LeftOutWhy::Complained);
+            if doubted {
+                step.uncertain = step.files.clone();
+            }
+            let fresh: Vec<Uncertainty> = fresh
+                .into_iter()
+                .map(|mut reason| {
+                    reason.partial = !matches!(
+                        reason.why,
+                        LeftOutWhy::Complained
+                            | LeftOutWhy::GitChanged
+                            | LeftOutWhy::GitPrintCut
+                            | LeftOutWhy::GitGone
+                    );
+                    reason
+                })
+                .collect();
+            let named: std::collections::HashSet<String> =
+                fresh.iter().map(|reason| reason.path.clone()).collect();
+            reasons.extend(fresh);
+            // What stays hidden through the step: it is partial, never sure.
+            for (path, why) in &state.missed {
+                if !named.contains(path) {
+                    reasons.push(Uncertainty {
+                        path: path.clone(),
+                        why: *why,
+                        caught_up: false,
+                        partial: true,
+                        more: 0,
+                    });
+                }
+            }
+            // At most `REASONS_CAP` paths named, then how many more (the full
+            // list is the snapshot's `left_out`).
+            if reasons.len() > REASONS_CAP {
+                let more = reasons.len() - REASONS_CAP;
+                let partial = reasons[REASONS_CAP..].iter().all(|reason| reason.partial);
+                reasons.truncate(REASONS_CAP);
                 reasons.push(Uncertainty {
-                    path: left.path.clone(),
-                    why: left.why,
+                    path: ".".to_string(),
+                    why: LeftOutWhy::More,
                     caught_up: false,
+                    partial,
+                    more: u32::try_from(more).unwrap_or(u32::MAX),
                 });
             }
         }
         let caught: Vec<(String, LeftOutWhy)> = state
             .caught_up
             .iter()
-            .filter(|(prefix, _)| step.files.iter().any(|file| is_under(file, prefix)))
+            .filter(|(prefix, (why, _))| {
+                step.files
+                    .iter()
+                    .any(|file| kept::catches(state, file, prefix, *why))
+            })
             .map(|(prefix, (why, _))| (prefix.clone(), *why))
             .collect();
+        let mut uncertain: BTreeSet<String> = step.uncertain.iter().cloned().collect();
+        let mut late_grew = false;
         for (prefix, why) in caught {
             state.caught_up.remove(&prefix);
+            // Under a folder a snapshot could not read or left out: first
+            // seen now, perhaps there long before. A rewind never removes it.
+            let hidden = matches!(
+                why,
+                LeftOutWhy::NotAdded | LeftOutWhy::OverCap | LeftOutWhy::Whole | LeftOutWhy::Nested
+            );
             for file in &step.files {
-                if is_under(file, &prefix) && !step.uncertain.contains(file) {
-                    step.uncertain.push(file.clone());
+                if kept::catches(state, file, &prefix, why) {
+                    if hidden {
+                        late_grew |= state.late.insert(file.clone(), prefix.clone()).is_none();
+                    }
+                    if uncertain.insert(file.clone()) {
+                        step.uncertain.push(file.clone());
+                    }
                 }
             }
             reasons.push(Uncertainty {
                 path: prefix,
                 why,
                 caught_up: true,
+                partial: false,
+                more: 0,
             });
         }
-        if !reasons.is_empty() {
-            state.reasons.insert(step.n, reasons);
+        if late_grew {
             self.keep_missed(state);
         }
+        let had_reasons = !reasons.is_empty();
+        {
+            let mut view = self.lock_view();
+            if had_reasons {
+                view.reasons.insert(step.n, reasons);
+            }
+            view.step_left_out
+                .insert(step.n, Arc::clone(&state.left_out));
+        }
+        let hidden = hidden_folders(&state.left_out);
+        let mut hid = !hidden.is_empty();
+        if hid {
+            state.step_hidden.insert(step.n, hidden);
+        }
+        // The empty folders behind it, by their differences (Q2, E).
+        let empty = state.empty_now.clone();
+        hid |= state.empty.note(step.n, &empty);
+        if had_reasons || hid {
+            self.keep_missed(state);
+        }
+        state.last_empty = None;
         if let Err(error) = self
             .store
             .pin(&format!("runs/{}/{}", self.run_id, step.n), &step.tree)
@@ -709,8 +1029,11 @@ impl RunTimeline {
             Ok(_) => {}
             Err(error) => tracing::debug!(code = %error.code, "timeline: a step was not secured"),
         }
-        state.steps.push(step.clone());
-        state.pending.push(step);
+        {
+            let mut view = self.lock_view();
+            view.steps.push(step.clone());
+            view.pending.push(step);
+        }
         self.changed.notify_one();
     }
 
@@ -738,16 +1061,99 @@ impl RunTimeline {
             state.last_tree = to.to_string();
             return Ok(());
         }
+        // What a stopped rewind wrote is its own step: only the names its
+        // journal lists whose content now IS what the rewind put there
+        // (its `after`, or nothing for a removal). Anything else changed
+        // since (the person's edit while the app was closed) is attributed
+        // as usual, never to the rewind.
+        let mut changes = changes;
+        if let Some(pending) = state.rewind_pending.take() {
+            // Each proven name with its entry in `to` (`None`: removed).
+            let proven: BTreeMap<String, Option<shadow::TreeEntry>> =
+                match journal::load(&pending.path) {
+                    Some(written) => {
+                        let names: Vec<String> = written
+                            .entries
+                            .iter()
+                            .map(|entry| entry.name.clone())
+                            .filter(|name| changes.contains_key(name))
+                            .collect();
+                        let now = self.store.entries(to, &names)?;
+                        written
+                            .entries
+                            .iter()
+                            .filter(|entry| changes.contains_key(&entry.name))
+                            .filter(|entry| {
+                                now.get(&entry.name).map(|now| now.sha.clone()) == entry.after
+                            })
+                            .map(|entry| (entry.name.clone(), now.get(&entry.name).cloned()))
+                            .collect()
+                    }
+                    None => BTreeMap::new(),
+                };
+            if !proven.is_empty() {
+                for name in proven.keys() {
+                    changes.remove(name);
+                }
+                // The rewind's step holds the tree before it and ONLY what
+                // its journal proves: its diff never shows the person's
+                // edit, and a rewind to it never puts that edit back. The
+                // steps after it start from this tree.
+                let rewound = self.store.tree_with_many(&state.last_tree, &proven)?;
+                self.record(
+                    state,
+                    Step {
+                        n: 0,
+                        attribution: Attribution::Rewind,
+                        tool_call_id: None,
+                        tool_name: None,
+                        args_digest: None,
+                        strategy: None,
+                        tree: rewound.clone(),
+                        before_tree: Some(state.last_tree.clone()),
+                        files: proven.into_keys().collect(),
+                        uncertain: Vec::new(),
+                        rewound_to: Some(pending.to),
+                        cost_usd: None,
+                        at: now(),
+                    },
+                    None,
+                );
+                state.last_tree = rewound;
+            }
+            journal::finish(&self.store, &pending.path, &pending.id);
+            if changes.is_empty() {
+                self.lock_attributor().forget_seen();
+                state.last_tree = to.to_string();
+                return Ok(());
+            }
+        }
         let mut groups: BTreeMap<Between, Vec<String>> = BTreeMap::new();
+        // When each changed file last changed, by its ctime (set by the
+        // kernel, never by the agent, unlike its mtime): a process of the
+        // run seen dead before that did not change it.
+        let reader = crate::code::confined::ReadRoot::open(self.store.folder()).ok();
         {
             let mut attributor = self.lock_attributor();
             for name in changes.keys() {
                 // Recorded late (an earlier snapshot missed it): whoever
                 // wrote it, it is not known to be the person.
-                let who = if state.caught_up.keys().any(|prefix| is_under(name, prefix)) {
+                let who = if state
+                    .fresh_pending
+                    .values()
+                    .any(|why| *why == LeftOutWhy::Complained)
+                    // Recorded late, or what a folder given back to the walk
+                    // holds (Q1c, T3): never the person's hand.
+                    || state.caught_up.iter().any(|(prefix, (why, _))| {
+                        kept::catches(state, name, prefix, *why)
+                    }) {
                     Between::Background(None)
                 } else {
-                    attributor.between(name)
+                    let written = reader
+                        .as_ref()
+                        .and_then(|reader| reader.stat(name))
+                        .and_then(|found| found.status_changed);
+                    attributor.between_at(name, written)
                 };
                 groups.entry(who).or_default().push(name.clone());
             }
@@ -778,6 +1184,7 @@ impl RunTimeline {
                     cost_usd: None,
                     at: now(),
                 },
+                None,
             );
         }
         state.last_tree = to.to_string();
@@ -813,6 +1220,13 @@ impl RunTimeline {
     /// The folder now, its snapshot's start recorded only once it has
     /// succeeded: a beginning shares only a snapshot that exists.
     fn snapshot(&self, state: &mut State) -> Result<String, AppError> {
+        self.snapshot_as(state, false)
+    }
+
+    /// [`Self::snapshot`]; `strict`: a snapshot that fails is an error,
+    /// returned as it is and leaving the state untouched, never a step that
+    /// says so (a rewind reads it so: its first invariant).
+    fn snapshot_as(&self, state: &mut State, strict: bool) -> Result<String, AppError> {
         let started = Instant::now();
         // Never back to the rules of the moment: without its frozen list a
         // step is not taken (the call's changes are then uncertain).
@@ -820,8 +1234,60 @@ impl RunTimeline {
             .store
             .frozen(&frozen_key(&self.run_id))
             .ok_or_else(unfrozen)?;
-        let taken = self.store.snapshot_frozen(&frozen)?;
-        state.snapshot_at = Some(started);
+        // A snapshot git could not take never stops the recording: it is a
+        // step that says so (`Complained` on the folder), the tree left as
+        // it was, uncertain like any fresh miss.
+        let (mut taken, shared) = match self.store.snapshot_frozen(&frozen) {
+            Ok(taken) => (taken, true),
+            Err(error) if strict => return Err(error),
+            Err(error) => {
+                tracing::warn!(code = %error.code, "timeline: a snapshot could not be taken");
+                (
+                    shadow::Taken {
+                        tree: state.last_tree.clone(),
+                        left_out: vec![LeftOut {
+                            path: ".".to_string(),
+                            why: LeftOutWhy::Failed,
+                        }],
+                        unnested: Vec::new(),
+                        git_print: None,
+                        renamed: Vec::new(),
+                        empty_folders: Vec::new(),
+                    },
+                    false,
+                )
+            }
+        };
+        // A failed snapshot is never shared with a later beginning.
+        if shared {
+            state.snapshot_at = Some(started);
+            state.renamed = std::mem::take(&mut taken.renamed);
+            state.empty_now = std::mem::take(&mut taken.empty_folders);
+            // A nested repository of the person's whose `HEAD`, index or
+            // refs moved since the last snapshot: each call open now may
+            // have run beside the person's checkout or commit.
+            let states = self.store.repo_states();
+            let moved: BTreeSet<String> = states
+                .iter()
+                .filter(|(folder, now)| {
+                    state
+                        .repo_states
+                        .get(*folder)
+                        .is_some_and(|before| before != *now)
+                })
+                .map(|(folder, _)| folder.clone())
+                .collect();
+            state.repo_states = states;
+            if !moved.is_empty() {
+                for call in self.lock_attributor().open_calls() {
+                    state
+                        .repo_windows
+                        .entry(call)
+                        .or_default()
+                        .extend(moved.iter().cloned());
+                }
+            }
+        }
         if !taken.left_out.is_empty() {
             tracing::warn!(
                 count = taken.left_out.len(),
@@ -830,37 +1296,178 @@ impl RunTimeline {
         }
         // What the last snapshot missed and this one no longer misses was
         // recorded late: the step that names it is uncertain.
+        // A `.git` entry git never records, and a nested repository, hide
+        // what is in them as long as they stand: misses that persist (the
+        // steps are partial), fresh when they appear. A nested repository
+        // or a `.git` of the person's is never caught up when it goes (what
+        // was in it was never the timeline's); a folder that leaves
+        // `InsideGit` for the walk is (T3, below).
         let missed: BTreeMap<String, LeftOutWhy> = taken
             .left_out
             .iter()
-            .filter(|left| left.why.unrecorded())
+            .filter(|left| {
+                left.why.unrecorded()
+                    || matches!(
+                        left.why,
+                        LeftOutWhy::InsideGit
+                            | LeftOutWhy::GitMoved
+                            | LeftOutWhy::GitMovedNew
+                            | LeftOutWhy::GitUnverified
+                            | LeftOutWhy::GitGone
+                    )
+                    // A record of `discard-git` that cannot be read: while
+                    // it lasts, every step says so (X1).
+                    || (left.why == LeftOutWhy::DiscardStopped && left.path == ".")
+            })
             .map(|left| (left.path.clone(), left.why))
             .collect();
+        // A nested repository hides nothing any more (32nd pass): its files
+        // are recorded like the rest.
         state.caught_up.retain(|_, (_, age)| {
             *age += 1;
             *age < 2
         });
-        let prints: BTreeMap<String, Option<String>> = taken
-            .left_out
+        // New since the snapshot before: the steps open now are uncertain.
+        // One that persists makes every step partial (`record`).
+        // A path whose reason changed is new too (a nested repository gone
+        // was named `Nested` before).
+        state.fresh = missed
             .iter()
-            .filter(|left| left.why.unrecorded())
-            .map(|left| (left.path.clone(), self.store.miss_print(left)))
-            .collect();
-        state.fresh = prints
-            .iter()
-            .filter(|(path, print)| {
-                print.is_none()
-                    || !state.missed.contains_key(*path)
-                    || state.prints.get(*path) != Some(*print)
-            })
+            .filter(|(path, why)| state.missed.get(*path) != Some(*why))
             .map(|(path, _)| path.clone())
             .collect();
-        state.prints = prints;
+        // What git runs or reads as rules, changed since the last print: a
+        // fact of this moment, never one that persists (the next print is
+        // compared with this one). One reason per git folder changed; the
+        // changed paths, at most fifty of each, in the step's left-out list.
+        // A print cut short (its budget, or the snapshot's time) is one
+        // reason, uncertain, and nothing else.
+        let compared = match (&state.git_print, &taken.git_print) {
+            (Some(before), Some(now)) => shadow::print::grouped(before, now),
+            _ => shadow::print::Grouped::default(),
+        };
+        if let Some(print) = taken.git_print.take() {
+            state.git_print = Some(print);
+        }
+        let mut git_changed: Vec<(String, LeftOutWhy)> = Vec::new();
+        if let Some(folder) = compared.cut {
+            git_changed.push((folder, LeftOutWhy::GitPrintCut));
+        }
+        // A `discard-git` a stop interrupted, settled now: named (Q1). Not
+        // a record that cannot be read (on `.`): a miss that persists,
+        // every step partial for it while it lasts (X1).
+        for left in &taken.left_out {
+            if left.why == LeftOutWhy::DiscardStopped && left.path != "." {
+                git_changed.push((left.path.clone(), LeftOutWhy::DiscardStopped));
+            }
+        }
+        // A file over the size threshold (never recorded) that went or
+        // changed since the last snapshot: named, the step uncertain.
+        if shared {
+            let mut paths: BTreeSet<String> = taken
+                .left_out
+                .iter()
+                .filter(|left| left.why == LeftOutWhy::Large)
+                .map(|left| left.path.clone())
+                .collect();
+            paths.extend(state.large.keys().cloned());
+            let now = large_states(self.store.folder(), paths);
+            for (path, before) in &state.large {
+                match now.get(path) {
+                    Some(seen) if seen == before => {}
+                    Some(_) => git_changed.push((path.clone(), LeftOutWhy::Large)),
+                    None => {
+                        taken.left_out.push(LeftOut {
+                            path: path.clone(),
+                            why: LeftOutWhy::Large,
+                        });
+                        git_changed.push((path.clone(), LeftOutWhy::Large));
+                    }
+                }
+            }
+            state.large = now;
+        }
+        for (folder, (detail, _count)) in compared.groups {
+            taken
+                .left_out
+                .extend(detail.into_iter().map(|path| LeftOut {
+                    path,
+                    why: LeftOutWhy::GitChanged,
+                }));
+            git_changed.push((folder, LeftOutWhy::GitChanged));
+        }
+        if !state.fresh.is_empty() || !git_changed.is_empty() {
+            let mut reasons: Vec<Uncertainty> = taken
+                .left_out
+                .iter()
+                .filter(|left| state.fresh.contains(&left.path))
+                .map(|left| Uncertainty {
+                    path: left.path.clone(),
+                    why: left.why,
+                    caught_up: false,
+                    partial: false,
+                    more: 0,
+                })
+                .collect();
+            reasons.extend(git_changed.into_iter().map(|(path, why)| Uncertainty {
+                path,
+                why,
+                caught_up: false,
+                partial: false,
+                more: 0,
+            }));
+            for reason in &reasons {
+                state.fresh_pending.insert(reason.path.clone(), reason.why);
+            }
+            // Every call open now may have made it: each one's step is
+            // uncertain and says why, not only the one this snapshot ends.
+            // Only open calls keep an entry (at most the open windows).
+            let open: BTreeSet<String> = self.lock_attributor().open_calls().into_iter().collect();
+            state.fresh_windows.retain(|call, _| open.contains(call));
+            for call in open {
+                let carried = state.fresh_windows.entry(call).or_default();
+                let known: std::collections::HashSet<String> =
+                    carried.iter().map(|reason| reason.path.clone()).collect();
+                for reason in &reasons {
+                    if !known.contains(&reason.path) {
+                        carried.push(reason.clone());
+                    }
+                }
+            }
+        }
+        // A folder given back to the walk (what stays of a quarantine, a
+        // witness alone, a record set aside: `DiscardStopped` on its path)
+        // holds what was never recorded: the agent's `.git`, or what it put
+        // there. Caught up like a folder that leaves `InsideGit` (below):
+        // a background's change outside a call, uncertain in a call's
+        // step, never the person's hand, and undone with the uncertain
+        // changes (Q1c, T3). Never by a control file of the store alone.
+        for left in &taken.left_out {
+            if left.why == LeftOutWhy::DiscardStopped && left.path != "." {
+                state
+                    .caught_up
+                    .insert(left.path.clone(), (LeftOutWhy::DiscardStopped, 0));
+            }
+        }
         for (path, why) in std::mem::replace(&mut state.missed, missed) {
-            if !state.missed.contains_key(&path) {
+            // A folder that leaves `InsideGit` for the walk, whatever let it
+            // go (a record set aside, its witness readable or not): what it
+            // holds is caught up (T3).
+            if !state.missed.contains_key(&path)
+                && !matches!(
+                    why,
+                    LeftOutWhy::Nested
+                        | LeftOutWhy::GitMoved
+                        | LeftOutWhy::GitMovedNew
+                        | LeftOutWhy::GitUnverified
+                        | LeftOutWhy::GitGone
+                        | LeftOutWhy::DiscardStopped
+                )
+            {
                 state.caught_up.insert(path, (why, 0));
             }
         }
+        kept::know_given_back(&self.store, state);
         // A folder no longer a nested repository: what it holds was never
         // recorded, so whoever wrote it, it is recorded late.
         for folder in &taken.unnested {
@@ -868,8 +1475,21 @@ impl RunTimeline {
                 .caught_up
                 .insert(folder.clone(), (LeftOutWhy::Nested, 0));
         }
-        state.left_out = taken.left_out;
+        if shared {
+            self.classify_gits(state, &taken.left_out, false);
+        }
+        if *state.left_out != taken.left_out {
+            state.left_out = Arc::new(taken.left_out);
+            self.lock_view().left_out = Arc::clone(&state.left_out);
+        }
         self.keep_missed(state);
+        // A stopped rewind whose writes are all in the steps already (it
+        // stopped after recording its step): nothing is left to attribute.
+        if taken.tree == state.last_tree {
+            if let Some(pending) = state.rewind_pending.take() {
+                journal::finish(&self.store, &pending.path, &pending.id);
+            }
+        }
         Ok(taken.tree)
     }
 
@@ -925,6 +1545,11 @@ impl RunTimeline {
         window.opened = Instant::now();
         window.hints = self.hints(&call.paths);
         self.lock_attributor().open(window);
+        if let Some(strategy) = &call.strategy {
+            self.lock_view()
+                .strategies
+                .insert(call.call_id.clone(), strategy.clone());
+        }
         state.begins.insert(call.call_id.clone(), call);
         drop(state);
         self.publish_open();
@@ -992,6 +1617,7 @@ impl RunTimeline {
                 cost_usd: None,
                 at: now(),
             },
+            None,
         );
         Ok(Some(n))
     }
@@ -1081,6 +1707,8 @@ impl RunTimeline {
             }
         }
         if !self.lock_attributor().is_open(&call.call_id) {
+            state.fresh_windows.remove(&call.call_id);
+            state.repo_windows.remove(&call.call_id);
             return Ok(None);
         }
         let tree = self.snapshot(state)?;
@@ -1106,19 +1734,94 @@ impl RunTimeline {
         };
         state.last_tree = tree.clone();
         let begin = state.begins.remove(&call.call_id).unwrap_or_default();
-        let Some(window) = window.filter(|w| !w.files.is_empty()) else {
-            // Keep the strategy for the event that reports the call.
-            if begin.strategy.is_some() {
-                state.begins.insert(call.call_id.clone(), begin);
+        // Reported by the step, or kept below for the event of the call.
+        self.lock_view().strategies.remove(&call.call_id);
+        // A fresh miss seen while this call was open (at its end or at any
+        // snapshot in between): the call may have made it.
+        let mut carried = state
+            .fresh_windows
+            .remove(&call.call_id)
+            .unwrap_or_default();
+        for path in &state.fresh {
+            if !carried.iter().any(|reason| reason.path == *path) {
+                if let Some(why) = state.missed.get(path) {
+                    carried.push(Uncertainty {
+                        path: path.clone(),
+                        why: *why,
+                        caught_up: false,
+                        partial: false,
+                        more: 0,
+                    });
+                }
             }
-            return Ok(None);
+        }
+        let saw_fresh = !carried.is_empty();
+        // Nothing visible changed and nothing is fresh, the same paths still
+        // hidden as at the last such step: this call is counted on it
+        // rather than recorded again (the noise an agent could make).
+        let hidden: Vec<String> = state.missed.keys().cloned().collect();
+        if window
+            .as_ref()
+            .is_some_and(|window| window.files.is_empty())
+            && !saw_fresh
+            && state.fresh_pending.is_empty()
+            && !hidden.is_empty()
+        {
+            if let Some((n, last_hidden)) = &state.last_empty {
+                if *last_hidden == hidden {
+                    let n = *n;
+                    {
+                        let mut view = self.lock_view();
+                        *view.repeats.entry(n).or_insert(0) += 1;
+                        view.repeated.insert(n);
+                    }
+                    self.keep_missed(state);
+                    self.changed.notify_one();
+                    return Ok(Some(n));
+                }
+            }
+        }
+        // A step that carries a fresh miss (its own or one pending) is
+        // uncertain for it: never one a later call is counted on.
+        let empty_partial = window
+            .as_ref()
+            .is_some_and(|window| window.files.is_empty())
+            && !saw_fresh
+            && state.fresh_pending.is_empty()
+            && !hidden.is_empty();
+        let window = match window {
+            Some(window) if !window.files.is_empty() => window,
+            // Nothing visible changed, but something hidden may have: a
+            // step with no file, uncertain or partial, that says why.
+            Some(window) if saw_fresh || !state.missed.is_empty() => window,
+            _ => {
+                // Keep the strategy for the event that reports the call.
+                if let Some(strategy) = &begin.strategy {
+                    self.lock_view()
+                        .strategies
+                        .insert(call.call_id.clone(), strategy.clone());
+                    state.begins.insert(call.call_id.clone(), begin);
+                }
+                return Ok(None);
+            }
         };
+        // A nested repository of the person's whose `HEAD`, index or refs
+        // moved while this call was open: the person may have checked out,
+        // committed or reset there. What the step shows of its files is
+        // uncertain (kept by a rewind unless asked), and says why.
+        let repos_moved = state.repo_windows.remove(&call.call_id).unwrap_or_default();
         let n = state.next_n;
-        // A snapshot that could not record everything (a folder past what
-        // one snapshot looks into, a file git refused) makes the whole step
-        // uncertain: a file it missed is recorded later, by another step.
-        // So does a window closed without its end (`received`).
-        let uncertain = if !state.fresh.is_empty() || !received {
+        // Uncertain is a doubt about who wrote what was seen: a window
+        // closed without its end, or git saying something nothing named
+        // explains. A fresh miss alone makes the step partial (`record`).
+        let doubted = carried
+            .iter()
+            .any(|reason| reason.why == LeftOutWhy::Complained)
+            || state
+                .fresh_pending
+                .values()
+                .any(|why| *why == LeftOutWhy::Complained);
+        let uncertain: Vec<String> = if doubted || !received {
             window.files.iter().cloned().collect()
         } else {
             window
@@ -1128,6 +1831,27 @@ impl RunTimeline {
                 .cloned()
                 .collect()
         };
+        // R1 (the pilot's decision): nothing tells a `git checkout` of the
+        // person from a `git commit` of the agent during a call. The call's
+        // changes there stay its own (a rewind puts them back, and names
+        // the repository); the step remembers which repositories moved, so
+        // a rewind asked to keep them (`keep_moved_repos`) can.
+        let mut moved_here: Vec<String> = Vec::new();
+        for folder in &repos_moved {
+            if window.files.iter().any(|file| is_under(file, folder)) {
+                moved_here.push(folder.clone());
+                carried.push(Uncertainty {
+                    path: folder.clone(),
+                    why: LeftOutWhy::RepoMoved,
+                    caught_up: false,
+                    partial: false,
+                    more: 0,
+                });
+            }
+        }
+        if !moved_here.is_empty() {
+            state.repo_moved.insert(n, moved_here);
+        }
         self.record(
             state,
             Step {
@@ -1145,7 +1869,11 @@ impl RunTimeline {
                 cost_usd: None,
                 at: now(),
             },
+            Some(carried),
         );
+        if empty_partial {
+            state.last_empty = Some((n, hidden));
+        }
         Ok(Some(n))
     }
 
@@ -1185,147 +1913,12 @@ impl RunTimeline {
         }
         None
     }
+}
 
-    /// Returns the folder to step `to`: every file that differs from that
-    /// step's tree is put back (written, or removed when the step did not
-    /// have it), except the files changed after it by hand, which keep the
-    /// person's last version, and, unless `include_uncertain`, the files
-    /// whose change after it is uncertain, which keep theirs too.
-    pub fn rewind(&self, to: u32, include_uncertain: bool) -> Result<RewindReport, AppError> {
-        let mut state = self.lock_state();
-        // What the person changed since the last step is recorded first, so
-        // it is marked as theirs and kept; a call that never ended is ended.
-        self.observe_locked(&mut state)?;
-        if let Some(refusal) = self.rewind_refusal() {
-            return Err(refusal);
-        }
-        // Maintenance never unpins a run while it is being rewound.
-        let _rewinding = lock::begin_rewind(&self.run_id);
-        let Some(target) = state.steps.iter().find(|step| step.n == to).cloned() else {
-            return Err(AppError::new(
-                "code_timeline_no_step",
-                "This run has no such step.",
-            ));
-        };
-        if !self.store.has_tree(&target.tree) {
-            return Err(AppError::new(
-                "code_timeline_step_gone",
-                "This step is no longer kept: the timeline dropped it to stay within its size limit.",
-            ));
-        }
-        let changes = self.store.diff(&target.tree, &state.last_tree)?;
-        let mut report = RewindReport {
-            to,
-            background_alive: self.is_followed().then(|| self.background_alive()),
-            nested_repositories: self.store.nested(),
-            not_seen: state
-                .left_out
-                .iter()
-                .filter(|left| left.why.unrecorded() || left.why == LeftOutWhy::InsideGit)
-                .cloned()
-                .collect(),
-            ..RewindReport::default()
-        };
-        // Each file goes back to the target, or to the last version the
-        // person (or an uncertain writer) left after it.
-        let mut sources: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for name in changes.keys() {
-            // What the rewind could not see is left as it is, and said
-            // (`not_seen`), never also restored.
-            if report
-                .not_seen
-                .iter()
-                .any(|left| left.why != LeftOutWhy::Complained && is_under(name, &left.path))
-            {
-                continue;
-            }
-            let keeper = state
-                .steps
-                .iter()
-                .rev()
-                .filter(|step| step.n > to && step.files.iter().any(|f| f == name))
-                .filter_map(|step| {
-                    keep_reason(step, name, include_uncertain).map(|why| (why, step))
-                })
-                .next();
-            match keeper {
-                None => sources
-                    .entry(target.tree.clone())
-                    .or_default()
-                    .push(name.clone()),
-                Some((why, step)) => {
-                    match why {
-                        Keep::Hand => report.kept_by_hand.push(name.clone()),
-                        Keep::Uncertain => report.kept_uncertain.push(name.clone()),
-                    }
-                    if step.tree != state.last_tree {
-                        sources
-                            .entry(step.tree.clone())
-                            .or_default()
-                            .push(name.clone());
-                    }
-                }
-            }
-        }
-        for (tree, names) in &sources {
-            // A kept file already as its keeper left it is not rewritten.
-            let names: Vec<String> = if *tree == target.tree {
-                names.clone()
-            } else {
-                let then = self.store.entries(tree, names)?;
-                let now = self.store.entries(&state.last_tree, names)?;
-                names
-                    .iter()
-                    .filter(|name| then.get(*name) != now.get(*name))
-                    .cloned()
-                    .collect()
-            };
-            if names.is_empty() {
-                continue;
-            }
-            let done = self.store.restore(tree, &names)?;
-            if *tree == target.tree {
-                report.restored.extend(done.written);
-                report.removed.extend(done.removed);
-            }
-            report.refused.extend(done.refused);
-            report.gone.extend(done.gone);
-        }
-        let tree = self.snapshot(&mut state)?;
-        if tree != state.last_tree {
-            let files: Vec<String> = self
-                .store
-                .diff(&state.last_tree, &tree)?
-                .into_keys()
-                .collect();
-            let before = state.last_tree.clone();
-            let n = state.next_n;
-            self.record(
-                &mut state,
-                Step {
-                    n,
-                    attribution: Attribution::Rewind,
-                    tool_call_id: None,
-                    tool_name: None,
-                    args_digest: None,
-                    strategy: None,
-                    tree: tree.clone(),
-                    before_tree: Some(before),
-                    files,
-                    uncertain: Vec::new(),
-                    rewound_to: Some(to),
-                    cost_usd: None,
-                    at: now(),
-                },
-            );
-            report.step = Some(n);
-            state.last_tree = tree;
-        }
-        // What the rewind wrote is not the person's: the watcher's reports
-        // of it are dropped.
-        self.lock_attributor().forget_seen();
-        Ok(report)
-    }
+/// Sets aside the journals of `store`'s folder that cannot be read, for a
+/// run not followed by this process (the caller holds the folder's lock).
+pub fn set_aside_journals(store: &Store) -> Result<Vec<PathBuf>, AppError> {
+    journal::set_aside_unreadable(store)
 }
 
 /// The store root under a data folder.
@@ -1342,3 +1935,60 @@ mod frozen_tests;
 
 #[cfg(test)]
 mod complaint_tests;
+
+#[cfg(test)]
+mod view_tests;
+
+#[cfg(test)]
+mod rewind_tests;
+
+#[cfg(test)]
+mod resume_tests;
+
+#[cfg(test)]
+mod identity_tests;
+
+#[cfg(test)]
+mod git_identity_tests;
+
+#[cfg(test)]
+mod folder_identity_tests;
+
+#[cfg(test)]
+mod proof_tests;
+
+#[cfg(test)]
+mod run_repo_tests;
+
+#[cfg(test)]
+mod nested_record_tests;
+
+#[cfg(test)]
+mod unified_nested_tests;
+
+#[cfg(test)]
+mod boundary_tests;
+
+#[cfg(test)]
+mod gesture_tests;
+
+#[cfg(test)]
+mod descriptor_tests;
+
+#[cfg(test)]
+mod settle_tests;
+
+#[cfg(test)]
+mod batch_tests;
+
+#[cfg(test)]
+mod print_tests;
+
+#[cfg(test)]
+mod witness_tests;
+
+#[cfg(test)]
+mod freeze_tests;
+
+#[cfg(test)]
+mod given_back_tests;

@@ -44,6 +44,8 @@ pub mod confined;
 #[cfg(desktop)]
 pub mod git_env;
 #[cfg(desktop)]
+pub mod git_names;
+#[cfg(desktop)]
 pub mod guard;
 #[cfg(desktop)]
 pub mod plugin;

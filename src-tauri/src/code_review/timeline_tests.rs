@@ -288,11 +288,9 @@ fn the_review_names_what_it_does_not_compare() {
         }),
         "{left_out:?}"
     );
+    // Ignored since the start, however many: compared, never left out.
     assert!(
-        left_out.contains(&LeftOut {
-            path: "junk".to_string(),
-            why: LeftOutWhy::OverCap
-        }),
+        !left_out.iter().any(|left| left.path.starts_with("junk")),
         "{left_out:?}"
     );
 }

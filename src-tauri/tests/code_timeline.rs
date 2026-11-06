@@ -162,6 +162,11 @@ fn simulate_and_rewind(bench: &Bench) {
     run.observe().unwrap();
     process.kill().unwrap();
     process.wait().unwrap();
+    // A call ends after the process is gone: from here, no process of the
+    // run has lived since the last call (until then, a change between
+    // calls is the background's, 33rd pass).
+    begin(&run, "c4b", "patch");
+    assert_eq!(end(&run, "c4b"), None);
     // 5. the person edits a file outside every call...
     write(folder, "notes.md", "my own notes, by hand\n");
     // ...which the next call's beginning records as theirs.

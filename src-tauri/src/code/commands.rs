@@ -90,7 +90,15 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
             // Woken by a step, or once a minute to see whether the run has
             // gone quiet: a turn ended and nothing said for IDLE_AFTER.
             let woke = tokio::time::timeout(IDLE_CHECK, run.changed()).await;
-            if woke.is_err() && run.is_idle(IDLE_AFTER) {
+            // Read off the async runtime: it takes the run's state, which a
+            // snapshot or a rewind may hold for a while.
+            let quiet = woke.is_err() && {
+                let asked = run.clone();
+                blocking(move || Ok(asked.is_idle(IDLE_AFTER)))
+                    .await
+                    .unwrap_or(false)
+            };
+            if quiet {
                 // What changed meanwhile is recorded and written before the
                 // run is let go, so following it again from its rows finds
                 // every step.
@@ -269,6 +277,25 @@ pub struct CodeTimelineRequest {
     /// have changed: asked only after the person confirmed it.
     #[serde(default)]
     pub include_uncertain: bool,
+    /// The id of a version a rewind kept aside (`code_timeline_restore_kept`).
+    #[serde(default)]
+    pub kept: Option<String>,
+    /// The `.git` to remove (`code_timeline_discard_git`), relative to the
+    /// run's folder.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The id of a record of `discard-git` that cannot be read, to set
+    /// aside (`code_timeline_set_aside_discard`).
+    #[serde(default)]
+    pub discard: Option<String>,
+    /// The person's second confirmation for a `.git` that may predate the
+    /// run (`code_timeline_discard_git`).
+    #[serde(default)]
+    pub unknown_origin: bool,
+    /// Keep what a call changed in a nested repository whose branch or
+    /// commit moved during that call (`code_timeline_restore`).
+    #[serde(default)]
+    pub keep_moved_repos: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -284,6 +311,9 @@ pub struct CodeTimeline {
     pub reasons: std::collections::BTreeMap<u32, Vec<crate::code::timeline::Uncertainty>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<crate::code::timeline::LeftOut>,
+    /// How many more calls each empty, partial step stands for.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub repeats: std::collections::BTreeMap<u32, u32>,
 }
 
 async fn find_run(
@@ -316,29 +346,269 @@ pub async fn code_timeline_list(
             live: false,
             reasons: std::collections::BTreeMap::new(),
             left_out: Vec::new(),
+            repeats: std::collections::BTreeMap::new(),
         });
     };
     let live = service::run_by_id(&run.id);
-    let steps = match &live {
-        Some(timeline) => timeline.steps(),
-        None => {
-            let pool = crate::commands::repositories(&app).await?.pool.clone();
-            runs::steps(&pool, &run.id).await?
-        }
+    // Read off the async runtime: the run's published view is never held
+    // while git runs, but it is a lock all the same.
+    let read = match live {
+        Some(timeline) => Some(
+            blocking(move || {
+                Ok((
+                    timeline.steps(),
+                    timeline.reasons(),
+                    timeline.left_out(),
+                    timeline.repeats(),
+                ))
+            })
+            .await?,
+        ),
+        None => None,
+    };
+    let Some((steps, reasons, left_out, repeats)) = read else {
+        let pool = crate::commands::repositories(&app).await?.pool.clone();
+        let steps = runs::steps(&pool, &run.id).await?;
+        return Ok(CodeTimeline {
+            live: false,
+            reasons: std::collections::BTreeMap::new(),
+            left_out: Vec::new(),
+            repeats: std::collections::BTreeMap::new(),
+            run: Some(run),
+            steps,
+        });
     };
     Ok(CodeTimeline {
-        live: live.is_some(),
-        reasons: live
-            .as_ref()
-            .map(|timeline| timeline.reasons())
-            .unwrap_or_default(),
-        left_out: live
-            .as_ref()
-            .map(|timeline| timeline.left_out())
-            .unwrap_or_default(),
+        live: true,
+        reasons,
+        left_out,
+        repeats,
         run: Some(run),
         steps,
     })
+}
+
+/// Puts back a version a rewind kept aside in the store (it found it where
+/// it wrote, and nothing else held it) at its name, by the rewind's way:
+/// what stands there is kept aside first. Desktop only; its surface comes
+/// with the timeline panel (lot C2.3).
+#[tauri::command]
+pub async fn code_timeline_restore_kept(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(id) = request.kept.clone().filter(|id| !id.is_empty()) else {
+        return Err(AppError::new(
+            "code_timeline_invalid",
+            "Name the kept version to put back.",
+        ));
+    };
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    // Followed live: under the run's state and its refusals (a call open).
+    if let Some(live) = service::run_by_id(&run.id) {
+        let (name, saved) = blocking(move || live.restore_kept(&id)).await?;
+        return Ok(serde_json::json!({ "restored": name, "keptFromName": saved }));
+    }
+    let run_id = run.id.clone();
+    let store = open_store(&app, &validated.path).await?.for_run(&run_id);
+    let (name, saved) = blocking(move || {
+        // Followed by this process: its lock is held already. By another:
+        // refused once the patience runs out, never written behind it.
+        let held = if timeline::lock::held_here(store.dir()) {
+            None
+        } else {
+            Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+        };
+        let restored = store.restore_kept(&id);
+        drop(held);
+        restored
+    })
+    .await?;
+    Ok(serde_json::json!({ "restored": name, "keptFromName": saved }))
+}
+
+/// Sets aside the records of stopped rewinds of the run's folder that
+/// cannot be read, once the person kept or deleted what they set aside: the
+/// folder's rewind works again, and those files are recorded as ordinary
+/// files at the next snapshot. Desktop only; its surface comes with the
+/// timeline panel (lot C2.3), like `code_timeline_restore_kept`.
+#[tauri::command]
+pub async fn code_timeline_set_aside_journal(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let moved = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.set_aside_journals()).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?;
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let moved = timeline::set_aside_journals(&store);
+            drop(held);
+            moved
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "setAside": moved
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// Sets aside a record of `discard-git` that cannot be read (the id a step
+/// names): the quarantine it covered is an ordinary folder at the next
+/// snapshot, named once, and the folder's rewind takes away and puts back
+/// again. Desktop only; its surface comes with the timeline panel (lot
+/// C2.3), like `code_timeline_set_aside_journal`.
+#[tauri::command]
+pub async fn code_timeline_set_aside_discard(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(id) = request.discard.clone() else {
+        return Err(AppError::new(
+            "code_timeline_discard_not_unreadable",
+            "Name the record to set aside.",
+        ));
+    };
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let moved = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.set_aside_discard(&id)).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?;
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let moved = store.set_aside_discard(&id);
+            drop(held);
+            moved
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "setAside": moved
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// Confirms that the repository at `.git` in the run's folder now, and each
+/// nested repository's, are the person's (after one was moved, replaced,
+/// or never verified): their identities are kept for the folder, and its
+/// rewind works again. Desktop only; its surface comes with the timeline
+/// panel (lot C2.3).
+#[tauri::command]
+pub async fn code_timeline_confirm_git(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let known = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.confirm_git()).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?;
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let known = store.confirm_git();
+            drop(held);
+            known
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "confirmed": known.top.is_some(),
+        "nested": known.nested.keys().collect::<Vec<_>>(),
+    }))
+}
+
+/// Removes a `.git` that appeared during the work and is not the person's
+/// (a rewind never removes one): archived with the run first, then taken
+/// away. Refused for a repository of theirs. Asked only after the person
+/// confirmed it. Desktop only; its surface comes with the timeline panel
+/// (lot C2.3).
+#[tauri::command]
+pub async fn code_timeline_discard_git(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<serde_json::Value, AppError> {
+    let Some(path) = request.path.clone() else {
+        return Err(AppError::new(
+            "code_timeline_not_a_git",
+            "Name the .git folder to remove.",
+        ));
+    };
+    let Some(run) = find_run(&app, &request).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &run.folder)?;
+    let unknown_origin = request.unknown_origin;
+    let discarded = if let Some(live) = service::run_by_id(&run.id) {
+        blocking(move || live.discard_git(&path, unknown_origin)).await?
+    } else {
+        let store = open_store(&app, &validated.path).await?.for_run(&run.id);
+        let run_id = run.id.clone();
+        blocking(move || {
+            let held = if timeline::lock::held_here(store.dir()) {
+                None
+            } else {
+                Some(timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?)
+            };
+            let discarded = timeline::discard_git(&store, &run_id, &path, unknown_origin);
+            drop(held);
+            discarded
+        })
+        .await?
+    };
+    Ok(serde_json::json!({
+        "discarded": discarded.path,
+        "archive": discarded.archive,
+        "whole": discarded.whole,
+        "kept": discarded.kept,
+        "elsewhere": discarded.elsewhere,
+        "leftAt": discarded.left_at,
+    }))
 }
 
 /// Returns the run's folder to a step (its files as that step left them,
@@ -372,7 +642,8 @@ pub async fn code_timeline_restore(
             ));
         }
         let include = request.include_uncertain;
-        return blocking(move || live.rewind(to, include)).await;
+        let keep_moved = request.keep_moved_repos;
+        return blocking(move || live.rewind_with(to, include, keep_moved)).await;
     }
     let pool = crate::commands::repositories(&app).await?.pool.clone();
     let store = open_store(&app, &validated.path).await?;
@@ -386,7 +657,8 @@ pub async fn code_timeline_restore(
         Arc::new(blocking(move || RunTimeline::with_steps(&run_id, store, steps)).await?);
     let rewinding = timeline.clone();
     let include = request.include_uncertain;
-    let report = blocking(move || rewinding.rewind(to, include)).await?;
+    let keep_moved = request.keep_moved_repos;
+    let report = blocking(move || rewinding.rewind_with(to, include, keep_moved)).await?;
     for step in timeline.drain() {
         runs::put_step(&pool, &run.id, &step).await?;
     }

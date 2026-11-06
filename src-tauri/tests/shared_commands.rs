@@ -43,7 +43,14 @@ fn platform_specific(name: &str) -> bool {
         // Code mode reviews a working folder the desktop agent edits (ADR-0090).
         "code_review::",
         // The step timeline of a code run: a shadow git store and a runtime
-        // only the desktop runs (ADR-0124).
+        // only the desktop runs (ADR-0124), `code_timeline_restore_kept`
+        // (putting back what a rewind kept aside) and
+        // `code_timeline_set_aside_journal` (a stopped rewind's record that
+        // cannot be read, set aside), `code_timeline_confirm_git` (the
+        // person confirms the repository there) and
+        // `code_timeline_discard_git` (the person removes a foreign `.git`)
+        // and `code_timeline_set_aside_discard` (a record of that gesture
+        // that cannot be read, set aside) included.
         "code::commands::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",

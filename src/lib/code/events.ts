@@ -40,6 +40,21 @@ export const CODE_EVENT_TYPES = [
 
 export type CodeEventType = (typeof CODE_EVENT_TYPES)[number];
 
+/**
+ * Why a step is uncertain, or what its snapshot could not record (the
+ * timeline's `LeftOutWhy`, snake_case: `whole`, `over_cap`, `not_added`,
+ * `large`, `complained`, `nested`, `inside_git`).
+ */
+export type StepUncertainty = {
+  path: string;
+  why: string;
+  caught_up: boolean;
+  /** The step is partial (this path stayed hidden), its files restorable. */
+  partial?: boolean;
+  /** On the last entry (`path` `.`): how many more hidden paths, past fifty. */
+  more?: number;
+};
+
 export type Engine = "hermes" | "claude_code" | "opencode";
 export type RunMode = "build" | "plan";
 export type RunStatus = "completed" | "failed" | "budget_exceeded" | "interrupted";
@@ -174,6 +189,16 @@ export type CodeEvent =
       call_id?: string;
       files: string[];
       attribution?: StepAttribution;
+      /** Of `files`, those a rewind keeps unless asked to include them. */
+      uncertain?: string[];
+      /** Why the step is uncertain. */
+      uncertain_because?: StepUncertainty[];
+      /** What the snapshot behind the step could not record. */
+      left_out?: StepUncertainty[];
+      /** The earlier step whose `left_out` this step's is (then not repeated). */
+      left_out_as?: string;
+      /** An empty, partial step: how many more calls it stands for (sent again as it grows). */
+      repeats?: number;
     }
   | {
       type: "usage";
@@ -299,6 +324,11 @@ const SHAPES: Record<CodeEventType, Shape> = {
     call_id: opt("string"),
     files: req("array"),
     attribution: opt("string"),
+    uncertain: opt("array"),
+    uncertain_because: opt("array"),
+    left_out: opt("array"),
+    left_out_as: opt("string"),
+    repeats: opt("number"),
   },
   usage: {
     input_tokens: req("number"),

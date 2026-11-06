@@ -18,6 +18,40 @@ use crate::code::service;
 use crate::code::timeline::{self, Attribution, RunTimeline, Store};
 use crate::domain::types::AppError;
 
+fn why_of(why: crate::code::timeline::LeftOutWhy) -> String {
+    serde_json::to_value(why)
+        .ok()
+        .and_then(|why| why.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// What a snapshot could not record, as an event carries it: at most
+/// [`timeline::REASONS_CAP`] paths, then one entry (`.`, `more`) saying how
+/// many more (the whole list is the step's snapshot's, in the store).
+pub(super) fn capped_left_out(behind: &[crate::code::timeline::LeftOut]) -> Vec<StepUncertainty> {
+    let mut list: Vec<StepUncertainty> = behind
+        .iter()
+        .take(timeline::REASONS_CAP)
+        .map(|left| StepUncertainty {
+            path: left.path.clone(),
+            why: why_of(left.why),
+            caught_up: false,
+            partial: false,
+            more: 0,
+        })
+        .collect();
+    if behind.len() > timeline::REASONS_CAP {
+        list.push(StepUncertainty {
+            path: ".".to_string(),
+            why: why_of(crate::code::timeline::LeftOutWhy::More),
+            caught_up: false,
+            partial: false,
+            more: u32::try_from(behind.len() - timeline::REASONS_CAP).unwrap_or(u32::MAX),
+        });
+    }
+    list
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
@@ -34,6 +68,9 @@ pub(super) struct CliTimeline {
     session_id: Option<String>,
     /// What the run had spent when a step last took its cost.
     costed_at: f64,
+    /// The last `left_out` the stream carried, and the step that carried
+    /// it: a step whose list is the same names that step instead.
+    sent_left_out: Option<(Arc<Vec<crate::code::timeline::LeftOut>>, String)>,
 }
 
 /// How long a run waits for its folder's lock (another process's
@@ -116,6 +153,7 @@ pub(super) async fn attach(
         data_dir: Some(data_dir.to_path_buf()),
         session_id,
         costed_at: spent_usd,
+        sent_left_out: None,
     };
     // Step 0 is written, not reported: it changed nothing.
     timeline.flush(spent_usd).await;
@@ -163,6 +201,7 @@ impl CliTimeline {
     pub(super) async fn flush(&mut self, spent_usd: f64) -> Vec<CodeEvent> {
         let mut events = Vec::new();
         let reasons = self.run.reasons();
+        let repeats = self.run.repeats();
         for mut step in self.run.drain() {
             if matches!(
                 step.attribution,
@@ -177,32 +216,68 @@ impl CliTimeline {
                 eprintln!("A step of the timeline was not saved: {}", error.message);
             }
             if step.attribution != Attribution::Start {
-                events.push(CodeEvent::StepRecorded {
-                    step_id: step.step_id(),
-                    call_id: step.tool_call_id.clone(),
-                    files: step.files.clone(),
-                    attribution: Some(step.attribution.as_str().to_string()),
-                    uncertain: step.uncertain.clone(),
-                    uncertain_because: reasons
-                        .get(&step.n)
-                        .map(|reasons| {
-                            reasons
-                                .iter()
-                                .map(|reason| StepUncertainty {
-                                    path: reason.path.clone(),
-                                    why: serde_json::to_value(reason.why)
-                                        .ok()
-                                        .and_then(|why| why.as_str().map(str::to_string))
-                                        .unwrap_or_default(),
-                                    caught_up: reason.caught_up,
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                });
+                let count = repeats.get(&step.n).copied();
+                events.push(self.step_event(&step, &reasons, count));
             }
         }
+        // An empty, partial step more calls were counted on since: its event
+        // again, with how many it stands for now.
+        for (step, count) in self.run.take_repeated() {
+            if events.iter().any(|event| {
+                matches!(event, CodeEvent::StepRecorded { step_id, .. } if *step_id == step.step_id())
+            }) {
+                continue;
+            }
+            events.push(self.step_event(&step, &reasons, Some(count)));
+        }
         events
+    }
+
+    /// The `step.recorded` event of `step`.
+    fn step_event(
+        &mut self,
+        step: &crate::code::timeline::Step,
+        reasons: &std::collections::BTreeMap<u32, Vec<crate::code::timeline::Uncertainty>>,
+        repeats: Option<u32>,
+    ) -> CodeEvent {
+        // What the snapshot behind THIS step could not record, sent when it
+        // changed; otherwise the step that last sent it.
+        let behind = self.run.left_out_of(step.n).unwrap_or_default();
+        let (left_out, left_out_as) = match &self.sent_left_out {
+            Some((sent, step_id)) if **sent == *behind => (Vec::new(), Some(step_id.clone())),
+            _ => {
+                let list = capped_left_out(&behind);
+                if !behind.is_empty() {
+                    self.sent_left_out = Some((Arc::clone(&behind), step.step_id()));
+                }
+                (list, None)
+            }
+        };
+        CodeEvent::StepRecorded {
+            step_id: step.step_id(),
+            call_id: step.tool_call_id.clone(),
+            files: step.files.clone(),
+            attribution: Some(step.attribution.as_str().to_string()),
+            uncertain: step.uncertain.clone(),
+            uncertain_because: reasons
+                .get(&step.n)
+                .map(|reasons| {
+                    reasons
+                        .iter()
+                        .map(|reason| StepUncertainty {
+                            path: reason.path.clone(),
+                            why: why_of(reason.why),
+                            caught_up: reason.caught_up,
+                            partial: reason.partial,
+                            more: reason.more,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            left_out,
+            left_out_as,
+            repeats,
+        }
     }
 
     /// The end of an invocation: what background processes wrote after the
@@ -257,6 +332,190 @@ pub(super) async fn list(args: &TimelineArgs, data_dir: &Path) -> Result<(), Str
     Ok(())
 }
 
+/// The store of a run's folder.
+async fn store_of(args: &TimelineArgs, data_dir: &Path) -> Result<Store, String> {
+    let pool = runs::open_pool(data_dir)
+        .await
+        .map_err(|error| error.message)?;
+    let run = runs::get(&pool, &args.run_id)
+        .await
+        .map_err(|error| error.message)?
+        .ok_or_else(|| format!("No run `{}` in the timeline.", args.run_id))?;
+    let folder = crate::hermes_working_dir::validate_working_dir_at(&run.folder, Some(data_dir))
+        .map_err(|error| error.message)?
+        .path;
+    let root = timeline::store_root(data_dir);
+    // The person's git folder as the run found it when it opened.
+    let run_id = run.id.clone();
+    blocking(move || Store::open(&root, &folder).map(|store| store.for_run(&run_id)))
+        .await
+        .map_err(|error| error.message)
+}
+
+/// `subrosa-code timeline kept <run_id>`: the versions kept aside in the
+/// store of the run's folder, one JSON line each (id, name, when).
+pub(super) async fn kept(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let store = store_of(args, data_dir).await?;
+    let kept = blocking(move || store.kept())
+        .await
+        .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    for one in kept {
+        let _ = serde_json::to_writer(&mut out, &one);
+        let _ = out.write_all(b"\n");
+    }
+    Ok(())
+}
+
+/// `subrosa-code timeline restore-kept <run_id> --kept <id>`: a version kept
+/// aside put back at its name, by the rewind's way (what stands there is
+/// kept aside first). Refused while another process follows the folder.
+pub(super) async fn restore_kept(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let id = args
+        .kept
+        .clone()
+        .ok_or_else(|| "`timeline restore-kept` needs `--kept <id>`.".to_string())?;
+    let store = store_of(args, data_dir).await?;
+    let (name, saved) = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let restored = store.restore_kept(&id);
+        drop(held);
+        restored
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({ "restored": name, "keptFromName": saved }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
+/// `subrosa-code timeline set-aside-journal <run_id>`: the records of
+/// stopped rewinds of the run's folder that cannot be read go aside in the
+/// store, so its rewind works again. Under the data folder's run lock and
+/// the folder's lock, like `restore-kept`.
+pub(super) async fn set_aside_journal(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let moved = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let moved = timeline::set_aside_journals(&store);
+        drop(held);
+        moved
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "setAside": moved
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
+/// `subrosa-code timeline set-aside-discard <run_id> <id>`: the record of
+/// a `discard-git` that cannot be read goes aside in the store; what it
+/// covered is an ordinary folder at the next snapshot, and the folder's
+/// rewind takes away and puts back again. Under the data folder's run lock
+/// and the folder's lock.
+pub(super) async fn set_aside_discard(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let id = args.path.clone().unwrap_or_default();
+    let moved = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let moved = store.set_aside_discard(&id);
+        drop(held);
+        moved
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "setAside": moved
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
+/// `subrosa-code timeline confirm-git <run_id>`: the repository at `.git`
+/// in the run's folder now, and each nested repository's, are the
+/// person's: their identities are kept for the folder. Under the data
+/// folder's run lock and the folder's lock.
+pub(super) async fn confirm_git(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let known = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let known = store.confirm_git();
+        drop(held);
+        known
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "confirmed": known.top.is_some(),
+            "nested": known.nested.keys().collect::<Vec<_>>(),
+        }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
+/// `subrosa-code timeline discard-git <run_id> <path>`: the person's
+/// gesture on a `.git` that appeared during the work and is not theirs (a
+/// rewind never removes one): archived with the run, then removed. Refused
+/// for a repository of theirs. Under the data folder's run lock and the
+/// folder's lock.
+pub(super) async fn discard_git(args: &TimelineArgs, data_dir: &Path) -> Result<(), String> {
+    let _lock = RunLock::acquire(data_dir)?;
+    let store = store_of(args, data_dir).await?;
+    let run_id = args.run_id.clone();
+    let path = args.path.clone().unwrap_or_default();
+    let unknown_origin = args.unknown_origin;
+    let discarded = blocking(move || {
+        let held = timeline::lock::acquire_waiting(store.dir(), LOCK_PATIENCE)?;
+        let discarded = timeline::discard_git(&store, &run_id, &path, unknown_origin);
+        drop(held);
+        discarded
+    })
+    .await
+    .map_err(|error| error.message)?;
+    let mut out = std::io::stdout().lock();
+    let _ = serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({
+            "discarded": discarded.path,
+            "archive": discarded.archive,
+            "whole": discarded.whole,
+            "kept": discarded.kept,
+            "elsewhere": discarded.elsewhere,
+            "leftAt": discarded.left_at,
+        }),
+    );
+    let _ = out.write_all(b"\n");
+    Ok(())
+}
+
 /// `subrosa-code rewind <run_id> --step <n>`: the folder back to step `n`,
 /// except what was changed by hand since (and what is uncertain, unless
 /// `--include-uncertain`). Refused while a run holds the data folder, or
@@ -296,7 +555,8 @@ pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), S
     );
     let rewinding = timeline.clone();
     let include = args.include_uncertain;
-    let report = blocking(move || rewinding.rewind(to, include))
+    let keep_moved = args.keep_moved_repos;
+    let report = blocking(move || rewinding.rewind_with(to, include, keep_moved))
         .await
         .map_err(|error| error.message)?;
     for step in timeline.drain() {
@@ -411,5 +671,268 @@ mod tests {
             !timeline::lock::held_here(store.dir()),
             "the lock went with the failed start"
         );
+    }
+
+    /// A call whose snapshot could not be taken (injected) still
+    /// sends a `step.recorded` line with no file, saying why and what was
+    /// not recorded; the next one, once git works, says which files are
+    /// uncertain. Every line reads back as a `CodeEventLine`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_step_with_no_file_reaches_the_stream_with_its_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let mut attached = attach(&data, &state, &folder, 0.0).await.unwrap();
+        let begin = |id: &str| timeline::CallBegin {
+            call_id: id.to_string(),
+            tool_name: "terminal".to_string(),
+            session_id: "s".to_string(),
+            ..timeline::CallBegin::default()
+        };
+        let end = |id: &str| timeline::CallEnd {
+            call_id: id.to_string(),
+            tool_name: None,
+            background: None,
+        };
+        let fails = |on: bool| {
+            let mut faults = crate::code::timeline::shadow::checked::TEST_SNAPSHOT_FAULT
+                .lock()
+                .unwrap();
+            if on {
+                faults.insert(
+                    folder.clone(),
+                    crate::code::timeline::shadow::checked::SnapshotFault::Fails,
+                );
+            } else {
+                faults.remove(&folder);
+            }
+        };
+        attached.run.begin(begin("c1")).unwrap();
+        std::fs::write(folder.join("a.txt"), "changed\n").unwrap();
+        fails(true);
+        let ended = attached.run.end(end("c1"));
+        fails(false);
+        ended.unwrap().expect("a step with no file");
+        let first = attached.flush(0.0).await;
+        attached.run.begin(begin("c2")).unwrap();
+        std::fs::write(folder.join("b.txt"), "b\n").unwrap();
+        attached.run.end(end("c2")).unwrap().expect("a step");
+        let second = attached.flush(0.0).await;
+        let lines: Vec<serde_json::Value> = first
+            .iter()
+            .chain(second.iter())
+            .enumerate()
+            .map(|(seq, event)| {
+                let line = crate::code::event::CodeEventLine {
+                    schema: crate::code::event::CODE_EVENT_SCHEMA_VERSION,
+                    run_id: state.run_id.clone(),
+                    seq: seq as u64 + 1,
+                    at: "2026-11-02T00:00:00.000Z".into(),
+                    event: event.clone(),
+                };
+                let text = serde_json::to_string(&line).unwrap();
+                let back: crate::code::event::CodeEventLine = serde_json::from_str(&text).unwrap();
+                assert_eq!(back, line);
+                serde_json::from_str(&text).unwrap()
+            })
+            .collect();
+        let empty = lines
+            .iter()
+            .find(|line| line["type"] == "step.recorded" && line["files"] == serde_json::json!([]))
+            .expect("the step with no file is in the stream");
+        assert!(
+            empty["uncertain_because"]
+                .as_array()
+                .is_some_and(|why| why.iter().any(|item| item["why"] == "failed")),
+            "{empty}"
+        );
+        assert!(
+            empty["left_out"]
+                .as_array()
+                .is_some_and(|left| left.iter().any(|item| item["path"] == ".")),
+            "{empty}"
+        );
+        let late = lines
+            .iter()
+            .find(|line| {
+                line["type"] == "step.recorded"
+                    && line["files"]
+                        .as_array()
+                        .is_some_and(|files| files.iter().any(|file| file == "a.txt"))
+            })
+            .expect("the late change is in the stream");
+        assert!(
+            late["uncertain"]
+                .as_array()
+                .is_some_and(|files| files.iter().any(|file| file == "a.txt")),
+            "{late}"
+        );
+        attached.finish("completed", 0.0).await;
+    }
+
+    /// F5: each `step.recorded` line carries what the snapshot behind ITS
+    /// step left out, sent when it changes and named by step otherwise,
+    /// even when several steps go out in one flush.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_step_carries_what_its_own_snapshot_left_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(folder.join("box")).unwrap();
+        std::fs::write(folder.join("box/a.txt"), "a\n").unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let mut attached = attach(&data, &state, &folder, 0.0).await.unwrap();
+        let call = |id: &str, file: &str| {
+            attached
+                .run
+                .begin(timeline::CallBegin {
+                    call_id: id.to_string(),
+                    tool_name: "terminal".to_string(),
+                    session_id: "s".to_string(),
+                    ..timeline::CallBegin::default()
+                })
+                .unwrap();
+            std::fs::write(folder.join(file), "x\n").unwrap();
+            attached
+                .run
+                .end(timeline::CallEnd {
+                    call_id: id.to_string(),
+                    tool_name: None,
+                    background: None,
+                })
+                .unwrap()
+                .expect("a step");
+        };
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        call("c1", "one.rs");
+        call("c2", "two.rs");
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        call("c3", "three.rs");
+        let events = attached.flush(0.0).await;
+        let steps: Vec<serde_json::Value> = events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .filter(|event| event["type"] == "step.recorded")
+            .collect();
+        let of = |file: &str| {
+            steps
+                .iter()
+                .find(|step| {
+                    step["files"]
+                        .as_array()
+                        .is_some_and(|files| files.iter().any(|name| name == file))
+                })
+                .unwrap_or_else(|| panic!("{file}: {steps:?}"))
+                .clone()
+        };
+        let one = of("one.rs");
+        let two = of("two.rs");
+        let three = of("three.rs");
+        assert!(
+            one["left_out"]
+                .as_array()
+                .is_some_and(|left| left.iter().any(|item| item["path"] == "box")),
+            "{one}"
+        );
+        assert_eq!(two["left_out_as"], one["step_id"], "{two}");
+        assert!(three.get("left_out").is_none(), "{three}");
+        assert!(three.get("left_out_as").is_none(), "{three}");
+        attached.finish("completed", 0.0).await;
+    }
+
+    /// G6: an event names at most fifty of what a snapshot left out, then
+    /// how many more, under its own reason (`more`).
+    #[test]
+    fn what_an_event_names_left_out_is_capped() {
+        let behind: Vec<crate::code::timeline::LeftOut> = (0..120)
+            .map(|index| crate::code::timeline::LeftOut {
+                path: format!("d{index:03}"),
+                why: crate::code::timeline::LeftOutWhy::NotAdded,
+            })
+            .collect();
+        let list = capped_left_out(&behind);
+        assert_eq!(list.len(), timeline::REASONS_CAP + 1);
+        let last = list.last().unwrap();
+        assert_eq!(
+            (last.path.as_str(), last.why.as_str(), last.more),
+            (".", "more", 70)
+        );
+        assert_eq!(capped_left_out(&behind[..3]).len(), 3);
+    }
+
+    /// G5: an empty, partial step more calls were counted on is sent again,
+    /// same step, with how many it stands for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_repeated_step_is_sent_again_with_its_count() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(folder.join("box")).unwrap();
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let mut attached = attach(&data, &state, &folder, 0.0).await.unwrap();
+        let run = Arc::clone(&attached.run);
+        let call = |id: &str| {
+            run.begin(timeline::CallBegin {
+                call_id: id.to_string(),
+                tool_name: "read_file".to_string(),
+                session_id: "s".to_string(),
+                ..timeline::CallBegin::default()
+            })
+            .unwrap();
+            run.end(timeline::CallEnd {
+                call_id: id.to_string(),
+                tool_name: None,
+                background: None,
+            })
+            .unwrap()
+        };
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        call("c1");
+        let partial = call("c2").expect("an empty, partial step");
+        let _ = attached.flush(0.0).await;
+        assert_eq!(call("c3"), Some(partial));
+        assert_eq!(call("c4"), Some(partial));
+        let events = attached.flush(0.0).await;
+        std::fs::set_permissions(folder.join("box"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let again: Vec<serde_json::Value> = events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .filter(|event| event["type"] == "step.recorded")
+            .collect();
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert_eq!(again[0]["step_id"], format!("step-{partial}"));
+        assert_eq!(again[0]["repeats"], 2, "{again:?}");
+        attached.finish("completed", 0.0).await;
     }
 }

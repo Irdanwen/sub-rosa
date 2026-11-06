@@ -70,7 +70,25 @@ export type CodeReviewChanges = {
 
 export type CodeReviewLeftOut = {
   path: string;
-  why: "whole" | "over_cap" | "not_added" | "large" | "complained" | "nested" | "inside_git";
+  why:
+    | "whole"
+    | "over_cap"
+    | "not_added"
+    | "large"
+    | "complained"
+    | "nested"
+    | "inside_git"
+    | "git_moved"
+    | "git_changed"
+    | "git_unverified"
+    | "git_moved_new"
+    | "git_print_cut"
+    | "git_gone"
+    | "repo_moved"
+    | "discard_stopped"
+    | "failed"
+    | "more"
+    | "set_aside";
 };
 
 export const CODE_MODE_CHANGED_EVENT = "subrosa:code-mode-changed";

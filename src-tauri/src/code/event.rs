@@ -47,6 +47,19 @@ pub struct StepUncertainty {
     pub path: String,
     pub why: String,
     pub caught_up: bool,
+    /// The step is partial (this path stayed hidden through it), not
+    /// uncertain: the files it shows were seen and stay restorable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// The step names at most fifty hidden paths: this entry (`path` `.`)
+    /// says how many more.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// What can happen in a run.
@@ -204,6 +217,22 @@ pub enum CodeEvent {
         uncertain: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uncertain_because: Vec<StepUncertainty>,
+        /// What the snapshot behind the step could not record (`caught_up`
+        /// is false): a folder that cannot be read, a `.git` entry, a
+        /// complaint git made that nothing named explains. Added within
+        /// schema 1.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left_out: Vec<StepUncertainty>,
+        /// When the snapshot behind this step left out the same as the one
+        /// behind an earlier step, that step's id, and `left_out` is empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_out_as: Option<String>,
+        /// For an empty, partial step (nothing visible changed, the same
+        /// paths stayed hidden): how many more calls it stands for. The
+        /// event is sent again, same `step_id`, each time it grows. Added
+        /// within schema 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeats: Option<u32>,
     },
     /// Cumulative metering of the run, as the operator reported it.
     #[serde(rename = "usage")]
@@ -715,6 +744,9 @@ pub(crate) mod tests {
                 attribution: Some("tool".into()),
                 uncertain: Vec::new(),
                 uncertain_because: Vec::new(),
+                left_out: Vec::new(),
+                left_out_as: None,
+                repeats: None,
             },
             CodeEvent::Usage {
                 input_tokens: 48_210,
@@ -818,6 +850,75 @@ pub(crate) mod tests {
                 description: Some("subrosa-check-approval {}".into()),
                 choices: vec!["once".into(), "always".into(), "deny".into()],
                 rule: Some("plugin_rule:subrosa_checks:0123456789abcdef".into()),
+            },
+            // Added with the timeline's 20th pass: a step whose snapshot
+            // could not record everything, and why.
+            CodeEvent::StepRecorded {
+                step_id: "step-4".into(),
+                call_id: Some("call-3".into()),
+                files: vec!["lib.rs".into()],
+                attribution: Some("tool".into()),
+                uncertain: vec!["lib.rs".into()],
+                uncertain_because: vec![
+                    StepUncertainty {
+                        path: ".".into(),
+                        why: "complained".into(),
+                        caught_up: false,
+                        partial: false,
+                        more: 0,
+                    },
+                    StepUncertainty {
+                        path: "box".into(),
+                        why: "not_added".into(),
+                        caught_up: false,
+                        partial: true,
+                        more: 0,
+                    },
+                ],
+                left_out_as: None,
+                left_out: vec![StepUncertainty {
+                    path: "box".into(),
+                    why: "not_added".into(),
+                    caught_up: false,
+                    partial: false,
+                    more: 0,
+                }],
+                repeats: None,
+            },
+            // Added with the timeline's 23rd pass: an empty, partial step
+            // sent again because more calls were counted on it, and a
+            // `left_out` past its cap.
+            CodeEvent::StepRecorded {
+                step_id: "step-5".into(),
+                call_id: Some("call-4".into()),
+                files: Vec::new(),
+                attribution: Some("tool".into()),
+                uncertain: Vec::new(),
+                uncertain_because: vec![StepUncertainty {
+                    path: "box".into(),
+                    why: "not_added".into(),
+                    caught_up: false,
+                    partial: true,
+                    more: 0,
+                }],
+                left_out: vec![
+                    StepUncertainty {
+                        path: "box".into(),
+                        why: "not_added".into(),
+                        caught_up: false,
+                        partial: false,
+                        more: 0,
+                    },
+                    StepUncertainty {
+                        path: ".".into(),
+                        why: "more".into(),
+                        caught_up: false,
+                        partial: false,
+                        more: 120,
+                    },
+                ],
+                left_out_as: None,
+                repeats: Some(3),
             },
         ]
     }

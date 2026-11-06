@@ -5,7 +5,7 @@
 //! in the working folder, gathered here, and every seat is told to quote from
 //! it.
 //!
-//! **The base is the app's own capture** (ADR-0124, addendum of 2026-11-03).
+//! **The base is the app's own capture** (ADR-0124, addendum "the base is the app's capture", 2026-11-01).
 //! When the agent takes the mandate, the app records the folder in its shadow
 //! store (`code::timeline::Store`: a walk of the folder's raw bytes, outside
 //! every root of the jail), pinned for this sitting. The verdict records the
@@ -190,7 +190,18 @@ fn render(compared: super::capture::Compared) -> Evidence {
                 LeftOutWhy::Large => "a file ignored since the start, over 10 MB: not recorded",
                 LeftOutWhy::Complained => "git said it skipped something the app could not tie to a path: the capture may miss a change",
                 LeftOutWhy::Nested => "a folder that was a repository of its own: its files were not compared",
-                LeftOutWhy::InsideGit => "inside a .git folder that is no repository the app knows: git records nothing there, so what is written there is neither shown nor undone (never read)",
+                LeftOutWhy::Failed => "the capture could not be taken: nothing of the folder was seen",
+                LeftOutWhy::More => "more paths than are named here",
+                LeftOutWhy::SetAside => "a rewind's temporary, not settled yet: kept in the store, not taken for a file",
+                LeftOutWhy::InsideGit => "a .git folder that is no repository of the person's: git records nothing there, so what is written there is neither shown nor undone, and a rewind never removes it (never read)",
+                LeftOutWhy::GitMoved => "the person's own git folder, moved or replaced: never in the capture (never read)",
+                LeftOutWhy::GitMovedNew => "a git folder that is no repository of the person's, moved: never in the capture (never read)",
+                LeftOutWhy::GitUnverified => "the folder's git repository is not verified yet: never in the capture (never read)",
+                LeftOutWhy::GitPrintCut => "what git runs could not all be read in time: not checked (never read)",
+                LeftOutWhy::GitGone => "a nested repository of the person's whose folder is gone: its working tree is kept in the timeline (never read)",
+                LeftOutWhy::GitChanged => "something git runs or reads as rules (a hook, its config) changed: not in the capture (never read)",
+                LeftOutWhy::DiscardStopped => "a .git the person was removing when the app stopped: finished from its archive, put back at its name, or left as an ordinary folder",
+                LeftOutWhy::RepoMoved => "a nested repository of the person's whose HEAD, index or branches moved during the call: a rewind puts its files back as before the call, and says so",
             };
             out.push_str(&format!("{}  ({why})\n", escaped(&left.path)));
         }

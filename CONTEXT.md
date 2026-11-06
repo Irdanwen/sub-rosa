@@ -1660,7 +1660,8 @@ folder in a shadow git store under the app's data folder, never in the
 person's repository (ADR-0124). Not Hermes' own checkpoints, which stay off.
 
 **By hand** — a change made outside every tool call while no background
-process of the run was alive, typically in the person's own editor. A rewind
+process of the run was alive, nor had lived since the last call ended,
+typically in the person's own editor. A rewind
 never undoes it: the person's last version of the file stays, or comes back
 when a call changed the file after them.
 
@@ -1675,10 +1676,24 @@ _Avoid:_ "background change" for all of them (only the first is).
 
 **Rewind** — returning the folder to a step: every file the timeline followed
 goes back to that step's content, or away if the step did not have it,
-except the files changed by hand since and, unless asked, the uncertain
-changes. A rewind is a step too.
+except the files changed by hand since, the files **seen late** and,
+unless asked, the uncertain changes. A rewind is a step too. It never
+removes a **foreign `.git`**.
 _Avoid:_ "restore" in copy for the whole folder (the review's "revert" is one
 file).
+
+**Foreign `.git`** — a `.git` that is no repository of the person's: not
+the folder's own, nor a nested one known when the run started, nor one they
+confirmed. Named, the step uncertain; a rewind never removes it, the person
+does (`discard-git`, archived first; one that may predate the run, met at
+the start or under a folder that could not be read, asks a second
+confirmation). Its working files are ordinary files.
+_Avoid:_ "the run's repository" (nothing proves who made it).
+
+**Seen late** — a file first seen under a folder a snapshot of the run could
+not read or left out, when that folder already stood at the step a rewind
+goes back to: it may have been there all along, so the rewind never removes
+it. A folder the agent made after the step, then hid, is not.
 
 **Code event** — one line of what a run did (`CodeEvent`: `tool.completed`,
 `terminal.output`, `usage`, …), the same whatever the engine; each engine

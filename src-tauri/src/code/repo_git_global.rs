@@ -1,5 +1,5 @@
 //! The person's global git configuration, read by the app, never by the
-//! git it runs (ADR-0124, addendum of 2026-11-05).
+//! git it runs (ADR-0124, addendum "frozen file by file", 2026-11-01).
 //!
 //! Under its Seatbelt profile, git could not follow a `~/.gitconfig` that
 //! is a link into a dotfiles folder, nor an `[include] path = ...` to a file

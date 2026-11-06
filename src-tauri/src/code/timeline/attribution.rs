@@ -9,9 +9,13 @@
 //!   parallel, to the one whose arguments name the file, else to the calls
 //!   open at that moment);
 //! - outside every window, while a background process an earlier call
-//!   started is still alive, it belongs to that process (and to its call,
-//!   when there is exactly one);
-//! - otherwise it was made by hand, and a rewind never undoes it.
+//!   started is alive, or has lived since the last call ended, it belongs
+//!   to that process (and to its call, when there is exactly one): one that
+//!   died before the write was judged may still have made it;
+//! - otherwise it was made by hand, and a rewind never undoes it. A process
+//!   nothing follows (one that escaped its guards) cannot be told from the
+//!   person: the change is the person's, which a rewind never undoes
+//!   either, the prudent side for what may be their work.
 //!
 //! A file given to a call is *certain* unless one of these says otherwise,
 //! and *uncertain* then: a `patch` or `write_file` names the files it
@@ -112,6 +116,13 @@ pub enum Between {
 pub struct Attributor {
     windows: Vec<Window>,
     owners: Vec<Owner>,
+    /// The calls whose background process lived since the last call ended
+    /// (dead since or not): until the next call begins, a change between
+    /// calls is theirs, never the person's.
+    lived: Vec<String>,
+    /// When each followed process was first seen dead, by its call: a
+    /// write made after that is not its own (P1).
+    died: Vec<(String, std::time::SystemTime)>,
     seen: HashMap<String, Seen>,
     alive: fn(u32) -> bool,
     owner_ttl: Duration,
@@ -122,6 +133,8 @@ impl Attributor {
         Self {
             windows: Vec::new(),
             owners: Vec::new(),
+            lived: Vec::new(),
+            died: Vec::new(),
             seen: HashMap::new(),
             alive,
             owner_ttl: OWNER_TTL,
@@ -151,10 +164,29 @@ impl Attributor {
             .windows
             .iter()
             .position(|window| window.call_id == call_id)?;
-        Some(self.windows.remove(index))
+        let window = self.windows.remove(index);
+        // A new time between calls starts: the processes alive now live in
+        // it, and so does one this very call left (it outlived its call,
+        // even if it is already gone).
+        if self.windows.is_empty() {
+            let left = self
+                .owners
+                .iter()
+                .any(|owner| owner.call_id == window.call_id);
+            let mut lived = self.live_owners();
+            if left && !lived.contains(&window.call_id) {
+                lived.push(window.call_id.clone());
+            }
+            self.died.retain(|(call, _)| lived.contains(call));
+            self.lived = lived;
+        }
+        Some(window)
     }
 
     pub fn add_owner(&mut self, owner: Owner) {
+        if self.windows.is_empty() && !self.lived.contains(&owner.call_id) {
+            self.lived.push(owner.call_id.clone());
+        }
         self.owners.push(owner);
     }
 
@@ -162,12 +194,45 @@ impl Attributor {
     /// shown dead: it is taken as alive for [`OWNER_TTL`] after its call.
     fn live_owners(&mut self) -> Vec<String> {
         let (alive, ttl) = (self.alive, self.owner_ttl);
-        self.owners.retain(|owner| match owner.pid {
-            Some(pid) => alive(pid),
-            None => owner.since.elapsed() < ttl,
+        let now = std::time::SystemTime::now();
+        let mut died: Vec<String> = Vec::new();
+        self.owners.retain(|owner| {
+            let lives = match owner.pid {
+                Some(pid) => alive(pid),
+                None => owner.since.elapsed() < ttl,
+            };
+            if !lives {
+                died.push(owner.call_id.clone());
+            }
+            lives
         });
+        for call in died {
+            if !self.died.iter().any(|(known, _)| *known == call) {
+                self.died.push((call, now));
+            }
+        }
         let mut calls: Vec<String> = self.owners.iter().map(|o| o.call_id.clone()).collect();
         calls.dedup();
+        calls
+    }
+
+    /// The owners alive now, or that lived since the last call ended
+    /// (between calls only: during a call, what lives now), but not one seen
+    /// dead before `written` (a write made after it died is not its own).
+    fn lived_owners(&mut self, written: Option<std::time::SystemTime>) -> Vec<String> {
+        let mut calls = self.live_owners();
+        if self.windows.is_empty() {
+            for call in &self.lived {
+                let dead_before = written.is_some_and(|written| {
+                    self.died
+                        .iter()
+                        .any(|(dead, at)| dead == call && *at < written)
+                });
+                if !calls.contains(call) && !dead_before {
+                    calls.push(call.clone());
+                }
+            }
+        }
         calls
     }
 
@@ -177,7 +242,7 @@ impl Attributor {
             self.seen.clear();
         }
         let verdict = if self.windows.is_empty() {
-            let owners = self.live_owners();
+            let owners = self.lived_owners(Some(std::time::SystemTime::now()));
             if owners.is_empty() {
                 Seen::Hand
             } else {
@@ -280,7 +345,14 @@ impl Attributor {
     /// verdict decides when it saw the write; without one (no watcher, or a
     /// write it missed), a background process still alive now takes it, and
     /// otherwise it is the person's.
+    #[cfg(test)]
     pub fn between(&mut self, path: &str) -> Between {
+        self.between_at(path, None)
+    }
+
+    /// [`Self::between`], knowing when the file was last written (its
+    /// mtime): a process seen dead before that did not write it.
+    pub fn between_at(&mut self, path: &str, written: Option<std::time::SystemTime>) -> Between {
         let from_watcher = match self.seen.get(path) {
             Some(Seen::Hand) => Some(Between::Hand),
             Some(Seen::Background(owners)) => Some(Between::Background(match owners.as_slice() {
@@ -291,10 +363,18 @@ impl Attributor {
             // call's step; this later change was not seen.
             Some(Seen::During(_)) | None => None,
         };
+        let owners = self.lived_owners(written);
+        // The watcher saw no process alive, but one lived since the last
+        // call: the write may be its own.
+        if from_watcher == Some(Between::Hand) && !owners.is_empty() {
+            return Between::Background(match owners.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            });
+        }
         if let Some(verdict) = from_watcher {
             return verdict;
         }
-        let owners = self.live_owners();
         match owners.as_slice() {
             [] => Between::Hand,
             [only] => Between::Background(Some(only.clone())),
@@ -418,7 +498,39 @@ mod tests {
             Between::Background(Some("t1".into()))
         );
         att.set_owner_ttl(Duration::ZERO);
+        // It lived since the last call: still its own until a call ends.
+        assert_eq!(
+            att.between("late.txt"),
+            Between::Background(Some("t1".into()))
+        );
+        att.open(Window::new("c2", "terminal", "t"));
+        att.close("c2");
         assert_eq!(att.between("late.txt"), Between::Hand);
+    }
+
+    /// Alert 2: a process a call left, dead before the write is judged, or
+    /// before the watcher saw it, lived since that call: the change between
+    /// calls is the background's (uncertain), never the person's. After the
+    /// next call ends without one, the hand is the person's again.
+    #[test]
+    fn a_process_that_lived_since_the_last_call_takes_the_change() {
+        let mut att = Attributor::new(never);
+        att.open(Window::new("c1", "terminal", "t"));
+        att.add_owner(owner("c1", Some(42)));
+        att.close("c1");
+        att.saw("out.log".into());
+        assert_eq!(
+            att.between("out.log"),
+            Between::Background(Some("c1".into()))
+        );
+        assert_eq!(
+            att.between("unseen.log"),
+            Between::Background(Some("c1".into()))
+        );
+        att.open(Window::new("c2", "patch", "t"));
+        att.close("c2");
+        att.saw("notes.md".into());
+        assert_eq!(att.between("notes.md"), Between::Hand);
     }
 
     #[test]
@@ -444,11 +556,22 @@ mod tests {
 
     #[test]
     fn the_verdict_is_the_one_made_when_the_write_was_seen() {
-        let mut att = Attributor::new(never);
-        // The process is dead: writes seen now are the person's, even though
-        // an owner was recorded.
-        att.add_owner(owner("t1", Some(42)));
+        let mut att = Attributor::new(always);
+        // Seen during a call: the call's, whatever lives after it.
+        att.open(Window::new("c1", "terminal", "t"));
+        att.saw("in.txt".into());
+        att.close("c1");
+        att.add_owner(owner("c1", Some(42)));
+        assert_eq!(
+            att.between("in.txt"),
+            Between::Background(Some("c1".into()))
+        );
+        // Seen while the process runs: the process's, even after it died.
         att.saw("late.txt".into());
-        assert_eq!(att.between("late.txt"), Between::Hand);
+        att.alive = never;
+        assert_eq!(
+            att.between("late.txt"),
+            Between::Background(Some("c1".into()))
+        );
     }
 }

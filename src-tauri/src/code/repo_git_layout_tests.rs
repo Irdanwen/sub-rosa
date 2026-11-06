@@ -307,8 +307,17 @@ fn objects_a_gc_removes_while_a_view_opens_are_skipped() {
     let objects = crate::code::confined::Root::open(&folder.join(".git/objects")).unwrap();
     let into = base.join("into");
     std::fs::create_dir_all(&into).unwrap();
+    // Fan-out names no object of this repository has (the commit's name
+    // changes with the second it is made, so no name is written in here).
+    let store = folder.join(".git/objects");
+    let mut absent = (0..=255u8)
+        .map(|byte| format!("{byte:02x}"))
+        .filter(|name| !store.join(name).exists());
+    let gone = absent.next().unwrap();
+    let swapped = absent.next().unwrap();
     // A fan-out folder listed, then gone.
-    assert!(mirror_folder(&objects, "ab", &into).is_ok());
+    assert!(!store.join(&gone).exists());
+    assert!(mirror_folder(&objects, &gone, &into).is_ok());
     // A loose object listed, then gone before its link.
     let blob = plain_git(&folder, &["rev-parse", "HEAD:a.txt"]).unwrap();
     let fan = objects.folder(&blob[..2]).unwrap().unwrap();
@@ -329,8 +338,9 @@ fn objects_a_gc_removes_while_a_view_opens_are_skipped() {
         .unwrap();
     assert_eq!(linked, 0);
     // A link where a fan-out folder was: refused.
-    std::os::unix::fs::symlink(&base, folder.join(".git/objects/cd")).unwrap();
-    assert!(mirror_folder(&objects, "cd", &into).is_err());
+    assert!(!store.join(&swapped).exists());
+    std::os::unix::fs::symlink(&base, store.join(&swapped)).unwrap();
+    assert!(mirror_folder(&objects, &swapped, &into).is_err());
 }
 
 /// What Revert writes is decided from the commit's objects, each hashed

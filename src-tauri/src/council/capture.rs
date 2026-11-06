@@ -1,5 +1,6 @@
-//! The council's capture of the working folder (ADR-0124, addenda of
-//! 2026-11-03 and 2026-11-04).
+//! The council's capture of the working folder (ADR-0124, addenda
+//! "the base is the app's capture" and "git under its own profile",
+//! 2026-11-01).
 //!
 //! The base of a verdict is what the app itself recorded when the agent
 //! took the mandate, and what a later capture leaves out is decided then,

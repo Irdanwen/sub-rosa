@@ -1,6 +1,6 @@
 //! Every git the app runs on the person's folder, its shadow store or a
-//! view runs under a Seatbelt profile of its own (ADR-0124, addendum of
-//! 2026-11-04).
+//! view runs under a Seatbelt profile of its own (ADR-0124, addendum
+//! "git under its own profile", 2026-11-01).
 //!
 //! Git opens what it hashes after checking it (`lstat`, then `open` without
 //! `O_NOFOLLOW`): a file swapped for a link between the two is followed. The
@@ -109,8 +109,15 @@ static GIT: LazyLock<(PathBuf, Option<PathBuf>)> = LazyLock::new(|| {
     }
 });
 
+/// How many git commands were made (a measurement's count).
+#[cfg(test)]
+pub(crate) static GIT_COMMANDS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// A git command under `jail` (on macOS), its environment still to set.
 pub(super) fn git_program(jail: &Jail) -> Command {
+    #[cfg(test)]
+    GIT_COMMANDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "macos")]
     {
         let mut command = Command::new("/usr/bin/sandbox-exec");

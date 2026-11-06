@@ -14,13 +14,39 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
        subrosa-code steps <run_id> [--data-dir <folder>]
        subrosa-code rewind <run_id> --step <n> [--include-uncertain]
+                           [--keep-moved-repos] [--data-dir <folder>]
+       subrosa-code timeline kept <run_id> [--data-dir <folder>]
+       subrosa-code timeline restore-kept <run_id> --kept <id>
+                           [--data-dir <folder>]
+       subrosa-code timeline set-aside-journal <run_id> [--data-dir <folder>]
+       subrosa-code timeline confirm-git <run_id> [--data-dir <folder>]
+       subrosa-code timeline discard-git <run_id> <path> [--unknown-origin]
+                           [--data-dir <folder>]
+       subrosa-code timeline set-aside-discard <run_id> <id>
                            [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
 JSON line per step; `rewind` returns the folder to a step, except the files
 changed by hand since, and the files a background process or an uncertain
-call changed since (unless --include-uncertain).
+call changed since (unless --include-uncertain). `timeline kept` lists the
+versions a rewind kept aside in the store (a version it found where it
+wrote, that nothing else holds); `timeline restore-kept` puts one back at
+its name, keeping aside what stands there first. `timeline
+set-aside-journal` sets aside the record of a stopped rewind that cannot be
+read, after you kept or deleted the files it set aside: the folder's rewind
+works again, and those files are recorded as ordinary files. `timeline
+confirm-git` confirms that the repository at .git now (and each nested
+repository's) is yours, after it was moved, replaced, or never verified:
+the folder's rewind works again. `timeline discard-git` removes a .git
+that appeared during the work and is not yours (a rewind never removes
+one): it is archived in the timeline first. One that may have been there
+before the run asks for --unknown-origin too. `timeline set-aside-discard`
+sets aside the record of a discard-git that cannot be read (the id a step
+names): what it covered is then an ordinary folder of the timeline, named
+once. `rewind --keep-moved-repos`
+keeps what a call changed in a nested repository whose branch or commit
+moved during that call (by default it is undone, and named).
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -47,6 +73,12 @@ pub enum Invocation {
     Run(RunArgs),
     Steps(TimelineArgs),
     Rewind(TimelineArgs),
+    Kept(TimelineArgs),
+    RestoreKept(TimelineArgs),
+    SetAsideJournal(TimelineArgs),
+    ConfirmGit(TimelineArgs),
+    DiscardGit(TimelineArgs),
+    SetAsideDiscard(TimelineArgs),
     Help,
     Version,
 }
@@ -59,6 +91,16 @@ pub struct TimelineArgs {
     pub data_dir: Option<PathBuf>,
     /// `rewind --include-uncertain`.
     pub include_uncertain: bool,
+    /// `timeline restore-kept --kept <id>`.
+    pub kept: Option<String>,
+    /// `timeline discard-git <run_id> <path>`: the `.git` to remove; or
+    /// `timeline set-aside-discard <run_id> <id>`: the record to set aside.
+    pub path: Option<String>,
+    /// `timeline discard-git --unknown-origin`: the second confirmation for
+    /// a `.git` that may predate the run.
+    pub unknown_origin: bool,
+    /// `rewind --keep-moved-repos`.
+    pub keep_moved_repos: bool,
 }
 
 fn parse_timeline<I: Iterator<Item = String>>(
@@ -73,9 +115,28 @@ fn parse_timeline<I: Iterator<Item = String>>(
     let mut step = None;
     let mut data_dir = None;
     let mut include_uncertain = false;
+    let mut kept = None;
+    let mut path = None;
+    let mut unknown_origin = false;
+    let mut keep_moved_repos = false;
     while let Some(flag) = args.next() {
+        if matches!(command, "discard-git" | "set-aside-discard")
+            && path.is_none()
+            && !flag.starts_with("--")
+        {
+            path = Some(flag);
+            continue;
+        }
         if command == "rewind" && flag == "--include-uncertain" {
             include_uncertain = true;
+            continue;
+        }
+        if command == "rewind" && flag == "--keep-moved-repos" {
+            keep_moved_repos = true;
+            continue;
+        }
+        if command == "discard-git" && flag == "--unknown-origin" {
+            unknown_origin = true;
             continue;
         }
         let (name, inline) = match flag.split_once('=') {
@@ -100,6 +161,7 @@ fn parse_timeline<I: Iterator<Item = String>>(
                 set_once(&mut step, n, &name)?;
             }
             "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            "--kept" if command == "restore-kept" => set_once(&mut kept, value()?, &name)?,
             other => {
                 return Err(format!(
                     "Unknown option `{other}`. Try `subrosa-code --help`."
@@ -110,11 +172,24 @@ fn parse_timeline<I: Iterator<Item = String>>(
     if command == "rewind" && step.is_none() {
         return Err("`rewind` needs `--step <n>`.".into());
     }
+    if command == "restore-kept" && kept.is_none() {
+        return Err("`timeline restore-kept` needs `--kept <id>`.".into());
+    }
+    if command == "discard-git" && path.is_none() {
+        return Err("`timeline discard-git` needs the path of the .git to remove.".into());
+    }
+    if command == "set-aside-discard" && path.is_none() {
+        return Err("`timeline set-aside-discard` needs the id of the record to set aside.".into());
+    }
     Ok(TimelineArgs {
         run_id,
         step,
         data_dir,
         include_uncertain,
+        kept,
+        path,
+        unknown_origin,
+        keep_moved_repos,
     })
 }
 
@@ -192,6 +267,30 @@ where
         Some("run") => {}
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
         Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
+        Some("timeline") => {
+            return match args.next().as_deref() {
+                Some("kept") => parse_timeline(args, "kept").map(Invocation::Kept),
+                Some("restore-kept") => {
+                    parse_timeline(args, "restore-kept").map(Invocation::RestoreKept)
+                }
+                Some("set-aside-journal") => {
+                    parse_timeline(args, "set-aside-journal").map(Invocation::SetAsideJournal)
+                }
+                Some("confirm-git") => {
+                    parse_timeline(args, "confirm-git").map(Invocation::ConfirmGit)
+                }
+                Some("discard-git") => {
+                    parse_timeline(args, "discard-git").map(Invocation::DiscardGit)
+                }
+                Some("set-aside-discard") => {
+                    parse_timeline(args, "set-aside-discard").map(Invocation::SetAsideDiscard)
+                }
+                _ => Err(
+                    "`timeline` takes `kept`, `restore-kept`, `set-aside-journal`, `confirm-git`, `discard-git` or `set-aside-discard`. Try `subrosa-code --help`."
+                        .into(),
+                ),
+            }
+        }
         Some(other) => {
             return Err(format!(
                 "Unknown command `{other}`. Try `subrosa-code --help`."
@@ -366,6 +465,10 @@ mod tests {
                 step: None,
                 data_dir: None,
                 include_uncertain: false,
+                kept: None,
+                path: None,
+                unknown_origin: false,
+                keep_moved_repos: false,
             })
         );
         assert_eq!(
@@ -375,6 +478,10 @@ mod tests {
                 step: Some(2),
                 data_dir: Some(PathBuf::from("/d")),
                 include_uncertain: false,
+                kept: None,
+                path: None,
+                unknown_origin: false,
+                keep_moved_repos: false,
             })
         );
         assert!(matches!(
@@ -389,6 +496,37 @@ mod tests {
         assert!(parse(["rewind", "../x", "--step", "1"]).is_err());
         assert!(parse(["steps", "run_1", "--step", "1"]).is_err());
         assert!(parse(["rewind", "run_1", "--step", "-1"]).is_err());
+        assert!(matches!(
+            parse(["timeline", "discard-git", "run_1", "tools/.git"]).unwrap(),
+            Invocation::DiscardGit(TimelineArgs { path: Some(path), .. }) if path == "tools/.git"
+        ));
+        assert!(parse(["timeline", "discard-git", "run_1"]).is_err());
+        assert!(matches!(
+            parse([
+                "timeline",
+                "discard-git",
+                "run_1",
+                "a/.git",
+                "--unknown-origin"
+            ])
+            .unwrap(),
+            Invocation::DiscardGit(TimelineArgs {
+                unknown_origin: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(["timeline", "set-aside-discard", "run_1", "0f0f"]).unwrap(),
+            Invocation::SetAsideDiscard(TimelineArgs { path: Some(id), .. }) if id == "0f0f"
+        ));
+        assert!(parse(["timeline", "set-aside-discard", "run_1"]).is_err());
+        assert!(matches!(
+            parse(["rewind", "run_1", "--step", "0", "--keep-moved-repos"]).unwrap(),
+            Invocation::Rewind(TimelineArgs {
+                keep_moved_repos: true,
+                ..
+            })
+        ));
     }
 
     fn run(args: &[&str]) -> Result<RunArgs, String> {

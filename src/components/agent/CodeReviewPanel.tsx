@@ -44,9 +44,47 @@ function leftOutLabel(why: CodeReviewLeftOut["why"]): string {
       return t("(git reported something it skipped here, without saying what)");
     case "nested":
       return t("(a repository of its own until now: its files were not compared)");
+    case "failed":
+      return t("(the folder could not be read at all just now: nothing was compared)");
+    case "more":
+      return t("(and more, not listed here)");
+    case "set_aside":
+      return t("(set aside by a rewind that stopped midway: kept in the timeline, not compared)");
     case "inside_git":
       return t(
-        "(inside a .git folder: git records nothing there, so a change in it is neither listed nor undone)",
+        "(a git repository appeared here during the work: it was not removed. If it is not yours, delete it)",
+      );
+    case "git_moved":
+      return t(
+        "(your repository's git folder was moved or replaced: it is never compared, and nothing is put back until it is back where it was)",
+      );
+    case "git_unverified":
+      return t(
+        "(this folder's git repository is not verified since an update: nothing is put back until you confirm it is yours)",
+      );
+    case "git_moved_new":
+      return t(
+        "(a git folder that is not yours, moved: never compared, never removed, and it does not stop a rewind of the rest)",
+      );
+    case "discard_stopped":
+      return t(
+        "(a .git you were removing when the app stopped: finished from its archive, put back where it was, or left here as an ordinary folder you can delete; named on the whole folder, its record cannot be read: set it aside with subrosa-code timeline set-aside-discard)",
+      );
+    case "repo_moved":
+      return t(
+        "(the branch, index or commit of your repository here moved during this call: a rewind puts its files back as before the call, even after a git checkout of yours; keep them by rewinding with --keep-moved-repos, or run your git command again)",
+      );
+    case "git_print_cut":
+      return t(
+        "(more git files than one comparison reads, or out of time: what git runs here was not checked, look at it before your next git command)",
+      );
+    case "git_gone":
+      return t(
+        "(a repository of yours nested here is gone: its working files are kept in the timeline, and going back to an earlier step puts them back)",
+      );
+    case "git_changed":
+      return t(
+        "(something git runs or reads as rules changed here: look at it before your next git command)",
       );
     default:
       return t("(ignored since the start, over 10 MB)");

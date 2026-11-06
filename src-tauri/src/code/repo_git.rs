@@ -1,5 +1,5 @@
 //! Git on the person's repository, read only and never running what the
-//! repository configures (ADR-0124, addenda of 2026-10-24 and 2026-10-25).
+//! repository configures (ADR-0124, addenda of 2026-10-24 and 2026-10-26).
 //!
 //! The working folder is writable by the agent, its `.git` included: the
 //! configuration (which names programs git starts and can move the working
@@ -674,27 +674,42 @@ fn run_capped(
     // reader stops and says so, and git is killed below (a blob of tens of
     // megabytes that compresses to nothing would otherwise be read whole).
     let too_large = Arc::new(AtomicBool::new(false));
-    let read_capped = |stream: Option<Box<dyn std::io::Read + Send>>, max: u64| {
+    // Git's error stream is never a reason to stop it: the app takes no
+    // name from it, only whether it said something (ADR-0124), so past its
+    // ceiling it is read on and dropped (twenty thousand folders git cannot
+    // open make megabytes of warnings, and failing the snapshot on them
+    // would blind the timeline).
+    let read_capped = |stream: Option<Box<dyn std::io::Read + Send>>, max: u64, stops: bool| {
         let too_large = Arc::clone(&too_large);
+        let (sender, receiver) = std::sync::mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if let Some(stream) = stream {
-                let _ = stream.take(max.saturating_add(1)).read_to_end(&mut bytes);
+            if let Some(mut stream) = stream {
+                let _ = (&mut stream)
+                    .take(max.saturating_add(1))
+                    .read_to_end(&mut bytes);
                 if bytes.len() as u64 > max {
-                    too_large.store(true, Ordering::SeqCst);
                     bytes.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+                    if stops {
+                        too_large.store(true, Ordering::SeqCst);
+                    } else {
+                        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+                    }
                 }
             }
-            bytes
-        })
+            let _ = sender.send(bytes);
+        });
+        receiver
     };
     let reading_out = read_capped(
         out.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
         max_output,
+        true,
     );
     let reading_err = read_capped(
         err.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
         MAX_ERROR_BYTES,
+        false,
     );
     let deadline = std::time::Instant::now() + limit;
     let mut pause = std::time::Duration::from_millis(1);
@@ -727,8 +742,28 @@ fn run_capped(
         std::thread::sleep(pause);
         pause = (pause * 2).min(std::time::Duration::from_millis(20));
     };
-    let stdout = reading_out.join().unwrap_or_default();
-    let stderr = reading_err.join().unwrap_or_default();
+    // Git is done: whatever it left behind in its process group (a daemon
+    // a configuration started, holding git's output open) goes with it,
+    // and the streams are read for what is left of the time only.
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: kill(2) on the process group this function made.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+    let remaining = || {
+        deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .max(std::time::Duration::from_millis(100))
+    };
+    let Ok(stdout) = reading_out.recv_timeout(remaining()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "git's output did not end in time",
+        ));
+    };
+    let stderr = reading_err.recv_timeout(remaining()).unwrap_or_default();
     // Git may have finished writing just past the ceiling before the check.
     if too_large.load(Ordering::SeqCst) && stdout.len() as u64 >= max_output {
         return Err(std::io::Error::new(
@@ -1419,6 +1454,8 @@ mod global;
 #[path = "repo_git_jail.rs"]
 mod jail;
 pub use jail::Jail;
+#[cfg(test)]
+pub(crate) use jail::GIT_COMMANDS;
 
 #[path = "repo_git_verified.rs"]
 mod verified;

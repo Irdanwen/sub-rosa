@@ -3187,7 +3187,7 @@ version 1 continue sur ses copies.
   canonicalisé, échec fermé) et refusé dans le dossier de travail ou égal à
   lui (`headless::checked_data_dir`).
 
-### Septième passe (2026-10-25)
+### Septième passe (2026-10-26)
 
 - **Changement de méthode : inventaire** de tout ce que git lit et que l'agent
   peut écrire (tableau dans l'addendum « inventory » d'ADR-0124, un test par
@@ -3250,7 +3250,7 @@ version 1 continue sur ses copies.
 - **Dossiers reconstruits** : seul le dossier qui contient un fichier suivi
   est suivi (négation ancrée).
 
-### Dixième passe (2026-11-02)
+### Dixième passe (2026-11-01)
 
 - **« Filtré » = attributs du commit de base seulement**
   (`View::filtered(names, base)` : `check-attr --source <base>` plus le
@@ -3273,7 +3273,7 @@ version 1 continue sur ses copies.
   (`version https://git-lfs.github.com/spec/v1`) exemptée comme marqueur de
   format (`FORMAT_MARKERS`), pas l'hôte.
 
-### Onzième passe (2026-11-03)
+### Onzième passe (2026-11-01)
 
 - **Le conseil compare le dossier à la capture de l'app** :
   `evidence::capture` au `council_bind_session` (snapshot du magasin
@@ -3287,7 +3287,7 @@ version 1 continue sur ses copies.
 - Notice du panneau de verdict et commande `code_repository_notice`
   retirées ; exemption egress réduite à la ligne de pointeur LFS.
 
-### Douzième passe (2026-11-04)
+### Douzième passe (2026-11-01)
 
 - **Git sous profil Seatbelt** (`repo_git_jail.rs`) : `base()` lance
   `sandbox-exec -p <profil> <git réel>` (binaire trouvé par `git
@@ -3303,7 +3303,7 @@ version 1 continue sur ses copies.
   conseil gardées 14 jours et comptées dans le plafond (`maintain`).
 - `Found` (parcours confiné) porte la taille et l'inode.
 
-### Treizième passe (2026-11-05)
+### Treizième passe (2026-11-01)
 
 - **Gel au fichier** (`shadow_frozen.rs`) : `Frozen { files, whole }` ; un
   dossier entièrement ignoré est déplié fichier par fichier (parcours
@@ -3322,7 +3322,7 @@ version 1 continue sur ses copies.
   séance n'est élaguée qu'après sa fin (marqueur `.ended`), ou abandonnée
   depuis 90 jours.
 
-### Quatorzième passe (2026-11-06)
+### Quatorzième passe (2026-11-01)
 
 - `add_newly_ignored` échoue fermé : listes de fichiers par `git ls-files
   --others` (NFC), plafond global (100 000) et échéance par instantané,
@@ -3344,7 +3344,7 @@ version 1 continue sur ses copies.
 |---|---|---|
 | `src-tauri/Cargo.toml` | `unicode-normalization` 0.1.25 (déjà dans le lockfile) | Réappliquer |
 
-### Quinzième passe (2026-11-07)
+### Quinzième passe (2026-11-01)
 
 - `add -A --ignore-errors` lu (`shadow::add_errors`) : « unable to index
   file » devient `NotAdded`, « does not have a commit checked out » un
@@ -3358,7 +3358,7 @@ version 1 continue sur ses copies.
 - Preuves : notes, laissés de côté, secrets, dépôts apparus et ignorés
   modifiés avant le stat et le patch.
 
-### Seizième passe (2026-11-08)
+### Seizième passe (2026-11-01)
 
 - **Aucun nom tiré du texte d'erreur de git** : `add_errors` supprimé ;
   `Store::after_complaint` (`shadow_checked.rs`) relit `diff-files -z`,
@@ -3373,7 +3373,7 @@ version 1 continue sur ses copies.
   lu sur le disque ; `not_seen` jamais restauré ; rattrapage sans
   changement expiré ; noms en octets ; `Uncertainty` en camelCase.
 
-### Dix-septième passe (2026-11-09)
+### Dix-septième passe (2026-11-01)
 
 - Dossier `0o600` (listable, non traversable) rangé parmi les illisibles
   (`fstatat(".")`), toute plainte des listings = `Complained`, et
@@ -3384,7 +3384,7 @@ version 1 continue sur ses copies.
 - `docs/parity/code.md` : limites de « Undo what the shell wrote » dites ;
   ADR-0124 : ce qui est écrit sous `.git` n'est ni observé ni annulé.
 
-### Dix-huitième passe (2026-11-10)
+### Dix-huitième passe (2026-11-02)
 
 - `Store::git_folders` : un `.git` (toute casse) qui n'est ni celui de la
   personne ni d'un dépôt imbriqué connu est nommé `InsideGit` (étape,
@@ -3396,7 +3396,7 @@ version 1 continue sur ses copies.
 - `docs/parity/code.md` : rewind par la CLI aujourd'hui, rail avec C2.3 ;
   valeurs de `why` complètes (`event.rs`, `CodeReviewLeftOut`).
 
-### Revue de sécurité après fusion (2026-11-11)
+### Revue de sécurité après fusion (2026-11-02)
 
 - Fraîcheur d'un manque par contenu (`Store::miss_print` : stat du chemin
   et des entrées de l'index dessous ; `OverCap`/`Complained` toujours
@@ -3407,6 +3407,681 @@ version 1 continue sur ses copies.
   jamais écrit dans un fichier d'ignore ; pathspecs NUL pour les entrées
   suivies, fichiers d'ignore gardés pour le parcours (mesuré : un
   pathspec d'exclusion n'empêche pas l'avertissement de git).
+
+### Vingtième passe (2026-11-02, audit 19)
+
+- Empreinte stable seulement pour un dossier non traversable (son stat) ;
+  traversable non listable, fichier, nom non UTF-8, processus
+  d'arrière-plan suivi vivant : toujours « neuf ».
+- `State::fresh_pending` / `fresh_windows` : toutes les fenêtres ouvertes
+  marquées, fraîcheur portée par la prochaine étape, étape sans fichier
+  si l'appel n'a changé que du caché.
+- `confined::Root::survey` avant l'add (non ouvrables + `.git`, sans
+  fstatat quand `readdir` donne le type) ; dossiers exclus de l'add ;
+  128 → nouvelle marche et réessai, puis `Complained` sur `.`.
+- `large.lst` / `nested.lst` séparés par NUL, contrôles refusés ; la CLI
+  émet `left_out` avec chaque étape.
+
+### Vingt et unième passe (2026-11-02)
+
+- `miss_print` supprimé (un lien dur fait avant le chmod contourne toute
+  empreinte) : un manque persistant rend chaque étape PARTIELLE
+  (`Uncertainty::partial`, fichiers visibles restaurables), un manque
+  nouveau rend incertaines les étapes ouvertes, raisons gardées par
+  fenêtre (`State::fresh_windows`).
+- Noms inexprimables (dossier illisible, gros fichier à caractère de
+  contrôle) exclus de l'add par pathspec NUL littéral ; gros fichier jamais
+  haché.
+- Seam de test `TEST_ADD_DIES` (`#[cfg(test)]`) : 128 une fois / toujours ;
+  test du `flush` CLI ; fixture `code-events.v1.json` : un cas ajouté ;
+  `events.ts` : `uncertain`, `uncertain_because`, `left_out`.
+- Addenda de l'ADR-0124 redatés à la date réelle de leur commit.
+
+### Vingt-deuxième passe (2026-11-02, audit 21)
+
+- Fusion de `feat/code-plan` (798dab002) commitée seule (e4d1071ee),
+  addenda de l'ADR-0124 rangés par date.
+- `InsideGit` et les dépôts imbriqués comptent comme manques persistants
+  (étape partielle, incertaine s'ils apparaissent, jamais rattrapés).
+- La marche passe en premier ; son fichier d'ignore va à tout git de
+  l'instantané (`Store::shadow`) ; stderr lu jusqu'au plafond puis vidé,
+  jamais une erreur (`repo_git::run_capped`) ; un instantané qui échoue
+  devient une étape `Complained` sur `.`.
+- `Root::survey` garde des noms et rouvre depuis la racine (descripteurs =
+  profondeur) ; toute erreur inattendue coupe la marche, dite.
+- Bruit : étapes vides et partielles comptées sur une seule
+  (`RunTimeline::repeats`), raisons plafonnées à 50 (`more`), `left_out`
+  du flux CLI propre à chaque étape et envoyé une fois (`left_out_as`) ;
+  `fresh_pending` persisté avec `missed/<run>`.
+- Mesures (dossiers en `0o000`, par appel sans changement visible ;
+  avant = audit 21) :
+
+| Dossiers | Avant | Après | Raisons, avant → après |
+|---|---|---|---|
+| 2 000 | 0,55 s | 0,49 s | ~140 Ko par étape → 6,5 Ko au total |
+| 6 000 | 1,2 s | 1,47 s | ~425 Ko par étape → 6,5 Ko au total |
+| 20 000 | instantané en échec | 12,7 s (enregistré) | → 6,5 Ko au total |
+
+### Vingt-troisième passe (2026-11-02, audit 22)
+
+- **Rewind, deux règles indépendantes** (addendum ADR-0124 du 2026-11-02) :
+  (1) un instantané frais et strict, sinon refus `code_timeline_unseen` et
+  rien n'est touché ; un échec d'instantané a sa raison `Failed`, distincte
+  de `Complained` ; (2) comparer avant d'écrire : un fichier n'est écrasé,
+  supprimé ou recréé que si son contenu sur disque (lu par descripteur sans
+  suivre de lien, haché comme un blob) est la version du magasin dans
+  l'instantané frais (`Store::disk_matches`), sinon `changed_since`.
+- Une seule échéance par instantané (portée par fil, `SNAPSHOT_SCOPE`),
+  fichier d'ignore propre à chaque instantané ; lecteurs sur une vue
+  publiée (`View`) ; `code_timeline_list` en `spawn_blocking` ; au-delà de
+  256 dossiers illisibles, regroupement à l'ancêtre commun (`NotAdded`).
+- Marche : dossier disparu ou devenu lien à la réouverture = `cut`.
+- `repeats` : fusion seulement sans `fresh_pending`, persisté dans
+  `missed/<run>`, champ optionnel `repeats` de `step.recorded` (fixture en
+  ajout) ; `left_out` d'un événement plafonné à 50 + entrée `more` (raison
+  propre `More`) ; `run_capped` tue le groupe à la sortie de git et lit
+  ses flux sous échéance.
+- Fichiers upstream touchés : aucun hors `src/locales/*.json` (4 phrases).
+- Mesures (dossiers en `0o000`, par appel sans changement visible, machine
+  chargée ; avant = audit 22, même disposition `h/x…`) :
+
+| Dossiers | Avant : instantané / attente d'un lecteur | Après : instantané / attente |
+|---|---|---|
+| 2 000 | 0,7 s / 0,49 s | 0,5 s / 0,5 ms |
+| 6 000 | 1,47 s (passe 22) / non mesurée | 0,63 s / 0,08 ms |
+| 20 000 | 14,0 s / 13,8 s | 1,3 s / 0,3 ms |
+| 20 000 à la racine (aucun groupe possible) | non mesuré | 11,2 s / 0,09 ms |
+
+  Rewind de 1 000 fichiers : comparaison seule 0,63 s, rewind entier 100 s
+  sous charge, dominé par un `git cat-file` par fichier dans
+  `Store::restore` (préexistant, non traité ici).
+
+### Quarante-quatrième passe (2026-11-06, audit 43)
+
+Règle : après un rewind, l'index du magasin tient ce que tient son pas.
+
+- **RW** : `record_rewind` (rewind.rs) applique les mêmes entrées à
+  l'index du magasin (`Store::index_with_entries`, shadow_walked.rs, sous
+  la garde ; `index_info` partagé avec `tree_with_entries`). Lecteurs de
+  l'index alignés : règle de forme, dossiers reconstruits suivis, ajout
+  de la marche.
+- Essai : `given_back_tests.rs` (RW de l'auditeur).
+- Fichiers upstream touchés : aucun.
+
+### Quarante-troisième passe (2026-11-06, audit 42)
+
+Règle : ce qu'un arbre tient n'est jamais caché par un relevé abîmé.
+
+- **R1, forme** : la règle de forme de Q1b (shadow.rs, `snapshot`)
+  garde dans la marche tout fichier de l'index (le dernier arbre).
+- **R1, rattrapage** : `kept::know_given_back` liste une fois les
+  fichiers que le dernier arbre tient sous un dossier rendu
+  (`State::caught_known`, `Store::files_under`) ; `kept::catches` les
+  exclut du rattrapage (attribution normale par la fenêtre).
+- Essais : `given_back_tests.rs` (R1 de l'auditeur, et un fichier neuf à
+  côté d'une modification d'un fichier connu au moment du geste).
+- Fichiers upstream touchés : aucun.
+
+### Quarante-deuxième passe (2026-11-06, audit 41)
+
+Règle : un dossier rendu à la marche est reconnu par la marche, jamais par
+un fichier de contrôle du magasin.
+
+- **T3** : dans `snapshot_as` (timeline.rs), un chemin manqué en
+  `InsideGit` au cliché précédent et plus maintenant entre dans
+  `caught_up` (Background hors appel, incertain dans un pas d'appel) ; un
+  chemin `DiscardStopped` (hors `.`) aussi. Le champ `from_quarantine`
+  est retiré.
+- Faux de la marche pour les essais : `FAKE_NOT_UTF8` et
+  `fake_not_utf8` (confined/fake.rs), car aucun volume macOS ne garde un nom
+  non UTF-8 (APFS refuse, HFS+ et FAT réécrivent en `%FF`, mesuré sur des
+  images disque).
+- Essais : `given_back_tests.rs` (T3, geste avec relevé et témoin
+  illisibles, `Complained`).
+- Fichiers upstream touchés : aucun.
+
+### Quarante-et-unième passe (2026-11-06, audit 40)
+
+Règle : aucun état du magasin ne gèle le rewind de tout le dossier sans
+un geste prévu pour le lever.
+
+- **Ordre** : `finish_discard` retire `<id>.witness-tmp`, puis
+  `<id>.witness`, puis `<id>.json` en dernier. Crochet de test
+  `FINISH_STOP_AT` entre les retraits.
+- **Témoin seul** : `set_aside_strays` (dans `settle_discards`) le
+  déplace dans `discards/set-aside/` et nomme une fois sa quarantaine ;
+  plus d'entrée sur `.`.
+- **Relevé illisible** : `DiscardStopped` exclu de `not_seen` (rewind.rs),
+  compté comme manque persistant sur `.` seulement (pas partiels, gardé à
+  la reprise par `KeptMissed`), et plus raison ponctuelle sur `.` ; geste
+  `Store::set_aside_discard` (CLI `timeline set-aside-discard <run> <id>`,
+  commande Tauri desktop `code_timeline_set_aside_discard`, champ
+  `discard` de `CodeTimelineRequest`). `<id>.given` porte le nom de la
+  quarantaine jusqu'au prochain cliché.
+- Essais : `freeze_tests.rs` ; W1 (witness_tests.rs) et JU
+  (git_identity_tests.rs) adaptés.
+- Fichiers upstream touchés : aucun.
+
+### Quarantième passe (2026-11-06, audit 39)
+
+Règle : une entrée ne part que si elle est encore exactement celle
+empreinte, et un témoin ne compte que pour son propre relevé.
+
+- **P1** : `stamp_at` (replace.rs) avant l'empreinte et juste avant le
+  retrait ; sinon l'entrée est « changée » (relue, gardée, remise, nommée).
+  Crochet de test : `DURING_PRINT`.
+- **W** : `witnesses_heard` (même id, relevé présent et illisible) ;
+  `stray_witnesses` nommés (`DiscardStopped` sur `.`).
+- `finish_discard` retire aussi `<id>.witness-tmp` ; crochet de test
+  `WITNESS_TMP_STOP`.
+- Essais : `witness_tests.rs`.
+- Fichiers upstream touchés : aucun.
+
+### Trente-neuvième passe (2026-11-06, audit 38)
+
+Règle : une mise de côté garde une empreinte, jamais ses octets, et tout
+règlement est dit.
+
+- **M** : `replace::Print` (empreinte de blob, ou l'entrée elle-même sans
+  octets) ; `Aside` et `Detached` gardent `held` et `ours` en `Print`.
+  `print_entry` relit en flux ; `read_entry` seulement pour une entrée
+  changée. Pic d'un rewind de 600 Mio : 40 Mio (643 Mio avant).
+- **S5, S6** : `settle_all` (rewind.rs) distingue retrait et écriture ;
+  rapport `not_settled`, `aside_changed` (report.rs).
+- **Q1b** : `discards/<id>.witness` (`write_witness`, `witnesses`,
+  `witnessed_by`) ; `journaled_quarantine` accepte aussi le témoin.
+- Essais : `print_tests.rs` (identité changée, lien physique, parent
+  remplacé par un lien, écriture changée, témoin, pic mémoire dans un
+  processus à part).
+- Fichiers upstream touchés : aucun.
+
+### Trente-huitième passe (2026-11-06, audit 37)
+
+Règle : toute entrée mise de côté est relue avant qu'aucune ne parte.
+
+- **L** : `SetAside` (rewind.rs) garde toutes les mises de côté ;
+  au-delà de 64 descripteurs (`DESCRIPTORS_AT_ONCE`), un lot lâche les
+  siens (`Aside::detach`, `Detached`, replace.rs). Le règlement final
+  rouvre chaque entrée par son nom et vérifie son identité
+  (`Root::settle_detached`, `Settle::Changed` : gardée et nommée).
+  Retraits puis écritures sont tous mis de côté avant tout règlement ; les
+  écritures bloquées viennent après. Crochet de test : `AT_SECOND_BATCH`.
+- **RQ** : `journaled_quarantine` (shadow_nested.rs) remplace l'acceptation
+  par la forme du nom ; `has_unreadable_discards` est supprimé.
+- **Boucle bloquée** : passe par `SetAside` comme les deux autres.
+- `timeline.rs` repassait le plafond : `KeptMissed` va dans
+  `timeline/kept.rs` (champs `pub(super)`).
+- Essais : `batch_tests.rs` (écriture tardive, 300 fichiers devenus
+  dossiers sous 256 descripteurs dans un processus à part),
+  `a_folder_shaped_like_a_quarantine_is_never_discarded`.
+- Fichiers upstream touchés : aucun.
+
+### Trente-septième passe (2026-11-06, audit 36)
+
+Règle : une quarantaine n'est hors de la marche que pendant le geste.
+
+- **A3** : `settle_discards` termine toujours le relevé, et rend
+  `Settled { named, left, unreadable }`. Ce qui reste d'une quarantaine,
+  ou une quarantaine ni vidée ni remise, est rendue à la marche et nommée
+  (`DiscardStopped` avec son chemin). Le geste qui ne peut ni archiver ni
+  remettre le dit (« it now stands at … »).
+- **Q1c** : `State::from_quarantine` ; `record_between` attribue ce qui
+  est dessous à `Background`.
+- **Q1b** : `discards_read` rend aussi les relevés illisibles ; un dossier
+  de la forme d'une quarantaine devient alors un `.git` étranger
+  (`InsideGit`), retirable par `discard-git`
+  (`QUARANTINE_PREFIX`, `has_unreadable_discards`).
+- **E** : `kept::EmptyRecord` (différences par étape, `EMPTY_CAP` = 10 000,
+  `overflow_from`) remplace `step_empty` ; le rapport dit
+  `empty_folders_unknown`.
+- L'essai `a_quarantine_that_cannot_be_settled_stays_out_of_the_walk`
+  devient `…_is_given_back_to_the_walk`.
+- Défaut trouvé en route : un rewind qui retire des milliers de fichiers
+  tenait tous leurs descripteurs de mise de côté à la fois, épuisant ceux
+  du processus (`EBADF` dans d'autres essais). `apply` règle maintenant
+  par lots de 128 (`ASIDES_AT_ONCE`, rewind.rs).
+- Mesure : 20 000 dossiers vides, un de plus par appel : relevé d'environ
+  2 Ko (1,68 Mo avant), fin d'appel de 0,8 à 0,95 s.
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`.
+
+### Trente-sixième passe (2026-11-06, audit 35)
+
+Règle : un geste interrompu se règle à l'ouverture suivante, et un dossier
+vide de l'étape visée n'est jamais retiré.
+
+- **Q1** : `DiscardRecord` (shadow_nested.rs, `discards/<id>.json` dans le
+  magasin), écrit et synchronisé avant le déplacement, réécrit avec
+  l'archive. `settle_discards` règle au début de chaque instantané (vide
+  depuis l'archive, ou remet à son nom), et nomme (`LeftOutWhy::DiscardStopped`).
+  `journal::sides` exclut de la marche les quarantaines listées.
+  Points d'arrêt de test : `DISCARD_STOP_AT`.
+- **Q2** : `Taken::empty_folders` (calculé depuis la marche),
+  `State::step_empty` gardé dans `KeptMissed` seulement quand la liste
+  change. Le rewind ajoute ces dossiers à `standing` ; sans relevé, aucun
+  dossier n'est retiré.
+- **Archive par descripteur** : `ReadRoot::own_identity`,
+  `ReadRoot::read_held`, `Root::empty_through` (confined/discard.rs).
+- `timeline.rs` repassait le plafond de 2 000 lignes : `hidden_folders` et
+  `large_states` vont dans `timeline/kept.rs`.
+- Mesure : 20 000 fichiers et 5 000 dossiers vides, 0,81 s par fin d'appel
+  (0,72 s sans les dossiers vides).
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`, `src/lib/code-mode.ts`.
+
+### Trente-cinquième passe (2026-11-06, audit 34)
+
+Règle : la porte P1 tient à travers une reprise du run, et un geste de
+suppression dit la vérité.
+
+- **K1b** : `State::step_hidden` (étape → dossiers illisibles ou laissés de
+  côté) et `hidden_from`, gardés dans `KeptMissed`. `stood_at` rend
+  `Option<bool>` : sans relevé (ancienne version), le fichier va dans
+  `late_unproven`, gardé par défaut et défait avec les incertains.
+- **G2** : `confined/discard.rs` (`Root::empty_held`,
+  `Root::remove_held_file`, `Emptied`). `Store::discard_git` déplace le
+  `.git` en quarantaine (`.subrosa-discard-<id>`, `move_entry`), l'archive
+  (`keep_blobs` : un seul `git fast-import`), puis le vide par
+  descripteur. `Discarded` gagne `kept`, `elsewhere`, `left_at`.
+  `take_away_git` et le contournement sont supprimés. Crochets de test :
+  `AFTER_QUARANTINE`, `DURING_EMPTY`.
+- **Remontée** : `Aside::climb` et `climb_at_most` (replace.rs). Le rewind
+  borne chaque suppression aux dossiers absents de l'étape visée
+  (`Writing::standing`, `ancestors`).
+- **R1** : la note et la carte disent qu'un `git checkout` de la personne
+  est défait aussi, et que `--keep-moved-repos` le garde.
+- Mesure : `discard-git` de 1 500 fichiers en 0,55 s (39 s avant).
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`.
+
+### Trente-quatrième passe (2026-11-05, audit 33)
+
+Règle : ce que le rapport nomme, le geste de la personne le défait.
+
+- **F4** : `is_git_entry_path` (shadow_nested.rs) accepte toute variante de
+  `git_names::is_dotgit`. `take_away_git` juge « parti » par ce qui reste
+  sur le disque.
+- **K1** : `State::late` devient `fichier → dossier caché` (`late_under`
+  dans `KeptMissed`). `stood_at` exige que le dossier soit dans l'arbre de
+  l'étape visée, ou dans son `left_out` (inconnu après reprise : gardé).
+- **R1** : `State::repo_moved` (étape → dépôts, gardé dans `KeptMissed`).
+  Le rewind défait par défaut et nomme (`moved_repos`,
+  `moved_repos_note`) ; `rewind_with(…, keep_moved_repos)`, le drapeau CLI
+  `--keep-moved-repos` et `keepMovedRepos` côté Tauri gardent
+  (`kept_moved_repo`).
+- **IDX** : `git_index::entries` borne `count`, chaque nom (4 096 octets)
+  et la somme des noms (min 16 Mio, 8 × le fichier). Le rapport dit
+  `unread_index`.
+- **D2** : `State::git_origins` (`dev:ino` → `foreign` ou `unknown`) par
+  `classify_gits`. `timeline::discard_git` et `Store::discard_git(…,
+  confirmed)` ; `--unknown-origin` et `unknownOrigin`.
+- **P1** : `Attributor::died` (heure de la mort observée) ;
+  `between_at(chemin, ctime)` écarte un processus mort avant le ctime.
+- `timeline.rs` passait le plafond de 2 000 lignes : `RewindReport` va dans
+  `timeline/report.rs`, `classify_gits`, `git_is_foreign` et `discard_git`
+  dans `timeline/origins.rs` (chemins publics inchangés par `pub use`).
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`.
+
+### Trente-troisième passe (2026-11-05, audit 32)
+
+Règle (décision du pilote) : le rewind ne retire JAMAIS un `.git` de
+lui-même. La porte P1 vaut pour les fichiers de travail ; un `.git`
+étranger est nommé et retirable en un geste, jamais retiré en silence.
+
+- **Frontière P1** : un `.git` dont l'identité n'est pas celle d'un dépôt
+  de la personne (relevé à l'ouverture, ou confirmé) est étranger.
+  - Il est nommé `InsideGit`, l'étape est incertaine, et le rapport du
+    rewind le dit (`foreign_git`, `foreign_git_note`).
+  - Le geste de la personne : `subrosa-code timeline discard-git <run>
+    <chemin>` ou la commande desktop `code_timeline_discard_git`
+    (`Store::discard_git`). Archive épinglée `runs/<run>/discarded-git/…`,
+    puis retrait fichier par fichier (`take_away_git`).
+  - Un dépôt trouvé pendant un run n'est jamais appris comme celui de la
+    personne (`git_checked`, `prior.is_none()`).
+  - Supprimés : `RunGits`, date de naissance, `proves_new`, preuve
+    d'absence, archive automatique, `take_back_run_gits`, `removed_git`,
+    `git_left`. `holds_rewind` ne prend plus `made`. `GitMovedNew` n'est
+    plus produit (gardé pour relire les anciens relevés).
+  - `git_on_the_way` ne refuse plus qu'un `.git` illisible sur le chemin.
+- **R3b** : le dossier d'un dépôt renommé n'est plus une marque de la
+  marche ; seul son `.git` l'est. Le renommage est reconnu par ce `.git`
+  dans le dossier qui est le sien. `put_back_renames` (journal, revérif,
+  instantané strict, étape `Rewind` observée), puis le rewind normal avec
+  l'alias `nom/` ↔ `now/` pour les gardiens. `nested_moved_whole` est
+  supprimé. Le fenced root est rouvert après les renommages.
+- **A2** : `State::late` (gardé dans `KeptMissed`) liste les fichiers
+  rattrapés sous un dossier `NotAdded`, `OverCap`, `Whole` ou `Nested`. Le
+  rewind ne les retire jamais (`kept_late`).
+- **Alerte 2** : `Attributor::lived` garde les processus suivis à la fin du
+  dernier appel ; jusqu'à la fin de l'appel suivant, un changement entre
+  appels est `Background`, même si le veilleur a dit `Hand`. Sans suivi,
+  c'est la main (jamais défaite).
+- **U2, U3** : `Store::repo_states` (lstat de `HEAD`, index, refs) par
+  dépôt imbriqué de la personne ; `State::repo_windows` rend incertains
+  les fichiers d'un dépôt qui a bougé pendant l'appel (`RepoMoved`).
+  `git_index.rs` lit l'index en octets (v2 à v4) ; le rapport dit
+  `differs_from_commit`.
+- **N5** : `State::large` suit les fichiers `Large` par lstat ; un fichier
+  qui part ou change est nommé (`Large`) par l'étape suivante.
+- Fichiers upstream touchés : `src/locales/*.json`,
+  `src/components/agent/CodeReviewPanel.tsx`, `src/lib/code-mode.ts`,
+  `src/test/code-mode.test.tsx`, `src-tauri/tests/shared_commands.rs`
+  (commentaire), `src-tauri/src/lib.rs` (une commande desktop).
+- **Coût (7)** : l'index du magasin est listé une fois par instantané (au
+  lieu de quatre) ; `changed_since_index` ne donne à git que les fichiers
+  dont le lstat de la marche (`Survey::stats`) n'est plus celui de l'index
+  (`git_index::entries`), hors cas « racy ».
+- Mesures (machine jamais au repos, charge 6 à 7) :
+  - un dépôt imbriqué de 20 000 fichiers : 1,4 à 2,0 s avant, 0,91 s
+    après (16 git par appel au lieu de 22) ;
+  - 10 dépôts de 20 fichiers : 0,46 s avant, 0,32 s après ;
+  - 50 dépôts : 0,63 s avant, 0,39 s après.
+  - Le temps restant (0,76 s par instantané de 20 000 fichiers) : marche
+    0,19 s, comparaison à l'index 0,21 s, reste du listage 0,14 s, deux
+    listages d'index 0,09 s, `write-tree` 0,06 s. Piste suivante : sauter
+    un dossier dont le lstat n'a pas bougé.
+
+### Trente-deuxième passe (2026-11-05, audit 31)
+
+Règle : un dépôt imbriqué est un dossier de fichiers comme un autre ; seul
+son `.git` est à part.
+
+- **Architecture : unification.** L'`update-index` du magasin (son propre
+  `GIT_DIR`, `GIT_WORK_TREE` et index, git 2.50.1) prend
+  `vendor/lib/x.rs` comme blob `100644`, même avec un `.gitmodules` qui
+  déclare `vendor/lib`. Seul le dossier lui-même donne un gitlink, et un
+  chemin par `.git` est ignoré.
+  - La marche entre dans les dépôts imbriqués et leurs fichiers vont dans
+    les étapes du dossier : même attribution, mêmes règles de rewind, même
+    post-condition.
+  - `drop_nested` ne retire plus que les gitlinks (`160000`).
+  - `git_on_the_way` lit le `.git` sur le chemin par un `ReadRoot` et
+    laisse passer un `.git` connu ou du run.
+  - Supprimés : `archive_nested`, `put_back_nested`, les épingles
+    `nested/<run>/…`, `NESTED_KEPT_CAP` et `NestedNotKept` (Rust, TS et
+    libellé UI).
+- **R1** : `RunGits::proves_new` veut une identité jamais vue (y compris
+  les `.git` des dossiers sautés ou trop longs) et une naissance
+  (`st_birthtime`) après le début de l'instantané complet précédent. Sans
+  date de naissance, aucun `.git` n'est retiré. Un nom non UTF-8 n'est
+  jamais listé.
+- **Écart 2** : `RunGitState.window` note la fenêtre où un `.git` est
+  apparu (`call`, `hand`, `background`). Le rewind ne retire que `call` ;
+  `hand` va dans `kept_by_hand`, `background` dans `kept_uncertain` (sauf
+  `include_uncertain`).
+- **R2** : `EXEC_CAP` passe à 4 000, plus `EXEC_PER_FOLDER` (400) par
+  dossier git. Les dossiers de la personne d'abord, puis worktrees et
+  modules (file `queue`). Au-delà, la marque « non lu »
+  `<dossier>/hooks/`.
+- **R3** : `Renamed.git` garde l'identité du `.git`, revérifiée juste
+  avant `move_entry`. Les renommages viennent après tous les refus, et sont
+  écrits dans le journal (`Journal::renamed`, `serde(default)`).
+- **E6** : le refus `code_timeline_git_moved` dit où est allé chaque dépôt
+  gardé (`Store::moved_from`) et prévient que `confirm-git` adopte le
+  `.git` présent.
+- Tests adaptés : `tests.rs` (T4, filtre imbriqué), `identity_tests.rs`
+  (K2), `nested_record_tests.rs`, `proof_tests.rs`,
+  `folder_identity_tests.rs`. Nouveaux : `unified_nested_tests.rs`.
+- Compteur de commandes git pour les mesures :
+  `repo_git::GIT_COMMANDS` (tests seulement).
+- Fichiers upstream touchés : `src/locales/*.json` (2 phrases ajoutées, 1
+  retirée).
+- Mesures (fin d'appel) : 22 commandes git par appel quel que soit le
+  nombre de dépôts (l'audit en comptait 74 avec 10).
+  - 1 dépôt : 0,38 s ;
+  - 10 dépôts : 0,38 s (audit : 1,66 s) ;
+  - 50 dépôts : 0,45 s.
+
+### Trente et unième passe (2026-11-05, audit 30)
+
+Règle : ce qu'un rewind peut rendre d'un dépôt, il le rend ; ce qu'il ne
+sait pas rendre, il ne le touche pas et le nomme.
+
+- **E5** : `timeline/shadow_nested.rs` enregistre à part l'arbre de travail
+  des dépôts imbriqués de la personne (`archive_nested`).
+  - Chaque dépôt a son propre index ; les objets sont ceux du magasin, et
+    l'arbre est épinglé `nested/<run>/<clé>/<n>`.
+  - L'enregistrement n'est refait que si le `lstat` des fichiers change.
+  - Au plus 16 dépôts par instantané ; au-delà, `NestedNotKept`.
+  - Une disparition est nommée `GitGone` (étape incertaine).
+  - Le rewind remet les fichiers manquants (`put_back_nested`), jamais
+    par-dessus ce qui est là, et ne recrée jamais un `.git`.
+- **E4, E6 et R** : un dossier de dépôt rencontré sous un autre nom est
+  `GitMoved`, sans re-cartographie.
+  - S'il est entier, le rewind le remet par `Root::move_entry`
+    (`renameatx_np` `RENAME_EXCL`), sinon il refuse.
+  - `confirm-git` garde les dépôts dont le nom porte encore un dossier.
+- **E1** : `RunGits` prouve l'absence par l'instantané précédent du même
+  run (dossiers lus en entier, `.git` rencontrés).
+  - Un `.git` prouvé est archivé (`run-git/<run>/<clé>`) et retiré par le
+    rewind fichier par fichier (`take_back_git`).
+  - Les preuves sont gardées dans `KeptMissed.run_gits`.
+- **A2** : `git_on_the_way` refuse par défaut, sauf sous un `.git` prouvé du
+  run. `holds_rewind` vaut vrai sauf preuve.
+- **H** : le budget « exécuté » couvre les sous-modules, les worktrees et
+  `info/attributes`. `grouped` dit toujours la coupe d'un côté ou de
+  l'autre.
+- Nouveautés dans `confined` : `Survey.listed`, `Root::stat`,
+  `Root::move_entry`, `Root::remove_empty_folder`.
+- Fichiers upstream touchés : `src/locales/*.json` (2 phrases).
+- Mesures (fin d'appel) :
+  - 1 dépôt : 0,43 s ;
+  - 10 dépôts : 1,14 s ;
+  - 50 dépôts (16 enregistrés) : 1,36 s.
+
+### Trentième passe (2026-11-05, audit 29)
+
+Règle : un dépôt créé par le run est l'œuvre du run.
+
+- **D1 et D2** : `Store::prior` est le relevé gelé du run, posé par
+  `for_run`.
+  - `GitKnown::marks(prior)` (la clôture et la marche),
+    `Store::holds_nested` (l'opacité, et la découverte dans `add_walked`) et
+    `has_git_on_the_way` (désormais par identité) ne valent que pour les
+    dépôts gelés ou confirmés.
+  - Un dépôt créé par le run est enregistré et défait. Son `.git` en place
+    est nommé `InsideGit`, car git ne peut pas l'enregistrer.
+- **D3** : l'imprimeur lit d'abord, avec son propre budget (`EXEC_CAP`,
+  1 000), sans coupe, `hooks/`, `config`, `config.worktree` et `commondir`.
+  Les racines de premier rang portent la valeur `dir:x:`. Une empreinte
+  coupée nomme encore ce que git exécute (`is_executed`).
+- **D4** : l'inode du dossier d'un dépôt imbriqué fait partie des marques.
+  Rencontré sous un autre nom, ce dossier reste opaque et la clé suit
+  (`owner_of_folder`).
+- Tests adaptés à la règle (dépôts créés avant le run), dans
+  `tests.rs` (T4), `complaint_tests.rs` (F-1), `frozen_tests.rs`,
+  `identity_tests.rs`, `git_identity_tests.rs` et `proof_tests.rs`.
+- Fichiers upstream touchés : aucun.
+
+### Vingt-neuvième passe (2026-11-04, audit 28)
+
+Règle : rien n'est cru sans preuve, et l'empreinte compte tout ce qu'elle lit.
+
+- **V2** : `GitKnown::checked` est un invariant. L'état est soit une
+  identité, soit le fait enregistré « aucun dépôt », soit « non vérifié ».
+  Un magasin ancien est toujours non vérifié.
+- **A1c** : `NestedGit` garde aussi l'inode du dossier du dépôt. Une
+  re-cartographie n'a lieu que sur un renommage prouvé (`renamed_whole`).
+  Un dépôt antérieur dont le `.git` est absent reste opaque.
+- **DoS** : `Frozen::prior_nested` (lignes `p` et `n`) liste les dépôts
+  imbriqués connus à l'ouverture du run. Un dépôt créé par le run est nommé
+  `GitMovedNew`, ne bloque pas le rewind, et son dossier est relâché.
+- **B et N** : l'imprimeur compte chaque listage, chaque ouverture et chaque
+  racine dans le budget, et suit l'échéance de l'instantané. Une empreinte
+  coupée donne une seule raison `GitPrintCut`. `grouped` et `changed`
+  cherchent la racine par préfixes.
+- Mesures :
+  - 20 000 `worktrees/` : fin d'appel 0,34 s, `observe` 0,22 s (138 s
+    avant) ;
+  - 20 000 `modules/` sans `HEAD` : 0,41 s et 0,23 s.
+- Fichiers upstream touchés :
+  - `src/locales/*.json` : 2 phrases, une remplacée ;
+  - `src/locales/backend-messages.json`.
+- Fichiers du fork touchés : `council/evidence.rs`, `CodeReviewPanel.tsx`,
+  `code-mode.ts`.
+
+### Vingt-huitième passe (2026-11-04, audit 27)
+
+Règle : chaque dossier git a son identité, gardée par dossier dans le
+magasin (`git-identities`), relevée une fois et jamais reprise en silence.
+
+- **V2** : `Store::open` lit `git-identities`. Un magasin nouveau relève
+  l'identité à travers `.git`, puis la garde. Un ancien magasin sans
+  identité, et dont le run n'en a pas gelé, est « non vérifié » :
+  `GitUnverified` sur `.git`, étapes partielles, rewind refusé
+  (`code_timeline_git_unverified`). `for_run` ne fait que donner l'identité
+  gelée d'un run à un dossier qui n'en a pas.
+- **Confirmation** : `subrosa-code timeline confirm-git` et la commande Tauri
+  desktop-only `code_timeline_confirm_git` (`Store::confirm_git`) relèvent
+  l'identité du dépôt et de chaque dépôt imbriqué.
+- **W2** : l'identité d'un dépôt imbriqué est relevée à sa découverte.
+  Déplacé, il est `GitMoved` et le rewind est refusé, `include_uncertain`
+  compris. Renommé en entier, il reste un dépôt. Disparu avec son dossier,
+  son identité est oubliée. La clôture tient toutes les identités.
+- **W3 et W6** : `timeline/shadow_print.rs` imprime les `modules/` (HEAD
+  présent, profondeur 16 au plus), les `worktrees/*`, la cible d'un `gitdir:`
+  imbriqué et `objects/info/`. Aucun git n'est lancé. Mesure : 53 entrées
+  en 0,83 ms sur ce dépôt.
+- **N** : une raison `GitChanged` par dossier git changé. Le détail, 50
+  chemins au plus par dossier, va dans les left-out de l'étape.
+- **JS** : `confined::ReadRoot` est sans méthode d'écriture. `settle` passe
+  par `fenced_root()`. Un test refuse tout autre `Root::open` dans
+  `timeline/`.
+- Fichiers upstream touchés :
+  - `src/locales/*.json` : 3 phrases, 2 retirées ;
+  - `src/locales/backend-messages.json` ;
+  - `src-tauri/src/lib.rs` : une commande desktop ;
+  - `src-tauri/tests/shared_commands.rs` : un commentaire.
+- Fichiers du fork touchés : `council/evidence.rs`,
+  `CodeReviewPanel.tsx` et `code-mode.ts` (une raison de plus).
+
+### Vingt-septième passe (2026-11-03, audit 26)
+
+Règle : l'identité du dossier git de la personne est relevée une fois, à
+l'ouverture du run, jamais relue par le chemin `.git`.
+
+- **G1** : `(dev, ino)` du `.git` et du dossier git relevés à
+  l'ouverture du store et gardés avec les règles gelées du run (ligne `g`,
+  `Store::for_run`, `timeline/shadow_git.rs`). La marche les reconnaît où
+  qu'ils soient (`Survey::own_git`), ne les enregistre jamais et ne descend
+  pas dedans. Hors de sa place, le dossier est nommé `GitMoved`. Tout autre
+  `.git` est nommé `InsideGit`. Le rewind refuse (`code_timeline_git_moved`)
+  et toute écriture passe par `Root::fenced` (`Refusal::RepositoryGit`).
+- **C2** : l'arbre de l'étape `Rewind` après une interruption est l'arbre
+  précédent plus les seules entrées prouvées (`Store::tree_with_many`).
+- **G2** : une empreinte `lstat` de `hooks/`, `info/`, `config`,
+  `config.worktree` et `commondir` (dossier git, dossier commun, dépôts
+  imbriqués) est prise à chaque instantané. Un changement rend l'étape
+  incertaine et la raison `GitChanged` nomme le chemin. Un dossier git qui
+  apparaît (un dépôt imbriqué découvert) n'est nommé qu'une fois, par
+  lui-même.
+- **JU** : le message du journal illisible donne son chemin et dit quoi
+  faire (`tr!`, 6 langues). L'action `subrosa-code timeline
+  set-aside-journal` et la commande Tauri desktop-only
+  `code_timeline_set_aside_journal` déplacent le journal dans
+  `rewinds/set-aside/`.
+- Les tests de `confined.rs` passent dans `confined/tests.rs`, pour rester
+  sous le plafond de 2 000 lignes.
+- Fichiers upstream touchés :
+  - `src/locales/*.json` : 5 phrases ;
+  - `src/locales/backend-messages.json` ;
+  - `src-tauri/src/lib.rs` : une commande desktop ;
+  - `src-tauri/tests/shared_commands.rs` : un commentaire.
+- Fichiers du fork touchés : `council/evidence.rs` (deux raisons),
+  `CodeReviewPanel.tsx` et `code-mode.ts` (deux libellés).
+- Mesure : empreinte de 22 entrées (worktree lié : dossier git et dossier commun) en 0,18 ms.
+
+### Vingt-sixième passe (2026-11-03, audit 25)
+
+Règle : décider sur l'identité ou sur le fait enregistré, jamais sur la
+forme d'un nom.
+
+- **A** : seul le vrai `.git` est exempté, reconnu par son (dev, inode)
+  (`is_the_repository_git`). `GIT~1` à la racine est nommé `InsideGit`.
+- **C** : le marqueur n'attribue au `Rewind` que les noms dont le journal
+  prouve le contenu (`after`).
+- **S1** : les temporaires sont reconnus par le journal (`journal::sides`,
+  `survey_with`). Seul un journal illisible fait exclure par la forme ; il
+  refuse alors le rewind (`code_timeline_journal_unreadable`).
+- **D** : le plafond porte sur `MAX_PATH` (1 023 octets mesurés), avec 4 096
+  niveaux de sécurité.
+- **J** : `journal::settle` règle les journaux par dossier, à chaque
+  ouverture et à chaque instantané.
+- **K1** : le bit exécutable est conservé (`Old::Executable`).
+- **K2** : `RunTimeline::restore_kept` refuse un appel ouvert et un dépôt
+  imbriqué.
+- Fichiers upstream touchés : `src/locales/*.json` (2 phrases).
+- Mesures :
+  - marche à 300 niveaux : 0,03 s ;
+  - marche à 1 000 et 2 000 niveaux : 0,08 s (arrêt à la longueur de git, nommé) ;
+  - rewind de 1 000 fichiers : 2,2 s sous charge.
+
+### Vingt-cinquième passe (2026-11-03, audit 24)
+
+- **Post-condition de l'instantané** : après `update-index`, l'index est
+  relu, et tout chemin donné qui y manque est nommé `NotAdded`.
+- **Règle `verify_path` de git dans la marche** (`code/git_names.rs`) :
+  `GIT~1`, `.git.`, `.git ` et les points de code ignorés par HFS
+  deviennent `InsideGit`.
+- **Stderr** : un message de git après un `update-index` réussi rend
+  l'étape incertaine.
+- **Partiel n'est plus incertain** : un manque frais rend l'étape
+  partielle. Le rewind par défaut remet ce qui a été vu.
+- **Journal du rewind** (`timeline/journal.rs`), avec son rejeu à
+  l'ouverture (`with_steps`), un pin `kept/<s>-<uuid>` par contenu gardé,
+  et un rapport partiel (`interrupted`) avec son marqueur `Rewind`.
+- **Rewind** :
+  - les suppressions d'abord, et `refused_reasons` ;
+  - la sonde `RENAME_SWAP` du volume (refus `code_timeline_no_exchange`) ;
+  - un retour par `rename_at` si `rename_new` est refusé ;
+  - la quarantaine Windows par `MoveFileExW` sans remplacement, compilée
+    pour Windows dans une caisse à part, jamais exécutée.
+- **Versions gardées** : `subrosa-code timeline kept` et
+  `timeline restore-kept`, et la commande desktop
+  `code_timeline_restore_kept` (sa surface viendra avec C2.3).
+- **Marche** : une pile de descripteurs, une profondeur plafonnée à 256,
+  et l'étape 0 qui publie son `left_out`.
+- **Fichiers upstream touchés** :
+  - `src/locales/*.json` (5 phrases) ;
+  - `src-tauri/src/lib.rs` (une ligne dans la liste desktop) ;
+  - `src-tauri/tests/shared_commands.rs` (un commentaire).
+- **Mesures** :
+  - la marche passe de 0,68 s à 0,02 s à la profondeur 250 ; à 1 000 et
+    2 000, elle prend 0,01 s et nomme le reste ;
+  - la post-condition coûte 0,09 s de `ls-files` et 0,14 s de comparaison
+    pour 400 000 entrées ;
+  - un rewind de 1 000 fichiers prend 1,7 s.
+
+### Vingt-quatrième passe (2026-11-02, audit 23)
+
+- **Rewind, trois règles** (addendum ADR-0124) :
+  - (1) instantané strict lu par son `Result` ;
+  - (2) comparaison au moment d'écrire, par échange atomique
+    (`confined::Root::replace`, `RENAME_SWAP` / `RENAME_EXCHANGE`) ;
+  - (3) conservation dans le magasin avant toute destruction
+    (`kept_in_store`, épinglé `runs/<run>/kept-<n>`) ;
+  - rien de mis de côté n'est supprimé avant d'être relu, inchangé, à la
+    fin du rewind (`Aside::settle`) : un `open` doublé par l'échange
+    (2 pertes sur 500 sans cela) est rattrapé.
+  - Le rewind est sa propre étape (`timeline/rewind.rs`), ses blobs sont lus
+    par un seul `cat-file --batch`, et la casse est traitée comme un seul
+    fichier.
+- **Index alimenté par la marche** (`shadow_walked.rs`) : git ne parcourt
+  plus le dossier, `check-ignore` filtre la liste, il n'y a plus ni motif
+  ni regroupement. `after_complaint`, `complains_beyond`, `add_all`,
+  `add_newly_ignored` et le budget `NEW_FILES_CAP` sont supprimés. Au-delà
+  de 400 000 entrées, la marche rend l'instantané `Failed`.
+- Échéance posée avant le verrou du magasin (`guard_until`), `gc`
+  quotidien sans le verrou, `is_idle` en `spawn_blocking`.
+- Test instable des éventails corrigé, mutations sur une copie
+  (`_pilot/timeline/mut24.py`).
+- Fichiers upstream touchés : `src/locales/*.json` (une phrase).
+- Mesures (charge ≈ 8) :
+  - rewind de 1 000 fichiers : 2,0 s et 32 gits (avant : 45,6 s) ;
+  - 20 000 dossiers verrouillés sous `src/` : 1,3 s par instantané (avant :
+    14,0 s) ;
+  - 40 000 à la racine : 2,5 s (avant : 11,7 s par git, puis `Failed`).
 
 ## Le banc de code (2026-10-24, ADR-0122)
 
