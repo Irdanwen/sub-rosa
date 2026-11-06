@@ -1024,7 +1024,9 @@ silences bash and ends well, so only a tripwire can see it, and each must
 give exactly one divergence, the trip naming `id` and `-u`, and no write.
 With `SUBROSA_ORACLE_WITNESS=1` the test fails on a machine without
 `bwrap`; without it, the test is skipped there. It has not run: on macOS
-it is skipped.
+it is skipped. The weekly run runs the witness too, before the full
+oracle and in the same job (seconds, on the same build): a 0 divergence
+proves nothing if the tripwires have stopped seeing.
 
 **Remaining steps:** after the merge into `main`, the coordinator runs the
 lane by hand in both modes, the witness first. Until then, the Linux jail

@@ -19,7 +19,7 @@ name: code rules oracle
 # and after every run. First run: by hand once this file is on main, in
 # both modes.
 #
-# Witness mode (`witness: true`): instead of the oracle, one test under
+# Witness (weekly before the oracle, alone with `witness: true`): one test under
 # bwrap where a fake engine allows `/usr/bin/id -u 2>/dev/null; true` (and
 # the same through `command -p`) judging no program in it. Each line must
 # give exactly one divergence, the tripwire's: the proof that the
@@ -78,6 +78,19 @@ jobs:
           mkdir -p src-tauri/binaries
           touch "src-tauri/binaries/june-api-$(rustc -vV | sed -n 's/host: //p')"
 
+      - name: Witness line (exactly one divergence, the tripwire's)
+        # Weekly too, before the oracle: a 0 divergence proves nothing
+        # if the tripwires stopped seeing.
+        if: ${{ inputs.witness || github.event_name == 'schedule' }}
+        env:
+          SUBROSA_ORACLE_WITNESS: "1"
+        run: |
+          set -o pipefail
+          cargo test --manifest-path src-tauri/Cargo.toml --features code-cli --lib \
+            code::rules::oracle_tests::the_linux_tripwires_see_a_program_the_engine_missed \
+            -- --ignored --exact --nocapture 2>&1 | tee witness.log
+          grep -q "1 passed" witness.log
+
       - name: Run the full oracle
         if: ${{ !inputs.witness }}
         run: |
@@ -91,22 +104,13 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Witness line (exactly one divergence, the tripwire's)
-        if: ${{ inputs.witness }}
-        env:
-          SUBROSA_ORACLE_WITNESS: "1"
-        run: |
-          set -o pipefail
-          cargo test --manifest-path src-tauri/Cargo.toml --features code-cli --lib \
-            code::rules::oracle_tests::the_linux_tripwires_see_a_program_the_engine_missed \
-            -- --ignored --exact --nocapture 2>&1 | tee -a oracle.log
-          grep -q "1 passed" oracle.log
-
       - name: Upload the log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: code-rules-oracle-log
-          path: oracle.log
+          path: |
+            oracle.log
+            witness.log
           if-no-files-found: warn
           retention-days: 14
