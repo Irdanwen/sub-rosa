@@ -26,7 +26,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 /// What one git command may touch.
 #[derive(Clone, Debug, Default)]
@@ -115,21 +115,65 @@ const TRUSTED_GIT_PREFIXES: &[&str] = &[
 /// within a time limit (and on macOS under the view's own profile,
 /// `probe_profile`). A search that finds none is not kept: the next command
 /// looks again (a loaded machine can fail one), and fails closed meanwhile.
-static GIT: OnceLock<(PathBuf, Option<PathBuf>)> = OnceLock::new();
+/// Kept with the binary's identity: one that is gone or another file now (a
+/// `brew upgrade git` that removed the old version) is looked for again,
+/// from the same list with the same checks.
+static GIT: Mutex<Option<Found>> = Mutex::new(None);
 
-/// [`GIT`], looked for when it was not found yet.
-fn git() -> Option<&'static (PathBuf, Option<PathBuf>)> {
-    if let Some(found) = GIT.get() {
-        return Some(found);
+#[derive(Clone, Debug)]
+struct Found {
+    binary: PathBuf,
+    prefix: Option<PathBuf>,
+    identity: Option<Identity>,
+}
+
+/// A file's device, inode, size and modification time.
+type Identity = (u64, u64, u64, i64);
+
+fn identity(path: &Path) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = std::fs::metadata(path).ok()?;
+        Some((
+            metadata.dev(),
+            metadata.ino(),
+            metadata.size(),
+            metadata.mtime(),
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (0, 0, metadata.len(), 0))
+    }
+}
+
+/// [`GIT`], looked for when it was not found yet or is no longer the file
+/// it was.
+fn git() -> Option<(PathBuf, Option<PathBuf>)> {
+    let mut held = GIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = held.as_ref() {
+        if found.identity.is_some() && identity(&found.binary) == found.identity {
+            return Some((found.binary.clone(), found.prefix.clone()));
+        }
     }
     #[cfg(unix)]
     let found = GIT_CANDIDATES.iter().map(Path::new).find_map(resolve_git);
     // Windows runs without a jail (ADR-0124): git as before.
     #[cfg(not(unix))]
     let found = Some((PathBuf::from("git"), None));
-    let found = found?;
-    let _ = GIT.set(found);
-    GIT.get()
+    let Some((binary, prefix)) = found else {
+        *held = None;
+        return None;
+    };
+    *held = Some(Found {
+        identity: identity(&binary),
+        binary: binary.clone(),
+        prefix: prefix.clone(),
+    });
+    Some((binary, prefix))
 }
 
 /// The real binary behind `candidate` and its prefix, when both are
@@ -250,15 +294,7 @@ pub(super) fn git_program(jail: &Jail) -> Command {
 /// was found, a path that cannot run, so each command fails closed rather
 /// than reach for whatever `git` the `PATH` names.
 fn git_binary() -> PathBuf {
-    git().map_or_else(
-        || super::no_git_dir().join("git"),
-        |(binary, _)| binary.clone(),
-    )
-}
-
-/// Git's installation prefix, when known.
-fn git_prefix() -> Option<&'static Path> {
-    git().and_then(|(_, prefix)| prefix.as_deref())
+    git().map_or_else(|| super::no_git_dir().join("git"), |(binary, _)| binary)
 }
 
 /// Quotes a path for SBPL.
@@ -285,9 +321,10 @@ fn quoted(path: &Path) -> String {
 /// addendum 2026-11-07 (D3).
 #[cfg(target_os = "macos")]
 pub(crate) fn profile(jail: &Jail) -> String {
-    let mut exec: Vec<PathBuf> = vec![git_binary()];
-    exec.extend(git_prefix().map(Path::to_path_buf));
-    let reads: Vec<PathBuf> = git_prefix().map(Path::to_path_buf).into_iter().collect();
+    let (binary, prefix) = git().unwrap_or_else(|| (super::no_git_dir().join("git"), None));
+    let mut exec: Vec<PathBuf> = vec![binary];
+    exec.extend(prefix.clone());
+    let reads: Vec<PathBuf> = prefix.into_iter().collect();
     render_profile(jail, &exec, &reads)
 }
 
@@ -407,7 +444,7 @@ mod tests {
     fn the_git_found_is_the_real_binary() {
         let (binary, prefix) = git().expect("a trusted git");
         assert_ne!(binary, Path::new("/usr/bin/git"));
-        assert!(trusted_file(binary), "{}", binary.display());
+        assert!(trusted_file(&binary), "{}", binary.display());
         assert!(prefix.is_some());
         for direct in [
             "/Library/Developer/CommandLineTools/usr/bin/git",
@@ -417,6 +454,32 @@ mod tests {
                 let (found, _) = resolve_git(Path::new(direct)).expect(direct);
                 assert!(trusted_file(&found));
             }
+        }
+    }
+
+    /// A git that is gone or is another file now (a `brew upgrade git`
+    /// removed the version it ran) is looked for again, from the fixed list
+    /// with the same checks, rather than failing until the app restarts.
+    #[test]
+    fn a_git_gone_or_replaced_is_looked_for_again() {
+        let (real, _) = git().expect("a trusted git");
+        let gone = tempfile::tempdir()
+            .unwrap()
+            .path()
+            .join("Cellar/git/2.0/bin/git");
+        let replaced = tempfile::NamedTempFile::new().unwrap();
+        for (binary, identity) in [
+            (gone.clone(), Some((1, 2, 3, 4))),
+            (replaced.path().to_path_buf(), Some((1, 2, 3, 4))),
+        ] {
+            *GIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Found {
+                binary,
+                prefix: None,
+                identity,
+            });
+            let (found, _) = git().expect("found again");
+            assert_eq!(found, real);
+            assert!(trusted_file(&found));
         }
     }
 

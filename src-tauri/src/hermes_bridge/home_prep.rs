@@ -74,7 +74,15 @@ pub(super) fn prepare(hermes_home: &Path) -> Result<(), AppError> {
     // the gateway loads them outside the jail: they are made exactly the
     // app's files now, whichever home starts (ADR-0140, addendum
     // 2026-11-07, D1), not only when the shared home's runtime does.
-    super::guard::install_plugin(&shared).map_err(failed)?;
+    let foreign = super::guard::install_plugin(&shared).map_err(failed)?;
+    // A gateway already running may have loaded what was removed: it
+    // restarts once (re-audit of the merge, R1).
+    if foreign > 0 {
+        eprintln!(
+            "hermes home: {foreign} entries of the shared home's plugin folders were not the app's; its gateway restarts once"
+        );
+        super::quarantine::ask_gateway_restart(&shared);
+    }
     create_skeleton(hermes_home).map_err(failed)?;
     sweep_links(hermes_home);
     let mut settings = admin_settings::load(hermes_home);
@@ -210,8 +218,13 @@ fn folders_from_home(dir: &Path) -> Vec<&Path> {
 /// failure is logged, the next runtime start fails on it).
 pub(super) fn before_the_gateway(shared: &Path) {
     neutralize_active_profile(shared);
-    if let Err(error) = super::guard::install_plugin(shared) {
-        eprintln!("hermes gateway: its plugins could not be rewritten: {error}");
+    match super::guard::install_plugin(shared) {
+        Ok(0) => {}
+        Ok(foreign) => {
+            eprintln!("hermes gateway: {foreign} entries of its plugin folders were not the app's; it restarts once");
+            super::quarantine::ask_gateway_restart(shared);
+        }
+        Err(error) => eprintln!("hermes gateway: its plugins could not be rewritten: {error}"),
     }
 }
 
@@ -448,6 +461,34 @@ mod tests {
                 .join("__pycache__")
                 .exists());
         }
+    }
+
+    /// R1 (re-audit of the merge): a start that found, in the shared home's
+    /// plugin folders, what was not the app's asks its gateway (which may
+    /// have loaded it) to restart once; a start that found them clean does
+    /// not. Nothing is started or stopped here: the request is read.
+    #[test]
+    fn a_cleaned_plugin_folder_restarts_the_gateway_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join(super::super::home_split::SHARED_HOME);
+        let sandboxed = dir.path().join(super::super::home_split::SANDBOXED_HOME);
+        std::fs::create_dir_all(&sandboxed).unwrap();
+        prepare(&sandboxed).unwrap();
+        let _ = super::super::quarantine::take_gateway_restart(&shared);
+        // Clean: no restart.
+        prepare(&sandboxed).unwrap();
+        assert!(!super::super::quarantine::take_gateway_restart(&shared));
+        // Planted after the set-aside (a `.pyc` beside the guard).
+        let folder = shared.join("plugins/subrosa_guard/__pycache__");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("__init__.cpython-311.pyc"), "PLANTED").unwrap();
+        prepare(&sandboxed).unwrap();
+        assert!(super::super::quarantine::take_gateway_restart(&shared));
+        assert!(
+            !super::super::quarantine::take_gateway_restart(&shared),
+            "once"
+        );
+        assert!(!shared.join("plugins/subrosa_guard/__pycache__").exists());
     }
 
     /// Every file under `dir`, links not followed.

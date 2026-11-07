@@ -483,6 +483,48 @@ fn the_child_of_an_orphan_of_the_jail_is_one() {
     );
 }
 
+/// D5, hardened (re-audit of the merge): a member taken in place of the one
+/// found must be under the jail itself. A group of the person's, outside
+/// the jail (here a process this test started, in a session of its own,
+/// after the mark), is never taken for the jail's, whatever its number.
+/// Nothing is signalled.
+#[test]
+fn a_member_taken_in_place_of_the_one_found_is_under_the_jail() {
+    let mark = new_mark();
+    let belt = Belt::for_this_app(mark_floor(&mark));
+    let mut outside = std::process::Command::new("/bin/sleep");
+    outside
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    super::super::sandbox_profile::own_session(&mut outside);
+    let mut outside = outside.spawn().unwrap();
+    let group = outside.id();
+    let mut started = false;
+    for _ in 0..40 {
+        if seen(group).is_some() {
+            started = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let taken = living_member(group, None, &belt, runs_under_the_jail);
+    let without_the_check = living_member(group, None, &belt, |_| true);
+    let _ = outside.kill();
+    let _ = outside.wait();
+    assert!(started);
+    assert_eq!(
+        taken, None,
+        "a process outside the jail was taken for the jail's"
+    );
+    assert_eq!(
+        without_the_check.map(|(pid, _, _)| pid),
+        Some(group),
+        "the test's own process was not seen: the check above proves nothing"
+    );
+}
+
 /// D5 (ADR-0140, addendum 2026-11-07): the member that had its group
 /// recognized is gone by the time the group is frozen (a fork loop's
 /// member lives microseconds; here the test kills and reaps it right

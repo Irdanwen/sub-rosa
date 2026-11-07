@@ -207,12 +207,23 @@ thread_local! {
 }
 
 /// A living member of `group` the belt lets through, in `session` when it
-/// is known: its pid, start time and session.
+/// is known, and itself under the jail (`under`: `runs_under_the_jail`), so
+/// a group number reused once a loop ended is never taken for the jail's:
+/// its pid, start time and session.
 #[cfg(target_os = "macos")]
-fn living_member(group: u32, session: Option<i32>, belt: &Belt) -> Option<(u32, StartTime, i32)> {
+fn living_member(
+    group: u32,
+    session: Option<i32>,
+    belt: &Belt,
+    under: impl Fn(u32) -> bool,
+) -> Option<(u32, StartTime, i32)> {
     all_pids().into_iter().find_map(|pid| {
         let seen = seen(pid)?;
-        if seen.group != group || seen.status == SZOMB || belt.refuses(pid, &seen).is_some() {
+        if seen.group != group
+            || seen.status == SZOMB
+            || belt.refuses(pid, &seen).is_some()
+            || !under(pid)
+        {
             return None;
         }
         // SAFETY: getsid(2) on a pid read from the process table.
@@ -483,7 +494,12 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
                 let by = if session > 0 && same_process(pid, seen.started) {
                     Some((pid, seen.started, session))
                 } else {
-                    living_member(seen.group, (session > 0).then_some(session), &belt)
+                    living_member(
+                        seen.group,
+                        (session > 0).then_some(session),
+                        &belt,
+                        runs_under_the_jail,
+                    )
                 };
                 if let Some((member, member_started, member_session)) = by {
                     if member_session != own_session

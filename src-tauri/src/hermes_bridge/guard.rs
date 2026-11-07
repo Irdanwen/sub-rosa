@@ -51,27 +51,34 @@ pub(super) fn config_block(memory_off: bool) -> String {
 /// Writes the plugin under `$HERMES_HOME/plugins/`. Rewritten at every
 /// runtime start, so an app update carries its guard with it.
 /// The code timeline's plugin goes beside it (ADR-0124).
-pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
+///
+/// Returns how many entries were not the app's (removed, or one of its files
+/// that held something else): a gateway already running may have loaded
+/// them, and is restarted once (re-audit of the merge, R1).
+pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<usize> {
     // A link in place of `plugins` or of the plugin's folder (planted before
     // ADR-0140) goes first: nothing is written through it.
     let plugins = hermes_home.join("plugins");
+    let mut foreign = 0;
     if plugins
         .symlink_metadata()
         .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_dir())
     {
         std::fs::remove_file(&plugins)?;
+        foreign += 1;
     }
-    own_plugin_dir(
+    foreign += own_plugin_dir(
         &plugins.join(PLUGIN_NAME),
         &[
             ("plugin.yaml", PLUGIN_MANIFEST),
             ("__init__.py", PLUGIN_SOURCE),
         ],
     )?;
-    own_plugin_dir(
+    foreign += own_plugin_dir(
         &plugins.join(crate::code::plugin::PLUGIN_NAME),
         &crate::code::plugin::files(),
-    )
+    )?;
+    Ok(foreign)
 }
 
 /// One of the app's plugin folders, made exactly `files`: a link or a file
@@ -79,21 +86,31 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
 /// first (a bytecode file compiled unchecked is loaded without its source),
 /// then each file is written new (`write_owned`). Before ADR-0140 the jail
 /// could write here, and the gateway loads these plugins outside it.
-fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
+/// Returns how many entries were not the app's.
+fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<usize> {
+    let mut foreign = 0;
     if dir
         .symlink_metadata()
         .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_dir())
     {
         std::fs::remove_file(dir)?;
+        foreign += 1;
     }
     std::fs::create_dir_all(dir)?;
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        if files
+        if let Some((_, contents)) = files
             .iter()
-            .any(|(own, _)| name == std::ffi::OsStr::new(own))
+            .find(|(own, _)| name == std::ffi::OsStr::new(own))
         {
+            // One of the app's names: something else in it counts (read
+            // only when it is a regular file, never a pipe).
+            let same = entry.file_type()?.is_file()
+                && std::fs::read(entry.path()).is_ok_and(|bytes| bytes == contents.as_bytes());
+            if !same {
+                foreign += 1;
+            }
             continue;
         }
         // `file_type` does not follow a link, and neither does
@@ -103,11 +120,12 @@ fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<()> {
         } else {
             std::fs::remove_file(entry.path())?;
         }
+        foreign += 1;
     }
     for (name, contents) in files {
         super::home_prep::write_owned(&dir.join(name), contents)?;
     }
-    Ok(())
+    Ok(foreign)
 }
 
 pub fn render_ledger(

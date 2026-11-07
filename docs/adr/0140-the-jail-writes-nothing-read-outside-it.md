@@ -1045,3 +1045,20 @@ first run.
   pasteboard and opened an application. From now on no probe touches the
   person's desktop: a refusal is measured on a harmless operation and a
   target the test made.
+
+## Addendum 2026-11-07: the re-audit of the merge (8.5/10)
+
+- **R1, a gateway already running.** Rewriting the shared home's plugin
+  folders does not unload what a running gateway loaded. When a start finds
+  there what was not the app's (removed, or one of the app's files holding
+  something else), it says so in the log and asks the shared home's gateway
+  to restart once (`quarantine::ask_gateway_restart`), which the next
+  runtime start does, on the shared home whichever home starts. A clean
+  folder asks nothing.
+- **D5, the member taken in place of the one found** is under the jail
+  itself (`runs_under_the_jail`), so a group number reused once a loop
+  ended is never taken for the jail's.
+- **Git replaced.** The git found is kept with its identity (device,
+  inode, size, modification time): one that is gone or another file now (a
+  `brew upgrade git`) is looked for again, from the same list with the same
+  checks, rather than failing until the app restarts.

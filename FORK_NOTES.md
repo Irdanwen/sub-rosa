@@ -4911,3 +4911,14 @@ Détail et raisons dans l'addendum « the merge's security audit » d'ADR-0140.
 - D8 : essai `each_home_has_its_own_launcher` ; ADR sur le `tsc` du projet.
 - Conseil : `capture::ignored_by_the_person`, `Compared::withheld`,
   `without_sections` ; essai `a_globally_ignored_file_is_not_read`.
+
+### Re-audit de la fusion (2026-11-07, 8,5/10)
+
+- R1 : `guard::install_plugin` renvoie le nombre d'entrées étrangères ; au-delà
+  de zéro sur le home partagé, `quarantine::ask_gateway_restart` (champ
+  `gateway_restart` du registre) et le gateway du home partagé redémarre une
+  fois au démarrage suivant (`take_gateway_restart` lit le home partagé). Même
+  correctif sur `fix/jail-shared-plugins`.
+- D5 : `living_member` exige `runs_under_the_jail`.
+- Git : `repo_git_jail::GIT` garde l'identité du binaire et refait la recherche
+  si elle change.
