@@ -181,7 +181,7 @@ fn a_link_out_of_the_folder_is_never_read_and_leaves_it_incomplete() {
     assert_eq!(agents.entry, Entry::Link);
     assert_eq!(agents.details, vec![format!("-> {}", secret.display())]);
     assert_eq!(item(&before, ".claude").entry, Entry::Link);
-    assert!(before.incomplete.is_some());
+    assert_eq!(before.incomplete, Some("link_out_of_the_folder"));
     assert!(!format!("{before:?}").contains("1234"));
     assert!(before.bytes("AGENTS.md").is_none());
     let status = status_with(&bench.folder, Some(&bench.store));
