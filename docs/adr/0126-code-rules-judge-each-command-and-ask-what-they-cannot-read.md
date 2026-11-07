@@ -1157,7 +1157,21 @@ allow with or without the jail; 3 of 192 benign lines ask because of a
 secret (1.6 %: `rg -l foo | head`, `git grep -n "TODO"`, and `find . -name
 "*.rs" -exec grep ...`, which asked already), 7 needless asks under the
 jail in all (3.6 %). These figures are kept apart from the jail's allows,
-which lot C3.2 ties to the project's trust.
+which lot C3.2 ties to the project's trust. The gate of 300 + 157 in its
+own project is unchanged: 0 false allow, 5 needless asks under the jail
+(2.6 %), a decision's p50 0.67 ms and p95 1.5 ms (debug build, beside
+the other tests).
+
+**Mutations.** Sixteen guards, each weakened on a copy of the commit
+(`git archive`, never the worktree), each failing its named test:
+the ask itself, a project's allow set aside, only `secret_file` answering,
+the refusal outside a TEE, the Router endpoint, the recursive walk, the
+templates, code in the call, "this session", an operand of unknown use,
+an input redirection, a glob, `read_file`, a link named as a secret, the
+plugin sending the model, and the card's TEE sentence. Fifteen were caught
+on the first run; the card's was not (its test's model had no name, so the
+sentence fell back on its own), the test was given a named model outside
+a TEE, and the mutant is caught.
 
 **What stays open.** Recognized by name only; a program that reads a
 secret without naming it (`load_dotenv()`, a test fixture) is not seen;

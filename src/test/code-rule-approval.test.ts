@@ -184,7 +184,10 @@ describe("a code rule's approval", () => {
     expect(text).not.toContain("known only when it runs");
     expect(ruleApprovalAllowsAlways(RULE_APPROVAL_CODE + JSON.stringify(card))).toBe(false);
     // Never a TEE claim the card does not carry.
-    const unknown = { ...card, model: { id: "", tee: false } };
+    const unknown = {
+      ...card,
+      model: { id: "claude-opus-5-5", name: "Claude Opus 5.5", tee: false },
+    };
     const plain = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(unknown)) ?? "";
     expect(plain).toContain("goes to the model of this run.");
     expect(plain).not.toContain("TEE");
