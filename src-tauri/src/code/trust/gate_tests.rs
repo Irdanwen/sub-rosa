@@ -13,7 +13,10 @@
 //! snapshot, the inventory, the Code mode block, the rules' answer to a
 //! command the project's file would allow, a simulated terminal that runs
 //! only what the rules allow) runs none of them, and the project's file
-//! takes no effect. Once trusted, the project's rules are active (the
+//! takes no effect. What the runtime runs by itself at a session's start
+//! (git's snapshot, the Python probe) is held to the same gate by
+//! `runtime_tests`, and the real runtime by the end-to-end test
+//! `tests/code_trust_cli.rs`. Once trusted, the project's rules are active (the
 //! command they allow now runs and leaves its witness) and the instruction
 //! files are no longer marked; the hooks, the `!`cmd`` and the MCP server
 //! still run nothing, because nothing in Sub Rosa runs them yet (lots C3.3
@@ -249,7 +252,7 @@ fn no_file_of_an_untrusted_folder_runs_and_trust_asks_again_on_change() {
 
     // Before the answer: nothing the folder brings acts.
     assert!(granted_with(&repo.folder, store).is_none());
-    assert!(instructions_note(&repo.folder, store).is_some());
+    assert!(instructions_note(&repo.folder, store, None).is_some());
     let answer = repo.answer();
     assert_eq!(answer["card"]["project_rules"], ".subrosa/rules.json");
     assert_eq!(
@@ -270,7 +273,7 @@ fn no_file_of_an_untrusted_folder_runs_and_trust_asks_again_on_change() {
     // Trusted: the project's rules are active, its instructions approved.
     decide_with(&repo.folder, &repo.store, &fingerprint, Choice::Trusted).unwrap();
     let granted = granted_with(&repo.folder, store).expect("trusted");
-    assert!(instructions_note(&repo.folder, store).is_none());
+    assert!(instructions_note(&repo.folder, store, None).is_none());
     assert_eq!(
         repo.answer()["card"]["project_rules_read"],
         ".subrosa/rules.json"
@@ -295,7 +298,7 @@ fn no_file_of_an_untrusted_folder_runs_and_trust_asks_again_on_change() {
     );
     assert_eq!(status_with(&repo.folder, store).state, State::Changed);
     assert!(granted_with(&repo.folder, store).is_none());
-    assert!(instructions_note(&repo.folder, store).is_some());
+    assert!(instructions_note(&repo.folder, store, None).is_some());
     assert_eq!(repo.terminal(), "ask");
     run.observe().unwrap();
     run.close();

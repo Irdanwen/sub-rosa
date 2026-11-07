@@ -23,10 +23,13 @@
 
 pub mod commands;
 pub mod inventory;
+pub mod runtime;
 pub mod store;
 
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod runtime_tests;
 #[cfg(test)]
 mod tests;
 
@@ -73,8 +76,6 @@ fn home_dir() -> PathBuf {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// The folder brings nothing to trust.
-    Empty,
     /// Never answered.
     Unknown,
     /// Trusted as it is now.
@@ -98,14 +99,15 @@ pub struct Status {
     pub answered_at: Option<String>,
 }
 
-/// Where `root` (canonical) stands against the answers in `store`.
+/// Where `root` (canonical) stands against the answers in `store`. A folder
+/// that brings nothing is still answered for: trust also lets its code
+/// (builds, tests, scripts) run under the jail without asking (second
+/// pass, the jailed rules).
 #[must_use]
 pub fn status_with(root: &Path, store: Option<&Path>) -> Status {
     let inventory = inventory::read(root, &home_dir());
     let answer = store.and_then(|store| store::find(store, root));
-    let state = if inventory.items.is_empty() {
-        State::Empty
-    } else if inventory.incomplete.is_some() {
+    let state = if inventory.incomplete.is_some() {
         State::Incomplete
     } else {
         match &answer {
@@ -126,7 +128,9 @@ pub fn status_with(root: &Path, store: Option<&Path>) -> Status {
 }
 
 /// The inventory of `root` (canonical), only when the person trusts the
-/// folder as it is now, against the answers in `store`.
+/// folder as it is now, against the answers in `store`. It carries the
+/// bytes it hashed (`Inventory::bytes`, `Inventory::rules_bytes`): a
+/// consumer reads those, never the disk again.
 #[must_use]
 pub fn granted_with(root: &Path, store: Option<&Path>) -> Option<Inventory> {
     let status = status_with(root, store);
@@ -142,8 +146,8 @@ pub fn granted(root: &Path) -> Option<Inventory> {
 
 /// Keeps the person's `choice` for `root` (canonical), given for the card
 /// that showed `fingerprint`: refused when the folder changed since (its
-/// fingerprint is no longer the one shown), when it brings nothing, and,
-/// for trust, when its inventory is incomplete.
+/// fingerprint is no longer the one shown) and, for trust, when its
+/// inventory is incomplete.
 pub fn decide_with(
     root: &Path,
     store: &Path,
@@ -151,9 +155,6 @@ pub fn decide_with(
     choice: Choice,
 ) -> Result<Status, String> {
     let status = status_with(root, Some(store));
-    if status.state == State::Empty {
-        return Err("this folder brings nothing to trust".to_string());
-    }
     if status.inventory.fingerprint != fingerprint {
         return Err("this folder changed since the card was shown".to_string());
     }
@@ -164,20 +165,71 @@ pub fn decide_with(
     Ok(status_with(root, Some(store)))
 }
 
-/// What the Code mode block says of the folder's instruction files when the
-/// person has not trusted the folder: they are shown to the agent by the
-/// runtime anyway, marked not approved. `None` when the folder has none, or
-/// is trusted.
+/// The fingerprint each session saw first, in this process: what the
+/// runtime froze in its prompt at the session's start.
+static SESSIONS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// What the Code mode block says of the folder's instruction files while
+/// the person has not trusted the folder: the runtime shows them to the
+/// agent anyway (at the top, above it up to the git root, and in its
+/// subfolders as the agent reads them), marked not approved. Added in every
+/// folder not trusted, with or without files at its top. For a `session`,
+/// trust counts only if it covers what the session started with: the
+/// runtime froze the files of that moment in the session's prompt. `None`
+/// only when it does.
 #[must_use]
-pub fn instructions_note(root: &Path, store: Option<&Path>) -> Option<String> {
+pub fn instructions_note(
+    root: &Path,
+    store: Option<&Path>,
+    session: Option<&str>,
+) -> Option<String> {
     let status = status_with(root, store);
-    // Fixed words only: a name read from the disk never reaches the prompt.
-    let files = status.inventory.instruction_labels();
-    if files.is_empty() || status.state == State::Trusted {
+    let first = session.filter(|id| !id.is_empty()).map(|id| {
+        let mut seen = SESSIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        seen.entry(id.to_string())
+            .or_insert_with(|| status.inventory.fingerprint.clone())
+            .clone()
+    });
+    let covered = status.state == State::Trusted
+        && first
+            .as_deref()
+            .is_none_or(|first| first == status.inventory.fingerprint);
+    if covered {
         return None;
     }
-    Some(UNTRUSTED_MD.trim().replace("{files}", &files.join(", ")))
+    // Fixed words only: a name read from the disk never reaches the prompt.
+    let files = status.inventory.instruction_labels();
+    let mut note = note_for(&files);
+    if status.state == State::Trusted {
+        note.push_str(STARTED_BEFORE);
+    }
+    Some(note)
 }
+
+/// The note, for the fixed `labels` of the files found.
+#[must_use]
+pub fn note_for(labels: &[String]) -> String {
+    let files = if labels.is_empty() {
+        "none at its top".to_string()
+    } else {
+        labels.join(", ")
+    };
+    UNTRUSTED_MD.trim().replace("{files}", &files)
+}
+
+/// The note when it cannot be told whether the folder is trusted: added
+/// anyway (a note too many costs nothing; one missing disarms the only
+/// written protection).
+#[must_use]
+pub fn fallback_note() -> String {
+    note_for(&[])
+}
+
+/// What the note adds when the folder was trusted after the session began.
+const STARTED_BEFORE: &str = " This chat started before the user trusted the folder as it is now: the instruction files in your context are from that moment. The user can start a new chat to work with the approved ones.";
 
 /// The note for instruction files the person has not approved.
 const UNTRUSTED_MD: &str = include_str!("../prompts/untrusted.md");

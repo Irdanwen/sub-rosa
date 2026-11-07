@@ -311,6 +311,18 @@ impl RuleSet {
         root: Option<&Path>,
         trust: Option<&Path>,
     ) -> Self {
+        let granted = root.and_then(|root| crate::code::trust::granted_with(root, trust));
+        Self::assemble_granted(person, root, granted.as_ref())
+    }
+
+    /// [`RuleSet::assemble`] with the folder's trust already asked:
+    /// `granted` is `code::trust::granted` for `root`.
+    #[must_use]
+    pub fn assemble_granted(
+        person: Option<&Path>,
+        root: Option<&Path>,
+        granted: Option<&crate::code::trust::Inventory>,
+    ) -> Self {
         let (mut rules, mut set_aside) = DEFAULT_RULES.clone();
         if let Some(path) = person {
             match read_file(path) {
@@ -332,9 +344,9 @@ impl RuleSet {
             std::fs::symlink_metadata(root.join(PROJECT_FILE)).is_ok()
                 || std::fs::symlink_metadata(root.join(".subrosa")).is_ok_and(|meta| !meta.is_dir())
         });
-        let granted = present.and_then(|root| crate::code::trust::granted_with(root, trust));
+        let granted = present.and(granted);
         let mut project_file_read = false;
-        if let Some(inventory) = &granted {
+        if let Some(inventory) = granted {
             match inventory.rules_bytes() {
                 Some(bytes) => match serde_json::from_slice::<File>(bytes) {
                     Ok(file) => {
@@ -548,7 +560,15 @@ pub fn answer_trusting(
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let root = root.and_then(|root| root.canonicalize().ok());
-    let mut set = RuleSet::assemble_trusting(person_path().as_deref(), root.as_deref(), trust);
+    // The folder's trust (lot C3.2): the project's rules count only under
+    // it, and so do the rules that allow the project's own code (builds,
+    // tests, scripts) under the jail. Before it, they ask.
+    let granted = root
+        .as_deref()
+        .and_then(|root| crate::code::trust::granted_with(root, trust));
+    let trusted = root.is_none() || granted.is_some();
+    let mut set =
+        RuleSet::assemble_granted(person_path().as_deref(), root.as_deref(), granted.as_ref());
     // What "this session" kept, for the session and the sessions it came
     // from, after the person's file: the last match wins.
     let sessions: Vec<&str> = std::iter::once(ask.session_id.as_str())
@@ -572,7 +592,9 @@ pub fn answer_trusting(
         root: root.clone(),
         cwd,
         home: home.clone(),
-        sandboxed,
+        // The jailed rules allow the project's own code: only in a folder
+        // the person trusts.
+        sandboxed: sandboxed && trusted,
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
         glob_skips_dots: false,
         env_changed: ask
@@ -656,6 +678,9 @@ pub fn answer_trusting(
     }
     if set.project_file_read {
         card["project_rules_read"] = serde_json::json!(PROJECT_FILE);
+    }
+    if !trusted && sandboxed {
+        card["untrusted"] = serde_json::json!(true);
     }
     if !set.set_aside.is_empty() {
         card["set_aside"] = serde_json::json!(set.set_aside.len());

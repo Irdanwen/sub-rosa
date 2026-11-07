@@ -372,6 +372,7 @@
   "The batch is too large.",
   "The browser extension settings could not be read.",
   "The chair did not return a mandate that could be read.",
+  "The CLI's folder is unknown.",
   "The clipboard rejected the file.",
   "The computer played no sound during this recording, so there is nothing to transcribe. Check that the call or video plays on this computer, then record again.",
   "The computer's sound did not start in time.",

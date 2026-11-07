@@ -148,6 +148,10 @@ pub(crate) struct HeadlessOptions<'a> {
     /// that refuses every approval, where a refused check is the policy's
     /// answer and not the person's (`--approvals deny`).
     pub offer_checks: bool,
+    /// `--trust-folder`: the person running the CLI trusts the folder as
+    /// it is now (project trust): the answer is kept before the runtime
+    /// starts, so it starts as for a trusted folder.
+    pub trust_folder: bool,
 }
 
 /// Takes the checks server's working folder away from a runtime that is not
@@ -291,6 +295,34 @@ pub(crate) async fn start_runtime(
     let code_mcp = crate::code::structure::mcp::write_script(&mcp_dir)
         .map(|script| crate::code::structure::mcp::entry(&python, &script))
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
+    // The folder's trust, asked before anything is written (lot C3.2): it
+    // decides the language servers and how git runs for this runtime. The
+    // CLI keeps its answers beside its home, and writes one only for
+    // `--trust-folder`.
+    let trust_store = hermes_home
+        .parent()
+        .map(|dir| dir.join(crate::code::trust::store::FILE_NAME));
+    if options.trust_folder {
+        let store = trust_store.as_deref().ok_or_else(|| {
+            AppError::new("hermes_bridge_home_failed", "The CLI's folder is unknown.")
+        })?;
+        let status = crate::code::trust::status_with(options.working_dir, Some(store));
+        crate::code::trust::decide_with(
+            options.working_dir,
+            store,
+            &status.inventory.fingerprint,
+            crate::code::trust::Choice::Trusted,
+        )
+        .map_err(|message| {
+            AppError::new(
+                "code_project_trust_refused",
+                format!("The folder cannot be trusted: {message}."),
+            )
+        })?;
+    }
+    let folder_status =
+        crate::code::trust::status_with(options.working_dir, trust_store.as_deref());
+    let folder_trusted = folder_status.state == crate::code::trust::State::Trusted;
     let checks_entry = crate::code::checks::mcp::install(&mcp_dir)
         .map(|script| crate::code::checks::mcp::entry(&python, &script))
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
@@ -304,7 +336,7 @@ pub(crate) async fn start_runtime(
             options.proxy_token,
             &code_mcp,
             &checks_entry,
-        ) + &crate::code::toolchain::lsp_config_block(&hermes_home)),
+        ) + &crate::code::toolchain::lsp_config_block(&hermes_home, folder_trusted)),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;
@@ -363,7 +395,14 @@ pub(crate) async fn start_runtime(
     // in-app terminal reader) on a runtime no window drives.
     cmd.env("PYTHONDONTWRITEBYTECODE", "1")
         .env_remove("HERMES_DESKTOP");
-    cmd.current_dir(options.working_dir);
+    // Started in its home, given the folder by `TERMINAL_CWD`, git disarmed
+    // in a folder not trusted (lot C3.2, `code::trust::runtime`).
+    let spawned = crate::code::trust::runtime::prepare_with(
+        &mut cmd,
+        &hermes_home,
+        Some(options.working_dir),
+        Some(&folder_status),
+    );
     // Its own session, as the app's runtime: the jail cannot signal the CLI
     // or join its group, and the whole tree goes at shutdown.
     super::sandbox_profile::own_session(&mut cmd);
@@ -388,6 +427,7 @@ pub(crate) async fn start_runtime(
     if let Some(mark) = jail_mark {
         super::jail_reaper::remember(child.id(), mark);
     }
+    crate::code::trust::runtime::remember(child.id(), spawned);
     crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
     let mut runtime = HeadlessRuntime {
         child: Some(child),
@@ -946,6 +986,7 @@ mod tests {
                 proxy_port: 1,
                 proxy_token: "t",
                 offer_checks: true,
+                trust_folder: false,
             };
             let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
             assert!(

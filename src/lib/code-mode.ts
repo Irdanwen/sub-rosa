@@ -10,6 +10,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import untrustedNote from "../../src-tauri/src/code/prompts/untrusted.md?raw";
 import { messageFromError } from "./errors";
 import { t } from "./i18n";
 
@@ -214,7 +215,7 @@ export function useCodeMode(sessionId: string | null | undefined) {
 
 /** The version of the Code mode prompt; equal to `CODE_PROMPT_VERSION` in
  * `src-tauri/src/code/prompts/mod.rs` (tested). */
-export const CODE_PROMPT_VERSION = "code-prompt-v4";
+export const CODE_PROMPT_VERSION = "code-prompt-v5";
 
 /** What `code_prompt_block` answers: the block, and what it was built for. */
 export type CodePrompt = {
@@ -235,6 +236,12 @@ export function codeModeBlock(folder: string, sessionId?: string | null): Promis
   });
 }
 
+/** The note on a folder's instruction files when the block itself cannot be
+ * had: Rust's own text (`code::trust::fallback_note`), added anyway so a
+ * failure never removes it (lot C3.2, failing closed). Model instructions,
+ * not copy a person reads. */
+export const UNTRUSTED_FALLBACK = untrustedNote.trim().replace("{files}", "none at its top");
+
 function withBlock(text: string, block: string): string {
   const separator = text.includes(CONTEXT_MARKER) ? "\n\n" : `\n\n${CONTEXT_MARKER}\n\n`;
   return `${text}${separator}${block}`;
@@ -254,7 +261,9 @@ export async function withCodeContext(
     const prompt = await codeModeBlock(workingDir, sessionId);
     return withBlock(text, prompt.block);
   } catch {
-    return text;
+    // Failing closed: the note on the folder's instruction files goes even
+    // when the block could not be had.
+    return withBlock(text, UNTRUSTED_FALLBACK);
   }
 }
 
@@ -306,7 +315,7 @@ export async function withCodeDraftContext(text: string, folder?: string | null)
     const prompt = await codeModeBlock(folder);
     return withBlock(text, prompt.block);
   } catch {
-    return text;
+    return withBlock(text, UNTRUSTED_FALLBACK);
   }
 }
 

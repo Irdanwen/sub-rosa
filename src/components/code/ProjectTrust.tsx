@@ -3,14 +3,17 @@ import { IconShield } from "central-icons/IconShield";
 import { IconShieldCheck } from "central-icons/IconShieldCheck";
 import { useEffect, useRef, useState } from "react";
 import {
+  DETAILS_SHOWN,
   decideProjectTrust,
   entryNote,
+  isBroadRule,
   itemEffect,
   itemTitle,
   needsAnswer,
   type ProjectTrustItem,
   type ProjectTrustStatus,
   useProjectTrust,
+  visible,
 } from "../../lib/code/project-trust";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
@@ -38,7 +41,7 @@ export function ProjectTrust({ folder }: { folder: string }) {
     }
   }, [pending, fingerprint]);
 
-  if (!status || status.state === "empty") return null;
+  if (!status) return null;
   const trusted = status.state === "trusted";
   const Icon = trusted ? IconShieldCheck : IconShield;
   return (
@@ -127,9 +130,13 @@ function TrustCard({
           ? t(
               "What this folder brings changed since you answered, so Sub Rosa asks again. Until you trust it, none of it runs or counts.",
             )
-          : t(
-              "This folder brings files that can run programs or instruct the assistant. Until you trust it, none of it runs or counts. The assistant can always read the code.",
-            )
+          : status.inventory.items.length === 0
+            ? t(
+                "This folder brings no file that instructs the assistant. Until you trust it, its builds, tests and scripts ask before they run. The assistant can always read the code.",
+              )
+            : t(
+                "This folder brings files that can run programs or instruct the assistant. Until you trust it, none of it runs or counts, and its builds, tests and scripts ask before they run. The assistant can always read the code.",
+              )
       }
       footer={
         <>
@@ -163,6 +170,11 @@ function TrustCard({
             {error}
           </p>
         ) : null}
+        <p className="code-trust-note">
+          {t(
+            "Trusting it also lets its builds, tests and scripts run in the sandbox without asking, and git run the repository's hooks.",
+          )}
+        </p>
         <ul className="code-trust-list">
           {status.inventory.items.map((item) => (
             <TrustItem key={`${item.kind}:${item.path}`} item={item} />
@@ -178,22 +190,50 @@ function TrustCard({
   );
 }
 
+function Detail({ detail }: { detail: string }) {
+  const broad = isBroadRule(detail);
+  return (
+    <code data-broad={broad ? "true" : undefined}>
+      {broad ? `${t("Allows everything:")} ` : null}
+      {visible(detail)}
+    </code>
+  );
+}
+
 function TrustItem({ item }: { item: ProjectTrustItem }) {
   const note = entryNote(item.entry);
+  // Every detail is shown: past a few, the rest unfolds, never cut.
+  const shown = item.details.slice(0, DETAILS_SHOWN);
+  const rest = item.details.slice(DETAILS_SHOWN);
   return (
-    <li className="code-trust-item">
+    <li className="code-trust-item" data-broad={item.broad ? "true" : undefined}>
       <span className="code-trust-item-head">
         <span className="code-trust-item-title">{itemTitle(item.kind)}</span>
-        <code className="code-trust-item-path">{item.path}</code>
+        <code className="code-trust-item-path">{visible(item.path)}</code>
       </span>
       <span className="code-trust-item-effect">{itemEffect(item.kind)}</span>
+      {item.broad ? (
+        <span className="code-trust-item-warning" role="note">
+          {t("One of these rules allows everything: read it before you trust the folder.")}
+        </span>
+      ) : null}
       {note ? <span className="code-trust-item-effect">{note}</span> : null}
-      {item.details.length ? (
+      {shown.length ? (
         <span className="code-trust-item-details">
-          {item.details.map((detail) => (
-            <code key={detail}>{detail}</code>
+          {shown.map((detail) => (
+            <Detail key={detail} detail={detail} />
           ))}
         </span>
+      ) : null}
+      {rest.length ? (
+        <details className="code-trust-item-more">
+          <summary>{t("{count} more", { count: rest.length })}</summary>
+          <span className="code-trust-item-details">
+            {rest.map((detail) => (
+              <Detail key={detail} detail={detail} />
+            ))}
+          </span>
+        </details>
       ) : null}
     </li>
   );

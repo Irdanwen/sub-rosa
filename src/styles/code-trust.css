@@ -79,3 +79,21 @@
   overflow-wrap: anywhere;
   color: var(--foreground);
 }
+
+.code-trust-item[data-broad="true"] {
+  border-color: var(--warning);
+}
+
+.code-trust-item-warning {
+  color: var(--warning);
+}
+
+.code-trust-item-details code[data-broad="true"] {
+  color: var(--warning);
+  font-weight: 500;
+}
+
+.code-trust-item-more summary {
+  color: var(--muted-foreground);
+  cursor: pointer;
+}

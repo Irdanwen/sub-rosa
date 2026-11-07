@@ -510,6 +510,7 @@ async fn drive<W: Write>(
         proxy_port: proxy.port,
         proxy_token: &proxy.token,
         offer_checks: ctx.args.approvals.offers_checks(),
+        trust_folder: ctx.args.trust_folder,
     })
     .await
     {
@@ -1648,6 +1649,7 @@ mod tests {
                 proxy_port: proxy.port,
                 proxy_token: &proxy.token,
                 offer_checks: false,
+                trust_folder: false,
             })
             .await
             .unwrap();

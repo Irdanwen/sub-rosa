@@ -37,6 +37,7 @@ type RuleCard = {
   sandboxed?: unknown;
   project_rules?: unknown;
   project_rules_read?: unknown;
+  untrusted?: unknown;
   set_aside?: unknown;
 };
 
@@ -286,6 +287,13 @@ export function ruleApprovalDescription(description: unknown): string | null {
   }
   if (typeof card.project_rules === "string") {
     sentences.push(t("This project's own rules file is not read until you trust the project."));
+  }
+  if (card.untrusted === true) {
+    sentences.push(
+      t(
+        "You have not trusted this folder yet, so its builds, tests and scripts ask before they run.",
+      ),
+    );
   }
   if (typeof card.project_rules_read === "string") {
     sentences.push(t("You trust this project, so its own rules file counts after yours."));

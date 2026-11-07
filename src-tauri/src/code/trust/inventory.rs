@@ -1,35 +1,48 @@
 //! What a folder brings that can run something or steer the agent (lot
-//! C3.2, ADR-0126 addendum "project trust"), read without running anything.
+//! C3.2, ADR-0126 addenda "project trust"), read without running anything,
+//! the way its consumers read it.
 //!
-//! Every read goes through the confined reader (`code::confined::ReadRoot`):
-//! one component at a time from the folder held open, never through a link,
-//! a regular file only, a bounded size. A link is listed with its target and
-//! never followed; a fifo is listed and never opened for reading.
+//! - **Names are asked of the disk.** A known name (`AGENTS.md`, `.claude`,
+//!   `rules.json`...) is looked up by its exact spelling, as the runtime,
+//!   git and the agents open it, and the entry the disk answers with is
+//!   found among the listed ones by its device and inode. A case-insensitive
+//!   disk then folds `Agents.MD`, `AGENTſ.md` or `.CLAUDE` exactly as it
+//!   folds them for the consumer; nothing here imitates its folding.
+//! - **Links are followed inside the folder, never out of it.** A link is
+//!   resolved component by component through the confined reader
+//!   (`code::confined::ReadRoot`), each link on the way read and followed
+//!   again, `..` taken on real folders only; the content it leads to is
+//!   hashed, since that is what a consumer reads. A link that leads out of
+//!   the folder, loops, or cannot be resolved so makes the inventory
+//!   incomplete. A folder of the agents' configuration that is itself a link
+//!   (`.cursor`, `.cursor/rules`, `.claude`...) makes it incomplete too.
+//! - **Regular files only, bounded.** A fifo is listed and never opened for
+//!   reading; a file over [`MAX_FILE`], or a bound reached, makes the
+//!   inventory incomplete.
+//! - **What the runtime reads above the folder** (`.hermes.md` up to the git
+//!   root, as Hermes looks for it) **and the repository git uses** (the
+//!   nearest `.git` up from the folder, a `gitdir:` file followed, a
+//!   worktree's common folder) are read where they are, read-only and
+//!   bounded, as git and the runtime read them.
+//! - **Nothing hidden from the person.** A name or a detail with a control
+//!   or format character (line breaks, bidirectional overrides, zero-width
+//!   characters) makes the inventory incomplete; a detail is never cut: one
+//!   too long, or too many, make it incomplete; every `allow` of the
+//!   project's rules is listed, the broadest first.
 //!
-//! What is listed:
-//!
-//! - **instructions**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and the files the
-//!   runtime injects as project context (`.hermes.md`, `.cursorrules`,
-//!   `.cursor/rules/*.mdc`);
-//! - **the project's code rules**, `.subrosa/rules.json`, whose bytes are
-//!   kept: the rules read after trust are the very bytes hashed here;
-//! - **`.claude/`, `.agents/`, `.opencode/`**: settings (hooks), commands
-//!   (with the `!`cmd`` they would run), agents, skills (one item a skill),
-//!   plugins, and anything else there;
-//! - **the project's MCP servers** (`.mcp.json`, `.cursor/mcp.json`,
-//!   `.vscode/mcp.json`, `.gemini/settings.json`, `opencode.json`);
-//! - **imports out of the folder**: an `@path` in an instruction file or a
-//!   command that leads out of the folder, named, never read;
-//! - **git**: the repository's hooks (`.git/hooks`, `.husky/`, a
-//!   `core.hooksPath` in the folder) and the settings of `.git/config` that
-//!   make git run a program (hooks path, filters, diff drivers, aliases with
-//!   `!`, includes...). Signalled only: nothing here runs git.
+//! What is listed: instruction files, the project's code rules, `.claude/`,
+//! `.agents/`, `.opencode/` (settings and hooks, commands with their
+//! `!`cmd``, agents, skills, plugins), the project's MCP servers, imports out
+//! of the folder, git's hooks and the git settings that run a program.
 //!
 //! The fingerprint hashes every item: its kind, its path, what it is on the
-//! disk and its content (a link's target, for a link). For `.git/config`, only
-//! the settings listed count, so a branch or a remote added there does not
-//! ask again.
+//! disk and what a consumer reads there (a link's target and the content it
+//! leads to). For git's configuration, only the settings listed count, so a
+//! branch or a remote recorded there asks nothing again. The bytes hashed
+//! are kept ([`Inventory::bytes`]): a consumer reads them, never the disk
+//! again.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
@@ -47,14 +60,17 @@ pub const MAX_FILES: usize = 4096;
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// How deep a configuration folder is walked.
 pub const MAX_DEPTH: usize = 6;
-/// The longest detail shown for one item.
-const MAX_DETAIL: usize = 240;
-/// The most details kept for one item.
-const MAX_DETAILS: usize = 24;
-const VERSION: &str = "subrosa-project-trust-v1";
+/// The longest detail: a longer one is not cut, it leaves the inventory
+/// incomplete.
+pub const MAX_DETAIL: usize = 1000;
+/// The most details of one item (but the project's rules, all shown).
+pub const MAX_DETAILS: usize = 64;
+/// The most links followed to resolve one.
+const MAX_HOPS: usize = 40;
+const VERSION: &str = "subrosa-project-trust-v2";
 
 /// The instruction files the runtime (or another agent) reads at the top of
-/// the folder, by their exact name.
+/// the folder.
 pub const INSTRUCTION_FILES: &[&str] = &[
     "AGENTS.md",
     "agents.md",
@@ -65,6 +81,38 @@ pub const INSTRUCTION_FILES: &[&str] = &[
     ".hermes.md",
     "HERMES.md",
     ".cursorrules",
+];
+
+/// The instruction files the runtime looks for above the folder, up to the
+/// git root (Hermes' `_find_hermes_md`).
+pub const PARENT_INSTRUCTION_FILES: &[&str] = &[".hermes.md", "HERMES.md"];
+
+/// The folders and files at the top that agents read, beside the
+/// instruction files.
+const TOP_NAMES: &[&str] = &[
+    ".subrosa",
+    ".claude",
+    ".agents",
+    ".opencode",
+    ".cursor",
+    ".vscode",
+    ".gemini",
+    ".mcp.json",
+    "opencode.json",
+    "opencode.jsonc",
+    ".husky",
+];
+
+/// The sections of `.claude/`, `.agents/`, `.opencode/`.
+const SECTIONS: &[&str] = &[
+    "commands", "command", "agents", "agent", "plugins", "plugin", "hooks", "skills",
+];
+/// The settings files directly in `.claude/`, `.agents/`, `.opencode/`.
+const SETTINGS: &[&str] = &[
+    "settings.json",
+    "settings.local.json",
+    "opencode.json",
+    "opencode.jsonc",
 ];
 
 /// What an item is.
@@ -116,15 +164,17 @@ pub enum Entry {
     File,
     /// A folder whose files were read and hashed (a skill).
     Folder,
-    /// A link: its target is named and hashed, never followed.
+    /// A link, followed inside the folder: its target and what it leads to
+    /// are hashed.
     Link,
     /// Larger than Sub Rosa reads: the inventory is incomplete.
     TooLarge,
     /// A fifo, a device: never opened for reading.
     NotAFile,
-    /// Could not be read: the inventory is incomplete.
+    /// Could not be read, or a link that leads out: the inventory is
+    /// incomplete.
     Unreadable,
-    /// Not a file of the folder (an import's target, settings of git).
+    /// Not a file read here (an import's target).
     Named,
 }
 
@@ -146,15 +196,34 @@ impl Entry {
 #[derive(Clone, Debug, Serialize)]
 pub struct Item {
     pub kind: Kind,
-    /// Relative to the folder, `/`-separated; for an import, its target as
-    /// written.
+    /// Relative to the folder, `/`-separated (`../` above it, absolute out
+    /// of its parents); for an import, its target as written.
     pub path: String,
     pub entry: Entry,
-    /// What it would do, read from it: a hook's command, an MCP server's
-    /// program, a command's `!`cmd``, a git setting, a link's target.
+    /// What it would do, read from it, never cut: a hook's command, an MCP
+    /// server's program, a command's `!`cmd``, a git setting, a link's
+    /// target, each `allow` of the project's rules (the broadest first).
     pub details: Vec<String>,
+    /// The project's rules allow everything somewhere (`*`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub broad: bool,
     #[serde(skip)]
     pub(super) digest: String,
+    /// The known name this entry answered to (an instruction file).
+    #[serde(skip)]
+    pub(super) known: Option<&'static str>,
+}
+
+/// What git will do in the folder, as far as its configuration says.
+#[derive(Clone, Debug, Default)]
+pub struct GitFacts {
+    /// A repository was found (the folder's or a parent's).
+    pub found: bool,
+    /// Every setting that runs a program, from every configuration file of
+    /// the repository read here (`section.key`, lowercase, and its value).
+    pub settings: Vec<(String, String)>,
+    /// `extensions.objectformat` (`sha256`), when set.
+    pub object_format: Option<String>,
 }
 
 /// Everything a folder brings, and its fingerprint.
@@ -168,6 +237,11 @@ pub struct Inventory {
     /// The project's rules file, as read and hashed (a regular file only).
     #[serde(skip)]
     pub(super) rules: Option<Vec<u8>>,
+    /// Every file read and hashed, by its path: what a consumer reads.
+    #[serde(skip)]
+    pub(super) files: BTreeMap<String, Vec<u8>>,
+    #[serde(skip)]
+    pub git: GitFacts,
 }
 
 impl Inventory {
@@ -178,10 +252,18 @@ impl Inventory {
         self.rules.as_deref()
     }
 
+    /// The bytes hashed for the file at `path` (an item's path, or a file
+    /// of a skill or a followed link): what a consumer of a trusted folder
+    /// reads, never the disk again.
+    #[must_use]
+    pub fn bytes(&self, path: &str) -> Option<&[u8]> {
+        self.files.get(path).map(Vec::as_slice)
+    }
+
     /// The instruction files listed, said with fixed words only: a name
-    /// read from the disk never reaches the agent's prompt. A file at the
-    /// top is named by the known name it matches (`Agents.MD` is
-    /// `AGENTS.md`); the rules folders' files are counted.
+    /// read from the disk never reaches the agent's prompt. A file is named
+    /// by the known name the disk answered to (`Agents.MD` is `AGENTS.md`);
+    /// the rules folders' files are counted.
     #[must_use]
     pub fn instruction_labels(&self) -> Vec<String> {
         let mut labels: Vec<String> = Vec::new();
@@ -191,16 +273,18 @@ impl Inventory {
             .iter()
             .filter(|item| item.kind == Kind::Instructions)
         {
-            if item.path.contains('/') {
-                in_folders += 1;
-                continue;
-            }
-            let known = INSTRUCTION_FILES
-                .iter()
-                .find(|known| is(&item.path, known))
-                .map_or("an instruction file", |known| known);
-            if !labels.iter().any(|label| label == known) {
-                labels.push(known.to_string());
+            match item.known {
+                Some(known) => {
+                    let label = if item.path.starts_with("../") {
+                        format!("{known} in a parent folder")
+                    } else {
+                        known.to_string()
+                    };
+                    if !labels.contains(&label) {
+                        labels.push(label);
+                    }
+                }
+                None => in_folders += 1,
             }
         }
         match in_folders {
@@ -212,22 +296,6 @@ impl Inventory {
     }
 }
 
-/// A name as a case-insensitive file system compares it: Unicode
-/// normalized (NFC and NFD give the same) and lowercased, so `Agents.MD`,
-/// `.CLAUDE` and a decomposed accent are the names agents and git read on
-/// APFS. Used on every platform.
-#[must_use]
-pub fn fold(name: &str) -> String {
-    use unicode_normalization::UnicodeNormalization as _;
-    let lower = name.nfd().collect::<String>().to_lowercase();
-    lower.nfc().collect()
-}
-
-/// Whether `name` is `known` as such a file system compares names.
-fn is(name: &str, known: &str) -> bool {
-    fold(name) == fold(known)
-}
-
 fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -235,14 +303,49 @@ fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn short(text: &str) -> String {
-    let text = text.trim();
-    if text.chars().count() <= MAX_DETAIL {
-        return text.to_string();
+/// A detail as read, trimmed, never cut.
+fn detail(text: &str) -> String {
+    text.trim().to_string()
+}
+
+/// A character that shows nothing or changes how the rest shows: a control
+/// character (Cc) or a format one (Cf: bidirectional overrides and
+/// isolates, zero-width characters, the byte order mark...).
+#[must_use]
+pub fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08E2}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{110CD}'
+                | '\u{13430}'..='\u{1343F}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
     }
-    let mut cut: String = text.chars().take(MAX_DETAIL).collect();
-    cut.push_str("...");
-    cut
 }
 
 /// What one read found.
@@ -250,19 +353,23 @@ enum Got {
     Missing,
     Folder,
     Bytes(Vec<u8>),
-    Link(Vec<u8>),
+    /// A link: its target as written, and what it leads to inside the
+    /// folder (`None`: out of it, or not resolved).
+    Link(Vec<u8>, Option<Box<Got>>),
     TooLarge,
     NotAFile,
     Unreadable,
+    /// A folder's files, hashed together.
+    Tree(String, usize),
 }
 
 impl Got {
     fn entry(&self) -> Entry {
         match self {
             Self::Missing | Self::Unreadable => Entry::Unreadable,
-            Self::Folder => Entry::Folder,
+            Self::Folder | Self::Tree(..) => Entry::Folder,
             Self::Bytes(_) => Entry::File,
-            Self::Link(_) => Entry::Link,
+            Self::Link(..) => Entry::Link,
             Self::TooLarge => Entry::TooLarge,
             Self::NotAFile => Entry::NotAFile,
         }
@@ -271,21 +378,42 @@ impl Got {
     fn digest(&self) -> String {
         match self {
             Self::Bytes(bytes) => sha(&[b"file\0".as_slice(), bytes].concat()),
-            Self::Link(target) => sha(&[b"link\0".as_slice(), target].concat()),
+            Self::Link(target, led) => {
+                let inner = led
+                    .as_ref()
+                    .map_or_else(|| "out".to_string(), |got| got.digest());
+                sha(&[b"link\0".as_slice(), target, b"\0", inner.as_bytes()].concat())
+            }
+            Self::Tree(lines, _) => sha(&[b"tree\0".as_slice(), lines.as_bytes()].concat()),
             other => sha(other.entry().as_str().as_bytes()),
         }
     }
 
+    /// The text a consumer reads (through a link too).
     fn text(&self) -> Option<String> {
         match self {
             Self::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            Self::Link(_, Some(led)) => led.text(),
             _ => None,
+        }
+    }
+
+    /// Whether what a consumer reads here is known in full.
+    fn complete(&self) -> Result<(), &'static str> {
+        match self {
+            Self::TooLarge => Err("file_too_large"),
+            Self::Unreadable | Self::Missing => Err("unreadable"),
+            Self::Link(_, None) => Err("link_out_of_the_folder"),
+            Self::Link(_, Some(led)) => led.complete(),
+            _ => Ok(()),
         }
     }
 
     fn link_detail(&self) -> Vec<String> {
         match self {
-            Self::Link(target) => vec![short(&format!("-> {}", String::from_utf8_lossy(target)))],
+            Self::Link(target, _) => {
+                vec![detail(&format!("-> {}", String::from_utf8_lossy(target)))]
+            }
             _ => Vec::new(),
         }
     }
@@ -300,7 +428,8 @@ struct Reader {
     bytes: u64,
     incomplete: Option<&'static str>,
     rules: Option<Vec<u8>>,
-    rules_exact: bool,
+    read: BTreeMap<String, Vec<u8>>,
+    git: GitFacts,
 }
 
 impl Reader {
@@ -308,57 +437,184 @@ impl Reader {
         self.incomplete.get_or_insert(why);
     }
 
+    fn count(&mut self, bytes: usize) -> bool {
+        self.files += 1;
+        self.bytes += bytes as u64;
+        if self.files > MAX_FILES {
+            self.cut("too_many_files");
+            return false;
+        }
+        if self.bytes > MAX_BYTES {
+            self.cut("too_many_bytes");
+        }
+        true
+    }
+
+    /// The entry at `rel`, never through a link on the way; a link there is
+    /// followed inside the folder.
     fn get(&mut self, rel: &str) -> Got {
+        self.get_hops(rel, 0)
+    }
+
+    fn get_hops(&mut self, rel: &str, depth: usize) -> Got {
         match self.disk.kind(rel) {
             Ok(Disk::Missing) => Got::Missing,
             Ok(Disk::Folder) => Got::Folder,
-            Ok(Disk::Link) => match self.disk.read_link(rel) {
-                Ok(Some(target)) => Got::Link(target),
-                _ => Got::Unreadable,
-            },
-            Ok(Disk::Other) => Got::NotAFile,
-            Ok(Disk::File) => {
-                self.files += 1;
-                if self.files > MAX_FILES {
-                    self.cut("too_many_files");
+            Ok(Disk::Link) => {
+                let Ok(Some(target)) = self.disk.read_link(rel) else {
                     return Got::Unreadable;
-                }
-                match self.disk.read_file(rel, MAX_FILE) {
-                    Ok(Read::Bytes(bytes)) => {
-                        self.bytes += bytes.len() as u64;
-                        if self.bytes > MAX_BYTES {
-                            self.cut("too_many_bytes");
-                        }
-                        Got::Bytes(bytes)
+                };
+                let resolved = self.resolve_link(rel);
+                let led = match &resolved {
+                    Some(to) if depth < MAX_DEPTH => {
+                        let got = match self.disk.kind(to) {
+                            Ok(Disk::Folder) => self.tree(to, depth + 1),
+                            _ => self.get_hops(to, depth + 1),
+                        };
+                        Some(Box::new(got))
                     }
-                    Ok(Read::TooLarge) => Got::TooLarge,
-                    Ok(Read::NotAFile) => Got::NotAFile,
-                    Ok(Read::Missing) => Got::Missing,
-                    Err(_) => Got::Unreadable,
-                }
+                    _ => None,
+                };
+                Got::Link(target, led)
             }
+            Ok(Disk::Other) => Got::NotAFile,
+            Ok(Disk::File) => match self.disk.read_file(rel, MAX_FILE) {
+                Ok(Read::Bytes(bytes)) => {
+                    if !self.count(bytes.len()) {
+                        return Got::Unreadable;
+                    }
+                    self.read.insert(rel.to_string(), bytes.clone());
+                    Got::Bytes(bytes)
+                }
+                Ok(Read::TooLarge) => Got::TooLarge,
+                Ok(Read::NotAFile) => Got::NotAFile,
+                Ok(Read::Missing) => Got::Missing,
+                Err(_) => Got::Unreadable,
+            },
             Err(_) => Got::Unreadable,
         }
     }
 
-    fn push(&mut self, kind: Kind, path: String, got: &Got, mut details: Vec<String>) {
-        match got {
-            Got::TooLarge => self.cut("file_too_large"),
-            Got::Unreadable | Got::Missing => self.cut("unreadable"),
-            _ => {}
+    /// Where the link at `rel` leads inside the folder, relative to it: each
+    /// component taken on the disk, a link on the way read and followed
+    /// again, `..` only from a real folder. `None` out of the folder, on a
+    /// loop, or for the folder itself.
+    fn resolve_link(&self, rel: &str) -> Option<String> {
+        let mut stack: Vec<String> = rel.split('/').map(str::to_string).collect();
+        let first = stack.pop()?;
+        let mut pending: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        pending.push_back(first);
+        let mut hops = 0usize;
+        while let Some(part) = pending.pop_front() {
+            match part.as_str() {
+                "" | "." => continue,
+                ".." => {
+                    stack.pop()?;
+                    continue;
+                }
+                _ => {}
+            }
+            let path = stack
+                .iter()
+                .chain(std::iter::once(&part))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("/");
+            match self.disk.kind(&path).ok()? {
+                Disk::Folder => stack.push(part),
+                Disk::Link => {
+                    hops += 1;
+                    if hops > MAX_HOPS {
+                        return None;
+                    }
+                    let target = self.disk.read_link(&path).ok()??;
+                    let target = String::from_utf8(target).ok()?;
+                    let parts: Vec<String> = if let Some(absolute) = target.strip_prefix('/') {
+                        let rest = Path::new("/")
+                            .join(absolute)
+                            .strip_prefix(&self.root)
+                            .ok()?
+                            .to_string_lossy()
+                            .into_owned();
+                        stack.clear();
+                        rest.split('/').map(str::to_string).collect()
+                    } else {
+                        target.split('/').map(str::to_string).collect()
+                    };
+                    for part in parts.into_iter().rev() {
+                        pending.push_front(part);
+                    }
+                }
+                Disk::File | Disk::Other if pending.iter().all(|p| p.is_empty() || p == ".") => {
+                    stack.push(part);
+                }
+                _ => return None,
+            }
+        }
+        if stack.is_empty() {
+            return None;
+        }
+        Some(stack.join("/"))
+    }
+
+    /// A folder's files, hashed together (links inside followed as above).
+    fn tree(&mut self, rel: &str, depth: usize) -> Got {
+        let mut files = Vec::new();
+        self.files_under(rel, depth, &mut files);
+        let mut lines = String::new();
+        let mut first_gap: Option<&'static str> = None;
+        for (path, got) in &files {
+            lines.push_str(&format!(
+                "{path}\0{}\0{}\n",
+                got.entry().as_str(),
+                got.digest()
+            ));
+            if let Err(why) = got.complete() {
+                first_gap.get_or_insert(why);
+            }
+        }
+        if let Some(why) = first_gap {
+            self.cut(why);
+        }
+        Got::Tree(lines, files.len())
+    }
+
+    fn push(&mut self, kind: Kind, path: String, got: &Got, details: Vec<String>) {
+        self.push_known(kind, path, got, details, None);
+    }
+
+    fn push_known(
+        &mut self,
+        kind: Kind,
+        path: String,
+        got: &Got,
+        mut details: Vec<String>,
+        known: Option<&'static str>,
+    ) {
+        if let Err(why) = got.complete() {
+            self.cut(why);
         }
         if self.items.len() >= MAX_ITEMS {
             self.cut("too_many_items");
             return;
         }
         details.extend(got.link_detail());
-        details.truncate(MAX_DETAILS);
+        if let Got::Tree(_, count) = got {
+            details.push(format!("{count} files"));
+        }
+        if let Got::Link(_, Some(led)) = got {
+            if let Got::Tree(_, count) = led.as_ref() {
+                details.push(format!("{count} files"));
+            }
+        }
         self.items.push(Item {
             kind,
             path,
             entry: got.entry(),
             details,
+            broad: false,
             digest: got.digest(),
+            known,
         });
     }
 
@@ -378,15 +634,15 @@ impl Reader {
         };
         match listed {
             Ok(mut entries) => {
-                // A name with a control character (a line break, an escape)
-                // is no name an agent's file has; it is how text gets
-                // smuggled into what is shown. Such a folder is incomplete.
+                // A name with a hidden character (a line break, a
+                // bidirectional override) is no name an agent's file has; it
+                // is how text gets smuggled into what is shown.
                 if !rel.is_empty()
                     && entries
                         .iter()
-                        .any(|(name, _)| name.chars().any(char::is_control))
+                        .any(|(name, _)| name.chars().any(hidden_char))
                 {
-                    self.cut("control_character");
+                    self.cut("hidden_character");
                 }
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
                 entries
@@ -398,19 +654,50 @@ impl Reader {
         }
     }
 
+    /// The entries of `entries` (in the folder `dir`) the disk answers with
+    /// when asked for each of `names` by its exact spelling: matched by
+    /// device and inode, so the disk's own folding decides, with the known
+    /// name each answered to (the first).
+    fn known(
+        &self,
+        dir: &str,
+        entries: &[(String, Disk)],
+        names: &[&'static str],
+    ) -> Vec<(String, Disk, &'static str)> {
+        let ids: Vec<Option<(u64, u64)>> = entries
+            .iter()
+            .map(|(name, _)| self.disk.identity(&join(dir, name)))
+            .collect();
+        let mut out: Vec<(String, Disk, &'static str)> = Vec::new();
+        for name in names {
+            let asked = self.disk.identity(&join(dir, name));
+            for (index, (entry, kind)) in entries.iter().enumerate() {
+                let same = match (asked, ids[index]) {
+                    (Some(asked), Some(id)) => asked == id,
+                    // Where the platform gives no identity: the exact name.
+                    _ => entry == name,
+                };
+                if same && !out.iter().any(|(seen, _, _)| seen == entry) {
+                    out.push((entry.clone(), *kind, name));
+                }
+            }
+        }
+        out
+    }
+
     /// Every file under the folder `rel`, depth first, sorted: (path, what
-    /// was read). A link to a folder is a file here: never gone into.
+    /// was read). A link is followed inside the folder.
     fn files_under(&mut self, rel: &str, depth: usize, out: &mut Vec<(String, Got)>) {
         if depth > MAX_DEPTH {
             self.cut("too_deep");
             return;
         }
         for (name, kind) in self.entries(rel) {
-            let path = format!("{rel}/{name}");
+            let path = join(rel, &name);
             if kind == Disk::Folder {
                 self.files_under(&path, depth + 1, out);
             } else {
-                let got = self.get(&path);
+                let got = self.get_hops(&path, depth);
                 out.push((path, got));
             }
             if self.files > MAX_FILES {
@@ -420,21 +707,32 @@ impl Reader {
     }
 
     fn read_all(&mut self) {
-        // Names compared as APFS compares them (`fold`), on every platform:
-        // each variant on the disk is listed under its kind, by its own name.
-        for (name, kind) in self.entries("") {
-            match fold(&name).as_str() {
-                folded if INSTRUCTION_FILES.iter().any(|known| fold(known) == folded) => {
-                    let got = self.get(&name);
-                    let text = got.text();
-                    self.push(Kind::Instructions, name.clone(), &got, Vec::new());
-                    if let Some(text) = text {
-                        self.imports(&name, &text);
-                    }
+        let top = self.entries("");
+        let names: Vec<&'static str> = INSTRUCTION_FILES
+            .iter()
+            .chain(TOP_NAMES.iter())
+            .copied()
+            .collect();
+        for (name, kind, known) in self.known("", &top, &names) {
+            if INSTRUCTION_FILES.contains(&known) {
+                let got = self.get(&name);
+                let text = got.text();
+                self.push_known(
+                    Kind::Instructions,
+                    name.clone(),
+                    &got,
+                    Vec::new(),
+                    Some(known),
+                );
+                if let Some(text) = text {
+                    self.imports(&name, &text);
                 }
+                continue;
+            }
+            match known {
                 ".subrosa" => self.subrosa(&name, kind),
                 ".claude" | ".agents" | ".opencode" => self.agent_folder(&name, kind),
-                ".cursor" => self.tool_folder(&name, kind, &["mcp.json"]),
+                ".cursor" => self.tool_folder(&name, kind, &["mcp.json", "rules"]),
                 ".vscode" => self.tool_folder(&name, kind, &["mcp.json"]),
                 ".gemini" => self.tool_folder(&name, kind, &["settings.json"]),
                 ".mcp.json" | "opencode.json" | "opencode.jsonc" => {
@@ -442,164 +740,145 @@ impl Reader {
                     self.settings_file(&name, &got);
                 }
                 ".husky" => self.hook_folder(&name, kind),
-                ".git" => self.git(&name, kind),
                 _ => {}
             }
         }
+        self.git_and_parents();
+    }
+
+    /// A folder of the agents' configuration that is a link: listed, and
+    /// the inventory incomplete (its content is read by the consumer from
+    /// wherever it points).
+    fn linked_folder(&mut self, kind: Kind, name: &str) -> bool {
+        if matches!(self.disk.kind(name), Ok(Disk::Folder)) {
+            return false;
+        }
+        let got = self.get(name);
+        self.push(kind, name.to_string(), &got, Vec::new());
+        self.cut("linked_configuration_folder");
+        true
     }
 
     fn subrosa(&mut self, name: &str, kind: Disk) {
         if kind != Disk::Folder {
             let got = self.get(name);
             self.push(Kind::Rules, name.to_string(), &got, Vec::new());
+            self.cut("linked_configuration_folder");
             return;
         }
-        for (file, _) in self.entries(name) {
-            if !is(&file, "rules.json") {
-                continue;
-            }
-            let path = format!("{name}/{file}");
+        let entries = self.entries(name);
+        for (file, _, _) in self.known(name, &entries, &["rules.json"]) {
+            let path = join(name, &file);
             let got = self.get(&path);
-            let details = got
+            let (details, broad) = got
                 .text()
                 .map(|text| rules_summary(&text))
                 .unwrap_or_default();
             if let Got::Bytes(bytes) = &got {
-                // The rules read are those of the exact name when it is
-                // there, else of the one variant a case-insensitive disk has.
-                let exact = path == crate::code::rules::PROJECT_FILE;
-                if exact || !self.rules_exact && self.rules.is_none() {
-                    self.rules = Some(bytes.clone());
-                    self.rules_exact = exact;
-                }
+                // The rules read are a regular file's, never a link's.
+                self.rules = Some(bytes.clone());
             }
             self.push(Kind::Rules, path, &got, details);
+            if let Some(item) = self.items.last_mut() {
+                item.broad = broad;
+            }
         }
     }
 
     /// `.claude/`, `.agents/`, `.opencode/`: one item a file, one a skill.
     fn agent_folder(&mut self, name: &str, kind: Disk) {
         if kind != Disk::Folder {
-            let got = self.get(name);
-            self.push(Kind::Other, name.to_string(), &got, Vec::new());
+            self.linked_folder(Kind::Other, name);
             return;
         }
-        let mut files = Vec::new();
-        self.files_under(name, 1, &mut files);
-        let mut skills: std::collections::BTreeMap<String, Vec<(String, Got)>> =
-            std::collections::BTreeMap::new();
-        for (path, got) in files {
-            let parts: Vec<&str> = path.split('/').collect();
-            if parts.len() >= 3 && is(parts[1], "skills") {
-                let skill = parts[..3].join("/");
-                skills.entry(skill).or_default().push((path, got));
-                continue;
-            }
-            self.agent_file(&parts, &path, &got);
-        }
-        for (skill, files) in skills {
-            self.skill(skill, files);
-        }
-    }
-
-    fn agent_file(&mut self, parts: &[&str], path: &str, got: &Got) {
-        let section = fold(parts.get(1).copied().unwrap_or_default());
-        let leaf = fold(parts.last().copied().unwrap_or_default());
-        let nested = parts.len() > 2;
-        if parts.len() == 2 && leaf.starts_with("settings") && leaf.ends_with(".json") {
-            self.settings_file(path, got);
-            return;
-        }
-        if parts.len() == 2 && (leaf == "opencode.json" || leaf == "opencode.jsonc") {
-            self.settings_file(path, got);
-            return;
-        }
-        let kind = match section.as_str() {
-            "commands" | "command" if nested => Kind::Command,
-            "agents" | "agent" if nested => Kind::Agent,
-            "plugins" | "plugin" if nested => Kind::Plugin,
-            "hooks" if nested => Kind::Hooks,
-            _ => Kind::Other,
-        };
-        let text = got.text();
-        let details = match (&text, kind) {
-            (Some(text), Kind::Command) => bang_commands(text),
-            _ => Vec::new(),
-        };
-        self.push(kind, path.to_string(), got, details);
-        if let (Some(text), Kind::Command | Kind::Agent) = (text, kind) {
-            self.imports(path, &text);
-        }
-    }
-
-    /// A skill: one item for its whole folder, hashed file by file.
-    fn skill(&mut self, skill: String, files: Vec<(String, Got)>) {
-        if let [(path, got)] = files.as_slice() {
-            if *path == skill {
-                // A file or a link where the skill's folder would be.
-                self.push(Kind::Skill, skill, got, Vec::new());
-                return;
-            }
-        }
-        let mut lines = String::new();
-        let mut worst: Option<Got> = None;
-        for (path, got) in &files {
-            lines.push_str(&format!(
-                "{path}\0{}\0{}\n",
-                got.entry().as_str(),
-                got.digest()
-            ));
-            match got {
-                Got::TooLarge => worst = Some(Got::TooLarge),
-                Got::Unreadable | Got::Missing if worst.is_none() => {
-                    worst = Some(Got::Unreadable);
-                }
-                _ => {}
-            }
-        }
-        match worst {
-            Some(got) => self.push(Kind::Skill, skill, &got, Vec::new()),
-            None => {
-                if self.items.len() >= MAX_ITEMS {
-                    self.cut("too_many_items");
-                    return;
-                }
-                self.items.push(Item {
-                    kind: Kind::Skill,
-                    path: skill,
-                    entry: Entry::Folder,
-                    details: vec![format!("{} files", files.len())],
-                    digest: sha(lines.as_bytes()),
-                });
-            }
-        }
-    }
-
-    /// `.cursor/`, `.vscode/`, `.gemini/`: the files agents read there.
-    fn tool_folder(&mut self, name: &str, kind: Disk, files: &[&str]) {
-        if kind != Disk::Folder {
-            return;
-        }
-        for (entry, entry_kind) in self.entries(name) {
-            let path = format!("{name}/{entry}");
-            if files.iter().any(|file| is(&entry, file)) {
+        let entries = self.entries(name);
+        let sections = self.known(name, &entries, SECTIONS);
+        let settings = self.known(name, &entries, SETTINGS);
+        for (entry, entry_kind) in entries {
+            let path = join(name, &entry);
+            if let Some((_, _, _)) = settings.iter().find(|(seen, _, _)| *seen == entry) {
                 let got = self.get(&path);
                 self.settings_file(&path, &got);
                 continue;
             }
-            if !is(name, ".cursor") || !is(&entry, "rules") || entry_kind != Disk::Folder {
+            let section = sections
+                .iter()
+                .find(|(seen, _, _)| *seen == entry)
+                .map(|(_, _, known)| *known);
+            let kind = match section {
+                Some("commands" | "command") => Kind::Command,
+                Some("agents" | "agent") => Kind::Agent,
+                Some("plugins" | "plugin") => Kind::Plugin,
+                Some("hooks") => Kind::Hooks,
+                Some("skills") => Kind::Skill,
+                _ => Kind::Other,
+            };
+            if section.is_some() && entry_kind != Disk::Folder {
+                self.linked_folder(kind, &path);
+                continue;
+            }
+            if kind == Kind::Skill {
+                for (skill, _) in self.entries(&path) {
+                    let skill_path = join(&path, &skill);
+                    let got = match self.disk.kind(&skill_path) {
+                        Ok(Disk::Folder) => self.tree(&skill_path, 2),
+                        _ => self.get(&skill_path),
+                    };
+                    self.push(Kind::Skill, skill_path, &got, Vec::new());
+                }
+                continue;
+            }
+            let mut files = Vec::new();
+            if entry_kind == Disk::Folder {
+                self.files_under(&path, 2, &mut files);
+            } else {
+                let got = self.get(&path);
+                files.push((path.clone(), got));
+            }
+            for (file, got) in files {
+                let text = got.text();
+                let details = match (&text, kind) {
+                    (Some(text), Kind::Command) => bang_commands(text),
+                    _ => Vec::new(),
+                };
+                self.push(kind, file.clone(), &got, details);
+                if let (Some(text), Kind::Command | Kind::Agent) = (text, kind) {
+                    self.imports(&file, &text);
+                }
+            }
+        }
+    }
+
+    /// `.cursor/`, `.vscode/`, `.gemini/`: the files agents read there, and
+    /// `.cursor/rules/*.mdc`, as the runtime globs them.
+    fn tool_folder(&mut self, name: &str, kind: Disk, files: &[&'static str]) {
+        if kind != Disk::Folder {
+            self.linked_folder(Kind::Settings, name);
+            return;
+        }
+        let entries = self.entries(name);
+        for (entry, entry_kind, known) in self.known(name, &entries, files) {
+            let path = join(name, &entry);
+            if known != "rules" {
+                let got = self.get(&path);
+                self.settings_file(&path, &got);
+                continue;
+            }
+            if entry_kind != Disk::Folder {
+                self.linked_folder(Kind::Instructions, &path);
                 continue;
             }
             for (rule, kind) in self.entries(&path) {
-                if kind == Disk::Folder || !fold(&rule).ends_with(".mdc") {
+                // The runtime's glob, `*.mdc`, is case-sensitive.
+                if kind == Disk::Folder || !rule.ends_with(".mdc") {
                     continue;
                 }
-                let path = format!("{path}/{rule}");
-                let got = self.get(&path);
+                let file = join(&path, &rule);
+                let got = self.get(&file);
                 let text = got.text();
-                self.push(Kind::Instructions, path.clone(), &got, Vec::new());
+                self.push(Kind::Instructions, file.clone(), &got, Vec::new());
                 if let Some(text) = text {
-                    self.imports(&path, &text);
+                    self.imports(&file, &text);
                 }
             }
         }
@@ -640,8 +919,7 @@ impl Reader {
     /// `.husky/` or a hooks path in the folder: one item a file.
     fn hook_folder(&mut self, name: &str, kind: Disk) {
         if kind != Disk::Folder {
-            let got = self.get(name);
-            self.push(Kind::GitHook, name.to_string(), &got, Vec::new());
+            self.linked_folder(Kind::GitHook, name);
             return;
         }
         let mut files = Vec::new();
@@ -654,83 +932,209 @@ impl Reader {
         }
     }
 
-    fn git(&mut self, name: &str, kind: Disk) {
-        match kind {
-            Disk::Folder => {}
-            Disk::File => {
-                let got = self.get(name);
-                let details = got
+    /// `path` (a file above or beside the folder), as the item names it:
+    /// relative to the folder, with `../` for a parent, or absolute.
+    fn shown(&self, path: &Path) -> String {
+        if let Ok(rel) = path.strip_prefix(&self.root) {
+            return rel.to_string_lossy().into_owned();
+        }
+        for (level, ancestor) in self.root.ancestors().enumerate().skip(1) {
+            if let Ok(rel) = path.strip_prefix(ancestor) {
+                return format!("{}{}", "../".repeat(level), rel.to_string_lossy());
+            }
+        }
+        path.to_string_lossy().into_owned()
+    }
+
+    /// A file out of the folder (a parent's `.hermes.md`, git's
+    /// configuration), read as git and the runtime read it: links
+    /// followed, a regular file only, bounded, never waiting on a fifo.
+    fn read_outside(&mut self, path: &Path) -> Got {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return if std::fs::symlink_metadata(path).is_ok() {
+                Got::Unreadable
+            } else {
+                Got::Missing
+            };
+        };
+        if !meta.is_file() {
+            return if meta.is_dir() {
+                Got::Folder
+            } else {
+                Got::NotAFile
+            };
+        }
+        if meta.len() > MAX_FILE {
+            return Got::TooLarge;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let read = options.open(path).and_then(|file| {
+            use std::io::Read as _;
+            let mut bytes = Vec::new();
+            file.take(MAX_FILE + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        });
+        match read {
+            Ok(bytes) if bytes.len() as u64 <= MAX_FILE => {
+                if !self.count(bytes.len()) {
+                    return Got::Unreadable;
+                }
+                self.read.insert(self.shown(path), bytes.clone());
+                Got::Bytes(bytes)
+            }
+            Ok(_) => Got::TooLarge,
+            Err(_) => Got::Unreadable,
+        }
+    }
+
+    /// The repository git uses in the folder (the nearest `.git` up from
+    /// it, as git and the runtime find it) and the runtime's `.hermes.md`
+    /// above the folder, up to that repository's root.
+    fn git_and_parents(&mut self) {
+        let root = self.root.clone();
+        let Some(top) = root
+            .ancestors()
+            .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+            .map(Path::to_path_buf)
+        else {
+            return;
+        };
+        self.git.found = true;
+        // `.hermes.md` above the folder (the folder's own was read above).
+        for dir in root.ancestors().skip(1) {
+            if !dir.starts_with(&top) {
+                break;
+            }
+            for known in PARENT_INSTRUCTION_FILES {
+                let path = dir.join(known);
+                if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                    let got = self.read_outside(&path);
+                    let shown = self.shown(&path);
+                    self.push_known(Kind::Instructions, shown, &got, Vec::new(), Some(known));
+                }
+            }
+        }
+        let dot_git = top.join(".git");
+        let git_dir = match std::fs::metadata(&dot_git) {
+            Ok(meta) if meta.is_dir() => dot_git.clone(),
+            Ok(meta) if meta.is_file() => {
+                let got = self.read_outside(&dot_git);
+                let line = got
                     .text()
-                    .map(|text| vec![short(text.lines().next().unwrap_or_default())])
+                    .and_then(|text| {
+                        text.lines()
+                            .next()
+                            .and_then(|line| line.strip_prefix("gitdir:"))
+                            .map(|dir| dir.trim().to_string())
+                    })
                     .unwrap_or_default();
-                self.push(Kind::GitElsewhere, name.to_string(), &got, details);
-                return;
+                let shown = self.shown(&dot_git);
+                self.push(Kind::GitElsewhere, shown, &got, vec![detail(&line)]);
+                if line.is_empty() {
+                    self.cut("unreadable");
+                    return;
+                }
+                top.join(line)
             }
             _ => {
-                let got = self.get(name);
-                self.push(Kind::GitElsewhere, name.to_string(), &got, Vec::new());
+                let got = Got::Unreadable;
+                let shown = self.shown(&dot_git);
+                self.push(Kind::GitElsewhere, shown, &got, Vec::new());
                 return;
             }
-        }
-        let entries = self.entries(name);
-        let config_name = entries
-            .iter()
-            .find(|(entry, _)| is(entry, "config"))
-            .map(|(entry, _)| format!("{name}/{entry}"));
-        let hooks_name = entries
-            .iter()
-            .find(|(entry, kind)| is(entry, "hooks") && *kind == Disk::Folder)
-            .map(|(entry, _)| format!("{name}/{entry}"));
-        let config_path = config_name.unwrap_or_else(|| format!("{name}/config"));
-        let config = self.get(&config_path);
-        let mut hooks_path = None;
-        match &config {
-            Got::Missing => {}
-            Got::Bytes(bytes) => {
-                let settings = running_git_settings(&String::from_utf8_lossy(bytes));
-                hooks_path = settings
+        };
+        // A worktree's configuration and hooks are its common folder's.
+        let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+            Ok(text) => git_dir.join(text.trim()),
+            Err(_) => git_dir.clone(),
+        };
+        let mut hooks_path: Option<String> = None;
+        for config in [common.join("config"), git_dir.join("config.worktree")] {
+            let got = self.read_outside(&config);
+            if matches!(got, Got::Missing) {
+                continue;
+            }
+            let shown = self.shown(&config);
+            let Some(text) = got.text() else {
+                self.push(Kind::GitConfig, shown, &got, Vec::new());
+                continue;
+            };
+            if let Some(format) = object_format(&text) {
+                self.git.object_format = Some(format);
+            }
+            let settings = running_git_settings(&text);
+            if settings
+                .iter()
+                .any(|(key, _)| key.ends_with(".path") && key.starts_with("include"))
+            {
+                // What an included file sets cannot be read here, nor
+                // disarmed: the folder can only be read.
+                self.cut("git_include");
+            }
+            if let Some((_, value)) = settings.iter().find(|(key, _)| key == "core.hookspath") {
+                hooks_path = Some(value.clone());
+            }
+            if !settings.is_empty() {
+                let details: Vec<String> = settings
                     .iter()
-                    .find(|(key, _)| key == "core.hookspath")
-                    .map(|(_, value)| value.clone());
-                if !settings.is_empty() {
-                    let details: Vec<String> = settings
-                        .iter()
-                        .map(|(key, value)| short(&format!("{key} = {value}")))
-                        .collect();
-                    if self.items.len() >= MAX_ITEMS {
-                        self.cut("too_many_items");
-                    } else {
-                        // Only the settings that run something count.
-                        self.items.push(Item {
-                            kind: Kind::GitConfig,
-                            path: config_path.clone(),
-                            entry: Entry::File,
-                            digest: sha(details.join("\n").as_bytes()),
-                            details,
-                        });
-                    }
+                    .map(|(key, value)| detail(&format!("{key} = {value}")))
+                    .collect();
+                if self.items.len() >= MAX_ITEMS {
+                    self.cut("too_many_items");
+                } else {
+                    // Only the settings that run something count.
+                    self.items.push(Item {
+                        kind: Kind::GitConfig,
+                        path: shown,
+                        entry: Entry::File,
+                        digest: sha(details.join("\n").as_bytes()),
+                        details,
+                        broad: false,
+                        known: None,
+                    });
                 }
             }
-            other => self.push(Kind::GitConfig, config_path.clone(), other, Vec::new()),
+            self.git.settings.extend(settings);
         }
-        if let Some(hooks) = hooks_name {
-            for (hook, kind) in self.entries(&hooks) {
-                if fold(&hook).ends_with(".sample") || kind == Disk::Folder {
+        let hooks = common.join("hooks");
+        if let Ok(listed) = std::fs::read_dir(&hooks) {
+            let mut names: Vec<PathBuf> = listed.flatten().map(|entry| entry.path()).collect();
+            names.sort();
+            for hook in names {
+                let name = hook.file_name().map(|n| n.to_string_lossy().into_owned());
+                if name.as_deref().is_none_or(|n| n.ends_with(".sample")) || hook.is_dir() {
                     continue;
                 }
-                let path = format!("{hooks}/{hook}");
-                let got = self.get(&path);
-                self.push(Kind::GitHook, path, &got, Vec::new());
+                let got = self.read_outside(&hook);
+                let shown = self.shown(&hook);
+                self.push(Kind::GitHook, shown, &got, Vec::new());
             }
         }
-        if let Some(hooks) = hooks_path.and_then(|value| self.inside(&value, "")) {
-            // `.git/hooks` was listed above, `.husky` is listed by its name.
-            let first = fold(hooks.split('/').next().unwrap_or_default());
-            let listed = first == ".husky" || first == ".git";
-            if !hooks.is_empty() && !listed {
-                let kind = self.disk.kind(&hooks).unwrap_or(Disk::Missing);
-                if kind != Disk::Missing {
-                    self.hook_folder(&hooks, kind);
+        // A hooks path in the folder (relative to the repository's top).
+        if let Some(value) = hooks_path {
+            let at = resolve(&value, "", &top, &self.home);
+            if let Some(rel) = at
+                .as_deref()
+                .and_then(|at| at.strip_prefix(&self.root).ok())
+                .map(|rel| rel.to_string_lossy().into_owned())
+            {
+                let listed = rel.is_empty()
+                    || self
+                        .items
+                        .iter()
+                        .any(|item| item.path == rel || item.path.starts_with(&format!("{rel}/")));
+                if !listed {
+                    let kind = self.disk.kind(&rel).unwrap_or(Disk::Missing);
+                    if kind != Disk::Missing {
+                        self.hook_folder(&rel, kind);
+                    }
                 }
             }
         }
@@ -750,7 +1154,11 @@ impl Reader {
     /// never read.
     fn imports(&mut self, file: &str, text: &str) {
         let base = file.rsplit_once('/').map_or("", |(dir, _)| dir);
-        for target in import_targets(text) {
+        let targets = import_targets(text);
+        if targets.len() > MAX_DETAILS {
+            self.cut("too_many_details");
+        }
+        for target in targets {
             if self.inside(&target, base).is_some() {
                 continue;
             }
@@ -761,12 +1169,93 @@ impl Reader {
             self.items.push(Item {
                 kind: Kind::ExternalImport,
                 digest: sha(format!("{file}\0{target}").as_bytes()),
-                details: vec![short(&format!("in {file}"))],
-                path: short(&target),
+                details: vec![detail(&format!("in {file}"))],
+                path: target,
                 entry: Entry::Named,
+                broad: false,
+                known: None,
             });
         }
     }
+}
+
+/// `extensions.objectformat` of a git configuration.
+fn object_format(text: &str) -> Option<String> {
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .to_ascii_lowercase();
+            continue;
+        }
+        if section != "extensions" {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("objectformat") {
+                return Some(value.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+/// Whether an `allow` speaks of everything: any tool, or a pattern with
+/// nothing but wildcards and spaces.
+fn is_broad(tool: &str, pattern: &str) -> bool {
+    tool == "*" || pattern.chars().all(|c| matches!(c, '*' | '?' | ' '))
+}
+
+/// The project's rules, by answer, and every `allow`, the broadest first;
+/// whether one is broad.
+fn rules_summary(text: &str) -> (Vec<String>, bool) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return (vec!["not JSON Sub Rosa can read".to_string()], false);
+    };
+    let rules = value
+        .get("rules")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut counts = [0usize; 3];
+    let mut allows: Vec<(bool, String)> = Vec::new();
+    for rule in &rules {
+        let action = rule.get("action").and_then(serde_json::Value::as_str);
+        match action {
+            Some("allow") => counts[0] += 1,
+            Some("ask") => counts[1] += 1,
+            Some("deny") => counts[2] += 1,
+            _ => {}
+        }
+        if action != Some("allow") {
+            continue;
+        }
+        let tool = rule
+            .get("tool")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("?");
+        let pattern = rule
+            .get("pattern")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        allows.push((
+            is_broad(tool, pattern),
+            detail(&format!("allow {tool} \"{pattern}\"")),
+        ));
+    }
+    // The broadest first, in the file's order otherwise.
+    allows.sort_by_key(|(broad, _)| !broad);
+    let broad = allows.iter().any(|(broad, _)| *broad);
+    let mut out = vec![format!(
+        "allow {}, ask {}, deny {}",
+        counts[0], counts[1], counts[2]
+    )];
+    out.extend(allows.into_iter().map(|(_, shown)| shown));
+    (out, broad)
 }
 
 /// `value`, written in the folder `base` of the root, as an absolute path,
@@ -841,7 +1330,7 @@ fn import_targets(text: &str) -> Vec<String> {
                 continue;
             }
             targets.push(target.to_string());
-            if targets.len() >= MAX_DETAILS {
+            if targets.len() > MAX_DETAILS {
                 return targets;
             }
         }
@@ -856,9 +1345,9 @@ fn bang_commands(text: &str) -> Vec<String> {
     while let Some(start) = rest.find("!`") {
         let after = &rest[start + 2..];
         let Some(end) = after.find('`') else { break };
-        found.push(short(&format!("runs: {}", &after[..end])));
+        found.push(detail(&format!("runs: {}", &after[..end])));
         rest = &after[end + 1..];
-        if found.len() >= MAX_DETAILS {
+        if found.len() > MAX_DETAILS {
             break;
         }
     }
@@ -875,10 +1364,10 @@ fn hook_details(value: &serde_json::Value) -> Vec<String> {
         let mut commands = Vec::new();
         collect_commands(entries, &mut commands);
         if commands.is_empty() {
-            out.push(short(&format!("{event}: (a hook)")));
+            out.push(detail(&format!("{event}: (a hook)")));
         }
         for command in commands {
-            out.push(short(&format!("{event}: {command}")));
+            out.push(detail(&format!("{event}: {command}")));
         }
     }
     out
@@ -942,7 +1431,7 @@ fn mcp_details(value: &serde_json::Value) -> Vec<String> {
             if let Some(url) = server.get("url").and_then(serde_json::Value::as_str) {
                 words.push(url.to_string());
             }
-            out.push(short(&format!("{name}: {}", words.join(" "))));
+            out.push(detail(&format!("{name}: {}", words.join(" "))));
         }
     }
     out
@@ -952,50 +1441,14 @@ fn plugin_details(value: &serde_json::Value) -> Vec<String> {
     match value.get("plugin").or_else(|| value.get("plugins")) {
         Some(serde_json::Value::Array(list)) => list
             .iter()
-            .map(|plugin| short(&format!("plugin: {}", command_text(plugin))))
+            .map(|plugin| detail(&format!("plugin: {}", command_text(plugin))))
             .collect(),
         Some(serde_json::Value::Object(map)) => map
             .keys()
-            .map(|plugin| short(&format!("plugin: {plugin}")))
+            .map(|plugin| detail(&format!("plugin: {plugin}")))
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// How many rules the project's file holds, by answer.
-fn rules_summary(text: &str) -> Vec<String> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return vec!["not JSON Sub Rosa can read".to_string()];
-    };
-    let rules = value
-        .get("rules")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut counts = [0usize; 3];
-    for rule in &rules {
-        match rule.get("action").and_then(serde_json::Value::as_str) {
-            Some("allow") => counts[0] += 1,
-            Some("ask") => counts[1] += 1,
-            Some("deny") => counts[2] += 1,
-            _ => {}
-        }
-    }
-    let mut out = vec![format!(
-        "allow {}, ask {}, deny {}",
-        counts[0], counts[1], counts[2]
-    )];
-    for rule in rules
-        .iter()
-        .filter(|rule| rule.get("action").and_then(serde_json::Value::as_str) == Some("allow"))
-    {
-        let tool = rule.get("tool").and_then(serde_json::Value::as_str);
-        let pattern = rule.get("pattern").and_then(serde_json::Value::as_str);
-        if let (Some(tool), Some(pattern)) = (tool, pattern) {
-            out.push(short(&format!("allow {tool} \"{pattern}\"")));
-        }
-    }
-    out
 }
 
 /// JSON with `//` and `/* */` comments (`.jsonc`, VS Code's files), as
@@ -1119,16 +1572,16 @@ fn section_name(header: &str) -> String {
 /// anything; `home` is where `~` points.
 #[must_use]
 pub fn read(root: &Path, home: &Path) -> Inventory {
-    let disk = match ReadRoot::open(root) {
-        Ok(disk) => disk,
-        Err(_) => {
-            return Inventory {
-                items: Vec::new(),
-                fingerprint: sha(VERSION.as_bytes()),
-                incomplete: Some("unreadable"),
-                rules: None,
-            }
-        }
+    let empty = || Inventory {
+        items: Vec::new(),
+        fingerprint: sha(VERSION.as_bytes()),
+        incomplete: Some("unreadable"),
+        rules: None,
+        files: BTreeMap::new(),
+        git: GitFacts::default(),
+    };
+    let Ok(disk) = ReadRoot::open(root) else {
+        return empty();
     };
     let mut reader = Reader {
         disk,
@@ -1139,10 +1592,25 @@ pub fn read(root: &Path, home: &Path) -> Inventory {
         bytes: 0,
         incomplete: None,
         rules: None,
-        rules_exact: false,
+        read: BTreeMap::new(),
+        git: GitFacts::default(),
     };
     reader.read_all();
     let mut items = reader.items;
+    // Nothing is cut, and nothing hidden from the person who reads it.
+    for item in &items {
+        if item.kind != Kind::Rules
+            && (item.details.len() > MAX_DETAILS
+                || item.details.iter().any(|d| d.chars().count() > MAX_DETAIL))
+        {
+            reader.incomplete.get_or_insert("detail_too_long");
+        }
+        if item.path.chars().any(hidden_char)
+            || item.details.iter().any(|d| d.chars().any(hidden_char))
+        {
+            reader.incomplete.get_or_insert("hidden_character");
+        }
+    }
     items.sort_by(|a, b| a.path.cmp(&b.path).then(a.kind.cmp(&b.kind)));
     let mut lines = format!("{VERSION}\n");
     for item in &items {
@@ -1159,5 +1627,7 @@ pub fn read(root: &Path, home: &Path) -> Inventory {
         items,
         incomplete: reader.incomplete,
         rules: reader.rules,
+        files: reader.read,
+        git: reader.git,
     }
 }

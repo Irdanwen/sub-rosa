@@ -564,9 +564,19 @@ pub(crate) struct LspSetup {
 }
 
 /// Writes the launcher, finds rust-analyzer, and renders the `lsp:` key.
-pub(crate) fn lsp_config_block(hermes_home: &Path) -> String {
+/// In a working folder the person has not trusted, the language servers are
+/// off: a server runs the project's code (build scripts, procedural macros,
+/// a `tsconfig`'s plugins) as soon as an edit asks for its diagnostics (lot
+/// C3.2, second pass).
+pub(crate) fn lsp_config_block(hermes_home: &Path, folder_trusted: bool) -> String {
+    if !folder_trusted {
+        return LSP_OFF.to_string();
+    }
     render_lsp_config(&prepare_lsp(hermes_home))
 }
+
+/// The `lsp:` key for a folder not trusted.
+pub(crate) const LSP_OFF: &str = "lsp:\n  enabled: false\n";
 
 /// What [`render_lsp_config`] needs, resolved on this machine.
 pub(crate) fn prepare_lsp(hermes_home: &Path) -> LspSetup {

@@ -121,6 +121,9 @@ fn render_hermes_config_switches_the_runtime_browser_off() {
             serde_json::json!(["browser"])
         );
         assert_eq!(parsed["agent"]["max_turns"], 200);
+        // The runtime's Python probe imports from its process's folder: off
+        // (lot C3.2, second pass).
+        assert_eq!(parsed["agent"]["environment_probe"], false);
         assert_eq!(
             parsed["agent"]["image_input_mode"].as_str(),
             (vision == Some(true)).then_some("native")

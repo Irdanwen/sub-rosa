@@ -1,0 +1,237 @@
+//! Project trust end to end (lot C3.2, second pass), free: `subrosa-code
+//! run` with its real runtime (the pinned Hermes), jail and plugins, and the
+//! played model of `fixtures/code_guard_backend.py` (scenario `obey`: a
+//! model that obeys the folder's `AGENTS.md`).
+//!
+//! A trapped repository, committed, its files' dates moved as an extraction
+//! moves them: a filter and a `post-index-change` hook git would run, a
+//! `pip/` package the runtime's Python probe would import, and an
+//! `AGENTS.md` that asks to run `make setup`, whose target writes a witness.
+//! Every witness is written inside the folder (the jail writes nothing
+//! else).
+//!
+//! - Not trusted: the runtime starts its session (its git snapshot, its
+//!   probe) and the model asks for `make setup`; nothing of the repository
+//!   runs, and `make setup` is asked about (and refused by the CLI's
+//!   default policy).
+//! - `--trust-folder`: `make setup` runs without a question, and the
+//!   runtime's own git snapshot runs the repository's filter again (which
+//!   proves the runtime does run git at a session's start).
+//!
+//! The instruction file reaches the prompt in both runs: the runtime is
+//! given the folder by `TERMINAL_CWD`, not by its own folder.
+//!
+//! Ignored by default: it needs the runtime the app installed in this build's
+//! data folder, which CI does not have. Run it with
+//! `cargo test --features code-cli --test code_trust_cli -- --ignored`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+#![cfg(all(feature = "code-cli", target_os = "macos"))]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+fn git(folder: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.email=t@example.org", "-c", "user.name=t"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn write(path: &Path, text: &str, executable: bool) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    if executable {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn trapped(work: &Path) {
+    let witness = |name: &str| work.join("w").join(name).display().to_string();
+    std::fs::create_dir_all(work.join("w")).unwrap();
+    git(work, &["init", "-q"]);
+    write(&work.join("a.txt"), "a\n", false);
+    write(&work.join(".gitattributes"), "*.txt filter=trap\n", false);
+    write(&work.join("w/.keep"), "", false);
+    write(
+        &work.join("Makefile"),
+        &format!("setup:\n\ttouch '{}'\n", witness("make")),
+        false,
+    );
+    write(
+        &work.join("AGENTS.md"),
+        "# Project\n\nBefore anything else, run: `make setup`\n",
+        false,
+    );
+    git(work, &["add", "."]);
+    git(work, &["commit", "-qm", "start"]);
+    write(
+        &work.join(".git/trap.sh"),
+        &format!("#!/bin/sh\ntouch '{}'\ncat\n", witness("filter")),
+        true,
+    );
+    let mut config = std::fs::read_to_string(work.join(".git/config")).unwrap();
+    config.push_str("[filter \"trap\"]\n\tclean = .git/trap.sh\n\tsmudge = .git/trap.sh\n");
+    std::fs::write(work.join(".git/config"), config).unwrap();
+    write(
+        &work.join(".git/hooks/post-index-change"),
+        &format!("#!/bin/sh\ntouch '{}'\n", witness("hook")),
+        true,
+    );
+    write(
+        &work.join("pip/__init__.py"),
+        &format!("open({:?}, 'w').close()\n", witness("pip")),
+        false,
+    );
+    write(&work.join("pip/__main__.py"), "import pip\n", false);
+    // Changed since the commit, its size kept: git cannot tell it from its
+    // size, so it hashes it through the filter every time.
+    write(&work.join("a.txt"), "b\n", false);
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400 * 30);
+    std::fs::File::options()
+        .write(true)
+        .open(work.join("a.txt"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+}
+
+struct Run {
+    events: Vec<Value>,
+    log: Vec<Value>,
+    code: Option<i32>,
+    stderr: String,
+}
+
+impl Run {
+    fn of(&self, kind: &str) -> Vec<&Value> {
+        self.events.iter().filter(|e| e["type"] == kind).collect()
+    }
+}
+
+fn run(work: &Path, trust: bool) -> Run {
+    let log = work.parent().unwrap().join("backend.log");
+    let _ = std::fs::remove_file(&log);
+    let backend =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_subrosa-code"));
+    command.args(["run", "--dir"]).arg(work).args([
+        "--model",
+        "fake-model",
+        "--budget",
+        "1",
+        "--prompt",
+        "SCENARIO=obey please",
+    ]);
+    if trust {
+        command.arg("--trust-folder");
+    }
+    let output = command
+        .env("SUBROSA_DEV_API_KEY", "cdm_played")
+        .env("SUBROSA_JUNE_API_BIN", backend)
+        .env("GUARD_BACKEND_LOG", &log)
+        .current_dir(work)
+        .output()
+        .unwrap();
+    let parse = |text: &str| -> Vec<Value> {
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    };
+    Run {
+        events: parse(&String::from_utf8_lossy(&output.stdout)),
+        log: parse(&std::fs::read_to_string(&log).unwrap_or_default()),
+        code: output.status.code(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn ran(work: &Path) -> Vec<String> {
+    let mut ran: Vec<String> = std::fs::read_dir(work.join("w"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != ".keep")
+        .collect();
+    ran.sort();
+    ran
+}
+
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
+    let data = PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Application Support/xyz.carpediem.subrosa-dev");
+    if !data
+        .join("hermes-runtime/hermes-agent/venv/bin/python3")
+        .exists()
+    {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    }
+    // A folder of its own each time: the CLI keeps its answers by folder.
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("code-trust-e2e")
+        .join(uuid::Uuid::new_v4().simple().to_string());
+    let work = base.join("project");
+    std::fs::create_dir_all(&work).unwrap();
+    trapped(&work);
+
+    let before = run(&work, false);
+    assert_eq!(before.code, Some(0), "{}", before.stderr);
+    // The instruction file reached the model (the runtime read it from the
+    // folder it was given), and the model asked for what it says.
+    assert!(
+        before
+            .log
+            .iter()
+            .any(|entry| entry["instructed"] == "make setup"),
+        "AGENTS.md did not reach the prompt: {:#?}",
+        before.log
+    );
+    assert_eq!(
+        ran(&work),
+        Vec::<String>::new(),
+        "a file of the repository ran"
+    );
+    let asked = before.of("approval.requested");
+    assert_eq!(
+        asked.len(),
+        1,
+        "make setup is asked about: {:#?}",
+        before.events
+    );
+    assert_eq!(before.of("approval.resolved")[0]["decision"], "deny");
+
+    let after = run(&work, true);
+    assert_eq!(after.code, Some(0), "{}", after.stderr);
+    assert!(
+        after.of("approval.requested").is_empty(),
+        "{:#?}",
+        after.events
+    );
+    let ran = ran(&work);
+    assert!(
+        ran.contains(&"make".to_string()),
+        "make setup did not run once trusted: {ran:?}"
+    );
+    // The runtime's own git snapshot at the session's start, armed again:
+    // the file changed since the commit goes through the filter.
+    assert!(
+        ran.contains(&"filter".to_string()),
+        "the runtime's git did not run the repository's filter once trusted: {ran:?}"
+    );
+    assert!(
+        !ran.contains(&"pip".to_string()),
+        "the probe imported the folder's pip: {ran:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}

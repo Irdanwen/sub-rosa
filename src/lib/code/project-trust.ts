@@ -10,13 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../i18n";
 
-export type ProjectTrustState =
-  | "empty"
-  | "unknown"
-  | "trusted"
-  | "read_only"
-  | "changed"
-  | "incomplete";
+export type ProjectTrustState = "unknown" | "trusted" | "read_only" | "changed" | "incomplete";
 
 export type ProjectTrustKind =
   | "instructions"
@@ -48,6 +42,8 @@ export type ProjectTrustItem = {
   path: string;
   entry: ProjectTrustEntry;
   details: string[];
+  /** The project's rules allow everything somewhere. */
+  broad?: boolean;
 };
 
 export type ProjectTrustStatus = {
@@ -75,6 +71,28 @@ export function decideProjectTrust(
   return invoke<ProjectTrustStatus>("code_project_trust_decide", {
     request: { folder, fingerprint, choice },
   });
+}
+
+/** How many details an item shows before the rest is folded (never
+ * hidden: the full list unfolds). */
+export const DETAILS_SHOWN = 6;
+
+/** `text` with every control or format character (line breaks,
+ * bidirectional overrides, zero-width characters) written as its code
+ * point, so the card shows what will run and nothing reads otherwise. Rust
+ * already refuses trust for an inventory that holds one. */
+export function visible(text: string): string {
+  return text.replace(
+    /[\p{Cc}\p{Cf}\u2028\u2029]/gu,
+    (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`,
+  );
+}
+
+/** Whether a detail of the project's rules allows everything. */
+export function isBroadRule(detail: string): boolean {
+  const match = /^allow (\S+) "(.*)"$/.exec(detail);
+  if (!match) return false;
+  return match[1] === "*" || /^[*? ]*$/.test(match[2]);
 }
 
 /** Whether the card asks for an answer. */

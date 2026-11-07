@@ -1265,6 +1265,7 @@ fn a_real_runtime_offers_the_structural_tools() {
             proxy_token: &proxy.token,
             // Beside the checks server (lot C1.5), as the CLI starts it.
             offer_checks: true,
+            trust_folder: true,
         })
         .await
         .unwrap();

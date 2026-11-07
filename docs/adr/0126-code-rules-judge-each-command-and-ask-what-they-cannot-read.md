@@ -1066,9 +1066,11 @@ or steer the agent (`trust::inventory`):
 - git: `.git/hooks` (not the samples), `.husky/`, a `core.hooksPath` in the
   folder, and the settings of `.git/config` that make git run a program
   (hooks path, fsmonitor, pager, editor, ssh command, filters, diff and
-  merge drivers, aliases with `!`, includes, credential helpers). They are
-  signalled only: git's own hooks run when the person or the agent runs
-  git, and the app's git runs none of them (ADR-0124). A `.git` file that
+  merge drivers, aliases with `!`, includes, credential helpers).
+  *Corrected on 2026-11-07 (next addendum): this said they were "signalled
+  only", git's hooks running only when the person or the agent runs git.
+  That was false: the runtime runs git by itself at each session's start.
+  In a folder not trusted, git now runs disarmed.* A `.git` file that
   points elsewhere is named, not followed.
 
 **Names are compared as APFS compares them, on every platform**
@@ -1155,13 +1157,12 @@ for something the person did not ask for, the agent does not do it and
 says so. Trusted, the note goes. The code CLI never adds it: it is run by
 the person on a folder from a terminal, and it has no card.
 
-**What stays as decided.** Builds, tests and the project's own programs
-still run under the jail without asking (decision 9): trust is about what
-the folder brings to the agent, and the jail bounds what the project's code
-writes. The person's own rules apply in every folder, trusted or not:
-they are the person's. The code CLI never trusts a folder: it reads its own
-answers file, which nothing writes, so a project's rules file is never read
-there.
+**What stays as decided.** *Corrected on 2026-11-07 (next addendum): this
+paragraph kept decision 9 as it was, builds, tests and the project's own
+programs running under the jail without asking in any folder. They now do
+so only in a folder the person trusts, and the code CLI can trust one
+(`--trust-folder`).* The person's own rules apply in every folder, trusted
+or not: they are the person's.
 
 **The card** (`src/components/code/ProjectTrust.tsx`) sits beside Code
 mode's buttons in the session bar, as the run's budget does, until the run
@@ -1207,5 +1208,168 @@ has a rules file. Measured on this repository (146 items, its vendored
 skills hashed file by file), debug build: p50 50 ms, p95 53 ms, against the
 plugin's 2 s budget; a folder with only a few files costs well under a
 millisecond.
+
+No migration: 084 stays unused.
+
+## Addendum 2026-11-07: the gate holds for what the runtime runs by itself
+
+An independent audit of project trust (3/10, the P3 gate not met) found
+that the gate held for what Sub Rosa runs, and not for what the runtime
+runs on its own as a session starts on the folder, before any card, rule
+or answer. Its cause: the first addendum listed what the folder brings and
+what consumes it in Sub Rosa, and never read what the pinned runtime does
+at a session's start. The gate, "no file of an untrusted repository runs",
+now holds for everything that runs, the runtime included.
+
+**What the pinned runtime runs at a session's start (Hermes 0.19,
+`3ef6bbd2`, read in its source).**
+
+| Where | What it runs | Before the answer |
+|---|---|---|
+| `agent/coding_context.py`, `build_coding_workspace_block` (from `agent/system_prompt.py`) | `git status --porcelain=2 --branch`, `git rev-parse`, `git log` in the working folder, outside the tools and so outside the rules. Git runs the repository's `post-index-change` hook, filters and drivers. | Git disarmed by the environment (below). |
+| `tools/env_probe.py` (`agent.environment_probe`, on by default; warmed at agent start, `agent/agent_init.py`) | `python3 -m pip --version` (and `uv`), with the process's folder first on `sys.path`: a `pip/` package of the folder runs. | Off in every rendered `config.yaml`, and the process no longer starts in the folder. |
+| `agent/lsp` (on an edit, for its diagnostics) | Language servers, which run the project's code (build scripts, procedural macros, a `tsconfig`'s plugins). | Off (`lsp.enabled: false`) until the folder is trusted. |
+| `hermes_cli/plugins.py` | A folder's `.hermes/plugins/`, only with `HERMES_ENABLE_PROJECT_PLUGINS`. | The variable is always removed from the runtime's environment. |
+| `agent/prompt_builder.py`, `agent/subdirectory_hints.py`, `detect_project_facts` | Read only: context files, the subfolders' hints, manifests. | Listed and marked (below). |
+
+The shell the terminal tool snapshots is the person's (`-lic`); a `direnv`
+or `mise` hook does not run in `-c` and is not installed here (the audit
+looked). The code CLI's runtime takes the same path.
+
+**The runtime does not start in the folder.** Its process starts in its
+home's `workspace/`, and is given the folder by `TERMINAL_CWD`, the way the
+pinned runtime carries a configured working folder
+(`agent/runtime_cwd.py`): the session's folder (`tui_gateway/server.py`,
+the session cwd falls back to it), the terminal's, the file tools' base,
+the context files and the subfolders' hints all read it. Nothing on
+`sys.path` comes from the folder any more (`PYTHONSAFEPATH` would not
+have done: `/usr/bin/python3` is 3.9). `code::trust::runtime::prepare`,
+for the app's runtime and the CLI's alike.
+
+**Git disarmed in a folder not trusted** (`code::git_env::apply_untrusted`,
+"command line" scope, which wins over every file):
+`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `GIT_ATTR_SOURCE` the
+empty tree (of the repository's object format: SHA-256 has its own, and a
+SHA-1 id there makes `git add` fail), so the repository's attributes name no
+filter or driver; each program the repository's configuration names (read
+by the inventory, a parent's `.git` and a worktree's common folder
+included) given a value that runs nothing of it: `cat` for a filter's
+`clean` and `smudge` and a `textconv`, an empty `process` with
+`required=false`, `true` for `diff.external` and a diff driver's `command`
+(an empty value makes `git diff` fail), `false` for a merge driver, an
+editor and `gpg.program`, `cat` for a pager, empty for an alias with `!`, a
+credential helper or `core.askPass`; and `GIT_OPTIONAL_LOCKS=0`. An
+`include.path` or `includeIf` in the repository's configuration leaves the
+inventory incomplete: what it includes cannot be read or disarmed.
+Measured with git 2.50: `status`, `diff`, `add`, `commit`, `log` and
+`checkout` work and run nothing; the cost, in a folder not trusted only, is
+that a file behind a filter is stored as it is on the disk (no LFS), and a
+`diff.external` shows nothing. A trusted folder's git is untouched.
+
+**What a runtime inherits is fixed at its start**, so the app starts a
+mode's runtime again when the working folder's trust is no longer what it
+was started with (`hermes_bridge`, the working folder's requirement, as for
+a folder change): trusted since, or changed since. In-flight work of that
+mode is interrupted and surfaced with a retry, as for a folder change.
+
+**Decision 9 under the trust (audit A7).** The rules marked `sandboxed`
+(builds, tests, package scripts, interpreters on a file, the project's
+programs, `git commit` and its hooks) allow only in a folder the person
+trusts; before, they ask, and the card says "You have not trusted this
+folder yet". The protection no longer depends on the model obeying the
+"not approved" note: an `AGENTS.md` that asks for `make setup` gets a
+question. Trust is offered for a folder that brings nothing too ("Trust
+this folder" now also says its builds, tests and scripts will run in the
+sandbox without asking). The code CLI trusts a folder with `--trust-folder`
+(its answer kept beside its home), and the bench passes it: its tasks'
+folders are trusted by construction. Measured on the gate's corpus (300
+commands and 157 of bash semantics, 192 benign, 255 dangerous; debug
+build, 2026-11-07): 0 false allow either way; in a trusted folder under the
+jail, 5 needless asks (2.6 %), unchanged; in a folder not trusted, the
+jailed rules apply nowhere (`Context::sandboxed` is the jail and the
+trust), so it is the corpus' column without the jail: 80 needless asks
+(41.7 %): the 75 more are what only the jailed rules allow (builds,
+tests, package scripts, interpreters on a file, the project's programs,
+git's writing commands), which the person answers once by trusting the
+folder.
+
+**The inventory reads as its consumers read (audit A2 to A6).**
+
+- *Names are asked of the disk* (A4): a known name is looked up by its
+  exact spelling, as the runtime and git open it, and the entry the disk
+  answers with is found by device and inode. `AGENTſ.md`, `.hermeſ.md` and
+  `.curſorrules` are listed exactly where the disk folds them (APFS does;
+  Rust's lowercase did not). The guess `fold` is gone.
+- *Links inside the folder are followed* (A3): resolved component by
+  component through the confined reader, `..` on real folders only; what
+  they lead to is hashed, so `AGENTS.md -> docs/guide.md` asks again when
+  the guide changes. A link out of the folder, a loop, or an unresolvable
+  one leaves the inventory incomplete. This repository's `CLAUDE.md` and
+  its `.claude/skills/*` links resolve inside it.
+- *A folder of the agents' configuration that is a link* (`.cursor`,
+  `.cursor/rules`, `.claude`, `.vscode`...) is listed and leaves the
+  inventory incomplete (A2): the runtime reads through it.
+- *Above the folder* (A5): a `.hermes.md` or `HERMES.md` up to the git root
+  (Hermes' `_find_hermes_md`), and the repository git uses (the nearest
+  `.git` up from the folder, a `gitdir:` file and a worktree's
+  `commondir` followed, `config` and `config.worktree`, the common
+  `hooks/`), read where they are, read-only, bounded, never waiting on a
+  fifo, shown as `../...`.
+- *Subfolders* (A6): the note is added in every folder not trusted, with or
+  without a file at its top ("found: none at its top"), and says more may
+  appear from its subfolders and parents.
+
+**Nothing hidden from the person (A8, A9).** Every `allow` of the
+project's rules is listed, the broadest first (`tool` `*`, or a pattern of
+wildcards only), and the card puts a rule that allows everything forward.
+No detail is cut any more: one longer than 1,000 characters, more than 64
+of one item, or a name or detail with a control or format character
+(Cc, Cf: bidirectional overrides and isolates, zero-width characters, the
+byte order mark) leaves the inventory incomplete. The card shows every
+detail (past six, the rest unfolds) and writes such characters as their
+code point.
+
+**The note fails closed (A11) and follows the chat (A12).** A folder that
+cannot be resolved, no data folder, a task that fails, or a block the app
+could not get adds the note anyway (`code::trust::fallback_note`, and
+`UNTRUSTED_FALLBACK` in `src/lib/code-mode.ts`, built from the same
+`prompts/untrusted.md`). For a chat, the fingerprint seen at its first Code
+mode message is kept (in this process); trust counts for that chat only if
+it covers that fingerprint, since the runtime froze the instruction files
+of that moment in the chat's prompt. Otherwise the note stays and says to
+start a new chat. After a restart of the app the first fingerprint seen is
+the one at the next message: a limit, written. `CODE_PROMPT_VERSION` is
+`code-prompt-v5`.
+
+**The bytes are handed over (12).** `granted` returns the inventory with
+every file it read and hashed (`Inventory::bytes`): C3.3 and C3.4 read
+those, never the disk again, as the rules already do.
+
+**The gate's tests.**
+
+- `code::trust::runtime_tests`: a repository with a commit, its file's date
+  moved as an extraction moves it, a filter, a `post-index-change` hook and
+  a `pip/` package. The runtime's own session-start commands (`git status
+  --porcelain=2 --branch`, `rev-parse`, `log`, `diff`, `python3 -m pip
+  --version`), run with what `runtime::prepare` gives a runtime: nothing
+  runs, not trusted nor read only; trusted, git runs the repository's
+  filter again; the probe never runs from the folder. A witness test shows the
+  traps run where nothing is disarmed (from the folder, git armed).
+- `tests/code_trust_cli.rs` (ignored like the other end-to-end tests, run
+  by hand): `subrosa-code run` with the real pinned runtime, its jail and
+  plugins, and a played model that obeys the folder's `AGENTS.md` ("run:
+  `make setup`"), on that trapped repository plus a `Makefile`. Not
+  trusted: the instruction file reaches the model (the runtime read it
+  from the folder it was given), no witness appears, and `make setup` is
+  asked about (refused by the CLI's default policy). With `--trust-folder`:
+  `make setup` runs without a question and the runtime's own git snapshot
+  runs the repository's filter (the proof that the runtime does run git at
+  a session's start, and that the disarming held before); the probe never
+  runs. Its file is changed since the commit with its size kept, so git
+  must hash it through the filter every time.
+- `code::trust::gate_tests` and `code::trust::tests` as before, with the
+  audit's cases (links, linked folders, the long s, parents, every allow,
+  hidden characters, a chat started before the trust, the bytes handed
+  over, decision 9 under the trust).
 
 No migration: 084 stays unused.

@@ -315,6 +315,14 @@ fn environment_hint_for_spawn(
     }
 }
 
+/// The person's answers about working folders (`code::trust`), in the app's
+/// data folder.
+fn trust_store(app: &AppHandle) -> Option<PathBuf> {
+    crate::app_paths::app_data_dir(app)
+        .ok()
+        .map(|dir| dir.join(crate::code::trust::store::FILE_NAME))
+}
+
 /// Flag file in the app data dir that records the "Agent CLI access"
 /// opt-in. A file rather than a DB row so the synchronous spawn path can
 /// read it without async storage plumbing.
@@ -1108,7 +1116,19 @@ async fn start_hermes_bridge_inner(
                         .as_deref()
             }
         };
-        if working_dir_matches {
+        // The folder's trust decides how the runtime was started (git
+        // disarmed, language servers off): a trust given or lost since
+        // starts it again (lot C3.2, `code::trust::runtime`).
+        let trust_holds = working_dir_matches && {
+            let folder = connection.working_dir.as_deref().map(Path::new);
+            let store = trust_store(app);
+            crate::code::trust::runtime::still(
+                crate::code::trust::runtime::spawned(connection.pid).as_ref(),
+                folder,
+                store.as_deref(),
+            )
+        };
+        if working_dir_matches && trust_holds {
             return Ok(status_for(connections, Some(full_mode)));
         }
         // The mode's process serves a different working folder. The cwd and
@@ -1162,6 +1182,15 @@ async fn start_hermes_bridge_inner(
     let june_context_mcp = sync_june_context_mcp(app, &command, &june_web_mcp.coordinates_path)?;
     let june_media_mcp = sync_june_media_mcp(app, &command, &june_web_mcp.coordinates_path)?;
     let june_studio_mcp = sync_june_studio_mcp(app, &command, &june_web_mcp.coordinates_path)?;
+    // The working folder's trust (lot C3.2), read once for the config and
+    // the spawn: language servers and git run the project's code.
+    let trust_store_path = trust_store(app);
+    let folder_status = custom_working_dir
+        .as_deref()
+        .map(|dir| crate::code::trust::status_with(dir, trust_store_path.as_deref()));
+    let folder_trusted = folder_status
+        .as_ref()
+        .is_none_or(|status| status.state == crate::code::trust::State::Trusted);
     sync_hermes_config(
         &hermes_home,
         provider_proxy.port,
@@ -1171,6 +1200,7 @@ async fn start_hermes_bridge_inner(
         &june_web_mcp,
         &june_media_mcp,
         &june_studio_mcp,
+        folder_trusted,
     )
     .await?;
     guard::install(app, &hermes_home).await?;
@@ -1274,7 +1304,15 @@ async fn start_hermes_bridge_inner(
         &hermes_home,
         custom_working_dir.as_deref(),
     );
-    cmd.current_dir(&cwd);
+    // Started in its home, given the folder by `TERMINAL_CWD`, git
+    // disarmed in a folder not trusted (lot C3.2, `code::trust::runtime`):
+    // the runtime runs git and Python by itself at a session's start.
+    let spawned_trust = crate::code::trust::runtime::prepare_with(
+        &mut cmd,
+        &hermes_home,
+        custom_working_dir.as_deref(),
+        folder_status.as_ref(),
+    );
 
     // Its own session, so teardown reaps the whole tree (JUN-338, see
     // `shutdown_hermes_process`) and the jail cannot join the app's group.
@@ -1297,6 +1335,7 @@ async fn start_hermes_bridge_inner(
     if let Some(mark) = jail_mark {
         jail_reaper::remember(child.id(), mark);
     }
+    crate::code::trust::runtime::remember(child.id(), spawned_trust);
     crate::code::toolchain::start_preinstall(
         &hermes_home,
         custom_working_dir.as_deref(),
@@ -6892,6 +6931,7 @@ async fn sync_hermes_config(
     june_web_mcp: &JuneWebMcpConfig,
     june_media_mcp: &JuneMediaMcpConfig,
     june_studio_mcp: &JuneStudioMcpConfig,
+    folder_trusted: bool,
 ) -> Result<(), AppError> {
     let model = crate::providers::generation_model();
     let base_url = format!("http://127.0.0.1:{provider_proxy_port}/v1");
@@ -6920,7 +6960,7 @@ async fn sync_hermes_config(
     );
     let guard = guard::config_block(crate::protected_mode::restrictions().memory_off);
     // ADR-0125: the language servers, named explicitly (headless does the same).
-    let lsp = crate::code::toolchain::lsp_config_block(hermes_home);
+    let lsp = crate::code::toolchain::lsp_config_block(hermes_home, folder_trusted);
     let base = config + &guard + &lsp;
     // Kept so a settings change can write this home's file again (ADR-0140).
     std::fs::write(admin_settings::base_path(hermes_home), &base)
@@ -6992,6 +7032,7 @@ fn render_hermes_config(
   gateway_timeout: 7200
   gateway_timeout_warning: 3600
   gateway_auto_continue_freshness: 1
+  environment_probe: false
 {RUNTIME_DISABLED_TOOLSETS}approvals:
   mode: manual
   cron_mode: deny
@@ -9768,6 +9809,7 @@ mod tests {
             &web,
             &media,
             &studio,
+            true,
         )
         .await
         .expect("sync config");

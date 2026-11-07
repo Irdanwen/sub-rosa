@@ -73,7 +73,7 @@ beforeEach(() => {
             model: "kimi-k2-7-code",
             family: "kimi",
             editFormat: "replace",
-            version: "code-prompt-v4",
+            version: "code-prompt-v5",
           };
         case "code_review_status":
           return status;
@@ -121,8 +121,12 @@ describe("the agent's context", () => {
     // An existing context block is extended, not repeated.
     const again = await withCodeContext("x\n\n--- Attached Context ---\n\nproject", "s1", FOLDER);
     expect(again.match(/Attached Context/g)).toHaveLength(1);
+    // A failure fails closed: the note on the folder's instruction files
+    // goes all the same (lot C3.2).
     mocks.invoke.mockRejectedValueOnce(new Error("gone"));
-    expect(await withCodeContext("y", "s1", FOLDER)).toBe("y");
+    const failed = await withCodeContext("y", "s1", FOLDER);
+    expect(failed.startsWith("y\n\n--- Attached Context ---")).toBe(true);
+    expect(failed).toContain("Instruction files not approved");
   });
 
   it("colours diff lines by their mark", () => {

@@ -55,7 +55,7 @@ use crate::domain::types::AppError;
 
 /// The version of every text in this module. `src/lib/code-mode.ts` holds the
 /// same string, and `src/test/code-prompts.test.ts` keeps the two equal.
-pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v4";
+pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v5";
 
 /// The notes every family gets.
 const CODE_MD: &str = include_str!("code.md");
@@ -269,18 +269,31 @@ pub async fn code_prompt_block(
     // The folder's instruction files, marked not approved until the person
     // trusts the folder (lot C3.2): the runtime shows them to the agent
     // either way (ADR-0126, addendum "project trust").
+    // Failing closed: whatever cannot be read adds the note anyway.
     let folder = request.folder.clone();
+    let session = request.session_id.clone();
     let untrusted = tokio::task::spawn_blocking(move || {
-        let root = std::path::Path::new(&folder).canonicalize().ok()?;
-        let store = crate::app_paths::app_data_dir(&app)
-            .ok()
-            .map(|dir| dir.join(crate::code::trust::store::FILE_NAME));
-        crate::code::trust::instructions_note(&root, store.as_deref())
+        let data = crate::app_paths::app_data_dir(&app).ok();
+        untrusted_note(&folder, data.as_deref(), session.as_deref())
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_else(|_| Some(crate::code::trust::fallback_note()));
     Ok(prompt_for(model, &request.folder, untrusted))
+}
+
+/// The note on the folder's instruction files (`code::trust`), failing
+/// closed: a folder that cannot be resolved, or no data folder to read the
+/// answers from, gets the note (audit A11).
+fn untrusted_note(
+    folder: &str,
+    data_dir: Option<&std::path::Path>,
+    session: Option<&str>,
+) -> Option<String> {
+    let (Ok(root), Some(dir)) = (std::path::Path::new(folder).canonicalize(), data_dir) else {
+        return Some(crate::code::trust::fallback_note());
+    };
+    let store = dir.join(crate::code::trust::store::FILE_NAME);
+    crate::code::trust::instructions_note(&root, Some(&store), session)
 }
 
 /// The model `state.db` records for a session, read-only. `None` whenever the
@@ -495,6 +508,27 @@ mod tests {
         assert!(prompt.block.contains("/repo"));
         let json = serde_json::to_value(&prompt).unwrap();
         assert_eq!(json["editFormat"], "v4a");
+    }
+
+    #[test]
+    fn the_untrusted_note_fails_closed() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_string_lossy().into_owned();
+        // Not trusted: the note.
+        assert!(untrusted_note(&path, Some(data.path()), None).is_some());
+        // A folder that cannot be resolved, or no data folder: the note.
+        assert!(untrusted_note("/no/such/folder", Some(data.path()), None).is_some());
+        assert!(untrusted_note(&path, None, None).is_some());
+        // Trusted: none.
+        let root = folder.path().canonicalize().unwrap();
+        let store = data.path().join(crate::code::trust::store::FILE_NAME);
+        let shown = crate::code::trust::status_with(&root, Some(&store))
+            .inventory
+            .fingerprint;
+        crate::code::trust::decide_with(&root, &store, &shown, crate::code::trust::Choice::Trusted)
+            .unwrap();
+        assert_eq!(untrusted_note(&path, Some(data.path()), None), None);
     }
 
     #[test]

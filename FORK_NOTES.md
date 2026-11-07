@@ -4761,6 +4761,24 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   comparés comme APFS les compare (`inventory::fold`, Unicode normalisé puis
   minuscules) sur toutes les plateformes, chaque variante listée sous son
   genre.
+- **Passe 2 (audit indépendant 3/10, 2026-11-07, addendum du jour)** : la
+  porte vaut pour ce que le runtime exécute de lui-même. Le runtime démarre
+  dans `hermes_home/workspace` et reçoit le dossier par `TERMINAL_CWD`
+  (`code/trust/runtime.rs`, pour l'app et le CLI) ; `agent.environment_probe:
+  false` rendu ; git désarmé par l'environnement dans un dossier non approuvé
+  (`code/git_env.rs::apply_untrusted` : hooks, filtres, pilotes,
+  `GIT_ATTR_SOURCE` à l'arbre vide du bon format) ; LSP coupé hors confiance ;
+  `HERMES_ENABLE_PROJECT_PLUGINS` retiré ; runtime relancé quand la confiance
+  du dossier change. Règles `sandboxed` (décision 9) seulement après l'accord,
+  carte « untrusted ». Inventaire : noms demandés au disque (identité), liens
+  suivis dans le dossier et hachés, dossiers de config en lien et `include`
+  git = incomplet, `.hermes.md` des parents et `.git` parent/worktree lus,
+  toutes les règles `allow` montrées (la plus large d'abord), rien coupé,
+  caractères Cc/Cf = incomplet. Note : dans tout dossier non approuvé, échec
+  fermé (Rust et TS), liée à l'empreinte du début de la conversation.
+  `granted` rend les octets hachés. CLI `--trust-folder` (le banc le passe).
+  Essais : `code/trust/runtime_tests.rs`, `tests/code_trust_cli.rs` (vrai
+  runtime, modèle joué `obey`, ignoré). `code-prompt-v5`.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 
@@ -4768,7 +4786,9 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 |---|---|---|
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::trust::commands::code_project_trust_status` et `code_project_trust_decide` (desktop seulement) | Réappliquer |
 | `src/components/agent/CodeModeControls.tsx` | `<ProjectTrust folder>` à côté de `RunGuards` quand le mode Code est actif | Réappliquer |
-| `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v4` | Réappliquer |
+| `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v5` ; `UNTRUSTED_FALLBACK` (note à échec fermé, lue dans `prompts/untrusted.md`) ; `--trust-folder` documenté | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | `agent.environment_probe: false` dans `render_hermes_config` ; au démarrage, état de confiance du dossier lu une fois (`trust_store`), LSP selon la confiance, `code::trust::runtime::prepare_with` à la place de `cmd.current_dir(&cwd)` ; relance du runtime quand la confiance du dossier a changé | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs`, `src-tauri/src/code/cli/{args,run}.rs`, `scripts/code-eval/` | `--trust-folder`, même préparation du runtime que l'app | Réappliquer |
 | `src/locales/*.json`, `src/locales/backend-messages.json` | Textes de la carte de confiance dans les six langues | `pnpm i18n:extract` puis traduire |
 
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)

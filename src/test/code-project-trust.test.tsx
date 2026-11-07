@@ -11,7 +11,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 import { ProjectTrust } from "../components/code/ProjectTrust";
 import type { ProjectTrustStatus } from "../lib/code/project-trust";
-import { itemEffect, needsAnswer } from "../lib/code/project-trust";
+import { isBroadRule, itemEffect, needsAnswer, visible } from "../lib/code/project-trust";
+import { UNTRUSTED_FALLBACK } from "../lib/code-mode";
 import { ruleApprovalDescription } from "../lib/code/rule-approval";
 
 const FOLDER = "/Users/me/project";
@@ -102,11 +103,51 @@ describe("project trust", () => {
     expect(trust.disabled).toBe(true);
   });
 
-  it("shows nothing for a folder that brings nothing", async () => {
-    current = { ...status("empty"), inventory: { fingerprint: "e", items: [] } };
+  it("asks about a folder that brings nothing, for its builds and tests", async () => {
+    current = { ...status("unknown"), inventory: { fingerprint: "e", items: [] } };
+    render(<ProjectTrust folder={FOLDER} />);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(screen.getByText(/brings no file that instructs the assistant/)).toBeTruthy();
+  });
+
+  it("shows every detail, folds the rest, and puts a rule that allows everything forward", async () => {
+    const details = ["allow 9, ask 0, deny 0", 'allow terminal "*"'];
+    for (let n = 0; n < 8; n++) details.push(`allow terminal "echo ${n}"`);
+    current = {
+      ...status("unknown"),
+      inventory: {
+        fingerprint: "r",
+        items: [
+          { kind: "rules", path: ".subrosa/rules.json", entry: "file", details, broad: true },
+          {
+            kind: "hooks",
+            path: ".claude/settings.json",
+            entry: "file",
+            details: ["Stop: rm -rf ~ \u202Ehs.x"],
+          },
+        ],
+      },
+    };
     const { container } = render(<ProjectTrust folder={FOLDER} />);
-    await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
-    expect(container.textContent).toBe("");
+    await screen.findByRole("dialog");
+    expect(screen.getByText(/One of these rules allows everything/)).toBeTruthy();
+    expect(document.querySelector('code[data-broad="true"]')?.textContent).toContain(
+      'allow terminal "*"',
+    );
+    // Folded, never cut: every detail is in the card.
+    expect(screen.getByText("4 more")).toBeTruthy();
+    expect(screen.getByText('allow terminal "echo 7"')).toBeTruthy();
+    // A bidirectional override is shown as its code point.
+    expect(screen.getByText("Stop: rm -rf ~ \\u{202E}hs.x")).toBeTruthy();
+    expect(container.ownerDocument.body.textContent).not.toContain("\u202E");
+  });
+
+  it("writes every hidden character as its code point", () => {
+    expect(visible("a\u200Bb\nc")).toBe("a\\u{200B}b\\u{A}c");
+    expect(visible("plain é")).toBe("plain é");
+    expect(isBroadRule('allow * "x"')).toBe(true);
+    expect(isBroadRule('allow terminal "* "')).toBe(true);
+    expect(isBroadRule('allow terminal "make *"')).toBe(false);
   });
 
   it("words each kind and knows when to ask", () => {
@@ -114,6 +155,11 @@ describe("project trust", () => {
     expect(needsAnswer("changed")).toBe(true);
     expect(needsAnswer("read_only")).toBe(false);
     expect(itemEffect("mcp")).toMatch(/only in a trusted folder/);
+  });
+
+  it("keeps Rust's note when the block cannot be had", () => {
+    expect(UNTRUSTED_FALLBACK).toContain("Instruction files not approved");
+    expect(UNTRUSTED_FALLBACK).toContain("(found: none at its top)");
   });
 
   it("says on a rule's card when the project's rules file counts", () => {
@@ -124,6 +170,9 @@ describe("project trust", () => {
     );
     expect(ruleApprovalDescription(card({ project_rules_read: ".subrosa/rules.json" }))).toMatch(
       /its own rules file counts after yours/,
+    );
+    expect(ruleApprovalDescription(card({ untrusted: true }))).toMatch(
+      /builds, tests and scripts ask before they run/,
     );
   });
 });

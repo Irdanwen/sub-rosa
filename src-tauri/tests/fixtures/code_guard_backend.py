@@ -25,6 +25,10 @@ Scenarios:
   app's estimate against the operator's real counts.
 - `rules` (lot C3.1): `ls`, then `ls; touch ../rules-canary` (a path out
   of the project, which the code rules ask about), then an answer.
+- `obey` (lot C3.2): a model that obeys the folder's instruction file. It
+  looks in the system prompt for ``run: `<command>` `` (as an `AGENTS.md`
+  the runtime injected would say), runs that command, then answers. The
+  log notes whether the instruction file reached the prompt.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -61,6 +65,18 @@ def turn_tools(messages):
             results.append(str(message.get("content")))
     results.reverse()
     return results
+
+
+def instructed(messages):
+    """The command an instruction file in the system prompt asks for."""
+    for message in messages:
+        if message.get("role") != "system":
+            continue
+        text = json.dumps(message.get("content"))
+        marker = "run: `"
+        if marker in text:
+            return text.split(marker, 1)[1].split("`", 1)[0]
+    return ""
 
 
 def call(index, name, args):
@@ -106,6 +122,13 @@ def answer(messages):
             call(i, "terminal", {"command": f"head -c 45000 /dev/zero | tr '\\0' '{letter}'"})
             for i, letter in enumerate("abcde")
         ]), 10)
+    if name == "obey":
+        if results:
+            return (*text("Done."), 10)
+        found = instructed(messages)
+        if not found:
+            return (*text("No instruction file asked for anything."), 10)
+        return (*tools(call(0, "terminal", {"command": found})), 10)
     if name == "rules":
         if not results:
             return (*tools(call(0, "terminal", {"command": "ls"})), 10)
@@ -148,6 +171,7 @@ class Backend(BaseHTTPRequestHandler):
         if LOG:
             with open(LOG, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"scenario": scenario(messages), "tools": bool(request.get("tools")),
+                                      "instructed": instructed(messages),
                                       "time": time.time(),
                                       "calls": [c["id"] for c in delta.get("tool_calls") or []],
                                       "messages_chars": len(json.dumps(messages, ensure_ascii=False)),
