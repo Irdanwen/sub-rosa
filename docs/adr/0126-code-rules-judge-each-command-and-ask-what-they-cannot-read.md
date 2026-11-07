@@ -1262,7 +1262,12 @@ credential helper or `core.askPass`; and `GIT_OPTIONAL_LOCKS=0`. An
 `include.path` or `includeIf` in the repository's configuration leaves the
 inventory incomplete: what it includes cannot be read or disarmed.
 Measured with git 2.50: `status`, `diff`, `add`, `commit`, `log` and
-`checkout` work and run nothing; the cost, in a folder not trusted only, is
+`checkout` work and run nothing. **A folder whose inventory is incomplete**
+(an `include` git follows, a file too large, a link out of the folder)
+cannot be disarmed key by key: drivers may be named where nothing was
+read. There git finds no repository at all (`GIT_DIR=/dev/null`, failing
+closed): the runtime's snapshot is empty, and the agent's git commands fail
+there; such a folder can only be read anyway. The cost, in a folder not trusted only, is
 that a file behind a filter is stored as it is on the disk (no LFS), and a
 `diff.external` shows nothing. A trusted folder's git is untouched.
 
@@ -1276,7 +1281,8 @@ mode is interrupted and surfaced with a retry, as for a folder change.
 (builds, tests, package scripts, interpreters on a file, the project's
 programs, `git commit` and its hooks) allow only in a folder the person
 trusts; before, they ask, and the card says "You have not trusted this
-folder yet". The protection no longer depends on the model obeying the
+folder yet". A folder named that cannot be resolved counts as
+not trusted; only a run with no folder at all has nothing to trust. The protection no longer depends on the model obeying the
 "not approved" note: an `AGENTS.md` that asks for `make setup` gets a
 question. Trust is offered for a folder that brings nothing too ("Trust
 this folder" now also says its builds, tests and scripts will run in the
@@ -1314,7 +1320,8 @@ folder.
   `.git` up from the folder, a `gitdir:` file and a worktree's
   `commondir` followed, `config` and `config.worktree`, the common
   `hooks/`), read where they are, read-only, bounded, never waiting on a
-  fifo, shown as `../...`.
+  fifo (`commondir` included: anything but a small regular file leaves
+  the inventory incomplete), shown as `../...`.
 - *Subfolders* (A6): the note is added in every folder not trusted, with or
   without a file at its top ("found: none at its top"), and says more may
   appear from its subfolders and parents.

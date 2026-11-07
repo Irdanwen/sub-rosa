@@ -880,3 +880,50 @@ fn the_project_code_asks_until_the_folder_is_trusted() {
     assert_eq!(answer("ls")["action"], "allow");
     assert_eq!(answer("make setup")["action"], "ask");
 }
+
+/// Git's files above the folder are read bounded: a `commondir` too large
+/// to be one (or a fifo) leaves the inventory incomplete, and is never read
+/// in full nor waited on (security review).
+#[test]
+fn a_git_commondir_that_is_no_small_file_leaves_the_inventory_incomplete() {
+    let bench = bench();
+    let root = &bench.folder;
+    let real = bench.base.join("gitdir");
+    std::fs::create_dir_all(&real).unwrap();
+    write(root, ".git", &format!("gitdir: {}\n", real.display()));
+    let big = "x".repeat(usize::try_from(inventory::MAX_FILE).unwrap() + 1);
+    std::fs::write(real.join("commondir"), big).unwrap();
+    assert_eq!(read(root).incomplete, Some("file_too_large"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_commondir_that_is_a_fifo_is_never_waited_on() {
+    let bench = bench();
+    let root = &bench.folder;
+    let real = bench.base.join("gitdir");
+    std::fs::create_dir_all(&real).unwrap();
+    write(root, ".git", &format!("gitdir: {}\n", real.display()));
+    let path =
+        std::ffi::CString::new(real.join("commondir").as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: mkfifo on a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0);
+    assert!(read(root).incomplete.is_some());
+}
+
+/// A folder named but that cannot be resolved is not trusted: the jailed
+/// rules ask there (security review).
+#[test]
+fn a_folder_that_cannot_be_resolved_is_not_trusted() {
+    let bench = bench();
+    let gone = bench.base.join("gone");
+    let ask: crate::code::rules::Ask = serde_json::from_value(serde_json::json!({
+        "session_id": "trust-gone",
+        "tool_name": "terminal",
+        "command": "cargo build",
+    }))
+    .unwrap();
+    let answer = crate::code::rules::answer_trusting(&ask, Some(&gone), true, Some(&bench.store));
+    assert_eq!(answer["action"], "ask", "{answer}");
+    assert_eq!(answer["card"]["untrusted"], true, "{answer}");
+}

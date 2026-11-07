@@ -314,3 +314,43 @@ fn git_disarmed_still_works_in_a_sha256_repository() {
         "git add in a SHA-256 repository"
     );
 }
+
+/// An inventory that is not complete cannot be disarmed key by key (an
+/// `include` names drivers no one read): git finds no repository there at
+/// all, and nothing of it runs (security review, failing closed).
+#[test]
+fn git_finds_no_repository_in_a_folder_it_cannot_disarm() {
+    let Some(repo) = trapped() else { return };
+    // The trap's filter moves to an included file the inventory never reads.
+    let config = std::fs::read_to_string(repo.folder.join(".git/config")).unwrap();
+    let config = config.replace(
+        "[filter \"trap\"]\n\tclean = .git/trap.sh\n\tsmudge = .git/trap.sh\n",
+        "[include]\n\tpath = trap.inc\n",
+    );
+    std::fs::write(repo.folder.join(".git/config"), config).unwrap();
+    std::fs::write(
+        repo.folder.join(".git/trap.inc"),
+        "[filter \"trap\"]\n\tclean = .git/trap.sh\n\tsmudge = .git/trap.sh\n",
+    )
+    .unwrap();
+    assert_eq!(
+        status_with(&repo.folder, Some(&repo.store))
+            .inventory
+            .incomplete,
+        Some("git_include")
+    );
+    let mut status = Command::new("git");
+    status
+        .arg("-C")
+        .arg(&repo.folder)
+        .args(["status", "--porcelain=2", "--branch"]);
+    prepare(
+        &mut status,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    let out = status.output().unwrap();
+    assert!(!out.status.success(), "git found the repository");
+    assert_eq!(repo.ran(), Vec::<String>::new());
+}

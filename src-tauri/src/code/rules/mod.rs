@@ -559,6 +559,9 @@ pub fn answer_trusting(
 ) -> serde_json::Value {
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    // A folder named but that cannot be resolved is a folder not trusted:
+    // only a run with no folder at all has nothing to trust.
+    let folder_given = root.is_some();
     let root = root.and_then(|root| root.canonicalize().ok());
     // The folder's trust (lot C3.2): the project's rules count only under
     // it, and so do the rules that allow the project's own code (builds,
@@ -566,7 +569,7 @@ pub fn answer_trusting(
     let granted = root
         .as_deref()
         .and_then(|root| crate::code::trust::granted_with(root, trust));
-    let trusted = root.is_none() || granted.is_some();
+    let trusted = !folder_given || granted.is_some();
     let mut set =
         RuleSet::assemble_granted(person_path().as_deref(), root.as_deref(), granted.as_ref());
     // What "this session" kept, for the session and the sessions it came

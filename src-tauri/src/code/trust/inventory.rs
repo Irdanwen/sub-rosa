@@ -1051,9 +1051,16 @@ impl Reader {
             }
         };
         // A worktree's configuration and hooks are its common folder's.
-        let common = match std::fs::read_to_string(git_dir.join("commondir")) {
-            Ok(text) => git_dir.join(text.trim()),
-            Err(_) => git_dir.clone(),
+        // Read as every file of git here: a regular file, bounded, never
+        // waiting on a fifo; anything else leaves the inventory incomplete.
+        let commondir = git_dir.join("commondir");
+        let common = match self.read_outside(&commondir) {
+            Got::Missing => git_dir.clone(),
+            Got::Bytes(bytes) => git_dir.join(String::from_utf8_lossy(&bytes).trim()),
+            other => {
+                self.cut(other.complete().err().unwrap_or("unreadable"));
+                git_dir.clone()
+            }
         };
         let mut hooks_path: Option<String> = None;
         for config in [common.join("config"), git_dir.join("config.worktree")] {

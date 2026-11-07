@@ -43,6 +43,10 @@ use std::sync::Mutex;
 
 use super::{State, Status};
 
+/// Where git is pointed for a folder whose inventory is incomplete: no
+/// repository, so nothing of one runs.
+pub const UNREADABLE_GIT_DIR: &str = "/dev/null";
+
 /// The variable that would let the runtime load a folder's own plugins.
 pub const PROJECT_PLUGINS_ENV: &str = "HERMES_ENABLE_PROJECT_PLUGINS";
 
@@ -97,6 +101,15 @@ pub fn prepare_with(
             &status.inventory.git.settings,
             status.inventory.git.object_format.as_deref(),
         );
+        // An inventory that could not be read in full (an `include` git
+        // follows, a file too large...) may name drivers no key here
+        // disarms: git finds no repository at all, failing closed. The
+        // runtime's snapshot is then empty, and the agent's own git
+        // commands fail in that folder until it is trusted, which it
+        // cannot be: such a folder is read only.
+        if status.inventory.incomplete.is_some() {
+            command.env("GIT_DIR", UNREADABLE_GIT_DIR);
+        }
     }
     SpawnTrust {
         trusted,
