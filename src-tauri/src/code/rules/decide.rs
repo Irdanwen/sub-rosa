@@ -1010,7 +1010,7 @@ fn secret_reads(
         // The folders a recursive reader goes through: those it reads,
         // and any whose use no line describes (`tar c`, `zip -r`).
         let through = reads || arg.role == schema::Role::Read;
-        if !reads && !through {
+        if !through {
             continue;
         }
         let word = match &arg.text {
@@ -1023,7 +1023,7 @@ fn secret_reads(
         if reads {
             secret_word(verdict, set, ctx, &word, cwd);
         }
-        if let (true, Word::Lit(raw), Some(from)) = (through, &word, cwd) {
+        if let (Word::Lit(raw), Some(from)) = (&word, cwd) {
             let real = super::paths::resolve(raw, from, &ctx.home);
             if real.is_dir() {
                 folders.push(real);
