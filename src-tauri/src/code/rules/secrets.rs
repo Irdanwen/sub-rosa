@@ -121,6 +121,8 @@ const NOT_FLOORS: &[&str] = &[
     "option_not_in_rule",
     "secret_read",
     "secret_possible",
+    // A read the kernel refuses is named, not unresolved.
+    "secret_kernel",
 ];
 
 /// Whether a reason is a read the engine cannot resolve.

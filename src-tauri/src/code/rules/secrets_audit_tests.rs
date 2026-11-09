@@ -1137,7 +1137,36 @@ fn git_readers_of_patches_and_dumps() {
     let set = RuleSet::assemble(None, Some(&toy.root));
     let named = toy.run_with(&set, "git show HEAD:.env.production", true);
     assert_eq!(named.secrets, vec![".env.production".to_string()]);
+    assert!(named.possible_secrets.is_empty(), "{:?}", named.judged);
     assert!(exposes(&named));
+    // Asked of the person for a model in a TEE, never refused as if the
+    // kernel guarded git's objects.
+    let question = Ask {
+        session_id: "objects".into(),
+        lineage: Vec::new(),
+        tool_name: "terminal".into(),
+        command: Some("git show HEAD:.env.production".into()),
+        workdir: None,
+        cwd: Some(toy.root.to_string_lossy().into_owned()),
+        paths: Vec::new(),
+        text: None,
+        path: None,
+        env_changed: Vec::new(),
+        env_unknown: false,
+        model: Some("e2ee-glm-5-2-p".into()),
+        target: None,
+        process_command: None,
+    };
+    let out = answer_with(&question, Some(&toy.root), true, &|model: &str| {
+        ModelFacts {
+            model: model.into(),
+            name: None,
+            tee: Tee::Confirmed,
+            attested: true,
+            tee_models: Vec::new(),
+        }
+    });
+    assert_eq!(out["action"], "ask", "{out}");
     for command in [
         "git diff --stat",
         "git diff --name-only",

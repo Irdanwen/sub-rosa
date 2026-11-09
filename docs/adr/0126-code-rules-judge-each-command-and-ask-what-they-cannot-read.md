@@ -1503,6 +1503,20 @@ benign lines of the gate, a real repository with an ignored untracked
 `execute_code print(1)`: allowed under the jail, refused without it. The
 gate: 0 false allow, 5 needless asks under the jail.
 
+**Mutations** on a copy of the final commit: 23 guards (the profile's
+section, the person's exact name reopened, the runtime's folders apart,
+the filters equal to the names, the engine's kernel refusal, git's objects
+held, code free under the jail, the served read, `rg`'s options, a line
+that changes git's state, `-U<n>`, no repository, `.rgignore`, a shell's
+half lines, "this session", the index's events, the mark in content, the
+mark on disk, a read served once, memory, the plugin's header, its mark and
+its fallback). 22 were caught on the first run. The one on git's objects
+was not: a read the kernel refuses was counted as a read the engine cannot
+resolve, which added git's tracked secrets as possible and still refused.
+`secret_kernel` is now a named refusal, not an unresolved read; the test
+requires git's object asked of the person, named, for a model in a TEE;
+the mutant is caught.
+
 **What stays open.** Without the jail, the engine's reading of the command
 is all there is, said on the card. Under it: git's objects (held by the
 engine, from git's list now), a hard link to a secret made before the run,
