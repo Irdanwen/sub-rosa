@@ -567,15 +567,6 @@ impl<'s> Walk<'s> {
                         && word.lit().is_some_and(|text| {
                             text == "-" || text.chars().all(|c| c.is_ascii_digit())
                         });
-                    // `<>` opens the file to read and to write: both are judged
-                    // (lot C3.5: its content may be read).
-                    if operator == "<>" && !duplicate {
-                        out.push(Redirect {
-                            word: word.clone(),
-                            write: false,
-                            extra: Vec::new(),
-                        });
-                    }
                     out.push(Redirect {
                         word: if duplicate {
                             Word::Lit("/dev/null".to_string())
