@@ -427,7 +427,7 @@ pub(crate) async fn start_runtime(
     if let Some(mark) = jail_mark {
         super::jail_reaper::remember(child.id(), mark);
     }
-    crate::code::trust::runtime::remember(child.id(), spawned);
+    crate::code::trust::runtime::remember(&hermes_home, spawned);
     crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
     let mut runtime = HeadlessRuntime {
         child: Some(child),

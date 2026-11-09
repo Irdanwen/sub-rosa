@@ -4787,7 +4787,7 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::trust::commands::code_project_trust_status` et `code_project_trust_decide` (desktop seulement) | Réappliquer |
 | `src/components/agent/CodeModeControls.tsx` | `<ProjectTrust folder>` à côté de `RunGuards` quand le mode Code est actif | Réappliquer |
 | `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v5` ; `UNTRUSTED_FALLBACK` (note à échec fermé, lue dans `prompts/untrusted.md`) ; `--trust-folder` documenté | Réappliquer |
-| `src-tauri/src/hermes_bridge.rs` | `agent.environment_probe: false` dans `render_hermes_config` ; au démarrage, état de confiance du dossier lu une fois (`trust_store`), LSP selon la confiance, `code::trust::runtime::prepare_with` à la place de `cmd.current_dir(&cwd)` ; relance du runtime quand la confiance du dossier a changé | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | Même nombre de lignes (cliquet de taille) : `agent.environment_probe: false` dans `render_hermes_config` ; `folder_trust::checked` (confiance lue une fois au démarrage), `folder_trust::lsp_config_block`, `folder_trust::prepare_app` à la place de `cmd.current_dir(&cwd)`, `folder_trust::holds` dans la réutilisation (relance quand la confiance a changé) ; tout le reste dans `code/trust/runtime.rs` | Réappliquer |
 | `src-tauri/src/hermes_bridge/headless.rs`, `src-tauri/src/code/cli/{args,run}.rs`, `scripts/code-eval/` | `--trust-folder`, même préparation du runtime que l'app | Réappliquer |
 | `src/locales/*.json`, `src/locales/backend-messages.json` | Textes de la carte de confiance dans les six langues | `pnpm i18n:extract` puis traduire |
 

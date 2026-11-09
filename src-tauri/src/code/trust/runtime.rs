@@ -37,7 +37,7 @@
 //! started with (`hermes_bridge`, the working folder's requirement).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -117,25 +117,98 @@ pub fn prepare_with(
     }
 }
 
-/// What each runtime process was started with, by its pid.
-static SPAWNED: std::sync::LazyLock<Mutex<HashMap<u32, SpawnTrust>>> =
+/// What each runtime was started with, by its home (one runtime a home).
+static SPAWNED: std::sync::LazyLock<Mutex<HashMap<PathBuf, SpawnTrust>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn spawned_map() -> std::sync::MutexGuard<'static, HashMap<u32, SpawnTrust>> {
-    SPAWNED
-        .lock()
+/// The working folder's status read for a runtime about to start in a
+/// home, kept for its config and its spawn (one read for both).
+static PENDING: std::sync::LazyLock<Mutex<HashMap<PathBuf, (PathBuf, Status)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn lock<T>(map: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    map.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Records what the runtime `pid` was started with.
-pub fn remember(pid: u32, spawned: SpawnTrust) {
-    spawned_map().insert(pid, spawned);
+/// Records what the runtime of `hermes_home` was started with.
+pub fn remember(hermes_home: &Path, spawned: SpawnTrust) {
+    lock(&SPAWNED).insert(hermes_home.to_path_buf(), spawned);
 }
 
-/// What the runtime `pid` was started with, if this process started it.
+/// What the runtime of `hermes_home` was started with, if this process
+/// started it.
 #[must_use]
-pub fn spawned(pid: u32) -> Option<SpawnTrust> {
-    spawned_map().get(&pid).cloned()
+pub fn spawned(hermes_home: &Path) -> Option<SpawnTrust> {
+    lock(&SPAWNED).get(hermes_home).cloned()
+}
+
+/// The person's answers about working folders, in the app's data folder.
+#[must_use]
+pub fn app_store(app: &tauri::AppHandle) -> Option<PathBuf> {
+    crate::app_paths::app_data_dir(app)
+        .ok()
+        .map(|dir| dir.join(super::store::FILE_NAME))
+}
+
+/// The app's runtime about to start in `hermes_home` on `working_dir`:
+/// reads the folder's trust once, for the config written next
+/// ([`folder_trusted`]) and the spawn ([`prepare_app`]). Returns the folder.
+pub fn checked(
+    app: &tauri::AppHandle,
+    hermes_home: &Path,
+    requirement: &Option<Option<PathBuf>>,
+) -> Option<PathBuf> {
+    let working_dir = requirement.clone().flatten();
+    let mut pending = lock(&PENDING);
+    pending.remove(hermes_home);
+    if let Some(dir) = &working_dir {
+        let status = super::status_with(dir, app_store(app).as_deref());
+        pending.insert(hermes_home.to_path_buf(), (dir.clone(), status));
+    }
+    working_dir
+}
+
+/// Whether the folder the runtime of `hermes_home` is about to start on is
+/// trusted (no folder: nothing to hold back): the language servers wait
+/// for it.
+#[must_use]
+pub fn folder_trusted(hermes_home: &Path) -> bool {
+    lock(&PENDING)
+        .get(hermes_home)
+        .is_none_or(|(_, status)| status.state == State::Trusted)
+}
+
+/// The `lsp:` key of the app's runtime about to start in `hermes_home`:
+/// the language servers run the project's code, so they wait for the
+/// folder's trust.
+#[must_use]
+pub fn lsp_config_block(hermes_home: &Path) -> String {
+    crate::code::toolchain::lsp_config_block(hermes_home, folder_trusted(hermes_home))
+}
+
+/// [`prepare_with`] for the app's runtime, with what [`checked`] read, and
+/// remembered for [`holds`].
+pub fn prepare_app(command: &mut Command, hermes_home: &Path) {
+    let pending = lock(&PENDING).remove(hermes_home);
+    let (dir, status) = match &pending {
+        Some((dir, status)) => (Some(dir.as_path()), Some(status)),
+        None => (None, None),
+    };
+    let spawned = prepare_with(command, hermes_home, dir, status);
+    remember(hermes_home, spawned);
+}
+
+/// Whether the app's runtime of `hermes_home`, serving `working_dir`, was
+/// started with the trust its folder has now; if not, it is started again.
+#[must_use]
+pub fn holds(
+    app: &tauri::AppHandle,
+    connection: &crate::hermes_bridge::HermesBridgeConnection,
+) -> bool {
+    let home = Path::new(&connection.hermes_home);
+    let folder = connection.working_dir.as_deref().map(Path::new);
+    still(spawned(home).as_ref(), folder, app_store(app).as_deref())
 }
 
 /// Whether the folder's trust is still what a runtime was started with:
