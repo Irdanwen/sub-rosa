@@ -69,8 +69,14 @@ pub enum Call<'a> {
     Terminal { command: &'a str },
     /// `execute_code`'s code, or what `process` writes to a process.
     Text { tool: &'a str, text: &'a str },
-    /// A file tool and the paths it names.
-    Paths { tool: &'a str, paths: &'a [String] },
+    /// A file tool and the paths it names; `unread` when the plugin could
+    /// not tell them all (a patch the runtime's own parser does not read, or
+    /// that names more files than it sends).
+    Paths {
+        tool: &'a str,
+        paths: &'a [String],
+        unread: bool,
+    },
 }
 
 /// Why one command is not simply allowed.
@@ -1016,8 +1022,20 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             record(shown, verdict);
             (*tool, (*text).to_string())
         }
-        Call::Paths { tool, paths } => {
+        Call::Paths {
+            tool,
+            paths,
+            unread,
+        } => {
             let writes = matches!(*tool, "write_file" | "patch");
+            // A write whose files cannot all be told, in a folder not
+            // trusted: one of them may be what the runtime lints with the
+            // folder's own program (lot C3.2, third pass).
+            if writes && *unread && !ctx.trusted {
+                let mut verdict = Verdict::new();
+                verdict.floor("patch_paths_unread", "");
+                record((*tool).to_string(), verdict);
+            }
             for raw in *paths {
                 let mut verdict = Verdict::new();
                 if writes && !ctx.trusted {

@@ -497,6 +497,10 @@ pub struct Ask {
     /// The file tools: the paths the call names, absolute.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// The plugin could not tell every file the call writes (a patch the
+    /// runtime's own parser does not read, or more files than it sends).
+    #[serde(default)]
+    pub paths_unread: bool,
     /// `execute_code`: the code; `process`: what it writes.
     #[serde(default)]
     pub text: Option<String>,
@@ -647,6 +651,7 @@ pub fn answer_trusting(
             Call::Paths {
                 tool,
                 paths: &ask.paths,
+                unread: ask.paths_unread,
             },
             ask.paths.join(" "),
         ),

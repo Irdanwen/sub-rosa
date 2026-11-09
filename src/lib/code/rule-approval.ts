@@ -126,6 +126,10 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t(
         "It changes git's settings for this command, which can make git run another program.",
       );
+    case "patch_paths_unread":
+      return t(
+        "Sub Rosa could not tell every file this patch writes, and you have not trusted this folder yet.",
+      );
     case "folder_linter":
       return t(
         "After this write, the assistant's runtime checks the file with this folder's own {program}, which runs the folder's code. You have not trusted this folder yet.",

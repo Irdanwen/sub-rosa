@@ -1065,18 +1065,43 @@ impl Reader {
         // their conditions are git's to read), under the layers every git
         // of the app runs with, so listing it runs nothing. The folder's
         // own repository, then each submodule's.
-        let mut hooks_path: Option<String> = None;
-        let mut configs: Vec<(PathBuf, Option<PathBuf>)> = vec![(common.join("config"), None)];
+        // Each configuration git reads here, with the folder a hooks path
+        // in it is relative to: the repository's own (and its worktree
+        // file), then each submodule's, found as git finds them (declared
+        // in `.gitmodules`, their git folder behind a `.git` file or under
+        // `modules/`), and every git folder under `modules/` besides.
+        let mut configs: Vec<(PathBuf, Option<PathBuf>, PathBuf)> =
+            vec![(common.join("config"), None, top.clone())];
         let worktree_config = git_dir.join("config.worktree");
         if worktree_config.exists() {
-            configs.push((worktree_config.clone(), Some(worktree_config)));
+            configs.push((worktree_config.clone(), Some(worktree_config), top.clone()));
         }
-        let mut module_dirs = Vec::new();
-        modules_under(&common.join("modules"), 0, &mut module_dirs);
-        for module in &module_dirs {
-            configs.push((module.join("config"), Some(module.join("config"))));
+        let mut modules: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        let mut over = false;
+        self.declared_modules(&top, &common, 0, &mut modules, &mut over);
+        let mut scanned = Vec::new();
+        modules_under(&common.join("modules"), 0, &mut scanned, &mut over);
+        for dir in scanned {
+            if !modules.iter().any(|(seen, _)| same_dir(seen, &dir)) {
+                modules.push((dir, None));
+            }
         }
-        for (config, file) in configs {
+        if over {
+            self.cut("too_many_submodules");
+        }
+        for (dir, tree) in &modules {
+            let config = dir.join("config");
+            // A submodule's hooks path is relative to its own working
+            // tree: the one it was declared at, else the one its git folder
+            // names.
+            configs.push((
+                config.clone(),
+                Some(config),
+                tree.clone().unwrap_or_else(|| dir.clone()),
+            ));
+        }
+        let mut hooks_paths: Vec<(String, PathBuf)> = Vec::new();
+        for (config, file, base) in configs {
             let shown = self.shown(&config);
             let listed = list_git_config(&self.root, file.as_deref());
             let Some(entries) = listed else {
@@ -1086,13 +1111,23 @@ impl Reader {
                 self.push(Kind::GitConfig, shown, &got, Vec::new());
                 continue;
             };
+            // A git folder's `core.worktree` is relative to that folder.
+            let base = entries
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("core.worktree"))
+                .filter(|_| file.is_some())
+                .and_then(|(_, value)| {
+                    let dir = config.parent()?;
+                    resolve(value, "", dir, &self.home)
+                })
+                .unwrap_or(base);
             let settings: Vec<(String, String)> = entries
                 .into_iter()
                 .filter(|(key, value)| runs_a_program(key, value))
                 .collect();
-            if file.is_none() {
-                if let Some((_, value)) = settings.iter().find(|(key, _)| key == "core.hookspath") {
-                    hooks_path = Some(value.clone());
+            for (key, value) in &settings {
+                if key == "core.hookspath" {
+                    hooks_paths.push((value.clone(), base.clone()));
                 }
             }
             if !settings.is_empty() {
@@ -1117,13 +1152,14 @@ impl Reader {
             }
             self.git.settings.extend(settings);
         }
-        for module in &module_dirs {
-            self.git_hooks(&module.join("hooks"));
+        for (dir, _) in &modules {
+            self.git_hooks(&dir.join("hooks"));
         }
         self.git_hooks(&common.join("hooks"));
-        // A hooks path in the folder (relative to the repository's top).
-        if let Some(value) = hooks_path {
-            let at = resolve(&value, "", &top, &self.home);
+        // A hooks path in the folder, from any configuration, relative to
+        // that configuration's working tree.
+        for (value, base) in hooks_paths {
+            let at = resolve(&value, "", &base, &self.home);
             if let Some(rel) = at
                 .as_deref()
                 .and_then(|at| at.strip_prefix(&self.root).ok())
@@ -1141,6 +1177,80 @@ impl Reader {
                     }
                 }
             }
+        }
+    }
+
+    /// The submodules `tree`'s `.gitmodules` declares, as git finds them:
+    /// `.gitmodules` listed by git, each submodule's git folder behind its
+    /// `.git` file (or the `.git` folder itself), else `<common>/modules/<name>`;
+    /// then theirs, recursively. Bounded: past it, `over`.
+    fn declared_modules(
+        &mut self,
+        tree: &Path,
+        common: &Path,
+        depth: usize,
+        out: &mut Vec<(PathBuf, Option<PathBuf>)>,
+        over: &mut bool,
+    ) {
+        let gitmodules = tree.join(".gitmodules");
+        if !gitmodules.exists() {
+            return;
+        }
+        if depth > MAX_MODULE_DEPTH || out.len() >= MAX_MODULES {
+            *over = true;
+            return;
+        }
+        let Some(entries) = list_git_config(&self.root, Some(&gitmodules)) else {
+            self.cut("git_config_unread");
+            return;
+        };
+        for (key, value) in entries {
+            let Some(name) = key
+                .strip_prefix("submodule.")
+                .and_then(|rest| rest.strip_suffix(".path"))
+            else {
+                continue;
+            };
+            if out.len() >= MAX_MODULES {
+                *over = true;
+                return;
+            }
+            let Some(worktree) = resolve(&value, "", tree, &self.home) else {
+                self.cut("unreadable");
+                continue;
+            };
+            let dot_git = worktree.join(".git");
+            let dir = match std::fs::symlink_metadata(&dot_git) {
+                Ok(meta) if meta.is_dir() => dot_git,
+                Ok(_) => match self.read_outside(&dot_git) {
+                    Got::Bytes(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        match text
+                            .lines()
+                            .next()
+                            .and_then(|line| line.strip_prefix("gitdir:"))
+                        {
+                            Some(dir) => worktree.join(dir.trim()),
+                            None => {
+                                self.cut("unreadable");
+                                continue;
+                            }
+                        }
+                    }
+                    other => {
+                        self.cut(other.complete().err().unwrap_or("unreadable"));
+                        continue;
+                    }
+                },
+                Err(_) => common.join("modules").join(name),
+            };
+            if !dir.join("config").exists() {
+                continue;
+            }
+            if !out.iter().any(|(seen, _)| same_dir(seen, &dir)) {
+                out.push((dir.clone(), Some(worktree.clone())));
+            }
+            self.declared_modules(&worktree, &dir, depth + 1, out, over);
         }
     }
 
@@ -1201,27 +1311,45 @@ impl Reader {
     }
 }
 
-/// Each submodule's folder of a repository's `modules/` (nested ones too),
-/// bounded.
-fn modules_under(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 4 || out.len() > 64 {
-        return;
-    }
+/// How deep submodules are followed, and how many: past either, the
+/// inventory is incomplete.
+const MAX_MODULE_DEPTH: usize = 4;
+const MAX_MODULES: usize = 64;
+
+/// Each submodule's git folder under a repository's `modules/` (nested
+/// ones too); past the bounds, `over`.
+fn modules_under(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, over: &mut bool) {
     let Ok(listed) = std::fs::read_dir(dir) else {
         return;
     };
+    if depth > MAX_MODULE_DEPTH || out.len() >= MAX_MODULES {
+        *over = true;
+        return;
+    }
     let mut entries: Vec<PathBuf> = listed.flatten().map(|entry| entry.path()).collect();
     entries.sort();
     for entry in entries {
         if !entry.is_dir() {
             continue;
         }
+        if out.len() >= MAX_MODULES {
+            *over = true;
+            return;
+        }
         if entry.join("config").exists() {
             out.push(entry.clone());
-            modules_under(&entry.join("modules"), depth + 1, out);
+            modules_under(&entry.join("modules"), depth + 1, out, over);
         } else {
-            modules_under(&entry, depth + 1, out);
+            modules_under(&entry, depth + 1, out, over);
         }
+    }
+}
+
+/// Whether two paths are the same folder.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 

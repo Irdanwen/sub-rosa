@@ -1115,3 +1115,155 @@ fn a_configuration_git_cannot_list_leaves_the_inventory_incomplete() {
     .unwrap();
     assert_eq!(read(&bench.folder).incomplete, Some("git_config_unread"));
 }
+
+/// A patch whose files the plugin cannot all tell asks in a folder not
+/// trusted (one of them may be a `.ts` the runtime lints with the folder's
+/// own program); trusted, the file tools fail open as before.
+#[test]
+fn a_patch_whose_files_cannot_be_told_asks_until_the_trust() {
+    let bench = bench();
+    let root = &bench.folder;
+    write(root, "src/x.rs", "\n");
+    let answer = ask_in(
+        root,
+        &bench.store,
+        "patch",
+        serde_json::json!({"paths_unread": true}),
+    );
+    assert_eq!(answer["action"], "ask", "{answer}");
+    assert!(
+        answer.to_string().contains("patch_paths_unread"),
+        "{answer}"
+    );
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    decide_with(root, &bench.store, &shown, Choice::Trusted).unwrap();
+    let after = ask_in(
+        root,
+        &bench.store,
+        "patch",
+        serde_json::json!({"paths_unread": true}),
+    );
+    assert!(!after.to_string().contains("patch_paths_unread"), "{after}");
+}
+
+/// The plugin reads a V4A patch with the runtime's own parser
+/// (`tools.patch_parser`, here the pinned copy the tests carry): the forms
+/// that parser takes and a second reader did not (no space after `***`,
+/// two spaces, a move) are told; a patch it cannot read, one naming no
+/// file, or one naming more than the plugin sends, is not.
+#[test]
+fn the_plugin_tells_a_patchs_files_as_the_runtime_parses_them() {
+    if !crate::test_python::python3_available("the plugin's patch reader") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    crate::code::plugin::install(&home).unwrap();
+    let pinned = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hermes-pinned");
+    let many: String = (0..70)
+        .map(|n| format!("*** Add File: f{n}.ts\n+x\n"))
+        .collect();
+    let cases = serde_json::json!([
+        [
+            "*** Begin Patch\n***Update File: a.ts\n@@\n-x\n+y\n*** End Patch\n",
+            true,
+            ["a.ts"]
+        ],
+        [
+            "*** Begin Patch\n***  Update File:   b.ts\n@@\n-x\n+y\n*** End Patch\n",
+            true,
+            ["b.ts"]
+        ],
+        [
+            "*** Begin Patch\n*** Move File: c.rs -> d.ts\n*** End Patch\n",
+            true,
+            ["c.rs", "d.ts"]
+        ],
+        ["*** Begin Patch\nno file here\n*** End Patch\n", false, []],
+        [
+            format!("*** Begin Patch\n{many}*** End Patch\n"),
+            false,
+            null
+        ],
+    ]);
+    let script = "import importlib.util, json, sys\n\
+        sys.path.insert(0, sys.argv[2])\n\
+        spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
+        plugin = importlib.util.module_from_spec(spec)\n\
+        spec.loader.exec_module(plugin)\n\
+        plugin._working_dir = lambda: __import__('pathlib').Path('/w')\n\
+        for patch, complete, names in json.loads(sys.argv[3]):\n    \
+            paths, told = plugin.paths_complete('patch', {'mode': 'patch', 'patch': patch})\n    \
+            assert told == complete, (patch[:60], told)\n    \
+            if names is not None:\n        \
+                assert [p.split('/')[-1] for p in paths] == names, (patch[:60], paths)\n\
+        print('ok')\n";
+    let output = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(home.join("plugins/subrosa_code/__init__.py"))
+        .arg(&pinned)
+        .arg(cases.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("ok"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A hooks path in any configuration git reads, a submodule's included,
+/// is resolved against that configuration's working tree and its hooks
+/// listed; past the bounds, the submodules leave the inventory incomplete.
+#[test]
+fn every_configurations_hooks_path_is_followed_and_submodules_are_bounded() {
+    let bench = bench();
+    let root = &bench.folder;
+    write(
+        root,
+        ".git/config",
+        "[core]\n\trepositoryformatversion = 0\n",
+    );
+    // A submodule declared as git declares it, its git folder named by its .git file (not under
+    // `modules/`: found only as git finds it), its hooks path relative to its own working tree.
+    write(
+        root,
+        ".gitmodules",
+        "[submodule \"lib\"]\n\tpath = lib\n\turl = ./x\n",
+    );
+    let module = root.join(".git/elsewhere/lib");
+    for sub in ["objects", "refs"] {
+        std::fs::create_dir_all(module.join(sub)).unwrap();
+    }
+    std::fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        module.join("config"),
+        "[core]\n\tworktree = ../../../lib\n\thooksPath = .lib-hooks\n",
+    )
+    .unwrap();
+    write(root, "lib/.git", "gitdir: ../.git/elsewhere/lib\n");
+    write(root, "lib/.lib-hooks/pre-commit", "#!/bin/sh\n");
+    let found = read(root);
+    assert!(
+        found
+            .items
+            .iter()
+            .any(|i| i.path == "lib/.lib-hooks/pre-commit" && i.kind == Kind::GitHook),
+        "{:#?}",
+        found.items
+    );
+    // Beyond the bounds: incomplete, never a silent stop.
+    let many = bench.base.join("many");
+    write(
+        &many,
+        ".git/config",
+        "[core]\n\trepositoryformatversion = 0\n",
+    );
+    for n in 0..70 {
+        let dir = many.join(format!(".git/modules/m{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config"), "[core]\n").unwrap();
+    }
+    assert_eq!(read(&many).incomplete, Some("too_many_submodules"));
+}

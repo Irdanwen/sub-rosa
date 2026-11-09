@@ -5086,6 +5086,7 @@
   "Sub Rosa could not read it.": "O Sub Rosa não conseguiu lê-lo.",
   "Sub Rosa could not reopen this conversation, so the message was not sent. Start a new session to continue.": "O Sub Rosa não conseguiu reabrir esta conversa, então a mensagem não foi enviada. Inicie uma nova sessão para continuar.",
   "Sub Rosa could not set up your browser to reach it.": "O Sub Rosa não conseguiu configurar seu navegador para acessá-lo.",
+  "Sub Rosa could not tell every file this patch writes, and you have not trusted this folder yet.": "O Sub Rosa não conseguiu saber todos os arquivos que este patch escreve, e você ainda não confiou nesta pasta.",
   "Sub Rosa couldn't finish processing this note.": "O Sub Rosa não conseguiu terminar de processar esta nota.",
   "Sub Rosa did not open this sign-in page: it is not on an address this server declares ({host}). Open it only if you recognize it.": "O Sub Rosa não abriu esta página de login: ela não está em um endereço que este servidor declara ({host}). Abra-a só se você a reconhecer.",
   "Sub Rosa does not edit external skills.": "O Sub Rosa não edita habilidades externas.",

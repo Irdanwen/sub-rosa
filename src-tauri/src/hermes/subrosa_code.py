@@ -191,7 +191,9 @@ STRATEGY_ORDER = (
     "block_anchor",
     "context_aware",
 )
-V4A_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete|Move) File: (.+?)(?: -> (.+))?\s*$", re.M)
+# The most files a call's paths list carries; past it the call's files are
+# not all told (`paths_complete`).
+MAX_CALL_PATHS = 64
 
 _active: set = set()
 _active_lock = threading.Lock()
@@ -374,18 +376,54 @@ def _resolve(path: str) -> Path:
     return candidate if candidate.is_absolute() else _working_dir() / candidate
 
 
-def paths_of(tool_name: str, args: Any) -> list:
-    """The files a call's arguments name, as given."""
+def _patch_targets(patch: str) -> Optional[list]:
+    """The files a V4A patch touches, read by the runtime's own parser
+    (`tools.patch_parser.parse_v4a_patch`, the one `patch_v4a` applies it
+    with): no second reader of the format here. None when it cannot be told
+    (the parser missing, failing, or reporting an error)."""
+    try:
+        from tools.patch_parser import parse_v4a_patch
+    except Exception:
+        return None
+    try:
+        operations, error = parse_v4a_patch(patch)
+    except Exception:
+        return None
+    if error:
+        return None
+    names = []
+    for operation in operations:
+        for name in (getattr(operation, "file_path", None), getattr(operation, "new_path", None)):
+            if isinstance(name, str) and name.strip():
+                names.append(name.strip())
+    return names
+
+
+def paths_complete(tool_name: str, args: Any) -> tuple:
+    """The files a call's arguments name, resolved, and whether that is all
+    of them: a patch whose files the runtime's parser cannot tell, one that
+    names none, or more than `MAX_CALL_PATHS` files, is not."""
     if not isinstance(args, dict):
-        return []
+        return [], True
     found = []
+    complete = True
     if tool_name in ("write_file", "patch") and isinstance(args.get("path"), str):
         found.append(args["path"])
     patch = args.get("patch")
-    if tool_name == "patch" and isinstance(patch, str):
-        for match in V4A_FILE.finditer(patch):
-            found.extend(name.strip() for name in match.groups() if name)
-    return [str(_resolve(name)) for name in found[:64]]
+    if tool_name == "patch" and isinstance(patch, str) and patch.strip():
+        targets = _patch_targets(patch)
+        if targets is None or not targets:
+            complete = False
+        else:
+            found.extend(targets)
+    if len(found) > MAX_CALL_PATHS:
+        complete = False
+    return [str(_resolve(name)) for name in found[:MAX_CALL_PATHS]], complete
+
+
+def paths_of(tool_name: str, args: Any) -> list:
+    """The files a call's arguments name, resolved (`paths_complete`)."""
+    return paths_complete(tool_name, args)[0]
 
 
 _UTF8_BOM = "\ufeff"
@@ -1967,8 +2005,12 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         path = path if isinstance(path, str) and path.strip() else "."
         body["paths"] = [str(_resolve(path))]
     elif name in ("write_file", "patch"):
-        body["paths"] = paths_of(name, args)
-        if not body["paths"]:
+        paths, complete = paths_complete(name, args)
+        body["paths"] = paths
+        if not complete:
+            # The engine asks about it in a folder not trusted.
+            body["paths_unread"] = True
+        elif not paths:
             return None
     else:
         return None

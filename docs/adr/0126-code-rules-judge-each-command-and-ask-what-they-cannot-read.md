@@ -1495,3 +1495,32 @@ Not measured: Windows (no jail, the rules only), a machine with asdf, mise
 or pyenv installed, the app's own runtime end to end (the CLI's runtime
 takes the same preparation, `code::trust::runtime::prepare_with`).
 `CODE_PROMPT_VERSION` is `code-prompt-v6`.
+
+**The same day's security review of this pass** found three more readers
+of what the runtime or git read, each corrected at the cause:
+
+- *A patch's files* were read by the plugin's own regex, which differs
+  from the runtime's parser (`tools/patch_parser.parse_v4a_patch`: no space
+  or two after `***`, a move), and a patch with no file read passed
+  untold. The plugin now reads a V4A patch with that very parser
+  (`paths_complete`); a patch it cannot read, one naming no file, or one
+  naming more than the 64 paths it sends is sent `paths_unread`, and in a
+  folder not trusted such a write asks (`patch_paths_unread`). The other
+  parses of the plugin were surveyed: the terminal's command line is judged
+  by the engine (tree-sitter and the differential oracle, C3.1); the
+  guards' here-document check (`_runs_shell`) counts an unparseable line as
+  running a shell; the environment snapshot is bash's own `export -p`
+  output, an unread one failing closed (`env_unknown`); the rest match tool
+  names. None is on this gate's path.
+- *A hooks path* was taken from the repository's own configuration only.
+  It is now taken from every configuration git reads here (the worktree
+  file, each submodule's), resolved against that configuration's working
+  tree (a git folder's `core.worktree` against that folder), and its hooks
+  listed when it falls in the folder.
+- *Submodules* were found by a bounded walk of `modules/` that stopped in
+  silence. They are now found as git finds them: `.gitmodules` listed by
+  git, each submodule's git folder behind its `.git` file (or the `.git`
+  folder itself, else `modules/<name>`), recursively, plus every git
+  folder under `modules/`; past 4 levels or 64 submodules the inventory is
+  incomplete (`too_many_submodules`), and a `.gitmodules` or a
+  configuration git cannot list leaves it incomplete too.
