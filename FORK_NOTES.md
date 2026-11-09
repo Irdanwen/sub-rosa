@@ -4779,7 +4779,7 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 |---|---|---|
 | `src/locales/*.json` | Les phrases de la carte des secrets dans les six langues | `node scripts/i18n/extract.mjs` puis traduire |
 | `src-tauri/src/carpe_diem/sidecar.rs` | `configure_backend` note le rail du backend (`secrets::use_backend_base`) | Réappliquer |
-| `src-tauri/src/hermes_bridge.rs` | Le proxy fournisseur refuse (403 `subrosa_secret_session`) une requête d'une session marquée ou portant le marqueur, vers un modèle hors TEE | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs`, `hermes_bridge/headless.rs`, `hermes_bridge/provider_proxy.rs` | `forward_chat_completions` reçoit la requête entière et refuse (403 `subrosa_secret_session`) une session marquée ou un contenu marqué vers un modèle hors TEE, pour l'app et la CLI ; `hermes_bridge.rs` ne grandit pas (cliquet de taille) | Réappliquer |
 | `src-tauri/src/hermes_bridge/sandbox_profile.rs` | `push_agent_secrets` : section du profil qui refuse les secrets de l'agent | Réappliquer |
 | `src-tauri/src/memory/extract.rs` | Extraction sautée pour une session marquée hors TEE | Réappliquer |
 

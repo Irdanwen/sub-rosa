@@ -772,7 +772,7 @@ async fn handle_connection(
             .await
         }
         ("POST", "/v1/chat/completions") => {
-            super::provider_proxy::forward_chat_completions(&mut stream, &request.body, None).await
+            super::provider_proxy::forward_chat_completions(&mut stream, &request, None).await
         }
         _ => {
             super::write_json_response(

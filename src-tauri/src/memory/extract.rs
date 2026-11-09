@@ -127,9 +127,14 @@ pub async fn memory_extract(
     // A conversation that received a secret file's content (lot C3.5) is
     // read for memories only by a model that runs in a TEE; otherwise the
     // pass is skipped, said in the log and never as an error.
+    // The code rules exist on the desktop only, where code runs mark
+    // sessions; a phone never holds a marked one.
+    #[cfg(desktop)]
     let session = request.session_id.as_deref().unwrap_or_default();
+    #[cfg(desktop)]
     let model =
         extraction_model_for(&super::settings()).unwrap_or_else(crate::providers::generation_model);
+    #[cfg(desktop)]
     if withheld_for_secrets(session, &request.messages, &model, |model| async move {
         crate::code::rules::secrets::model_facts(&model).await
     })
@@ -560,6 +565,7 @@ mod tests {
 /// Whether a conversation that received a secret file's content (its
 /// session marked, or a message carrying the mark) would go to `model`
 /// outside a TEE: then its memories are not extracted (lot C3.5).
+#[cfg(desktop)]
 pub(crate) async fn withheld_for_secrets<F, Fut>(
     session: &str,
     messages: &[ConversationMessage],
@@ -588,6 +594,7 @@ pub fn extraction_model_for(settings: &super::MemorySettings) -> Option<String> 
 }
 
 #[cfg(test)]
+#[cfg(desktop)]
 mod secret_tests {
     use super::*;
     use crate::code::rules::secrets::{ModelFacts, Tee};

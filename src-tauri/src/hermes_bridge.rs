@@ -7319,32 +7319,7 @@ async fn handle_june_provider_connection(
             write_json_response(&mut stream, 200, body).await?;
         }
         ("POST", "/v1/chat/completions") => {
-            // Lot C3.5: a conversation that received a secret's content goes
-            // only to a model that runs in a TEE; any other is refused here.
-            let marked_session = request
-                .headers
-                .iter()
-                .find(|(name, _)| {
-                    name.eq_ignore_ascii_case(crate::code::rules::secret_sessions::HEADER)
-                })
-                .map(|(_, value)| value.as_str());
-            if let Some(message) = crate::code::rules::secret_sessions::refusal(
-                &request.body,
-                marked_session,
-                |model| async move { crate::code::rules::secrets::model_facts(&model).await },
-            )
-            .await
-            {
-                write_json_response(
-                    &mut stream,
-                    403,
-                    serde_json::json!({ "error": { "message": message, "code": "subrosa_secret_session" } }),
-                )
-                .await?;
-                return Ok(());
-            }
-            provider_proxy::forward_chat_completions(&mut stream, &request.body, Some(&app))
-                .await?;
+            provider_proxy::forward_chat_completions(&mut stream, &request, Some(&app)).await?;
         }
         ("POST", "/v1/web/search") => {
             forward_web_tool(&mut stream, "/v1/web/search", &request.body).await?;

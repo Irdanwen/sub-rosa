@@ -70,9 +70,32 @@ pub(super) fn apply_reasoning_effort_alias(body: &mut serde_json::Value) {
 /// the code CLI (ADR-0123), which has no app handle and so no project memory.
 pub(super) async fn forward_chat_completions(
     stream: &mut tokio::net::TcpStream,
-    request_body: &[u8],
+    request: &super::HttpRequest,
     app: Option<&tauri::AppHandle>,
 ) -> std::io::Result<()> {
+    let request_body = request.body.as_slice();
+    // Lot C3.5: a conversation that received a secret's content goes only
+    // to a model that runs in a TEE; any other request is refused here, for
+    // the app's runtime and the code CLI's alike (ADR-0126, 2026-11-09).
+    let marked_session = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(crate::code::rules::secret_sessions::HEADER))
+        .map(|(_, value)| value.as_str());
+    if let Some(message) = crate::code::rules::secret_sessions::refusal(
+        request_body,
+        marked_session,
+        |model| async move { crate::code::rules::secrets::model_facts(&model).await },
+    )
+    .await
+    {
+        return super::write_json_response(
+            stream,
+            403,
+            serde_json::json!({ "error": { "message": message, "code": "subrosa_secret_session" } }),
+        )
+        .await;
+    }
     let mut body = serde_json::from_slice::<serde_json::Value>(request_body)
         .unwrap_or_else(|_| serde_json::json!({}));
     apply_reasoning_effort_alias(&mut body);
