@@ -9,9 +9,22 @@
 //!   `agent/system_prompt.py`): `git status --porcelain=2 --branch`,
 //!   `git rev-parse` and `git log` in the working folder, at every session's
 //!   start, outside the tools and so outside the rules. Git then runs the
-//!   repository's hooks (`post-index-change`), filters and drivers:
-//!   disarmed by the environment here until the folder is trusted
-//!   (`code::git_env::apply_untrusted`).
+//!   repository's hooks (`post-index-change`), filters and drivers, from a
+//!   configuration only git reads exactly as git does (continued values,
+//!   subsections, a byte order mark, includes, submodules). So until the
+//!   folder is trusted, git finds no repository at all for the runtime
+//!   (`GIT_DIR=/dev/null`): `_git` returns nothing (the snapshot names no
+//!   branch, and reads "clean"), and the agent's own git commands fail in
+//!   that folder; the note tells the agent so.
+//! - `tools/file_operations.py` (`_check_lint`, after every `write_file`
+//!   and `patch`): `npx tsc --noEmit` for a `.ts` (the folder's own
+//!   `node_modules/.bin/tsc`), `go vet` for a `.go`, `rustfmt --check` for
+//!   a `.rs`, `node --check` for a `.js`. No setting turns it off, and the
+//!   terminal's login snapshot puts the person's `PATH` back in front, so
+//!   no shim of ours would be found first (measured). Until the trust: a
+//!   `.ts` write asks (`code::rules`, the folder's linter named), and the
+//!   toolchains are pinned so no version file of the folder picks the
+//!   program (`RUSTUP_TOOLCHAIN`, `GOTOOLCHAIN=local`, asdf's file name).
 //! - `tools/env_probe.py` (`agent.environment_probe`, on by default):
 //!   `python3 -m pip --version` with the process's own folder first on
 //!   `sys.path`: a `pip/` there runs. The probe is switched off in every
@@ -43,9 +56,13 @@ use std::sync::Mutex;
 
 use super::{State, Status};
 
-/// Where git is pointed for a folder whose inventory is incomplete: no
-/// repository, so nothing of one runs.
-pub const UNREADABLE_GIT_DIR: &str = "/dev/null";
+/// Where git is pointed for a folder not trusted: no repository, so
+/// nothing of one runs.
+pub const UNTRUSTED_GIT_DIR: &str = "/dev/null";
+
+/// The tool-versions file name asdf looks for, in a folder not trusted: one
+/// no folder has, so no `path:` version of the folder picks a program.
+pub const ASDF_FILE_NAME: &str = ".subrosa-no-tool-versions";
 
 /// The variable that would let the runtime load a folder's own plugins.
 pub const PROJECT_PLUGINS_ENV: &str = "HERMES_ENABLE_PROJECT_PLUGINS";
@@ -96,25 +113,40 @@ pub fn prepare_with(
     command.env("TERMINAL_CWD", dir);
     let trusted = status.state == State::Trusted;
     if !trusted {
-        crate::code::git_env::apply_untrusted(
-            command,
-            &status.inventory.git.settings,
-            status.inventory.git.object_format.as_deref(),
-        );
-        // An inventory that could not be read in full (an `include` git
-        // follows, a file too large...) may name drivers no key here
-        // disarms: git finds no repository at all, failing closed. The
-        // runtime's snapshot is then empty, and the agent's own git
-        // commands fail in that folder until it is trusted, which it
-        // cannot be: such a folder is read only.
-        if status.inventory.incomplete.is_some() {
-            command.env("GIT_DIR", UNREADABLE_GIT_DIR);
-        }
+        apply_untrusted(command);
     }
     SpawnTrust {
         trusted,
         fingerprint: Some(status.inventory.fingerprint.clone()),
     }
+}
+
+/// What a runtime gets in a folder not trusted, whatever the folder holds:
+/// git finds no repository (nothing of one runs, its configuration never
+/// read), and the toolchains a write's lint or a command finds are the
+/// person's own, never a version a file of the folder names.
+pub fn apply_untrusted(command: &mut Command) {
+    command
+        .env("GIT_DIR", UNTRUSTED_GIT_DIR)
+        .env("GOTOOLCHAIN", "local")
+        .env("ASDF_DEFAULT_TOOL_VERSIONS_FILENAME", ASDF_FILE_NAME)
+        .env("RUSTUP_TOOLCHAIN", default_rust_toolchain());
+}
+
+/// The person's default Rust toolchain (rustup's `settings.toml`), or
+/// `stable`: never what a `rust-toolchain.toml` of the folder names (a
+/// `path` there would be a program of the folder).
+#[must_use]
+pub fn default_rust_toolchain() -> String {
+    let home = std::env::var_os("RUSTUP_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")));
+    home.and_then(|home| std::fs::read_to_string(home.join("settings.toml")).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("default_toolchain")?.as_str().map(str::to_string))
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .unwrap_or_else(|| "stable".to_string())
 }
 
 /// What each runtime was started with, by its home (one runtime a home).
@@ -212,9 +244,12 @@ pub fn holds(
 }
 
 /// Whether the folder's trust is still what a runtime was started with:
-/// a runtime started untrusted keeps git disarmed and its language servers
-/// off, one started trusted would run what a changed folder now brings. A
-/// runtime this process did not record is taken as untrusted.
+/// a runtime started untrusted runs no git and no language server, one
+/// started trusted would run what a changed folder now brings (a changed
+/// fingerprint is not trusted any more). What an untrusted runtime gets
+/// does not depend on the folder's content ([`apply_untrusted`]), so a
+/// change that leaves the folder untrusted needs no new start. A runtime
+/// this process did not record is taken as untrusted.
 #[must_use]
 pub fn still(
     spawned: Option<&SpawnTrust>,

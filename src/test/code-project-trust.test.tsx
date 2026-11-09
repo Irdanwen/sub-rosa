@@ -174,5 +174,18 @@ describe("project trust", () => {
     expect(ruleApprovalDescription(card({ untrusted: true }))).toMatch(
       /builds, tests and scripts ask before they run/,
     );
+    expect(
+      ruleApprovalDescription(
+        card({
+          subcommands: [
+            {
+              text: "src/x.ts",
+              action: "ask",
+              reasons: [{ code: "folder_linter", detail: "npx tsc" }],
+            },
+          ],
+        }),
+      ),
+    ).toMatch(/with this folder's own npx tsc, which runs the folder's code/);
   });
 });

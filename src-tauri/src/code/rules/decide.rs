@@ -41,6 +41,26 @@ pub struct Context {
     /// for sure, and judge with `false`: bash 3.2's `.` and `..` are
     /// judged too, the union of both; the oracle sets the bash it runs.
     pub glob_skips_dots: bool,
+    /// Whether the person trusts the project folder (lot C3.2): until then,
+    /// a write the runtime follows with the folder's own linter asks
+    /// ([`folder_linter`]).
+    pub trusted: bool,
+}
+
+/// The program of the folder the runtime runs to check a file it just
+/// wrote (Hermes' `LINTERS`, `tools/file_operations.py`): `npx tsc` for a
+/// `.ts`, which runs the folder's own `node_modules/.bin/tsc`. The other
+/// linters run the person's toolchain, pinned for a folder not trusted
+/// (`code::trust::runtime::apply_untrusted`).
+#[must_use]
+pub fn folder_linter(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("ts") => Some("npx tsc"),
+        _ => None,
+    }
 }
 
 /// What is asked about.
@@ -1000,6 +1020,11 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             let writes = matches!(*tool, "write_file" | "patch");
             for raw in *paths {
                 let mut verdict = Verdict::new();
+                if writes && !ctx.trusted {
+                    if let Some(linter) = folder_linter(raw) {
+                        verdict.floor("folder_linter", linter);
+                    }
+                }
                 let relative = ctx
                     .root
                     .as_deref()

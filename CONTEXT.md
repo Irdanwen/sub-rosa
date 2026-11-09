@@ -1778,9 +1778,10 @@ links followed inside the folder, a parent's `.hermes.md` and git's
 configuration included), kept by the app outside the folder, and asked
 again when the fingerprint changes. Until the folder is trusted, none of it
 runs or counts, the runtime included: the project's code rules are not
-read, its builds, tests and scripts ask, git runs none of its hooks or
-filters, the language servers are off, and its instruction files reach the
-agent marked "not approved". The agent can always read the code. A folder
+read, its builds, tests and scripts ask, a TypeScript write (which the
+runtime then checks with the folder's own `tsc`) asks, git finds no
+repository there, the language servers are off, and its instruction files
+reach the agent marked "not approved". The agent can always read the code. A folder
 whose content cannot be checked in full stays read only.
 _Avoid:_ "workspace trust", "allowlist", "permission" in copy; "approved"
 for the folder (a rule or a card is approved, a folder is trusted).

@@ -480,6 +480,140 @@ pub(crate) fn refuse_planted_programs(
     Ok(())
 }
 
+/// The configuration git reads in `folder`'s repository (`--local` and
+/// `--worktree`), or in a submodule's `file`, as git itself lists it, with
+/// includes followed and their conditions evaluated by git: the one reader
+/// of the format. Under the same layers as every git the app runs, so
+/// listing runs nothing (a planted program is not refused here: listing it
+/// is the point). `(key, value)` pairs, keys as git prints them.
+pub(crate) fn list_config(
+    folder: &Path,
+    file: Option<&Path>,
+) -> Result<Vec<(String, String)>, AppError> {
+    let sandbox = if super::sandbox_profile::jail_engages() {
+        Some(sandbox_for(folder).map_err(|error| {
+            AppError::new(
+                "git_unavailable",
+                format!("Git cannot be run safely here: {error}"),
+            )
+        })?)
+    } else {
+        None
+    };
+    // The repository's own file; a worktree's own file (`config.worktree`,
+    // read by git only with `extensions.worktreeConfig`) is listed by the
+    // caller as a file of its own.
+    let scopes: Vec<Vec<std::ffi::OsString>> = match file {
+        Some(file) => vec![vec!["--file".into(), file.as_os_str().to_owned()]],
+        None => vec![vec!["--local".into()]],
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for scope in scopes {
+        let mut cmd = build(folder, sandbox.as_ref(), true);
+        cmd.arg("config")
+            .args(&scope)
+            .args(["--includes", "--list", "-z"]);
+        let output = output_within(cmd, GIT_TIMEOUT)?;
+        if !output.status.success() {
+            return Err(AppError::new(
+                "git_unavailable",
+                "Git could not list this folder's configuration.",
+            ));
+        }
+        for entry in output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|e| !e.is_empty())
+        {
+            let mut lines = entry.splitn(2, |byte| *byte == b'\n');
+            let key = String::from_utf8_lossy(lines.next().unwrap_or_default()).into_owned();
+            let value = String::from_utf8_lossy(lines.next().unwrap_or_default()).into_owned();
+            if !out.iter().any(|(k, v)| *k == key && *v == value) {
+                out.push((key, value));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`list_config`], kept while the files it read are unchanged: the
+/// configuration files named, by identity, size and times. A listing that
+/// follows an include is never kept (the included file is not watched).
+pub(crate) fn list_config_cached(
+    folder: &Path,
+    file: Option<&Path>,
+) -> Result<Vec<(String, String)>, AppError> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    type Cache = HashMap<String, Vec<(String, String)>>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = places(folder).map(|found| {
+        let mut key = format!("{}\0{:?}", folder.display(), file);
+        let mut stamp = |path: &Path| {
+            if let Ok(meta) = std::fs::symlink_metadata(path) {
+                key.push_str(&format!(
+                    "\0{}:{:?}:{:?}:{:?}",
+                    path.display(),
+                    meta.len(),
+                    meta.modified().ok(),
+                    meta.created().ok()
+                ));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    key.push_str(&format!(
+                        ":{}:{}:{}",
+                        meta.ino(),
+                        meta.ctime(),
+                        meta.ctime_nsec()
+                    ));
+                }
+            }
+        };
+        match file {
+            Some(file) => stamp(file),
+            None => {
+                // The folder's own `.git` when it is a folder, else the
+                // stores a linked worktree names.
+                let own = [found.tree.join(".git")];
+                let stores = if found.stores.is_empty() {
+                    &own[..]
+                } else {
+                    &found.stores[..]
+                };
+                for store in stores {
+                    stamp(&store.join("config"));
+                    stamp(&store.join("config.worktree"));
+                }
+            }
+        }
+        key
+    });
+    if let Some(key) = &key {
+        let cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = cache.get(key) {
+            return Ok(hit.clone());
+        }
+    }
+    let listed = list_config(folder, file)?;
+    let includes = listed.iter().any(|(k, _)| {
+        let k = k.to_ascii_lowercase();
+        k.starts_with("include.") || k.starts_with("includeif.")
+    });
+    if let (Some(key), false) = (key, includes) {
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(key, listed.clone());
+    }
+    Ok(listed)
+}
+
 /// Whether `named` (as the configuration wrote it) is the folder `tree`.
 fn same_folder(tree: &Path, named: &Path) -> bool {
     std::fs::canonicalize(named).is_ok_and(|named| named == tree)

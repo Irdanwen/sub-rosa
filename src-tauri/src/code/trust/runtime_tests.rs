@@ -208,8 +208,9 @@ fn the_traps_run_where_they_are_not_disarmed() {
 }
 
 /// The runtime starts in its home and is given the folder by
-/// `TERMINAL_CWD`; a folder's plugins never load; git is disarmed only in a
-/// folder not trusted.
+/// `TERMINAL_CWD`; a folder's plugins never load; in a folder not trusted,
+/// git finds no repository and the toolchains are the person's, whatever
+/// the folder holds.
 #[test]
 fn the_runtime_is_given_the_folder_and_git_by_the_trust() {
     let Some(repo) = trapped() else { return };
@@ -236,20 +237,42 @@ fn the_runtime_is_given_the_folder_and_git_by_the_trust() {
         Some(Some(repo.folder.to_string_lossy().into_owned()))
     );
     assert_eq!(env(&command, PROJECT_PLUGINS_ENV), Some(None));
-    assert!(env(&command, "GIT_ATTR_SOURCE").is_some());
-    let keys: Vec<String> = command
-        .get_envs()
-        .filter(|(key, _)| key.to_string_lossy().starts_with("GIT_CONFIG_KEY_"))
-        .filter_map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
-        .collect();
-    for key in [
-        "core.hooksPath",
-        "filter.trap.clean",
-        "filter.trap.smudge",
-        "diff.trap.textconv",
-    ] {
-        assert!(keys.contains(&key.to_string()), "{key}: {keys:?}");
-    }
+    assert_eq!(
+        env(&command, "GIT_DIR"),
+        Some(Some("/dev/null".to_string()))
+    );
+    assert_eq!(
+        env(&command, "GOTOOLCHAIN"),
+        Some(Some("local".to_string()))
+    );
+    assert!(env(&command, "RUSTUP_TOOLCHAIN")
+        .flatten()
+        .is_some_and(|t| !t.contains('/')));
+    assert!(env(&command, "ASDF_DEFAULT_TOOL_VERSIONS_FILENAME").is_some());
+    // What an untrusted runtime gets does not depend on the folder (audit
+    // B8): another content, the same environment.
+    std::fs::write(repo.folder.join("AGENTS.md"), "changed\n").unwrap();
+    let mut again = Command::new("true");
+    prepare(
+        &mut again,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    let envs = |c: &Command| -> Vec<(String, Option<String>)> {
+        let mut out: Vec<_> = c
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(envs(&command), envs(&again));
     assert!(still(Some(&spawned), Some(&repo.folder), Some(&repo.store)));
     let shown = status_with(&repo.folder, Some(&repo.store))
         .inventory
@@ -269,8 +292,14 @@ fn the_runtime_is_given_the_folder_and_git_by_the_trust() {
         Some(&repo.store),
     );
     assert!(spawned.trusted);
-    assert!(env(&trusted, "GIT_ATTR_SOURCE").is_none());
-    assert!(env(&trusted, "GIT_CONFIG_COUNT").is_none());
+    for name in [
+        "GIT_DIR",
+        "GOTOOLCHAIN",
+        "RUSTUP_TOOLCHAIN",
+        "ASDF_DEFAULT_TOOL_VERSIONS_FILENAME",
+    ] {
+        assert!(env(&trusted, name).is_none(), "{name}");
+    }
     assert!(still(Some(&spawned), Some(&repo.folder), Some(&repo.store)));
     // A runtime this process did not record is taken as untrusted.
     assert!(!still(None, Some(&repo.folder), Some(&repo.store)));
@@ -288,69 +317,126 @@ fn the_language_servers_wait_for_the_trust() {
     assert_eq!(parsed["lsp"]["enabled"], serde_yaml::Value::Bool(false));
 }
 
-/// A SHA-256 repository has its own empty tree: the attributes' source is
-/// taken in the repository's format, or `git add` fails there.
+/// The second audit's configurations, which a reader other than git read
+/// otherwise (B1 to B5): a continued value, a `]` in a subsection, a byte
+/// order mark, an include, a plain filter, each selected by
+/// `.git/info/attributes` (which `GIT_ATTR_SOURCE` never covered). In a
+/// folder not trusted git finds no repository, so none runs; git still
+/// lists each for the inventory, which shows it.
 #[test]
-fn git_disarmed_still_works_in_a_sha256_repository() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let folder = base.join("project");
-    std::fs::create_dir_all(&folder).unwrap();
-    if !git(&folder, &["init", "-q", "--object-format=sha256"]) {
-        eprintln!("git without SHA-256: skipped");
-        return;
+fn no_form_of_git_configuration_runs_before_the_trust() {
+    for (name, config) in [
+        (
+            "b1",
+            "[filter \"x\"]\n\tsmudge = cat \\\n[user]\n\tclean = .git/evil.sh b1\n",
+        ),
+        ("b2", "[filter \"x]y\"]\n\tclean = .git/evil.sh b2\n"),
+        ("b3", "BOM"),
+        ("include", "[include]\n\tpath = more.inc\n"),
+        ("b5", "[filter \"x\"]\n\tclean = .git/evil.sh b5\n"),
+    ] {
+        let Some(repo) = trapped() else { return };
+        let evil = repo.folder.join(".git/evil.sh");
+        write(
+            &evil,
+            &format!(
+                "#!/bin/sh\ntouch '{}'/\"$1\"\ncat\n",
+                repo.witnesses.display()
+            ),
+            true,
+        );
+        let path = repo.folder.join(".git/config");
+        let base = std::fs::read_to_string(&path).unwrap();
+        let attribute = if name == "b2" { "x]y" } else { "x" };
+        let text = match config {
+            "BOM" => format!("\u{feff}[filter \"x\"]\n\tclean = .git/evil.sh b3\n{base}"),
+            other => format!("{base}{other}"),
+        };
+        std::fs::write(&path, text).unwrap();
+        if name == "include" {
+            std::fs::write(
+                repo.folder.join(".git/more.inc"),
+                "[filter \"x\"]\n\tclean = .git/evil.sh include\n",
+            )
+            .unwrap();
+        }
+        write(
+            &repo.folder.join(".git/info/attributes"),
+            &format!("* filter={attribute}\n"),
+            false,
+        );
+        let status = status_with(&repo.folder, Some(&repo.store));
+        let listed = format!("{:?}", status.inventory.items);
+        assert!(
+            listed.contains(&format!("filter.{attribute}.clean")),
+            "{name}: {listed}"
+        );
+        repo.session_start();
+        assert_eq!(repo.ran(), Vec::<String>::new(), "{name}");
     }
-    write(&folder.join("a.txt"), "a\n", false);
-    let status = status_with(&folder, None);
-    assert_eq!(
-        status.inventory.git.object_format.as_deref(),
-        Some("sha256")
-    );
-    let mut add = Command::new("git");
-    add.arg("-C").arg(&folder).args(["add", "a.txt"]);
-    prepare(&mut add, &base.join("home"), Some(&folder), None);
-    assert!(
-        add.status().unwrap().success(),
-        "git add in a SHA-256 repository"
-    );
 }
 
-/// An inventory that is not complete cannot be disarmed key by key (an
-/// `include` names drivers no one read): git finds no repository there at
-/// all, and nothing of it runs (security review, failing closed).
+/// A submodule's own configuration (audit B4): the superproject's
+/// `git status` runs `git status` in it. Before the trust, git finds no
+/// repository at all; the inventory lists the submodule's filter.
 #[test]
-fn git_finds_no_repository_in_a_folder_it_cannot_disarm() {
+fn a_submodules_configuration_is_listed_and_never_runs_before_the_trust() {
     let Some(repo) = trapped() else { return };
-    // The trap's filter moves to an included file the inventory never reads.
-    let config = std::fs::read_to_string(repo.folder.join(".git/config")).unwrap();
-    let config = config.replace(
-        "[filter \"trap\"]\n\tclean = .git/trap.sh\n\tsmudge = .git/trap.sh\n",
-        "[include]\n\tpath = trap.inc\n",
-    );
-    std::fs::write(repo.folder.join(".git/config"), config).unwrap();
-    std::fs::write(
-        repo.folder.join(".git/trap.inc"),
-        "[filter \"trap\"]\n\tclean = .git/trap.sh\n\tsmudge = .git/trap.sh\n",
-    )
-    .unwrap();
-    assert_eq!(
-        status_with(&repo.folder, Some(&repo.store))
-            .inventory
-            .incomplete,
-        Some("git_include")
-    );
-    let mut status = Command::new("git");
-    status
+    let sub = repo.home.parent().unwrap().join("subsrc");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert!(git(&sub, &["init", "-q"]));
+    write(&sub.join("s.txt"), "s\n", false);
+    assert!(git(&sub, &["add", "-A"]));
+    assert!(git(&sub, &["commit", "-qm", "s"]));
+    let added = Command::new("git")
         .arg("-C")
         .arg(&repo.folder)
-        .args(["status", "--porcelain=2", "--branch"]);
-    prepare(
-        &mut status,
-        &repo.home,
-        Some(&repo.folder),
-        Some(&repo.store),
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "user.name=t",
+        ])
+        .args(["submodule", "-q", "add"])
+        .arg(&sub)
+        .arg("sub")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(added.success());
+    assert!(git(&repo.folder, &["commit", "-qm", "sm"]));
+    let modules = repo.folder.join(".git/modules/sub");
+    write(
+        &modules.join("evil.sh"),
+        &format!("#!/bin/sh\ntouch '{}/b4'\ncat\n", repo.witnesses.display()),
+        true,
     );
-    let out = status.output().unwrap();
-    assert!(!out.status.success(), "git found the repository");
+    let mut config = std::fs::read_to_string(modules.join("config")).unwrap();
+    config.push_str(&format!(
+        "[filter \"z\"]\n\tclean = {}\n",
+        modules.join("evil.sh").display()
+    ));
+    std::fs::write(modules.join("config"), config).unwrap();
+    write(&modules.join("info/attributes"), "* filter=z\n", false);
+    let past = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(repo.folder.join("sub/s.txt"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    // What the setup's own git ran (the trap is the superproject's) is not
+    // what this test watches.
+    for entry in std::fs::read_dir(&repo.witnesses).unwrap().flatten() {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    let status = status_with(&repo.folder, Some(&repo.store));
+    let listed = format!("{:?}", status.inventory.items);
+    assert!(listed.contains("filter.z.clean"), "{listed}");
+    assert!(listed.contains(".git/modules/sub/config"), "{listed}");
+    repo.session_start();
     assert_eq!(repo.ran(), Vec::<String>::new());
 }

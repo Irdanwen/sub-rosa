@@ -172,7 +172,7 @@ function TrustCard({
         ) : null}
         <p className="code-trust-note">
           {t(
-            "Trusting it also lets its builds, tests and scripts run in the sandbox without asking, and git run the repository's hooks.",
+            "Until you trust it, git does not work in it, and its builds, tests and scripts ask before they run. Trusting it lets them run in the sandbox without asking, and git run the repository's hooks.",
           )}
         </p>
         <ul className="code-trust-list">

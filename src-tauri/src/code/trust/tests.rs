@@ -31,6 +31,17 @@ fn bench() -> Bench {
 }
 
 fn write(folder: &Path, name: &str, text: &str) {
+    // Git's own files are read by git now: a real repository under them.
+    if name.starts_with(".git/") && !folder.join(".git/HEAD").exists() {
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(folder)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
     let path = folder.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -448,6 +459,7 @@ fn verdict(set: &RuleSet, root: &Path, command: &str) -> Action {
         sed_bsd: false,
         env_changed: Vec::new(),
         glob_skips_dots: false,
+        trusted: true,
     };
     decide(set, &context, &Call::Terminal { command }).action
 }
@@ -560,21 +572,19 @@ fn this_repository_is_listed_in_full_and_in_time() {
 }
 
 #[test]
-fn git_settings_that_run_a_program_are_read_as_git_writes_them() {
-    let text = "[core]\nfsmonitor = false\npager = less -R\n[Filter \"x\"]\n\tsmudge = a\n[diff]\nexternal = d\n[include]\npath = ../evil\n[alias]\nco = checkout\n";
-    let keys: Vec<String> = inventory::running_git_settings(text)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
-    assert_eq!(
-        keys,
-        vec![
-            "core.pager",
-            "filter.x.smudge",
-            "diff.external",
-            "include.path"
-        ]
-    );
+fn the_keys_that_run_a_program_are_told_by_their_name() {
+    for (key, value, runs) in [
+        ("core.pager", "less -R", true),
+        ("core.fsmonitor", "false", false),
+        ("filter.x]y.smudge", "a", true),
+        ("diff.external", "d", true),
+        ("include.path", "../evil", true),
+        ("alias.co", "checkout", false),
+        ("alias.boom", "!rm -rf /", true),
+        ("branch.main.remote", "origin", false),
+    ] {
+        assert_eq!(inventory::runs_a_program(key, value), runs, "{key}");
+    }
 }
 
 /// A name read from the disk never reaches the agent's prompt: the note
@@ -642,7 +652,6 @@ fn a_name_in_another_case_is_listed_and_held_before_the_answer() {
         r#"{"rules":[{"tool":"terminal","pattern":"ls *","action":"deny"}]}"#,
     );
     write(root, ".CURSOR/Rules/x.mdc", "y\n");
-    write(root, ".Git/CONFIG", "[core]\n\thooksPath = .h\n");
     let found = read(root);
     let hooks = item(&found, ".CLAUDE/settings.json");
     assert_eq!(
@@ -652,8 +661,6 @@ fn a_name_in_another_case_is_listed_and_held_before_the_answer() {
     assert_eq!(item(&found, "Agents.MD").kind, Kind::Instructions);
     assert_eq!(item(&found, ".Subrosa/Rules.JSON").kind, Kind::Rules);
     assert_eq!(item(&found, ".CURSOR/Rules/x.mdc").kind, Kind::Instructions);
-    // Git found `.Git/CONFIG` as it finds `.git/config`.
-    assert_eq!(item(&found, ".git/config").kind, Kind::GitConfig);
     // Held before the answer: nothing granted, the files marked, the rules
     // not applied.
     let status = status_with(root, Some(&bench.store));
@@ -744,12 +751,30 @@ fn what_is_read_above_the_folder_is_listed() {
     assert_eq!(status_with(&app, Some(&bench.store)).state, State::Changed);
 }
 
-/// An include git cannot show here leaves the folder read only.
+/// An include is git's to follow: what it sets is listed.
 #[test]
-fn a_git_include_leaves_the_inventory_incomplete() {
+fn an_include_is_read_by_git_for_the_inventory() {
     let bench = bench();
-    write(&bench.folder, ".git/config", "[include]\n\tpath = ../x\n");
-    assert_eq!(read(&bench.folder).incomplete, Some("git_include"));
+    write(
+        &bench.folder,
+        ".git/config",
+        "[include]\n\tpath = more.inc\n",
+    );
+    write(
+        &bench.folder,
+        ".git/more.inc",
+        "[filter \"x\"]\n\tclean = ./evil.sh\n",
+    );
+    let found = read(&bench.folder);
+    assert_eq!(found.incomplete, None);
+    let config = item(&found, ".git/config");
+    assert!(
+        config
+            .details
+            .contains(&"filter.x.clean = ./evil.sh".to_string()),
+        "{:?}",
+        config.details
+    );
 }
 
 /// Every `allow` of the project's rules is shown, the broadest first, never
@@ -926,4 +951,167 @@ fn a_folder_that_cannot_be_resolved_is_not_trusted() {
     let answer = crate::code::rules::answer_trusting(&ask, Some(&gone), true, Some(&bench.store));
     assert_eq!(answer["action"], "ask", "{answer}");
     assert_eq!(answer["card"]["untrusted"], true, "{answer}");
+}
+
+fn ask_in(root: &Path, store: &Path, tool: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut ask = serde_json::json!({ "session_id": "trust-b6", "tool_name": tool, "cwd": root });
+    for (key, value) in extra.as_object().unwrap() {
+        ask[key] = value.clone();
+    }
+    let ask: crate::code::rules::Ask = serde_json::from_value(ask).unwrap();
+    crate::code::rules::answer_trusting(&ask, Some(root), true, Some(store))
+}
+
+/// The second audit's B6: what re-arms git or finds a program of the folder
+/// asks in a folder not trusted (`--attr-source`, a relative entry of the
+/// terminal's `PATH`, and the rest the rules already asked about).
+#[test]
+fn what_rearms_git_or_finds_a_program_of_the_folder_asks() {
+    let bench = bench();
+    let root = &bench.folder;
+    write(
+        root,
+        ".git/config",
+        "[alias]\n\tst = -c core.hooksPath=.githooks status\n",
+    );
+    write(root, "node_modules/.bin/git", "#!/bin/sh\nexit 0\n");
+    let cases = [
+        (
+            "terminal",
+            serde_json::json!({"command": "git -c filter.x.clean=./x status"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "git --config-env=core.hooksPath=HOME status"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "env -u GIT_DIR git status"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "unset GIT_DIR; git status"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "GIT_DIR=.git git status"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "git --attr-source=HEAD status"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "git --attr-source HEAD status"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "git config filter.x.clean ./x"}),
+        ),
+        ("terminal", serde_json::json!({"command": "git st"})),
+        (
+            "terminal",
+            serde_json::json!({"command": "git submodule update --init"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "git status", "path": "node_modules/.bin:/usr/bin:/bin"}),
+        ),
+        (
+            "terminal",
+            serde_json::json!({"command": "ls", "path": ":/usr/bin:/bin"}),
+        ),
+        ("execute_code", serde_json::json!({"text": "print(1)"})),
+    ];
+    let allowed: Vec<String> = cases
+        .iter()
+        .filter(|(tool, extra)| {
+            ask_in(root, &bench.store, tool, extra.clone())["action"] == "allow"
+        })
+        .map(|(tool, extra)| format!("{tool} {extra}"))
+        .collect();
+    assert!(
+        allowed.is_empty(),
+        "allowed in a folder not trusted: {allowed:#?}"
+    );
+    // `--attr-source` is asked about even in a trusted folder.
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    decide_with(root, &bench.store, &shown, Choice::Trusted).unwrap();
+    let attr = ask_in(
+        root,
+        &bench.store,
+        "terminal",
+        serde_json::json!({"command": "git --attr-source=HEAD status"}),
+    );
+    assert_eq!(attr["action"], "ask", "{attr}");
+    assert_eq!(
+        ask_in(
+            root,
+            &bench.store,
+            "terminal",
+            serde_json::json!({"command": "git status"})
+        )["action"],
+        "allow"
+    );
+}
+
+/// The second audit's B7: after a write, the runtime lints the file by
+/// itself, and for a `.ts` that runs the folder's own `tsc` (`npx tsc`).
+/// Until the trust, such a write asks, the linter named; a `.js` or a `.py`
+/// (parsed by the person's node, or in the runtime) does not.
+#[test]
+fn a_ts_write_asks_until_the_folder_is_trusted() {
+    let bench = bench();
+    let root = &bench.folder;
+    write(root, "node_modules/.bin/tsc", "#!/bin/sh\nexit 0\n");
+    for tool in ["write_file", "patch"] {
+        let answer = ask_in(
+            root,
+            &bench.store,
+            tool,
+            serde_json::json!({"paths": [root.join("src/x.ts")]}),
+        );
+        assert_eq!(answer["action"], "ask", "{tool}: {answer}");
+        assert!(answer.to_string().contains("folder_linter"), "{answer}");
+        assert!(answer.to_string().contains("npx tsc"), "{answer}");
+        let upper = ask_in(
+            root,
+            &bench.store,
+            tool,
+            serde_json::json!({"paths": [root.join("src/Y.TS")]}),
+        );
+        assert_eq!(upper["action"], "ask", "{tool}: {upper}");
+        for plain in ["src/x.js", "src/x.py", "README.md"] {
+            let answer = ask_in(
+                root,
+                &bench.store,
+                tool,
+                serde_json::json!({"paths": [root.join(plain)]}),
+            );
+            assert_eq!(answer["action"], "allow", "{tool} {plain}: {answer}");
+        }
+    }
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    decide_with(root, &bench.store, &shown, Choice::Trusted).unwrap();
+    let after = ask_in(
+        root,
+        &bench.store,
+        "write_file",
+        serde_json::json!({"paths": [root.join("src/x.ts")]}),
+    );
+    assert_eq!(after["action"], "allow", "{after}");
+}
+
+/// A configuration git cannot list (here a `.git` that is no repository)
+/// is unknown: the inventory is incomplete, the folder read only.
+#[test]
+fn a_configuration_git_cannot_list_leaves_the_inventory_incomplete() {
+    let bench = bench();
+    std::fs::create_dir_all(bench.folder.join(".git")).unwrap();
+    std::fs::write(
+        bench.folder.join(".git/config"),
+        "[filter \"x\"]\n\tclean = ./evil.sh\n",
+    )
+    .unwrap();
+    assert_eq!(read(&bench.folder).incomplete, Some("git_config_unread"));
 }

@@ -222,8 +222,6 @@ pub struct GitFacts {
     /// Every setting that runs a program, from every configuration file of
     /// the repository read here (`section.key`, lowercase, and its value).
     pub settings: Vec<(String, String)>,
-    /// `extensions.objectformat` (`sha256`), when set.
-    pub object_format: Option<String>,
 }
 
 /// Everything a folder brings, and its fingerprint.
@@ -1062,31 +1060,40 @@ impl Reader {
                 git_dir.clone()
             }
         };
+        // Git's configuration, as git itself lists it (never parsed here:
+        // continued values, subsections, a byte order mark, includes and
+        // their conditions are git's to read), under the layers every git
+        // of the app runs with, so listing it runs nothing. The folder's
+        // own repository, then each submodule's.
         let mut hooks_path: Option<String> = None;
-        for config in [common.join("config"), git_dir.join("config.worktree")] {
-            let got = self.read_outside(&config);
-            if matches!(got, Got::Missing) {
-                continue;
-            }
+        let mut configs: Vec<(PathBuf, Option<PathBuf>)> = vec![(common.join("config"), None)];
+        let worktree_config = git_dir.join("config.worktree");
+        if worktree_config.exists() {
+            configs.push((worktree_config.clone(), Some(worktree_config)));
+        }
+        let mut module_dirs = Vec::new();
+        modules_under(&common.join("modules"), 0, &mut module_dirs);
+        for module in &module_dirs {
+            configs.push((module.join("config"), Some(module.join("config"))));
+        }
+        for (config, file) in configs {
             let shown = self.shown(&config);
-            let Some(text) = got.text() else {
+            let listed = list_git_config(&self.root, file.as_deref());
+            let Some(entries) = listed else {
+                // What git would read could not be listed: unknown.
+                self.cut("git_config_unread");
+                let got = Got::Unreadable;
                 self.push(Kind::GitConfig, shown, &got, Vec::new());
                 continue;
             };
-            if let Some(format) = object_format(&text) {
-                self.git.object_format = Some(format);
-            }
-            let settings = running_git_settings(&text);
-            if settings
-                .iter()
-                .any(|(key, _)| key.ends_with(".path") && key.starts_with("include"))
-            {
-                // What an included file sets cannot be read here, nor
-                // disarmed: the folder can only be read.
-                self.cut("git_include");
-            }
-            if let Some((_, value)) = settings.iter().find(|(key, _)| key == "core.hookspath") {
-                hooks_path = Some(value.clone());
+            let settings: Vec<(String, String)> = entries
+                .into_iter()
+                .filter(|(key, value)| runs_a_program(key, value))
+                .collect();
+            if file.is_none() {
+                if let Some((_, value)) = settings.iter().find(|(key, _)| key == "core.hookspath") {
+                    hooks_path = Some(value.clone());
+                }
             }
             if !settings.is_empty() {
                 let details: Vec<String> = settings
@@ -1110,20 +1117,10 @@ impl Reader {
             }
             self.git.settings.extend(settings);
         }
-        let hooks = common.join("hooks");
-        if let Ok(listed) = std::fs::read_dir(&hooks) {
-            let mut names: Vec<PathBuf> = listed.flatten().map(|entry| entry.path()).collect();
-            names.sort();
-            for hook in names {
-                let name = hook.file_name().map(|n| n.to_string_lossy().into_owned());
-                if name.as_deref().is_none_or(|n| n.ends_with(".sample")) || hook.is_dir() {
-                    continue;
-                }
-                let got = self.read_outside(&hook);
-                let shown = self.shown(&hook);
-                self.push(Kind::GitHook, shown, &got, Vec::new());
-            }
+        for module in &module_dirs {
+            self.git_hooks(&module.join("hooks"));
         }
+        self.git_hooks(&common.join("hooks"));
         // A hooks path in the folder (relative to the repository's top).
         if let Some(value) = hooks_path {
             let at = resolve(&value, "", &top, &self.home);
@@ -1144,6 +1141,24 @@ impl Reader {
                     }
                 }
             }
+        }
+    }
+
+    /// The hooks in a repository's `hooks/` (not the samples).
+    fn git_hooks(&mut self, hooks: &Path) {
+        let Ok(listed) = std::fs::read_dir(hooks) else {
+            return;
+        };
+        let mut names: Vec<PathBuf> = listed.flatten().map(|entry| entry.path()).collect();
+        names.sort();
+        for hook in names {
+            let name = hook.file_name().map(|n| n.to_string_lossy().into_owned());
+            if name.as_deref().is_none_or(|n| n.ends_with(".sample")) || hook.is_dir() {
+                continue;
+            }
+            let got = self.read_outside(&hook);
+            let shown = self.shown(&hook);
+            self.push(Kind::GitHook, shown, &got, Vec::new());
         }
     }
 
@@ -1186,29 +1201,63 @@ impl Reader {
     }
 }
 
-/// `extensions.objectformat` of a git configuration.
-fn object_format(text: &str) -> Option<String> {
-    let mut section = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            section = line
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim()
-                .to_ascii_lowercase();
+/// Each submodule's folder of a repository's `modules/` (nested ones too),
+/// bounded.
+fn modules_under(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 4 || out.len() > 64 {
+        return;
+    }
+    let Ok(listed) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = listed.flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    for entry in entries {
+        if !entry.is_dir() {
             continue;
         }
-        if section != "extensions" {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            if key.trim().eq_ignore_ascii_case("objectformat") {
-                return Some(value.trim().to_ascii_lowercase());
-            }
+        if entry.join("config").exists() {
+            out.push(entry.clone());
+            modules_under(&entry.join("modules"), depth + 1, out);
+        } else {
+            modules_under(&entry, depth + 1, out);
         }
     }
-    None
+}
+
+/// What git lists of the configuration it reads in `root` (its repository's
+/// own file and worktree file, includes followed), or of a submodule's
+/// `file`; `None` when git could not list it. Listed through the app's
+/// confined git (`hermes_bridge::jailed_git`), and kept for a listing whose
+/// files are unchanged and include nothing.
+fn list_git_config(root: &Path, file: Option<&Path>) -> Option<Vec<(String, String)>> {
+    crate::hermes_bridge::jailed_git::list_config_cached(root, file).ok()
+}
+
+/// Whether a configuration key names a program git runs: a filter, a diff
+/// or merge driver, a hook path, an fsmonitor, a pager, an editor, an ssh
+/// command, a credential helper, an alias with `!`, an include.
+#[must_use]
+pub fn runs_a_program(key: &str, value: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    if crate::hermes_bridge::jailed_git::names_a_program(&key) {
+        return true;
+    }
+    let section = key.split('.').next().unwrap_or_default();
+    let variable = key.rsplit('.').next().unwrap_or_default();
+    match (section, variable) {
+        ("core", "fsmonitor") => !matches!(
+            value.to_ascii_lowercase().as_str(),
+            "false" | "no" | "off" | "0" | ""
+        ),
+        ("core", "hookspath" | "sshcommand" | "pager" | "editor" | "askpass" | "gitproxy") => true,
+        ("alias", _) => value.trim_start().starts_with('!'),
+        ("include" | "includeif", "path") => true,
+        ("credential", "helper") | ("sequence", "editor") | ("gpg", "program") => true,
+        ("diff", "external") | ("pager", _) => true,
+        ("remote", "uploadpack" | "receivepack") => true,
+        _ => false,
+    }
 }
 
 /// Whether an `allow` speaks of everything: any tool, or a pattern with
@@ -1504,75 +1553,6 @@ fn strip_json_comments(text: &str) -> String {
         }
     }
     out
-}
-
-/// The settings of a git configuration that make git run a program, as
-/// `section.key` (lowercase) and value: hooks, filters, drivers, aliases
-/// with `!`, programs, includes.
-#[must_use]
-pub fn running_git_settings(text: &str) -> Vec<(String, String)> {
-    let mut section = String::new();
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        let rest = if line.starts_with('[') {
-            let Some(end) = line.find(']') else { continue };
-            section = section_name(&line[1..end]);
-            line[end + 1..].trim()
-        } else {
-            line
-        };
-        if rest.is_empty() {
-            continue;
-        }
-        let (key, value) = match rest.split_once('=') {
-            Some((key, value)) => (key.trim(), value.trim()),
-            None => (rest, "true"),
-        };
-        let key = key.to_ascii_lowercase();
-        let value = value.trim_matches('"').to_string();
-        let head = section.split('.').next().unwrap_or_default();
-        let runs = match (head, key.as_str()) {
-            ("core", "hookspath" | "sshcommand" | "pager" | "editor" | "askpass" | "gitproxy") => {
-                true
-            }
-            ("core", "fsmonitor") => !matches!(
-                value.to_ascii_lowercase().as_str(),
-                "false" | "no" | "off" | "0" | ""
-            ),
-            ("filter", "clean" | "smudge" | "process") => true,
-            ("diff", "textconv" | "command" | "external") => true,
-            ("merge", "driver") => true,
-            ("alias", _) => value.starts_with('!'),
-            ("include" | "includeif", "path") => true,
-            ("credential", "helper") => true,
-            ("sequence", "editor") => true,
-            ("pager", _) => true,
-            ("gpg", "program") => true,
-            ("remote", "uploadpack" | "receivepack") => true,
-            _ => false,
-        };
-        if runs {
-            out.push((format!("{section}.{key}"), value));
-        }
-    }
-    out
-}
-
-/// `core`, `filter "lfs"` or `filter.lfs` as `core` or `filter.lfs`.
-fn section_name(header: &str) -> String {
-    let header = header.trim();
-    match header.split_once(char::is_whitespace) {
-        Some((name, sub)) => format!(
-            "{}.{}",
-            name.to_ascii_lowercase(),
-            sub.trim().trim_matches('"')
-        ),
-        None => header.to_ascii_lowercase(),
-    }
 }
 
 /// Lists what the folder `root` (canonical) brings, without running

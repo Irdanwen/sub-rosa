@@ -517,6 +517,16 @@ pub struct Ask {
 /// What `env_changed` holds when the terminal's environment is unknown.
 pub const ENV_UNKNOWN: &str = "\0unknown";
 
+/// Whether a `PATH` has an entry that is relative or empty (the folder a
+/// command runs in).
+#[must_use]
+pub fn path_finds_in_folder(path: Option<&str>) -> bool {
+    path.is_some_and(|path| {
+        std::env::split_paths(std::ffi::OsStr::new(path))
+            .any(|entry| entry.as_os_str().is_empty() || !entry.is_absolute())
+    })
+}
+
 /// Whether `sed` resolves to the system's BSD sed in `path`.
 #[must_use]
 pub fn sed_is_bsd(path: Option<&str>) -> bool {
@@ -600,10 +610,15 @@ pub fn answer_trusting(
         sandboxed: sandboxed && trusted,
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
         glob_skips_dots: false,
+        trusted,
         env_changed: ask
             .env_unknown
             .then(|| ENV_UNKNOWN.to_string())
             .into_iter()
+            // A relative or empty entry of the terminal's `PATH` finds a
+            // program by the folder a command runs in: a program of the
+            // folder (`node_modules/.bin/git`) under a known name.
+            .chain(path_finds_in_folder(ask.path.as_deref()).then(|| "PATH".to_string()))
             .chain(
                 ask.env_changed
                     .iter()

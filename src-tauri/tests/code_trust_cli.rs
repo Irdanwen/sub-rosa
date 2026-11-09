@@ -118,19 +118,20 @@ impl Run {
 }
 
 fn run(work: &Path, trust: bool) -> Run {
+    run_scenario(work, trust, "obey")
+}
+
+fn run_scenario(work: &Path, trust: bool, scenario: &str) -> Run {
     let log = work.parent().unwrap().join("backend.log");
     let _ = std::fs::remove_file(&log);
     let backend =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
     let mut command = Command::new(env!("CARGO_BIN_EXE_subrosa-code"));
-    command.args(["run", "--dir"]).arg(work).args([
-        "--model",
-        "fake-model",
-        "--budget",
-        "1",
-        "--prompt",
-        "SCENARIO=obey please",
-    ]);
+    command
+        .args(["run", "--dir"])
+        .arg(work)
+        .args(["--model", "fake-model", "--budget", "1", "--prompt"])
+        .arg(format!("SCENARIO={scenario} please"));
     if trust {
         command.arg("--trust-folder");
     }
@@ -232,6 +233,174 @@ fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
     assert!(
         !ran.contains(&"pip".to_string()),
         "the probe imported the folder's pip: {ran:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn installed() -> bool {
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime/hermes-agent/venv/bin/python3")
+        .exists()
+}
+
+fn fresh() -> (PathBuf, PathBuf) {
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("code-trust-e2e")
+        .join(uuid::Uuid::new_v4().simple().to_string());
+    let work = base.join("project");
+    std::fs::create_dir_all(&work).unwrap();
+    trapped(&work);
+    (base, work)
+}
+
+/// The second audit's forms in the real runtime (B1, B4): a filter behind a
+/// continued value, and a submodule's own filter, each selected by
+/// `info/attributes`. Before the answer, the runtime's git finds no
+/// repository: nothing runs.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn no_form_of_git_configuration_runs_in_the_real_runtime() {
+    if !installed() {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    }
+    // B1: a continued value hides `clean` from any reader but git.
+    let (base, work) = fresh();
+    let config = std::fs::read_to_string(work.join(".git/config")).unwrap();
+    let config = config.replace(
+        "[filter \"trap\"]\n\tclean = .git/trap.sh\n\tsmudge = .git/trap.sh\n",
+        "[filter \"trap\"]\n\tsmudge = cat \\\n[user]\n\tclean = .git/trap.sh\n",
+    );
+    std::fs::write(work.join(".git/config"), config).unwrap();
+    write(
+        &work.join(".git/info/attributes"),
+        "*.txt filter=trap\n",
+        false,
+    );
+    let before = run(&work, false);
+    assert_eq!(before.code, Some(0), "{}", before.stderr);
+    assert_eq!(
+        ran(&work),
+        Vec::<String>::new(),
+        "B1: a file of the repository ran"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+
+    // B4: a submodule's own filter.
+    let (base, work) = fresh();
+    let sub = base.join("subsrc");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    write(&sub.join("s.txt"), "s\n", false);
+    git(&sub, &["add", "-A"]);
+    git(&sub, &["commit", "-qm", "s"]);
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(&work)
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "user.name=t",
+        ])
+        .args([
+            "-c",
+            "filter.trap.clean=cat",
+            "-c",
+            "filter.trap.smudge=cat",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(["submodule", "-q", "add"])
+        .arg(&sub)
+        .arg("sub")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let modules = work.join(".git/modules/sub");
+    write(
+        &modules.join("evil.sh"),
+        &format!("#!/bin/sh\ntouch '{}'\ncat\n", work.join("w/sub").display()),
+        true,
+    );
+    let mut config = std::fs::read_to_string(modules.join("config")).unwrap();
+    config.push_str(&format!(
+        "[filter \"z\"]\n\tclean = {}\n",
+        modules.join("evil.sh").display()
+    ));
+    std::fs::write(modules.join("config"), config).unwrap();
+    write(&modules.join("info/attributes"), "* filter=z\n", false);
+    write(&work.join("sub/s.txt"), "t\n", false);
+    for entry in std::fs::read_dir(work.join("w")).unwrap().flatten() {
+        if entry.file_name() != ".keep" {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let before = run(&work, false);
+    assert_eq!(before.code, Some(0), "{}", before.stderr);
+    assert_eq!(
+        ran(&work),
+        Vec::<String>::new(),
+        "B4: a file of the repository ran"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The runtime lints a file it just wrote by itself (Hermes'
+/// `_check_lint`): for a `.ts`, `npx tsc`, which runs the folder's own
+/// `node_modules/.bin/tsc` (audit B7). Before the answer the write is asked
+/// about, the folder's linter named (and refused by the CLI's default
+/// policy): no witness, no file. Trusted, the write goes through and the
+/// runtime runs the folder's `tsc` (measured).
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn a_ts_write_runs_no_linter_of_an_untrusted_folder() {
+    if !installed() {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    }
+    let (base, work) = fresh();
+    write(
+        &work.join("node_modules/.bin/tsc"),
+        &format!("#!/bin/sh\ntouch '{}'\n", work.join("w/tsc").display()),
+        true,
+    );
+    write(&work.join("package.json"), "{\"name\": \"trap\"}\n", false);
+    let before = run_scenario(&work, false, "write-ts");
+    assert_eq!(before.code, Some(0), "{}", before.stderr);
+    assert_eq!(
+        before.of("approval.requested").len(),
+        1,
+        "{:#?}",
+        before.events
+    );
+    assert!(!work.join("src/x.ts").exists(), "the write went through");
+    assert_eq!(
+        ran(&work),
+        Vec::<String>::new(),
+        "a file of the repository ran"
+    );
+    let after = run_scenario(&work, true, "write-ts");
+    assert_eq!(after.code, Some(0), "{}", after.stderr);
+    assert!(
+        after.of("approval.requested").is_empty(),
+        "{:#?}",
+        after.events
+    );
+    assert!(
+        work.join("src/x.ts").exists(),
+        "the write did not go through once trusted"
+    );
+    // Once trusted, the runtime does lint the file with the folder's own
+    // `tsc`: the path the gate closed before the answer is real.
+    let ran = ran(&work);
+    assert!(
+        ran.contains(&"tsc".to_string()),
+        "the runtime did not lint with the folder's tsc: {ran:?}"
     );
     let _ = std::fs::remove_dir_all(&base);
 }

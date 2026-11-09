@@ -1409,7 +1409,16 @@ impl<'s> Walk<'s> {
                     floors.push(Floor::new("git_location", text));
                     i += 1;
                 }
-                _ if text.starts_with("--attr-source=") => i += 1,
+                // Where git reads attributes from: they name filters and
+                // drivers, which are programs.
+                _ if text.starts_with("--attr-source=") => {
+                    floors.push(Floor::new("git_config", text));
+                    i += 1;
+                }
+                "--attr-source" => {
+                    floors.push(Floor::new("git_config", text));
+                    i += 2;
+                }
                 _ => break,
             }
         }

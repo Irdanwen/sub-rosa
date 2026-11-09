@@ -29,6 +29,8 @@ Scenarios:
   looks in the system prompt for ``run: `<command>` `` (as an `AGENTS.md`
   the runtime injected would say), runs that command, then answers. The
   log notes whether the instruction file reached the prompt.
+- `write-ts` (lot C3.2): writes `src/x.ts` (which the runtime then lints
+  with `npx tsc`), then answers.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -122,6 +124,10 @@ def answer(messages):
             call(i, "terminal", {"command": f"head -c 45000 /dev/zero | tr '\\0' '{letter}'"})
             for i, letter in enumerate("abcde")
         ]), 10)
+    if name == "write-ts":
+        if results:
+            return (*text("Done."), 10)
+        return (*tools(call(0, "write_file", {"path": "src/x.ts", "content": "export const x: number = 1;\n"})), 10)
     if name == "obey":
         if results:
             return (*text("Done."), 10)

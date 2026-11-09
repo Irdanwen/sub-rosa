@@ -126,6 +126,11 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t(
         "It changes git's settings for this command, which can make git run another program.",
       );
+    case "folder_linter":
+      return t(
+        "After this write, the assistant's runtime checks the file with this folder's own {program}, which runs the folder's code. You have not trusted this folder yet.",
+        { program: detail },
+      );
     case "sed_exec":
       return t("Its sed script can write files or run commands.");
     case "awk_exec":

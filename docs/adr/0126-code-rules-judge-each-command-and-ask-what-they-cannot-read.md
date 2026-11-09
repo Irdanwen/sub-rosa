@@ -1211,7 +1211,7 @@ millisecond.
 
 No migration: 084 stays unused.
 
-## Addendum 2026-11-07: the gate holds for what the runtime runs by itself
+## Addendum 2026-11-07: what the runtime runs by itself at a session's start
 
 An independent audit of project trust (3/10, the P3 gate not met) found
 that the gate held for what Sub Rosa runs, and not for what the runtime
@@ -1219,7 +1219,11 @@ runs on its own as a session starts on the folder, before any card, rule
 or answer. Its cause: the first addendum listed what the folder brings and
 what consumes it in Sub Rosa, and never read what the pinned runtime does
 at a session's start. The gate, "no file of an untrusted repository runs",
-now holds for everything that runs, the runtime included.
+now holds for everything that runs, the runtime included. *Corrected on 2026-11-09 (next
+addendum): this claimed more than was measured. A second audit made git
+run a filter through four forms of configuration this pass's reader read
+otherwise, and found the linter the runtime runs after a write. What is
+measured is listed there.*
 
 **What the pinned runtime runs at a session's start (Hermes 0.19,
 `3ef6bbd2`, read in its source).**
@@ -1246,7 +1250,10 @@ the context files and the subfolders' hints all read it. Nothing on
 have done: `/usr/bin/python3` is 3.9). `code::trust::runtime::prepare`,
 for the app's runtime and the CLI's alike.
 
-**Git disarmed in a folder not trusted** (`code::git_env::apply_untrusted`,
+*Superseded on 2026-11-09 (next addendum): git is no longer disarmed key by
+key; in a folder not trusted it finds no repository at all, and the reader
+of git's configuration below is gone.* **Git disarmed in a folder not
+trusted** (`code::git_env::apply_untrusted`,
 "command line" scope, which wins over every file):
 `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `GIT_ATTR_SOURCE` the
 empty tree (of the repository's object format: SHA-256 has its own, and a
@@ -1381,3 +1388,110 @@ those, never the disk again, as the rules already do.
   over, decision 9 under the trust).
 
 No migration: 084 stays unused.
+
+## Addendum 2026-11-09: git finds no repository before the trust, and the linter after a write
+
+A second independent audit (4/10) closed ten of the first audit's twelve
+findings and found the gate still open. Its cause: the previous addendum
+disarmed git key by key from a second reader of git's configuration,
+written by hand, the shape this ADR abandoned for the rules on 2026-11-02.
+Four forms git reads and that reader did not (a value continued by `\`, a
+`]` in a subsection, a byte order mark, a submodule's own configuration),
+each selected by `.git/info/attributes` (which `GIT_ATTR_SOURCE` never
+covered), made the runtime's own `git status` run a filter of the
+repository, proved in the real runtime. And the inventory of what the
+runtime runs had missed the linter it runs after every write.
+
+**Before the trust, git finds no repository for the runtime.** The runtime
+of a folder not trusted gets `GIT_DIR=/dev/null`
+(`code::trust::runtime::apply_untrusted`), whatever the folder holds: git
+never reads the repository's configuration, attributes, hooks or
+submodules, so nothing of them runs. Read in the pinned source:
+`coding_context._git` returns an empty string on a failing git, so the
+session's snapshot names no branch and reads "clean", and the prompt
+build goes on. The cost, measured and written on the card and in the note
+to the agent: the agent's own git commands fail in that folder until the
+person trusts it ("not a git repository: '/dev/null'"); 43 of the
+corpus's 192 benign commands are git commands, allowed by the rules and
+failing at run time there. No safe view of git is served to the agent
+before the trust (the review's confined git exists for the app, not as a
+tool of the agent); trusting the folder is one answer. The key-by-key
+disarming and its list are gone (`code::git_env` keeps only what every
+runtime gets).
+
+**Git's configuration is read by git.** What the inventory, the card and
+the fingerprint need to know of git's configuration (hooks path, filters,
+drivers, aliases with `!`, includes) is listed by git itself
+(`git config --local --includes --list -z`, and `--file` for a worktree's
+`config.worktree` and each submodule's `modules/<name>/config`), under the
+layers every git the app runs has (`hermes_bridge::jailed_git`: the
+neutral configuration, the profile that refuses by default, the timeout),
+so listing runs nothing. The hand-written reader is deleted; only key
+names are matched (`inventory::runs_a_program`). Includes are git's to
+follow: what they set is listed, and an include no longer makes the
+inventory incomplete. A listing git cannot give leaves it incomplete. A
+listing is kept while the configuration files are unchanged (identity,
+size, times) and nothing is included.
+
+**The linter after a write (audit B7).** Read in the pinned source,
+`tools/file_operations.py`: after every `write_file` and `patch`,
+`_check_lint` runs `LINTERS[ext]` in the folder, with no setting to turn
+it off, skipped only where a language server handles the file (off before
+the trust): `.ts` → `npx tsc --noEmit` (the folder's own
+`node_modules/.bin/tsc`), `.go` → `go vet`, `.rs` → `rustfmt --check`,
+`.js` → `node --check`; `.py`, `.json`, `.yaml`, `.toml` are parsed in the
+runtime. A shim of ours on the runtime's `PATH` cannot be found first:
+measured, the terminal's login snapshot (`bash -l`, macOS `path_helper`)
+puts the system's and the person's folders before the inherited ones. So:
+
+- a `.ts` write or patch in a folder not trusted asks (`folder_linter`,
+  "After this write, the assistant's runtime checks the file with this
+  folder's own npx tsc"), never kept by "always";
+- the toolchains are pinned for a runtime not trusted, so no version file
+  of the folder picks the program: `RUSTUP_TOOLCHAIN` (the person's
+  default from rustup's `settings.toml`, else `stable`: a
+  `rust-toolchain.toml` with a `path` is ignored), `GOTOOLCHAIN=local`
+  (a `go.mod` `toolchain` line is ignored), and asdf's file name
+  (`ASDF_DEFAULT_TOOL_VERSIONS_FILENAME`, so a `.tool-versions` with a
+  `path:` is never read). `.nvmrc` and `.python-version` name installed
+  versions only (no path), read by tools that are not installed here; mise
+  asks before using a folder's configuration by itself. Not measured on a
+  machine with asdf or mise.
+
+**What the rules ask more (audit B6).** `git --attr-source` (both forms)
+asks everywhere: attributes name filters and drivers. A terminal `PATH`
+with a relative or empty entry makes every command ask (a program found
+by the folder a command runs in, `node_modules/.bin/git`), and the
+runtime's `PATH` keeps no such entry in any mode (`compose_path`, a safety
+fix beyond Code mode).
+
+**Restarting (audit B8).** What a runtime not trusted gets no longer
+depends on the folder's content (tested: another content, the same
+environment), so a change that leaves the folder not trusted needs no new
+start; a trust given or lost, or another folder, starts it again as
+before.
+
+**What is measured, and nothing more.**
+
+- Unit tests (`code::trust::runtime_tests`): the runtime's own
+  session-start commands (`git status --porcelain=2 --branch`,
+  `rev-parse`, `log`, `diff HEAD`, `python3 -m pip --version`) with what
+  the app gives a runtime, on repositories carrying a filter selected by
+  `info/attributes` under each of the audit's forms (continued value, `]`
+  in a subsection, byte order mark, an include, a plain filter) and a
+  submodule's own filter: no witness before the trust; trusted, git runs
+  the repository's filter again; the probe never runs from the folder. The
+  inventory lists each of those filters, as git read it.
+- End-to-end with the real pinned runtime (`tests/code_trust_cli.rs`,
+  ignored, run by hand): the trapped repository and a model that obeys
+  `AGENTS.md` (nothing runs before; `make setup` and the runtime's own git
+  snapshot run after `--trust-folder`); the B1 and B4 forms (nothing runs
+  before); a `.ts` write with a trapped `node_modules/.bin/tsc` (asked and
+  refused before, no witness, no file; trusted, the file is written and
+  the runtime runs the folder's `tsc`).
+- The rules' answers to the audit's B6 and B7 cases (`code::trust::tests`).
+
+Not measured: Windows (no jail, the rules only), a machine with asdf, mise
+or pyenv installed, the app's own runtime end to end (the CLI's runtime
+takes the same preparation, `code::trust::runtime::prepare_with`).
+`CODE_PROMPT_VERSION` is `code-prompt-v6`.
