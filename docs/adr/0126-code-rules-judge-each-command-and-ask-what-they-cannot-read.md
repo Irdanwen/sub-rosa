@@ -1221,8 +1221,11 @@ approved went to any model. Now:
   git tracks. A folder out of the project is still walked, capped.
 - **The other named reads the audit found**: `$(<file)` and `` `<file` ``
   (a redirection with no command, bash's way of reading a file); `<>`
-  (tree-sitter reads it as an input redirection beside a floor: the file
-  is named, the rest possible); the source of `mv`, `cp`, `ln`, `install`, `rsync`,
+  (tree-sitter-bash has no such operator: it parses `cat <> .env` as `<`
+  to the file and `cat 0<>.env` or `cmd <>.env` as `>` to it, with a
+  parse error beside; a `>` right after a `<` in the source is read as
+  `<>`, so the file is named either way, and the line asks for the parse
+  error too); the source of `mv`, `cp`, `ln`, `install`, `rsync`,
   `ditto`, `scp`, `git mv` (a secret renamed or linked then read under a
   plain name is the secret: the source asks, as a read); a path a command
   no line describes carries after a key or a prefix (`dd if=.env`,
@@ -1309,12 +1312,14 @@ was: the definition lives in Rust alone.
 - Mutations on a copy of the commit: of 21 guards, 19 caught on the
   first run. The two not caught were not guards as written: the exact
   rule's "no wildcard" test was implied by its equality with the file's
-  name (now the only condition, and its mutation is caught), and a
-  second read redirection added for `<>` was dead code (tree-sitter never
-  gives that operator: it reads `<` and a floor), removed; a test now
-  requires the file named, not only possible, and a secret named by one
-  command of a line is never listed as only possible (its mutation is
-  caught).
+  name (now the only condition, and its mutation is caught), and the
+  branch written for an operator `<>` was dead (tree-sitter never gives
+  it); `cat 0<>.env` and `cmd <>.env` were then named only as possible.
+  The branch now reads the source text (a `>` right after a `<`), and a
+  test through the real parser requires `.env` named for `cat <> .env`,
+  `cat 3<>.env <&3`, `cat 0<>.env`, `exec 3<>.env; cat <&3`, `cmd <>.env`
+  and `cmd 3<> .env`; a secret named by one command of a line is never
+  listed as only possible (each mutation caught).
 
 **The security review of this pass**, three points, each with a test
 and a mutation:

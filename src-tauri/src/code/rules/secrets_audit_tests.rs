@@ -921,12 +921,45 @@ fn links_to_folders_are_followed() {
     assert!(exposes(&decision));
 }
 
-/// `<>` opens its file to read: the file is named, not only possible.
+/// `<>` opens its file to read: the file is named, not only possible,
+/// through the real parser (tree-sitter-bash), whatever the spacing and
+/// the descriptor.
 #[test]
 fn a_read_write_redirection_names_its_file() {
     let toy = Toy::new();
     with_secrets(&toy);
-    for command in ["cat <> .env", "cat 3<>.env <&3"] {
+    for command in [
+        "cat <> .env",
+        "cat 3<>.env <&3",
+        "cat 0<>.env",
+        "exec 3<>.env; cat <&3",
+        "cmd <>.env",
+        "cmd 3<> .env",
+    ] {
+        let analysis = super::shell::analyze(command, Some(toy.root.clone()), &toy.home);
+        eprintln!(
+            "{command}: subs {:?} / floors {:?}",
+            analysis
+                .subs
+                .iter()
+                .map(|sub| (
+                    sub.subject(),
+                    sub.paths
+                        .iter()
+                        .map(|path| (path.word.shown().to_string(), path.write))
+                        .collect::<Vec<_>>(),
+                    sub.floors
+                        .iter()
+                        .map(|floor| floor.code)
+                        .collect::<Vec<_>>()
+                ))
+                .collect::<Vec<_>>(),
+            analysis
+                .floors
+                .iter()
+                .map(|floor| floor.code)
+                .collect::<Vec<_>>()
+        );
         let decision = toy.run(command);
         assert!(
             decision.secrets.contains(&".env".to_string()),
@@ -938,5 +971,6 @@ fn a_read_write_redirection_names_its_file() {
             "{command}: named, not only possible: {:?}",
             decision.judged
         );
+        assert_ne!(decision.action, Action::Allow, "{command}");
     }
 }
