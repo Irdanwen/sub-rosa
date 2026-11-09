@@ -121,12 +121,20 @@ describe("the agent's context", () => {
     // An existing context block is extended, not repeated.
     const again = await withCodeContext("x\n\n--- Attached Context ---\n\nproject", "s1", FOLDER);
     expect(again.match(/Attached Context/g)).toHaveLength(1);
-    // A failure fails closed: the note on the folder's instruction files
-    // goes all the same (lot C3.2).
+    // Code mode unknown: the message is left alone.
     mocks.invoke.mockRejectedValueOnce(new Error("gone"));
+    expect(await withCodeContext("y", "s1", FOLDER)).toBe("y");
+    // In Code mode, a block that cannot be had fails closed: the note on the
+    // folder's instruction files goes all the same (lot C3.2).
+    const original = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "code_prompt_block") throw new Error("gone");
+      return original?.(command, args);
+    });
     const failed = await withCodeContext("y", "s1", FOLDER);
     expect(failed.startsWith("y\n\n--- Attached Context ---")).toBe(true);
     expect(failed).toContain("Instruction files not approved");
+    mocks.invoke.mockImplementation(original ?? (async () => undefined));
   });
 
   it("colours diff lines by their mark", () => {

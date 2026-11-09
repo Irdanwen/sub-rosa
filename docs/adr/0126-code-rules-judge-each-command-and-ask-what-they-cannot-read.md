@@ -1337,8 +1337,9 @@ detail (past six, the rest unfolds) and writes such characters as their
 code point.
 
 **The note fails closed (A11) and follows the chat (A12).** A folder that
-cannot be resolved, no data folder, a task that fails, or a block the app
-could not get adds the note anyway (`code::trust::fallback_note`, and
+cannot be resolved, no data folder, a task that fails, or, in a chat known
+to be in Code mode, a block the app could not get adds the note anyway (a
+chat whose mode cannot be told is not taken for Code mode) (`code::trust::fallback_note`, and
 `UNTRUSTED_FALLBACK` in `src/lib/code-mode.ts`, built from the same
 `prompts/untrusted.md`). For a chat, the fingerprint seen at its first Code
 mode message is kept (in this process); trust counts for that chat only if

@@ -255,14 +255,20 @@ export async function withCodeContext(
   workingDir?: string | null,
 ): Promise<string> {
   if (!sessionId || !workingDir) return text;
+  let status: CodeReviewStatus;
   try {
-    const status = await codeModeStatus(sessionId, { follow: true });
-    if (!status.active || status.folder !== workingDir) return text;
+    status = await codeModeStatus(sessionId, { follow: true });
+  } catch {
+    // Whether the chat is in Code mode cannot be told: it is not.
+    return text;
+  }
+  if (!status.active || status.folder !== workingDir) return text;
+  try {
     const prompt = await codeModeBlock(workingDir, sessionId);
     return withBlock(text, prompt.block);
   } catch {
-    // Failing closed: the note on the folder's instruction files goes even
-    // when the block could not be had.
+    // Failing closed: in Code mode, the note on the folder's instruction
+    // files goes even when the block could not be had.
     return withBlock(text, UNTRUSTED_FALLBACK);
   }
 }
