@@ -267,14 +267,14 @@ fn a_looping_orphan_of_the_jail_dies_with_the_runtime() {
 /// a living member all the same.
 #[test]
 fn a_process_that_keeps_changing_pid_dies_on_a_loaded_machine() {
-    let _slow = SlowPasses::new(std::time::Duration::from_millis(150));
+    let _slow = slow_passes();
     a_looping_process_dies(true);
 }
 
 /// The same, unmarked: found only as an orphan under the jail.
 #[test]
 fn a_looping_orphan_of_the_jail_dies_on_a_loaded_machine() {
-    let _slow = SlowPasses::new(std::time::Duration::from_millis(150));
+    let _slow = slow_passes();
     a_looping_process_dies(false);
 }
 
@@ -326,11 +326,13 @@ fn a_group_answers_for_a_member_gone_while_asked() {
     }
     // Past `SETTLED`, so a no about them would be kept.
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    AS_IF_GONE.with(|gone| gone.set(true));
-    TEST_DEADLINE.with(|deadline| deadline.set(Some(std::time::Duration::from_secs(2))));
-    reap_jailed_orphans(&mark);
-    AS_IF_GONE.with(|gone| gone.set(false));
-    TEST_DEADLINE.with(|deadline| deadline.set(None));
+    {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.as_if_gone = true;
+            hooks.deadline = Some(std::time::Duration::from_secs(2));
+        });
+        reap_jailed_orphans(&mark);
+    }
     let mut gone = false;
     for _ in 0..40 {
         if children
@@ -350,55 +352,173 @@ fn a_group_answers_for_a_member_gone_while_asked() {
 
 /// The cause found under load (2026-11-09, traced): a fork loop's group
 /// was frozen once, but a member forking at that instant left a child the
-/// stop never reached, and the loop went on; the group, already marked
-/// frozen, was never stopped again. Here the group is resumed right after
-/// its first freeze (the escape, at its worst): a pass that finds a member
-/// running in it freezes it again, and the loop dies.
+/// stop never reached, and the loop went on. Here the group is resumed
+/// right after its first freeze (the escape, at its worst): the loop dies
+/// all the same.
 #[test]
-fn a_frozen_group_found_running_again_is_frozen_again() {
-    let _slow = SlowPasses::new(std::time::Duration::from_millis(150));
+fn a_loop_resumed_after_its_group_froze_dies_all_the_same() {
     let resumed = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let count = resumed.clone();
-    AFTER_THE_GROUP_FREEZE.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |group| {
+    let _hooks = hooks::with_hooks(|hooks| {
+        hooks.slow_pass = std::time::Duration::from_millis(150);
+        hooks.after_the_group_freeze = Some(Box::new(move |group| {
             count.set(count.get() + 1);
             if count.get() == 1 {
-                // SAFETY: killpg(2) on the loop's group, which this test
-                // started and registered (`LoopGuard`).
-                unsafe { libc::killpg(group as libc::pid_t, libc::SIGCONT) };
+                // Through the barrier: only a group this test created
+                // and registered (`LoopGuard`) is resumed.
+                super::super::jail_reaper_gate::killpg(group, libc::SIGCONT);
             }
         }));
     });
     a_looping_process_dies(true);
-    AFTER_THE_GROUP_FREEZE.with(|hook| *hook.borrow_mut() = None);
-    // Frozen, resumed, then frozen again by a later pass: not killed by the
-    // final sweep's luck with a running loop.
+    assert!(resumed.get() >= 1, "the loop's group was never frozen");
+}
+
+/// A group number the jail had frozen
+/// and that another program has since been given (simulated: the sweep
+/// starts with the number of a group this test made OUTSIDE the jail as
+/// one of its frozen groups) is never signalled: not by number, not member
+/// by member, not as a link. The barrier only notes here, so a signal the
+/// reaper tried would show, and would not be sent.
+#[test]
+fn a_recycled_group_number_is_never_signalled() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mark = new_mark();
+    // Started after the mark: the belt alone would let it through.
+    let mut outside = std::process::Command::new("/bin/sleep");
+    outside
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    super::super::sandbox_profile::own_session(&mut outside);
+    let mut outside = outside.spawn().unwrap();
+    let group = outside.id();
+    for _ in 0..40 {
+        if seen(group).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let before = super::super::jail_reaper_gate::attempts().len();
+    super::super::jail_reaper_gate::note_only_here(true);
+    {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.seeded_groups = vec![group];
+            hooks.deadline = Some(std::time::Duration::from_millis(500));
+        });
+        reap_mark(&mark);
+        // And asked directly, with itself as the hint.
+        let belt = Belt::for_this_app(mark_floor(&mark));
+        let found = seen(group).unwrap();
+        // SAFETY: getpgrp(2) and getsid(2) on the test itself.
+        let (own_group, own_session) = unsafe { (libc::getpgrp() as u32, libc::getsid(0)) };
+        assert!(!freeze_group(
+            group,
+            (group, found.started),
+            &belt,
+            own_group,
+            own_session
+        ));
+    }
+    super::super::jail_reaper_gate::note_only_here(false);
+    let tried: Vec<_> = super::super::jail_reaper_gate::attempts()
+        .into_iter()
+        .skip(before)
+        .filter(|attempt| {
+            matches!(
+                attempt.target,
+                super::super::jail_reaper_gate::Target::Process(pid)
+                    | super::super::jail_reaper_gate::Target::Group(pid) if pid == group
+            )
+        })
+        .collect();
+    let alive = outside.try_wait().unwrap().is_none();
+    let _ = outside.kill();
+    let _ = outside.wait();
     assert!(
-        resumed.get() >= 2,
-        "the resumed group was never frozen again"
+        tried.is_empty(),
+        "the reaper tried to signal a recycled group: {tried:?}"
+    );
+    assert!(alive);
+}
+
+/// The chase for a member of a group ends as soon as the group's list
+/// is the same twice: a group of the person's (here one this test started,
+/// outside the jail), whose members are never the jail's, is asked about
+/// once, not `CHASE` times. Nothing is signalled.
+#[test]
+fn a_chase_ends_on_a_group_that_does_not_change() {
+    let mark = new_mark();
+    let belt = Belt::for_this_app(mark_floor(&mark));
+    let mut outside = std::process::Command::new("/bin/sleep");
+    outside
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    super::super::sandbox_profile::own_session(&mut outside);
+    let mut outside = outside.spawn().unwrap();
+    let group = outside.id();
+    for _ in 0..40 {
+        if seen(group).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let mut asked = 0;
+    let found = living_member(group, &belt, |_, _| {
+        asked += 1;
+        false
+    });
+    let _ = outside.kill();
+    let _ = outside.wait();
+    assert!(found.is_none());
+    assert_eq!(
+        asked, 1,
+        "a group that did not change was asked {asked} times"
     );
 }
 
-/// Slow passes on this thread while it lives (`SLOW_PASS`), whatever the
-/// test's outcome.
-struct SlowPasses;
-
-impl SlowPasses {
-    fn new(pass: std::time::Duration) -> Self {
-        SLOW_PASS.with(|slow| slow.set(pass));
-        Self
-    }
-}
-
-impl Drop for SlowPasses {
-    fn drop(&mut self) {
-        SLOW_PASS.with(|slow| slow.set(std::time::Duration::ZERO));
-    }
+/// Slow passes on this thread while the returned guard lives: a loaded
+/// machine, between reading a pass and freezing what it found.
+fn slow_passes() -> hooks::Cleared {
+    hooks::with_hooks(|hooks| hooks.slow_pass = std::time::Duration::from_millis(150))
 }
 
 fn a_looping_process_dies(marked: bool) {
+    a_loop_dies(marked, "")
+}
+
+/// A loop whose every member moves to a
+/// process group of its own (`setpgid(0, 0)`) right after the fork: no
+/// group stays to freeze. Each member found is stopped as it is read, and a
+/// stopped member forks nothing. Its new groups were not created by this
+/// test as groups, so the barrier notes a signal to one (never sends it):
+/// what kills the loop here is the stop of each member, through its
+/// session, which this test made.
+#[test]
+fn a_loop_that_changes_group_at_each_fork_dies_with_the_runtime() {
+    super::super::jail_reaper_gate::note_only_here(true);
+    a_loop_dies(true, "        os.setpgid(0, 0)\n");
+    super::super::jail_reaper_gate::note_only_here(false);
+}
+
+/// The same on a loaded machine.
+#[test]
+fn a_loop_that_changes_group_at_each_fork_dies_on_a_loaded_machine() {
+    let _slow = slow_passes();
+    super::super::jail_reaper_gate::note_only_here(true);
+    a_loop_dies(true, "        os.setpgid(0, 0)\n");
+    super::super::jail_reaper_gate::note_only_here(false);
+}
+
+/// A fork loop (`moves`: what each new member runs first), its first member
+/// in a session of its own; the loop must not outlive the runtime's stop.
+fn a_loop_dies(marked: bool, moves: &str) {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let loop_script = "import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    open(sys.argv[1], 'w').write(str(os.getpid()))\n    while True:\n        if os.fork():\n            os._exit(0)\ntime.sleep(120)\n";
+    let loop_script = format!("import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    open(sys.argv[1], 'w').write(str(os.getpid()))\n    while True:\n        if os.fork():\n            os._exit(0)\n{moves}time.sleep(120)\n");
+    let loop_script = loop_script.as_str();
     let mark = new_mark();
     let sid_file = tempfile::NamedTempFile::new().unwrap();
     let profile_file = tempfile::NamedTempFile::new().unwrap();
@@ -535,7 +655,13 @@ fn a_pass_that_met_a_process_gone_while_asked_is_not_quiet() {
         frozen_groups: &frozen_groups,
     };
     let mut answers = HashMap::new();
-    let gone = read_pass(&table, &linked, &mut answers, &mut |_, _| (false, false));
+    let gone = read_pass(
+        table.iter().copied(),
+        &linked,
+        &mut answers,
+        &mut |_, _| (false, false),
+        &mut |_, _| {},
+    );
     assert!(gone.fresh.is_empty());
     assert!(
         !gone.is_quiet(),
@@ -543,7 +669,13 @@ fn a_pass_that_met_a_process_gone_while_asked_is_not_quiet() {
     );
     // The same process, asked again and still there, is a quiet pass.
     let mut answers = HashMap::new();
-    let still = read_pass(&table, &linked, &mut answers, &mut |_, _| (false, true));
+    let still = read_pass(
+        table.iter().copied(),
+        &linked,
+        &mut answers,
+        &mut |_, _| (false, true),
+        &mut |_, _| {},
+    );
     assert!(still.is_quiet());
     // And a later process under the same pid is asked again.
     let mut asked = 0;
@@ -554,10 +686,16 @@ fn a_pass_that_met_a_process_gone_while_asked_is_not_quiet() {
             ..table[0].1
         },
     )];
-    read_pass(&later, &linked, &mut answers, &mut |_, _| {
-        asked += 1;
-        (true, true)
-    });
+    read_pass(
+        later.iter().copied(),
+        &linked,
+        &mut answers,
+        &mut |_, _| {
+            asked += 1;
+            (true, true)
+        },
+        &mut |_, _| {},
+    );
     assert_eq!(asked, 1, "an answer about an ended process was reused");
 }
 
@@ -619,7 +757,7 @@ fn the_child_of_an_orphan_of_the_jail_is_one() {
     );
 }
 
-/// D5, hardened (re-audit of the merge): a member taken in place of the one
+/// Hardened (ADR-0140, addendum 2026-11-09): a member taken in place of the one
 /// found must be under the jail itself. A group of the person's, outside
 /// the jail (here a process this test started, in a session of its own,
 /// after the mark), is never taken for the jail's, whatever its number.
@@ -645,23 +783,24 @@ fn a_member_taken_in_place_of_the_one_found_is_under_the_jail() {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    let taken = living_member(group, None, &belt, runs_under_the_jail);
-    let without_the_check = living_member(group, None, &belt, |_| true);
+    let taken = living_member(group, &belt, |pid, _| runs_under_the_jail(pid));
+    let without_the_check = living_member(group, &belt, |_, _| true);
     let _ = outside.kill();
     let _ = outside.wait();
     assert!(started);
     assert_eq!(
-        taken, None,
+        taken.map(|(pid, _)| pid),
+        None,
         "a process outside the jail was taken for the jail's"
     );
     assert_eq!(
-        without_the_check.map(|(pid, _, _)| pid),
+        without_the_check.map(|(pid, _)| pid),
         Some(group),
         "the test's own process was not seen: the check above proves nothing"
     );
 }
 
-/// D5 (ADR-0140, addendum 2026-11-07): the member that had its group
+/// ADR-0140, addendum 2026-11-09: the member that had its group
 /// recognized is gone by the time the group is frozen (a fork loop's
 /// member lives microseconds; here the test kills and reaps it right
 /// then). The group is frozen through a living member all the same: an
@@ -711,18 +850,19 @@ fn a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone() {
     // be frozen.
     let found = std::rc::Rc::new(std::cell::RefCell::new(Some(found)));
     let held = found.clone();
-    BEFORE_THE_FREEZE.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |pid| {
-            if pid == found_pid {
-                if let Some(mut found) = held.borrow_mut().take() {
-                    let _ = found.kill();
-                    let _ = found.wait();
+    {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.before_the_freeze = Some(Box::new(move |pid| {
+                if pid == found_pid {
+                    if let Some(mut found) = held.borrow_mut().take() {
+                        let _ = found.kill();
+                        let _ = found.wait();
+                    }
                 }
-            }
-        }));
-    });
-    reap_mark(&mark);
-    BEFORE_THE_FREEZE.with(|hook| *hook.borrow_mut() = None);
+            }));
+        });
+        reap_mark(&mark);
+    }
     assert!(
         found.borrow().is_none(),
         "the sweep never found the marked member"
@@ -790,9 +930,12 @@ fn a_child_that_dropped_the_mark_dies_with_its_frozen_parent() {
     );
     // A loaded machine: the next pass comes after the parent, were it
     // killed, would have handed the child to launchd.
-    PAUSE_BETWEEN_PASSES.with(|pause| pause.set(std::time::Duration::from_millis(300)));
-    reap_mark(&mark);
-    PAUSE_BETWEEN_PASSES.with(|pause| pause.set(std::time::Duration::ZERO));
+    {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.pause_between_passes = std::time::Duration::from_millis(300);
+        });
+        reap_mark(&mark);
+    }
     let _ = reader.wait();
     let mut gone = false;
     for _ in 0..40 {
@@ -1225,9 +1368,21 @@ fn a_no_is_asked_again() {
         frozen_groups: &frozen_groups,
     };
     let mut answers = HashMap::new();
-    let first = read_pass(&table, &linked, &mut answers, &mut |_, _| (false, true));
+    let first = read_pass(
+        table.iter().copied(),
+        &linked,
+        &mut answers,
+        &mut |_, _| (false, true),
+        &mut |_, _| {},
+    );
     assert!(first.fresh.is_empty());
-    let then = read_pass(&table, &linked, &mut answers, &mut |_, _| (true, true));
+    let then = read_pass(
+        table.iter().copied(),
+        &linked,
+        &mut answers,
+        &mut |_, _| (true, true),
+        &mut |_, _| {},
+    );
     assert_eq!(then.fresh.len(), 1, "a no was kept");
     // A settled process's no is kept: passes stay fast.
     let old = [(
@@ -1239,10 +1394,16 @@ fn a_no_is_asked_again() {
     )];
     let mut asked = 0;
     for _ in 0..2 {
-        read_pass(&old, &linked, &mut answers, &mut |_, _| {
-            asked += 1;
-            (false, true)
-        });
+        read_pass(
+            old.iter().copied(),
+            &linked,
+            &mut answers,
+            &mut |_, _| {
+                asked += 1;
+                (false, true)
+            },
+            &mut |_, _| {},
+        );
     }
     assert_eq!(asked, 1);
     // And the orphan question the same way.
@@ -1285,11 +1446,13 @@ fn a_slow_pass_past_the_deadline_still_freezes_what_it_found() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    TEST_DEADLINE.with(|deadline| deadline.set(Some(std::time::Duration::from_millis(100))));
-    SLOW_PASS.with(|slow| slow.set(std::time::Duration::from_millis(300)));
-    reap_mark(&mark);
-    TEST_DEADLINE.with(|deadline| deadline.set(None));
-    SLOW_PASS.with(|slow| slow.set(std::time::Duration::ZERO));
+    {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.deadline = Some(std::time::Duration::from_millis(100));
+            hooks.slow_pass = std::time::Duration::from_millis(300);
+        });
+        reap_mark(&mark);
+    }
     let mut gone = false;
     for _ in 0..40 {
         if carrier.try_wait().unwrap().is_some() {

@@ -1066,31 +1066,77 @@ first run.
 ## Addendum 2026-11-09: a fork loop on a loaded machine
 
 Two tests of the reaper (a process that forks and exits in a loop, marked
-or found only as an orphan of the jail) failed once each in a full test
-suite under load, never alone. The cause is in the reaper, not in the
-tests: on a loaded Mac, such a loop could outlive the runtime's stop.
-Traced by slowing each pass between finding a process and freezing it (a
-test hook), three gaps, each closed with a test proved by a mutation:
+or found only as an orphan of the jail) each failed once in a full test
+suite run beside other work, never alone.
 
-- **A group frozen once was never frozen again.** A member forking at the
-  instant its group was stopped leaves a child the stop never reaches;
-  the loop went on, and the group, already counted as frozen, was not
-  stopped again (traced: thirty passes found a new member of the frozen
-  group each, until the deadline). A pass that finds a member running in
-  a frozen group now freezes the group again.
-- **The member found was gone when its group was frozen.** The group is
-  now frozen through any living member of it that the belt lets through
-  and that is itself under the jail (a group number cannot be reused while
-  the group has a member).
-- **Every question came after the process it was about.** A loop's member
-  lives microseconds; a pass lists the whole table, then asks. When the
-  process asked about is gone, its group now answers for it: the kernel's
-  list of that group alone (`proc_listpgrppids`) is read again at once,
-  and a living member is asked the same question, a bounded number of
-  times per group and sweep.
+**What the measures show, and what they do not.** Run under real load
+(two copies of a heavy suite and eight CPU burners beside it) without any
+change, the two tests passed 51 times out of 51: the original failure was
+never reproduced. The race was found by slowing each pass with a test hook
+(150 ms between reading the table and freezing): without a change, the two
+tests then failed 10 times out of 10. The trace of that slowed run shows a
+member forking while its group was being frozen once, and thirty passes in
+a row finding a new member of that group. So the fix answers a race traced
+under a simulated slowdown, which the real-load failure resembles but which
+was not proved to be its cause.
 
-Under load (2026-11-09): without these changes, the two loops on a
-"loaded machine" (150 ms between finding and freezing) failed 10 times
-out of 10; with the second alone, 2 out of 10; with the second and the
-third, 4 out of 40; with all three, 0 out of 50, and 0 out of 40 for the original tests run beside two copies of the
-timeline suite and eight CPU burners. Each run's barrier was intact.
+**An incident during the work.** An intermediate version tried to freeze
+process group 88619 in several tests of the module, and the barrier
+stopped it (`JAIL GATE REFUSED: the reaper would have frozen group 88619`).
+The group was a fork loop from one of these test runs that had been
+stopped mid-run, left as an orphan of the jail; it was not made by the
+test then running, which is why the barrier refused it. It was stopped by
+hand once its members were checked to be that loop. Two rules came from
+it: a member that answers for its group must itself be under the jail, and
+a test run of the reaper is never stopped mid-run.
+
+**What the sweep does now.**
+
+- **Each process is stopped as it is read**, before any question about its
+  group: a stopped member forks nothing, whatever group or session it
+  would move to next.
+- **No group is signalled by its number alone.** Every `killpg`, and every
+  kill of a frozen group's member at the end, needs a witness checked at
+  the signal: under the jail, let through by the belt, outside the app's
+  session, and still in that group (`getpgid` read just before). A group
+  with no such living member is not signalled. A process counts as linked
+  to a frozen group only if it is under the jail itself. Without this, a
+  group number reused by another program after the jail's group emptied
+  would have been frozen and its members killed (the scenario needs the
+  pid space to wrap in a sweep, but the check made it impossible rather
+  than unlikely).
+- **A member gone while asked about is answered for by its group.** The
+  group's list is read again, and a living member under the jail is asked
+  the same question; the chase stops when the list is empty or the same
+  as the previous read (so a group of the person's whose members are not
+  the jail's costs two reads, not 32), at most eight chases per group and
+  sweep. The group is then frozen in the same pass, its witness found
+  again by the same bounded chase. Handing the member found straight to
+  the freeze (stopped at once, the witness ready) was tried and taken out:
+  its mutant survived, because the freeze's own chase finds the same
+  living member a moment later and the pass that follows finds it in the
+  frozen group, so it changed nothing a test could show.
+- A group is frozen once. A first version froze it again each time a pass
+  found a member running in it; alone, that re-freeze left the slowed tests
+  failing 38 times out of 40, and once each member is stopped as read it
+  changes nothing (the slowed tests pass 12 out of 12 with it removed), so
+  it is gone.
+- The test hooks are one interface (`hooks`), empty outside tests.
+
+**Measures (2026-11-09), barrier compared at every run.** With the change,
+under the slowdown, the five loop tests passed 12 out of 12 each. Taking
+the stand-in out fails the test of a member gone while asked 12 out of 12;
+taking the group freeze out fails the test of a loop resumed after its
+group froze 12 out of 12 (and two module tests). Under real load, the two
+original tests and a loop that moves to a new process group at each fork
+passed 15 out of 15. Seven mutants, one per mechanism (the witness under
+the jail at each of its three places, the chase's end, the stand-in, the
+stop as read, the hand-off above): six caught by their test, the hand-off
+survived and was removed (logs kept with the work).
+
+**What stays open.** A loop whose every member leaves its group at each
+fork is caught only by the per-process stop; for `setpgid` it was measured
+(above), for `setsid` it cannot be: the barrier refuses any signal to a
+session the test did not make, so no test can show such a loop dies. Past
+the deadline (5 s), a loop never stopped survives, by design. A survivor
+keeps the jail and none of the app's grants.

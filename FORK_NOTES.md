@@ -4925,16 +4925,34 @@ Détail et raisons dans l'addendum « the merge's security audit » d'ADR-0140.
 
 ### Reaper et boucle `fork` sous charge (2026-11-09, ADR-0140, addendum)
 
-Deux tests du reaper échouaient parfois dans la suite complète sous charge.
-Cause en production (tracée avec un crochet de test qui ralentit chaque
-passe) : un groupe gelé une fois n'était jamais regelé (un membre en train
-de forker au moment du gel laisse un enfant que le `SIGSTOP` n'atteint
-pas) ; un membre trouvé mort avant le gel ; une question toujours posée
-trop tard. Correctifs dans `jail_reaper.rs` : regel d'un groupe gelé où
-une passe trouve un membre vivant, `living_member` sur la liste du groupe
-(`group_members`, `proc_listpgrppids`), et le groupe qui « répond » pour
-un membre disparu pendant la question (`STAND_IN_CHASE`, `STAND_IN_TRIES`).
-Essais : `a_frozen_group_found_running_again_is_frozen_again`,
-`a_group_answers_for_a_member_gone_while_asked`, et les deux boucles « sur
-une machine chargée ». Même correctif sur `fix/jail-reaper-load` (partie de
-main, commit seulement). Banc de charge : `_pilot/reaper/under_load.py`.
+Deux tests du reaper échouaient parfois dans la suite complète, jamais
+seuls. Sous vraie charge, sans correctif, ils passaient 51 fois sur 51 :
+la panne n'a pas été reproduite. La course a été tracée sous un
+ralentissement simulé (crochet de test, 150 ms par passe), où ils
+échouaient 10 fois sur 10. Correctifs dans `jail_reaper.rs` :
+
+- chaque processus est stoppé (`SIGSTOP`) dès sa lecture dans la table
+  (`read_pass`, `stop_now`) ;
+- aucun `killpg` sans témoin vérifié au moment du signal : sous le jail,
+  passé par la ceinture, hors de la session de l'app, encore membre du
+  groupe (`getpgid`) ; un lien « membre d'un groupe gelé » exige aussi
+  `runs_under_the_jail` ; la boucle finale aussi ;
+- un membre disparu pendant la question : le groupe répond par un membre
+  vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
+  plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par
+  la même poursuite bornée (remettre ce membre au gel a été essayé, son
+  mutant a survécu : retiré) ;
+- le regel du premier passage est retiré (inutile une fois chaque membre
+  stoppé à la lecture, mesuré) ; les crochets de test sont une seule
+  interface (`hooks`).
+
+Tests : `a_recycled_group_number_is_never_signalled`,
+`a_chase_ends_on_a_group_that_does_not_change`,
+`a_group_answers_for_a_member_gone_while_asked`,
+`a_loop_that_changes_group_at_each_fork_dies_*`,
+`a_loop_resumed_after_its_group_froze_dies_all_the_same` (le `SIGCONT`
+passe par la barrière). Limite écrite : une boucle `setsid` à chaque fork
+n'est pas mesurable sous la barrière. Même correctif sur
+`fix/jail-reaper-load` (déplacement des tests et correctif en deux
+commits). Mutants : 7, 6 attrapés, le 7e (la remise au gel) a survécu et
+son code est retiré. Bancs et journaux : `_pilot/reaper/`.
