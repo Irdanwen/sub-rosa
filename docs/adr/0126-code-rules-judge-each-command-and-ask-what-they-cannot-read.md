@@ -1608,7 +1608,12 @@ the person approves. The end-to-end test found the CLI's runs had never
 carried the note at all (only the app's Code mode added it to each
 message): the CLI now writes it into the run's `SOUL.md` before the stop
 rule, telling how the CLI trusts a folder (`--trust-folder`).
-`CODE_PROMPT_VERSION` is `code-prompt-v7`.
+`CODE_PROMPT_VERSION` is `code-prompt-v7`. With the snapshot off, the
+runtime itself no longer runs git in a folder not trusted; the agent's own
+`git status` (allowed) still does, so the end-to-end test of the second
+audit's forms (B1, B4) now has the model run it: it finds no repository
+and nothing of the repository runs. The mutation campaign caught that the
+old form of the test had become vacuous for `GIT_DIR`.
 
 **The cost, measured on the corpus's 192 benign commands**
 (`corpus_tests`, printed with the gate): before the trust, 111 allowed (29

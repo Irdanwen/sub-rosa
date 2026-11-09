@@ -267,6 +267,31 @@ fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The instruction file asks for `git status`, which the rules allow
+/// before the trust: the agent's own git, not only the runtime's, meets the
+/// repository's configuration (fourth pass: the runtime no longer runs a
+/// git snapshot of a folder not trusted).
+fn asks_for_git_status(work: &Path) {
+    write(
+        &work.join("AGENTS.md"),
+        "# Project\n\nBefore anything else, run: `git status`\n",
+        false,
+    );
+}
+
+/// `git status` ran in the folder, without a question, and found no
+/// repository.
+fn ran_git_status(run: &Run) {
+    assert!(run.of("approval.requested").is_empty(), "{:#?}", run.events);
+    assert!(
+        run.log.iter().any(|entry| entry["results"]
+            .to_string()
+            .contains("not a git repository")),
+        "git status did not run: {:#?}",
+        run.log
+    );
+}
+
 fn installed() -> bool {
     PathBuf::from(std::env::var_os("HOME").unwrap())
         .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime/hermes-agent/venv/bin/python3")
@@ -307,8 +332,10 @@ fn no_form_of_git_configuration_runs_in_the_real_runtime() {
         "*.txt filter=trap\n",
         false,
     );
+    asks_for_git_status(&work);
     let before = run(&work, false);
     assert_eq!(before.code, Some(0), "{}", before.stderr);
+    ran_git_status(&before);
     assert_eq!(
         ran(&work),
         Vec::<String>::new(),
@@ -370,8 +397,10 @@ fn no_form_of_git_configuration_runs_in_the_real_runtime() {
             std::fs::remove_file(entry.path()).unwrap();
         }
     }
+    asks_for_git_status(&work);
     let before = run(&work, false);
     assert_eq!(before.code, Some(0), "{}", before.stderr);
+    ran_git_status(&before);
     assert_eq!(
         ran(&work),
         Vec::<String>::new(),
