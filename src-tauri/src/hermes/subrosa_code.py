@@ -2288,18 +2288,33 @@ SECRET_MEMORY = (
     "Do not save it another way."
 )
 
-# The memory tool's actions that write what the model gives.
-MEMORY_WRITES = ("add", "replace", "update", "append")
+# What the pinned runtime's `memory` tool (`tools/memory_tool.py` at
+# `3ef6bbd2`) may do: `add`, `replace` and `remove`, one at a time
+# (`action`) or as a batch (`operations`, which wins over `action`). Only a
+# removal keeps nothing the model gives; any other call, an unknown or an
+# empty action among them, may write.
+MEMORY_SAFE_ACTIONS = ("remove",)
+
+
+def _memory_keeps_nothing(args: Any) -> bool:
+    """Whether a `memory` call only removes: every operation of a batch,
+    else its one action, is a known removal."""
+    if not isinstance(args, dict):
+        return False
+    operations = args.get("operations")
+    if operations:
+        return isinstance(operations, list) and all(
+            isinstance(op, dict) and str(op.get("action") or "") in MEMORY_SAFE_ACTIONS
+            for op in operations
+        )
+    return str(args.get("action") or "") in MEMORY_SAFE_ACTIONS
 
 
 def _memory_gate(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
     """`pre_tool_call`: the runtime's memory, which every later session of
     this home reads, is not written from a session that received a secret's
     content (lot C3.5, fourth pass, S2)."""
-    if str(tool_name or "") != "memory":
-        return None
-    action = str((args or {}).get("action") or "").lower() if isinstance(args, dict) else ""
-    if action and action not in MEMORY_WRITES:
+    if str(tool_name or "") != "memory" or _memory_keeps_nothing(args):
         return None
     if session_holds_secret(str(session_id or "")):
         return {"action": "block", "message": SECRET_MEMORY}

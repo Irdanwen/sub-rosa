@@ -1090,12 +1090,23 @@ fn secret_tree(
 
 /// A folder a command moves, copies or links elsewhere (lot C3.5, fourth
 /// pass, S1). Under the jail the kernel refuses renaming a folder whose
-/// name makes its files secrets (`.ssh`), and keeps refusing the others'
-/// secrets under their new path (their names go with them): only the
-/// first is refused here. Without the jail, every secret it holds is read.
+/// name makes its files secrets (`.ssh`) and a folder on the way to a
+/// secret's other name (a hard link under a plain name, which a move would
+/// carry to another plain path), and keeps refusing the others' secrets
+/// under their new path (their names go with them): only the first two
+/// are refused here. Without the jail, every secret it holds is read, its
+/// other names among them.
 fn moved_tree(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, dir: &Path) {
     if KERNEL.with(std::cell::Cell::get) {
-        if secret_names::is_secret_container(dir) {
+        let folder = ctx.root.as_deref().and_then(|root| {
+            dir.strip_prefix(root)
+                .ok()
+                .map(|rel| rel.to_string_lossy().into_owned())
+        });
+        let holds_another_name = folder.is_some_and(|folder| {
+            project_index(ctx).is_some_and(|index| index.under(&folder).any(|entry| entry.alias))
+        });
+        if secret_names::is_secret_container(dir) || holds_another_name {
             let subject = secrets::subject(dir, ctx.root.as_deref(), &ctx.home);
             verdict.secret(set, ctx.sandboxed, subject);
         }

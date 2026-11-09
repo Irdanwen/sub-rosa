@@ -1561,7 +1561,15 @@ secret has more than one name, every other name in the project (one more
 walk, only then); those names are secrets to every reader, named or not:
 `rg`, `rg -uu`, `search_files`, `execute_code`. A name of a file of the
 home's credential folders is one too. Under the jail the kernel refuses
-them by name (ADR-0140).
+them by name (ADR-0140), and every folder on the way to one is never
+renamed, swapped or cloned (a security review of this pass: `mv docs d2 &&
+cat d2/notes.txt` would carry the name to another plain path, the class of
+S1 for parents); the engine refuses moving such a folder first, and
+without the jail reads its other names as secrets. Chosen over refusing to
+start the jail while another name exists (it would stop every run of a
+project for a file the person may not know about) and over serving the
+name by the app (nothing reads it on purpose): a hard link to a secret is
+rare, and the cost falls only on the folders that hold one.
 
 **S5, the index after a change.** A change the file system reports (a
 secret's name, an ignore file, git's index) makes the index built before it
@@ -1589,9 +1597,16 @@ and `rg KEY` after `.ignore` was emptied was allowed.
   names no session is refused outside a TEE when a marked session lives in
   its home (or when its home is not said). A marks file that cannot be read
   refuses every request but a TEE model's, and is never written over.
-- The runtime's own memory is not written (`memory` add or replace) from a
-  session that received a secret's words, or when the marks cannot be
-  read: what it keeps is read into every later session's prompt. The app's
+- The runtime's own memory is not written from a session that received a
+  secret's words, or when the marks cannot be read: what it keeps is read
+  into every later session's prompt. An allowlist, after a security review
+  of this pass: the pinned `memory` tool (`tools/memory_tool.py` at
+  `3ef6bbd2`) has three actions, `add`, `replace` and `remove`, one at a
+  time or as a batch (`operations`, which wins over `action`); only a
+  removal, or a batch of removals only, goes. An empty, unknown or
+  differently written action, and a batch with anything else, is refused
+  (the first version refused only the actions it knew to write, and a
+  batch named behind `action: remove` went through). The app's
   search of past chats (`search_past_chats`, and the same search in Rust)
   leaves out the conversations the marks hold, and returns nothing when
   they cannot be read.
@@ -1604,10 +1619,15 @@ and `rg KEY` after `.ignore` was emptied was allowed.
 **Writes under the jail.** The kernel refuses writing over a secret
 (ADR-0140), by symmetry with reading: a run cannot truncate the person's
 `.env`. The engine refuses a `write_file` over an existing secret and a
-`patch` of one first, with what to tell the person. A new file under a
-secret's name is measured below. An approved write served by the app (as
-the approved read) is not built: the person changes their own secret, or
-names it exactly.
+`patch` of one first, with what to tell the person. Measured under the
+kernel: a new file under a secret's name is created and written
+(`printf > fresh.key` succeeds; Seatbelt checks `file-write-data` when an
+existing file is opened, and a file the call creates is not one), so a run
+can still make a new key or a first `.env`, which it then cannot read; an
+existing one is never truncated, appended to or replaced. The cost,
+measured on the gate's corpus: no benign line writes over a secret. An
+approved write served by the app (as the approved read) is not built: the
+person changes their own secret, or names it exactly.
 
 **S4, a program that needs `.env`, is deferred** to its own lot, with its
 cost. The design kept: an approval for one exact command, run by the app

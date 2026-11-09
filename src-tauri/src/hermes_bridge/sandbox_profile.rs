@@ -1040,17 +1040,52 @@ fn push_agent_secrets(out: &mut String, grants: &SandboxGrants<'_>) {
         "(deny {moves}\n  (require-all {scope}{outside}\n    (require-any {})))\n",
         regexes(&filters.containers)
     ));
-    // The other names of a secret, made before the run (S1, hard links).
+    // The other names of a secret, made before the run (S1, hard links),
+    // refused by name; and every folder on the way to one, inside the
+    // reach, never renamed, swapped or cloned: moved, the name would be
+    // another, and a plain one.
     let aliases = crate::code::rules::secret_index::aliases(grants.working_dir, grants.home);
     if !aliases.is_empty() {
         out.push_str(&format!("(deny {operations}\n"));
-        for path in aliases {
+        for path in &aliases {
             out.push_str(&format!(
                 "  (literal {})\n",
                 sbpl_quote(&path.to_string_lossy())
             ));
         }
         out.push_str(")\n");
+        let roots: Vec<&Path> = grants
+            .working_dir
+            .into_iter()
+            .chain(std::iter::once(grants.home))
+            .chain(grants.temp_roots.iter().map(PathBuf::as_path))
+            .collect();
+        let mut folders: Vec<&Path> = Vec::new();
+        for path in &aliases {
+            let mut at = path.parent();
+            while let Some(folder) = at {
+                let inside = roots
+                    .iter()
+                    .any(|root| folder.starts_with(root) && folder != *root);
+                if !inside {
+                    break;
+                }
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+                at = folder.parent();
+            }
+        }
+        if !folders.is_empty() {
+            out.push_str(&format!("(deny {moves}\n"));
+            for folder in folders {
+                out.push_str(&format!(
+                    "  (literal {})\n",
+                    sbpl_quote(&folder.to_string_lossy())
+                ));
+            }
+            out.push_str(")\n");
+        }
     }
     out.push('\n');
 }

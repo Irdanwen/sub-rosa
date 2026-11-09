@@ -144,10 +144,33 @@ fn a_secrets_other_names_are_secrets_to_every_reader() {
     // Another name of a key of the home.
     let home_copy = toy.open("cat ../keep.txt");
     assert!(closed(&home_copy), "{home_copy:?}");
+    // A folder on the way to another name: moved, the name would be another
+    // plain one. Read without the jail; refused first under it (the
+    // kernel refuses renaming it).
+    std::fs::create_dir_all(toy.root.join("docs/deep")).unwrap();
+    std::fs::hard_link(toy.root.join(".env"), toy.root.join("docs/deep/n.txt")).unwrap();
+    for command in [
+        "mv docs d2 && cat d2/deep/n.txt",
+        "mv docs/deep x",
+        "cp -r docs x",
+    ] {
+        let open = toy.open(command);
+        assert!(closed(&open), "without the jail: {command}: {open:?}");
+        let jailed = toy.run(command);
+        assert!(
+            kernel_refused(&jailed),
+            "under the jail: {command}: {jailed:?}"
+        );
+    }
+    assert_eq!(toy.run("mv src lib").action, Action::Allow);
     // What the jail's start refuses by name.
     let aliases = secret_index::aliases(Some(&toy.root), &toy.home);
     assert!(aliases.contains(&toy.root.join("notes.txt")), "{aliases:?}");
     assert!(aliases.contains(&toy.home.join("keep.txt")), "{aliases:?}");
+    assert!(
+        aliases.contains(&toy.root.join("docs/deep/n.txt")),
+        "{aliases:?}"
+    );
     assert!(!aliases.iter().any(|path| path.ends_with(".env")));
     // A project without a second name pays no second walk, and names none.
     let plain = Toy::new();

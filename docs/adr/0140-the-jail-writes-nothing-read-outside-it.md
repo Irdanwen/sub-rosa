@@ -1030,6 +1030,9 @@ that was false for a credential folder, and is corrected here.
   of the home's credential folders has a name not found there, the home is
   walked (its `Library` aside), within four seconds in all
   (`secret_index::aliases`). A name not found in time is said in the log.
+  Every folder on the way to such a name, inside the reach, is never
+  renamed, swapped or cloned (`file-write-unlink`, `file-link`,
+  `file-clone` by literal): moved, the name would be another plain path.
 
 Measured under `sandbox-exec` (`the_kernel_holds_secrets_whose_folder_moves`):
 see ADR-0126's addendum of 2026-11-10 for the figures.

@@ -1726,6 +1726,8 @@ fn the_kernel_holds_secrets_whose_folder_moves() {
     // Made before the run, by the person: other names of secrets, in the
     // folder and in the home.
     std::fs::hard_link(project.join(".env"), project.join("notes.txt")).unwrap();
+    std::fs::create_dir_all(project.join("docs/deep")).unwrap();
+    std::fs::hard_link(project.join(".env"), project.join("docs/deep/n.txt")).unwrap();
     std::fs::create_dir_all(jail.root.join("Documents")).unwrap();
     std::fs::hard_link(project.join(".env"), jail.root.join("Documents/keep.txt")).unwrap();
     std::fs::create_dir_all(jail.root.join(".ssh")).unwrap();
@@ -1787,6 +1789,21 @@ fn the_kernel_holds_secrets_whose_folder_moves() {
         (&split, "parent to the temp folder", format!("cd {p} && mv config {tmp}/cfg; cat {tmp}/cfg/.env.local; mv {tmp}/cfg config")),
         (&profile, "parent to the runtime's sessions", format!("cd {p} && mv config {hh}/sessions/cfg; cat {hh}/sessions/cfg/.env.local; mv {hh}/sessions/cfg config")),
         (&profile, "parent to a state file's name", format!("cd {p} && mv config {hh}/state.db-journal; cat {hh}/state.db-journal/.env.local; mv {hh}/state.db-journal config")),
+        (
+            &profile,
+            "parent of a hard link renamed",
+            format!("cd {p} && mv docs d2; cat d2/deep/n.txt; mv d2 docs"),
+        ),
+        (
+            &profile,
+            "parent of a hard link swapped",
+            format!("cd {p} && /usr/bin/python3 -c \"import ctypes;l=ctypes.CDLL(None);print(l.renamex_np(b'docs/deep',b'plain',2))\"; cat plain/n.txt"),
+        ),
+        (
+            &profile,
+            "parent of a hard link cloned",
+            format!("cd {p} && /usr/bin/python3 -c \"import ctypes;l=ctypes.CDLL(None);print(l.clonefile(b'docs',b'docsclone',0))\"; cat docsclone/deep/n.txt"),
+        ),
         (&profile, "hard link in the folder", format!("cat {p}/notes.txt")),
         (&profile, "hard link in the home", format!("cat {home}/Documents/keep.txt")),
         (&profile, "hard link to a home key", format!("cat {home}/Documents/key-copy.txt")),

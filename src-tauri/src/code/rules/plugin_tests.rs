@@ -631,6 +631,9 @@ fn what_a_session_received_is_named_and_memory_is_closed() {
          print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id=SESSION)))\n\
          print(json.dumps(plugin._memory_gate(tool_name='memory', args={'action': 'remove', 'old_text': 'x'}, session_id=SESSION)))\n\
          print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id='fresh')))\n\
+         others = [{}, {'action': ''}, {'action': 'append'}, {'action': 'Remove', 'old_text': 'x'}, {'action': 'remove', 'operations': [{'action': 'add', 'content': 'x'}]}, {'operations': [{'action': 'remove', 'old_text': 'x'}, {'action': 'replace', 'old_text': 'x', 'content': 'y'}]}, {'operations': 'add'}, None]\n\
+         print(json.dumps([plugin._memory_gate(tool_name='memory', args=a, session_id=SESSION) for a in others]))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args={'operations': [{'action': 'remove', 'old_text': 'x'}]}, session_id=SESSION)))\n\
          marks.write_text('{broken')\n\
          print(json.dumps(plugin._pre_tool_call(tool_name='memory', args=add, session_id='fresh', task_id='t', tool_call_id='m')))\n\
          marks.unlink()\n\
@@ -647,8 +650,16 @@ fn what_a_session_received_is_named_and_memory_is_closed() {
     );
     assert_eq!(out[3], Value::Null, "a removal adds nothing");
     assert_eq!(out[4], Value::Null, "another session is not held");
-    assert_eq!(out[5]["action"], "block", "marks that cannot be read");
-    assert_eq!(out[6], Value::Null);
+    // Only a known removal goes, alone or as a batch: an empty, unknown or
+    // differently written action, or a batch that adds, is refused (the
+    // pinned tool's actions: add, replace, remove; a batch wins over
+    // `action`).
+    for (at, answer) in out[5].as_array().unwrap().iter().enumerate() {
+        assert_eq!(answer["action"], "block", "call {at}: {answer}");
+    }
+    assert_eq!(out[6], Value::Null, "a batch of removals");
+    assert_eq!(out[7]["action"], "block", "marks that cannot be read");
+    assert_eq!(out[8], Value::Null);
 }
 
 /// Lot C3.5, D8: a call the service could not judge is refused when it
