@@ -991,3 +991,45 @@ and allowed as the table says, links followed to their target, a clone, a
 hard link, a rename and a removal refused, `rg` and `grep -r` going on
 past each refused file, `git add -A` failing (said by git) only when a
 secret is neither ignored nor tracked.
+
+## Addendum 2026-11-10: a secret's folder, its other names, and writes (fourth pass)
+
+The third audit of lot C3.5 (7/10) found the section above protecting
+names of files, not folders: a credential folder of the project (`.ssh`,
+`.kube`) could be renamed, and its files read under a plain path. The
+section's reach also left out places the jail may write. The addendum of
+2026-11-09 above said "never read, linked, cloned, renamed or removed";
+that was false for a credential folder, and is corrected here.
+
+- **A folder whose name makes its files secrets** (a credential folder,
+  `.config` and `.config/gh`, `.config/gcloud` on the way to a known file;
+  `secret_names::is_secret_container`) is never renamed, linked, cloned or
+  removed (`file-write-unlink`, `file-link`, `file-clone`, the folder
+  itself, case-blind). Swapping it with `renamex_np` is refused the same
+  way. Any other folder that holds secrets may move: its secrets' names go
+  with it, and they stay refused wherever they land.
+- **Wherever the jail may write is in the section's reach**: the home, the
+  working folder, the jail's temp folder (outside the home in production,
+  under the app's `TMPDIR`), the reader's answer folder, and the parts of
+  the runtime's home it may write (its state folders, and anything beneath
+  the name of one of its state files). Before, a folder holding `.env`
+  moved to the temp folder or into `sessions/` was out of reach, and read.
+- **A secret is never written over.** `file-write-data` joins the refused
+  operations: `: > .env`, `>>`, an editor's save. The person's exact name
+  (`allow secret_file`) reopens reading and writing alike.
+- **No `allow` after the refusal.** The exceptions (a public key, source
+  code, a template, the person's exact names) are now left out of the
+  refusal itself (`require-not`). The third pass wrote them as an `allow`
+  after it, which granted `file-write-unlink` and `file-link` on every
+  public key, source file or `.txt` of the home, beyond every write grant:
+  a removal of `~/Documents/notes.txt` the jail's write rules never gave.
+  Found while writing this pass, held by a test under the real kernel.
+- **A secret's other names made before the run** (hard links) are refused
+  by name: at each spawn the working folder is walked (again only when a
+  secret has more than one name) and, when a secret of the folder or a file
+  of the home's credential folders has a name not found there, the home is
+  walked (its `Library` aside), within four seconds in all
+  (`secret_index::aliases`). A name not found in time is said in the log.
+
+Measured under `sandbox-exec` (`the_kernel_holds_secrets_whose_folder_moves`):
+see ADR-0126's addendum of 2026-11-10 for the figures.

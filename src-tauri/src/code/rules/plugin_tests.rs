@@ -559,10 +559,10 @@ fn the_plugin_reads_secret_names_as_the_app_does() {
     }
 }
 
-/// Lot C3.5, third pass: a call that may have sent a secret's content
-/// marks its session at the app; what it returned carries the mark; the
-/// session's model requests name it to the provider proxy, which sends them
-/// only to a model in a TEE.
+/// Lot C3.5, third and fourth passes: every model request names its
+/// session and its home to the provider proxy, read or not; a call that may
+/// have sent a secret's content marks its session at the app; what it
+/// returned carries the mark.
 #[test]
 fn a_session_that_read_a_secret_is_named_to_the_proxy() {
     let Some(toy) = Toy::new("rules-plugin-mark") else {
@@ -573,17 +573,29 @@ fn a_session_that_read_a_secret_is_named_to_the_proxy() {
          print(json.dumps(plugin._secret_header(request=request, session_id=SESSION)))\n\
          plugin._note_secret_call(SESSION, 'c1', {'exposes_secrets': True, 'project_secrets': True, 'card': {'kernel': True}})\n\
          print(json.dumps(plugin._mark_result(tool_name='terminal', result='x', tool_call_id='c1', session_id=SESSION)))\n\
-         plugin._secret_outcome(tool_call_id='c1', session_id=SESSION, status='ok')\n\
+         plugin._secret_outcome(tool_name='terminal', tool_call_id='c1', session_id=SESSION, status='ok')\n\
          print(json.dumps(plugin._mark_result(tool_name='terminal', result='API_KEY=x', tool_call_id='c1', session_id=SESSION)))\n\
-         plugin._marked_sessions.clear()\n\
-         print(json.dumps(plugin._secret_header(request=request, session_id=SESSION)))\n\
          plugin._note_secret_call(SESSION, 'c2', {'exposes_secrets': True})\n\
-         plugin._secret_outcome(tool_call_id='c2', session_id='other', status='blocked', error_type='plugin_block')\n\
-         print(json.dumps(plugin._secret_header(request=request, session_id='other')))\n\
+         plugin._secret_outcome(tool_name='terminal', tool_call_id='c2', session_id='other', status='blocked', error_type='plugin_block')\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='y', tool_call_id='c2', session_id='other')))\n\
          print(json.dumps(plugin.SECRET_MARK))",
     );
-    // Before any read: nothing named.
-    assert_eq!(out[0], Value::Null);
+    // Before any read, the session and the home are named all the same:
+    // the proxy, not the plugin, knows what is marked.
+    let headers = &out[0]["request"]["extra_headers"];
+    assert_eq!(
+        headers["X-Subrosa-Secret-Session"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .next(),
+        Some(toy.session.as_str())
+    );
+    assert_eq!(
+        headers["X-Subrosa-Home"].as_str(),
+        Some(toy.home.to_string_lossy().as_ref())
+    );
+    assert!(headers.get("X-Subrosa-Secret-Received").is_none());
     // A call's result before it ran is not marked; after, it ends with the
     // mark.
     assert_eq!(out[1], Value::Null);
@@ -591,20 +603,52 @@ fn a_session_that_read_a_secret_is_named_to_the_proxy() {
         .as_str()
         .unwrap()
         .ends_with(super::secret_sessions::MARK));
-    // The app holds the mark (the plugin's memory cleared): the request
-    // names the session.
-    assert_eq!(
-        out[3]["request"]["extra_headers"]["X-Subrosa-Secret-Session"]
-            .as_str()
-            .unwrap()
-            .split(',')
-            .next(),
-        Some(toy.session.as_str())
-    );
     // A call the person refused marks nothing.
-    assert_eq!(out[4], Value::Null);
-    assert_eq!(out[5], super::secret_sessions::MARK);
+    assert_eq!(out[3], Value::Null);
+    assert_eq!(out[4], super::secret_sessions::MARK);
     assert!(super::secret_sessions::marked(&[toy.session.as_str()]));
+}
+
+/// Lot C3.5, fourth pass (S2): a search of past sessions, which the runtime
+/// runs itself (no `transform_tool_result`), names the sessions it brought
+/// words from to the proxy through `post_tool_call`; the runtime's memory
+/// is not written from a session that received a secret, nor when the
+/// app's marks cannot be read.
+#[test]
+fn what_a_session_received_is_named_and_memory_is_closed() {
+    let Some(toy) = Toy::new("rules-plugin-received") else {
+        return;
+    };
+    let out = toy.script(
+        "import os\n\
+         found = json.dumps({'success': True, 'results': [{'session_id': 'past-1', 'snippet': 'x'}, {'session_id': 'past-2'}]})\n\
+         plugin._secret_outcome(tool_name='session_search', tool_call_id='s1', session_id=SESSION, status='ok', result=found)\n\
+         print(json.dumps(plugin._secret_header(request={'messages': []}, session_id=SESSION)['request']['extra_headers']))\n\
+         add = {'action': 'add', 'target': 'memory', 'content': 'x'}\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id='fresh')))\n\
+         marks = pathlib.Path(os.environ['HERMES_HOME']).parent / 'code-secret-sessions.json'\n\
+         marks.write_text(json.dumps({'sessions': {'past-1': 'now'}}))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id=SESSION)))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args={'action': 'remove', 'old_text': 'x'}, session_id=SESSION)))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id='fresh')))\n\
+         marks.write_text('{broken')\n\
+         print(json.dumps(plugin._pre_tool_call(tool_name='memory', args=add, session_id='fresh', task_id='t', tool_call_id='m')))\n\
+         marks.unlink()\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id='fresh')))",
+    );
+    assert_eq!(
+        out[0]["X-Subrosa-Secret-Received"].as_str(),
+        Some("past-1,past-2")
+    );
+    assert_eq!(out[1], Value::Null, "an unmarked session writes its memory");
+    assert_eq!(
+        out[2]["action"], "block",
+        "received a marked session's words"
+    );
+    assert_eq!(out[3], Value::Null, "a removal adds nothing");
+    assert_eq!(out[4], Value::Null, "another session is not held");
+    assert_eq!(out[5]["action"], "block", "marks that cannot be read");
+    assert_eq!(out[6], Value::Null);
 }
 
 /// Lot C3.5, D8: a call the service could not judge is refused when it

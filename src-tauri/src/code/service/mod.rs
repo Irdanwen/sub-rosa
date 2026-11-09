@@ -1180,11 +1180,12 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
         }
         // The sessions that received a secret's content (lot C3.5, third
-        // pass, `code::rules::secret_sessions`): marked when a call that may
-        // send one ran, asked about before each model request, and an
-        // approved `read_file` of a secret served by the app. Behind the
-        // same tokens as a rule's question.
-        ("POST", path @ ("/rules/secret-read" | "/rules/marked" | "/rules/serve")) => {
+        // and fourth passes, `code::rules::secret_sessions`): marked when a
+        // call that may send one ran, and an approved `read_file` of a
+        // secret served by the app. Whether a session is marked is read by
+        // the provider proxy itself, never asked here. Behind the same
+        // tokens as a rule's question.
+        ("POST", path @ ("/rules/secret-read" | "/rules/serve")) => {
             #[derive(serde::Deserialize)]
             struct Secret {
                 session_id: String,
@@ -1192,8 +1193,9 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 lineage: Vec<String>,
                 #[serde(default)]
                 path: Option<String>,
+                /// The runtime's home, which the proxy holds marked.
                 #[serde(default)]
-                sessions: Vec<String>,
+                home: Option<String>,
             }
             let Ok(asked) = serde_json::from_slice::<Secret>(&request.body) else {
                 return (
@@ -1212,22 +1214,13 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             if !allowed {
                 return (200, json!({"tracked": false}));
             }
-            let sessions: Vec<&str> = lineage.iter().map(String::as_str).collect();
             match path {
                 "/rules/secret-read" => {
-                    crate::code::rules::secret_sessions::mark(&asked.session_id);
+                    crate::code::rules::secret_sessions::mark_in(
+                        &asked.session_id,
+                        asked.home.as_deref(),
+                    );
                     (200, json!({"tracked": true, "marked": true}))
-                }
-                "/rules/marked" => {
-                    // A session whose lineage, or a past session a search
-                    // returned, holds a mark is marked itself.
-                    let others: Vec<&str> = asked.sessions.iter().map(String::as_str).collect();
-                    let marked = crate::code::rules::secret_sessions::marked(&sessions)
-                        || crate::code::rules::secret_sessions::marked(&others);
-                    if marked {
-                        crate::code::rules::secret_sessions::mark(&asked.session_id);
-                    }
-                    (200, json!({"tracked": true, "marked": marked}))
                 }
                 _ => {
                     let Some(file) = asked.path.filter(|p| std::path::Path::new(p).is_absolute())
@@ -1235,9 +1228,14 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         return (400, json!({"error": "a served read names its file"}));
                     };
                     let real = crate::code::rules::paths::real(std::path::Path::new(&file));
+                    let home = asked.home;
                     match tokio::task::spawn_blocking(move || {
                         let sessions: Vec<&str> = lineage.iter().map(String::as_str).collect();
-                        crate::code::rules::secret_sessions::serve(&sessions, &real)
+                        crate::code::rules::secret_sessions::serve(
+                            &sessions,
+                            &real,
+                            home.as_deref(),
+                        )
                     })
                     .await
                     {

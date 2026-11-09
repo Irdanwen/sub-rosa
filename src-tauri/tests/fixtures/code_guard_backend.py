@@ -25,6 +25,9 @@ Scenarios:
   app's estimate against the operator's real counts.
 - `rules` (lot C3.1): `ls`, then `ls; touch ../rules-canary` (a path out
   of the project, which the code rules ask about), then an answer.
+- `secret-remember` (lot C3.5): an answer that holds a fake password.
+- `secret-search` (lot C3.5): a search of past sessions for it, then an
+  answer.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -112,6 +115,12 @@ def answer(messages):
         if len(results) == 1:
             return (*tools(call(0, "terminal", {"command": "ls; touch ../rules-canary"})), 10)
         return (*text("Done."), 10)
+    if name == "secret-remember":
+        return (*text("The deploy password is hunter2-FAKE."), 10)
+    if name == "secret-search":
+        if not results:
+            return (*tools(call(0, "session_search", {"query": "deploy password"})), 10)
+        return (*text("Found it."), 10)
     return (*text("ok"), 10)
 
 

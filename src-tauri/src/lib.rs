@@ -1408,6 +1408,11 @@ pub fn run() {
             {
                 setup_app_menu(app)?;
                 menu_bar::setup(app)?;
+                // The conversations that received a secret's content, read
+                // from the start, before any runtime (lot C3.5).
+                if let Ok(dir) = app_paths::app_data_dir(app.handle()) {
+                    code::rules::secret_sessions::use_dir(&dir);
+                }
             }
             providers::setup(app);
             // Before anything can post a notification (ADR-0047 addendum).

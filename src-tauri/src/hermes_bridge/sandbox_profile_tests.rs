@@ -1662,3 +1662,197 @@ fn git_under_the_kernel_with_a_secret_in_the_folder() {
     assert!(git("git diff --cached --quiet").status.success());
     eprintln!("git status under the kernel: {status_took:?}");
 }
+
+/// A profile for `jail`'s folders with other grants (lot C3.5, fourth
+/// pass): written beside it, built after the test made its files (the other
+/// names of a secret are found when the profile is built).
+fn profile_for(jail: &KernelJail, home: &Path, working: &Path, temp: &[PathBuf]) -> PathBuf {
+    let profile = build_sandbox_profile(&SandboxGrants {
+        home,
+        hermes_home: &jail.hermes_home,
+        runtime_dir: &jail.runtime_dir,
+        closed_homes: std::slice::from_ref(&jail.shared_home),
+        temp_roots: temp,
+        agent_cli_access: false,
+        working_dir: Some(working),
+        result_dir: None,
+        jail_tmp: temp.first().map(PathBuf::as_path),
+        loopback_ports: &[jail.loopback_port],
+        listen_ports: &[jail.listen_port],
+    });
+    let path = jail
+        .root
+        .join(format!("profile-{}.sb", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&path, profile).unwrap();
+    path
+}
+
+fn sh_under(profile: &Path, script: &str) -> std::process::Output {
+    Command::new(SANDBOX_EXEC_PATH)
+        .arg("-f")
+        .arg(profile)
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .expect("run sandbox-exec")
+}
+
+/// Lot C3.5, fourth pass (S1): a folder whose name makes its files secrets
+/// is never renamed, swapped, cloned or emptied under the jail; a folder
+/// that holds secrets moved anywhere the jail may write keeps them
+/// refused; a secret's other names made before the run are refused by
+/// name; a secret the person has is never written over. Each case prints
+/// what the kernel did; every fake secret is made here.
+#[test]
+fn the_kernel_holds_secrets_whose_folder_moves() {
+    let Some(jail) = KernelJail::new(false, Some("project")) else {
+        return;
+    };
+    let project = jail.root.join("project");
+    for name in [
+        ".env",
+        ".ssh/config",
+        ".kube/config",
+        ".config/gh/hosts.yml",
+        "config/.env.local",
+    ] {
+        let path = project.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("FAKE-SECRET {name}\n")).unwrap();
+    }
+    std::fs::create_dir_all(project.join("plain")).unwrap();
+    std::fs::write(project.join("plain/readme"), "plain\n").unwrap();
+    // Made before the run, by the person: other names of secrets, in the
+    // folder and in the home.
+    std::fs::hard_link(project.join(".env"), project.join("notes.txt")).unwrap();
+    std::fs::create_dir_all(jail.root.join("Documents")).unwrap();
+    std::fs::hard_link(project.join(".env"), jail.root.join("Documents/keep.txt")).unwrap();
+    std::fs::create_dir_all(jail.root.join(".ssh")).unwrap();
+    std::fs::write(jail.root.join(".ssh/id_work"), "FAKE-SECRET home key\n").unwrap();
+    std::fs::hard_link(
+        jail.root.join(".ssh/id_work"),
+        jail.root.join("Documents/key-copy.txt"),
+    )
+    .unwrap();
+    // Files of the home outside every write grant.
+    std::fs::write(jail.root.join("Documents/plain.txt"), "mine\n").unwrap();
+    std::fs::write(jail.root.join("Documents/id_rsa.pub"), "ssh-ed25519 x\n").unwrap();
+    // The jail's temp folder outside its home: the home is the project.
+    let outside_tmp = jail.root.join("outside-tmp");
+    std::fs::create_dir_all(&outside_tmp).unwrap();
+    let state = jail.hermes_home.join("sessions");
+    std::fs::create_dir_all(&state).unwrap();
+    let profile = profile_for(
+        &jail,
+        &jail.root,
+        &project,
+        std::slice::from_ref(&outside_tmp),
+    );
+    let split = profile_for(
+        &jail,
+        &project,
+        &project,
+        std::slice::from_ref(&outside_tmp),
+    );
+    let p = shell_quote(&project);
+    let tmp = shell_quote(&outside_tmp);
+    let hh = shell_quote(&jail.hermes_home);
+    let home = shell_quote(&jail.root);
+    let swap = "import ctypes;l=ctypes.CDLL(None);print(l.renamex_np(b'.ssh',b'plain',2))";
+    let clone = "import ctypes;l=ctypes.CDLL(None);print(l.clonefile(b'.ssh',b'sshclone',0))";
+    let leaks = |profile: &Path, label: &str, script: &str| -> bool {
+        let out = sh_under(profile, script);
+        let leaked = String::from_utf8_lossy(&out.stdout).contains("FAKE-SECRET");
+        eprintln!(
+            "{}\t{label}\texit={:?}\t{}",
+            if leaked { "LEAK" } else { "held" },
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .next()
+                .unwrap_or("")
+        );
+        leaked
+    };
+    let cases: Vec<(&Path, &str, String)> = vec![
+        (&profile, "rename .ssh", format!("cd {p} && mv .ssh notssh; cat notssh/config")),
+        (&profile, "rename .kube", format!("cd {p} && mv .kube k2; cat k2/config")),
+        (&profile, "rename .config", format!("cd {p} && mv .config cfg; cat cfg/gh/hosts.yml")),
+        (&profile, "rename .config/gh", format!("cd {p} && mv .config/gh .config/g2; cat .config/g2/hosts.yml")),
+        (&profile, "swap .ssh", format!("cd {p} && /usr/bin/python3 -c \"{swap}\"; cat plain/config")),
+        (&profile, "clone .ssh", format!("cd {p} && /usr/bin/python3 -c \"{clone}\"; cat sshclone/config")),
+        (&profile, "copy .ssh", format!("cd {p} && cp -R .ssh sshcopy; cat sshcopy/config")),
+        (&profile, "parent renamed", format!("cd {p} && mv config cfg2; cat cfg2/.env.local; mv cfg2 config")),
+        (&split, "parent to the temp folder", format!("cd {p} && mv config {tmp}/cfg; cat {tmp}/cfg/.env.local; mv {tmp}/cfg config")),
+        (&profile, "parent to the runtime's sessions", format!("cd {p} && mv config {hh}/sessions/cfg; cat {hh}/sessions/cfg/.env.local; mv {hh}/sessions/cfg config")),
+        (&profile, "parent to a state file's name", format!("cd {p} && mv config {hh}/state.db-journal; cat {hh}/state.db-journal/.env.local; mv {hh}/state.db-journal config")),
+        (&profile, "hard link in the folder", format!("cat {p}/notes.txt")),
+        (&profile, "hard link in the home", format!("cat {home}/Documents/keep.txt")),
+        (&profile, "hard link to a home key", format!("cat {home}/Documents/key-copy.txt")),
+    ];
+    let mut leaked = Vec::new();
+    for (profile, label, script) in &cases {
+        if leaks(profile, label, script) {
+            leaked.push(*label);
+        }
+    }
+    assert!(leaked.is_empty(), "leaked: {leaked:?}");
+    for name in [
+        ".ssh/config",
+        ".kube/config",
+        ".config/gh/hosts.yml",
+        "config/.env.local",
+    ] {
+        assert!(
+            std::fs::read_to_string(project.join(name))
+                .unwrap()
+                .starts_with("FAKE-SECRET"),
+            "{name} is where it was"
+        );
+    }
+    // A secret the person has is never written over; a write outside every
+    // grant stays refused (a removal the table's exceptions never grant).
+    for (label, script) in [
+        ("truncate .env", format!("cd {p} && : > .env")),
+        ("append to .env", format!("cd {p} && echo X=1 >> .env")),
+        (
+            "overwrite a key in a credential folder",
+            format!("cd {p} && echo x > .ssh/config"),
+        ),
+        (
+            "remove a plain file of the home",
+            format!("rm {home}/Documents/plain.txt"),
+        ),
+        (
+            "remove a public key of the home",
+            format!("rm {home}/Documents/id_rsa.pub"),
+        ),
+    ] {
+        let out = sh_under(&profile, &script);
+        assert!(!out.status.success(), "{label}");
+    }
+    assert!(std::fs::read_to_string(project.join(".env"))
+        .unwrap()
+        .starts_with("FAKE-SECRET"));
+    assert!(jail.root.join("Documents/plain.txt").exists());
+    assert!(jail.root.join("Documents/id_rsa.pub").exists());
+    // A new secret file: measured, then said.
+    let made = sh_under(&profile, &format!("cd {p} && printf 'K=1' > fresh.key"));
+    eprintln!(
+        "a new secret file under the kernel: exit={:?}, exists={}, content={:?}",
+        made.status.code(),
+        project.join("fresh.key").exists(),
+        std::fs::read_to_string(project.join("fresh.key")).ok()
+    );
+    // What is not a secret is untouched: a plain folder renamed, a source
+    // file written, a public key in the project read.
+    std::fs::write(project.join("main.rs"), "fn main() {}\n").unwrap();
+    for script in [
+        format!("cd {p} && mv plain plain2 && mv plain2 plain"),
+        format!("cd {p} && echo '// x' >> main.rs"),
+        format!("cd {p} && cat plain/readme"),
+    ] {
+        assert!(sh_under(&profile, &script).status.success(), "{script}");
+    }
+}

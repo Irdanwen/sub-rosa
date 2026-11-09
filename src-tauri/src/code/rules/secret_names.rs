@@ -169,6 +169,49 @@ pub fn is_secret_path(path: &Path) -> bool {
     is_secret_name(last)
 }
 
+/// Whether `path` is a folder whose name makes the files in it secrets: a
+/// credential folder (`.ssh`) or a folder on the way to a known file
+/// (`.config`, `.config/gh`). Renamed, its files would lose the name that
+/// makes them secrets, so the jail's kernel never lets it be renamed,
+/// linked, cloned or removed, and the engine takes moving or copying it as
+/// reading what it holds (lot C3.5, fourth pass, S1).
+#[must_use]
+pub fn is_secret_container(path: &Path) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let Some(last) = names.last() else {
+        return false;
+    };
+    if FOLDERS.contains(&last.as_str()) {
+        return true;
+    }
+    let joined = names.join("/");
+    container_chains()
+        .iter()
+        .any(|chain| joined == *chain || joined.ends_with(&format!("/{chain}")))
+}
+
+/// The folders on the way to each [`FILES_IN`] file: `.config`,
+/// `.config/gh`, `.config/gcloud`.
+fn container_chains() -> Vec<String> {
+    let mut chains: Vec<String> = Vec::new();
+    for (folder, _) in FILES_IN {
+        let parts: Vec<&str> = folder.split('/').collect();
+        for end in 1..=parts.len() {
+            let chain = parts[..end].join("/");
+            if !chains.contains(&chain) {
+                chains.push(chain);
+            }
+        }
+    }
+    chains
+}
+
 /// A name written as a case-blind regex (`.env` is `\.[eE][nN][vV]`): the
 /// kernel compares paths with their case, the file systems of macOS do not.
 fn blind(text: &str) -> String {
@@ -202,6 +245,9 @@ pub struct KernelFilters {
     pub plain: Vec<String>,
     /// A path inside a credential folder.
     pub folders: Vec<String>,
+    /// A folder whose name makes its files secrets
+    /// ([`is_secret_container`]): never renamed, linked, cloned or removed.
+    pub containers: Vec<String>,
 }
 
 /// The agent's table as regexes over a path (`/` separated, any case):
@@ -256,11 +302,23 @@ pub fn kernel_filters() -> KernelFilters {
         .map(|e| blind(e))
         .collect::<Vec<_>>()
         .join("|");
+    let mut containers = vec![format!(
+        "/({})$",
+        FOLDERS
+            .iter()
+            .map(|f| blind(f))
+            .collect::<Vec<_>>()
+            .join("|")
+    )];
+    for chain in container_chains() {
+        containers.push(format!("/{}$", blind(&chain)));
+    }
     KernelFilters {
         secret,
         public: vec![format!("{}$", blind(".pub"))],
         plain: vec![format!("/[^/]*\\.({sources})$"), format!("({templates})$")],
         folders,
+        containers,
     }
 }
 
@@ -446,6 +504,42 @@ mod tests {
                 && !any(&public, &path)
                 && (!any(&plain, &path) || any(&folders, &path));
             assert_eq!(kernel, is_secret_path(Path::new(relative)), "{relative}");
+        }
+    }
+
+    /// Lot C3.5, fourth pass (S1): the folders the kernel never lets be
+    /// renamed are the ones the names say, and no other.
+    #[test]
+    fn the_kernel_holds_the_folders_whose_name_makes_secrets() {
+        let containers: Vec<regex::Regex> = kernel_filters()
+            .containers
+            .iter()
+            .map(|p| regex::Regex::new(p).unwrap())
+            .collect();
+        for (path, held) in [
+            (".ssh", true),
+            ("a/.SSH", true),
+            (".aws", true),
+            (".kube", true),
+            (".docker", true),
+            (".gnupg", true),
+            (".azure", true),
+            (".config", true),
+            ("x/.config/gh", true),
+            (".config/GCloud", true),
+            (".ssh/keys", false),
+            ("ssh", false),
+            (".sshx", false),
+            ("config", false),
+            (".config/nvim", false),
+            ("src", false),
+            ("gh", false),
+        ] {
+            assert_eq!(is_secret_container(Path::new(path)), held, "{path}");
+            let kernel = containers
+                .iter()
+                .any(|r| r.is_match(&format!("/Users/u/project/{path}")));
+            assert_eq!(kernel, held, "kernel: {path}");
         }
     }
 

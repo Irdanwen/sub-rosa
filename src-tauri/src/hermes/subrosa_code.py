@@ -2046,24 +2046,34 @@ def touches_secret(tool_name: str, subject: str, args: Any) -> bool:
     return any(secret_name(word) for word in _WORDS.findall(subject or ""))
 
 
-# The sessions that received a secret file's content (lot C3.5, third
-# pass): the app keeps them (`code::rules::secret_sessions`), outside the
-# jail, so a compaction, a restart or a resumed session forgets nothing.
-# Here: the calls that may send a secret's content until they run, the
-# results to mark, the reads the app serves, and what is known of each
-# session (marked; its project holds secrets; under the jail's kernel).
+# The sessions that received a secret file's content (lot C3.5, third and
+# fourth passes): the app keeps them (`code::rules::secret_sessions`),
+# outside the jail, and its provider proxy reads them at every request, so
+# a compaction, a restart, a resumed session or a run the app no longer
+# follows forgets nothing. Here: the calls that may send a secret's content
+# until they run, the results to mark, the reads the app serves, the
+# sessions each session received content from, and what is known of each
+# session (its project holds secrets; under the jail's kernel).
 SECRET_MARK = "[subrosa:secret-content]"
 SECRET_HEADER = "X-Subrosa-Secret-Session"
+RECEIVED_HEADER = "X-Subrosa-Secret-Received"
+HOME_HEADER = "X-Subrosa-Home"
+SECRET_SESSIONS_FILE = "code-secret-sessions.json"
 _secret_calls: dict = {}
 _marked_calls: set = set()
 _serve_calls: dict = {}
 _marked_sessions: set = set()
-_unmarked_until: dict = {}
+_received: dict = {}
 _project_secrets: dict = {}
 _kernel_sessions: dict = {}
 _secret_lock = threading.Lock()
 MAX_SECRET_CALLS = 2048
-MARKED_TIMEOUT_S = 1.0
+MAX_RECEIVED = 64
+
+
+def _home_tag() -> str:
+    """The runtime's home, as its configuration names it to the proxy."""
+    return str(_home())
 
 
 def _note_secret_call(session: str, call_id: str, answer: dict) -> None:
@@ -2091,15 +2101,90 @@ def _note_secret_call(session: str, call_id: str, answer: dict) -> None:
             _serve_calls[call_id] = session
 
 
+# A past session's id in a search's result (`session_search`).
+_SESSION_IDS = re.compile(r'"session_id"\s*:\s*"([^"\\]{1,200})"')
+
+
+def _session_ids(result: Any) -> list:
+    """The sessions a search of past sessions returned words of."""
+    text = result if isinstance(result, str) else json.dumps(result, default=str)
+    found = list(_SESSION_IDS.findall(text))
+    try:
+        stack = [json.loads(text)]
+    except (TypeError, ValueError):
+        stack = []
+    while stack and len(found) < 4 * MAX_RECEIVED:
+        value = stack.pop()
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                if key == "session_id" and isinstance(inner, str) and inner:
+                    found.append(inner[:200])
+                elif isinstance(inner, (dict, list)):
+                    stack.append(inner)
+        elif isinstance(value, list):
+            stack.extend(value)
+    return list(dict.fromkeys(found))
+
+
+def _children(session: str) -> list:
+    """The sessions delegated from `session` (their answers come back to
+    it)."""
+    path = _home() / STATE_DB_NAME
+    if not session or not path.exists():
+        return []
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = connection.execute(
+                "SELECT id FROM sessions WHERE parent_session_id = ? LIMIT ?",
+                (session, MAX_RECEIVED),
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return []
+    return [row[0] for row in rows if row and isinstance(row[0], str) and row[0]]
+
+
+def _note_received(session: str, tool_name: str, result: Any) -> None:
+    """A result that brings another session's words into `session`: a
+    search of past sessions, a delegated child's answer. The proxy holds
+    `session` as marked when one of them is (lot C3.5, fourth pass, S2)."""
+    name = str(tool_name or "")
+    if not session or name not in ("session_search", "delegate_task"):
+        return
+    found = _session_ids(result) if name == "session_search" else _children(session)
+    found = [other for other in found if other != session]
+    if not found:
+        return
+    with _secret_lock:
+        kept = _received.setdefault(session, [])
+        for other in found:
+            if other not in kept:
+                kept.append(other)
+        del kept[:-MAX_RECEIVED]
+        if len(_received) > MAX_SECRET_CALLS:
+            _received.pop(next(iter(_received)))
+
+
 def _secret_outcome(
+    tool_name: str = "",
     tool_call_id: str = "",
     session_id: str = "",
     status: str = "",
     error_type: str = "",
+    result: Any = None,
     **_: Any,
 ) -> None:
-    """`post_tool_call`: a call that may have sent a secret's content ran;
-    its session is marked, at the app, for good."""
+    """`post_tool_call`, which the runtime calls for every tool, those it
+    runs itself (`session_search`, `memory`, `delegate_task`) among them:
+    a result that brought another session's words in is noted; a call that
+    may have sent a secret's content ran, and its session is marked at the
+    app, for good."""
+    try:
+        _note_received(str(session_id or ""), tool_name, result)
+    except Exception as error:  # noqa: BLE001 - said; the proxy still reads the marks
+        _warn("a result's sessions were not read (%s)", error)
     call = str(tool_call_id or "")
     with _secret_lock:
         noted = _secret_calls.pop(call, None)
@@ -2111,13 +2196,12 @@ def _secret_outcome(
         _marked_calls.add(call)
         if session:
             _marked_sessions.add(session)
-            _unmarked_until.pop(session, None)
     if session:
-        _post("/rules/secret-read", {"session_id": session, "lineage": lineage(session)}, RULES_TIMEOUT_S)
-
-
-# A past session's id in a search's result (`session_search`).
-_SESSION_IDS = re.compile(r'"session_id"\s*:\s*"([^"]{1,200})"')
+        _post(
+            "/rules/secret-read",
+            {"session_id": session, "lineage": lineage(session), "home": _home_tag()},
+            RULES_TIMEOUT_S,
+        )
 
 
 def _mark_result(
@@ -2127,72 +2211,99 @@ def _mark_result(
     session_id: str = "",
     **_: Any,
 ) -> Optional[str]:
-    """`transform_tool_result`: what a call that read a secret returned
-    ends with the mark, so any request holding it (a compaction's input, a
-    search of past sessions) goes only to a model in a TEE; a search that
-    returns a marked session's words marks this session too."""
+    """`transform_tool_result` (the tools the runtime's registry runs,
+    every one that may read a file among them): what a call that read a
+    secret returned ends with the mark, so any request holding it (a
+    compaction's input) goes only to a model in a TEE."""
     if not isinstance(result, str):
         return None
     call = str(tool_call_id or "")
-    session = str(session_id or "")
     with _secret_lock:
         read = call in _marked_calls
         _marked_calls.discard(call)
-    if not read and str(tool_name or "") == "session_search":
-        found = list(dict.fromkeys(_SESSION_IDS.findall(result)))[:64]
-        if found:
-            answer = _post(
-                "/rules/marked",
-                {"session_id": session, "lineage": lineage(session), "sessions": found},
-                RULES_TIMEOUT_S,
-            )
-            read = isinstance(answer, dict) and bool(answer.get("marked"))
-            if read and session:
-                with _secret_lock:
-                    _marked_sessions.add(session)
     if not read or SECRET_MARK in result:
         return None
     return result + "\n" + SECRET_MARK
 
 
-def session_marked(session: str) -> bool:
-    """Whether the app holds `session` (or one it came from) as having
-    received a secret's content: asked once in a while, never forgotten."""
+def _marks_on_disk() -> Optional[set]:
+    """The sessions the app holds as marked, read from its file beside the
+    runtime's home; None when the file is there but cannot be read."""
+    path = _home().parent / SECRET_SESSIONS_FILE
+    try:
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+    try:
+        sessions = json.loads(text).get("sessions")
+    except (ValueError, AttributeError):
+        return None
+    return set(sessions) if isinstance(sessions, dict) else None
+
+
+def session_holds_secret(session: str) -> bool:
+    """Whether `session` (or one it came from, or one it received words
+    from) received a secret's content, or may have: a call that may send
+    one is pending, or the app's marks cannot be read."""
     if not session:
         return False
     with _secret_lock:
-        if session in _marked_sessions:
+        if session in _marked_sessions or session in _secret_calls.values():
             return True
-        if _unmarked_until.get(session, 0.0) > time.monotonic():
-            return False
-    answer = _post(
-        "/rules/marked", {"session_id": session, "lineage": lineage(session)}, MARKED_TIMEOUT_S
-    )
-    marked = isinstance(answer, dict) and bool(answer.get("marked"))
-    with _secret_lock:
-        if marked:
-            _marked_sessions.add(session)
-        else:
-            if len(_unmarked_until) >= MAX_SECRET_CALLS:
-                _unmarked_until.clear()
-            _unmarked_until[session] = time.monotonic() + 15.0
-    return marked
+        received = list(_received.get(session, []))
+    marks = _marks_on_disk()
+    if marks is None:
+        return True
+    return any(other in marks for other in [session, *lineage(session), *received])
 
 
 def _secret_header(request: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
-    """`llm_request` middleware: a marked session's requests name it to the
-    app's provider proxy, which sends them only to a model in a TEE and
-    refuses any other (the request is refused there, not filtered here)."""
+    """`llm_request` middleware: every request names its session (then the
+    sessions it came from), the sessions it received words from, and the
+    runtime's home to the app's provider proxy, which reads the marks
+    itself and sends a marked session's requests only to a model in a TEE
+    (refused there, not filtered here). Nothing is asked of the code
+    service, and nothing is cached."""
     if not isinstance(request, dict):
         return None
     session = str(session_id or "")
-    if not session_marked(session):
-        return None
     out = dict(request)
     headers = dict(out.get("extra_headers") or {})
-    headers[SECRET_HEADER] = ",".join([session, *lineage(session)])
+    headers[HOME_HEADER] = _home_tag()
+    if session:
+        headers[SECRET_HEADER] = ",".join([session, *lineage(session)])
+        with _secret_lock:
+            received = list(_received.get(session, []))
+        if received:
+            headers[RECEIVED_HEADER] = ",".join(received)
     out["extra_headers"] = headers
     return {"request": out}
+
+
+SECRET_MEMORY = (
+    "This conversation received the content of a file that may hold secrets, "
+    "so Sub Rosa keeps nothing from it in the agent's long-term memory. "
+    "Do not save it another way."
+)
+
+# The memory tool's actions that write what the model gives.
+MEMORY_WRITES = ("add", "replace", "update", "append")
+
+
+def _memory_gate(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`pre_tool_call`: the runtime's memory, which every later session of
+    this home reads, is not written from a session that received a secret's
+    content (lot C3.5, fourth pass, S2)."""
+    if str(tool_name or "") != "memory":
+        return None
+    action = str((args or {}).get("action") or "").lower() if isinstance(args, dict) else ""
+    if action and action not in MEMORY_WRITES:
+        return None
+    if session_holds_secret(str(session_id or "")):
+        return {"action": "block", "message": SECRET_MEMORY}
+    return None
 
 
 def _serve_secret(
@@ -2217,7 +2328,7 @@ def _serve_secret(
     path = str(_resolve(raw)) if isinstance(raw, str) and raw.strip() else ""
     answer = _post(
         "/rules/serve",
-        {"session_id": session, "lineage": lineage(session), "path": path},
+        {"session_id": session, "lineage": lineage(session), "path": path, "home": _home_tag()},
         RULES_TIMEOUT_S,
     )
     if not isinstance(answer, dict) or not isinstance(answer.get("content"), str):
@@ -2462,6 +2573,13 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
         if verdict is not None:
             return verdict
     try:
+        verdict = _memory_gate(tool_name=tool_name, **kwargs)
+    except Exception as error:  # noqa: BLE001 - said, and the write refused
+        _warn("the memory gate failed (%s)", error)
+        verdict = {"action": "block", "message": SECRET_MEMORY} if str(tool_name or "") == "memory" else None
+    if verdict is not None:
+        return verdict
+    try:
         verdict = _veto(tool_name=tool_name, **kwargs)
     except Exception as error:  # noqa: BLE001 - the veto fails open
         _warn("the edit check failed (%s); the edit is not checked", error)
@@ -2520,8 +2638,8 @@ def register(ctx) -> None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
         return
     register_middleware("tool_execution", _execution)
-    # A session that received a secret's content sends it on only to a
-    # model confirmed in a TEE (lot C3.5).
+    # Every request names its session and its home to the provider proxy,
+    # which sends a marked session's only to a model in a TEE (lot C3.5).
     register_middleware("llm_request", _secret_header)
     # An approved read of a secret, served by the app (the kernel refuses it
     # to the jail).

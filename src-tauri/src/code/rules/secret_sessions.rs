@@ -1,20 +1,27 @@
 //! The sessions that received a secret file's content (lot C3.5, third
-//! pass, ADR-0126 addendum of 2026-11-09), kept in the app's data folder,
-//! outside the jail: a compaction, a restart or a resumed session forgets
-//! nothing.
+//! and fourth passes, ADR-0126 addenda of 2026-11-09 and 2026-11-10), kept
+//! in the app's data folder, outside the jail, and read by the provider
+//! proxy itself at every model request.
 //!
 //! - **Marked.** A session is marked when a call that may have sent a
-//!   secret's content ran (`/rules/secret-read`), and a session whose
-//!   lineage holds a marked one is marked on its first question
-//!   (`/rules/marked`): a session compression rotated, a delegated child.
+//!   secret's content ran (`/rules/secret-read`, an approved read served),
+//!   and, by the proxy, when one of its requests names a marked session as
+//!   where it came from (its lineage: a compression's rotation, a delegated
+//!   child's parent) or as what it received (a past session a search
+//!   returned, a delegated child's result), or carries content a secret
+//!   read left ([`MARK`]).
 //! - **Refused, not filtered.** Every model request goes through the app's
-//!   provider proxy. A request of a marked session (the plugin names it in
-//!   `X-Subrosa-Secret-Session`), or one carrying content a secret read left
-//!   ([`MARK`], which a compaction's input and a search of past sessions
-//!   carry too), goes only to a model that runs in a TEE; any other is
-//!   refused there ([`refusal`]).
+//!   provider proxy. The runtime's plugin names the session on every
+//!   request ([`HEADER`], [`RECEIVED_HEADER`]), and the runtime's own
+//!   configuration names its home on every request, its side requests
+//!   (a compression, a summary) among them ([`HOME_HEADER`]). A request of a
+//!   marked session, one that carries the mark, and one that names no
+//!   session from a home where a marked session lives, goes only to a model
+//!   that runs in a TEE; any other is refused there ([`refusal`]). A file
+//!   of marks that cannot be read refuses every request but a TEE's.
 //! - **Memory.** The extraction of user memory from a marked session runs
-//!   only on a model in a TEE, else it is skipped (`memory::extract`).
+//!   only on a model in a TEE, else it is skipped (`memory::extract`); the
+//!   runtime's own memory is not written from one (the plugin).
 //! - **Served reads.** A `read_file` of a secret the person approved for a
 //!   model in a TEE is read by the app ([`serve`]), never by the jail, whose
 //!   kernel refuses it.
@@ -30,11 +37,24 @@ use serde::{Deserialize, Serialize};
 /// holding it goes only to a model in a TEE.
 pub const MARK: &str = "[subrosa:secret-content]";
 
-/// The header the plugin names a marked session's requests with.
+/// The header the plugin names each request's session with, then the
+/// sessions it came from.
 pub const HEADER: &str = "x-subrosa-secret-session";
+
+/// The header the plugin names the sessions a session received content
+/// from with (a search of past sessions, a delegated child).
+pub const RECEIVED_HEADER: &str = "x-subrosa-secret-received";
+
+/// The header the runtime's configuration names its home with, on every
+/// request it sends, its side requests among them.
+pub const HOME_HEADER: &str = "x-subrosa-home";
 
 /// The file, beside the person's code rules.
 pub const FILE_NAME: &str = "code-secret-sessions.json";
+
+/// A home not known: a mark made where the home was not said counts for
+/// every home.
+const ANY_HOME: &str = "?";
 
 /// The most sessions kept (the oldest go first).
 const MAX_SESSIONS: usize = 4096;
@@ -50,9 +70,35 @@ struct File {
     /// Session id, and when it was marked (RFC 3339).
     #[serde(default)]
     sessions: BTreeMap<String, String>,
+    /// The homes a marked session lives in, and when one was last marked
+    /// there.
+    #[serde(default)]
+    homes: BTreeMap<String, String>,
+}
+
+impl File {
+    fn holds(&self, sessions: &[&str]) -> bool {
+        sessions.iter().any(|s| self.sessions.contains_key(*s))
+    }
+
+    /// Whether a marked session lives in `home` (any, when not said).
+    fn home_marked(&self, home: Option<&str>) -> bool {
+        if self.sessions.is_empty() {
+            return false;
+        }
+        // Marks from before homes were kept: every home.
+        if self.homes.is_empty() || self.homes.contains_key(ANY_HOME) {
+            return true;
+        }
+        home.is_none_or(|home| self.homes.contains_key(home))
+    }
 }
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The tests that point the marks' folder somewhere hold it in turn.
+#[cfg(test)]
+pub(crate) static TEST_FOLDER: Mutex<()> = Mutex::new(());
 static LOCK: Mutex<()> = Mutex::new(());
 
 /// The folder the marks live in: the app's data folder (as the person's
@@ -62,6 +108,14 @@ pub fn use_dir(dir: &Path) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.to_path_buf());
 }
 
+/// Whether the folder of the marks is known in this process.
+#[must_use]
+pub fn dir_known() -> bool {
+    DIR.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+}
+
 fn path() -> Option<PathBuf> {
     DIR.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -69,35 +123,55 @@ fn path() -> Option<PathBuf> {
         .map(|dir| dir.join(FILE_NAME))
 }
 
-fn read(path: &Path) -> File {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// The marks on disk: none when the file does not exist; an error when it
+/// cannot be read or said (or no folder is known), which every caller
+/// takes as "marked".
+fn state() -> Result<File, ()> {
+    state_at(path().as_deref())
 }
 
-/// Marks `session`. A mark that cannot be written is said in the log; the
-/// session is still held in this process.
+fn state_at(path: Option<&Path>) -> Result<File, ()> {
+    let path = path.ok_or(())?;
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|_| ()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
+        Err(_) => Err(()),
+    }
+}
+
+/// Marks `session`, in a home not said (every home holds it).
 pub fn mark(session: &str) {
+    mark_in(session, None);
+}
+
+/// Marks `session`, living in `home`. A mark that cannot be written is said
+/// in the log; the session is still held in this process. A file that
+/// cannot be read is never written over.
+pub fn mark_in(session: &str, home: Option<&str>) {
     if session.is_empty() {
         return;
     }
     MEMORY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(session.to_string(), ());
+        .insert(session.to_string(), home.unwrap_or(ANY_HOME).to_string());
     let Some(path) = path() else { return };
     let _held = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut file = read(&path);
-    if file.sessions.contains_key(session) {
+    let Ok(mut file) = state() else {
+        tracing::warn!("code rules: the secret sessions' file cannot be read; a mark is held in this process only");
+        return;
+    };
+    let home = home.filter(|home| !home.is_empty()).unwrap_or(ANY_HOME);
+    if file.sessions.contains_key(session) && file.homes.contains_key(home) {
         return;
     }
-    file.sessions.insert(
-        session.to_string(),
-        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    );
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    file.sessions
+        .entry(session.to_string())
+        .or_insert_with(|| now.clone());
+    file.homes.insert(home.to_string(), now);
     while file.sessions.len() > MAX_SESSIONS {
         let oldest = file
             .sessions
@@ -121,10 +195,13 @@ pub fn mark(session: &str) {
     }
 }
 
-/// The marks of this process, for a folder that could not be written.
-static MEMORY: LazyLock<Mutex<HashMap<String, ()>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The marks of this process (session, home), for a folder that could not
+/// be written.
+static MEMORY: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Whether any of `sessions` is marked.
+/// Whether any of `sessions` is marked. A file of marks that cannot be read
+/// says yes.
 #[must_use]
 pub fn marked(sessions: &[&str]) -> bool {
     let sessions: Vec<&str> = sessions.iter().copied().filter(|s| !s.is_empty()).collect();
@@ -139,11 +216,7 @@ pub fn marked(sessions: &[&str]) -> bool {
             return true;
         }
     }
-    let Some(path) = path() else { return false };
-    let file = read(&path);
-    sessions
-        .iter()
-        .any(|session| file.sessions.contains_key(*session))
+    state().map_or(true, |file| file.holds(&sessions))
 }
 
 /// Whether a request body carries content a secret read left.
@@ -153,19 +226,87 @@ pub fn carries_mark(body: &[u8]) -> bool {
     body.windows(mark.len()).any(|window| window == mark)
 }
 
-/// Why the proxy refuses a request, when it must: it belongs to a marked
-/// session (`header`, the ids the plugin names) or carries a secret's
-/// content, and its model is not confirmed in a TEE. `facts` tells the
-/// model's (the catalog, asked only then).
-pub async fn refusal<F, Fut>(body: &[u8], header: Option<&str>, facts: F) -> Option<String>
+/// What a model request says of itself, from its headers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Named<'a> {
+    /// The session, then the sessions it came from.
+    pub session: Option<&'a str>,
+    /// The sessions it received content from.
+    pub received: Option<&'a str>,
+    /// The runtime's home.
+    pub home: Option<&'a str>,
+}
+
+fn ids(header: Option<&str>) -> Vec<&str> {
+    header
+        .map(|ids| {
+            ids.split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .take(64)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Why the proxy refuses a request, when it must, from the marks it reads
+/// itself: the request's session (or one it came from, or one it received
+/// content from) is marked, or it carries a secret's content, or it names
+/// no session and a marked session lives in its home; and its model is not
+/// confirmed in a TEE. A session that is to be held is marked first, so the
+/// next request finds it however it is sent. `facts` tells the model's (the
+/// catalog, asked only then).
+pub async fn refusal<F, Fut>(body: &[u8], named: Named<'_>, facts: F) -> Option<String>
 where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = super::secrets::ModelFacts>,
 {
-    let named: Vec<&str> = header
-        .map(|ids| ids.split(',').map(str::trim).collect())
-        .unwrap_or_default();
-    if !(marked(&named) || carries_mark(body)) {
+    let memory = MEMORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    refusal_from(state(), &memory, body, named, facts).await
+}
+
+async fn refusal_from<F, Fut>(
+    marks: Result<File, ()>,
+    memory: &HashMap<String, String>,
+    body: &[u8],
+    named: Named<'_>,
+    facts: F,
+) -> Option<String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = super::secrets::ModelFacts>,
+{
+    let sessions = ids(named.session);
+    let received = ids(named.received);
+    let home = named.home.map(str::trim).filter(|home| !home.is_empty());
+    let read = {
+        let in_memory = sessions
+            .iter()
+            .chain(&received)
+            .any(|session| memory.contains_key(*session));
+        let home_in_memory = memory.values().any(|marked| {
+            home.is_none_or(|home| marked.as_str() == home) || marked.as_str() == ANY_HOME
+        });
+        marks.map(|file| (file, in_memory, home_in_memory))
+    };
+    let held = match &read {
+        // Not read: every request is held, as marked.
+        Err(()) => true,
+        Ok((file, in_memory, home_in_memory)) => {
+            let session_held =
+                *in_memory || file.holds(&sessions) || file.holds(&received) || carries_mark(body);
+            if session_held {
+                if let Some(session) = sessions.first() {
+                    mark_in(session, home);
+                }
+            }
+            session_held || (sessions.is_empty() && (*home_in_memory || file.home_marked(home)))
+        }
+    };
+    if !held {
         return None;
     }
     let model = serde_json::from_slice::<serde_json::Value>(body)
@@ -190,9 +331,17 @@ where
         )
     };
     let name = facts.name.clone().unwrap_or_else(|| facts.model.clone());
-    Some(format!(
-        "This conversation received the content of a file that may hold secrets, so it continues only with a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}, or start a new conversation."
-    ))
+    Some(match (&read, sessions.is_empty()) {
+        (Err(()), _) => format!(
+            "Sub Rosa cannot read which conversations received the content of a file that may hold secrets, so every request goes only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}."
+        ),
+        (Ok(_), true) => format!(
+            "A conversation of this agent received the content of a file that may hold secrets, so its requests that name no conversation (a summary, a compression) go only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}."
+        ),
+        (Ok(_), false) => format!(
+            "This conversation received the content of a file that may hold secrets, so it continues only with a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}, or start a new conversation."
+        ),
+    })
 }
 
 /// An approved read waiting to be served: the session, the file, when.
@@ -216,7 +365,7 @@ pub fn expect_serve(session: &str, path: &Path) {
 /// session read (once, within ten minutes), read by the app's confined
 /// reader (a regular file, no link followed, bounded). The session is
 /// marked.
-pub fn serve(sessions: &[&str], path: &Path) -> Result<(String, bool), String> {
+pub fn serve(sessions: &[&str], path: &Path, home: Option<&str>) -> Result<(String, bool), String> {
     let found = {
         let mut expected = EXPECTED
             .lock()
@@ -238,7 +387,7 @@ pub fn serve(sessions: &[&str], path: &Path) -> Result<(String, bool), String> {
         crate::confined_read::read_prefix_beneath(folder, Path::new(name), MAX_SERVED_BYTES as u64)
             .map_err(|error| error.to_string())?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    mark(&session);
+    mark_in(&session, home);
     Ok((text, truncated))
 }
 
@@ -266,40 +415,178 @@ mod tests {
             .block_on(future)
     }
 
+    fn named<'a>(session: Option<&'a str>) -> Named<'a> {
+        Named {
+            session,
+            ..Named::default()
+        }
+    }
+
+    fn folder() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
+        let held = TEST_FOLDER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        use_dir(dir.path());
+        (held, dir)
+    }
+
     #[test]
     fn a_marked_session_goes_only_to_a_model_in_a_tee() {
+        let (_held, _dir) = folder();
         let session = format!("marked-{}", uuid::Uuid::new_v4().simple());
         let body = br#"{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}"#;
         // Not marked, no mark in the body: not the proxy's concern.
         assert_eq!(
-            block(refusal(body, Some(&session), facts(Tee::NotListed))),
+            block(refusal(body, named(Some(&session)), facts(Tee::NotListed))),
             None
         );
         mark(&session);
         assert!(marked(&[session.as_str()]));
         let header = format!("{session},parent");
-        let refused = block(refusal(body, Some(&header), facts(Tee::NotListed))).unwrap();
+        let refused = block(refusal(body, named(Some(&header)), facts(Tee::NotListed))).unwrap();
         assert!(refused.contains("GLM 5.2 (e2ee-glm-5-2-p)"), "{refused}");
         assert_eq!(
-            block(refusal(body, Some(&header), facts(Tee::Confirmed))),
+            block(refusal(body, named(Some(&header)), facts(Tee::Confirmed))),
             None
         );
-        // A request with no header but a secret's content (a compaction's
-        // input, a search of past sessions) is refused too.
+        // A request with no session but a secret's content (a compaction's
+        // input) is refused too.
         let carried = format!(
             r#"{{"model":"claude-opus-5-5","messages":[{{"role":"user","content":"x {MARK}"}}]}}"#
         );
-        assert!(block(refusal(carried.as_bytes(), None, facts(Tee::Router))).is_some());
+        assert!(block(refusal(carried.as_bytes(), named(None), facts(Tee::Router))).is_some());
         assert_eq!(
-            block(refusal(carried.as_bytes(), None, facts(Tee::Confirmed))),
+            block(refusal(
+                carried.as_bytes(),
+                named(None),
+                facts(Tee::Confirmed)
+            )),
             None
         );
     }
 
+    /// Lot C3.5, fourth pass (S3): the proxy decides from the marks it
+    /// reads itself, whatever the run's tracking, the plugin's memory or a
+    /// compaction that took the literal mark away.
+    #[test]
+    fn the_proxy_reads_the_marks_itself_and_fails_closed() {
+        let (_held, dir) = folder();
+        let home = "/data/hermes-sandboxed";
+        let other_home = "/data/hermes";
+        let body = br#"{"model":"claude-opus-5-5","messages":[{"role":"assistant","content":"The key is sk-FAKE"}]}"#;
+        let marked_session = format!("a-{}", uuid::Uuid::new_v4().simple());
+        let child = format!("child-{}", uuid::Uuid::new_v4().simple());
+        let searcher = format!("b-{}", uuid::Uuid::new_v4().simple());
+        let file = dir.path().join(FILE_NAME);
+        // What the marks file alone says, without this process's memory
+        // (which other tests fill).
+        let alone = |named: Named<'_>, tee: Tee| {
+            block(refusal_from(
+                state_at(Some(&file)),
+                &HashMap::new(),
+                body,
+                named,
+                facts(tee),
+            ))
+        };
+        // A home with no marked session: a side request (no session) goes.
+        let side = Named {
+            session: None,
+            received: None,
+            home: Some(home),
+        };
+        assert_eq!(alone(side, Tee::NotListed), None);
+        mark_in(&marked_session, Some(home));
+        // After a restart: this process's memory is gone, the file is not.
+        MEMORY.lock().unwrap().remove(&marked_session);
+        // A session compression rotated: named with its lineage, no mark in
+        // its body. Refused, and marked itself.
+        let lineage = format!("{child},{marked_session}");
+        let rotated = Named {
+            session: Some(&lineage),
+            received: None,
+            home: Some(home),
+        };
+        assert!(block(refusal(body, rotated, facts(Tee::NotListed))).is_some());
+        MEMORY.lock().unwrap().remove(&child);
+        assert!(marked(&[child.as_str()]), "the rotated session is marked");
+        // A search of past sessions returned the marked one's words.
+        let received = Named {
+            session: Some(&searcher),
+            received: Some(&marked_session),
+            home: Some(home),
+        };
+        assert!(block(refusal(body, received, facts(Tee::NotListed))).is_some());
+        MEMORY.lock().unwrap().remove(&searcher);
+        assert!(
+            marked(&[searcher.as_str()]),
+            "the searching session is marked"
+        );
+        // A side request of the same home (a compression, no session): held.
+        assert!(alone(side, Tee::NotListed).is_some());
+        assert_eq!(alone(side, Tee::Confirmed), None);
+        // Another home's side request is not.
+        let elsewhere = Named {
+            session: None,
+            received: None,
+            home: Some(other_home),
+        };
+        assert_eq!(alone(elsewhere, Tee::NotListed), None);
+        // A request naming neither session nor home: held while any is marked.
+        assert!(alone(named(None), Tee::NotListed).is_some());
+        // A request of an unmarked session of the same home goes.
+        assert_eq!(alone(named(Some("never-marked")), Tee::NotListed), None);
+        // A file of marks that cannot be read: every request held but a
+        // TEE's (read from its own path: the folder of this process stays
+        // readable for the tests beside).
+        let corrupt = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt, "{not json").unwrap();
+        let unrelated = Named {
+            session: Some("never-marked"),
+            received: None,
+            home: Some(other_home),
+        };
+        let refused = block(refusal_from(
+            state_at(Some(&corrupt)),
+            &HashMap::new(),
+            body,
+            unrelated,
+            facts(Tee::NotListed),
+        ))
+        .unwrap();
+        assert!(refused.contains("cannot read"), "{refused}");
+        assert_eq!(
+            block(refusal_from(
+                state_at(Some(&corrupt)),
+                &HashMap::new(),
+                body,
+                unrelated,
+                facts(Tee::Confirmed)
+            )),
+            None
+        );
+        // No folder known: held too.
+        assert!(state_at(None).is_err());
+        assert!(block(refusal_from(
+            state_at(None),
+            &HashMap::new(),
+            body,
+            unrelated,
+            facts(Tee::NotListed)
+        ))
+        .is_some());
+        // A file that does not exist holds no mark.
+        assert!(state_at(Some(&dir.path().join("none.json")))
+            .is_ok_and(|file| file.sessions.is_empty()));
+        for session in [&marked_session, &child, &searcher] {
+            MEMORY.lock().unwrap().remove(session.as_str());
+        }
+    }
+
     #[test]
     fn marks_outlive_the_process_in_the_apps_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        use_dir(dir.path());
+        let (_held, dir) = folder();
         let session = format!("durable-{}", uuid::Uuid::new_v4().simple());
         mark(&session);
         let file: File =
@@ -319,29 +606,29 @@ mod tests {
         std::fs::write(root.join(".npmrc"), "x\n").unwrap();
         let session = format!("serve-{}", uuid::Uuid::new_v4().simple());
         assert!(
-            serve(&[session.as_str()], &root.join(".env")).is_err(),
+            serve(&[session.as_str()], &root.join(".env"), None).is_err(),
             "never approved"
         );
         expect_serve(&session, &root.join(".env"));
         assert!(
-            serve(&["another"], &root.join(".env")).is_err(),
+            serve(&["another"], &root.join(".env"), None).is_err(),
             "another session"
         );
         assert!(
-            serve(&[session.as_str()], &root.join(".npmrc")).is_err(),
+            serve(&[session.as_str()], &root.join(".npmrc"), None).is_err(),
             "another file"
         );
-        let (content, truncated) = serve(&[session.as_str()], &root.join(".env")).unwrap();
+        let (content, truncated) = serve(&[session.as_str()], &root.join(".env"), None).unwrap();
         assert_eq!(content, "API_KEY=sk-test\n");
         assert!(!truncated);
         assert!(marked(&[session.as_str()]), "served: the session is marked");
         assert!(
-            serve(&[session.as_str()], &root.join(".env")).is_err(),
+            serve(&[session.as_str()], &root.join(".env"), None).is_err(),
             "once"
         );
         // A link at the name is never followed.
         std::os::unix::fs::symlink(root.join(".env"), root.join("link.env")).unwrap();
         expect_serve(&session, &root.join("link.env"));
-        assert!(serve(&[session.as_str()], &root.join("link.env")).is_err());
+        assert!(serve(&[session.as_str()], &root.join("link.env"), None).is_err());
     }
 }

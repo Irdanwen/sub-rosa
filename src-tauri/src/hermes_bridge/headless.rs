@@ -298,12 +298,15 @@ pub(crate) async fn start_runtime(
     // was the jail's to write before, so a link may wait there.
     super::home_prep::write_owned(
         &hermes_home.join("config.yaml"),
-        &(render_code_config(
-            options.model,
-            options.proxy_port,
-            options.proxy_token,
-            &code_mcp,
-            &checks_entry,
+        &(super::provider_proxy::with_home_header(
+            &render_code_config(
+                options.model,
+                options.proxy_port,
+                options.proxy_token,
+                &code_mcp,
+                &checks_entry,
+            ),
+            &hermes_home,
         ) + &crate::code::toolchain::lsp_config_block(&hermes_home)),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;

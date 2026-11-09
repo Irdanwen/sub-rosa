@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::paths::{place, Place};
 use super::shell::{self, Sub, Word};
-use super::{arity, schema, secret_index, secrets, Action, RuleSet, Source};
+use super::{arity, schema, secret_index, secret_names, secrets, Action, RuleSet, Source};
 
 /// Where the call runs.
 #[derive(Clone, Debug)]
@@ -996,6 +996,10 @@ fn secret_path(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, raw: &str, c
     if let Some(id) = secret_index::shared_id(&real) {
         if let Some(entry) = project_index(ctx).and_then(|index| index.by_id(id).cloned()) {
             verdict.secret(set, ctx.sandboxed, entry.relative);
+        } else if secret_index::names_a_home_secret(&real, &ctx.home) {
+            // Another name of a file of the home's credential folders.
+            let subject = secrets::subject(&real, ctx.root.as_deref(), &ctx.home);
+            verdict.secret(set, ctx.sandboxed, subject);
         }
     }
 }
@@ -1084,6 +1088,22 @@ fn secret_tree(
     }
 }
 
+/// A folder a command moves, copies or links elsewhere (lot C3.5, fourth
+/// pass, S1). Under the jail the kernel refuses renaming a folder whose
+/// name makes its files secrets (`.ssh`), and keeps refusing the others'
+/// secrets under their new path (their names go with them): only the
+/// first is refused here. Without the jail, every secret it holds is read.
+fn moved_tree(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, dir: &Path) {
+    if KERNEL.with(std::cell::Cell::get) {
+        if secret_names::is_secret_container(dir) {
+            let subject = secrets::subject(dir, ctx.root.as_deref(), &ctx.home);
+            verdict.secret(set, ctx.sandboxed, subject);
+        }
+        return;
+    }
+    secret_tree(verdict, set, ctx, dir, secrets::Reach::All);
+}
+
 /// The secret files one command reads (lot C3.5): the paths it reads, the
 /// files under the folders a recursive reader goes through, and the files
 /// code written in the line names.
@@ -1124,6 +1144,11 @@ fn secret_reads(
         if let (Word::Lit(raw), Some(from)) = (&word, cwd) {
             let real = super::paths::resolve(raw, from, &ctx.home);
             if real.is_dir() {
+                // A folder moved, copied or linked elsewhere: what it holds
+                // is read under another name (lot C3.5, fourth pass, S1).
+                if reads && secrets::moves(&sub.words) {
+                    moved_tree(verdict, set, ctx, &real);
+                }
                 folders.push(real);
             }
         }
@@ -1473,7 +1498,12 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             for raw in *paths {
                 let mut verdict = file_call(set, ctx, tool, raw);
                 // What returns the file's content: a read, and a patch's diff.
-                if matches!(*tool, "read_file" | "patch") {
+                // Under the jail, a write over a secret the person has (the
+                // kernel refuses it, lot C3.5, fourth pass).
+                let overwrites = *tool == "write_file"
+                    && KERNEL.with(std::cell::Cell::get)
+                    && super::paths::real(Path::new(raw)).exists();
+                if matches!(*tool, "read_file" | "patch") || overwrites {
                     secret_path(&mut verdict, set, ctx, raw, ctx.cwd.as_deref());
                 }
                 record(raw.clone(), verdict);
@@ -1545,6 +1575,15 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     let message = (action == Action::Deny).then(|| match &denied {
         Some((text, rule)) => format!(
             "Sub Rosa's rules refuse `{text}`: the rule {rule} matches it. Do not run it another way; tell the person what you wanted to do."
+        ),
+        None if !kernel_refused.is_empty() && matches!(call, Call::Paths { tool: "write_file" | "patch", .. }) => format!(
+            "Sub Rosa's sandbox does not let this run change {}: it may hold secrets, and only the person changes it. Do not change it another way; tell the person what to change.",
+            kernel_refused
+                .iter()
+                .take(3)
+                .map(|file| format!("`{file}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         None if !kernel_refused.is_empty() => format!(
             "Sub Rosa's sandbox does not let this run read {}: it may hold secrets. Do not read it another way. To read one, call read_file on it: Sub Rosa asks the person, and only a model that runs in a TEE gets its content.",

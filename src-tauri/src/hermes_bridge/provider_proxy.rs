@@ -76,17 +76,29 @@ pub(super) async fn forward_chat_completions(
     let request_body = request.body.as_slice();
     // Lot C3.5: a conversation that received a secret's content goes only
     // to a model that runs in a TEE; any other request is refused here, for
-    // the app's runtime and the code CLI's alike (ADR-0126, 2026-11-09).
-    let marked_session = request
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(crate::code::rules::secret_sessions::HEADER))
-        .map(|(_, value)| value.as_str());
-    if let Some(message) = crate::code::rules::secret_sessions::refusal(
-        request_body,
-        marked_session,
-        |model| async move { crate::code::rules::secrets::model_facts(&model).await },
-    )
+    // the app's runtime and the code CLI's alike, from the marks the proxy
+    // reads itself (ADR-0126, addendum of 2026-11-10).
+    use crate::code::rules::secret_sessions;
+    let header = |wanted: &str| {
+        request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.as_str())
+    };
+    if let Some(app) = app.filter(|_| !secret_sessions::dir_known()) {
+        if let Ok(dir) = crate::app_paths::app_data_dir(app) {
+            secret_sessions::use_dir(&dir);
+        }
+    }
+    let named = secret_sessions::Named {
+        session: header(secret_sessions::HEADER),
+        received: header(secret_sessions::RECEIVED_HEADER),
+        home: header(secret_sessions::HOME_HEADER),
+    };
+    if let Some(message) = secret_sessions::refusal(request_body, named, |model| async move {
+        crate::code::rules::secrets::model_facts(&model).await
+    })
     .await
     {
         return super::write_json_response(
@@ -134,8 +146,59 @@ pub(super) async fn forward_chat_completions(
     }
 }
 
+/// The reason phrase of a status the proxies answer with.
+pub(super) fn http_status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        404 => "Not Found",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        _ => "OK",
+    }
+}
+
+/// The runtime's `config.yaml` with every request it sends naming its home
+/// (`model.default_headers`, which the runtime applies to its side
+/// requests too: a compression, a summary), for the provider proxy to hold
+/// a home where a conversation received a secret's content (lot C3.5,
+/// fourth pass).
+pub(super) fn with_home_header(config: &str, hermes_home: &std::path::Path) -> String {
+    let line = "  api_mode: chat_completions\n";
+    let header = format!(
+        "{line}  default_headers:\n    X-Subrosa-Home: {}\n",
+        super::yaml_string(&hermes_home.to_string_lossy())
+    );
+    config.replacen(line, &header, 1)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_says_forbidden_and_every_request_names_its_home() {
+        assert_eq!(http_status_reason(403), "Forbidden");
+        let config = "model:\n  default: x\n  api_mode: chat_completions\nagent:\n";
+        let with = with_home_header(config, std::path::Path::new("/data/hermes-sandboxed"));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&with).unwrap();
+        assert_eq!(
+            parsed["model"]["default_headers"]["X-Subrosa-Home"].as_str(),
+            Some("/data/hermes-sandboxed")
+        );
+        assert_eq!(
+            parsed["model"]["api_mode"].as_str(),
+            Some("chat_completions")
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests_shaping {
     use super::*;
 
     #[test]

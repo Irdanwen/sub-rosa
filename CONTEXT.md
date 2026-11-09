@@ -1752,8 +1752,10 @@ person's rule naming `secret_file` answers it, never a project's; its
 content goes only to a model the catalog lists as running in a TEE, on
 Carpe Diem's V1 endpoint (lot C3.5, ADR-0126 addenda of 2026-11-07). Under
 the jail, the kernel refuses every read of one; an approved read is served
-by the app (addendum of 2026-11-09). A conversation that received one is a
-**marked session**: it goes only to a model in a TEE. _Avoid:_
+by the app (addendum of 2026-11-09). A conversation that received one, or
+received the words of one (a search of past sessions, a delegated child),
+is a **marked session**: the provider proxy sends its requests only to a
+model in a TEE, from the marks it reads itself. _Avoid:_
 "sensitive file" for it (the Files panel's wider check), "the one list"
 (the council's broader `SECRET_FILE_PATTERNS`), "private model" (the
 catalog's `private` is a retention policy, not a TEE).

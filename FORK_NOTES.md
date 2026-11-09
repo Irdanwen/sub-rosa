@@ -4771,6 +4771,23 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   `code-secret-sessions.json`) : le proxy fournisseur refuse une session
   marquée ou un contenu marqué hors TEE ; l'extraction de mémoire est sautée
   hors TEE ; l'index est invalidé par FSEvents (60 s au plus).
+- **Passe 4 (audit 3 à 7/10, 2026-11-10)** : le noyau refuse aussi le
+  renommage, le lien, le clone et la suppression d'un dossier dont le nom
+  fait des secrets (`.ssh`, `.kube`, `.config/gh`…), l'écriture sur un
+  secret (`file-write-data`), et les autres noms d'un secret faits avant le
+  run (liens durs, `secret_index::aliases`) ; sa portée couvre tout ce que
+  la prison peut écrire (dossier temporaire, dossiers d'état du runtime).
+  Les exceptions sont dans le refus (`require-not`), plus jamais un `allow`
+  après lui (il ouvrait la suppression de tout `.txt` du home). Le moteur
+  lit un dossier déplacé qui contient des secrets ; un index signalé
+  changé vaut inconnu tant qu'il n'est pas reconstruit. Rétention : le
+  greffon nomme la session sur CHAQUE requête (plus de `/rules/marked`,
+  plus de cache), ce qu'elle a reçu (`post_tool_call` : `session_search`,
+  enfants délégués) ; la config nomme le home (`model.default_headers`) ;
+  le proxy lit lui-même `code-secret-sessions.json` et ferme si illisible.
+  La mémoire d'Hermes n'est pas écrite depuis une session marquée ;
+  `search_past_chats` saute les conversations marquées. S4 (lancer une
+  commande avec son `.env`) reporté en lot suivant.
 - **Piège** : Hermes refuse lui-même `read_file` de `.env`, `.env.local`,
   `.envrc`… même après l'accord (`agent/file_safety.py`) ; la lecture
   approuvée passe alors par le terminal.
@@ -4782,6 +4799,9 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/hermes_bridge.rs`, `hermes_bridge/headless.rs`, `hermes_bridge/provider_proxy.rs` | `forward_chat_completions` reçoit la requête entière et refuse (403 `subrosa_secret_session`) une session marquée ou un contenu marqué vers un modèle hors TEE, pour l'app et la CLI ; `hermes_bridge.rs` ne grandit pas (cliquet de taille) | Réappliquer |
 | `src-tauri/src/hermes_bridge/sandbox_profile.rs` | `push_agent_secrets` : section du profil qui refuse les secrets de l'agent | Réappliquer |
 | `src-tauri/src/memory/extract.rs` | Extraction sautée pour une session marquée hors TEE | Réappliquer |
+| `src-tauri/src/memory/past_chats.rs`, `src-tauri/src/hermes/june_context_mcp.py` | La recherche des conversations passées saute les conversations marquées (rien si les marques sont illisibles) | Réappliquer |
+| `src-tauri/src/lib.rs` | Le dossier des marques est connu dès le démarrage (`secret_sessions::use_dir`) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | `sync_hermes_config` nomme le home (`provider_proxy::with_home_header`) ; `http_status_reason` déplacée dans `provider_proxy.rs` (403 Forbidden) | Réappliquer |
 
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)
 

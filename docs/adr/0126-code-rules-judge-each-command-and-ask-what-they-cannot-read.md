@@ -1527,3 +1527,117 @@ reads go through `read_file` only; a shell command that needs a secret is
 refused under the jail. The retention covers the runtime's requests and
 memory extraction; the plugin's own fallback, when the service is silent,
 still judges by name.
+
+## Addendum 2026-11-10: secret files, fourth pass (a folder renamed, retention the proxy holds)
+
+The third audit (7/10) found the gate P3 open on two of its three
+conditions: a credential folder renamed then read (S1, a false allow), and
+content that could still reach a model outside a TEE (S2, S3). Three
+sentences of the addendum above were false, and are corrected here:
+
+- "a search of past sessions (`session_search`, which also marks the
+  searching session...)": in the pinned runtime (`3ef6bbd2`)
+  `transform_tool_result` is called only by `handle_function_call`, and
+  `session_search` (with `memory`, `todo`, `delegate_task`) is run by the
+  agent loop itself, so that branch never ran. Removed.
+- "a rename or a removal of a secret" refused: not for a credential folder
+  of the project. Corrected (ADR-0140, addendum of 2026-11-10).
+- "a compaction, a restart or a resumed session forgets nothing": only
+  while the app followed the run (`/rules/marked` answered `tracked:false`
+  after `IDLE_AFTER`, and the plugin kept "not marked" 15 s, also when the
+  service did not answer). Replaced below.
+
+**S1, a folder.** The kernel refuses renaming, linking, cloning or
+removing a folder whose name makes its files secrets, and its reach now
+covers every place the jail may write (ADR-0140, addendum of 2026-11-10). The engine
+takes a `mv`, `cp -r`, `rsync`, `ditto`, `install`, `git mv` (a mover) whose
+source is a folder holding secrets as a read of them: without the jail,
+every secret the index lists under it; under the jail, only a folder whose
+name makes secrets, refused at once (`secret_kernel`), since the others'
+files keep their names wherever they go.
+
+**A secret's other names made before the run.** The index records, when a
+secret has more than one name, every other name in the project (one more
+walk, only then); those names are secrets to every reader, named or not:
+`rg`, `rg -uu`, `search_files`, `execute_code`. A name of a file of the
+home's credential folders is one too. Under the jail the kernel refuses
+them by name (ADR-0140).
+
+**S5, the index after a change.** A change the file system reports (a
+secret's name, an ignore file, git's index) makes the index built before it
+unusable: a decision waits for the rebuild (0.9 s at most), else it gets
+the old entries marked incomplete, so every secret may be read and the
+model's condition holds. Before, the old index was used during the rebuild,
+and `rg KEY` after `.ignore` was emptied was allowed.
+
+**S2 and S3, retention the proxy holds.**
+
+- The plugin names the session (and the sessions it came from) on every
+  request, read or not, and the sessions it received words from
+  (`X-Subrosa-Secret-Received`): a search of past sessions, noted from
+  `post_tool_call`, which the pinned runtime calls for the tools it runs
+  itself (read in `agent/tool_executor.py` and `agent_runtime_helpers.py`:
+  `session_search`, `memory`, `delegate_task` among them), and a delegated
+  child's answer (its children, from the session database). Nothing is
+  asked of the code service before a request, and nothing is cached.
+- The runtime's configuration names its home on every request
+  (`model.default_headers`, `X-Subrosa-Home`), its side requests (a
+  compression, a summary) among them, which no plugin hook reaches.
+- The provider proxy reads the marks file itself at every request. It marks
+  a session whose lineage or received sessions hold a mark, or whose body
+  carries the content mark, then refuses it outside a TEE. A request that
+  names no session is refused outside a TEE when a marked session lives in
+  its home (or when its home is not said). A marks file that cannot be read
+  refuses every request but a TEE model's, and is never written over.
+- The runtime's own memory is not written (`memory` add or replace) from a
+  session that received a secret's words, or when the marks cannot be
+  read: what it keeps is read into every later session's prompt. The app's
+  search of past chats (`search_past_chats`, and the same search in Rust)
+  leaves out the conversations the marks hold, and returns nothing when
+  they cannot be read.
+- The cost: once a conversation of a home received a secret's content,
+  that home's side requests that name no conversation (a compression of a
+  long chat) go only to a model in a TEE. A side request of the pinned
+  runtime carries no session; holding it per home is the narrowest rule
+  that never lets a marked conversation's words out through one.
+
+**Writes under the jail.** The kernel refuses writing over a secret
+(ADR-0140), by symmetry with reading: a run cannot truncate the person's
+`.env`. The engine refuses a `write_file` over an existing secret and a
+`patch` of one first, with what to tell the person. A new file under a
+secret's name is measured below. An approved write served by the app (as
+the approved read) is not built: the person changes their own secret, or
+names it exactly.
+
+**S4, a program that needs `.env`, is deferred** to its own lot, with its
+cost. The design kept: an approval for one exact command, run by the app
+under a profile that reads that one file; outside a TEE, its output with
+the file's values masked (exact, base64, URL and hex forms), the session
+left unmarked only when the masking ran without failure, else the output
+withheld and only the exit code returned. Its limit, written down: a
+program of the project that transforms a value otherwise lets it out, which
+is acceptable only for an approved project (C3.2) and a command approved
+exactly. Cost: a second runtime profile per approval, a masking pass over
+streamed output, the card's copy in six languages and its tests: about one
+pass of this lot. Not done half.
+
+**S6.** The status line of a refusal is `403 Forbidden`.
+
+**What is proved by a real turn, and what only by unit tests.**
+
+- Real turns of the pinned runtime with the played model
+  (`secret_turn_tests`, ignored by default): a marked session's words
+  found by `session_search` in another session, whose next request is
+  refused by the proxy (403), the searching session marked on disk; the
+  marked session resumed in a new process, refused at its first request;
+  no code service running.
+- Under the real kernel (`sandbox_profile_tests`): the folders, the moves,
+  the reach, the hard links, the writes.
+- Unit tests only: the home header on side requests (the configuration is
+  tested, the runtime's use of it is read in its source), a compaction's
+  rotation (the lineage at the proxy), the fail-closed file, `memory`
+  refused, `search_past_chats` filtered, the index's change.
+
+**Also true and not said before**: under the jail, `execute_code` is
+refused for a model outside a TEE in a project that tracks a secret in git
+(its objects are readable, so the code may read them).

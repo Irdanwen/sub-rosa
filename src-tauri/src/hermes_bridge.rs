@@ -6921,7 +6921,7 @@ async fn sync_hermes_config(
     let guard = guard::config_block(crate::protected_mode::restrictions().memory_off);
     // ADR-0125: the language servers, named explicitly (headless does the same).
     let lsp = crate::code::toolchain::lsp_config_block(hermes_home);
-    let base = config + &guard + &lsp;
+    let base = provider_proxy::with_home_header(&config, hermes_home) + &guard + &lsp;
     // Kept so a settings change can write this home's file again (ADR-0140).
     std::fs::write(admin_settings::base_path(hermes_home), &base)
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
@@ -7942,7 +7942,7 @@ async fn write_raw_response(
     let headers = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len(),
-        reason = http_status_reason(status),
+        reason = provider_proxy::http_status_reason(status),
     );
     stream.write_all(headers.as_bytes()).await?;
     stream.write_all(body).await?;
@@ -7961,27 +7961,13 @@ async fn write_streaming_response(
     let headers = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
         status = response.status,
-        reason = http_status_reason(response.status),
+        reason = provider_proxy::http_status_reason(response.status),
         content_type = response.content_type,
     );
     stream.write_all(headers.as_bytes()).await?;
     let sse = response.content_type.contains("event-stream");
     crate::stream_relay::relay_body(stream, &mut response, sse).await?;
     stream.shutdown().await
-}
-
-fn http_status_reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        402 => "Payment Required",
-        404 => "Not Found",
-        429 => "Too Many Requests",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        _ => "OK",
-    }
 }
 
 fn pick_port() -> Result<u16, AppError> {

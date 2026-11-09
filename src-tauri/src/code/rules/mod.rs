@@ -85,8 +85,14 @@ mod plugin_tests;
 #[cfg(test)]
 mod property_tests;
 #[cfg(test)]
+#[cfg(target_os = "macos")]
+mod secret_turn_tests;
+#[cfg(test)]
 #[cfg(unix)]
 mod secrets_audit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod secrets_moves_tests;
 #[cfg(test)]
 mod secrets_tests;
 #[cfg(test)]
