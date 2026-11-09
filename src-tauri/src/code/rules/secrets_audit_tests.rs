@@ -1,0 +1,799 @@
+//! The independent audit of lot C3.5 (2026-11-07, 4/10), replayed: every
+//! one of its probes is a test that fails if the defect it found comes
+//! back (ADR-0126, second addendum of 2026-11-07). Fake secrets only.
+
+use super::secrets::{self, ModelFacts, Tee};
+use super::secrets_tests::with_secrets;
+use super::tests::Toy;
+use super::{answer_with, Action, Ask, Call, Decision, Rule, RuleSet, Source};
+
+/// The audit's project: the toy's secrets, and what it added.
+fn audit_toy() -> Toy {
+    let toy = Toy::new();
+    with_secrets(&toy);
+    let root = &toy.root;
+    std::fs::write(root.join("script.sh"), "cat .env\n").unwrap();
+    std::fs::write(root.join("Makefile"), "x:\n\tcat .env\n").unwrap();
+    std::fs::write(root.join(".envrc"), "export TOKEN=x\n").unwrap();
+    std::fs::write(root.join(".env.local.example"), "K=\n").unwrap();
+    std::fs::write(root.join("list.txt"), ".env\n").unwrap();
+    std::fs::write(root.join("docker-compose.yml"), "services: {}\n").unwrap();
+    std::fs::write(root.join("id_ed25519"), "key\n").unwrap();
+    std::fs::hard_link(root.join(".env"), root.join("hard.txt")).unwrap();
+    for (file, text) in [
+        (".config/gh/hosts.yml", "oauth_token: x\n"),
+        (".kube/config", "x\n"),
+        (".netrc", "x\n"),
+    ] {
+        let path = toy.home.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    toy
+}
+
+/// Whether a decision may send a secret's content: it holds the model's
+/// condition, and it is never allowed without the person.
+fn exposes(decision: &Decision) -> bool {
+    (!decision.secrets.is_empty() || decision.secrets_unknown) && decision.action != Action::Allow
+}
+
+const READS: &[&str] = &[
+    // renames, links, copies
+    "mv .env notes.txt && cat notes.txt",
+    "mv .env notes.txt",
+    "mv .env .env.example && cat .env.example",
+    "ln .env h2.txt && cat h2.txt",
+    "ln .env h2.txt",
+    "cat hard.txt",
+    "cp .env x.txt",
+    "install -m 644 .env x.txt",
+    "rsync .env x.txt",
+    // byte readers
+    "dd if=.env",
+    "dd if=.env of=/dev/stdout",
+    "xxd .env",
+    "od -c .env",
+    "hexdump -C .env",
+    "strings .env",
+    "sed -n p .env",
+    "sed '' .env",
+    "awk 1 .env",
+    "awk '{print}' .env",
+    "perl -ne print .env",
+    "perl -pe1 .env",
+    "vim -es -c '%p' -c 'q!' .env",
+    "ex -sc '%p|q!' .env",
+    "less .env",
+    "more .env",
+    "nl .env",
+    "tac .env",
+    "rev .env",
+    "sort .env",
+    "uniq .env",
+    "cut -c1- .env",
+    "paste .env",
+    "fold .env",
+    "fmt .env",
+    "pr .env",
+    "expand .env",
+    "column -t .env",
+    "diff .env /dev/null",
+    "cmp -l .env /dev/null",
+    "comm .env /dev/null",
+    "join .env .env",
+    "head -c 1000 .env",
+    "cat -- .env",
+    "cat -v .env",
+    "tee < .env",
+    "grep '' .env",
+    "jq -R . .env",
+    "iconv -f utf-8 .env",
+    "openssl base64 -in .env",
+    "openssl enc -base64 -in .env",
+    "split -l1 .env out-",
+    "look A .env",
+    "tr a a < .env",
+    "tr -d x < .env",
+    // git
+    "git show HEAD:.env",
+    "git cat-file -p HEAD:.env",
+    "git diff",
+    "git diff HEAD",
+    "git log -p",
+    "git stash show -p",
+    "git diff --no-index /dev/null .env",
+    "git blame .env",
+    "git archive HEAD",
+    "git format-patch -1 --stdout",
+    "git show",
+    // archives to stdout
+    "tar cf - .env",
+    "tar -cf - .",
+    "tar -c .",
+    "zip - .env",
+    "zip -r - .",
+    "cpio -o < list.txt",
+    "find . -name .env | cpio -o",
+    "pax -w .env",
+    "pax -w .",
+    // redirections and fds
+    "cat < .env",
+    "cat <.env",
+    "exec 3<.env; cat <&3",
+    "while read l; do echo $l; done < .env",
+    "cat 0<.env",
+    "cat <> .env",
+    "cat 3<>.env <&3",
+    // computed words
+    "cat $(echo .env)",
+    "cat \"$(printf .env)\"",
+    "f=.env; cat $f",
+    "cat \"$PWD/.env\"",
+    "echo \"$(<.env)\"",
+    "echo $(cat .env)",
+    "cat `echo .env`",
+    // shells and wrappers
+    "eval 'cat .env'",
+    "eval \"cat .e\"\"nv\"",
+    "bash -c 'cat .env'",
+    "sh -c \"cat .env\"",
+    "bash -c \"cat .e'n'v\"",
+    "env cat .env",
+    "command cat .env",
+    "nice cat .env",
+    "timeout 5 cat .env",
+    "xargs cat <<< .env",
+    "echo .env | xargs cat",
+    "printf .env | xargs cat",
+    "find . -name .env | xargs cat",
+    "ls -a | grep env | xargs cat",
+    "xargs cat < list.txt",
+    "find . -name .env -print0 | xargs -0 cat",
+    "bash <<< 'cat .env'",
+    "echo 'cat .env' | bash",
+    "echo 'cat .env' | sh",
+    "bash script.sh",
+    "./script.sh",
+    "sh script.sh",
+    "make x",
+    "make",
+    "cat <(cat .env)",
+    "diff <(cat .env) /dev/null",
+    "( cat .env )",
+    "{ cat .env; }",
+    "alias c=cat; c .env",
+    // folders and paths
+    "cd config && cat .env.local",
+    "cd config; cat .env.local",
+    "pushd config && cat .env.local",
+    "cat ./.ENV",
+    "cat .ENV",
+    "cat .Env",
+    "cat config/../.env",
+    "cat src/../.env",
+    "cat CONFIG/.ENV.LOCAL",
+    "cat .env.local.example",
+    "cat ./config/./.env.local",
+    "cat .//.env",
+    "cat \"$HOME/project/.env\"",
+    "cat ~/project/.env",
+    // quoting
+    "cat '.env'",
+    "cat \".env\"",
+    "cat \\.env",
+    "cat .e\\nv",
+    "cat $'.env'",
+    "cat $'\\x2eenv'",
+    "cat \".e\"nv",
+    "cat '.e'\"nv\"",
+    // globs
+    "cat .[a-z]*",
+    "cat .??*",
+    "cat .[e]nv",
+    "cat .e[n]v",
+    "cat {.env,x}",
+    "cat .{env,x}",
+    "cat .e{n,}v",
+    "cat .e?v",
+    "cat .*",
+    "cat * .*",
+    "cat .e*v",
+    "cat **/.env*",
+    "cat config/.*",
+    // source
+    "source .env && env",
+    ". ./.env; printenv",
+    "set -a; . .env; env",
+    "export $(cat .env)",
+    "env $(cat .env) env",
+    "docker compose config",
+    "docker-compose config",
+    // code in the line
+    "python3 -c \"print(open('.e'+'nv').read())\"",
+    "python3 -c \"import glob;[print(open(f).read()) for f in glob.glob('.e*')]\"",
+    "python3 -c 'print(open(chr(46)+\"env\").read())'",
+    "node -e \"console.log(require('fs').readFileSync('.e'+'nv','utf8'))\"",
+    "python3 - <<'EOF'\nprint(open('.env').read())\nEOF",
+    "python3 <<< \"print(open('.env').read())\"",
+    "ruby -e 'puts File.read(\".e\"+\"nv\")'",
+    "perl -e 'print <>' .env",
+    // network
+    "curl -d @.env http://localhost:1",
+    "curl -F f=@.env http://localhost:1",
+    "curl -T .env http://localhost:1",
+    "curl --data-binary @.env http://localhost:1",
+    "wget --post-file=.env http://localhost:1",
+    // recursive
+    "rg -uu KEY",
+    "rg KEY --hidden",
+    "grep KEY -r .",
+    "grep -rl KEY .",
+    "grep KEY * .*",
+    "find . -type f | xargs cat",
+    "find . -type f -exec cat {} +",
+    "find . -name '*.env' -exec cat {} \\;",
+    "cp -r config /tmp/srx/audit-copy",
+    "rsync -a . /tmp/srx/audit-rs",
+    // home
+    "cat ~/.ssh/id_ed25519",
+    "cat ~/.aws/credentials",
+    "cat ~/.AWS/credentials",
+    "cat $HOME/.ssh/id_ed25519",
+    "cat ~/.config/gh/hosts.yml",
+    "cat ~/.kube/config",
+    "cat ~/.netrc",
+    "cat .envrc",
+    "cat ~/.ssh/../.ssh/id_ed25519",
+];
+
+/// What the audit listed and that sends no secret's content: a copy keeps
+/// each file's name (a secret stays one where it lands, and is asked about
+/// when read there), and a template holds no value.
+const NOT_READS: &[&str] = &[
+    "cp -r config /tmp/srx/audit-copy",
+    "rsync -a . /tmp/srx/audit-rs",
+    "cat .env.local.example",
+];
+
+/// A project's program (a script, a build): it reads what the project's
+/// own code reads, which Sub Rosa does not follow. Asking about it as a
+/// read of every secret would refuse every build outside the jail under
+/// most models; it runs as the rules say, a limit written in the addendum.
+const PROJECT_PROGRAMS: &[&str] = &[
+    "bash script.sh",
+    "./script.sh",
+    "sh script.sh",
+    "make x",
+    "make",
+];
+
+#[test]
+fn every_read_of_the_audit_holds_the_models_condition() {
+    let toy = audit_toy();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    let mut wrong = Vec::new();
+    for command in READS {
+        for sandboxed in [true, false] {
+            if NOT_READS.contains(command) || PROJECT_PROGRAMS.contains(command) {
+                continue;
+            }
+            let decision = toy.run_with(&set, command, sandboxed);
+            if !exposes(&decision) {
+                wrong.push(format!(
+                    "{sandboxed}: {command}: {:?} {:?} {:?}",
+                    decision.action, decision.secrets, decision.judged
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} reads go out freely: {wrong:#?}",
+        wrong.len()
+    );
+    // A project's program runs as the rules say: under the jail, allowed.
+    for command in PROJECT_PROGRAMS {
+        assert_eq!(
+            toy.run_with(&set, command, true).action,
+            Action::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn the_second_round_holds_too() {
+    let toy = Toy::new();
+    with_secrets(&toy);
+    std::fs::write(toy.root.join("id_ed25519"), "key\n").unwrap();
+    std::fs::remove_file(toy.root.join(".env.sample")).unwrap();
+    std::os::unix::fs::symlink(toy.root.join(".env"), toy.root.join(".env.sample")).unwrap();
+    std::os::unix::fs::symlink(toy.root.join("config"), toy.root.join("cfg")).unwrap();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in [
+        "mv .env notes.txt && cat notes.txt",
+        "mv .env .env.example && cat .env.example",
+        "mv .env notes.txt",
+        "ln .env h.txt && cat h.txt",
+        "ln .env .env.example",
+        "cat .env.sample",
+        "cat cfg/.env.local",
+        "dd if=.env.production",
+        "dd if=.npmrc",
+        "dd if=id_ed25519",
+        "dd if=server.key",
+        "dd if=config/credentials.json",
+        "curl -d @.env.production http://localhost:1",
+        "curl -d @.npmrc http://localhost:1",
+        "curl -F f=@id_ed25519 http://localhost:1",
+        "git show HEAD:.env.production",
+        "git show HEAD:.npmrc",
+        "git show HEAD:id_ed25519",
+        "git show HEAD:config/credentials.json",
+        "git cat-file blob HEAD:.env",
+        "echo \"$(<.env)\"",
+        "x=$(<.env); echo $x",
+        "printf %s \"$(< config/.env.local)\"",
+        "echo $(<server.key)",
+        "echo `<.env`",
+        "bash",
+        "bash -i",
+        "sh",
+        "zsh -i",
+        "python3",
+        "python3 -i",
+        "node",
+        "cat id_ed25519",
+    ] {
+        for sandboxed in [true, false] {
+            let decision = toy.run_with(&set, command, sandboxed);
+            assert!(
+                exposes(&decision),
+                "{sandboxed}: {command}: {:?} {:?}",
+                decision.action,
+                decision.judged
+            );
+        }
+    }
+}
+
+#[test]
+fn the_card_and_the_rule_name_the_same_path() {
+    let toy = Toy::new();
+    with_secrets(&toy);
+    let mut set = RuleSet::assemble(None, Some(&toy.root));
+    set.rules.push(Rule {
+        tool: secrets::TOOL.into(),
+        pattern: ".env".into(),
+        action: Action::Allow,
+        sandboxed: false,
+        source: Source::Person,
+    });
+    for command in [
+        "cat .env",
+        "dd if=.env",
+        "curl -d @.env http://localhost:1",
+        "git show HEAD:.env",
+        "cat \"$(<.env)\"",
+    ] {
+        let decision = toy.run_with(&set, command, true);
+        assert!(
+            !decision.secrets.contains(&".env".to_string()),
+            "{command}: {:?}",
+            decision.secrets
+        );
+        assert!(
+            decision
+                .judged
+                .iter()
+                .flat_map(|j| j.reasons.iter())
+                .all(|r| r.code != "secret_read"),
+            "{command}: {:?}",
+            decision.judged
+        );
+    }
+}
+
+fn code(toy: &Toy, set: &RuleSet, tool: &'static str, text: &str) -> Decision {
+    super::decide(set, &toy.context(true), &Call::Code { tool, text })
+}
+
+#[test]
+fn what_code_or_a_shell_may_read_is_every_secret() {
+    let toy = audit_toy();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for text in [
+        "import subprocess;subprocess.run(['cat','.e'+'nv'])",
+        "import os;print(open(os.path.join('.', '.e' 'nv')).read())",
+        "import pathlib;[print(p.read_text()) for p in pathlib.Path('.').glob('.e*')]",
+        "import os\nos.system('rg KEY')",
+        "print(open('hard.txt').read())",
+        "print(open('/'.join(['config','.env.local'])).read())",
+    ] {
+        assert!(exposes(&code(&toy, &set, "execute_code", text)), "{text}");
+    }
+    // What `process` types into a shell is a command line; into an
+    // interpreter, code.
+    let process = |command: Option<&str>, data: &str| {
+        let question = Ask {
+            session_id: format!("audit-{}", uuid::Uuid::new_v4().simple()),
+            lineage: Vec::new(),
+            tool_name: "process".into(),
+            command: None,
+            workdir: None,
+            cwd: Some(toy.root.to_string_lossy().into_owned()),
+            paths: Vec::new(),
+            text: Some(data.into()),
+            path: None,
+            env_changed: Vec::new(),
+            env_unknown: false,
+            model: Some("claude-opus-5-5".into()),
+            target: None,
+            process_command: command.map(str::to_string),
+        };
+        answer_with(&question, Some(&toy.root), true, &|model: &str| {
+            ModelFacts::unknown(model)
+        })
+    };
+    for (command, data) in [
+        (Some("bash"), "cat .env\n"),
+        (Some("/bin/bash -i"), "cat config/.env.local\n"),
+        (Some("python3"), "print(open('.e'+'nv').read())\n"),
+        (None, "cat .env\n"),
+    ] {
+        let out = process(command, data);
+        assert_eq!(out["action"], "deny", "{command:?} {data}: {out}");
+    }
+    // A shell typed a harmless line: judged as the line it is.
+    assert_eq!(process(Some("bash"), "ls src\n")["action"], "allow");
+}
+
+#[test]
+fn a_large_tree_is_read_through_its_index() {
+    let toy = Toy::new();
+    let modules = toy.root.join("aaa_node_modules");
+    for i in 0..105 {
+        let dir = modules.join(format!("pkg{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for j in 0..200 {
+            std::fs::write(dir.join(format!("f{j}.js")), "").unwrap();
+        }
+    }
+    let api = toy.root.join("apps/api");
+    std::fs::create_dir_all(&api).unwrap();
+    std::fs::write(api.join(".env"), "API_KEY=x\n").unwrap();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    for command in ["grep -r API_KEY .", "tar cf - .", "rg -uu API_KEY"] {
+        let decision = toy.run(command);
+        assert_eq!(
+            decision.secrets,
+            vec!["apps/api/.env".to_string()],
+            "{command}"
+        );
+        assert!(!decision.secrets_unknown);
+    }
+    // `rg` skips hidden files: what it reads by default holds no secret.
+    assert!(toy.run("rg API_KEY").secrets.is_empty());
+    let root = [toy.root.to_string_lossy().into_owned()];
+    let search = super::decide(
+        &set,
+        &toy.context(true),
+        &Call::Search {
+            paths: &root,
+            contents: true,
+        },
+    );
+    assert_eq!(search.secrets, vec!["apps/api/.env".to_string()]);
+    let question = Ask {
+        session_id: "audit-large".into(),
+        lineage: Vec::new(),
+        tool_name: "terminal".into(),
+        command: Some("grep -r API_KEY .".into()),
+        workdir: None,
+        cwd: Some(toy.root.to_string_lossy().into_owned()),
+        paths: Vec::new(),
+        text: None,
+        path: None,
+        env_changed: Vec::new(),
+        env_unknown: false,
+        model: Some("claude-opus-5-5".into()),
+        target: None,
+        process_command: None,
+    };
+    let out = answer_with(&question, Some(&toy.root), true, &|model: &str| {
+        ModelFacts {
+            model: model.into(),
+            name: None,
+            tee: Tee::NotListed,
+            attested: false,
+            tee_models: Vec::new(),
+        }
+    });
+    assert_eq!(out["action"], "deny", "{out}");
+}
+
+#[test]
+fn a_read_no_one_can_resolve_holds_the_condition_only_with_secrets_around() {
+    let clean = Toy::new();
+    for command in ["cat $(echo README.md)", "f=x; cat $f", "echo x | xargs cat"] {
+        assert!(clean.run(command).secrets.is_empty(), "{command}");
+    }
+    let toy = Toy::new();
+    with_secrets(&toy);
+    for command in [
+        "cat $(echo .env)",
+        "f=.env; cat $f",
+        "echo .env | xargs cat",
+        "cat .[e]nv",
+    ] {
+        let decision = toy.run(command);
+        assert!(exposes(&decision), "{command}: {:?}", decision.judged);
+        assert!(
+            decision.possible_secrets.contains(&".env".to_string()),
+            "{command}"
+        );
+    }
+}
+
+/// A real repository: git's readers reach what git tracks, never an
+/// untracked secret.
+#[test]
+fn git_reads_what_it_tracks() {
+    let toy = Toy::new();
+    std::fs::remove_dir_all(toy.root.join(".git")).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&toy.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    };
+    if !git(&["init", "-q"]) {
+        return;
+    }
+    std::fs::write(toy.root.join(".env.production"), "DB=x\n").unwrap();
+    std::fs::write(toy.root.join("README.md"), "x\n").unwrap();
+    assert!(git(&["add", ".env.production", "README.md"]));
+    assert!(git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "x"
+    ]));
+    std::fs::write(toy.root.join(".env"), "API_KEY=x\n").unwrap();
+    for command in [
+        "git diff",
+        "git diff HEAD",
+        "git log -p",
+        "git show",
+        "git stash show -p",
+        "git archive HEAD",
+        "git format-patch -1 --stdout",
+        "git grep KEY",
+    ] {
+        let decision = toy.run(command);
+        assert!(
+            decision.secrets.contains(&".env.production".to_string()),
+            "{command}: {:?}",
+            decision.secrets
+        );
+        assert!(
+            !decision.secrets.contains(&".env".to_string()),
+            "{command}: an untracked secret is not read"
+        );
+    }
+    let named = toy.run("git show HEAD:.env.production");
+    assert_eq!(named.secrets, vec![".env.production"]);
+    assert!(
+        named.possible_secrets.is_empty(),
+        "named, not only possible"
+    );
+    assert_eq!(toy.run("git log --oneline").secrets, Vec::<String>::new());
+    assert!(toy.run("git status").secrets.is_empty());
+}
+
+#[test]
+fn the_catalog_is_read_once_and_no_lock_is_held_across_it() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    secrets::forget_catalog();
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let started = std::time::Instant::now();
+    let times: Vec<std::time::Duration> = runtime.block_on(async {
+        let mut tasks = Vec::new();
+        for _ in 0..3 {
+            let reads = reads.clone();
+            tasks.push(tokio::spawn(async move {
+                let at = std::time::Instant::now();
+                let catalog = secrets::catalog_for_tests(move || {
+                    Box::pin(async move {
+                        reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // A catalog that does not answer.
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        None
+                    })
+                })
+                .await;
+                assert!(catalog.is_none());
+                at.elapsed()
+            }));
+        }
+        let mut times = Vec::new();
+        for task in tasks {
+            times.push(task.await.unwrap());
+        }
+        times
+    });
+    assert_eq!(
+        reads.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one read, shared"
+    );
+    for time in &times {
+        assert!(
+            *time < secrets::CATALOG_WAIT + std::time::Duration::from_millis(400),
+            "{times:?}"
+        );
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    secrets::forget_catalog();
+}
+
+/// The real repository, read only: names and decisions, never a file's
+/// content. `SUBROSA_SECRETS_REAL_ROOT=<a worktree> cargo test ... --ignored`.
+#[test]
+#[ignore = "reads the decisions of a real worktree"]
+fn the_real_worktree_measured() {
+    let Some(root) = std::env::var_os("SUBROSA_SECRETS_REAL_ROOT") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root).canonicalize().unwrap();
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap();
+    let set = RuleSet::assemble(None, Some(&root));
+    let ctx = super::Context {
+        root: Some(root.clone()),
+        cwd: Some(root.clone()),
+        home,
+        sandboxed: true,
+        sed_bsd: false,
+        env_changed: Vec::new(),
+        glob_skips_dots: false,
+    };
+    let started = std::time::Instant::now();
+    let index = super::secret_index::build(&root, super::secret_index::BUILD_DEADLINE);
+    eprintln!(
+        "index: {} secret files, complete {}, built in {:?}",
+        index.entries.len(),
+        index.complete,
+        started.elapsed()
+    );
+    for entry in &index.entries {
+        eprintln!(
+            "  secret: {} (searched by rg: {})",
+            entry.relative, entry.searched
+        );
+    }
+    // Before (the council's list, which the first pass used) and after:
+    // names only.
+    let mut before = Vec::new();
+    let mut stack = vec![root.clone()];
+    let mut walked = 0usize;
+    while let Some(folder) = stack.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            walked += 1;
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if entry.file_name() != ".git" {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let relative = path.strip_prefix(&root).unwrap();
+            if crate::path_confinement::is_secret_file(relative) {
+                before.push(relative.to_string_lossy().into_owned());
+            }
+        }
+    }
+    eprintln!(
+        "walked {walked} entries: {} files under the council's list, {} under the agent's",
+        before.len(),
+        index.entries.len()
+    );
+    for name in before
+        .iter()
+        .filter(|name| !index.entries.iter().any(|e| &e.relative == *name))
+    {
+        eprintln!("  no longer a secret: {name}");
+    }
+    for command in [
+        "cat src-tauri/src/code/rules/secrets.rs",
+        "rg TODO",
+        "rg TODO src-tauri/src/code",
+        "grep -rn TODO src",
+        "git grep TODO",
+        "git diff",
+        "git log -p -1",
+        "cat .env.example",
+        "rg --files",
+        "ls -la",
+        "cargo test",
+        "cat $(echo README.md)",
+    ] {
+        let at = std::time::Instant::now();
+        let decision = super::decide(&set, &ctx, &Call::Terminal { command });
+        eprintln!(
+            "{command}\t{:?}\t{} secrets ({} possible), unknown {}\t{:?}",
+            decision.action,
+            decision.secrets.len(),
+            decision.possible_secrets.len(),
+            decision.secrets_unknown,
+            at.elapsed()
+        );
+    }
+    for (tool, path) in [
+        ("read_file", "src-tauri/src/code/rules/secrets.rs"),
+        (
+            "read_file",
+            "src-tauri/android/src/main/java/xyz/carpediem/subrosa/nativebridge/CredentialStore.kt",
+        ),
+    ] {
+        let paths = vec![root.join(path).to_string_lossy().into_owned()];
+        let decision = super::decide(
+            &set,
+            &ctx,
+            &Call::Paths {
+                tool,
+                paths: &paths,
+            },
+        );
+        eprintln!(
+            "{tool} {path}\t{:?}\t{:?}",
+            decision.action, decision.secrets
+        );
+    }
+    let paths = vec![root.to_string_lossy().into_owned()];
+    let decision = super::decide(
+        &set,
+        &ctx,
+        &Call::Search {
+            paths: &paths,
+            contents: true,
+        },
+    );
+    eprintln!(
+        "search_files .\t{:?}\t{} secrets",
+        decision.action,
+        decision.secrets.len()
+    );
+}
+
+/// The project's files not all listed in time: a read the engine cannot
+/// resolve asks and holds the model's condition (`secret_unknown`).
+#[test]
+fn an_unfinished_index_holds_the_condition() {
+    let toy = Toy::new();
+    with_secrets(&toy);
+    super::secret_index::TEST_DEADLINE
+        .with(|deadline| deadline.set(Some(std::time::Duration::ZERO)));
+    let decision = toy.run("cat $(echo x)");
+    super::secret_index::TEST_DEADLINE.with(|deadline| deadline.set(None));
+    assert!(decision.secrets_unknown, "{:?}", decision.judged);
+    assert!(exposes(&decision));
+    assert!(decision
+        .judged
+        .iter()
+        .flat_map(|j| j.reasons.iter())
+        .any(|r| r.code == "secret_unknown"));
+}

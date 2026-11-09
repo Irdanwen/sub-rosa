@@ -78,6 +78,7 @@ fn ask(toy: &Toy, tool: &str, command: Option<&str>, paths: &[&Path]) -> Ask {
         env_unknown: false,
         model: Some("e2ee-glm-5-2-p@reasoning-effort=high".into()),
         target: None,
+        process_command: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn facts(tee: Tee) -> impl Fn(&str) -> ModelFacts {
         model: secrets::bare_model(model).to_string(),
         name: Some("GLM 5.2".into()),
         tee,
+        attested: true,
         tee_models: vec!["GLM 5.2 (e2ee-glm-5-2-p)".into()],
     }
 }
@@ -217,52 +219,62 @@ fn a_glob_that_reaches_a_secret_asks() {
 }
 
 #[test]
-fn code_written_in_the_call_that_names_a_secret_asks() {
+fn code_written_in_the_call_may_read_every_secret_of_the_project() {
+    let clean = Toy::new();
+    let set = RuleSet::assemble(None, Some(&clean.root));
+    let code = |toy: &Toy, sandboxed: bool, text: &str| {
+        super::decide(
+            &set,
+            &toy.context(sandboxed),
+            &Call::Code {
+                tool: "execute_code",
+                text,
+            },
+        )
+    };
+    // No secret in the project: code runs as the rules say.
+    let plain = code(&clean, true, "print(open('.e'+'nv').read())");
+    assert!(plain.secrets.is_empty());
+    assert_eq!(plain.action, Action::Allow);
+    // Secrets in the project: code can build any name, so every secret
+    // may be read, under the jail too.
     let toy = Toy::new();
     with_secrets(&toy);
     let set = RuleSet::assemble(None, Some(&toy.root));
-    let ctx = toy.context(true);
-    // Code that names no secret reads none; code that does is asked about,
-    // whatever the jail allows.
-    let plain = super::decide(
-        &set,
-        &ctx,
-        &Call::Text {
-            tool: "execute_code",
-            text: "print(1)",
-        },
+    let code = |sandboxed: bool, text: &str| {
+        super::decide(
+            &set,
+            &toy.context(sandboxed),
+            &Call::Code {
+                tool: "execute_code",
+                text,
+            },
+        )
+    };
+    for text in [
+        "print(1)",
+        "import subprocess;subprocess.run(['cat','.e'+'nv'])",
+        "import os;print(open(os.path.join('.', '.e' 'nv')).read())",
+    ] {
+        for sandboxed in [true, false] {
+            let decision = code(sandboxed, text);
+            assert_eq!(decision.action, Action::Ask, "{text}");
+            assert!(
+                decision.possible_secrets.contains(&".env".to_string()),
+                "{text}"
+            );
+            assert!(decision
+                .possible_secrets
+                .contains(&"config/.env.local".to_string()));
+        }
+    }
+    // A name in quotes is named, not only possible.
+    let named = code(
+        true,
+        "from pathlib import Path\nprint(Path('.env').read_text())",
     );
-    assert!(plain.secrets.is_empty());
-    let reading = super::decide(
-        &set,
-        &ctx,
-        &Call::Text {
-            tool: "execute_code",
-            text: "from pathlib import Path\nprint(Path('.env').read_text())",
-        },
-    );
-    assert_eq!(reading.action, Action::Ask);
-    assert_eq!(reading.secrets, vec![".env".to_string()]);
-    let unjailed = super::decide(
-        &set,
-        &toy.context(false),
-        &Call::Text {
-            tool: "execute_code",
-            text: "open(\".env\").read()",
-        },
-    );
-    assert_ne!(unjailed.action, Action::Allow);
-    assert_eq!(unjailed.secrets, vec![".env".to_string()]);
-    // A name outside quotes is not a file: `process.env` reads no file.
-    let node = super::decide(
-        &set,
-        &ctx,
-        &Call::Text {
-            tool: "execute_code",
-            text: "console.log(process.env.HOME)",
-        },
-    );
-    assert!(node.secrets.is_empty());
+    assert!(named.secrets.contains(&".env".to_string()));
+    assert!(!named.possible_secrets.contains(&".env".to_string()));
     assert_eq!(
         secrets::quoted("open(\"config/.env.local\")"),
         vec!["config/.env.local"]
@@ -353,16 +365,13 @@ fn a_projects_rule_never_allows_a_secret_and_a_persons_does() {
     set.rules
         .push(rule("*", "*", Action::Allow, Source::Person));
     assert_eq!(toy.run_with(&set, "cat .env", true).action, Action::Ask);
-    // A person's rule that names the tool answers it.
+    // A person's rule that names the tool answers it; named exactly, the
+    // file is no longer a secret for the model either.
     set.rules
         .push(rule(secrets::TOOL, ".env", Action::Allow, Source::Person));
     let allowed = toy.run_with(&set, "cat .env", true);
     assert_eq!(allowed.action, Action::Allow);
-    assert_eq!(
-        allowed.secrets,
-        vec![".env".to_string()],
-        "still a secret for the model"
-    );
+    assert!(allowed.secrets.is_empty(), "{:?}", allowed.secrets);
     assert_eq!(
         toy.run_with(&set, "cat .env.production", true).action,
         Action::Ask
@@ -435,7 +444,21 @@ fn the_content_goes_only_to_a_model_that_runs_in_a_tee() {
     )
     .unwrap();
     let set = RuleSet::assemble(Some(&file), Some(&toy.root));
-    assert_eq!(toy.run_with(&set, "cat .env", true).action, Action::Allow);
+    let allowed = toy.run_with(&set, "cat .env", true);
+    assert_eq!(allowed.action, Action::Allow);
+    // Named exactly: the person lifts the model's condition for that file.
+    assert!(allowed.secrets.is_empty(), "{:?}", allowed.secrets);
+    // A wildcard lifts the question, never the model's condition.
+    std::fs::write(
+        &file,
+        serde_json::json!({"rules": [{"tool": "secret_file", "pattern": ".env*", "action": "allow"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let set = RuleSet::assemble(Some(&file), Some(&toy.root));
+    let wide = toy.run_with(&set, "cat .env", true);
+    assert_eq!(wide.action, Action::Allow);
+    assert_eq!(wide.secrets, vec![".env".to_string()]);
     // The default answer knows no model: a secret is refused.
     let out = super::answer(&question, Some(&toy.root), true);
     assert_eq!(out["action"], "deny");
@@ -499,6 +522,25 @@ fn the_catalog_says_which_model_runs_in_a_tee() {
     let v1 = Some("https://carpe-diem.xyz/api/operator/v1");
     let glm = secrets::judge_catalog("e2ee-glm-5-2-p@reasoning-effort=high", v1, Some(&catalog));
     assert_eq!(glm.tee, Tee::Confirmed);
+    assert!(glm.attested);
+    // End-to-end encrypted by its privacy, without the capability: in a
+    // TEE, never said "with attestation".
+    let e2ee = secrets::judge_catalog("future-e2ee", v1, Some(&catalog));
+    assert_eq!(e2ee.tee, Tee::Confirmed);
+    assert!(!e2ee.attested);
+    // Carpe Diem's V1 is known by its host, not by a missing `/router`.
+    for other in [
+        "https://api.venice.ai/api/v1",
+        "https://carpe-diem.xyz.evil.example/api/operator/v1",
+        "http://carpe-diem.xyz/api/operator/v1",
+        "https://example.com/v1",
+    ] {
+        assert_eq!(
+            secrets::judge_catalog("e2ee-glm-5-2-p", Some(other), Some(&catalog)).tee,
+            Tee::OtherEndpoint,
+            "{other}"
+        );
+    }
     assert_eq!(glm.model, "e2ee-glm-5-2-p");
     assert_eq!(glm.name.as_deref(), Some("E2EE-GLM-5-2-P"));
     // Only the ones an agent can work with are offered.
@@ -536,35 +578,4 @@ fn the_catalog_says_which_model_runs_in_a_tee() {
         secrets::judge_catalog("", v1, Some(&catalog)).tee,
         Tee::Unknown
     );
-}
-
-#[test]
-fn the_app_and_its_page_read_the_same_capability() {
-    let privacy = include_str!("../../../../src/lib/model-privacy.ts");
-    assert!(
-        privacy.contains(&format!(
-            "export const TEE_ATTESTATION_CAPABILITY = \"{}\";",
-            secrets::TEE_ATTESTATION_CAPABILITY
-        )),
-        "model-privacy.ts names another capability"
-    );
-}
-
-#[test]
-fn templates_are_set_apart_only_for_the_agents_reads() {
-    use crate::path_confinement::{is_secret_file, is_secret_to_read};
-    for template in [".env.example", ".ENV.Sample", "config/.env.template"] {
-        assert!(!is_secret_to_read(Path::new(template)), "{template}");
-        // The council and the review keep them out as before.
-        assert!(is_secret_file(Path::new(template)), "{template}");
-    }
-    for secret in [
-        ".env",
-        ".Env.Local",
-        "id_ed25519.pub",
-        ".ssh/.env.example",
-        "x/secrets.yaml",
-    ] {
-        assert!(is_secret_to_read(Path::new(secret)), "{secret}");
-    }
 }

@@ -1178,3 +1178,156 @@ secret without naming it (`load_dotenv()`, a test fixture) is not seen;
 `xargs` and `find`'s predicates are not evaluated; the Settings surface for
 `secret_file` rules waits for C2.x; "files marked sensitive" by the person
 beyond the list waits for idea 6 (C8.6).
+
+## Addendum 2026-11-07: secret files, second pass (what may go out, and names that refuse nothing by mistake)
+
+An independent audit of the addendum above gave it 4/10. Its probes are
+now tests (`secrets_audit_tests`), and two causes are corrected, not their
+symptoms.
+
+**Cause (a): the model's condition followed what the engine had
+detected, not what could go out.** A read the engine could not resolve
+(`cat $(echo .env)`, `xargs cat`, a glob class, code that builds a name, a
+tree too large to walk) was asked about with no secret named, and once
+approved went to any model. Now:
+
+- **A read the engine cannot resolve is a read of every secret the
+  project holds.** "Cannot resolve" is any floor but those that say
+  nothing of what is read (`protected_path`, `hard_linked`,
+  `link_created`, the copy floors, `sed -i`'s, `windows_path`,
+  `privilege`, `source`); plus code written in the call (`execute_code`,
+  under the jail too), what `process` types into an interpreter or a
+  process no one named, programs that read files they are not given
+  (`docker compose`, `terraform`, `direnv`, `dotenv`, `sops`; `cpio -o`,
+  `pax -w`, `tar -T`, `zip -@` reading names from their input; `ruby`,
+  `perl`, `php`, `deno`, `bun`... running code no schema reads). Such a
+  call holds the condition only when the project holds secrets: with none,
+  nothing changes. It asks, the card names the secrets it may reach
+  (`secret_possible`), and the content goes only to a model in a TEE.
+- **The project's secrets come from an index** (`secret_index.rs`), built
+  off the decision once per project and rebuilt after 15 s (or ten times
+  its last build's time, whichever is longer), with no cap on
+  entries (no question asked at random past a count) and a 20 s deadline
+  whose miss is said (`secret_unknown`: asked, condition held). A decision
+  waits at most 0.9 s for a project's first index. Each entry knows
+  whether `rg` reads it by default (the `ignore` crate's walk: hidden and
+  ignored files skipped) and whether git tracks it (`git ls-files` under
+  the app's confined git, asked once per index, only by git's readers),
+  and its identity on disk, so a hard link to a secret is that secret
+  whatever its name (`cat hard.txt`). Recursive readers go through the
+  index instead of a capped walk: `grep -r`, `tar c`, `zip -r`,
+  `find -exec`, `diff -r` reach every file, `rg` and `ag` what they read
+  by default (all with `-u`, `--hidden`, `--no-ignore`), `git grep` what
+  git tracks. A folder out of the project is still walked, capped.
+- **The other named reads the audit found**: `$(<file)` and `` `<file` ``
+  (a redirection with no command, bash's way of reading a file); `<>`
+  (read and written); the source of `mv`, `cp`, `ln`, `install`, `rsync`,
+  `ditto`, `scp`, `git mv` (a secret renamed or linked then read under a
+  plain name is the secret: the source asks, as a read); a path a command
+  no line describes carries after a key or a prefix (`dd if=.env`,
+  `curl -d @.env`, `-F f=@id_ed25519`, `--post-file=.env`), named by that
+  path so the card and the person's rule speak of `.env`, never
+  `if=.env`; git's readers of content (`show`, `cat-file`, `diff`,
+  `log -p`, `stash show -p`, `blame`, `grep`, `archive`, `format-patch`):
+  `REV:path` is a read of that path, a pathspec too, and without a path
+  they may read every **tracked** secret (an untracked `.env` is not read
+  by `git diff`); and what `process` writes to a shell (the command of the
+  process, from the runtime's registry) is judged as a command line.
+- **What may go out also follows the conversation (D9).** A call that may
+  send a secret's content marks its session once it ran
+  (`post_tool_call`), with the model the service confirmed in a TEE for
+  it. The plugin's `llm_request` middleware (Hermes 0.19 has no hook that
+  refuses a request; a middleware may replace it) then sends that
+  session's requests to any other model with every assistant and tool
+  message from the read on replaced by a notice, the person's own messages
+  kept and the calls' pairing intact. A switch of model after an approved
+  read thus never carries the content. Tested in the plugin.
+- **The plugin fails closed for secrets (D8).** When the code service
+  does not answer (or the gate raises), a call that names a secret (by
+  the agent's table, written beside the plugin as `secret_names.json` and
+  applied the same way, held equal by a test), `execute_code`, `process`
+  and a content search are refused with a sentence that says why;
+  another command is asked as before, a file tool on a plain file goes on.
+  The catalog is read once for every decision waiting, and no lock is held
+  across the network (three decisions on a silent catalog now take 1.2 s
+  each, not 1.2, 2.4 and 3.6 s).
+
+**Cause (b): a list made to keep files out of the council refused the
+agent.** The agent now has its own names (`secret_names.rs`):
+`SECRET_FILE_PATTERNS` stays the one list of the council and the review,
+untouched, and every one of its patterns is either taken or set apart with
+its reason in a test. A file of source code or a document (`.rs`, `.ts`,
+`.kt`, `.py`, `.md`...) is never a secret by its name; a prefix stops at a
+word boundary (`credentials.json`, never `CredentialStore.kt`; `secrets`
+only before a `.`: `secrets.yaml`, never `secret-request-response.json`, a
+fixture of this repository); templates end in `.example`, `.sample`,
+`.template` or `.dist` (`.env.local.example` included); a public key
+(`.pub`) is not one. Added (D10): `.envrc`, `.dev.vars`, `*.tfstate`,
+`*.tfstate.backup`, `~/.config/gh/hosts.yml`, gcloud's credential
+databases; `~/.netrc`, `~/.pgpass`, `~/.docker/config.json`,
+`~/.kube/config` and `~/.aws/credentials` are covered and tested. The
+person's allow lifts the model's condition only for a file it names
+**exactly** (no wildcard): `allow secret_file ".env.test"` lets that file
+go to any model; `allow secret_file ".env*"` lifts the question only.
+
+**D11.** Carpe Diem's V1 endpoint is recognized by its host (the app's
+default, over https) and its `/v1`; any other base (a Venice key, a base
+pasted by hand, a lookalike host) is `OtherEndpoint`, never confirmed.
+"With attestation" is said only when the catalog lists the capability; a
+model listed only as end-to-end encrypted is said so. `modelRunsInTee` and
+its constant are removed from `model-privacy.ts`, which is back as it
+was: the definition lives in Rust alone.
+
+**Measured.**
+
+- The audit's 191 commands, replayed under and out of the jail: each one
+  that reads a secret asks and holds the model's condition, but for three
+  set apart with their reason (`cp -r` and `rsync -a` into a local
+  folder keep each file's name; `.env.local.example` is a template) and
+  the project's programs below.
+- The gate of 300 + 157, unchanged: 0 false allow, 5 needless asks under
+  the jail (2.6 %), decision p95 1.5 ms. In a fresh repository holding an
+  untracked `.env`, its templates and keys: 0 false allow; 6 needless asks
+  under the jail in all (3.1 %); 5 benign lines name a secret, of which
+  only `rg -l foo | head` (which reads the non-hidden keys) asked because
+  of it; `git grep` and `git diff` no longer do.
+- This worktree, 44,275 entries, names only: the council's list matched 5
+  files (`.env.example`, `june-api/.env.example`, `secrets.rs`,
+  `secrets.ts`, `CredentialStore.kt`), all wrongly for the agent; the
+  agent's list matches none (measured on 2026-11-07). `cat` and
+  `read_file` of `secrets.rs`, `rg
+  TODO` at the root and in `src-tauri/src/code`, `git grep`, `git diff`,
+  `search_files .`: all allowed, where the first pass refused them. The
+  index is built in 0.6 s (debug build). The main checkout, with every
+  worktree under it (1,054,569 entries): 126 files under the council's
+  list, 22 under the agent's (signing keys, keystores, a `.p12`), the
+  index built in 14 s (debug build), complete; `rg TODO` and `git grep`
+  allowed (those keys are hidden or ignored, and untracked), a read the
+  engine cannot resolve and a content search of the root ask with the 22
+  named.
+- Sixteen new guards, each weakened on a copy, each caught on the first
+  run (see the mutation log of the lot).
+
+**What stays open, honestly.**
+
+- **A project's program** (a script, `make`, a test run) reads what its
+  code reads, which no rule follows: it runs as the rules say (under the
+  jail, without asking), and its output may carry a secret it loads
+  (`dotenv`). Treating it as a read of every secret would refuse every
+  build outside the jail under most models.
+- **The person's home** is not in the index: a read the engine cannot
+  resolve is counted against the project's secrets only, so
+  `cat $(echo ~/.ssh/id_rsa)` in a project with no secret goes as the
+  rules say. A home path written out is named and held as before.
+- **History**: `git log -p` is held against the secrets git tracks now; a
+  secret committed and later removed from the index is not counted.
+- **The index lags** by up to 15 s: a secret created meanwhile is missed
+  by a read the engine cannot resolve (a named read never is).
+- **Withholding covers the runtime's requests only.** Other readers of a
+  conversation (memory extraction, titles) are not covered, and a model
+  the service never confirmed for this session is withheld from even when
+  the catalog would confirm it.
+- **The plugin's own check** when the service does not answer is by
+  name: a computed read in a command is then asked, not refused.
+- Recognized by name, by resolved path and by identity on disk; a secret
+  copied by an earlier command under a plain name is not.

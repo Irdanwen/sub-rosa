@@ -38,6 +38,9 @@ type RuleCard = {
   project_rules?: unknown;
   set_aside?: unknown;
   secrets?: unknown;
+  possible_secrets?: unknown;
+  possible_count?: unknown;
+  secrets_unknown?: unknown;
   model?: unknown;
 };
 
@@ -90,6 +93,15 @@ export function ruleReasonText(reason: Reason, command: string): string {
             path: detail,
           })
         : t("{path} may hold secrets, such as passwords, keys or tokens.", { path: detail });
+    case "secret_possible":
+      return t(
+        "It may read files Sub Rosa cannot name, and this project holds files that may hold secrets: {files}.",
+        { files: detail },
+      );
+    case "secret_unknown":
+      return t(
+        "Sub Rosa has not finished listing this project's files that may hold secrets, so it may read one.",
+      );
     case "secret_tree_unknown":
       return t(
         "{path} holds more files than Sub Rosa reads, so it cannot tell whether one holds secrets.",
@@ -294,23 +306,35 @@ export function ruleApprovalDescription(description: unknown): string | null {
       sentences.push(ruleReasonText(reason, text(sub.text)));
     }
   }
-  const secrets = Array.isArray(card.secrets)
-    ? card.secrets.filter((file): file is string => typeof file === "string")
-    : [];
-  if (secrets.length > 0) {
-    const model = (card.model ?? {}) as { id?: unknown; name?: unknown; tee?: unknown };
+  const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((file): file is string => typeof file === "string") : [];
+  const secrets = [...strings(card.secrets), ...strings(card.possible_secrets)];
+  const exposes = secrets.length > 0 || card.secrets_unknown === true;
+  if (exposes) {
+    const model = (card.model ?? {}) as {
+      id?: unknown;
+      name?: unknown;
+      tee?: unknown;
+      attested?: unknown;
+    };
     const name = text(model.name) || text(model.id);
-    const files = secrets.slice(0, 3).join(", ");
+    const files =
+      secrets.length > 0 ? secrets.slice(0, 3).join(", ") : t("the project's secret files");
     sentences.push(
       model.tee === true && name
-        ? t(
-            "If you allow it, the content of {files} goes to {model}, which Carpe Diem lists as running in a TEE with attestation.",
-            { files, model: name },
-          )
+        ? model.attested === true
+          ? t(
+              "If you allow it, the content of {files} goes to {model}, which Carpe Diem lists as running in a TEE with attestation.",
+              { files, model: name },
+            )
+          : t(
+              "If you allow it, the content of {files} goes to {model}, which Carpe Diem lists as end-to-end encrypted.",
+              { files, model: name },
+            )
         : t("If you allow it, the content of {files} goes to the model of this run.", { files }),
     );
   }
-  if (secrets.length > 0) {
+  if (exposes) {
     sentences.push(
       t("Sub Rosa asks again each time the agent reads a file that may hold secrets."),
     );

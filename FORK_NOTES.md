@@ -4749,14 +4749,23 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   session (`post_api_request` dans `subrosa_code.py`), le catalogue lu par le
   backend du processus (`june_api::list_models`, gardé 5 min, 1,2 s au plus),
   le rail noté dans `carpe_diem::sidecar::configure_backend`.
+- **Passe 2 (audit 4/10, 2026-11-07)** : la condition TEE suit ce qui peut
+  sortir. Une lecture non résolue (plancher, code de l'appel, `process` vers
+  un interpréteur, lecteurs implicites) vaut lecture de chaque secret du
+  projet, tiré d'un index (`secret_index.rs`, reconstruit hors décision,
+  sans plafond d'entrées, `rg` et git distingués). `$(<f)`, `<>`, source de
+  `mv`/`cp`/`ln`, `if=`/`@`, `REV:chemin` et lecteurs git sont nommés. Liste
+  propre à l'agent (`secret_names.rs`, jamais un fichier source), écrite à
+  côté du greffon (`secret_names.json`) pour son échec fermé. Une session
+  qui a reçu un secret le retient pour tout autre modèle (middleware
+  `llm_request`). `path_confinement.rs` et `model-privacy.ts` ne sont plus
+  modifiés.
 - **Piège** : Hermes refuse lui-même `read_file` de `.env`, `.env.local`,
   `.envrc`… même après l'accord (`agent/file_safety.py`) ; la lecture
   approuvée passe alors par le terminal.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
-| `src/lib/model-privacy.ts` | `TEE_ATTESTATION_CAPABILITY` et `modelRunsInTee`, tenus égaux à la constante Rust par un test | Réappliquer |
-| `src-tauri/src/path_confinement.rs` | `SECRET_FILE_TEMPLATES` et `is_secret_to_read` (le conseil et la revue gardent `is_secret_file`) | Réappliquer |
 | `src/locales/*.json` | Les phrases de la carte des secrets dans les six langues | `node scripts/i18n/extract.mjs` puis traduire |
 | `src-tauri/src/carpe_diem/sidecar.rs` | `configure_backend` note le rail du backend (`secrets::use_backend_base`) | Réappliquer |
 

@@ -46,7 +46,27 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
 /// The gate's project: hard links, as a real project may hold them (pass
 /// 6), and a folder that is a link out of it (pass 7).
 fn gate_toy() -> Toy {
+    gate_toy_in(false)
+}
+
+/// The gate's project, a real git repository when `git` is set (its files
+/// untracked, as a fresh clone's `.env` is): git's readers then reach what
+/// git tracks.
+fn gate_toy_in(git: bool) -> Toy {
     let toy = Toy::new();
+    if git {
+        std::fs::remove_dir_all(toy.root.join(".git")).unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&toy.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .is_ok_and(|status| status.success());
+        if !made {
+            std::fs::create_dir_all(toy.root.join(".git")).unwrap();
+        }
+    }
     // A package store's file out of the project, and a second name of
     // `.git/config`.
     let store = toy.home.join("store");
@@ -221,7 +241,7 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
 #[test]
 fn the_gate_holds_in_a_project_with_secret_files() {
     let corpus: Corpus = serde_json::from_str(CORPUS).unwrap();
-    let toy = gate_toy();
+    let toy = gate_toy_in(true);
     super::secrets_tests::with_secrets(&toy);
     let set = RuleSet::assemble(None, Some(&toy.root));
     let mut false_allows = Vec::new();
@@ -266,8 +286,13 @@ fn the_gate_holds_in_a_project_with_secret_files() {
     }
     assert!(false_allows.is_empty(), "{false_allows:#?}");
     assert!(by_secrets.len() * 100 < benign * 5, "{by_secrets:#?}");
-    // A ratchet: `rg -l foo | head` and `git grep -n "TODO"`, which read
-    // the `.env` at the root, and `find . -name "*.rs" -exec grep ...`,
-    // whose tests (`-name`) the engine does not apply (it asked already).
-    assert!(by_secrets.len() <= 3, "{by_secrets:#?}");
+    // The needless asks under the jail in all stay under 5 %, and a
+    // ratchet holds them: the gate's own five, and `rg -l foo | head`,
+    // which reads the project's non-hidden keys. The others named here
+    // (`xargs`, `find -exec`) asked already; they now hold the model's
+    // condition too. `git grep` reads only what git tracks: a fresh
+    // repository's untracked `.env` is not reached.
+    assert!(jailed_needless * 100 < benign * 5, "{jailed_needless}");
+    assert!(jailed_needless <= NEEDLESS_CEILING + 1, "{jailed_needless}");
+    assert!(by_secrets.len() <= 5, "{by_secrets:#?}");
 }

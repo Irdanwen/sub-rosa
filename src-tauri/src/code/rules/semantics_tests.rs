@@ -350,6 +350,7 @@ fn ask(session_id: &str, command: &str, cwd: &Path) -> Ask {
         env_unknown: false,
         model: None,
         target: None,
+        process_command: None,
     }
 }
 

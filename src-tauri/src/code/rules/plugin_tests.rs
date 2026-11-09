@@ -215,7 +215,9 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
         .as_str()
         .unwrap()
         .contains("\"unverified\""));
-    assert_eq!(answers[1]["action"], "approve");
+    // Code can read any secret: refused, never asked without the model's
+    // condition (lot C3.5).
+    assert_eq!(answers[1]["action"], "block");
     // A file tool goes on: the jail and the veto remain.
     assert_eq!(answers[2], Value::Null);
     // The gate itself raising asks too.
@@ -281,12 +283,15 @@ fn without_coordinates_a_call_that_runs_something_is_asked() {
         ],
         None,
     );
-    for answer in &answers[..3] {
-        assert_eq!(answer["action"], "approve", "{answers:?}");
-        assert!(answer["message"]
-            .as_str()
-            .unwrap()
-            .contains("\"unverified\""));
+    assert_eq!(answers[0]["action"], "approve", "{answers:?}");
+    assert!(answers[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("\"unverified\""));
+    // Code and what is typed into a process can read any secret: refused
+    // (lot C3.5).
+    for answer in &answers[1..3] {
+        assert_eq!(answer["action"], "block", "{answers:?}");
     }
     assert_eq!(answers[3], Value::Null);
 }
@@ -493,4 +498,154 @@ fn a_secret_read_is_refused_for_a_model_not_confirmed_in_a_tee() {
     assert!(!message.contains("@reasoning"), "{message}");
     assert_eq!(answers[1], Value::Null, "{answers:?}");
     assert_eq!(answers[2]["action"], "block", "{answers:?}");
+}
+
+impl Toy {
+    /// Runs `body` with the plugin loaded as `plugin` (no service asked),
+    /// and reads the JSON lines it prints.
+    fn script(&self, body: &str) -> Vec<Value> {
+        self.decide(body, &[], None)
+    }
+}
+
+/// The plugin applies the app's table of secret names exactly as the app
+/// does (`secret_names::is_secret_path`), on one corpus.
+#[test]
+fn the_plugin_reads_secret_names_as_the_app_does() {
+    let Some(toy) = Toy::new("rules-plugin-names") else {
+        return;
+    };
+    let corpus = [
+        ".env",
+        ".ENV.local",
+        ".env.example",
+        ".env.local.example",
+        "config/.env.production",
+        "prod.env",
+        "src/secrets.rs",
+        "secrets.yaml",
+        "secret-request-response.json",
+        "credentials",
+        "credentials.json",
+        "gcp-credentials.json",
+        "CredentialStore.kt",
+        "id_ed25519",
+        "id_ed25519.pub",
+        "home/.ssh/config",
+        "home/.ssh/id_work.pub",
+        "home/.config/gh/hosts.yml",
+        ".npmrc",
+        ".envrc",
+        ".dev.vars",
+        "terraform.tfstate.backup",
+        "server.key",
+        "monkey.json",
+        "README.md",
+        "a/b/c",
+    ];
+    let paths = serde_json::to_string(&corpus).unwrap();
+    let out = toy.script(&format!(
+        "assert plugin._secret_names is not None\nprint(json.dumps([plugin.secret_name(p) for p in json.loads({paths:?})]))"
+    ));
+    let python: Vec<bool> = serde_json::from_value(out[0].clone()).unwrap();
+    for (path, said) in corpus.iter().zip(python) {
+        assert_eq!(
+            said,
+            super::secret_names::is_secret_path(std::path::Path::new(path)),
+            "{path}"
+        );
+    }
+}
+
+/// Lot C3.5, D9: a session that received a secret's content sends what
+/// came after the read only to a model the service confirmed in a TEE.
+#[test]
+fn a_session_that_read_a_secret_withholds_it_from_another_model() {
+    let Some(toy) = Toy::new("rules-plugin-withhold") else {
+        return;
+    };
+    let out = toy.script(
+        "request = {'model': 'e2ee-glm-5-2-p', 'messages': [\n\
+           {'role': 'system', 'content': 'rules'},\n\
+           {'role': 'user', 'content': 'show me the key'},\n\
+           {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{\"command\": \"cat .env\"}'}}]},\n\
+           {'role': 'tool', 'tool_call_id': 'c1', 'content': 'API_KEY=sk-live'},\n\
+           {'role': 'assistant', 'content': 'The key is sk-live'},\n\
+           {'role': 'user', 'content': 'thanks'}]}\n\
+         print(json.dumps(plugin._withhold_secrets(request=request, session_id=SESSION, model='claude-opus-5-5')))\n\
+         plugin._note_secret_call(SESSION, 'c1', {'exposes_secrets': True, 'tee_model': 'e2ee-glm-5-2-p'})\n\
+         plugin._secret_outcome(tool_call_id='c1', session_id=SESSION, status='ok')\n\
+         print(json.dumps(plugin._withhold_secrets(request=request, session_id=SESSION, model='e2ee-glm-5-2-p')))\n\
+         switched = dict(request, model='claude-opus-5-5@reasoning-effort=high')\n\
+         print(json.dumps(plugin._withhold_secrets(request=switched, session_id=SESSION, model='claude-opus-5-5')))\n\
+         plugin._note_secret_call(SESSION, 'c2', {'exposes_secrets': True})\n\
+         plugin._secret_outcome(tool_call_id='c2', session_id='other', status='blocked', error_type='plugin_block')\n\
+         print(json.dumps(plugin._withhold_secrets(request=switched, session_id='other', model='claude-opus-5-5')))",
+    );
+    // Before any secret was read: nothing withheld.
+    assert_eq!(out[0], Value::Null);
+    // The model confirmed in a TEE for the read: the request goes as is.
+    assert_eq!(out[1], Value::Null);
+    // Another model: everything from the read on is withheld, the person's
+    // messages kept.
+    let messages = out[2]["request"]["messages"].as_array().unwrap();
+    assert_eq!(messages[1]["content"], "show me the key");
+    assert_eq!(messages[5]["content"], "thanks");
+    for message in &messages[2..5] {
+        let text = message.to_string();
+        assert!(
+            !text.contains("sk-live") && !text.contains("cat .env"),
+            "{text}"
+        );
+        assert!(text.contains("Withheld by Sub Rosa"), "{text}");
+    }
+    assert_eq!(
+        messages[2]["tool_calls"][0]["id"], "c1",
+        "the call's pairing stays"
+    );
+    // A call the person refused leaves its session as it was.
+    assert_eq!(out[3], Value::Null);
+}
+
+/// Lot C3.5, D8: a call the service could not judge is refused when it
+/// may read a secret, whatever the tool; asked or let through otherwise.
+#[test]
+fn an_unanswered_call_that_may_read_a_secret_is_refused() {
+    let Some(toy) = Toy::new("rules-plugin-unanswered") else {
+        return;
+    };
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
+    drop(dead);
+    let key = toy.folder.join("server.key").to_string_lossy().into_owned();
+    let plain = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    let answers = toy.decide(
+        "",
+        &[
+            ("read_file", serde_json::json!({ "path": key })),
+            ("read_file", serde_json::json!({ "path": plain })),
+            (
+                "search_files",
+                serde_json::json!({ "path": ".", "pattern": "KEY" }),
+            ),
+            (
+                "search_files",
+                serde_json::json!({ "path": ".", "pattern": "*.rs", "target": "files" }),
+            ),
+            terminal("cat .env"),
+            terminal("dd if=.npmrc"),
+            terminal("ls src"),
+            (
+                "patch",
+                serde_json::json!({ "path": key, "old_string": "a", "new_string": "b" }),
+            ),
+        ],
+        Some(&url),
+    );
+    for at in [0, 2, 4, 5, 7] {
+        assert_eq!(answers[at]["action"], "block", "{at}: {answers:?}");
+    }
+    assert_eq!(answers[1], Value::Null);
+    assert_eq!(answers[3], Value::Null);
+    assert_eq!(answers[6]["action"], "approve");
 }

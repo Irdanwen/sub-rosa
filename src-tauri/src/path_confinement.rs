@@ -74,12 +74,6 @@ pub const SECRET_FILE_PATTERNS: &[&str] = &[
     ".htpasswd",
 ];
 
-/// The templates of an environment file, which hold its names and never its
-/// values: what a code run may read without asking (lot C3.5, ADR-0126
-/// addendum of 2026-11-06). Only the agent's reads set them apart; the
-/// council and the review still keep them out, which costs nothing.
-pub const SECRET_FILE_TEMPLATES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
-
 /// Not secrets, but never opened on the person's behalf either: a lock the
 /// runtime holds (`*.lock`). Only the Files panel's question
 /// (`is_sensitive_component`) adds it.
@@ -110,23 +104,6 @@ pub fn is_secret_file(relative: &Path) -> bool {
         .iter()
         .any(|name| SENSITIVE_DIRECTORIES.contains(&name.as_str()));
     in_store || names.last().is_some_and(|name| is_secret_name(name))
-}
-
-/// Whether a code run's agent reading `relative` is reading a secret
-/// (lot C3.5): [`is_secret_file`], but for the templates of an environment
-/// file (`SECRET_FILE_TEMPLATES`), compared without case.
-pub fn is_secret_to_read(relative: &Path) -> bool {
-    let template = relative
-        .file_name()
-        .map(|name| name.to_string_lossy().to_lowercase())
-        .is_some_and(|name| SECRET_FILE_TEMPLATES.contains(&name.as_str()));
-    let in_store = relative.components().any(|component| match component {
-        Component::Normal(name) => {
-            SENSITIVE_DIRECTORIES.contains(&name.to_string_lossy().to_lowercase().as_str())
-        }
-        _ => false,
-    });
-    is_secret_file(relative) && (in_store || !template)
 }
 
 /// Whether one lowercased file name is in `SECRET_FILE_PATTERNS`.

@@ -1,0 +1,305 @@
+//! The names of the files the agent of a code run reads only with the
+//! person, and only for a model that runs in a TEE (lot C3.5, ADR-0126
+//! addenda of 2026-11-07).
+//!
+//! **Not the council's list.** `path_confinement::SECRET_FILE_PATTERNS`
+//! keeps files out of what the council and the review send: there a false
+//! positive costs nothing, so it is broad (`secrets.*`, `credentials*`).
+//! Here a match refuses a read for most models, so the names are precise:
+//!
+//! - a file of source code (`secrets.rs`, `credentials_test.go`,
+//!   `CredentialStore.kt`) is never a secret by its name;
+//! - a prefix stops at a word boundary: `credentials.json` and
+//!   `credentials` are, `CredentialStore.kt` and `credentialsprovider` are
+//!   not;
+//! - an environment file's template (`.env.example`, `.env.local.example`,
+//!   `.env.sample`, `.env.template`, `.env.dist`) and a public key
+//!   (`id_ed25519.pub`) are not.
+//!
+//! Every pattern of the council's list is either here or set apart with
+//! its reason (`tests::every_pattern_of_the_one_list_is_accounted_for`).
+//! The same table is written beside the runtime's plugin
+//! (`secret_names.json`), which applies it the same way when the code
+//! service cannot answer (`secret_name` in `subrosa_code.py`), held equal
+//! by a test that runs both on one corpus.
+
+use std::path::{Component, Path};
+
+/// Whole names, compared without case.
+pub const EXACT: &[&str] = &[
+    ".env",
+    ".envrc",
+    ".dev.vars",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    ".pgpass",
+    ".git-credentials",
+    ".credentials",
+    ".htpasswd",
+    "auth.lock",
+    "keychain-db",
+];
+
+/// Names that start a file name, then end or meet one of the boundaries
+/// given with them: `.env.local`, `.env-prod`, `credentials.json`,
+/// `id_rsa_work`, `secrets.yaml` (but not `secret-request-response.json`,
+/// a test fixture of this repository: `secrets` takes only a `.`).
+pub const PREFIXES: &[(&str, &str)] = &[
+    (".env", ".-_"),
+    ("credentials", ".-_"),
+    ("secrets", "."),
+    ("id_rsa", ".-_"),
+    ("id_dsa", ".-_"),
+    ("id_ecdsa", ".-_"),
+    ("id_ed25519", ".-_"),
+    ("service-account", ".-_"),
+    ("service_account", ".-_"),
+];
+
+/// Ends of a file name. One that starts with `.` is an extension; any
+/// other must follow a boundary or start the name (`gcp-credentials.json`).
+pub const SUFFIXES: &[&str] = &[
+    ".env",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    ".ppk",
+    ".tfvars",
+    ".tfstate",
+    ".tfstate.backup",
+    "credentials.json",
+    "service-account.json",
+];
+
+/// Folders whose every file holds credentials (a public key aside), at
+/// any depth, compared without case.
+pub const FOLDERS: &[&str] = &[".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker"];
+
+/// A folder and a file in it, at any depth: `~/.config/gh/hosts.yml`.
+pub const FILES_IN: &[(&str, &str)] = &[
+    (".config/gh", "hosts.yml"),
+    (".config/gcloud", "credentials.db"),
+    (".config/gcloud", "access_tokens.db"),
+];
+
+/// The ends of a template: names and no values.
+pub const TEMPLATE_ENDS: &[&str] = &[".example", ".sample", ".template", ".dist"];
+
+/// Extensions of source code and documents: never a secret by name.
+pub const SOURCE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "kt", "kts", "java", "scala",
+    "groovy", "py", "pyi", "go", "rb", "swift", "m", "mm", "c", "h", "cc", "cpp", "hpp", "cs",
+    "fs", "php", "dart", "lua", "ex", "exs", "erl", "hs", "ml", "clj", "vue", "svelte", "astro",
+    "html", "css", "scss", "md", "mdx", "rst", "adoc", "txt", "sql", "graphql", "proto", "snap",
+];
+
+/// What makes a word end inside a file name.
+const BOUNDARY: &[char] = &['.', '-', '_'];
+
+fn ends_at_boundary(name: &str, prefix: &str, boundary: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|rest| {
+        rest.is_empty() || rest.chars().next().is_some_and(|c| boundary.contains(c))
+    })
+}
+
+fn ends_with_suffix(name: &str, suffix: &str) -> bool {
+    if suffix.starts_with('.') {
+        return name.ends_with(suffix) && name.len() > suffix.len();
+    }
+    name.strip_suffix(suffix)
+        .is_some_and(|head| head.is_empty() || head.ends_with(BOUNDARY))
+}
+
+/// Whether a file name (any case) is a secret's, its folders aside.
+#[must_use]
+pub fn is_secret_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    if name.ends_with(".pub") {
+        return false;
+    }
+    if let Some((_, extension)) = name.rsplit_once('.') {
+        if SOURCE_EXTENSIONS.contains(&extension) {
+            return false;
+        }
+    }
+    if TEMPLATE_ENDS.iter().any(|end| name.ends_with(end)) {
+        return false;
+    }
+    EXACT.contains(&name.as_str())
+        || PREFIXES
+            .iter()
+            .any(|(prefix, boundary)| ends_at_boundary(&name, prefix, boundary))
+        || SUFFIXES
+            .iter()
+            .any(|suffix| ends_with_suffix(&name, suffix))
+}
+
+/// Whether `path` (relative to a project, or absolute) is a secret file:
+/// its name, a credential folder on its way, or a known file in a known
+/// folder.
+#[must_use]
+pub fn is_secret_path(path: &Path) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let Some(last) = names.last() else {
+        return false;
+    };
+    if names[..names.len() - 1]
+        .iter()
+        .any(|folder| FOLDERS.contains(&folder.as_str()))
+    {
+        return !last.ends_with(".pub");
+    }
+    let joined = names.join("/");
+    if FILES_IN
+        .iter()
+        .any(|(folder, file)| joined.ends_with(&format!("{folder}/{file}")))
+    {
+        return true;
+    }
+    is_secret_name(last)
+}
+
+/// The table as the runtime's plugin reads it (`secret_names.json`).
+#[must_use]
+pub fn table_json() -> String {
+    serde_json::json!({
+        "exact": EXACT,
+        "prefixes": PREFIXES.iter().map(|(prefix, boundary)| [prefix, boundary]).collect::<Vec<_>>(),
+        "suffixes": SUFFIXES,
+        "folders": FOLDERS,
+        "files_in": FILES_IN.iter().map(|(folder, file)| [folder, file]).collect::<Vec<_>>(),
+        "template_ends": TEMPLATE_ENDS,
+        "source_extensions": SOURCE_EXTENSIONS,
+        "boundary": BOUNDARY.iter().collect::<String>(),
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One example per pattern of the council's list, and whether the
+    /// agent's list takes it; a pattern left out says why.
+    const ONE_LIST: &[(&str, &str, bool)] = &[
+        (".env", ".env", true),
+        (".env.*", ".env.production", true),
+        (".env-*", ".env-prod", true),
+        ("*.env", "prod.env", true),
+        ("*.pem", "server.pem", true),
+        ("*.key", "server.key", true),
+        ("*.p12", "x.p12", true),
+        ("*.pfx", "x.pfx", true),
+        ("*.jks", "x.jks", true),
+        ("*.keystore", "release.keystore", true),
+        ("*.ppk", "x.ppk", true),
+        ("id_rsa*", "id_rsa", true),
+        ("id_dsa*", "id_dsa", true),
+        ("id_ecdsa*", "id_ecdsa_work", true),
+        ("id_ed25519*", "id_ed25519", true),
+        (".npmrc", ".npmrc", true),
+        (".pypirc", ".pypirc", true),
+        (".netrc", ".netrc", true),
+        (".pgpass", ".pgpass", true),
+        (".git-credentials", ".git-credentials", true),
+        (".credentials", ".credentials", true),
+        ("credentials*", "credentials.yml", true),
+        // `credentials*` without a boundary takes code: set apart.
+        ("credentials*", "CredentialStore.kt", false),
+        ("*credentials.json", "gcp-credentials.json", true),
+        ("*service-account.json", "my-service-account.json", true),
+        ("secrets", "secrets", true),
+        ("secrets.*", "secrets.yaml", true),
+        // `secrets.*` takes code: set apart.
+        ("secrets.*", "secrets.rs", false),
+        ("auth.lock", "auth.lock", true),
+        ("keychain-db", "keychain-db", true),
+        ("*.tfvars", "prod.tfvars", true),
+        (".htpasswd", ".htpasswd", true),
+    ];
+
+    #[test]
+    fn every_pattern_of_the_one_list_is_accounted_for() {
+        for pattern in crate::path_confinement::SECRET_FILE_PATTERNS {
+            assert!(
+                ONE_LIST.iter().any(|(p, _, _)| p == pattern),
+                "{pattern} is neither taken nor set apart"
+            );
+        }
+        for (pattern, example, taken) in ONE_LIST {
+            assert_eq!(is_secret_name(example), *taken, "{pattern}: {example}");
+        }
+    }
+
+    #[test]
+    fn names_are_precise() {
+        for secret in [
+            ".env",
+            ".ENV",
+            ".env.local",
+            ".Env.Production",
+            ".env_test",
+            ".envrc",
+            ".dev.vars",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            "credentials",
+            "credentials.json",
+            "secrets.toml",
+            "secrets.enc.yaml",
+            "id_ed25519",
+            "prod.env",
+        ] {
+            assert!(is_secret_name(secret), "{secret}");
+        }
+        for plain in [
+            "secrets.rs",
+            "secrets.ts",
+            "secrets.py",
+            "secrets.go",
+            "secrets_tests.rs",
+            "CredentialStore.kt",
+            "CredentialsProvider.java",
+            "credentialstore.kt",
+            "credentialsprovider",
+            "secretary.txt",
+            "secret.yaml",
+            "secret-request-response.json",
+            "secrets-manager.json",
+            "environment.ts",
+            ".env.example",
+            ".env.local.example",
+            ".env.sample",
+            ".env.template",
+            ".env.dist",
+            "id_ed25519.pub",
+            "monkey.json",
+            "keyboard.json",
+            "process.env.ts",
+        ] {
+            assert!(!is_secret_name(plain), "{plain}");
+        }
+        for path in [
+            ".ssh/config",
+            "home/.SSH/id_work",
+            ".aws/credentials",
+            ".kube/config",
+            ".docker/config.json",
+            "home/.config/gh/hosts.yml",
+        ] {
+            assert!(is_secret_path(Path::new(path)), "{path}");
+        }
+        assert!(!is_secret_path(Path::new(".ssh/id_ed25519.pub")));
+        assert!(!is_secret_path(Path::new("src/code/rules/secrets.rs")));
+    }
+}

@@ -26,7 +26,7 @@ const PLUGIN_MANIFEST: &str = "name: subrosa_code\n\
 version: \"1\"\n\
 description: \"Sub Rosa: every tool call that may change the working folder is a step of the code timeline.\"\n\
 author: Sub Rosa\n\
-middleware:\n  - tool_execution\n  - tool_request\n\
+middleware:\n  - tool_execution\n  - tool_request\n  - llm_request\n\
 hooks:\n  - post_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - pre_api_request\n  - post_api_request\n";
 
 /// What the rendered `config.yaml` adds for code runs, after the plugins
@@ -36,10 +36,16 @@ pub const CONFIG_BLOCK: &str = "checkpoints:\n  enabled: false\n";
 
 /// The plugin's files, by name. The app writes them at every runtime start
 /// through `hermes_bridge::guard`, which owns the plugin folders (ADR-0140).
-pub fn files() -> [(&'static str, &'static str); 3] {
+/// The agent's table of secret names, as the plugin reads it when the code
+/// service cannot answer (lot C3.5).
+static SECRET_NAMES: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(crate::code::rules::secret_names::table_json);
+
+pub fn files() -> [(&'static str, &'static str); 4] {
     [
         ("plugin.yaml", PLUGIN_MANIFEST),
         ("guards.py", GUARDS_SOURCE),
+        ("secret_names.json", SECRET_NAMES.as_str()),
         ("__init__.py", PLUGIN_SOURCE),
     ]
 }

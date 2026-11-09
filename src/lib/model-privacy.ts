@@ -114,25 +114,6 @@ export function modelPrivacyBadge(
   return undefined;
 }
 
-/** The catalog's capability for a model served in a TEE with attestation
- * (Carpe Diem's `capabilities.supportsTeeAttestation`). The code rules read
- * the same name in Rust (`code::rules::secrets::TEE_ATTESTATION_CAPABILITY`),
- * held equal by a test. */
-export const TEE_ATTESTATION_CAPABILITY = "supportsTeeAttestation";
-
-/** Whether a model runs in a TEE: the catalog lists it with TEE attestation,
- * or as end-to-end encrypted. Only such a model may read a secret file of a
- * code run (lot C3.5, ADR-0126). On 2026-11-06 every one of them is an
- * `e2ee-` build of an open-weights model whose published privacy is
- * `private`: the attestation, not the privacy field, says it. */
-export function modelRunsInTee(model: ModelPrivacySignals): boolean {
-  const wanted = TEE_ATTESTATION_CAPABILITY.toLowerCase();
-  return (
-    modelPrivacyFlags(model).e2ee ||
-    (model.capabilities ?? []).some((capability) => capability.toLowerCase() === wanted)
-  );
-}
-
 export function modelPrivacyFlags(model: ModelPrivacySignals): ModelPrivacyFlags {
   const privacy = (model.privacy ?? "").trim().toLowerCase();
   const traits = model.traits.map((trait) => trait.toLowerCase());

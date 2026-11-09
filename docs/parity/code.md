@@ -66,7 +66,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | File sandbox | yes | no | yes | partial | C2.5, C4.1 |
 | Network sandbox (host list) | yes | no | yes | todo | C4.1 |
 | Credential masking | yes | no | no | partial | C4.1 |
-| Secret files (`.env`, keys) | partial | yes | no | done | C3.5, ADR-0126 (addendum of 2026-11-07: reading a secret file asks, by shell, file tool, glob, recursive read or code written in the call, templates apart; no project rule can allow it, a person's `secret_file` rule can; the content goes only to a model the catalog lists with TEE attestation on the V1 endpoint, else refused with the models named; recognized by name only, Settings for the rule waits for C2.x) |
+| Secret files (`.env`, keys) | partial | yes | no | done | C3.5, ADR-0126 (addenda of 2026-11-07: reading a secret file asks, by shell, file tool, glob, recursive read, git object, move or link, or code written in the call; a read the engine cannot resolve is a read of every secret the project holds; the agent's own precise names, never a file of source code; no project rule can allow it, a person's exact rule can; the content goes only to a model the catalog lists in a TEE on Carpe Diem's V1 endpoint, else refused with the models named, and a session that received it withholds it from any other model; open: a project's program reads unnamed, the home is not indexed, Settings for the rule waits for C2.x) |
 | Trust granted to the project | yes | no | yes | todo | C3.2 |
 | Injection analysis on tool results | partial | no | no | hidden | C8.1 |
 

@@ -1,0 +1,302 @@
+//! The secret files a project holds (lot C3.5, second pass): what a read
+//! the engine cannot resolve may reach, what a recursive reader goes
+//! through, and which a hard link stands for.
+//!
+//! Built once per project, off the decision, then rebuilt when it is more
+//! than [`TTL`] old (the decision keeps using the previous one meanwhile).
+//! No cap on entries, so no question asked at random past a count; a
+//! build bounded in time ([`BUILD_DEADLINE`]) that does not finish is
+//! said to be incomplete, and a decision that needs it asks and holds the
+//! model's condition. A decision that finds no index yet waits for the
+//! first build at most [`FIRST_WAIT`].
+//!
+//! Each entry knows whether `rg` would read it by default (not hidden, not
+//! ignored by the project's ignore files) and, through git's own list of
+//! tracked files, whether git's readers can reach it.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How old an index is used before it is rebuilt: at least this, and ten
+/// times as long as its last build took (a project of a million entries is
+/// not walked again every few seconds).
+pub const TTL: Duration = Duration::from_secs(15);
+/// The longest one build may take.
+pub const BUILD_DEADLINE: Duration = Duration::from_secs(20);
+/// How long a decision waits for a project's first index.
+pub const FIRST_WAIT: Duration = Duration::from_millis(900);
+
+/// One secret file of the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// From the project's folder.
+    pub relative: String,
+    /// Read by `rg` (and `ag`) without options: not hidden, not ignored.
+    pub searched: bool,
+    /// The file's identity on disk, for its other names (hard links).
+    pub id: Option<(u64, u64)>,
+}
+
+/// The secret files of one project.
+#[derive(Clone, Debug, Default)]
+pub struct Index {
+    /// The walk finished.
+    pub complete: bool,
+    pub entries: Vec<Entry>,
+    /// The project's folder.
+    pub root: PathBuf,
+    /// The secret files git tracks, from its own list, asked the first
+    /// time a git reader needs it; `None` when git could not say (every
+    /// entry is then taken as tracked).
+    tracked: OnceLock<Option<HashSet<String>>>,
+}
+
+impl Index {
+    /// The entries under `folder` (from the project; empty: all).
+    pub fn under<'a>(&'a self, folder: &'a str) -> impl Iterator<Item = &'a Entry> + 'a {
+        self.entries.iter().filter(move |entry| {
+            folder.is_empty()
+                || entry.relative == folder
+                || entry
+                    .relative
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
+    /// Whether git can show `entry`'s content from its objects.
+    #[must_use]
+    pub fn is_tracked(&self, entry: &Entry) -> bool {
+        self.tracked
+            .get_or_init(|| tracked(&self.root))
+            .as_ref()
+            .is_none_or(|tracked| tracked.contains(&entry.relative))
+    }
+
+    /// The secret this file identity is another name of.
+    #[must_use]
+    pub fn by_id(&self, id: (u64, u64)) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.id == Some(id))
+    }
+}
+
+#[cfg(unix)]
+fn file_id(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+/// The identity of the file `path` names, when it has more than one name.
+#[cfg(unix)]
+#[must_use]
+pub fn shared_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path).ok()?;
+    (meta.is_file() && meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+#[must_use]
+pub fn shared_id(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Walks `root` for its secret files, within `deadline`. A link is never
+/// followed into a folder; a link that points at a secret file or into a
+/// credential folder is one.
+#[must_use]
+pub fn build(root: &Path, deadline: Duration) -> Index {
+    let started = Instant::now();
+    let mut entries = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut complete = true;
+    'walk: while let Some(folder) = stack.pop() {
+        let Ok(listing) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in listing.flatten() {
+            if started.elapsed() > deadline {
+                complete = false;
+                break 'walk;
+            }
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            if kind.is_dir() {
+                if entry.file_name() != ".git" {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let secret = if kind.is_symlink() {
+                super::secret_names::is_secret_path(relative)
+                    || std::fs::canonicalize(&path)
+                        .is_ok_and(|target| super::secret_names::is_secret_path(&target))
+            } else {
+                super::secret_names::is_secret_path(relative)
+            };
+            if secret {
+                entries.push(Entry {
+                    relative: relative.to_string_lossy().into_owned(),
+                    searched: false,
+                    id: std::fs::metadata(&path).ok().as_ref().and_then(file_id),
+                });
+            }
+        }
+    }
+    // What `rg` reads by default: the walk of the `ignore` crate, which is
+    // `rg`'s own (hidden files and the project's ignore files skipped).
+    if complete && !entries.is_empty() {
+        let mut searched = HashSet::new();
+        for found in ignore::WalkBuilder::new(root).build().flatten() {
+            if started.elapsed() > deadline {
+                // Not known: every entry is taken as searched.
+                searched = entries.iter().map(|e| e.relative.clone()).collect();
+                break;
+            }
+            if let Ok(relative) = found.path().strip_prefix(root) {
+                let relative = relative.to_string_lossy();
+                if entries.iter().any(|entry| entry.relative == relative) {
+                    searched.insert(relative.into_owned());
+                }
+            }
+        }
+        for entry in &mut entries {
+            entry.searched = searched.contains(&entry.relative);
+        }
+    }
+    entries.sort_by(|a, b| a.relative.cmp(&b.relative));
+    Index {
+        complete,
+        entries,
+        root: root.to_path_buf(),
+        tracked: OnceLock::new(),
+    }
+}
+
+/// The secret files git tracks in `root`, from `git ls-files` under the
+/// app's confined git; `None` when git cannot say.
+#[cfg(desktop)]
+fn tracked(root: &Path) -> Option<HashSet<String>> {
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    if !root.join(".git").exists() {
+        return Some(HashSet::new());
+    }
+    let output = crate::hermes_bridge::jailed_git::run_within(
+        root,
+        &["ls-files", "-z"],
+        Duration::from_secs(5),
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .filter(|name| super::secret_names::is_secret_path(Path::new(name)))
+            .collect(),
+    )
+}
+
+#[cfg(not(desktop))]
+fn tracked(_: &Path) -> Option<HashSet<String>> {
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A build deadline for this test thread's decisions.
+    pub static TEST_DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// The deadline of a build (a test may set its own).
+fn deadline() -> Duration {
+    #[cfg(test)]
+    {
+        if let Some(deadline) = TEST_DEADLINE.with(std::cell::Cell::get) {
+            return deadline;
+        }
+    }
+    BUILD_DEADLINE
+}
+
+#[derive(Default)]
+struct Slot {
+    index: Option<(Instant, Arc<Index>)>,
+    building: bool,
+    /// How long the last build took.
+    took: Duration,
+}
+
+static SLOTS: LazyLock<(Mutex<HashMap<PathBuf, Slot>>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(HashMap::new()), Condvar::new()));
+
+/// The project's index: the last one built, rebuilt off the decision when
+/// stale; the first one waited for at most [`FIRST_WAIT`], else an empty
+/// incomplete index.
+#[must_use]
+pub fn for_root(root: &Path) -> Arc<Index> {
+    // Tests change their toy project between decisions: built each time.
+    if cfg!(test) {
+        return Arc::new(build(root, deadline()));
+    }
+    let (slots, ready) = &*SLOTS;
+    let mut guard = slots
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = guard.entry(root.to_path_buf()).or_default();
+    let interval = TTL.max(slot.took.saturating_mul(10));
+    let fresh = slot
+        .index
+        .as_ref()
+        .is_some_and(|(at, _)| at.elapsed() <= interval);
+    if !fresh && !slot.building {
+        slot.building = true;
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let index = Arc::new(build(&root, deadline()));
+            let (slots, ready) = &*SLOTS;
+            let mut guard = slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let slot = guard.entry(root).or_default();
+            slot.took = started.elapsed();
+            slot.index = Some((Instant::now(), index));
+            slot.building = false;
+            ready.notify_all();
+        });
+    }
+    let waited = Instant::now();
+    loop {
+        let slot = guard.entry(root.to_path_buf()).or_default();
+        if let Some((_, index)) = &slot.index {
+            return index.clone();
+        }
+        let left = FIRST_WAIT.saturating_sub(waited.elapsed());
+        if left.is_zero() {
+            return Arc::new(Index::default());
+        }
+        guard = ready
+            .wait_timeout(guard, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}

@@ -49,6 +49,8 @@ pub mod schema;
 pub mod schema_roles;
 pub mod schema_table;
 pub mod schema_table_run;
+pub mod secret_index;
+pub mod secret_names;
 pub mod secrets;
 pub mod session;
 pub mod shell;
@@ -81,6 +83,9 @@ mod pass8_tests;
 mod plugin_tests;
 #[cfg(test)]
 mod property_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod secrets_audit_tests;
 #[cfg(test)]
 mod secrets_tests;
 #[cfg(test)]
@@ -464,6 +469,10 @@ pub struct Ask {
     /// `search_files`: `files` when it lists names only.
     #[serde(default)]
     pub target: Option<String>,
+    /// `process`: the command the process runs, from the runtime's
+    /// registry; what is written to a shell is a command line.
+    #[serde(default)]
+    pub process_command: Option<String>,
 }
 
 /// What `env_changed` holds when the terminal's environment is unknown.
@@ -561,10 +570,26 @@ pub fn answer_with(
             },
             ask.paths.join(" "),
         ),
-        "execute_code" | "process" => {
+        "process" => {
+            let text = ask.text.as_deref().unwrap_or_default();
+            let call = match secrets::receiver(ask.process_command.as_deref()) {
+                // Typed into a shell: a command line, judged as one.
+                secrets::Receiver::Shell => Call::Terminal { command: text },
+                secrets::Receiver::Unknown => Call::Code {
+                    tool: &ask.tool_name,
+                    text,
+                },
+                secrets::Receiver::Other => Call::Text {
+                    tool: &ask.tool_name,
+                    text,
+                },
+            };
+            (call, text.to_string())
+        }
+        "execute_code" => {
             let text = ask.text.as_deref().unwrap_or_default();
             (
-                Call::Text {
+                Call::Code {
                     tool: &ask.tool_name,
                     text,
                 },
@@ -582,15 +607,22 @@ pub fn answer_with(
     let mut decision = decide(&set, &context, &call);
     // A secret file's content goes only to a model that runs in a TEE
     // (lot C3.5), whatever the rules said: otherwise the call is refused.
-    let model = if decision.secrets.is_empty() {
-        None
-    } else {
+    // It follows what may go out: the secrets the call names, those a
+    // read it cannot resolve may reach, and a project not yet listed.
+    let exposes = !decision.secrets.is_empty() || decision.secrets_unknown;
+    let model = if exposes {
         let facts = facts(ask.model.as_deref().unwrap_or_default());
         if facts.tee != secrets::Tee::Confirmed && decision.action != Action::Deny {
             decision.action = Action::Deny;
-            decision.message = Some(secrets::refusal(&facts, &decision.secrets));
+            decision.message = Some(secrets::refusal(
+                &facts,
+                &decision.secrets,
+                decision.secrets.len() == decision.possible_secrets.len(),
+            ));
         }
         Some(facts)
+    } else {
+        None
     };
     // The reasons the card shows: what "this session" may lift for an
     // exact request, and nothing else.
@@ -631,12 +663,26 @@ pub fn answer_with(
         "card_id": card_id,
         "sandboxed": sandboxed,
     });
-    if let Some(facts) = model.filter(|_| !decision.secrets.is_empty()) {
-        card["secrets"] = serde_json::json!(decision.secrets);
+    if let Some(facts) = &model {
+        let named: Vec<&String> = decision
+            .secrets
+            .iter()
+            .filter(|secret| !decision.possible_secrets.contains(secret))
+            .take(secrets::MAX_NAMED)
+            .collect();
+        card["secrets"] = serde_json::json!(named);
+        card["possible_secrets"] = serde_json::json!(decision
+            .possible_secrets
+            .iter()
+            .take(secrets::MAX_NAMED)
+            .collect::<Vec<_>>());
+        card["possible_count"] = serde_json::json!(decision.possible_secrets.len());
+        card["secrets_unknown"] = serde_json::json!(decision.secrets_unknown);
         card["model"] = serde_json::json!({
             "id": facts.model,
             "name": facts.name,
             "tee": facts.tee == secrets::Tee::Confirmed,
+            "attested": facts.attested,
         });
     }
     if set.project_file_ignored {
@@ -653,6 +699,14 @@ pub fn answer_with(
         "action": decision.action.as_str(),
         "rule_key": decision.rule_key,
         "message": decision.message,
+        // What the plugin keeps of a call that may send a secret's content
+        // (lot C3.5): the session holds it from then on, and only the model
+        // confirmed here may read the conversation (`llm_request`).
+        "exposes_secrets": exposes,
+        "tee_model": model
+            .as_ref()
+            .filter(|facts| facts.tee == secrets::Tee::Confirmed)
+            .map(|facts| facts.model.clone()),
         "card": card,
         "elapsed_us": u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
     })
