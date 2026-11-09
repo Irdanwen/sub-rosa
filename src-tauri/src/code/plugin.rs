@@ -27,7 +27,7 @@ version: \"1\"\n\
 description: \"Sub Rosa: every tool call that may change the working folder is a step of the code timeline.\"\n\
 author: Sub Rosa\n\
 middleware:\n  - tool_execution\n  - tool_request\n  - llm_request\n\
-hooks:\n  - post_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - pre_api_request\n  - post_api_request\n";
+hooks:\n  - post_llm_call\n  - pre_tool_call\n  - post_tool_call\n  - transform_tool_result\n  - pre_api_request\n  - post_api_request\n";
 
 /// What the rendered `config.yaml` adds for code runs, after the plugins
 /// list: the runtime's own checkpoints stay off, explicitly, so the

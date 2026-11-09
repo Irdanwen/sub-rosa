@@ -21,8 +21,12 @@ use std::time::{Duration, Instant};
 
 /// How old an index is used before it is rebuilt: at least this, and ten
 /// times as long as its last build took (a project of a million entries is
-/// not walked again every few seconds).
+/// not walked again every few seconds), never more than [`MAX_STALE`]. A
+/// change the file system reports (a secret's name, an ignore file) makes
+/// it stale at once (lot C3.5, third pass).
 pub const TTL: Duration = Duration::from_secs(15);
+/// The longest an index is used, whatever its build took.
+pub const MAX_STALE: Duration = Duration::from_secs(60);
 /// The longest one build may take.
 pub const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// How long a decision waits for a project's first index.
@@ -182,7 +186,12 @@ pub fn build(root: &Path, deadline: Duration) -> Index {
     // `rg`'s own (hidden files and the project's ignore files skipped).
     if complete && !entries.is_empty() {
         let mut searched = HashSet::new();
-        for found in ignore::WalkBuilder::new(root).build().flatten() {
+        // `rg`'s own walk: its `.rgignore` too, which outranks the others.
+        for found in ignore::WalkBuilder::new(root)
+            .add_custom_ignore_filename(".rgignore")
+            .build()
+            .flatten()
+        {
             if started.elapsed() > deadline {
                 // Not known: every entry is taken as searched.
                 searched = entries.iter().map(|e| e.relative.clone()).collect();
@@ -225,7 +234,9 @@ fn tracked(root: &Path) -> Option<HashSet<String>> {
     )
     .ok()?;
     if !output.status.success() {
-        return None;
+        // Not a repository: git's readers read nothing here.
+        let said = String::from_utf8_lossy(&output.stderr).to_lowercase();
+        return said.contains("not a git repository").then(HashSet::new);
     }
     Some(
         output
@@ -266,6 +277,48 @@ struct Slot {
     building: bool,
     /// How long the last build took.
     took: Duration,
+    /// The file system reported a change that matters since the last build.
+    dirty: Arc<std::sync::atomic::AtomicBool>,
+    /// The project's watcher, kept as long as the slot.
+    #[cfg(desktop)]
+    watcher: Option<notify::RecommendedWatcher>,
+}
+
+/// Whether a changed path matters to the index: a secret's name, a name
+/// an ignore file, or git's index (what it tracks).
+#[must_use]
+pub fn change_matters(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    super::secret_names::is_secret_path(path)
+        || matches!(
+            name.as_str(),
+            ".gitignore" | ".ignore" | ".rgignore" | "exclude" | "index"
+        )
+}
+
+/// A watcher of `root` that sets `dirty` on a change that matters.
+#[cfg(desktop)]
+fn watch(
+    root: &Path,
+    dirty: Arc<std::sync::atomic::AtomicBool>,
+) -> Option<notify::RecommendedWatcher> {
+    use notify::Watcher as _;
+    let handler = move |result: notify::Result<notify::Event>| {
+        let matters = match result {
+            Ok(event) => event.paths.iter().any(|path| change_matters(path)),
+            // A watcher that lost events: what changed is not known.
+            Err(_) => true,
+        };
+        if matters {
+            dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
+    let mut watcher = notify::recommended_watcher(handler).ok()?;
+    watcher.watch(root, notify::RecursiveMode::Recursive).ok()?;
+    Some(watcher)
 }
 
 static SLOTS: LazyLock<(Mutex<HashMap<PathBuf, Slot>>, Condvar)> =
@@ -285,13 +338,20 @@ pub fn for_root(root: &Path) -> Arc<Index> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let slot = guard.entry(root.to_path_buf()).or_default();
-    let interval = TTL.max(slot.took.saturating_mul(10));
-    let fresh = slot
-        .index
-        .as_ref()
-        .is_some_and(|(at, _)| at.elapsed() <= interval);
+    #[cfg(desktop)]
+    if slot.watcher.is_none() {
+        slot.watcher = watch(root, slot.dirty.clone());
+    }
+    let interval = TTL.max(slot.took.saturating_mul(10)).min(MAX_STALE);
+    let dirty = slot.dirty.load(std::sync::atomic::Ordering::SeqCst);
+    let fresh = !dirty
+        && slot
+            .index
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() <= interval);
     if !fresh && !slot.building {
         slot.building = true;
+        slot.dirty.store(false, std::sync::atomic::Ordering::SeqCst);
         let root = root.to_path_buf();
         std::thread::spawn(move || {
             let started = Instant::now();
@@ -321,5 +381,28 @@ pub fn for_root(root: &Path) -> Arc<Index> {
             .wait_timeout(guard, left)
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lot C3.5, R7: what a file system event about the project makes stale.
+    #[test]
+    fn a_change_to_a_secret_or_an_ignore_file_matters() {
+        for path in [
+            "/p/.env",
+            "/p/config/.env.local",
+            "/p/.gitignore",
+            "/p/.rgignore",
+            "/p/.git/index",
+            "/p/.git/info/exclude",
+        ] {
+            assert!(change_matters(Path::new(path)), "{path}");
+        }
+        for path in ["/p/src/main.rs", "/p/README.md"] {
+            assert!(!change_matters(Path::new(path)), "{path}");
+        }
     }
 }

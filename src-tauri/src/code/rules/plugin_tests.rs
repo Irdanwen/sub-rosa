@@ -201,8 +201,10 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    // The jail's kernel known to hold this session's secrets (an earlier
+    // answer said so): a command is asked, as before lot C3.5's third pass.
     let answers = toy.decide(
-        "",
+        "plugin._kernel_sessions[SESSION] = True",
         &[
             terminal("ls"),
             ("execute_code", serde_json::json!({"code": "print(1)"})),
@@ -222,7 +224,7 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     assert_eq!(answers[2], Value::Null);
     // The gate itself raising asks too.
     let answers = toy.decide(
-        "def broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
+        "plugin._kernel_sessions[SESSION] = True\ndef broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
         &[terminal("ls")],
         None,
     );
@@ -271,7 +273,7 @@ fn without_coordinates_a_call_that_runs_something_is_asked() {
     };
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
     let answers = toy.decide(
-        "plugin._service.clear()",
+        "plugin._service.clear()\nplugin._kernel_sessions[SESSION] = True",
         &[
             terminal("ls"),
             ("execute_code", serde_json::json!({"code": "print(1)"})),
@@ -557,54 +559,52 @@ fn the_plugin_reads_secret_names_as_the_app_does() {
     }
 }
 
-/// Lot C3.5, D9: a session that received a secret's content sends what
-/// came after the read only to a model the service confirmed in a TEE.
+/// Lot C3.5, third pass: a call that may have sent a secret's content
+/// marks its session at the app; what it returned carries the mark; the
+/// session's model requests name it to the provider proxy, which sends them
+/// only to a model in a TEE.
 #[test]
-fn a_session_that_read_a_secret_withholds_it_from_another_model() {
-    let Some(toy) = Toy::new("rules-plugin-withhold") else {
+fn a_session_that_read_a_secret_is_named_to_the_proxy() {
+    let Some(toy) = Toy::new("rules-plugin-mark") else {
         return;
     };
     let out = toy.script(
-        "request = {'model': 'e2ee-glm-5-2-p', 'messages': [\n\
-           {'role': 'system', 'content': 'rules'},\n\
-           {'role': 'user', 'content': 'show me the key'},\n\
-           {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{\"command\": \"cat .env\"}'}}]},\n\
-           {'role': 'tool', 'tool_call_id': 'c1', 'content': 'API_KEY=sk-live'},\n\
-           {'role': 'assistant', 'content': 'The key is sk-live'},\n\
-           {'role': 'user', 'content': 'thanks'}]}\n\
-         print(json.dumps(plugin._withhold_secrets(request=request, session_id=SESSION, model='claude-opus-5-5')))\n\
-         plugin._note_secret_call(SESSION, 'c1', {'exposes_secrets': True, 'tee_model': 'e2ee-glm-5-2-p'})\n\
+        "request = {'model': 'claude-opus-5-5', 'messages': [{'role': 'user', 'content': 'hi'}]}\n\
+         print(json.dumps(plugin._secret_header(request=request, session_id=SESSION)))\n\
+         plugin._note_secret_call(SESSION, 'c1', {'exposes_secrets': True, 'project_secrets': True, 'card': {'kernel': True}})\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='x', tool_call_id='c1', session_id=SESSION)))\n\
          plugin._secret_outcome(tool_call_id='c1', session_id=SESSION, status='ok')\n\
-         print(json.dumps(plugin._withhold_secrets(request=request, session_id=SESSION, model='e2ee-glm-5-2-p')))\n\
-         switched = dict(request, model='claude-opus-5-5@reasoning-effort=high')\n\
-         print(json.dumps(plugin._withhold_secrets(request=switched, session_id=SESSION, model='claude-opus-5-5')))\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='API_KEY=x', tool_call_id='c1', session_id=SESSION)))\n\
+         plugin._marked_sessions.clear()\n\
+         print(json.dumps(plugin._secret_header(request=request, session_id=SESSION)))\n\
          plugin._note_secret_call(SESSION, 'c2', {'exposes_secrets': True})\n\
          plugin._secret_outcome(tool_call_id='c2', session_id='other', status='blocked', error_type='plugin_block')\n\
-         print(json.dumps(plugin._withhold_secrets(request=switched, session_id='other', model='claude-opus-5-5')))",
+         print(json.dumps(plugin._secret_header(request=request, session_id='other')))\n\
+         print(json.dumps(plugin.SECRET_MARK))",
     );
-    // Before any secret was read: nothing withheld.
+    // Before any read: nothing named.
     assert_eq!(out[0], Value::Null);
-    // The model confirmed in a TEE for the read: the request goes as is.
+    // A call's result before it ran is not marked; after, it ends with the
+    // mark.
     assert_eq!(out[1], Value::Null);
-    // Another model: everything from the read on is withheld, the person's
-    // messages kept.
-    let messages = out[2]["request"]["messages"].as_array().unwrap();
-    assert_eq!(messages[1]["content"], "show me the key");
-    assert_eq!(messages[5]["content"], "thanks");
-    for message in &messages[2..5] {
-        let text = message.to_string();
-        assert!(
-            !text.contains("sk-live") && !text.contains("cat .env"),
-            "{text}"
-        );
-        assert!(text.contains("Withheld by Sub Rosa"), "{text}");
-    }
+    assert!(out[2]
+        .as_str()
+        .unwrap()
+        .ends_with(super::secret_sessions::MARK));
+    // The app holds the mark (the plugin's memory cleared): the request
+    // names the session.
     assert_eq!(
-        messages[2]["tool_calls"][0]["id"], "c1",
-        "the call's pairing stays"
+        out[3]["request"]["extra_headers"]["X-Subrosa-Secret-Session"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .next(),
+        Some(toy.session.as_str())
     );
-    // A call the person refused leaves its session as it was.
-    assert_eq!(out[3], Value::Null);
+    // A call the person refused marks nothing.
+    assert_eq!(out[4], Value::Null);
+    assert_eq!(out[5], super::secret_sessions::MARK);
+    assert!(super::secret_sessions::marked(&[toy.session.as_str()]));
 }
 
 /// Lot C3.5, D8: a call the service could not judge is refused when it
@@ -647,5 +647,7 @@ fn an_unanswered_call_that_may_read_a_secret_is_refused() {
     }
     assert_eq!(answers[1], Value::Null);
     assert_eq!(answers[3], Value::Null);
-    assert_eq!(answers[6]["action"], "approve");
+    // A command of a project not known to hold no secret, with no kernel
+    // known to hold them: refused too (lot C3.5, third pass).
+    assert_eq!(answers[6]["action"], "block");
 }

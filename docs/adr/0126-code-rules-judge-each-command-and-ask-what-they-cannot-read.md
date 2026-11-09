@@ -1366,3 +1366,150 @@ and a mutation:
   name: a computed read in a command is then asked, not refused.
 - Recognized by name, by resolved path and by identity on disk; a secret
   copied by an earlier command under a plain name is not.
+
+## Addendum 2026-11-09: the kernel holds the secret files, the engine decides
+
+A second independent audit gave the second pass 6/10: 204 of 212 reads
+closed, but new one-command reads went through (`rg -g '*.key'`, `rg -nu`,
+`git add .env && git diff --cached`, `git log -U3`, a `.rgignore`), the
+retention was lost after a compaction or a restart, and memory extraction
+sent a marked conversation to a model outside a TEE. The common cause: the
+engine **predicted** what a program would read by re-implementing its
+rules (`rg`'s options and ignore files, git's list, the state before the
+line). Each prediction was a second analyser, and each pass found the next
+hole in one.
+
+**Decision: under the jail, the kernel holds the boundary.** The runtime's
+Seatbelt profile refuses `file-read-data`, `file-link`, `file-clone` and
+`file-write-unlink` on the agent's secret files, in the person's home and
+the working folder, the runtime's own folders aside (its `.env` and
+credentials stay its own). The names are the agent's table
+(`secret_names::kernel_filters`, regexes generated from the same data as
+`is_secret_path` and held equal to it by a test over a corpus; a second
+test runs them under the real kernel). What the kernel refuses, no
+program reads, whatever its options, its input or its code: `rg -nu`,
+`grep -R`, a shell typed into, `execute_code`, `make`, a test that loads
+`.env`, a link (followed, the target is what is checked), a hard link to
+be made, a clone, a rename or a removal of a secret. Measured on macOS 26:
+`cat`, `$(<.env)`, `cp`, `cp -c`, `ditto`, `ln`, `mv`, `rm`, `tar` refused;
+`rg` and `grep -r` go on past each refused file (exit 2, one line each);
+`git status` unchanged; `git add -A` fails, said by git, only when a
+secret is neither ignored nor tracked (nearly every project ignores its
+`.env`: then nothing changes). A file the person's rules name exactly
+(`allow secret_file "<path>"`) stays readable: the profile re-allows it.
+
+**What the engine still decides under the jail.** A command that names a
+secret of the working tree or the home is refused at once, with what to do
+(`secret_kernel`: "call read_file"): an approval would be useless, the
+kernel refuses it anyway. **An approved read is served by the app**: a
+`read_file` of a secret is asked (for a model in a TEE only, as before),
+and once approved the plugin's `tool_execution` middleware asks the code
+service, which reads it with the app's confined reader (a regular file,
+no link followed, 256 KiB at most), once, for that session and file within
+ten minutes; the jail never reads it, so the profile needs no hole. The
+engine keeps what the kernel cannot see: **git's objects** (`git show
+HEAD:.env.production`, `git log -p`, `git archive`, `fast-export`,
+`bundle`; a read the engine cannot resolve still reaches the secrets git
+tracks), a path out of the home and the working folder, and a hard link
+made before the run under a plain name (the engine names it by identity
+when a command names it; a program that reaches it unnamed is not seen).
+Everything else of the second pass's prediction is no longer needed under
+the jail, so it no longer refuses: **`execute_code` (even `print(1)`),
+`xargs`, `find -exec` and every benign line run for a model outside a TEE
+in a project whose `.env` is untracked** (measured: 0 refusals of 192
+benign lines under the jail, in a real repository).
+
+**Without the jail** (Windows, the unrestricted mode), the engine is the
+only layer; it keeps the second pass and gains, from the re-audit:
+
+- R1: `rg` and `ag` read what they read by default only when every option
+  is on a list known to leave their choice of files alone, clusters read
+  letter by letter; `-g`, `--iglob`, `-u`, `-.`, `--hidden` and any option
+  not listed mean every file.
+- R2/R3: a line that changes, before it reads, what git tracks (`git add`,
+  `commit`, `stash`, `apply`, `checkout`...), a file's name (`mv`, `cp`,
+  `ln`) or an ignore file (`.gitignore`, `.ignore`, `.rgignore`, git's
+  `exclude`, `git config`) has its readers judged against every secret of
+  the project, not the state the decision sees; the index reads
+  `.rgignore` as `rg` does.
+- R4: `-U<n>`, `--unified`, `-W`, `--word-diff`, `--patch-with-stat`,
+  `--cc` show patches; `fast-export` and `bundle create` read what git
+  tracks; `--stat`, `--name-only`, `--quiet` and their kin show no line.
+- R8: a project that is no git repository has nothing tracked (its git
+  readers read nothing), instead of everything.
+- R9: what `process` types into a shell is code that may read anything
+  (a write may be half a line).
+- The card says it: "Without the sandbox, Sub Rosa can only tell what a
+  command reads from its words: a program may still reach a secret file it
+  does not name."
+
+**Retention is durable, and refuses (R5).** The sessions that received a
+secret's content are kept in the app's data folder
+(`code-secret-sessions.json`, beside the person's rules, outside the jail;
+`secret_sessions.rs`): a call that may have sent one marks its session
+when it ran, a session whose lineage holds a marked one is marked on its
+first question (a compaction's rotation, a delegated child, a resumed
+session). The plugin's `llm_request` middleware names a marked session to
+the app's provider proxy (`X-Subrosa-Secret-Session`, the session and its
+lineage); the proxy refuses (403, `subrosa_secret_session`, the TEE models
+named) any request of a marked session to a model not confirmed in a TEE.
+What a secret read returned ends with a mark (`[subrosa:secret-content]`,
+`transform_tool_result`); a request carrying it is refused the same way
+whether or not it names its session, which covers a compaction (whose
+auxiliary call, read in the pinned Hermes `3ef6bbd2`, goes through the
+proxy without the middleware) and a search of past sessions (`session_search`,
+which also marks the searching session when a result comes from a marked
+one, assistant words included). The second pass's filtering of the request
+is gone: a marked conversation goes to a TEE model or nowhere.
+
+**Memory (R6).** The extraction of user memory from a marked session (or
+one whose messages carry the mark) runs only on a model confirmed in a
+TEE; otherwise it is skipped, said in the log, never an error. **Titles
+do not leak**: `suggest_agent_session_title` reads the person's message
+only; the second addendum was wrong to name them.
+
+**The index's delay (R7)** is now bounded: the file system's events
+(FSEvents, through `notify`, already a dependency) mark a project's index
+stale when a secret's name, an ignore file or git's index changes, and an
+index is never used more than 60 s, whatever its build took. Under the
+jail the delay no longer matters for the working tree (the kernel checks
+each open); it does for git's objects and without the jail.
+
+**The plugin's fallback (R10)** refuses an unanswered command of a project
+that holds secrets (or one not known yet) without the kernel; a session
+known to be under the kernel is asked as before. **"This session" (R11)**
+is never offered for a possible read or a read the kernel refuses.
+
+**Alternatives rejected.**
+
+- *Keep predicting in the engine under the jail.* Every program has its
+  own rules (options, ignore files, configuration, the state the line
+  makes); each pass found the next one. The kernel checks the open itself.
+- *A hole in the profile for an approved read.* A profile is fixed at
+  spawn; a hole for one file would last the whole run, for every program.
+  The app reads the approved file instead, once.
+- *Deny `file-read-metadata` too.* `ls`, `git status` and every tool that
+  stats a folder would break; the name of a secret is not its content.
+- *Filter a marked conversation for another model* (the second pass). A
+  compaction folds the read into a summary the filter cannot find; a
+  restart forgot the calls. Refusing at the proxy keeps nothing to find.
+
+**Measured** (debug build, this Mac). The kernel's test runs the corpus
+under `sandbox-exec`: every name the table calls a secret refused, every
+other read, the runtime's own `.env` readable, the person's exact name
+readable after a new profile. Refusals for a model outside a TEE, 192
+benign lines of the gate, a real repository with an ignored untracked
+`.env`: 0 under the jail, 4 without it (`find -exec grep`, three `xargs`).
+`execute_code print(1)`: allowed under the jail, refused without it. The
+gate: 0 false allow, 5 needless asks under the jail.
+
+**What stays open.** Without the jail, the engine's reading of the command
+is all there is, said on the card. Under it: git's objects (held by the
+engine, from git's list now), a hard link to a secret made before the run,
+a copy of a secret under a plain name made before the run, and a secret
+whose name the table does not know. A project's test that needs its `.env`
+fails under the jail unless the person names the file exactly. Approved
+reads go through `read_file` only; a shell command that needs a secret is
+refused under the jail. The retention covers the runtime's requests and
+memory extraction; the plugin's own fallback, when the service is silent,
+still judges by name.

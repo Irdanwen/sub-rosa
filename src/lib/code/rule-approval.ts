@@ -41,6 +41,7 @@ type RuleCard = {
   possible_secrets?: unknown;
   possible_count?: unknown;
   secrets_unknown?: unknown;
+  kernel?: unknown;
   model?: unknown;
 };
 
@@ -98,6 +99,10 @@ export function ruleReasonText(reason: Reason, command: string): string {
         "It may read files Sub Rosa cannot name, and this project holds files that may hold secrets: {files}.",
         { files: detail },
       );
+    case "secret_kernel":
+      return t("{path} may hold secrets, and the sandbox does not let commands read it.", {
+        path: detail,
+      });
     case "secret_unknown":
       return t(
         "Sub Rosa has not finished listing this project's files that may hold secrets, so it may read one.",
@@ -332,6 +337,13 @@ export function ruleApprovalDescription(description: unknown): string | null {
               { files, model: name },
             )
         : t("If you allow it, the content of {files} goes to the model of this run.", { files }),
+    );
+  }
+  if (exposes && card.kernel === false) {
+    sentences.push(
+      t(
+        "Without the sandbox, Sub Rosa can only tell what a command reads from its words: a program may still reach a secret file it does not name.",
+      ),
     );
   }
   if (exposes) {

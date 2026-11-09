@@ -4760,6 +4760,17 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   qui a reçu un secret le retient pour tout autre modèle (middleware
   `llm_request`). `path_confinement.rs` et `model-privacy.ts` ne sont plus
   modifiés.
+- **Passe 3 (re-audit 6/10, 2026-11-09)** : sous la prison, le NOYAU tient la
+  frontière : le profil Seatbelt (`push_agent_secrets`) refuse lecture,
+  lien, clone, renommage et suppression des secrets de l'agent dans le home
+  et le dossier de travail (dossiers du runtime exceptés, règle exacte de la
+  personne rouverte). Le moteur refuse une commande qui en nomme un
+  (`secret_kernel`) ; `read_file` approuvé (TEE) est servi par l'app
+  (`/rules/serve`, lecteur confiné). Hors prison, le moteur seul (R1 à R4,
+  R9) et la carte le dit. Rétention durable (`secret_sessions.rs`,
+  `code-secret-sessions.json`) : le proxy fournisseur refuse une session
+  marquée ou un contenu marqué hors TEE ; l'extraction de mémoire est sautée
+  hors TEE ; l'index est invalidé par FSEvents (60 s au plus).
 - **Piège** : Hermes refuse lui-même `read_file` de `.env`, `.env.local`,
   `.envrc`… même après l'accord (`agent/file_safety.py`) ; la lecture
   approuvée passe alors par le terminal.
@@ -4768,6 +4779,9 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 |---|---|---|
 | `src/locales/*.json` | Les phrases de la carte des secrets dans les six langues | `node scripts/i18n/extract.mjs` puis traduire |
 | `src-tauri/src/carpe_diem/sidecar.rs` | `configure_backend` note le rail du backend (`secrets::use_backend_base`) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | Le proxy fournisseur refuse (403 `subrosa_secret_session`) une requête d'une session marquée ou portant le marqueur, vers un modèle hors TEE | Réappliquer |
+| `src-tauri/src/hermes_bridge/sandbox_profile.rs` | `push_agent_secrets` : section du profil qui refuse les secrets de l'agent | Réappliquer |
+| `src-tauri/src/memory/extract.rs` | Extraction sautée pour une session marquée hors TEE | Réappliquer |
 
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)
 

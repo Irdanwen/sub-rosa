@@ -967,3 +967,27 @@ What was weighed and kept as this ADR has it:
 - **Secret files.** The review flags them (`sensitive`, no diff); the
   council's capture leaves out what `path_confinement::is_secret_file`
   names on top of its own, wider shapes.
+
+## Addendum 2026-11-09: the jail reads no secret file of the agent's
+
+Lot C3.5's third pass (ADR-0126, addendum of the same date) moves the
+boundary of secret files from the code rules' prediction into this
+profile. After the person's credential stores, a new section refuses
+`file-read-data`, `file-link`, `file-clone` and `file-write-unlink` on the
+agent's secret files (`.env` and its kin, keys, credentials, by the
+agent's table of names, case-blind regexes) under the person's home and
+the working folder, with three exceptions in the same section: a public
+key, source code and a template (outside a credential folder), and a file
+the person's code rules name exactly (`allow secret_file "<path>"`, read
+from the rules file beside the runtime's home at each spawn). The
+runtime's own home, its installation and the shared home are outside the
+section: the runtime's `.env` stays its own. The credential stores'
+section comes after it and still wins.
+
+`file-read-metadata` stays open: a secret's name is not its content, and
+`ls`, `git status` and every program that stats a folder keep working.
+Measured under `sandbox-exec` (`sandbox_profile_tests`): the corpus refused
+and allowed as the table says, links followed to their target, a clone, a
+hard link, a rename and a removal refused, `rg` and `grep -r` going on
+past each refused file, `git add -A` failing (said by git) only when a
+secret is neither ignored nor tracked.

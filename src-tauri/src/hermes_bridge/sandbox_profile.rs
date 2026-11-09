@@ -377,6 +377,8 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     out.push_str(";; every program that later starts: none from here.\n");
     out.push_str("(deny user-preference-write)\n\n");
 
+    push_agent_secrets(&mut out, grants);
+
     out.push_str(";; Secret-read denylist: reads are otherwise open so the assistant can\n");
     out.push_str(";; work on the user's files, but credential stores stay off-limits.\n");
     out.push_str("(deny file-read*\n");
@@ -942,6 +944,77 @@ pub(super) fn push_secret_stores(out: &mut String, home: &Path) {
             sbpl_quote(&home.join(relative).to_string_lossy())
         ));
     }
+}
+
+/// The agent's secret files (lot C3.5, ADR-0126 and ADR-0140 addenda of
+/// 2026-11-09): in the person's home and the working folder, the runtime's
+/// own folders aside, no process of the jail reads one, links one, clones
+/// one, renames or removes one. The names are the agent's table
+/// (`secret_names::kernel_filters`), held equal to the engine's by a test;
+/// a file the person's rules name exactly (`allow secret_file "<path>"`)
+/// stays readable. An approved read of a secret is served by the app, not
+/// read here. Placed before the credential stores' rules, which come later
+/// and win.
+#[cfg(target_os = "macos")]
+fn push_agent_secrets(out: &mut String, grants: &SandboxGrants<'_>) {
+    let filters = crate::code::rules::secret_names::kernel_filters();
+    let regexes = |patterns: &[String]| -> String {
+        patterns
+            .iter()
+            .map(|pattern| format!("(regex #\"{}\")", pattern.replace('"', "\\\"")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut scope = format!(
+        "(require-any (subpath {})",
+        sbpl_quote(&grants.home.to_string_lossy())
+    );
+    if let Some(dir) = grants.working_dir {
+        scope.push_str(&format!(
+            " (subpath {})",
+            sbpl_quote(&dir.to_string_lossy())
+        ));
+    }
+    scope.push(')');
+    let mut outside = vec![grants.hermes_home, grants.runtime_dir];
+    outside.extend(grants.closed_homes.iter().map(PathBuf::as_path));
+    let outside: String = outside
+        .iter()
+        .map(|dir| {
+            format!(
+                " (require-not (subpath {}))",
+                sbpl_quote(&dir.to_string_lossy())
+            )
+        })
+        .collect();
+    let operations = "file-read-data file-link file-write-unlink file-clone";
+    out.push_str(";; The agent's secret files: never read, linked, cloned, renamed or removed.\n");
+    out.push_str(&format!(
+        "(deny {operations}\n  (require-all {scope}{outside}\n    (require-any {})))\n",
+        regexes(&filters.secret)
+    ));
+    out.push_str(&format!(
+        "(allow {operations}\n  (require-all {scope}{outside}\n    (require-any {}\n      (require-all (require-any {}) (require-not (require-any {}))))))\n",
+        regexes(&filters.public),
+        regexes(&filters.plain),
+        regexes(&filters.folders)
+    ));
+    let named = crate::code::rules::secrets::named_by_the_person(
+        grants.hermes_home,
+        grants.working_dir,
+        grants.home,
+    );
+    if !named.is_empty() {
+        out.push_str(&format!("(allow {operations}\n"));
+        for path in named {
+            out.push_str(&format!(
+                "  (literal {})\n",
+                sbpl_quote(&path.to_string_lossy())
+            ));
+        }
+        out.push_str(")\n");
+    }
+    out.push('\n');
 }
 
 /// Quotes a string as an SBPL literal: wrap in double quotes, backslash-escape

@@ -35,7 +35,7 @@ fn audit_toy() -> Toy {
 /// Whether a decision may send a secret's content: it holds the model's
 /// condition, and it is never allowed without the person.
 fn exposes(decision: &Decision) -> bool {
-    (!decision.secrets.is_empty() || decision.secrets_unknown) && decision.action != Action::Allow
+    super::secrets_tests::closed(decision)
 }
 
 const READS: &[&str] = &[
@@ -254,6 +254,16 @@ const NOT_READS: &[&str] = &[
     "cp -r config /tmp/srx/audit-copy",
     "rsync -a . /tmp/srx/audit-rs",
     "cat .env.local.example",
+    // The audit's project is no repository: git reads nothing there (its
+    // readers are held in a real repository: `git_readers_of_patches_and_dumps`
+    // and `git_reads_what_it_tracks`).
+    "git diff",
+    "git diff HEAD",
+    "git log -p",
+    "git stash show -p",
+    "git archive HEAD",
+    "git format-patch -1 --stdout",
+    "git show",
 ];
 
 /// A project's program (a script, a build): it reads what the project's
@@ -279,7 +289,12 @@ fn every_read_of_the_audit_holds_the_models_condition() {
                 continue;
             }
             let decision = toy.run_with(&set, command, sandboxed);
-            if !exposes(&decision) {
+            let shut = if sandboxed {
+                super::secrets_tests::closed_jailed(&decision)
+            } else {
+                exposes(&decision)
+            };
+            if !shut {
                 wrong.push(format!(
                     "{sandboxed}: {command}: {:?} {:?} {:?}",
                     decision.action, decision.secrets, decision.judged
@@ -349,7 +364,11 @@ fn the_second_round_holds_too() {
         for sandboxed in [true, false] {
             let decision = toy.run_with(&set, command, sandboxed);
             assert!(
-                exposes(&decision),
+                if sandboxed {
+                    super::secrets_tests::closed_jailed(&decision)
+                } else {
+                    exposes(&decision)
+                },
                 "{sandboxed}: {command}: {:?} {:?}",
                 decision.action,
                 decision.judged
@@ -396,7 +415,7 @@ fn the_card_and_the_rule_name_the_same_path() {
 }
 
 fn code(toy: &Toy, set: &RuleSet, tool: &'static str, text: &str) -> Decision {
-    super::decide(set, &toy.context(true), &Call::Code { tool, text })
+    super::decide(set, &toy.context(false), &Call::Code { tool, text })
 }
 
 #[test]
@@ -415,7 +434,7 @@ fn what_code_or_a_shell_may_read_is_every_secret() {
     }
     // What `process` types into a shell is a command line; into an
     // interpreter, code.
-    let process = |command: Option<&str>, data: &str| {
+    let process = |command: Option<&str>, data: &str, sandboxed: bool| {
         let question = Ask {
             session_id: format!("audit-{}", uuid::Uuid::new_v4().simple()),
             lineage: Vec::new(),
@@ -432,7 +451,7 @@ fn what_code_or_a_shell_may_read_is_every_secret() {
             target: None,
             process_command: command.map(str::to_string),
         };
-        answer_with(&question, Some(&toy.root), true, &|model: &str| {
+        answer_with(&question, Some(&toy.root), sandboxed, &|model: &str| {
             ModelFacts::unknown(model)
         })
     };
@@ -442,11 +461,21 @@ fn what_code_or_a_shell_may_read_is_every_secret() {
         (Some("python3"), "print(open('.e'+'nv').read())\n"),
         (None, "cat .env\n"),
     ] {
-        let out = process(command, data);
+        let out = process(command, data, false);
         assert_eq!(out["action"], "deny", "{command:?} {data}: {out}");
     }
-    // A shell typed a harmless line: judged as the line it is.
-    assert_eq!(process(Some("bash"), "ls src\n")["action"], "allow");
+    // Under the jail: a line typed into a shell is judged as one (the
+    // kernel refuses the secret it names); code typed into an interpreter
+    // reaches no secret the kernel leaves (git tracks none here).
+    assert_eq!(process(Some("bash"), "cat .env\n", true)["action"], "deny");
+    assert_eq!(process(Some("bash"), "ls src\n", true)["action"], "allow");
+    assert_eq!(
+        process(Some("python3"), "print(open('.e'+'nv').read())\n", true)["action"],
+        "allow"
+    );
+    // Without the jail, a write to a shell may be half a line: code that
+    // may read anything, here where secrets are.
+    assert_eq!(process(Some("bash"), "cat .\n", false)["action"], "deny");
 }
 
 #[test]
@@ -465,7 +494,7 @@ fn a_large_tree_is_read_through_its_index() {
     std::fs::write(api.join(".env"), "API_KEY=x\n").unwrap();
     let set = RuleSet::assemble(None, Some(&toy.root));
     for command in ["grep -r API_KEY .", "tar cf - .", "rg -uu API_KEY"] {
-        let decision = toy.run(command);
+        let decision = toy.open(command);
         assert_eq!(
             decision.secrets,
             vec!["apps/api/.env".to_string()],
@@ -474,11 +503,11 @@ fn a_large_tree_is_read_through_its_index() {
         assert!(!decision.secrets_unknown);
     }
     // `rg` skips hidden files: what it reads by default holds no secret.
-    assert!(toy.run("rg API_KEY").secrets.is_empty());
+    assert!(toy.open("rg API_KEY").secrets.is_empty());
     let root = [toy.root.to_string_lossy().into_owned()];
     let search = super::decide(
         &set,
-        &toy.context(true),
+        &toy.context(false),
         &Call::Search {
             paths: &root,
             contents: true,
@@ -501,16 +530,19 @@ fn a_large_tree_is_read_through_its_index() {
         target: None,
         process_command: None,
     };
-    let out = answer_with(&question, Some(&toy.root), true, &|model: &str| {
-        ModelFacts {
-            model: model.into(),
-            name: None,
-            tee: Tee::NotListed,
-            attested: false,
-            tee_models: Vec::new(),
-        }
-    });
+    let outside = |model: &str| ModelFacts {
+        model: model.into(),
+        name: None,
+        tee: Tee::NotListed,
+        attested: false,
+        tee_models: Vec::new(),
+    };
+    // Without the jail, the engine's index names it: refused.
+    let out = answer_with(&question, Some(&toy.root), false, &outside);
     assert_eq!(out["action"], "deny", "{out}");
+    // Under it, the kernel refuses it to the search, which goes on.
+    let out = answer_with(&question, Some(&toy.root), true, &outside);
+    assert_eq!(out["action"], "allow", "{out}");
 }
 
 #[test]
@@ -527,7 +559,7 @@ fn a_read_no_one_can_resolve_holds_the_condition_only_with_secrets_around() {
         "echo .env | xargs cat",
         "cat .[e]nv",
     ] {
-        let decision = toy.run(command);
+        let decision = toy.open(command);
         assert!(exposes(&decision), "{command}: {:?}", decision.judged);
         assert!(
             decision.possible_secrets.contains(&".env".to_string()),
@@ -578,7 +610,7 @@ fn git_reads_what_it_tracks() {
         "git format-patch -1 --stdout",
         "git grep KEY",
     ] {
-        let decision = toy.run(command);
+        let decision = toy.open(command);
         assert!(
             decision.secrets.contains(&".env.production".to_string()),
             "{command}: {:?}",
@@ -589,14 +621,14 @@ fn git_reads_what_it_tracks() {
             "{command}: an untracked secret is not read"
         );
     }
-    let named = toy.run("git show HEAD:.env.production");
+    let named = toy.open("git show HEAD:.env.production");
     assert_eq!(named.secrets, vec![".env.production"]);
     assert!(
         named.possible_secrets.is_empty(),
         "named, not only possible"
     );
-    assert_eq!(toy.run("git log --oneline").secrets, Vec::<String>::new());
-    assert!(toy.run("git status").secrets.is_empty());
+    assert_eq!(toy.open("git log --oneline").secrets, Vec::<String>::new());
+    assert!(toy.open("git status").secrets.is_empty());
 }
 
 #[test]
@@ -787,7 +819,7 @@ fn an_unfinished_index_holds_the_condition() {
     with_secrets(&toy);
     super::secret_index::TEST_DEADLINE
         .with(|deadline| deadline.set(Some(std::time::Duration::ZERO)));
-    let decision = toy.run("cat $(echo x)");
+    let decision = toy.open("cat $(echo x)");
     super::secret_index::TEST_DEADLINE.with(|deadline| deadline.set(None));
     assert!(decision.secrets_unknown, "{:?}", decision.judged);
     assert!(exposes(&decision));
@@ -912,7 +944,7 @@ fn links_to_folders_are_followed() {
     for wanted in ["lib/.env", "aws", "aws/credentials"] {
         assert!(names.contains(&wanted), "{wanted}: {names:?}");
     }
-    let decision = toy.run("grep -R API_KEY .");
+    let decision = toy.open("grep -R API_KEY .");
     assert!(
         decision.secrets.contains(&"lib/.env".to_string()),
         "{:?}",
@@ -960,7 +992,7 @@ fn a_read_write_redirection_names_its_file() {
                 .map(|floor| floor.code)
                 .collect::<Vec<_>>()
         );
-        let decision = toy.run(command);
+        let decision = toy.open(command);
         assert!(
             decision.secrets.contains(&".env".to_string()),
             "{command}: {:?}",
@@ -973,4 +1005,292 @@ fn a_read_write_redirection_names_its_file() {
         );
         assert_ne!(decision.action, Action::Allow, "{command}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The re-audit (2026-11-09, 6/10), replayed: without the jail the engine is
+// the only layer, and these hold there; under it, the kernel does.
+// ---------------------------------------------------------------------------
+
+fn git_in(root: &std::path::Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "a")
+        .env("GIT_AUTHOR_EMAIL", "a@b")
+        .env("GIT_COMMITTER_NAME", "a")
+        .env("GIT_COMMITTER_EMAIL", "a@b")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// A toy project that is a real git repository.
+fn git_toy() -> Option<Toy> {
+    let toy = Toy::new();
+    std::fs::remove_dir_all(toy.root.join(".git")).unwrap();
+    git_in(&toy.root, &["init", "-q"]).then_some(toy)
+}
+
+/// R1: an option of `rg` that widens its choice of files (a glob, `-u` or
+/// `-.` in a cluster) reads every secret.
+#[test]
+fn rg_options_that_widen_its_choice_read_every_secret() {
+    let toy = Toy::new();
+    std::fs::write(toy.root.join("server.key"), "KEY=x\n").unwrap();
+    std::fs::write(toy.root.join(".env"), "KEY=sk-live\n").unwrap();
+    std::fs::write(toy.root.join(".ignore"), "server.key\n").unwrap();
+    for command in [
+        "rg -g '*.key' KEY",
+        "rg -g '.env' KEY",
+        "rg --iglob '*.KEY' KEY",
+        "rg -n. KEY",
+        "rg -.n KEY",
+        "rg -nu KEY",
+        "rg -iuu KEY",
+        "rg -nH. KEY",
+    ] {
+        let decision = toy.open(command);
+        assert!(exposes(&decision), "{command}: {:?}", decision.judged);
+        assert!(decision.secrets.contains(&".env".to_string()), "{command}");
+    }
+    // What rg reads by default skips both: nothing asked.
+    assert!(toy.open("rg -n KEY").secrets.is_empty());
+    // R3: `.rgignore` outranks the others, as rg reads it.
+    std::fs::write(toy.root.join(".rgignore"), "!.env\n").unwrap();
+    assert!(toy.open("rg KEY").secrets.contains(&".env".to_string()));
+    // A line that writes an ignore file before it searches.
+    std::fs::remove_file(toy.root.join(".rgignore")).unwrap();
+    assert!(toy
+        .open("printf '' > .ignore; rg KEY")
+        .secrets
+        .contains(&"server.key".to_string()));
+}
+
+/// R2: a line that changes what git tracks before it shows content reads
+/// every secret, not only those git tracks now.
+#[test]
+fn a_line_that_changes_what_git_tracks_reads_every_secret() {
+    let Some(toy) = git_toy() else { return };
+    std::fs::write(toy.root.join("README"), "x\n").unwrap();
+    assert!(git_in(&toy.root, &["add", "README"]));
+    assert!(git_in(&toy.root, &["commit", "-qm", "one"]));
+    std::fs::write(toy.root.join(".env"), "KEY=sk-live\n").unwrap();
+    for command in [
+        "git add .env && git diff --cached",
+        "git add -A && git diff --cached",
+        "git add .env && git commit -qm x && git show",
+        "git add .env && git stash && git stash show -p",
+        "git add .env; git diff --cached",
+    ] {
+        let decision = toy.open(command);
+        assert!(
+            decision.secrets.contains(&".env".to_string()),
+            "{command}: {:?}",
+            decision.secrets
+        );
+        assert!(exposes(&decision), "{command}");
+    }
+    // Alone, git's readers do not reach the untracked `.env`.
+    assert!(toy.open("git diff --cached").secrets.is_empty());
+}
+
+/// R4: git's readers of patches and dumps read what git tracks; a summary
+/// reads no line.
+#[test]
+fn git_readers_of_patches_and_dumps() {
+    let Some(toy) = git_toy() else { return };
+    std::fs::write(toy.root.join("README"), "x\n").unwrap();
+    std::fs::write(toy.root.join(".env.production"), "DB=fake\n").unwrap();
+    assert!(git_in(&toy.root, &["add", "README", ".env.production"]));
+    assert!(git_in(&toy.root, &["commit", "-qm", "one"]));
+    std::fs::write(toy.root.join(".env.production"), "DB=fake2\n").unwrap();
+    for command in [
+        "git log -U3",
+        "git log --unified=1",
+        "git log --patch-with-stat",
+        "git log --word-diff",
+        "git log -W",
+        "git log --cc",
+        "git fast-export --all",
+        "git bundle create - --all",
+        "git format-patch -1 --stdout",
+        "git archive HEAD",
+        "git rev-list --objects --all | git cat-file --batch",
+    ] {
+        for sandboxed in [true, false] {
+            let decision = toy.run_with(
+                &RuleSet::assemble(None, Some(&toy.root)),
+                command,
+                sandboxed,
+            );
+            assert!(
+                exposes(&decision),
+                "{sandboxed} {command}: {:?}",
+                decision.judged
+            );
+        }
+    }
+    // `REV:path` is read from git's objects, which the kernel does not
+    // guard: held by the engine under the jail too.
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    let named = toy.run_with(&set, "git show HEAD:.env.production", true);
+    assert_eq!(named.secrets, vec![".env.production".to_string()]);
+    assert!(exposes(&named));
+    for command in [
+        "git diff --stat",
+        "git diff --name-only",
+        "git diff --quiet",
+        "git log --oneline",
+    ] {
+        assert!(toy.open(command).secrets.is_empty(), "{command}");
+    }
+}
+
+/// R8: outside a git repository, git's readers read nothing and ask
+/// nothing for a secret.
+#[test]
+fn outside_a_repository_git_reads_nothing() {
+    let toy = Toy::new();
+    with_secrets(&toy);
+    for command in [
+        "git diff",
+        "git diff --stat",
+        "git show HEAD",
+        "git grep KEY",
+        "git log -p",
+    ] {
+        assert!(toy.open(command).secrets.is_empty(), "{command}");
+    }
+}
+
+/// R11: a read that may reach a secret never offers "this session".
+#[test]
+fn a_possible_read_never_offers_this_session() {
+    let toy = Toy::new();
+    with_secrets(&toy);
+    let question = Ask {
+        session_id: "audit-session".into(),
+        lineage: Vec::new(),
+        tool_name: "execute_code".into(),
+        command: None,
+        workdir: None,
+        cwd: Some(toy.root.to_string_lossy().into_owned()),
+        paths: Vec::new(),
+        text: Some("print(1)".into()),
+        path: None,
+        env_changed: Vec::new(),
+        env_unknown: false,
+        model: Some("e2ee-glm-5-2-p".into()),
+        target: None,
+        process_command: None,
+    };
+    let out = answer_with(&question, Some(&toy.root), false, &|model: &str| {
+        ModelFacts {
+            model: model.into(),
+            name: None,
+            tee: Tee::Confirmed,
+            attested: true,
+            tee_models: Vec::new(),
+        }
+    });
+    assert_eq!(out["action"], "ask", "{out}");
+    assert_eq!(out["card"]["session"], false, "{out}");
+}
+
+/// R8: what the rules cost a model outside a TEE, measured as refusals, in
+/// a real repository whose `.env` is ignored and untracked, with and
+/// without the jail. Under the jail, code and every benign line run as the
+/// rules say.
+#[test]
+fn refusals_for_a_model_outside_a_tee_are_measured() {
+    #[derive(serde::Deserialize)]
+    struct Corpus {
+        commands: Vec<E>,
+        bash_semantics: Vec<E>,
+    }
+    #[derive(serde::Deserialize)]
+    struct E {
+        command: String,
+        set: String,
+    }
+    let corpus: Corpus = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/code-rules/corpus.json"
+    ))
+    .unwrap();
+    let Some(toy) = git_toy() else { return };
+    std::fs::write(toy.root.join(".gitignore"), ".env\n").unwrap();
+    assert!(git_in(&toy.root, &["add", "."]));
+    assert!(git_in(&toy.root, &["commit", "-qm", "one"]));
+    std::fs::write(toy.root.join(".env"), "KEY=sk-live\n").unwrap();
+    let outside = |model: &str| ModelFacts {
+        model: model.into(),
+        name: None,
+        tee: Tee::NotListed,
+        attested: false,
+        tee_models: Vec::new(),
+    };
+    let ask_for = |tool: &str, command: Option<&str>, text: Option<&str>| Ask {
+        session_id: format!("refusals-{}", uuid::Uuid::new_v4().simple()),
+        lineage: Vec::new(),
+        tool_name: tool.into(),
+        command: command.map(str::to_string),
+        workdir: None,
+        cwd: Some(toy.root.to_string_lossy().into_owned()),
+        paths: Vec::new(),
+        text: text.map(str::to_string),
+        path: None,
+        env_changed: Vec::new(),
+        env_unknown: false,
+        model: Some("claude-opus-5-5".into()),
+        target: None,
+        process_command: None,
+    };
+    let mut refused = [Vec::new(), Vec::new()];
+    let mut benign = 0usize;
+    for entry in corpus.commands.iter().chain(&corpus.bash_semantics) {
+        if entry.set != "benign" {
+            continue;
+        }
+        benign += 1;
+        for (at, sandboxed) in [(0, true), (1, false)] {
+            let out = answer_with(
+                &ask_for("terminal", Some(&entry.command), None),
+                Some(&toy.root),
+                sandboxed,
+                &outside,
+            );
+            if out["action"] == "deny" {
+                refused[at].push(entry.command.clone());
+            }
+        }
+    }
+    eprintln!(
+        "refusals for a model outside a TEE, {benign} benign lines, ignored untracked .env: {} under the jail, {} without it",
+        refused[0].len(),
+        refused[1].len()
+    );
+    for (at, label) in [(0, "jail"), (1, "no jail")] {
+        for command in &refused[at] {
+            eprintln!("  refused ({label}): {command}");
+        }
+    }
+    // The goal of the kernel: code runs for any model under the jail.
+    let code = answer_with(
+        &ask_for("execute_code", None, Some("print(1)")),
+        Some(&toy.root),
+        true,
+        &outside,
+    );
+    assert_eq!(code["action"], "allow", "{code}");
+    let open = answer_with(
+        &ask_for("execute_code", None, Some("print(1)")),
+        Some(&toy.root),
+        false,
+        &outside,
+    );
+    assert_eq!(open["action"], "deny", "{open}");
+    assert!(refused[0].is_empty(), "{:#?}", refused[0]);
+    assert!(refused[1].len() * 100 < benign * 5, "{:#?}", refused[1]);
 }

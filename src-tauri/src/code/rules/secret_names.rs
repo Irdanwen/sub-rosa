@@ -169,6 +169,101 @@ pub fn is_secret_path(path: &Path) -> bool {
     is_secret_name(last)
 }
 
+/// A name written as a case-blind regex (`.env` is `\.[eE][nN][vV]`): the
+/// kernel compares paths with their case, the file systems of macOS do not.
+fn blind(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphabetic() {
+            out.push('[');
+            out.push(c.to_ascii_lowercase());
+            out.push(c.to_ascii_uppercase());
+            out.push(']');
+        } else if ".+*?()[]{}^$|\\".contains(c) {
+            out.push('\\');
+            out.push(c);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The same table as the jail's kernel reads it (ADR-0126 and ADR-0140,
+/// addenda of 2026-11-09): regexes over a whole path, for SBPL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelFilters {
+    /// A path any of them matches is a secret's...
+    pub secret: Vec<String>,
+    /// ...unless one of these matches (a public key, anywhere)...
+    pub public: Vec<String>,
+    /// ...or one of these matches outside a credential folder (source code,
+    /// a template).
+    pub plain: Vec<String>,
+    /// A path inside a credential folder.
+    pub folders: Vec<String>,
+}
+
+/// The agent's table as regexes over a path (`/` separated, any case):
+/// a path is a secret's when a `secret` filter matches, no `public` one
+/// does, and no `plain` one does unless it is in a credential folder. Held
+/// equal to [`is_secret_path`] by a test, and run under the real kernel by
+/// another.
+#[must_use]
+pub fn kernel_filters() -> KernelFilters {
+    let boundary = "[._-]";
+    let exact = EXACT
+        .iter()
+        .map(|name| blind(name))
+        .collect::<Vec<_>>()
+        .join("|");
+    let mut secret = vec![format!("/({exact})$")];
+    for (prefix, ends) in PREFIXES {
+        // `-` last in a class: a character, not a range.
+        let mut class: String = ends.chars().filter(|c| *c != '-').collect();
+        if ends.contains('-') {
+            class.push('-');
+        }
+        let ends = class;
+        secret.push(format!("/{}([{ends}][^/]*)?$", blind(prefix)));
+    }
+    for suffix in SUFFIXES {
+        if suffix.starts_with('.') {
+            secret.push(format!("/[^/]+{}$", blind(suffix)));
+        } else {
+            secret.push(format!("/({0}|[^/]*{boundary}{0})$", blind(suffix)));
+        }
+    }
+    let folders = vec![format!(
+        "/({})/",
+        FOLDERS
+            .iter()
+            .map(|f| blind(f))
+            .collect::<Vec<_>>()
+            .join("|")
+    )];
+    secret.extend(folders.iter().cloned());
+    for (folder, file) in FILES_IN {
+        secret.push(format!("/{}/{}$", blind(folder), blind(file)));
+    }
+    let sources = SOURCE_EXTENSIONS
+        .iter()
+        .map(|e| blind(e))
+        .collect::<Vec<_>>()
+        .join("|");
+    let templates = TEMPLATE_ENDS
+        .iter()
+        .map(|e| blind(e))
+        .collect::<Vec<_>>()
+        .join("|");
+    KernelFilters {
+        secret,
+        public: vec![format!("{}$", blind(".pub"))],
+        plain: vec![format!("/[^/]*\\.({sources})$"), format!("({templates})$")],
+        folders,
+    }
+}
+
 /// The table as the runtime's plugin reads it (`secret_names.json`).
 #[must_use]
 pub fn table_json() -> String {
@@ -238,6 +333,119 @@ mod tests {
         }
         for (pattern, example, taken) in ONE_LIST {
             assert_eq!(is_secret_name(example), *taken, "{pattern}: {example}");
+        }
+    }
+
+    /// The kernel's filters say what the names say, on one corpus of paths.
+    #[test]
+    fn the_kernels_filters_say_what_the_names_say() {
+        let filters = kernel_filters();
+        let compile = |patterns: &[String]| -> Vec<regex::Regex> {
+            patterns
+                .iter()
+                .map(|p| regex::Regex::new(p).unwrap())
+                .collect()
+        };
+        let (secret, public, plain, folders) = (
+            compile(&filters.secret),
+            compile(&filters.public),
+            compile(&filters.plain),
+            compile(&filters.folders),
+        );
+        let any = |set: &[regex::Regex], path: &str| set.iter().any(|r| r.is_match(path));
+        let mut corpus: Vec<String> = Vec::new();
+        for name in [
+            ".env",
+            ".ENV",
+            ".env.local",
+            ".Env.Production",
+            ".env_test",
+            ".env-prod",
+            ".envrc",
+            ".dev.vars",
+            ".npmrc",
+            ".netrc",
+            ".pgpass",
+            ".pypirc",
+            ".git-credentials",
+            ".htpasswd",
+            "auth.lock",
+            "keychain-db",
+            "credentials",
+            "credentials.json",
+            "credentials-prod.yml",
+            "Credentials.JSON",
+            "CredentialStore.kt",
+            "credentialsprovider",
+            "credentials_test.go",
+            "secrets",
+            "secrets.yaml",
+            "secrets.enc.yaml",
+            "secrets.rs",
+            "secret.yaml",
+            "secret-request-response.json",
+            "secrets-manager.json",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_ed25519",
+            "id_ed25519_work",
+            "ID_ECDSA",
+            "id_dsa.old",
+            "server.key",
+            "x.KEY",
+            "cert.pem",
+            "a.p12",
+            "a.pfx",
+            "a.jks",
+            "release.keystore",
+            "a.ppk",
+            "prod.tfvars",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            "prod.env",
+            "gcp-credentials.json",
+            "mycredentials.json",
+            "my-service-account.json",
+            "service-account.json",
+            "service_account_key.json",
+            ".env.example",
+            ".env.local.example",
+            ".env.sample",
+            ".env.template",
+            ".env.dist",
+            "README.md",
+            "main.rs",
+            "monkey.json",
+            "keyboard.ts",
+            "process.env.ts",
+            "environment.ts",
+            ".envoy",
+            "x.env.ts",
+            "key",
+            "pem",
+        ] {
+            corpus.push(name.to_string());
+            corpus.push(format!("src/{name}"));
+            corpus.push(format!(".ssh/{name}"));
+            corpus.push(format!("a/.AWS/b/{name}"));
+        }
+        for path in [
+            ".config/gh/hosts.yml",
+            "x/.Config/GH/Hosts.YML",
+            ".config/gh/config.yml",
+            ".config/gcloud/credentials.db",
+            ".docker/config.json",
+            ".kube/config",
+            "sshx/id",
+        ] {
+            corpus.push(path.to_string());
+        }
+        for relative in &corpus {
+            let path = format!("/Users/u/project/{relative}");
+            let kernel = any(&secret, &path)
+                && !any(&public, &path)
+                && (!any(&plain, &path) || any(&folders, &path));
+            assert_eq!(kernel, is_secret_path(Path::new(relative)), "{relative}");
         }
     }
 

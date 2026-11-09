@@ -206,6 +206,15 @@ describe("a code rule's approval", () => {
     const said = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(e2ee)) ?? "";
     expect(said).toContain("which Carpe Diem lists as end-to-end encrypted.");
     expect(said).not.toContain("attestation");
+    // Without the sandbox, the card says the guarantee is weaker.
+    const open = { ...card, kernel: false };
+    expect(ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(open)) ?? "").toContain(
+      "Without the sandbox, Sub Rosa can only tell what a command reads from its words",
+    );
+    const held = { ...card, kernel: true };
+    expect(ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(held)) ?? "").not.toContain(
+      "Without the sandbox",
+    );
     // Never a TEE claim the card does not carry.
     const unknown = {
       ...card,
@@ -219,7 +228,7 @@ describe("a code rule's approval", () => {
   it("asks the rules with the model of the session's last completion", () => {
     expect(plugin).toContain('register_hook("post_api_request", _note_model)');
     expect(plugin).toContain('body["model"] = model');
-    expect(plugin).toContain('register_middleware("llm_request", _withhold_secrets)');
+    expect(plugin).toContain('register_middleware("llm_request", _secret_header)');
   });
 
   it("says what always means on a rule's card", () => {

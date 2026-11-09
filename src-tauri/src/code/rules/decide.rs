@@ -172,6 +172,9 @@ struct Verdict {
     unresolved: bool,
     unresolved_tracked: bool,
     secrets_unknown: bool,
+    /// Secret files the jail's kernel refuses to the command: they cannot
+    /// go out, and the command is refused with how to read them.
+    kernel: Vec<String>,
 }
 
 impl Verdict {
@@ -188,6 +191,7 @@ impl Verdict {
             unresolved: false,
             unresolved_tracked: false,
             secrets_unknown: false,
+            kernel: Vec::new(),
         }
     }
 
@@ -201,6 +205,20 @@ impl Verdict {
         let rule = secrets::rule(set, &subject, sandboxed);
         if rule.is_some_and(|rule| secrets::names_exactly(rule, &subject)) {
             self.cleared.push(subject);
+            return;
+        }
+        // In the working tree or the home, under the jail: the kernel
+        // refuses the read (ADR-0126 and ADR-0140, addenda of 2026-11-09).
+        // Nothing goes out; the command is refused, and told to use
+        // `read_file`, which the app serves once the person approved it for
+        // a model in a TEE.
+        let in_scope = !subject.starts_with('/');
+        if in_scope && KERNEL.with(std::cell::Cell::get) && !OBJECT.with(std::cell::Cell::get) {
+            if !self.kernel.contains(&subject) {
+                self.kernel.push(subject.clone());
+            }
+            self.keepable = false;
+            self.raise(Action::Deny, Reason::plain("secret_kernel", subject));
             return;
         }
         self.secrets.push(subject.clone());
@@ -1026,6 +1044,11 @@ fn secret_tree(
             .ok()
             .map(|rel| rel.to_string_lossy().into_owned())
     });
+    // Under the jail the kernel refuses every secret of the working tree
+    // and the home to a reader of files: nothing to name.
+    if KERNEL.with(std::cell::Cell::get) && (inside.is_some() || dir.starts_with(&ctx.home)) {
+        return;
+    }
     if let (Some(folder), Some(index)) = (inside, project_index(ctx)) {
         if !index.complete {
             verdict.secrets_unknown = true;
@@ -1035,6 +1058,7 @@ fn secret_tree(
         let found: Vec<String> = index
             .under(&folder)
             .filter(|entry| match reach {
+                _ if LINE_CHANGES.with(std::cell::Cell::get) => true,
                 secrets::Reach::All => true,
                 secrets::Reach::Searched => entry.searched,
                 secrets::Reach::Tracked => index.is_tracked(entry),
@@ -1126,6 +1150,9 @@ fn secret_reads(
     let git = secrets::git_read(&sub.words);
     if git.shows {
         let mut named = false;
+        // `REV:path` is read from git's objects, which the kernel does not
+        // guard: held by the engine whatever the jail.
+        OBJECT.with(|object| object.set(true));
         for (path, from_top) in &git.paths {
             let base = if *from_top {
                 ctx.root.as_deref().or(cwd)
@@ -1135,6 +1162,7 @@ fn secret_reads(
             secret_path(verdict, set, ctx, path, base);
             named = true;
         }
+        OBJECT.with(|object| object.set(false));
         for word in &git.words {
             if let Some(from) = cwd {
                 if super::paths::resolve(word, from, &ctx.home).exists() {
@@ -1155,6 +1183,17 @@ fn secret_reads(
             secret_path(verdict, set, ctx, &name, cwd);
         }
     }
+}
+
+thread_local! {
+    /// The jail's kernel refuses the working tree's secrets to this call
+    /// (a command under the jail; never `read_file`, which the app serves).
+    static KERNEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The path being judged is read from git's objects.
+    static OBJECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The line changes what git tracks or what `rg` skips before it reads:
+    /// its readers are judged against every secret, not the state now.
+    static LINE_CHANGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 thread_local! {
@@ -1199,7 +1238,11 @@ fn possible_reads(verdict: &mut Verdict, set: &RuleSet, ctx: &Context) {
         verdict.floor("secret_unknown", String::new());
         return;
     }
-    let tracked_only = !verdict.unresolved;
+    // Under the jail, the working tree's secrets are the kernel's: what a
+    // read no one can resolve may still reach is git's objects. A line that
+    // changes git's or `rg`'s state is judged against every secret.
+    let tracked_only = (!verdict.unresolved || KERNEL.with(std::cell::Cell::get))
+        && !LINE_CHANGES.with(std::cell::Cell::get);
     let reachable: Vec<String> = index
         .entries
         .iter()
@@ -1304,8 +1347,33 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     let mut named_secrets: Vec<String> = Vec::new();
     let mut secrets_unknown = false;
     INDEX.with(|slot| *slot.borrow_mut() = None);
+    KERNEL.with(|kernel| {
+        kernel.set(
+            ctx.sandboxed
+                && !matches!(
+                    call,
+                    Call::Paths {
+                        tool: "read_file",
+                        ..
+                    }
+                ),
+        );
+    });
+    OBJECT.with(|object| object.set(false));
+    LINE_CHANGES.with(|changes| {
+        changes.set(match call {
+            Call::Terminal { command } => secrets::line_changes(command),
+            _ => false,
+        });
+    });
+    let mut kernel_refused: Vec<String> = Vec::new();
     let mut record = |text: String, verdict: Verdict| {
         secrets_unknown |= verdict.secrets_unknown;
+        for secret in &verdict.kernel {
+            if !kernel_refused.contains(secret) {
+                kernel_refused.push(secret.clone());
+            }
+        }
         for secret in &verdict.secrets {
             if !secrets.contains(secret) {
                 secrets.push(secret.clone());
@@ -1477,6 +1545,15 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     let message = (action == Action::Deny).then(|| match &denied {
         Some((text, rule)) => format!(
             "Sub Rosa's rules refuse `{text}`: the rule {rule} matches it. Do not run it another way; tell the person what you wanted to do."
+        ),
+        None if !kernel_refused.is_empty() => format!(
+            "Sub Rosa's sandbox does not let this run read {}: it may hold secrets. Do not read it another way. To read one, call read_file on it: Sub Rosa asks the person, and only a model that runs in a TEE gets its content.",
+            kernel_refused
+                .iter()
+                .take(3)
+                .map(|file| format!("`{file}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         None => "Sub Rosa's rules refuse this call. Do not run it another way; tell the person what you wanted to do.".to_string(),
     });

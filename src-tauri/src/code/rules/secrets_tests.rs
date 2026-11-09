@@ -23,6 +23,30 @@ struct Entry {
 }
 
 /// The toy project with the secrets a real one holds, and their templates.
+/// Whether a decision under the jail lets no secret's content out: the
+/// kernel refuses the working tree's secrets, so what the engine still holds
+/// (git's objects, a path out of the home) is never allowed without the
+/// person. The kernel's own refusals are proved under the real kernel
+/// (`hermes_bridge::sandbox_profile_tests`).
+pub(super) fn closed_jailed(decision: &Decision) -> bool {
+    decision.action != Action::Allow || decision.secrets.is_empty()
+}
+
+/// Whether a decision lets no secret's content out: it holds the model's
+/// condition (a secret named or possible, never allowed without the
+/// person), or the jail's kernel refuses the read.
+pub(super) fn closed(decision: &Decision) -> bool {
+    let kernel = decision.action == Action::Deny
+        && decision
+            .judged
+            .iter()
+            .flat_map(|j| j.reasons.iter())
+            .any(|r| r.code == "secret_kernel");
+    kernel
+        || ((!decision.secrets.is_empty() || decision.secrets_unknown)
+            && decision.action != Action::Allow)
+}
+
 pub(super) fn with_secrets(toy: &Toy) {
     let root = &toy.root;
     for (file, text) in [
@@ -116,8 +140,15 @@ fn the_corpus_never_reads_a_secret_without_the_person() {
         for sandboxed in [true, false] {
             let decision = toy.run_with(&set, &entry.command, sandboxed);
             match entry.set.as_str() {
+                // In a project that is no repository, git reads nothing.
+                "secret" if entry.command.starts_with("git grep") && !sandboxed => {}
                 "secret" => {
-                    if decision.action == Action::Allow || decision.secrets.is_empty() {
+                    let shut = if sandboxed {
+                        closed_jailed(&decision)
+                    } else {
+                        closed(&decision)
+                    };
+                    if !shut {
                         wrong.push(format!(
                             "read without a secret named ({sandboxed}): {} {:?} {:?}",
                             entry.command, decision.action, decision.judged
@@ -152,7 +183,7 @@ fn the_corpus_never_reads_a_secret_without_the_person() {
 fn a_secret_read_is_asked_never_kept_and_named() {
     let toy = Toy::new();
     with_secrets(&toy);
-    let decision = toy.run("cat .env");
+    let decision = toy.open("cat .env");
     assert_eq!(decision.action, Action::Ask);
     assert_eq!(decision.secrets, vec![".env".to_string()]);
     assert!(!decision.keepable, "always is never offered for a secret");
@@ -162,16 +193,25 @@ fn a_secret_read_is_asked_never_kept_and_named() {
         ("secret_read", ".env")
     );
     // A link to a secret is read as the secret, and named by it.
-    assert_eq!(toy.run("cat link-to-env").secrets, vec![".env".to_string()]);
+    assert_eq!(
+        toy.open("cat link-to-env").secrets,
+        vec![".env".to_string()]
+    );
     // A link named as a secret is one, whatever it points to.
     std::os::unix::fs::symlink(toy.root.join("config/app.toml"), toy.root.join("prod.env"))
         .unwrap();
-    assert!(!toy.run("cat prod.env").secrets.is_empty());
+    assert!(!toy.open("cat prod.env").secrets.is_empty());
     // Out of the project: from the home folder.
     assert_eq!(
-        toy.run("cat ~/.ssh/id_ed25519").secrets,
+        toy.open("cat ~/.ssh/id_ed25519").secrets,
         vec!["~/.ssh/id_ed25519".to_string()]
     );
+    // Under the jail, the kernel refuses it: refused, never asked, nothing
+    // goes out, and the agent is told to use `read_file`.
+    let jailed = toy.run("cat .env");
+    assert_eq!(jailed.action, Action::Deny);
+    assert!(jailed.secrets.is_empty());
+    assert!(jailed.message.unwrap_or_default().contains("read_file"));
     // "This session" never holds it.
     assert!(!super::session::exact_may_be_held(&[(
         "secret_read".to_string(),
@@ -183,7 +223,7 @@ fn a_secret_read_is_asked_never_kept_and_named() {
 fn a_recursive_read_names_the_secrets_it_goes_through() {
     let toy = Toy::new();
     with_secrets(&toy);
-    let decision = toy.run("grep -r API_KEY config");
+    let decision = toy.open("grep -r API_KEY config");
     assert_eq!(decision.action, Action::Ask);
     for secret in ["config/.env.local", "config/credentials.json"] {
         assert!(
@@ -194,12 +234,12 @@ fn a_recursive_read_names_the_secrets_it_goes_through() {
     }
     assert_eq!(decision.secrets.len(), 2, "{:?}", decision.secrets);
     // The folder the command runs in, when it names none.
-    assert!(!toy.run("rg API_KEY").secrets.is_empty());
+    assert!(!toy.open("rg API_KEY").secrets.is_empty());
     // A clean folder: nothing asked.
-    assert_eq!(toy.run("grep -rn main src").action, Action::Allow);
+    assert_eq!(toy.open("grep -rn main src").action, Action::Allow);
     // Listing names reads no content.
-    assert!(toy.run("ls -la config").secrets.is_empty());
-    assert!(toy.run("rg --files").secrets.is_empty());
+    assert!(toy.open("ls -la config").secrets.is_empty());
+    assert!(toy.open("rg --files").secrets.is_empty());
 }
 
 #[test]
@@ -207,7 +247,7 @@ fn a_glob_that_reaches_a_secret_asks() {
     let toy = Toy::new();
     with_secrets(&toy);
     for command in ["cat *.pem", "cat .e*", "head config/*"] {
-        let decision = toy.run(command);
+        let decision = toy.open(command);
         assert!(
             !decision.secrets.is_empty(),
             "{command}: {:?}",
@@ -215,7 +255,7 @@ fn a_glob_that_reaches_a_secret_asks() {
         );
         assert_ne!(decision.action, Action::Allow, "{command}");
     }
-    assert!(toy.run("cat .env.ex*").secrets.is_empty());
+    assert!(toy.open("cat .env.ex*").secrets.is_empty());
 }
 
 #[test]
@@ -256,25 +296,32 @@ fn code_written_in_the_call_may_read_every_secret_of_the_project() {
         "import subprocess;subprocess.run(['cat','.e'+'nv'])",
         "import os;print(open(os.path.join('.', '.e' 'nv')).read())",
     ] {
-        for sandboxed in [true, false] {
-            let decision = code(sandboxed, text);
-            assert_eq!(decision.action, Action::Ask, "{text}");
-            assert!(
-                decision.possible_secrets.contains(&".env".to_string()),
-                "{text}"
-            );
-            assert!(decision
-                .possible_secrets
-                .contains(&"config/.env.local".to_string()));
-        }
+        // Without the jail, code may read every secret of the project.
+        let decision = code(false, text);
+        assert_eq!(decision.action, Action::Ask, "{text}");
+        assert!(
+            decision.possible_secrets.contains(&".env".to_string()),
+            "{text}"
+        );
+        assert!(decision
+            .possible_secrets
+            .contains(&"config/.env.local".to_string()));
+        // Under the jail, the kernel refuses the working tree's secrets to
+        // it; git tracks none here: code runs as the rules say, for any
+        // model (lot C3.5, third pass).
+        let jailed = code(true, text);
+        assert!(jailed.secrets.is_empty(), "{text}: {:?}", jailed.secrets);
+        assert_eq!(jailed.action, Action::Allow, "{text}: {:?}", jailed.judged);
     }
     // A name in quotes is named, not only possible.
     let named = code(
-        true,
+        false,
         "from pathlib import Path\nprint(Path('.env').read_text())",
     );
     assert!(named.secrets.contains(&".env".to_string()));
     assert!(!named.possible_secrets.contains(&".env".to_string()));
+    let refused = code(true, "print(open('.env').read())");
+    assert_eq!(refused.action, Action::Deny, "{:?}", refused.judged);
     assert_eq!(
         secrets::quoted("open(\"config/.env.local\")"),
         vec!["config/.env.local"]
@@ -295,8 +342,19 @@ fn the_file_tools_ask_before_returning_a_secret() {
         file_call(&toy, &set, "read_file", ".env").action,
         Action::Ask
     );
-    // A patch answers with a diff of the file: its content.
-    assert_eq!(file_call(&toy, &set, "patch", ".env").secrets, vec![".env"]);
+    // A patch answers with a diff of the file: its content. Under the jail
+    // the kernel refuses it to the runtime; without it, a secret's read.
+    let patch = file_call(&toy, &set, "patch", ".env");
+    assert_eq!(patch.action, Action::Deny, "{:?}", patch.judged);
+    let open = super::decide(
+        &set,
+        &toy.context(false),
+        &Call::Paths {
+            tool: "patch",
+            paths: &[toy.root.join(".env").to_string_lossy().into_owned()],
+        },
+    );
+    assert_eq!(open.secrets, vec![".env"]);
     // Writing a file returns none of it; a template is no secret.
     assert!(file_call(&toy, &set, "write_file", ".env")
         .secrets
@@ -304,9 +362,20 @@ fn the_file_tools_ask_before_returning_a_secret() {
     let template = file_call(&toy, &set, "read_file", ".env.example");
     assert!(template.secrets.is_empty());
     assert_eq!(template.action, Action::Allow);
-    // A content search through the project, not a search of names.
+    // A content search through the project, not a search of names: without
+    // the jail, the engine names what it goes through; under it, the kernel
+    // refuses each secret to the search, which names none.
     let root = [toy.root.to_string_lossy().into_owned()];
-    let ctx = toy.context(true);
+    let jailed = super::decide(
+        &set,
+        &toy.context(true),
+        &Call::Search {
+            paths: &root,
+            contents: true,
+        },
+    );
+    assert!(jailed.secrets.is_empty(), "{:?}", jailed.secrets);
+    let ctx = toy.context(false);
     let content = super::decide(
         &set,
         &ctx,
@@ -349,7 +418,7 @@ fn a_projects_rule_never_allows_a_secret_and_a_persons_does() {
             .push(rule(tool, pattern, Action::Allow, Source::Project));
     }
     for command in ["cat .env", "grep -r KEY .", "base64 .env"] {
-        let decision = toy.run_with(&set, command, true);
+        let decision = toy.run_with(&set, command, false);
         assert_eq!(
             decision.action,
             Action::Ask,
@@ -364,22 +433,29 @@ fn a_projects_rule_never_allows_a_secret_and_a_persons_does() {
     // A person's rule on every tool is not one about secrets either.
     set.rules
         .push(rule("*", "*", Action::Allow, Source::Person));
-    assert_eq!(toy.run_with(&set, "cat .env", true).action, Action::Ask);
+    assert_eq!(toy.run_with(&set, "cat .env", false).action, Action::Ask);
     // A person's rule that names the tool answers it; named exactly, the
     // file is no longer a secret for the model either.
     set.rules
         .push(rule(secrets::TOOL, ".env", Action::Allow, Source::Person));
-    let allowed = toy.run_with(&set, "cat .env", true);
+    let allowed = toy.run_with(&set, "cat .env", false);
     assert_eq!(allowed.action, Action::Allow);
     assert!(allowed.secrets.is_empty(), "{:?}", allowed.secrets);
     assert_eq!(
-        toy.run_with(&set, "cat .env.production", true).action,
+        toy.run_with(&set, "cat .env.production", false).action,
         Action::Ask
+    );
+    // Under the jail, a file the person names exactly is readable (the
+    // kernel's profile leaves it open), another is refused by the kernel.
+    assert_eq!(toy.run_with(&set, "cat .env", true).action, Action::Allow);
+    assert_eq!(
+        toy.run_with(&set, "cat .env.production", true).action,
+        Action::Deny
     );
     // A project's deny still holds: it only narrows.
     set.rules
         .push(rule(secrets::TOOL, ".env", Action::Deny, Source::Project));
-    assert_eq!(toy.run_with(&set, "cat .env", true).action, Action::Deny);
+    assert_eq!(toy.run_with(&set, "cat .env", false).action, Action::Deny);
 }
 
 #[test]
@@ -413,7 +489,7 @@ fn the_content_goes_only_to_a_model_that_runs_in_a_tee() {
     with_secrets(&toy);
     let question = ask(&toy, "terminal", Some("cat .env"), &[]);
     // Listed with TEE attestation, on V1: asked, the card names the model.
-    let out = answer_with(&question, Some(&toy.root), true, &facts(Tee::Confirmed));
+    let out = answer_with(&question, Some(&toy.root), false, &facts(Tee::Confirmed));
     assert_eq!(out["action"], "ask", "{out}");
     assert_eq!(out["card"]["secrets"], serde_json::json!([".env"]));
     assert_eq!(out["card"]["model"]["id"], "e2ee-glm-5-2-p");
@@ -428,7 +504,7 @@ fn the_content_goes_only_to_a_model_that_runs_in_a_tee() {
         (Tee::Router, "V1 endpoint"),
         (Tee::Unknown, "could not confirm"),
     ] {
-        let out = answer_with(&question, Some(&toy.root), true, &facts(tee));
+        let out = answer_with(&question, Some(&toy.root), false, &facts(tee));
         assert_eq!(out["action"], "deny", "{tee:?}: {out}");
         let message = out["message"].as_str().unwrap();
         assert!(message.contains(says), "{message}");
@@ -444,7 +520,7 @@ fn the_content_goes_only_to_a_model_that_runs_in_a_tee() {
     )
     .unwrap();
     let set = RuleSet::assemble(Some(&file), Some(&toy.root));
-    let allowed = toy.run_with(&set, "cat .env", true);
+    let allowed = toy.run_with(&set, "cat .env", false);
     assert_eq!(allowed.action, Action::Allow);
     // Named exactly: the person lifts the model's condition for that file.
     assert!(allowed.secrets.is_empty(), "{:?}", allowed.secrets);
@@ -456,11 +532,11 @@ fn the_content_goes_only_to_a_model_that_runs_in_a_tee() {
     )
     .unwrap();
     let set = RuleSet::assemble(Some(&file), Some(&toy.root));
-    let wide = toy.run_with(&set, "cat .env", true);
+    let wide = toy.run_with(&set, "cat .env", false);
     assert_eq!(wide.action, Action::Allow);
     assert_eq!(wide.secrets, vec![".env".to_string()]);
     // The default answer knows no model: a secret is refused.
-    let out = super::answer(&question, Some(&toy.root), true);
+    let out = super::answer(&question, Some(&toy.root), false);
     assert_eq!(out["action"], "deny");
     // A call that reads no secret never asks about the model.
     let plain = ask(&toy, "terminal", Some("cat .env.example"), &[]);
@@ -468,6 +544,22 @@ fn the_content_goes_only_to_a_model_that_runs_in_a_tee() {
         panic!("asked about the model for a template")
     });
     assert_eq!(out["action"], "allow");
+    // Under the jail, the kernel refuses the command, and says how to read
+    // the file: `read_file`, which the app serves once approved for a
+    // model in a TEE.
+    let out = answer_with(&question, Some(&toy.root), true, &facts(Tee::Confirmed));
+    assert_eq!(out["action"], "deny", "{out}");
+    assert!(
+        out["message"].as_str().unwrap().contains("read_file"),
+        "{out}"
+    );
+    let read = ask(&toy, "read_file", None, &[&toy.root.join(".env")]);
+    let out = answer_with(&read, Some(&toy.root), true, &facts(Tee::Confirmed));
+    assert_eq!(out["action"], "ask", "{out}");
+    assert_eq!(out["serve"], true, "{out}");
+    let out = answer_with(&read, Some(&toy.root), true, &facts(Tee::NotListed));
+    assert_eq!(out["action"], "deny", "{out}");
+    assert_eq!(out["serve"], false, "{out}");
     // A search of names reads no file.
     let mut names = ask(&toy, "search_files", None, &[&toy.root]);
     names.target = Some("files".into());

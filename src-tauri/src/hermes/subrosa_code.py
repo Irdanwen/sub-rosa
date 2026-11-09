@@ -2046,29 +2046,49 @@ def touches_secret(tool_name: str, subject: str, args: Any) -> bool:
     return any(secret_name(word) for word in _WORDS.findall(subject or ""))
 
 
-# The sessions that received a secret file's content (lot C3.5): the calls
-# that read it and the models the code service confirmed in a TEE when it
-# let them. From then on no request of the session goes to another model
-# with what came after the read (`_withhold_secrets`). Bounded.
-_secret_sessions: dict = {}
+# The sessions that received a secret file's content (lot C3.5, third
+# pass): the app keeps them (`code::rules::secret_sessions`), outside the
+# jail, so a compaction, a restart or a resumed session forgets nothing.
+# Here: the calls that may send a secret's content until they run, the
+# results to mark, the reads the app serves, and what is known of each
+# session (marked; its project holds secrets; under the jail's kernel).
+SECRET_MARK = "[subrosa:secret-content]"
+SECRET_HEADER = "X-Subrosa-Secret-Session"
 _secret_calls: dict = {}
+_marked_calls: set = set()
+_serve_calls: dict = {}
+_marked_sessions: set = set()
+_unmarked_until: dict = {}
+_project_secrets: dict = {}
+_kernel_sessions: dict = {}
 _secret_lock = threading.Lock()
-MAX_SECRET_SESSIONS = 256
-WITHHELD = (
-    "[Withheld by Sub Rosa: this part of the conversation may hold a secret "
-    "file's content, which goes only to a model that runs in a TEE.]"
-)
+MAX_SECRET_CALLS = 2048
+MARKED_TIMEOUT_S = 1.0
 
 
 def _note_secret_call(session: str, call_id: str, answer: dict) -> None:
-    """A call the rules let through (or asked about) that may send a
-    secret's content: kept until it runs."""
-    if not call_id or not isinstance(answer, dict) or not answer.get("exposes_secrets"):
+    """What an answer of the rules says of a call and its session: a call
+    that may send a secret's content (kept until it runs), a read the app
+    will serve, whether the project holds secrets, whether the jail's
+    kernel holds them."""
+    if not isinstance(answer, dict):
         return
     with _secret_lock:
-        if len(_secret_calls) >= MAX_SECRET_SESSIONS * 8:
+        if session:
+            if "project_secrets" in answer:
+                _project_secrets[session] = bool(answer.get("project_secrets"))
+            card = answer.get("card")
+            if isinstance(card, dict) and "kernel" in card:
+                _kernel_sessions[session] = bool(card.get("kernel"))
+        if not call_id or not answer.get("exposes_secrets"):
+            return
+        if len(_secret_calls) >= MAX_SECRET_CALLS:
             _secret_calls.pop(next(iter(_secret_calls)))
-        _secret_calls[call_id] = (session, answer.get("tee_model"))
+        _secret_calls[call_id] = session
+        if answer.get("serve"):
+            if len(_serve_calls) >= MAX_SECRET_CALLS:
+                _serve_calls.pop(next(iter(_serve_calls)))
+            _serve_calls[call_id] = session
 
 
 def _secret_outcome(
@@ -2079,85 +2099,141 @@ def _secret_outcome(
     **_: Any,
 ) -> None:
     """`post_tool_call`: a call that may have sent a secret's content ran;
-    its session holds it from now on."""
+    its session is marked, at the app, for good."""
+    call = str(tool_call_id or "")
     with _secret_lock:
-        noted = _secret_calls.pop(str(tool_call_id or ""), None)
+        noted = _secret_calls.pop(call, None)
         if noted is None or status == "blocked" or error_type == "plugin_block":
             return
-        session = str(session_id or noted[0] or "")
-        if not session:
-            return
-        if session not in _secret_sessions and len(_secret_sessions) >= MAX_SECRET_SESSIONS:
-            _secret_sessions.pop(next(iter(_secret_sessions)))
-        held = _secret_sessions.setdefault(session, {"calls": set(), "models": set()})
-        held["calls"].add(str(tool_call_id))
-        if isinstance(noted[1], str) and noted[1]:
-            held["models"].add(noted[1])
+        session = str(session_id or noted or "")
+        if len(_marked_calls) >= MAX_SECRET_CALLS:
+            _marked_calls.pop()
+        _marked_calls.add(call)
+        if session:
+            _marked_sessions.add(session)
+            _unmarked_until.pop(session, None)
+    if session:
+        _post("/rules/secret-read", {"session_id": session, "lineage": lineage(session)}, RULES_TIMEOUT_S)
 
 
-def _bare_model(model: Any) -> str:
-    text = model.strip() if isinstance(model, str) else ""
-    return text.split("@", 1)[0]
+# A past session's id in a search's result (`session_search`).
+_SESSION_IDS = re.compile(r'"session_id"\s*:\s*"([^"]{1,200})"')
 
 
-def withheld_request(request: dict, calls: set) -> dict:
-    """The request with every assistant and tool message from the first
-    secret read on replaced by a notice: the person's own messages stay."""
-    messages = request.get("messages")
-    if not isinstance(messages, list):
-        return request
-    start = None
-    for at, message in enumerate(messages):
-        if not isinstance(message, dict):
-            continue
-        ids = {message.get("tool_call_id")}
-        for call in message.get("tool_calls") or []:
-            if isinstance(call, dict):
-                ids.add(call.get("id"))
-        if ids & calls:
-            start = at
-            break
-    if start is None:
-        return request
-    changed = []
-    for at, message in enumerate(messages):
-        if at < start or not isinstance(message, dict) or message.get("role") not in ("assistant", "tool"):
-            changed.append(message)
-            continue
-        kept = dict(message)
-        kept["content"] = WITHHELD
-        if isinstance(kept.get("tool_calls"), list):
-            kept["tool_calls"] = [
-                {**call, "function": {**(call.get("function") or {}), "arguments": "{}"}}
-                if isinstance(call, dict) else call
-                for call in kept["tool_calls"]
-            ]
-        for key in ("reasoning", "reasoning_content", "reasoning_details"):
-            kept.pop(key, None)
-        changed.append(kept)
-    out = dict(request)
-    out["messages"] = changed
-    return out
+def _mark_result(
+    tool_name: str = "",
+    result: Any = None,
+    tool_call_id: str = "",
+    session_id: str = "",
+    **_: Any,
+) -> Optional[str]:
+    """`transform_tool_result`: what a call that read a secret returned
+    ends with the mark, so any request holding it (a compaction's input, a
+    search of past sessions) goes only to a model in a TEE; a search that
+    returns a marked session's words marks this session too."""
+    if not isinstance(result, str):
+        return None
+    call = str(tool_call_id or "")
+    session = str(session_id or "")
+    with _secret_lock:
+        read = call in _marked_calls
+        _marked_calls.discard(call)
+    if not read and str(tool_name or "") == "session_search":
+        found = list(dict.fromkeys(_SESSION_IDS.findall(result)))[:64]
+        if found:
+            answer = _post(
+                "/rules/marked",
+                {"session_id": session, "lineage": lineage(session), "sessions": found},
+                RULES_TIMEOUT_S,
+            )
+            read = isinstance(answer, dict) and bool(answer.get("marked"))
+            if read and session:
+                with _secret_lock:
+                    _marked_sessions.add(session)
+    if not read or SECRET_MARK in result:
+        return None
+    return result + "\n" + SECRET_MARK
 
 
-def _withhold_secrets(request: Any = None, session_id: str = "", model: Any = "", **_: Any) -> Optional[dict]:
-    """`llm_request` middleware: a session that received a secret's content
-    sends it on only to a model the code service confirmed in a TEE for
-    it; to any other, what came after the read is withheld."""
+def session_marked(session: str) -> bool:
+    """Whether the app holds `session` (or one it came from) as having
+    received a secret's content: asked once in a while, never forgotten."""
+    if not session:
+        return False
+    with _secret_lock:
+        if session in _marked_sessions:
+            return True
+        if _unmarked_until.get(session, 0.0) > time.monotonic():
+            return False
+    answer = _post(
+        "/rules/marked", {"session_id": session, "lineage": lineage(session)}, MARKED_TIMEOUT_S
+    )
+    marked = isinstance(answer, dict) and bool(answer.get("marked"))
+    with _secret_lock:
+        if marked:
+            _marked_sessions.add(session)
+        else:
+            if len(_unmarked_until) >= MAX_SECRET_CALLS:
+                _unmarked_until.clear()
+            _unmarked_until[session] = time.monotonic() + 15.0
+    return marked
+
+
+def _secret_header(request: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`llm_request` middleware: a marked session's requests name it to the
+    app's provider proxy, which sends them only to a model in a TEE and
+    refuses any other (the request is refused there, not filtered here)."""
     if not isinstance(request, dict):
         return None
     session = str(session_id or "")
-    candidates = [session, *lineage(session)] if session else []
+    if not session_marked(session):
+        return None
+    out = dict(request)
+    headers = dict(out.get("extra_headers") or {})
+    headers[SECRET_HEADER] = ",".join([session, *lineage(session)])
+    out["extra_headers"] = headers
+    return {"request": out}
+
+
+def _serve_secret(
+    tool_name: str = "",
+    args: Any = None,
+    next_call: Optional[Callable] = None,
+    session_id: str = "",
+    tool_call_id: str = "",
+    **_: Any,
+) -> Any:
+    """`tool_execution` middleware: a `read_file` of a secret the person
+    approved for a model in a TEE is read by the app, never here (the jail's
+    kernel refuses it), and its content returned as the tool's result."""
+    if next_call is None:
+        return None
+    call = str(tool_call_id or "")
     with _secret_lock:
-        held = [_secret_sessions[c] for c in candidates if c in _secret_sessions]
-        calls = set().union(*(h["calls"] for h in held)) if held else set()
-        models = set().union(*(h["models"] for h in held)) if held else set()
-    if not calls:
-        return None
-    wanted = _bare_model(request.get("model") or model)
-    if wanted and wanted in models:
-        return None
-    return {"request": withheld_request(request, calls)}
+        session = _serve_calls.pop(call, None)
+    if str(tool_name or "") != "read_file" or session is None:
+        return next_call(args)
+    raw = args.get("path") if isinstance(args, dict) else None
+    path = str(_resolve(raw)) if isinstance(raw, str) and raw.strip() else ""
+    answer = _post(
+        "/rules/serve",
+        {"session_id": session, "lineage": lineage(session), "path": path},
+        RULES_TIMEOUT_S,
+    )
+    if not isinstance(answer, dict) or not isinstance(answer.get("content"), str):
+        reason = answer.get("error") if isinstance(answer, dict) else None
+        return json.dumps({"error": f"Sub Rosa could not read this file for you: {reason or 'no answer'}."})
+    lines = answer["content"].splitlines()
+    numbered = "\n".join(f"{at:>6}|{line}" for at, line in enumerate(lines, 1))
+    return json.dumps(
+        {
+            "content": numbered,
+            "path": path,
+            "total_lines": len(lines),
+            "truncated": bool(answer.get("truncated")),
+        },
+        ensure_ascii=False,
+    )
 
 
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
@@ -2294,6 +2370,19 @@ def unanswered(tool_name: str, subject: str, args: Any) -> Optional[dict]:
     return unverified(tool_name, subject) if _fails_closed(tool_name) else None
 
 
+def unanswered_for(session: str, tool_name: str, subject: str, args: Any) -> Optional[dict]:
+    """`unanswered`, knowing the session: without the jail's kernel, a
+    command of a project that holds secrets (or of one not known yet) may
+    read one without naming it, so it is refused too."""
+    name = str(tool_name or "")
+    with _secret_lock:
+        kernel = _kernel_sessions.get(session, False)
+        holds = _project_secrets.get(session, True)
+    if name in RUNS_TOOLS and not kernel and holds:
+        return {"action": "block", "message": SECRET_UNVERIFIED}
+    return unanswered(name, subject, args)
+
+
 def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", task_id: str = "", **_: Any):
     """`pre_tool_call`: the code rules' decision about a call of a run the
     app follows. `allow` lets it through; `deny` refuses it with the rule
@@ -2314,10 +2403,10 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         # A runtime the app meant to follow, whose coordinates could not be
         # read: the rules cannot answer, so a call that runs something is
         # asked, never let through; one that may read a secret is refused.
-        return unanswered(name, subject, args)
+        return unanswered_for(str(session_id or ""), name, subject, args)
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
-        return unanswered(name, subject, args)
+        return unanswered_for(str(session_id or ""), name, subject, args)
     _note_secret_call(str(session_id or ""), str(kwargs_call_id(_)), answer)
     if answer.get("tracked") is False:
         return None
@@ -2399,7 +2488,7 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
         if name in RULES_TOOLS:
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
             subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
-            return unanswered(name, str(subject), args)
+            return unanswered_for(str(kwargs.get("session_id") or ""), name, str(subject), args)
         return None
 
 
@@ -2425,6 +2514,7 @@ def register(ctx) -> None:
         # secret file only for one that runs in a TEE (lot C3.5).
         register_hook("post_api_request", _note_model)
         register_hook("post_tool_call", _secret_outcome)
+        register_hook("transform_tool_result", _mark_result)
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
@@ -2432,7 +2522,10 @@ def register(ctx) -> None:
     register_middleware("tool_execution", _execution)
     # A session that received a secret's content sends it on only to a
     # model confirmed in a TEE (lot C3.5).
-    register_middleware("llm_request", _withhold_secrets)
+    register_middleware("llm_request", _secret_header)
+    # An approved read of a secret, served by the app (the kernel refuses it
+    # to the jail).
+    register_middleware("tool_execution", _serve_secret)
     # The checks (C1.5): resolved into the call's arguments before any
     # hook, then confirmed by the person through the runtime's approval.
     register_middleware("tool_request", _checks_request)

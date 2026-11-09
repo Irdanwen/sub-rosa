@@ -393,11 +393,15 @@ pub fn recursive(words: &[Word], reading: &Reading) -> Option<(bool, Reach)> {
         .args
         .iter()
         .any(|arg| arg.role == Role::Read && arg.text.is_none());
-    let searched = |all: &[&str]| {
-        if option(all) || lits.iter().any(|w| w.starts_with("-u") || *w == "-.") {
-            Reach::All
-        } else {
+    // What `rg` and `ag` read by default holds only when every option is
+    // one known to leave their choice of files alone, clusters read letter
+    // by letter (`-nu`, `-n.`); any other (`-g`, `--iglob`, `-u`, `-.`,
+    // `--hidden`, an option no one listed) may widen it: every file.
+    let searched = |_: &[&str]| {
+        if lits.iter().all(|word| narrows_nothing(word)) {
             Reach::Searched
+        } else {
+            Reach::All
         }
     };
     match command_of(words).as_str() {
@@ -493,6 +497,176 @@ pub fn recursive(words: &[Word], reading: &Reading) -> Option<(bool, Reach)> {
     }
 }
 
+/// Short options of `rg` and `ag` that leave their choice of files as it is
+/// (the output's form, the pattern's, a count), and those that take a value
+/// (`-t rust`, `-m 5`, `-A 2`): the value is no option.
+const SEARCH_FLAGS: &str = "nilcwxFSsvHNoqbIz0LQ";
+const SEARCH_VALUED: &str = "tTmABCeEj";
+/// Their long options that leave the choice of files as it is.
+const SEARCH_LONG: &[&str] = &[
+    "--line-number",
+    "--no-line-number",
+    "--ignore-case",
+    "--smart-case",
+    "--case-sensitive",
+    "--files-with-matches",
+    "--files-without-match",
+    "--count",
+    "--count-matches",
+    "--word-regexp",
+    "--line-regexp",
+    "--fixed-strings",
+    "--invert-match",
+    "--with-filename",
+    "--no-filename",
+    "--only-matching",
+    "--quiet",
+    "--heading",
+    "--no-heading",
+    "--color",
+    "--colors",
+    "--column",
+    "--json",
+    "--vimgrep",
+    "--trim",
+    "--sort",
+    "--sortr",
+    "--type",
+    "--type-not",
+    "--max-count",
+    "--after-context",
+    "--before-context",
+    "--context",
+    "--regexp",
+    "--max-columns",
+    "--stats",
+    "--multiline",
+    "--pcre2",
+    "--byte-offset",
+    "--null",
+    "--literal",
+    "--follow",
+];
+
+/// Whether one word of an `rg` or `ag` line leaves its choice of files as
+/// it is: an operand, a value, or an option of the lists above.
+fn narrows_nothing(word: &str) -> bool {
+    if let Some(long) = word.strip_prefix("--") {
+        let name = format!("--{}", long.split('=').next().unwrap_or(long));
+        return long.is_empty() || SEARCH_LONG.contains(&name.as_str());
+    }
+    let Some(cluster) = word.strip_prefix('-') else {
+        return true;
+    };
+    for (at, letter) in cluster.char_indices() {
+        if SEARCH_VALUED.contains(letter) {
+            // The rest of the cluster is its value (`-tpy`).
+            let _ = at;
+            return true;
+        }
+        if !SEARCH_FLAGS.contains(letter) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a command line changes, before it reads, what git tracks, what
+/// `rg` skips or a file's name: `git add`, `commit`, `stash`, `apply`...;
+/// `mv`, `cp`, `ln`; a write to an ignore file or to git's configuration.
+/// Its readers are then judged against every secret of the project, not
+/// against the state the decision sees (the line has not run yet).
+#[must_use]
+pub fn line_changes(command: &str) -> bool {
+    const GIT: &[&str] = &[
+        "add",
+        "commit",
+        "stash",
+        "apply",
+        "am",
+        "checkout",
+        "restore",
+        "reset",
+        "mv",
+        "rm",
+        "merge",
+        "rebase",
+        "cherry-pick",
+        "pull",
+        "switch",
+        "update-index",
+        "read-tree",
+        "config",
+        "worktree",
+        "sparse-checkout",
+    ];
+    const IGNORE_FILES: &[&str] = &[".gitignore", ".ignore", ".rgignore", ".agignore", "exclude"];
+    let analysis = super::shell::analyze(command, None, Path::new("/"));
+    if analysis.subs.len() < 2 {
+        return false;
+    }
+    analysis.subs.iter().any(|sub| {
+        let lits: Vec<&str> = sub.words.iter().filter_map(Word::lit).collect();
+        let program = lits.first().map(|w| w.rsplit('/').next().unwrap_or(w));
+        let git_changes = program == Some("git")
+            && lits
+                .iter()
+                .skip(1)
+                .find(|w| !w.starts_with('-'))
+                .is_some_and(|sub| GIT.contains(sub));
+        let moves = matches!(
+            program,
+            Some("mv" | "cp" | "ln" | "install" | "rsync" | "ditto")
+        );
+        let ignore_written = sub.paths.iter().any(|path| {
+            path.write
+                && Path::new(path.word.shown())
+                    .file_name()
+                    .is_some_and(|name| IGNORE_FILES.contains(&name.to_string_lossy().as_ref()))
+        }) || lits.iter().any(|w| {
+            Path::new(w)
+                .file_name()
+                .is_some_and(|name| IGNORE_FILES.contains(&name.to_string_lossy().as_ref()))
+        });
+        git_changes || moves || ignore_written
+    })
+}
+
+/// The files the person's rules name exactly (`allow secret_file
+/// "<path>"`): the jail's kernel leaves them readable. From the rules file
+/// beside the runtime's home; a relative path is the working folder's.
+#[must_use]
+pub fn named_by_the_person(
+    hermes_home: &Path,
+    working_dir: Option<&Path>,
+    home: &Path,
+) -> Vec<PathBuf> {
+    let Some(dir) = hermes_home.parent() else {
+        return Vec::new();
+    };
+    let set = RuleSet::assemble(Some(&dir.join(super::FILE_NAME)), None);
+    set.rules
+        .iter()
+        .filter(|rule| {
+            rule.tool == TOOL
+                && rule.source == Source::Person
+                && rule.action == Action::Allow
+                && !rule.pattern.contains(['*', '?', '\\'])
+        })
+        .filter_map(|rule| {
+            let pattern = rule.pattern.as_str();
+            if let Some(rest) = pattern.strip_prefix("~/") {
+                Some(home.join(rest))
+            } else if pattern.starts_with('/') {
+                Some(PathBuf::from(pattern))
+            } else {
+                working_dir.map(|dir| dir.join(pattern))
+            }
+        })
+        .take(256)
+        .collect()
+}
+
 /// What a git command shows of files' content.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitRead {
@@ -522,12 +696,52 @@ pub fn git_read(words: &[Word]) -> GitRead {
     };
     let sub = lits[at + 1];
     let mut rest: Vec<&str> = lits[at + 2..].to_vec();
-    let patch = rest
-        .iter()
-        .any(|w| matches!(*w, "-u" | "--patch" | "--full-diff") || w.starts_with("-p"));
+    // A patch is shown by `-p`, `-u`, `-U<n>`, `--unified`, `-W`,
+    // `--word-diff`, `--patch-with-stat`, `--cc`, `-c`...
+    let patch = rest.iter().any(|w| {
+        matches!(
+            *w,
+            "-u" | "--patch"
+                | "--full-diff"
+                | "-W"
+                | "--function-context"
+                | "--cc"
+                | "-c"
+                | "-m"
+                | "--patch-with-stat"
+                | "--patch-with-raw"
+                | "--diff-merges=on"
+        ) || w.starts_with("-p")
+            || w.starts_with("-U")
+            || w.starts_with("--unified")
+            || w.starts_with("--word-diff")
+            || w.starts_with("--color-words")
+    });
+    // Options that show a summary and no line of any file.
+    let summary_only = !patch
+        && rest.iter().any(|w| {
+            matches!(
+                *w,
+                "--stat"
+                    | "--shortstat"
+                    | "--numstat"
+                    | "--name-only"
+                    | "--name-status"
+                    | "--quiet"
+                    | "--summary"
+                    | "-s"
+                    | "--no-patch"
+                    | "--dirstat"
+                    | "--exit-code"
+            ) || w.starts_with("--stat=")
+                || w.starts_with("--dirstat=")
+        });
     let shows = match sub {
-        "show" | "diff" | "cat-file" | "grep" | "archive" | "format-patch" | "blame"
-        | "annotate" | "difftool" | "range-diff" => true,
+        "show" | "diff" | "difftool" | "range-diff" => !summary_only,
+        "cat-file" | "grep" | "archive" | "format-patch" | "blame" | "annotate" | "fast-export" => {
+            true
+        }
+        "bundle" => rest.first() == Some(&"create"),
         "log" | "whatchanged" | "reflog" => patch,
         "stash" if rest.first() == Some(&"show") => {
             rest.remove(0);

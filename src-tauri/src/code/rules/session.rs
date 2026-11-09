@@ -40,6 +40,11 @@ pub const NEVER_LIFTED: &[&str] = &[
     // file may have changed: asked every time (lot C3.5).
     "secret_read",
     "secret_tree_unknown",
+    // A read that may reach a secret, or one the kernel refuses: asked (or
+    // refused) every time too.
+    "secret_possible",
+    "secret_unknown",
+    "secret_kernel",
 ];
 
 /// A reason as the card showed it.

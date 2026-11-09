@@ -1179,6 +1179,78 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Err(_) => (500, json!({"error": "the rules were not read"})),
             }
         }
+        // The sessions that received a secret's content (lot C3.5, third
+        // pass, `code::rules::secret_sessions`): marked when a call that may
+        // send one ran, asked about before each model request, and an
+        // approved `read_file` of a secret served by the app. Behind the
+        // same tokens as a rule's question.
+        ("POST", path @ ("/rules/secret-read" | "/rules/marked" | "/rules/serve")) => {
+            #[derive(serde::Deserialize)]
+            struct Secret {
+                session_id: String,
+                #[serde(default)]
+                lineage: Vec<String>,
+                #[serde(default)]
+                path: Option<String>,
+                #[serde(default)]
+                sessions: Vec<String>,
+            }
+            let Ok(asked) = serde_json::from_slice::<Secret>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "a secret's question names its session"}),
+                );
+            };
+            let lineage = lineage_of(&asked.session_id, &asked.lineage);
+            let allowed = match lookup(&lineage) {
+                Some(run) => may_act(request, own_token, &run, false).await,
+                None => match crate::code::guard::run_following(&lineage) {
+                    Some(run_id) => may_act_on(request, own_token, &run_id, None, false).await,
+                    None => false,
+                },
+            };
+            if !allowed {
+                return (200, json!({"tracked": false}));
+            }
+            let sessions: Vec<&str> = lineage.iter().map(String::as_str).collect();
+            match path {
+                "/rules/secret-read" => {
+                    crate::code::rules::secret_sessions::mark(&asked.session_id);
+                    (200, json!({"tracked": true, "marked": true}))
+                }
+                "/rules/marked" => {
+                    // A session whose lineage, or a past session a search
+                    // returned, holds a mark is marked itself.
+                    let others: Vec<&str> = asked.sessions.iter().map(String::as_str).collect();
+                    let marked = crate::code::rules::secret_sessions::marked(&sessions)
+                        || crate::code::rules::secret_sessions::marked(&others);
+                    if marked {
+                        crate::code::rules::secret_sessions::mark(&asked.session_id);
+                    }
+                    (200, json!({"tracked": true, "marked": marked}))
+                }
+                _ => {
+                    let Some(file) = asked.path.filter(|p| std::path::Path::new(p).is_absolute())
+                    else {
+                        return (400, json!({"error": "a served read names its file"}));
+                    };
+                    let real = crate::code::rules::paths::real(std::path::Path::new(&file));
+                    match tokio::task::spawn_blocking(move || {
+                        let sessions: Vec<&str> = lineage.iter().map(String::as_str).collect();
+                        crate::code::rules::secret_sessions::serve(&sessions, &real)
+                    })
+                    .await
+                    {
+                        Ok(Ok((content, truncated))) => (
+                            200,
+                            json!({"tracked": true, "content": content, "truncated": truncated}),
+                        ),
+                        Ok(Err(error)) => (200, json!({"tracked": true, "error": error})),
+                        Err(_) => (500, json!({"error": "the file was not read"})),
+                    }
+                }
+            }
+        }
         _ => (404, json!({"error": "no such route"})),
     }
 }

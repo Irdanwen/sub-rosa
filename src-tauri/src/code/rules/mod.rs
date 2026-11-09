@@ -51,6 +51,7 @@ pub mod schema_table;
 pub mod schema_table_run;
 pub mod secret_index;
 pub mod secret_names;
+pub mod secret_sessions;
 pub mod secrets;
 pub mod session;
 pub mod shell;
@@ -356,6 +357,7 @@ fn person_file() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
 pub fn use_home(hermes_home: &Path) {
     if let Some(dir) = hermes_home.parent() {
         *person_file() = Some(dir.join(FILE_NAME));
+        secret_sessions::use_dir(dir);
     }
 }
 
@@ -573,8 +575,15 @@ pub fn answer_with(
         "process" => {
             let text = ask.text.as_deref().unwrap_or_default();
             let call = match secrets::receiver(ask.process_command.as_deref()) {
-                // Typed into a shell: a command line, judged as one.
-                secrets::Receiver::Shell => Call::Terminal { command: text },
+                // Typed into a shell under the jail: a command line, judged
+                // as one (the kernel holds the working tree's secrets
+                // whatever the fragments). Without the jail, a write may be
+                // half a line: code that may read anything.
+                secrets::Receiver::Shell if sandboxed => Call::Terminal { command: text },
+                secrets::Receiver::Shell => Call::Code {
+                    tool: &ask.tool_name,
+                    text,
+                },
                 secrets::Receiver::Unknown => Call::Code {
                     tool: &ask.tool_name,
                     text,
@@ -624,6 +633,23 @@ pub fn answer_with(
     } else {
         None
     };
+    // A `read_file` of a secret the person may approve for a model in a
+    // TEE is served by the app, never read by the jail, whose kernel
+    // refuses it (lot C3.5, third pass).
+    let serve = ask.tool_name == "read_file"
+        && exposes
+        && decision.action != Action::Deny
+        && model
+            .as_ref()
+            .is_some_and(|facts| facts.tee == secrets::Tee::Confirmed);
+    if serve {
+        for path in &ask.paths {
+            secret_sessions::expect_serve(&ask.session_id, &paths::real(Path::new(path)));
+        }
+    }
+    let project_secrets = root
+        .as_deref()
+        .is_some_and(|root| !secret_index::for_root(root).entries.is_empty());
     // The reasons the card shows: what "this session" may lift for an
     // exact request, and nothing else.
     let reasons: Vec<session::Shown> = decision
@@ -662,6 +688,9 @@ pub fn answer_with(
         "session": session_offered,
         "card_id": card_id,
         "sandboxed": sandboxed,
+        // Under the jail the kernel holds the working tree's secret files;
+        // without it, the engine's reading of the command is all there is.
+        "kernel": sandboxed,
     });
     if let Some(facts) = &model {
         let named: Vec<&String> = decision
@@ -703,6 +732,8 @@ pub fn answer_with(
         // (lot C3.5): the session holds it from then on, and only the model
         // confirmed here may read the conversation (`llm_request`).
         "exposes_secrets": exposes,
+        "serve": serve,
+        "project_secrets": project_secrets,
         "tee_model": model
             .as_ref()
             .filter(|facts| facts.tee == secrets::Tee::Confirmed)

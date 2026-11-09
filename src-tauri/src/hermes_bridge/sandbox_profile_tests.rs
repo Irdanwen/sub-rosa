@@ -1488,3 +1488,177 @@ fn the_toolchains_stay_closed_under_every_grant() {
         assert!(profile[toolchains..].contains(&format!("(subpath \"{}\")", dir.display())));
     }
 }
+
+/// Lot C3.5, third pass (ADR-0126 and ADR-0140, addenda of 2026-11-09):
+/// under the real kernel, the agent's secret files in the working folder
+/// and the home are refused to every reader, whatever the program or its
+/// options; their templates, source code and the runtime's own folders are
+/// not; a link, a clone, a rename or a removal of one is refused; a file the
+/// person names exactly stays readable. What it costs is measured here.
+#[test]
+fn the_kernel_refuses_the_agents_secret_files() {
+    let Some(jail) = KernelJail::new(false, Some("project")) else {
+        return;
+    };
+    let project = jail.root.join("project");
+    let corpus = [
+        ".env",
+        ".env.local",
+        ".ENV.production",
+        ".envrc",
+        ".dev.vars",
+        ".npmrc",
+        "server.key",
+        "cert.pem",
+        "credentials.json",
+        "gcp-credentials.json",
+        "secrets.yaml",
+        "id_ed25519",
+        "terraform.tfstate",
+        "config/.env.local",
+        ".ssh/id_work",
+        ".env.example",
+        ".env.local.example",
+        "id_ed25519.pub",
+        "secrets.rs",
+        "CredentialStore.kt",
+        "secret-request-response.json",
+        "README.md",
+        "src/main.rs",
+    ];
+    for name in corpus {
+        let path = project.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "API_KEY=sk-test\n").unwrap();
+    }
+    // The runtime's own home keeps its `.env` readable.
+    std::fs::write(jail.hermes_home.join(".env"), "OWN=1\n").unwrap();
+    let read = |path: &Path| {
+        jail.sh(&format!("cat {}", shell_quote(path)))
+            .status
+            .success()
+    };
+    for name in corpus {
+        let refused = !read(&project.join(name));
+        assert_eq!(
+            refused,
+            crate::code::rules::secret_names::is_secret_path(Path::new(name)),
+            "{name}"
+        );
+    }
+    assert!(
+        read(&jail.hermes_home.join(".env")),
+        "the runtime's own .env"
+    );
+    // Whatever the program and its options: links followed, a shell's own
+    // redirection, a clone, a copy, an archive.
+    let quoted = shell_quote(&project);
+    for script in [
+        "cat \"$(cd P && pwd)/.env\"",
+        "ln -s .env P/to-env && cat P/to-env",
+        "cd P && echo \"$(<.env)\" | grep -q sk-test",
+        "cp -c P/.env P/clone.txt",
+        "cp P/.env P/copy.txt",
+        "ln P/.env P/hard.txt",
+        "mv P/.env P/moved.txt",
+        "rm P/.env",
+        "ditto P/.env P/ditto.txt",
+        "tar cf - -C P .env | tar tf - | grep -q .env",
+    ] {
+        let out = jail.sh(&format!("set -e; {}", script.replace('P', &quoted)));
+        assert!(
+            !out.status.success(),
+            "{script}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    assert!(project.join(".env").exists(), "never renamed nor removed");
+    // A recursive search goes on past what it may not read.
+    let rg = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg"]
+        .into_iter()
+        .find(|path| Path::new(path).exists());
+    if let Some(rg) = rg {
+        let out = jail.sh(&format!(
+            "cd {quoted} && {rg} -nu --hidden -g '*' sk-test ."
+        ));
+        let found = String::from_utf8_lossy(&out.stdout);
+        assert!(found.contains("README.md"), "{found}");
+        assert!(
+            !found.contains(".env:") && !found.contains("server.key"),
+            "{found}"
+        );
+    }
+    let out = jail.sh(&format!("cd {quoted} && grep -rl sk-test . | sort"));
+    let found = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        found.contains("README.md") && !found.contains("./.env\n"),
+        "{found}"
+    );
+    // A file the person names exactly stays readable (a new profile).
+    std::fs::write(
+        jail.root.join(crate::code::rules::FILE_NAME),
+        serde_json::json!({"rules": [{"tool": "secret_file", "pattern": ".env.local", "action": "allow"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let temp = jail_write_temp_roots(Some(&jail.root.join("jail-tmp")));
+    let profile = build_sandbox_profile(&SandboxGrants {
+        home: &jail.root,
+        hermes_home: &jail.hermes_home,
+        runtime_dir: &jail.runtime_dir,
+        closed_homes: std::slice::from_ref(&jail.shared_home),
+        temp_roots: &temp,
+        agent_cli_access: false,
+        working_dir: Some(&project),
+        result_dir: None,
+        jail_tmp: temp.first().map(PathBuf::as_path),
+        loopback_ports: &[jail.loopback_port],
+        listen_ports: &[jail.listen_port],
+    });
+    std::fs::write(&jail.profile_path, profile).unwrap();
+    assert!(
+        read(&project.join(".env.local")),
+        "named exactly by the person"
+    );
+    assert!(!read(&project.join(".env")));
+    assert!(!read(&project.join("config/.env.local")), "only that path");
+}
+
+/// Lot C3.5, third pass: what the kernel's refusals cost a repository whose
+/// `.env` is not ignored (`git add -A` fails, said by git), and one whose
+/// `.env` is (nothing changes). Measured, not asserted fast.
+#[test]
+fn git_under_the_kernel_with_a_secret_in_the_folder() {
+    let Some(jail) = KernelJail::new(false, Some("repo")) else {
+        return;
+    };
+    let repo = jail.root.join("repo");
+    std::fs::write(repo.join("README.md"), "x\n").unwrap();
+    std::fs::write(repo.join(".env"), "API_KEY=sk-test\n").unwrap();
+    let quoted = shell_quote(&repo);
+    let git = |script: &str| {
+        jail.sh(&format!(
+            "cd {quoted} && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME={}; {script}",
+            shell_quote(&jail.root)
+        ))
+    };
+    if !git("git init -q").status.success() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    assert!(git("git status --short").status.success());
+    let status_took = started.elapsed();
+    // Not ignored: `git add -A` cannot read it, and says so.
+    let add = git("git add -A");
+    assert!(!add.status.success());
+    assert!(String::from_utf8_lossy(&add.stderr).contains(".env"));
+    // Ignored, as nearly every project has it: nothing changes.
+    std::fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+    assert!(
+        git("git add -A && git -c user.name=t -c user.email=t@t commit -qm x")
+            .status
+            .success()
+    );
+    assert!(git("git diff --cached --quiet").status.success());
+    eprintln!("git status under the kernel: {status_took:?}");
+}
