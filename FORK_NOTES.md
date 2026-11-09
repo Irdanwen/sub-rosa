@@ -4922,3 +4922,19 @@ Détail et raisons dans l'addendum « the merge's security audit » d'ADR-0140.
 - D5 : `living_member` exige `runs_under_the_jail`.
 - Git : `repo_git_jail::GIT` garde l'identité du binaire et refait la recherche
   si elle change.
+
+### Reaper et boucle `fork` sous charge (2026-11-09, ADR-0140, addendum)
+
+Deux tests du reaper échouaient parfois dans la suite complète sous charge.
+Cause en production (tracée avec un crochet de test qui ralentit chaque
+passe) : un groupe gelé une fois n'était jamais regelé (un membre en train
+de forker au moment du gel laisse un enfant que le `SIGSTOP` n'atteint
+pas) ; un membre trouvé mort avant le gel ; une question toujours posée
+trop tard. Correctifs dans `jail_reaper.rs` : regel d'un groupe gelé où
+une passe trouve un membre vivant, `living_member` sur la liste du groupe
+(`group_members`, `proc_listpgrppids`), et le groupe qui « répond » pour
+un membre disparu pendant la question (`STAND_IN_CHASE`, `STAND_IN_TRIES`).
+Essais : `a_frozen_group_found_running_again_is_frozen_again`,
+`a_group_answers_for_a_member_gone_while_asked`, et les deux boucles « sur
+une machine chargée ». Même correctif sur `fix/jail-reaper-load` (partie de
+main, commit seulement). Banc de charge : `_pilot/reaper/under_load.py`.

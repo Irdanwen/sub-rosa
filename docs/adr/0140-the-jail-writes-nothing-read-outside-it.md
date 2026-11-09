@@ -1062,3 +1062,35 @@ first run.
   inode, size, modification time): one that is gone or another file now (a
   `brew upgrade git`) is looked for again, from the same list with the same
   checks, rather than failing until the app restarts.
+
+## Addendum 2026-11-09: a fork loop on a loaded machine
+
+Two tests of the reaper (a process that forks and exits in a loop, marked
+or found only as an orphan of the jail) failed once each in a full test
+suite under load, never alone. The cause is in the reaper, not in the
+tests: on a loaded Mac, such a loop could outlive the runtime's stop.
+Traced by slowing each pass between finding a process and freezing it (a
+test hook), three gaps, each closed with a test proved by a mutation:
+
+- **A group frozen once was never frozen again.** A member forking at the
+  instant its group was stopped leaves a child the stop never reaches;
+  the loop went on, and the group, already counted as frozen, was not
+  stopped again (traced: thirty passes found a new member of the frozen
+  group each, until the deadline). A pass that finds a member running in
+  a frozen group now freezes the group again.
+- **The member found was gone when its group was frozen.** The group is
+  now frozen through any living member of it that the belt lets through
+  and that is itself under the jail (a group number cannot be reused while
+  the group has a member).
+- **Every question came after the process it was about.** A loop's member
+  lives microseconds; a pass lists the whole table, then asks. When the
+  process asked about is gone, its group now answers for it: the kernel's
+  list of that group alone (`proc_listpgrppids`) is read again at once,
+  and a living member is asked the same question, a bounded number of
+  times per group and sweep.
+
+Under load (2026-11-09): without these changes, the two loops on a
+"loaded machine" (150 ms between finding and freezing) failed 10 times
+out of 10; with the second alone, 2 out of 10; with the second and the
+third, 4 out of 40; with all three, 0 out of 50, and 0 out of 40 for the original tests run beside two copies of the
+timeline suite and eight CPU burners. Each run's barrier was intact.

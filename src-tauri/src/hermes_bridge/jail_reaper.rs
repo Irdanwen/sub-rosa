@@ -204,6 +204,76 @@ type FreezeHook = Option<Box<dyn FnMut(u32)>>;
 thread_local! {
     static BEFORE_THE_FREEZE: std::cell::RefCell<FreezeHook> =
         const { std::cell::RefCell::new(None) };
+    // Tests only: run with each group just frozen (a member that escaped
+    // the stop: one forking at that instant).
+    static AFTER_THE_GROUP_FREEZE: std::cell::RefCell<FreezeHook> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The members of process group `group` now, from the kernel's list of that
+/// group alone (`proc_listpgrppids`): one call, so a question asked right
+/// after reaches a member of a fork loop while it still lives, where a walk
+/// of the whole process table comes too late on a loaded machine.
+#[cfg(target_os = "macos")]
+fn group_members(group: u32) -> Vec<u32> {
+    let mut pids: Vec<libc::c_int> = vec![0; 256];
+    let size = (pids.len() * std::mem::size_of::<libc::c_int>()) as libc::c_int;
+    // SAFETY: the buffer holds `size` bytes; the call writes at most that.
+    let filled =
+        unsafe { libc::proc_listpgrppids(group as libc::pid_t, pids.as_mut_ptr().cast(), size) };
+    if filled <= 0 {
+        return Vec::new();
+    }
+    // The count of pids written (measured), not a size in bytes as
+    // `proc_listpids` returns.
+    let count = (filled as usize).min(pids.len());
+    pids.truncate(count);
+    pids.into_iter()
+        .filter(|pid| *pid > 1)
+        .map(|pid| pid as u32)
+        .collect()
+}
+
+/// How many times, in a row, a group is asked for a living member that is
+/// the jail's when the one it stands for is gone: a loop's member lives
+/// microseconds, and each try lists the group afresh.
+#[cfg(target_os = "macos")]
+const STAND_IN_CHASE: u32 = 64;
+
+/// How many times a sweep asks a group to answer for a member gone while
+/// asked (`sweep`): a group whose living members are not the jail's stops
+/// costing a walk of the process table.
+#[cfg(target_os = "macos")]
+const STAND_IN_TRIES: u32 = 8;
+
+// Tests only: every question a pass asks answers as about a process gone
+// while asked (a loaded machine, at its worst).
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    static AS_IF_GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The sweep's question about one process: an orphan of the jail (when the
+/// sweep looks for orphans), or a carrier of `needle` under the jail. A
+/// carrier of the mark counts only under the jail: the mark is a value the
+/// jail knows and can write anywhere.
+#[cfg(target_os = "macos")]
+fn the_jails(
+    pid: u32,
+    seen: Seen,
+    orphans: bool,
+    needle: Option<&[u8]>,
+    jailed: &mut std::collections::HashMap<(u32, StartTime), bool>,
+) -> bool {
+    (orphans && orphan_of_the_jail(pid, seen, jailed))
+        || (needle.is_some_and(|needle| environment_carries(pid, needle))
+            && runs_under_the_jail(pid))
+}
+
+/// [`seen`], under a name a closure that shadows `seen` can call.
+#[cfg(target_os = "macos")]
+fn seen_of(pid: u32) -> Option<Seen> {
+    seen(pid)
 }
 
 /// A living member of `group` the belt lets through, in `session` when it
@@ -215,9 +285,9 @@ fn living_member(
     group: u32,
     session: Option<i32>,
     belt: &Belt,
-    under: impl Fn(u32) -> bool,
+    mut under: impl FnMut(u32) -> bool,
 ) -> Option<(u32, StartTime, i32)> {
-    all_pids().into_iter().find_map(|pid| {
+    group_members(group).into_iter().find_map(|pid| {
         let seen = seen(pid)?;
         if seen.group != group
             || seen.status == SZOMB
@@ -418,6 +488,7 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
     // asked once per process, so a pass stays fast.
     let mut answers: HashMap<(u32, StartTime), bool> = HashMap::new();
     let mut jailed: HashMap<(u32, StartTime), bool> = HashMap::new();
+    let mut stand_in_tries: HashMap<u32, u32> = HashMap::new();
     let started = std::time::Instant::now();
     let mut first = true;
     let mut quiet = 0;
@@ -439,17 +510,66 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
             },
             &mut answers,
             &mut |pid, seen| {
-                let answer = (orphans && orphan_of_the_jail(pid, seen, &mut jailed))
-                    // A carrier of the mark counts only under the jail: the
-                    // mark is a value the jail knows and can write anywhere.
-                    || (needle
-                        .as_deref()
-                        .is_some_and(|needle| environment_carries(pid, needle))
-                        && runs_under_the_jail(pid));
-                (answer, same_process(pid, seen.started))
+                let answer = {
+                    #[cfg(test)]
+                    let as_if_gone = AS_IF_GONE.with(std::cell::Cell::get);
+                    #[cfg(not(test))]
+                    let as_if_gone = false;
+                    !as_if_gone && the_jails(pid, seen, orphans, needle.as_deref(), &mut jailed)
+                };
+                let still = same_process(pid, seen.started) && {
+                    #[cfg(test)]
+                    let still = !AS_IF_GONE.with(std::cell::Cell::get);
+                    #[cfg(not(test))]
+                    let still = true;
+                    still
+                };
+                if answer || still {
+                    return (answer, still);
+                }
+                // Gone while asked (a fork loop's member lives microseconds,
+                // and a loaded machine makes every question late): its group
+                // answers for it, through a living member that the belt lets
+                // through and that is the jail's by the same question
+                // (ADR-0140, addendum 2026-11-09). Its group is then
+                // frozen through that member (`living_member` below).
+                let tries = stand_in_tries.entry(seen.group).or_insert(0);
+                if seen.group <= 1 || seen.group == own_group || *tries >= STAND_IN_TRIES {
+                    return (false, false);
+                }
+                *tries += 1;
+                for _ in 0..STAND_IN_CHASE {
+                    let stand_in = living_member(seen.group, None, &belt, |member| {
+                        seen_of(member).is_some_and(|member_seen| {
+                            the_jails(member, member_seen, orphans, needle.as_deref(), &mut jailed)
+                        })
+                    });
+                    if stand_in.is_some() {
+                        return (true, false);
+                    }
+                    if group_members(seen.group).is_empty() {
+                        break;
+                    }
+                }
+                (false, false)
             },
         );
         first = false;
+        #[cfg(test)]
+        if std::env::var_os("SR_REAPER_TRACE").is_some() {
+            eprintln!(
+                "REAPER-TRACE t={:?} table={} fresh={:?} unsure={} frozen={} groups={:?}",
+                started.elapsed(),
+                table.len(),
+                pass.fresh
+                    .iter()
+                    .map(|(pid, seen)| (*pid, seen.group))
+                    .collect::<Vec<_>>(),
+                pass.unsure,
+                frozen.len(),
+                frozen_groups
+            );
+        }
         #[cfg(test)]
         std::thread::sleep(SLOW_PASS.with(|slow| slow.get()));
         // Past the deadline the sweep ends, but never before freezing what
@@ -482,7 +602,6 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
                 && seen.group != own_group
                 && !belt.ancestors.contains(&seen.group)
                 && !leader_refused
-                && !frozen_groups.contains(&seen.group)
             {
                 // The group is the jail's from the moment one member was
                 // recognized. That member may be gone already (a loop's
@@ -491,6 +610,10 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
                 // member, in the same session as far as it was seen, that
                 // the belt lets through (ADR-0140, addendum 2026-11-07, D5).
                 // A group's number is not reused while it has a member.
+                // A group already frozen is frozen again when a pass finds
+                // a new member running in it: a member that was forking
+                // when the group was stopped leaves a child the stop never
+                // reached, which goes on looping (measured, 2026-11-09).
                 let by = if session > 0 && same_process(pid, seen.started) {
                     Some((pid, seen.started, session))
                 } else {
@@ -502,11 +625,15 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
                     )
                 };
                 if let Some((member, member_started, member_session)) = by {
-                    if member_session != own_session
-                        && same_process(member, member_started)
-                        && frozen_groups.insert(seen.group)
-                    {
+                    if member_session != own_session && same_process(member, member_started) {
+                        frozen_groups.insert(seen.group);
                         super::jail_reaper_gate::killpg(seen.group, libc::SIGSTOP);
+                        #[cfg(test)]
+                        AFTER_THE_GROUP_FREEZE.with(|hook| {
+                            if let Some(hook) = hook.borrow_mut().as_mut() {
+                                hook(seen.group);
+                            }
+                        });
                     }
                 }
             }

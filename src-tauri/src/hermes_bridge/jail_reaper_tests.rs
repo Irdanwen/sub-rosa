@@ -260,6 +260,142 @@ fn a_looping_orphan_of_the_jail_dies_with_the_runtime() {
     a_looping_process_dies(false);
 }
 
+/// The two loops on a loaded machine (2026-11-09: each failed once in a
+/// full suite under load, never alone): every pass of the sweep is slow
+/// between finding a process and freezing it, so the loop's member found is
+/// always gone by then (it lives microseconds). Its group is frozen through
+/// a living member all the same.
+#[test]
+fn a_process_that_keeps_changing_pid_dies_on_a_loaded_machine() {
+    let _slow = SlowPasses::new(std::time::Duration::from_millis(150));
+    a_looping_process_dies(true);
+}
+
+/// The same, unmarked: found only as an orphan under the jail.
+#[test]
+fn a_looping_orphan_of_the_jail_dies_on_a_loaded_machine() {
+    let _slow = SlowPasses::new(std::time::Duration::from_millis(150));
+    a_looping_process_dies(false);
+}
+
+/// The cause of those two failures (ADR-0140, addendum 2026-11-09): on a loaded
+/// machine every question a pass asks can come after the process it is
+/// about is gone (a loop's member lives microseconds), and nothing was ever
+/// found. Here every direct question answers as about a process gone: the
+/// group of two orphans of the jail answers for them, through a living
+/// member asked the same question, and both die. Without that, nothing.
+#[test]
+fn a_group_answers_for_a_member_gone_while_asked() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let script = "import os,sys,time\npids = []\nfor _ in range(2):\n    child = os.fork()\n    if child == 0:\n        time.sleep(120)\n        os._exit(0)\n    pids.append(str(child))\nopen(sys.argv[1], 'w').write(' '.join(pids))\n";
+    let mark = new_mark();
+    let pid_file = tempfile::NamedTempFile::new().unwrap();
+    let mut parent = jailed_python();
+    parent
+        .args(["-I", "-c", script])
+        .arg(pid_file.path())
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    super::super::sandbox_profile::own_session(&mut parent);
+    let mut parent = parent.spawn().unwrap();
+    let mut guard = LoopGuard::new(parent.id(), &mark);
+    let _ = parent.wait();
+    let mut children: Vec<u32> = Vec::new();
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
+            children = text
+                .split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect();
+            if children.len() == 2 {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(children.len(), 2, "the orphans never started");
+    for child in &children {
+        guard.process(*child);
+        assert_eq!(
+            seen(*child).map(|seen| seen.parent),
+            Some(1),
+            "not an orphan"
+        );
+    }
+    // Past `SETTLED`, so a no about them would be kept.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    AS_IF_GONE.with(|gone| gone.set(true));
+    TEST_DEADLINE.with(|deadline| deadline.set(Some(std::time::Duration::from_secs(2))));
+    reap_jailed_orphans(&mark);
+    AS_IF_GONE.with(|gone| gone.set(false));
+    TEST_DEADLINE.with(|deadline| deadline.set(None));
+    let mut gone = false;
+    for _ in 0..40 {
+        if children
+            .iter()
+            .all(|child| seen(*child).is_none_or(|seen| seen.status == SZOMB))
+        {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        gone,
+        "orphans of the jail outlived a sweep whose every question came late"
+    );
+}
+
+/// The cause found under load (2026-11-09, traced): a fork loop's group
+/// was frozen once, but a member forking at that instant left a child the
+/// stop never reached, and the loop went on; the group, already marked
+/// frozen, was never stopped again. Here the group is resumed right after
+/// its first freeze (the escape, at its worst): a pass that finds a member
+/// running in it freezes it again, and the loop dies.
+#[test]
+fn a_frozen_group_found_running_again_is_frozen_again() {
+    let _slow = SlowPasses::new(std::time::Duration::from_millis(150));
+    let resumed = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let count = resumed.clone();
+    AFTER_THE_GROUP_FREEZE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |group| {
+            count.set(count.get() + 1);
+            if count.get() == 1 {
+                // SAFETY: killpg(2) on the loop's group, which this test
+                // started and registered (`LoopGuard`).
+                unsafe { libc::killpg(group as libc::pid_t, libc::SIGCONT) };
+            }
+        }));
+    });
+    a_looping_process_dies(true);
+    AFTER_THE_GROUP_FREEZE.with(|hook| *hook.borrow_mut() = None);
+    // Frozen, resumed, then frozen again by a later pass: not killed by the
+    // final sweep's luck with a running loop.
+    assert!(
+        resumed.get() >= 2,
+        "the resumed group was never frozen again"
+    );
+}
+
+/// Slow passes on this thread while it lives (`SLOW_PASS`), whatever the
+/// test's outcome.
+struct SlowPasses;
+
+impl SlowPasses {
+    fn new(pass: std::time::Duration) -> Self {
+        SLOW_PASS.with(|slow| slow.set(pass));
+        Self
+    }
+}
+
+impl Drop for SlowPasses {
+    fn drop(&mut self) {
+        SLOW_PASS.with(|slow| slow.set(std::time::Duration::ZERO));
+    }
+}
+
 fn a_looping_process_dies(marked: bool) {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let loop_script = "import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    open(sys.argv[1], 'w').write(str(os.getpid()))\n    while True:\n        if os.fork():\n            os._exit(0)\ntime.sleep(120)\n";
