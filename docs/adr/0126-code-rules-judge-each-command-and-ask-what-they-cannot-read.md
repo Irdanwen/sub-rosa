@@ -1305,8 +1305,36 @@ was: the definition lives in Rust alone.
   allowed (those keys are hidden or ignored, and untracked), a read the
   engine cannot resolve and a content search of the root ask with the 22
   named.
-- Sixteen new guards, each weakened on a copy, each caught on the first
-  run (see the mutation log of the lot).
+- Mutations on a copy of the commit: of 21 guards, 19 caught on the
+  first run. The two not caught were not guards as written: the exact
+  rule's "no wildcard" test was implied by its equality with the file's
+  name (now the only condition, and its mutation is caught), and `<>`
+  already asked through the grammar's floor, so its named read was
+  hidden among the possible ones (a test now requires the file named, not
+  only possible, and a secret named by one command of a line is never
+  listed as only possible).
+
+**The security review of this pass**, three points, each with a test
+and a mutation:
+
+1. **What `process` types into a program no list names is code that may
+   read anything** (refused by default). `receiver` takes off the plain
+   wrappers (`env`, `exec`, `command`, `nohup`, `time`, `nice`,
+   `timeout`, `stdbuf`, with their options); a shell is judged as a
+   command line, one of a short list of programs that read nothing
+   (`cat`, `tee`, `wc`, `sort`...) as text, and anything else, an editor,
+   a pager, `sudo`, `doas`, `script`, `ssh`, `docker`/`podman exec`,
+   `tmux`, `screen`, `uv`/`poetry`/`pipenv run`, `npx` and every program
+   no one listed, as code.
+2. **A project inside a larger repository knows what git tracks under
+   it**: `git ls-files` runs from the project's folder (paths come back
+   relative to it); the test for a `.git` at the project's root, which
+   made the list empty there, is gone. When git cannot say (not a
+   repository, git refused), every entry counts as tracked.
+3. **The index follows links to folders**, as `grep -R` and `rg -L` do,
+   each real folder once (a loop is walked once); a file reached through
+   a link is judged by where it really is too, and a link whose target is
+   a credential folder (`aws -> ~/.aws`) is a secret itself.
 
 **What stays open, honestly.**
 

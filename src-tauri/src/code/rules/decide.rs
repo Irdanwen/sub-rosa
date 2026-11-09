@@ -1300,6 +1300,8 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     let mut computed = false;
     let mut secrets: Vec<String> = Vec::new();
     let mut possible_secrets: Vec<String> = Vec::new();
+    // Named by one command of the line: never only possible.
+    let mut named_secrets: Vec<String> = Vec::new();
     let mut secrets_unknown = false;
     INDEX.with(|slot| *slot.borrow_mut() = None);
     let mut record = |text: String, verdict: Verdict| {
@@ -1312,6 +1314,15 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         for secret in &verdict.possible {
             if !possible_secrets.contains(secret) {
                 possible_secrets.push(secret.clone());
+            }
+        }
+        for secret in verdict
+            .secrets
+            .iter()
+            .filter(|s| !verdict.possible.contains(s))
+        {
+            if !named_secrets.contains(secret) {
+                named_secrets.push(secret.clone());
             }
         }
         if rank(verdict.action) > rank(action) {
@@ -1478,7 +1489,10 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         message,
         exact_reusable: !keepable && !computed,
         secrets,
-        possible_secrets,
+        possible_secrets: possible_secrets
+            .into_iter()
+            .filter(|secret| !named_secrets.contains(secret))
+            .collect(),
         secrets_unknown,
     }
 }

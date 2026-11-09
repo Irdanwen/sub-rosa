@@ -797,3 +797,146 @@ fn an_unfinished_index_holds_the_condition() {
         .flat_map(|j| j.reasons.iter())
         .any(|r| r.code == "secret_unknown"));
 }
+
+/// Security review of the second pass, 1: what `process` types into a
+/// program is code that may read anything, unless the program is a shell
+/// (judged as a command line) or one of the few that read nothing.
+#[test]
+fn a_process_no_list_names_may_read_anything() {
+    use secrets::Receiver;
+    for command in [
+        "vim notes.md",
+        "less README.md",
+        "sudo bash",
+        "doas sh",
+        "script -q /dev/null",
+        "ssh host",
+        "docker exec -it app sh",
+        "podman exec -it app sh",
+        "tmux",
+        "screen",
+        "uv run python",
+        "poetry run python",
+        "pipenv run python",
+        "npx tsx",
+        "npm init",
+        "psql",
+        "my-own-tool",
+        "",
+    ] {
+        assert_eq!(
+            secrets::receiver(Some(command)),
+            Receiver::Unknown,
+            "{command}"
+        );
+    }
+    for command in [
+        "bash",
+        "/bin/zsh -i",
+        "timeout 60 bash",
+        "env A=1 bash -i",
+        "nice -n 5 sh",
+        "stdbuf -oL bash",
+    ] {
+        assert_eq!(
+            secrets::receiver(Some(command)),
+            Receiver::Shell,
+            "{command}"
+        );
+    }
+    assert_eq!(secrets::receiver(Some("cat")), Receiver::Other);
+    assert_eq!(secrets::receiver(None), Receiver::Unknown);
+}
+
+/// Security review of the second pass, 2: a project inside a larger
+/// repository still knows what git tracks under it.
+#[test]
+fn a_project_inside_a_repository_knows_what_git_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&top)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    if !git(&["init", "-q"]) {
+        return;
+    }
+    let app = top.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join(".env.production"), "DB=x\n").unwrap();
+    std::fs::write(app.join("main.rs"), "fn main() {}\n").unwrap();
+    assert!(git(&["add", "app/.env.production", "app/main.rs"]));
+    assert!(git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "x"
+    ]));
+    std::fs::write(app.join(".env"), "API_KEY=x\n").unwrap();
+    let index = super::secret_index::build(&app, super::secret_index::BUILD_DEADLINE);
+    let tracked: Vec<&str> = index
+        .entries
+        .iter()
+        .filter(|entry| index.is_tracked(entry))
+        .map(|entry| entry.relative.as_str())
+        .collect();
+    assert_eq!(tracked, vec![".env.production"], "{:?}", index.entries);
+}
+
+/// Security review of the second pass, 3: a link to a folder is followed
+/// (`grep -R`, `rg -L` follow it), each real folder once, and a link into
+/// a credential folder is a secret itself.
+#[test]
+fn links_to_folders_are_followed() {
+    let toy = Toy::new();
+    let outside = toy.home.join("shared-config");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join(".env"), "API_KEY=x\n").unwrap();
+    std::fs::create_dir_all(toy.home.join(".aws")).unwrap();
+    std::fs::write(toy.home.join(".aws/credentials"), "[x]\n").unwrap();
+    std::os::unix::fs::symlink(&outside, toy.root.join("lib")).unwrap();
+    std::os::unix::fs::symlink(toy.home.join(".aws"), toy.root.join("aws")).unwrap();
+    // A loop is walked once.
+    std::os::unix::fs::symlink(&toy.root, toy.root.join("src/loop")).unwrap();
+    let index = super::secret_index::build(&toy.root, super::secret_index::BUILD_DEADLINE);
+    assert!(index.complete);
+    let names: Vec<&str> = index.entries.iter().map(|e| e.relative.as_str()).collect();
+    for wanted in ["lib/.env", "aws", "aws/credentials"] {
+        assert!(names.contains(&wanted), "{wanted}: {names:?}");
+    }
+    let decision = toy.run("grep -R API_KEY .");
+    assert!(
+        decision.secrets.contains(&"lib/.env".to_string()),
+        "{:?}",
+        decision.secrets
+    );
+    assert!(exposes(&decision));
+}
+
+/// `<>` opens its file to read: the file is named, not only possible.
+#[test]
+fn a_read_write_redirection_names_its_file() {
+    let toy = Toy::new();
+    with_secrets(&toy);
+    for command in ["cat <> .env", "cat 3<>.env <&3"] {
+        let decision = toy.run(command);
+        assert!(
+            decision.secrets.contains(&".env".to_string()),
+            "{command}: {:?}",
+            decision.judged
+        );
+        assert!(
+            !decision.possible_secrets.contains(&".env".to_string()),
+            "{command}: named, not only possible: {:?}",
+            decision.judged
+        );
+    }
+}

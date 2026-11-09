@@ -142,13 +142,11 @@ pub fn rule<'a>(set: &'a RuleSet, subject: &str, sandboxed: bool) -> Option<&'a 
 }
 
 /// Whether `rule` is the person's allow naming `subject` exactly: the only
-/// one that lifts the model's condition for that file.
+/// one that lifts the model's condition for that file. Its pattern is the
+/// subject itself, so it holds no wildcard (`.env*` is not `.env`).
 #[must_use]
 pub fn names_exactly(rule: &Rule, subject: &str) -> bool {
-    rule.source == Source::Person
-        && rule.action == Action::Allow
-        && !rule.pattern.contains(['*', '?', '\\'])
-        && rule.pattern == subject
+    rule.source == Source::Person && rule.action == Action::Allow && rule.pattern == subject
 }
 
 /// The file `real` as the rules and the card name it: relative to the
@@ -628,33 +626,90 @@ pub fn code_words(words: &[Word], reading: &Reading) -> Vec<String> {
 pub enum Receiver {
     /// A shell: what is written is a command line.
     Shell,
-    /// Anything that reads code or commands of its own (an interpreter, a
-    /// database client), or a program no one named: it may read anything.
+    /// Any other program, or one no one named: an interpreter, a database
+    /// client, an editor, a pager, a wrapper that runs another (`sudo`,
+    /// `ssh`, `docker exec`, `tmux`): it may read anything.
     Unknown,
-    /// A program that is neither (`npm init` waiting for an answer).
+    /// One of the few programs known to read nothing of their own (`cat`,
+    /// `tee`, `wc`): what is typed into it is text.
     Other,
 }
 
-/// The program at the head of the command a process runs.
+/// Programs that only echo or count what they are given and open no file
+/// by themselves: what is typed into them reads nothing.
+const READS_NOTHING: &[&str] = &[
+    "cat",
+    "tee",
+    "wc",
+    "sort",
+    "uniq",
+    "tr",
+    "head",
+    "tail",
+    "rev",
+    "fold",
+    "fmt",
+    "nl",
+    "sleep",
+    "yes",
+    "true",
+    "false",
+    "base64",
+    "od",
+    "xxd",
+    "hexdump",
+    "md5sum",
+    "shasum",
+    "sha256sum",
+];
+
+/// Wrappers that run the rest of their line as it is, with their options.
+const PLAIN_WRAPPERS: &[&str] = &[
+    "env", "exec", "command", "nohup", "time", "nice", "timeout", "stdbuf",
+];
+
+/// The program at the head of the command a process runs: a shell, a
+/// program from the short list of those that read nothing, or anything
+/// else, which may read anything (refused by default: an editor, a pager,
+/// `sudo`, `ssh`, `docker exec`, `tmux`, `uv run`, `npx`...).
 #[must_use]
 pub fn receiver(command: Option<&str>) -> Receiver {
     let Some(command) = command else {
         return Receiver::Unknown;
     };
-    let mut words = command.split_whitespace().filter(|word| {
-        !word.contains('=') && !matches!(*word, "env" | "exec" | "command" | "nohup" | "time")
-    });
-    let Some(program) = words.next() else {
+    let mut words = command.split_whitespace().peekable();
+    let mut program = None;
+    while let Some(word) = words.next() {
+        let name = word.rsplit('/').next().unwrap_or(word);
+        if word.contains('=') && program.is_none() {
+            continue;
+        }
+        if PLAIN_WRAPPERS.contains(&name) {
+            // Their options and values (`timeout 60`, `nice -n 5`,
+            // `stdbuf -oL`): skipped up to the program.
+            while let Some(next) = words.peek() {
+                if next.starts_with('-')
+                    || next
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == '.' || c == 's' || c == 'm')
+                {
+                    words.next();
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        program = Some(name);
+        break;
+    }
+    let Some(name) = program else {
         return Receiver::Unknown;
     };
-    let name = program.rsplit('/').next().unwrap_or(program);
     match name {
         "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" | "tcsh" | "csh" => Receiver::Shell,
-        "python" | "python3" | "node" | "deno" | "bun" | "ruby" | "irb" | "perl" | "php"
-        | "lua" | "R" | "julia" | "ghci" | "psql" | "mysql" | "sqlite3" | "redis-cli"
-        | "jshell" | "scala" | "swift" | "ipython" | "rails" | "iex" | "erl" => Receiver::Unknown,
-        _ if name.starts_with("python") => Receiver::Unknown,
-        _ => Receiver::Other,
+        _ if READS_NOTHING.contains(&name) => Receiver::Other,
+        _ => Receiver::Unknown,
     }
 }
 

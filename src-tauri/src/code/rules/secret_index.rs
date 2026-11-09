@@ -115,9 +115,16 @@ pub fn shared_id(_: &Path) -> Option<(u64, u64)> {
 pub fn build(root: &Path, deadline: Duration) -> Index {
     let started = Instant::now();
     let mut entries = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+    // Each folder with whether it was reached through a link (then its
+    // files are judged by where they really are too), each real folder
+    // walked once: `grep -R` and `rg -L` follow links to folders.
+    let mut stack = vec![(root.to_path_buf(), false)];
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    if let Ok(real) = root.canonicalize() {
+        seen.insert(real);
+    }
     let mut complete = true;
-    'walk: while let Some(folder) = stack.pop() {
+    'walk: while let Some((folder, via_link)) = stack.pop() {
         let Ok(listing) = std::fs::read_dir(&folder) else {
             continue;
         };
@@ -133,19 +140,35 @@ pub fn build(root: &Path, deadline: Duration) -> Index {
             let Ok(relative) = path.strip_prefix(root) else {
                 continue;
             };
+            if entry.file_name() == ".git" {
+                continue;
+            }
             if kind.is_dir() {
-                if entry.file_name() != ".git" {
-                    stack.push(path);
+                stack.push((path, via_link));
+                continue;
+            }
+            let target = (kind.is_symlink() || via_link)
+                .then(|| std::fs::canonicalize(&path).ok())
+                .flatten();
+            if kind.is_symlink() && target.as_ref().is_some_and(|t| t.is_dir()) {
+                let target = target.unwrap_or_default();
+                // A link into a credential folder is a secret itself.
+                if super::secret_names::is_secret_path(&target.join("x")) {
+                    entries.push(Entry {
+                        relative: relative.to_string_lossy().into_owned(),
+                        searched: false,
+                        id: None,
+                    });
+                }
+                if seen.insert(target) {
+                    stack.push((path, true));
                 }
                 continue;
             }
-            let secret = if kind.is_symlink() {
-                super::secret_names::is_secret_path(relative)
-                    || std::fs::canonicalize(&path)
-                        .is_ok_and(|target| super::secret_names::is_secret_path(&target))
-            } else {
-                super::secret_names::is_secret_path(relative)
-            };
+            let secret = super::secret_names::is_secret_path(relative)
+                || target
+                    .as_deref()
+                    .is_some_and(super::secret_names::is_secret_path);
             if secret {
                 entries.push(Entry {
                     relative: relative.to_string_lossy().into_owned(),
@@ -192,9 +215,9 @@ fn tracked(root: &Path) -> Option<HashSet<String>> {
     if root.as_os_str().is_empty() {
         return None;
     }
-    if !root.join(".git").exists() {
-        return Some(HashSet::new());
-    }
+    // Run from the project's folder, which may sit inside a larger
+    // repository: git lists what it tracks under it, from it. Not a
+    // repository, or git cannot say: `None`, every entry taken as tracked.
     let output = crate::hermes_bridge::jailed_git::run_within(
         root,
         &["ls-files", "-z"],
