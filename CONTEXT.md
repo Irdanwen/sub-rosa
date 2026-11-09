@@ -1779,8 +1779,10 @@ configuration included), kept by the app outside the folder, and asked
 again when the fingerprint changes. Until the folder is trusted, none of it
 runs or counts, the runtime included: the project's code rules are not
 read, its builds, tests and scripts ask, a TypeScript write (which the
-runtime then checks with the folder's own `tsc`) asks, git finds no
-repository there, the language servers are off, and its instruction files
+runtime then checks with the folder's own `tsc`) asks, so do the package
+managers' version and list commands that load the folder's own files, git
+finds no repository there (and the runtime gives no workspace snapshot),
+the language servers are off, and its instruction files
 reach the agent marked "not approved". The agent can always read the code. A folder
 whose content cannot be checked in full stays read only.
 _Avoid:_ "workspace trust", "allowlist", "permission" in copy; "approved"

@@ -126,11 +126,62 @@ pub fn prepare_with(
 /// read), and the toolchains a write's lint or a command finds are the
 /// person's own, never a version a file of the folder names.
 pub fn apply_untrusted(command: &mut Command) {
-    command
-        .env("GIT_DIR", UNTRUSTED_GIT_DIR)
-        .env("GOTOOLCHAIN", "local")
-        .env("ASDF_DEFAULT_TOOL_VERSIONS_FILENAME", ASDF_FILE_NAME)
-        .env("RUSTUP_TOOLCHAIN", default_rust_toolchain());
+    for (name, value) in untrusted_env() {
+        command.env(name, value);
+    }
+}
+
+/// The variables of a runtime in a folder not trusted. Each closes, at its
+/// source, a way a folder's file picks a program (in depth: the rules
+/// already ask for what runs them; `sieve_tests` checks the rest):
+///
+/// - git finds no repository (`GIT_DIR`);
+/// - the toolchains are the person's, whatever a version file says
+///   (`RUSTUP_TOOLCHAIN`, `GOTOOLCHAIN`, asdf's file name);
+/// - cargo runs no wrapper and the person's `rustc`, whatever
+///   `.cargo/config.toml` names (`build.rustc-wrapper`, `build.rustc`:
+///   `cargo tree`, `cargo metadata` run them);
+/// - yarn ignores the folder's `yarnPath` (`.yarnrc`, `.yarnrc.yml`);
+/// - pnpm ignores the folder's `.pnpmfile.cjs` (pnpm 10 and before read
+///   `npm_config_*`, pnpm 11 `pnpm_config_*`; both measured), and never
+///   switches to the version `packageManager` names;
+/// - corepack ignores `packageManager` (it downloads and runs the version
+///   named there otherwise, measured), refuses a URL there and never asks
+///   to download a package manager.
+///
+/// Measured: the terminal's login shell keeps them.
+#[must_use]
+pub fn untrusted_env() -> Vec<(&'static str, String)> {
+    vec![
+        ("GIT_DIR", UNTRUSTED_GIT_DIR.to_string()),
+        ("GOTOOLCHAIN", "local".to_string()),
+        (
+            "ASDF_DEFAULT_TOOL_VERSIONS_FILENAME",
+            ASDF_FILE_NAME.to_string(),
+        ),
+        ("RUSTUP_TOOLCHAIN", default_rust_toolchain()),
+        ("RUSTC_WRAPPER", String::new()),
+        ("RUSTC_WORKSPACE_WRAPPER", String::new()),
+        ("CARGO_BUILD_RUSTC_WRAPPER", String::new()),
+        ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", String::new()),
+        ("RUSTC", "rustc".to_string()),
+        ("CARGO_BUILD_RUSTC", "rustc".to_string()),
+        ("YARN_IGNORE_PATH", "1".to_string()),
+        ("npm_config_ignore_pnpmfile", "true".to_string()),
+        ("pnpm_config_ignore_pnpmfile", "true".to_string()),
+        (
+            "npm_config_manage_package_manager_versions",
+            "false".to_string(),
+        ),
+        (
+            "pnpm_config_manage_package_manager_versions",
+            "false".to_string(),
+        ),
+        ("pnpm_config_pm_on_fail", "ignore".to_string()),
+        ("COREPACK_ENABLE_PROJECT_SPEC", "0".to_string()),
+        ("COREPACK_ENABLE_UNSAFE_CUSTOM_URLS", "0".to_string()),
+        ("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0".to_string()),
+    ]
 }
 
 /// The person's default Rust toolchain (rustup's `settings.toml`), or
@@ -217,6 +268,44 @@ pub fn folder_trusted(hermes_home: &Path) -> bool {
 #[must_use]
 pub fn lsp_config_block(hermes_home: &Path) -> String {
     crate::code::toolchain::lsp_config_block(hermes_home, folder_trusted(hermes_home))
+}
+
+/// The app's runtime config for `hermes_home`, as the folder's trust
+/// shapes it: the runtime's coding snapshot off and the language servers
+/// off in a folder not trusted.
+#[must_use]
+pub fn shape_config(hermes_home: &Path, config: &str) -> String {
+    let trusted = folder_trusted(hermes_home);
+    coding_context_for(config, trusted) + &lsp_config_block(hermes_home)
+}
+
+/// `config` with the runtime's coding context switched off in a folder not
+/// trusted (`agent.coding_context: off`): its workspace snapshot would read
+/// "Status: clean" from a git that finds no repository there, and its
+/// coding brief points at git (third audit, C3). Trusted: as it was.
+#[must_use]
+pub fn coding_context_for(config: &str, trusted: bool) -> String {
+    if trusted {
+        return config.to_string();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut set = false;
+    for line in config.lines() {
+        if line.trim_start().starts_with("coding_context:") && line.starts_with("  ") {
+            lines.push("  coding_context: off".to_string());
+            set = true;
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    let mut out = lines.join("\n");
+    if config.ends_with('\n') {
+        out.push('\n');
+    }
+    if !set {
+        out = out.replacen("agent:\n", "agent:\n  coding_context: off\n", 1);
+    }
+    out
 }
 
 /// [`prepare_with`] for the app's runtime, with what [`checked`] read, and

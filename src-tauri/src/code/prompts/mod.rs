@@ -55,7 +55,7 @@ use crate::domain::types::AppError;
 
 /// The version of every text in this module. `src/lib/code-mode.ts` holds the
 /// same string, and `src/test/code-prompts.test.ts` keeps the two equal.
-pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v6";
+pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v7";
 
 /// The notes every family gets.
 const CODE_MD: &str = include_str!("code.md");
@@ -223,16 +223,22 @@ pub struct CodePrompt {
     pub version: &'static str,
 }
 
+/// `block` with the note on a folder not trusted (lot C3.2) before the stop
+/// rule, which comes last where it weighs most.
+#[must_use]
+pub fn with_note(block: &str, note: &str) -> String {
+    let done = DONE_MD.trim();
+    match block.strip_suffix(done) {
+        Some(head) => format!("{head}{note}\n\n{done}"),
+        None => format!("{block}\n\n{note}"),
+    }
+}
+
 fn prompt_for(model: String, folder: &str, untrusted: Option<String>) -> CodePrompt {
     let family = family_for_model(&model);
     let mut block = code_block(&model, Surface::App { folder });
     if let Some(note) = untrusted {
-        // Before the stop rule, which comes last where it weighs most.
-        let done = DONE_MD.trim();
-        block = match block.strip_suffix(done) {
-            Some(head) => format!("{head}{note}\n\n{done}"),
-            None => format!("{block}\n\n{note}"),
-        };
+        block = with_note(&block, &note);
     }
     CodePrompt {
         block,

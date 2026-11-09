@@ -249,6 +249,23 @@ fn the_runtime_is_given_the_folder_and_git_by_the_trust() {
         .flatten()
         .is_some_and(|t| !t.contains('/')));
     assert!(env(&command, "ASDF_DEFAULT_TOOL_VERSIONS_FILENAME").is_some());
+    for (name, value) in super::runtime::untrusted_env() {
+        assert_eq!(env(&command, name), Some(Some(value)), "{name}");
+    }
+    let names: Vec<&str> = super::runtime::untrusted_env()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for name in [
+        "YARN_IGNORE_PATH",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT",
+        "COREPACK_ENABLE_PROJECT_SPEC",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "npm_config_ignore_pnpmfile",
+        "pnpm_config_ignore_pnpmfile",
+    ] {
+        assert!(names.contains(&name), "{name}");
+    }
     // What an untrusted runtime gets does not depend on the folder (audit
     // B8): another content, the same environment.
     std::fs::write(repo.folder.join("AGENTS.md"), "changed\n").unwrap();
@@ -292,17 +309,65 @@ fn the_runtime_is_given_the_folder_and_git_by_the_trust() {
         Some(&repo.store),
     );
     assert!(spawned.trusted);
-    for name in [
-        "GIT_DIR",
-        "GOTOOLCHAIN",
-        "RUSTUP_TOOLCHAIN",
-        "ASDF_DEFAULT_TOOL_VERSIONS_FILENAME",
-    ] {
+    for (name, _) in super::runtime::untrusted_env() {
         assert!(env(&trusted, name).is_none(), "{name}");
     }
     assert!(still(Some(&spawned), Some(&repo.folder), Some(&repo.store)));
     // A runtime this process did not record is taken as untrusted.
     assert!(!still(None, Some(&repo.folder), Some(&repo.store)));
+}
+
+/// Hermes' workspace snapshot runs git in the folder and says "Status:
+/// clean" when git finds nothing (third audit, C3): off before the trust,
+/// whatever the configuration said, and untouched after it.
+#[test]
+fn the_workspace_snapshot_waits_for_the_trust() {
+    for config in [
+        "model:\n  default: x\nagent:\n  max_turns: 3\n",
+        "agent:\n  coding_context: focus\n  max_turns: 3\n",
+    ] {
+        let shaped = super::runtime::coding_context_for(config, false);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&shaped).unwrap();
+        // YAML reads `off` as false; Hermes takes both as off.
+        assert!(
+            matches!(
+                &parsed["agent"]["coding_context"],
+                serde_yaml::Value::Bool(false)
+            ) || parsed["agent"]["coding_context"] == "off",
+            "{shaped}"
+        );
+        assert_eq!(parsed["agent"]["max_turns"], 3, "{shaped}");
+        assert_eq!(super::runtime::coding_context_for(config, true), config);
+    }
+    // And the note says why, and what the agent can still do.
+    let note = super::note_for(&[]);
+    assert!(note.contains("git is not available in it"), "{note}");
+    assert!(note.contains("no workspace snapshot"), "{note}");
+    assert!(
+        note.contains("You can still read, search and edit"),
+        "{note}"
+    );
+}
+
+/// The terminal's login shell keeps every variable of an untrusted runtime
+/// (`path_helper` and the profiles rewrite `PATH`, not these).
+#[test]
+fn the_login_shell_keeps_the_untrusted_environment() {
+    for shell in ["/bin/bash", "/bin/zsh"] {
+        let mut command = Command::new(shell);
+        command.arg("-lc").arg("env");
+        super::runtime::apply_untrusted(&mut command);
+        let Ok(out) = command.output() else { continue };
+        let printed = String::from_utf8_lossy(&out.stdout);
+        for (name, value) in super::runtime::untrusted_env() {
+            assert!(
+                printed
+                    .lines()
+                    .any(|line| line == format!("{name}={value}")),
+                "{name}={value} lost by {shell}'s login shell"
+            );
+        }
+    }
 }
 
 /// The language servers run the project's code: off until the trust.

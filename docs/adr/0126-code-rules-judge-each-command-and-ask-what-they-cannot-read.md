@@ -1524,3 +1524,105 @@ of what the runtime or git read, each corrected at the cause:
   folder under `modules/`; past 4 levels or 64 submodules the inventory is
   incomplete (`too_many_submodules`), and a `.gitmodules` or a
   configuration git cannot list leaves it incomplete too.
+
+## Addendum 2026-11-09: the sieve of what is allowed before the trust
+
+A third independent audit (5/10) closed every finding of the first two
+and found the gate open by another road: two commands the defaults call
+"reading, everywhere" ran a file of the repository, `cargo tree` (and
+`cargo metadata` with dependencies, which run `.cargo/config.toml`'s
+`build.rustc-wrapper` to learn the target, proved in the real runtime
+under the jail) and `yarn --version` (the repository's `yarnPath`). Its
+cause: decision 9 classed a command by what it does, not by what it
+loads, and the previous passes inventoried the runtime, not the list of
+defaults.
+
+**The sieve is a test, not a list.** `code::trust::sieve_tests` takes
+every example of every `allow` rule of `rules/defaults.rs` that applies
+before the trust (the rules that are not `sandboxed`), asks the rules
+again in a folder never trusted, and runs each allowed one for real as the
+runtime's terminal would: `bash -l` under the CLI runtime's jail, with the
+environment an untrusted runtime gets, in a folder that arms every known
+vector, each writing a witness: cargo's wrapper, `rustc`, runner and
+linker and a `build.rs`; `.yarnrc` and `.yarnrc.yml`; `.npmrc`'s
+`script-shell` and `node-options`; package scripts; `.pnpmfile.cjs`;
+`packageManager` as a URL served on the loopback; a Python build backend,
+`setup.py`, `conftest.py`, `sitecustomize.py`, a `.pth`, a local `pip`;
+a `Makefile` (parse and target); `.envrc`; `rust-toolchain.toml` with a
+`path`; `go.mod` and `go.work` toolchains; `gradlew`, `mvnw` and `.mvn/`;
+`.bazelrc`; `.tool-versions` with a `path:`; `.python-version`, `.nvmrc`;
+`node_modules/.bin`; git's filter (selected by `info/attributes`),
+hook and fsmonitor. No witness may appear. A rule added later is sieved as
+soon as it exists. It is ignored (125 commands under the jail, about a
+minute) and run by hand like the other end-to-end tests; a test that runs
+in every build checks the commands it put behind the trust stay there. Two
+controls keep it honest: run with no jail and none of our environment,
+the traps fire (cargo, git, yarn, and the package manager by URL once the
+person's environment allows URLs); under the jail, `make` (asked) leaves
+its witness, so the jail does not hide one.
+
+**What the sieve found, behind the trust.** Its first run found one more
+than the audit: pnpm 9 to 11 load the folder's `.pnpmfile.cjs` for
+`pnpm --version`, `pnpm -v` and `pnpm ls` (measured; the audit's pnpm
+did not). Now `jailed` (allowed under the jail once the folder is
+trusted, asked before): `yarn --version`, `pnpm --version`, `pnpm -v`,
+`pnpm ls *`, `cargo tree *`, `cargo metadata *`. `cargo metadata
+--no-deps *` stays allowed everywhere, measured harmless by the sieve.
+
+**In depth, the environment of an untrusted runtime** adds, each measured
+with the tool it disarms (`the_untrusted_environment_alone_disarms_what_the_sieve_found`
+runs `yarn --version`, `pnpm --version`, `pnpm ls`, `cargo tree -d` and
+`cargo metadata --format-version 1` under the jail with this environment
+and no rule, no witness), and each kept by the login shell (`bash -l` and `zsh -l`,
+tested):
+
+- `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`,
+  `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` empty, `RUSTC` and
+  `CARGO_BUILD_RUSTC` set to `rustc`: cargo runs no wrapper and the
+  person's `rustc`, whatever `.cargo/config.toml` names;
+- `YARN_IGNORE_PATH=1`;
+- `npm_config_ignore_pnpmfile` and `pnpm_config_ignore_pnpmfile` (pnpm 10
+  and before read the first, pnpm 11 the second, both measured),
+  `*_manage_package_manager_versions=false`, `pnpm_config_pm_on_fail=ignore`;
+- `COREPACK_ENABLE_PROJECT_SPEC=0` (measured: otherwise corepack
+  downloads and runs the version `packageManager` names),
+  `COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=0`, `COREPACK_ENABLE_DOWNLOAD_PROMPT=0`.
+
+A rule of the person's own that allows one of these commands in every
+folder therefore still runs nothing of the folder by these roads.
+
+**No workspace snapshot before the trust (audit C3).** With git kept out
+of the folder, Hermes' snapshot read "Status: clean" of a repository it
+could not see. A runtime of a folder not trusted is configured with
+`agent.coding_context: off` (`code::trust::runtime::coding_context_for`,
+for the app and the CLI). Read in the pinned source, the setting is one
+switch for the whole coding posture: the brief (which tells the model to
+re-run `git status`), the snapshot, and the CLI's `focus` narrowing of the
+toolsets go together; the CLI's own list of disabled toolsets stays, and
+the app's Code mode prompt is unchanged. Trusted, the configuration is as
+before, snapshot included. The note to the agent now says that git is not
+available in the folder until the trust (no status, branch, history or
+diff, no snapshot), that builds, tests, scripts and a TypeScript write ask,
+and that the agent can still read, search and edit the files and run what
+the person approves. The end-to-end test found the CLI's runs had never
+carried the note at all (only the app's Code mode added it to each
+message): the CLI now writes it into the run's `SOUL.md` before the stop
+rule, telling how the CLI trusts a folder (`--trust-folder`).
+`CODE_PROMPT_VERSION` is `code-prompt-v7`.
+
+**The cost, measured on the corpus's 192 benign commands**
+(`corpus_tests`, printed with the gate): before the trust, 111 allowed (29
+of them git commands, which fail there), 81 asked (42.2 %), 0 refused;
+trusted, under the jail, 187 allowed, 5 asked (2.6 %), 0 refused. The
+fourth pass added one ask before the trust (`pnpm ls`). The mode before
+the trust stays a reading and editing mode; trusting the folder is the
+answer, as the card and the note say.
+
+**What is measured, and nothing more.** The sieve and its controls on
+this Mac (corepack 0.34, pnpm 8, 9 and 11, yarn 1.22, cargo stable); the
+end-to-end test of the real runtime now also asserts that no request
+before the trust carries a snapshot and every one carries the note, and
+that the snapshot is back once trusted. Not measured: a machine with
+asdf, mise, pyenv, Bazel, Gradle or Maven installed (their traps are armed
+but the tools are absent here, so the sieve proves nothing for them),
+Windows, Linux.

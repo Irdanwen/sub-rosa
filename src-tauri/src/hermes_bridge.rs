@@ -6919,8 +6919,7 @@ async fn sync_hermes_config(
     );
     let guard = guard::config_block(crate::protected_mode::restrictions().memory_off);
     // ADR-0125: the language servers, named explicitly (headless does the same).
-    let lsp = folder_trust::lsp_config_block(hermes_home);
-    let base = config + &guard + &lsp;
+    let base = folder_trust::shape_config(hermes_home, &config) + &guard;
     // Kept so a settings change can write this home's file again (ADR-0140).
     std::fs::write(admin_settings::base_path(hermes_home), &base)
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;

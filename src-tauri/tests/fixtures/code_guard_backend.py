@@ -81,6 +81,12 @@ def instructed(messages):
     return ""
 
 
+def system_has(messages, needle):
+    """Whether a system message of the request holds `needle`."""
+    return any(message.get("role") == "system" and needle in json.dumps(message.get("content"))
+               for message in messages)
+
+
 def call(index, name, args):
     return {"index": index, "id": f"call_{name}_{int(time.time() * 1000)}_{index}", "type": "function",
             "function": {"name": name, "arguments": json.dumps(args)}}
@@ -178,6 +184,8 @@ class Backend(BaseHTTPRequestHandler):
             with open(LOG, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"scenario": scenario(messages), "tools": bool(request.get("tools")),
                                       "instructed": instructed(messages),
+                                      "snapshot": system_has(messages, "- Status: "),
+                                      "git_note": system_has(messages, "git is not available in it"),
                                       "time": time.time(),
                                       "calls": [c["id"] for c in delta.get("tool_calls") or []],
                                       "messages_chars": len(json.dumps(messages, ensure_ascii=False)),

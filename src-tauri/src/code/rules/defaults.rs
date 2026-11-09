@@ -223,18 +223,38 @@ pub const DEFAULTS: &[Default] = &[
     read("node -v", &["node -v"], &[]),
     read("npm --version", &["npm --version"], &[]),
     read("npm -v", &["npm -v"], &[]),
-    read("pnpm --version", &["pnpm --version"], &[]),
-    read("pnpm -v", &["pnpm -v"], &[]),
-    read("yarn --version", &["yarn --version"], &[]),
+    // `yarn` runs the folder's own `yarnPath` (`.yarnrc`, `.yarnrc.yml`)
+    // and `pnpm` its `.pnpmfile.cjs`, even to print their version or list
+    // the packages: only in a folder the person trusts (lot C3.2, fourth
+    // pass; measured by the sieve of `code::trust::sieve_tests`).
+    jailed("pnpm --version", &["pnpm --version"], &[]),
+    jailed("pnpm -v", &["pnpm -v"], &[]),
+    jailed("yarn --version", &["yarn --version"], &[]),
     read("python --version", &["python --version"], &[]),
     read("python3 --version", &["python3 --version"], &[]),
     read("go version", &["go version"], &[]),
     read("tsc --version", &["tsc --version"], &[]),
     read("make --version", &["make --version"], &[]),
     read("npm ls *", &["npm ls"], &[]),
-    read("pnpm ls *", &["pnpm ls"], &[]),
-    read("cargo tree *", &["cargo tree -d"], &[]),
-    read("cargo metadata *", &["cargo metadata --no-deps"], &[]),
+    jailed("pnpm ls *", &["pnpm ls"], &[]),
+    // `cargo tree` and `cargo metadata` with dependencies run the folder's
+    // `build.rustc-wrapper` (`.cargo/config.toml`) to learn the target:
+    // only in a folder the person trusts. `--no-deps` runs no program
+    // (measured): everywhere.
+    jailed("cargo tree *", &["cargo tree -d"], &[]),
+    read(
+        "cargo metadata --no-deps *",
+        &[
+            "cargo metadata --no-deps",
+            "cargo metadata --no-deps --format-version 1",
+        ],
+        &["cargo metadata"],
+    ),
+    jailed(
+        "cargo metadata *",
+        &["cargo metadata --format-version 1"],
+        &[],
+    ),
     // --- Files in the project, everywhere ------------------------------------
     read("mkdir *", &["mkdir -p src/a"], &[]),
     read("touch *", &["touch x"], &[]),

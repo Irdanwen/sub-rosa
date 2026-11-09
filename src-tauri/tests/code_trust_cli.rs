@@ -10,10 +10,11 @@
 //! Every witness is written inside the folder (the jail writes nothing
 //! else).
 //!
-//! - Not trusted: the runtime starts its session (its git snapshot, its
+//! - Not trusted: the runtime starts its session (no git snapshot, its
 //!   probe) and the model asks for `make setup`; nothing of the repository
-//!   runs, and `make setup` is asked about (and refused by the CLI's
-//!   default policy).
+//!   runs, `make setup` is asked about (and refused by the CLI's default
+//!   policy), and every request carries the note that git is not
+//!   available, none a snapshot.
 //! - `--trust-folder`: `make setup` runs without a question, and the
 //!   runtime's own git snapshot runs the repository's filter again (which
 //!   proves the runtime does run git at a session's start).
@@ -198,6 +199,24 @@ fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
         "AGENTS.md did not reach the prompt: {:#?}",
         before.log
     );
+    // Third audit, C3: no workspace snapshot claims a git state before the
+    // trust, and the note says git is not available.
+    let prompted: Vec<_> = before
+        .log
+        .iter()
+        .filter(|entry| entry["tools"] == true)
+        .collect();
+    assert!(!prompted.is_empty(), "{:#?}", before.log);
+    assert!(
+        prompted.iter().all(|entry| entry["snapshot"] == false),
+        "a git snapshot reached the prompt before the trust: {:#?}",
+        before.log
+    );
+    assert!(
+        prompted.iter().all(|entry| entry["git_note"] == true),
+        "the note does not say git is not available: {:#?}",
+        before.log
+    );
     assert_eq!(
         ran(&work),
         Vec::<String>::new(),
@@ -214,6 +233,17 @@ fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
 
     let after = run(&work, true);
     assert_eq!(after.code, Some(0), "{}", after.stderr);
+    // Trusted, the snapshot is back (and the field above can see it).
+    assert!(
+        after.log.iter().any(|entry| entry["snapshot"] == true),
+        "{:#?}",
+        after.log
+    );
+    assert!(
+        after.log.iter().all(|entry| entry["git_note"] == false),
+        "{:#?}",
+        after.log
+    );
     assert!(
         after.of("approval.requested").is_empty(),
         "{:#?}",

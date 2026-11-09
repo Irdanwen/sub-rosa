@@ -4790,6 +4790,18 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   `git --attr-source` demande ; un `PATH` de terminal avec une entrée relative
   fait demander ; `compose_path` ne garde aucune entrée relative (tous modes).
   `code-prompt-v6`. E2E : variantes B1, B4 et `tsc` piégé.
+- **Passe 4 (troisième audit 5/10, 2026-11-09, addendum du jour)** : le
+  crible `code/trust/sieve_tests.rs` (ignoré) dérive de `rules/defaults.rs`
+  chaque exemple `allow` valable avant l'accord, le lance sous la prison du
+  CLI dans un dossier qui arme tous les vecteurs connus, et échoue si un
+  témoin apparaît. Mis derrière l'accord : `yarn --version`, `pnpm --version`,
+  `pnpm -v`, `pnpm ls`, `cargo tree`, `cargo metadata` avec dépendances
+  (`--no-deps` reste permis). Environnement non approuvé (en profondeur) :
+  wrappers cargo vides, `YARN_IGNORE_PATH`, `*_config_ignore_pnpmfile`,
+  corepack sans `packageManager` ni URL. `agent.coding_context: off` avant
+  l'accord (plus de « Status: clean ») ; la note dit que git n'est pas
+  disponible ; le CLI, qui ne la donnait pas, l'écrit dans le `SOUL.md` du
+  run (`--trust-folder`). `code-prompt-v7`.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 
@@ -4797,9 +4809,9 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 |---|---|---|
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::trust::commands::code_project_trust_status` et `code_project_trust_decide` (desktop seulement) | Réappliquer |
 | `src/components/agent/CodeModeControls.tsx` | `<ProjectTrust folder>` à côté de `RunGuards` quand le mode Code est actif | Réappliquer |
-| `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v6` ; `UNTRUSTED_FALLBACK` (note à échec fermé, lue dans `prompts/untrusted.md`) ; `--trust-folder` documenté | Réappliquer |
-| `src-tauri/src/hermes_bridge.rs` | Même nombre de lignes (cliquet de taille) : `agent.environment_probe: false` dans `render_hermes_config` ; `folder_trust::checked` (confiance lue une fois au démarrage), `folder_trust::lsp_config_block`, `folder_trust::prepare_app` à la place de `cmd.current_dir(&cwd)`, `folder_trust::holds` dans la réutilisation (relance quand la confiance a changé) ; tout le reste dans `code/trust/runtime.rs` | Réappliquer |
-| `src-tauri/src/hermes_bridge/headless.rs`, `src-tauri/src/code/cli/{args,run}.rs`, `scripts/code-eval/` | `--trust-folder`, même préparation du runtime que l'app | Réappliquer |
+| `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v7` ; `UNTRUSTED_FALLBACK` (note à échec fermé, lue dans `prompts/untrusted.md`) ; `--trust-folder` documenté | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | Pas plus de lignes (cliquet de taille) : `agent.environment_probe: false` dans `render_hermes_config` ; `folder_trust::checked` (confiance lue une fois au démarrage), `folder_trust::shape_config` (instantané et LSP selon la confiance, passe 4), `folder_trust::prepare_app` à la place de `cmd.current_dir(&cwd)`, `folder_trust::holds` dans la réutilisation (relance quand la confiance a changé) ; tout le reste dans `code/trust/runtime.rs` | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs`, `src-tauri/src/code/cli/{args,run}.rs`, `scripts/code-eval/` | `--trust-folder`, même préparation du runtime que l'app ; `coding_context_for`, la note dans `SOUL.md` (`cli_note`) et `cli_jail_profile_for_tests` (passe 4) | Réappliquer |
 | `src-tauri/src/hermes_bridge/jailed_git.rs` | `list_config` et `list_config_cached` : la config que git lit, listée par git sous les couches existantes (passe 3) | Réappliquer |
 | `src-tauri/src/code/toolchain.rs` | `compose_path` ne garde que des entrées absolues (correctif de sûreté, tous modes) | Réappliquer |
 | `src/locales/*.json`, `src/locales/backend-messages.json` | Textes de la carte de confiance dans les six langues | `pnpm i18n:extract` puis traduire |
