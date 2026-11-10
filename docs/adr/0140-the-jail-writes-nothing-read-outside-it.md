@@ -1112,7 +1112,9 @@ a test run of the reaper is never stopped mid-run.
   time) and under the jail. Without these, a pid or group number reused by
   another program after the jail's process ended would have been taken
   for the jail's (the scenario needs the pid space to wrap during a sweep;
-  the checks make it impossible rather than unlikely).
+  the checks make it impossible outside a window of a few microseconds,
+  between a check and its signal, which would itself need the pid space to
+  wrap whole).
 - **A pass that lost a process proves nothing.** A process listed and gone
   before it could be read (`ESRCH`) leaves the pass unsure, as one that
   ended while asked about: it may have started the next member of a loop.
@@ -1120,7 +1122,43 @@ a test run of the reaper is never stopped mid-run.
   four shell loops spawning processes nonstop, 83 passes in 200 did, which
   makes a sweep wait about 18 passes (some 0.4 s) for its four quiet ones.
   Another user's process, which cannot be read, does not count: the belt
-  refuses it anyway.
+  refuses it anyway; any other error proves nothing. A zombie is read
+  apart: `proc_pidinfo` answers `ESRCH` for one too (measured on this
+  test's own unreaped child), but the kernel still has its entry
+  (`KERN_PROC_PID`, read for its start time and state; an error there is
+  never taken for a zombie). A zombie leaves the pass that first sees it
+  unsure, since it may have forked just before it ended; seen again, by
+  pid and start time, it is left out, since it forks nothing more and
+  every child it made is in any list read since. The runtime's own
+  leader, killed with its group and reaped by the app only after the
+  sweep, is such a zombie: it costs its stop one unsure pass. Counting it
+  as seen from the start was tried and taken out: no test could tell the
+  one pass it saved.
+  - Two versions were wrong, and measured. Counting every zombie as lost
+    made each stop last the whole deadline (the leader is one): a
+    runtime's stop took 5.31 s calm, 5.31 s during a build and 5.34 s
+    during four shell loops, against 0.33, 0.39 and 0.73 s before any of
+    this work (a test timed whole, six runs each, median), and the
+    reaper's tests went from 23 s to 90 s. Leaving every zombie out, as a
+    security review then pointed out, let a loop's member that had just
+    forked and ended make a pass quiet.
+  - Leaving out the leader alone was not enough either: sampled during
+    the reaper's tests, zombies whose parent the sweep had itself frozen
+    (a stopped process cannot reap its child) lasted whole sweeps, and the
+    tests took 57 s.
+  - Now: a stop takes 0.34 s calm, 0.39 s during a build and 0.61 s
+    during the loops, against 0.35, 0.38 and 4.27 s for the code before
+    this work measured in the same run (its times during the loops
+    scatter from 0.8 to 5.4 s); the reaper's tests take 24 s (38 of
+    them).
+- **The pause between passes.** A pass that froze nothing waits 15 ms
+  before the next only when it is quiet, or after four passes in a row
+  that proved nothing and froze nothing; until then the next pass follows
+  at once, while a loop's next member may be running. A pause after every
+  such pass, asked for to spare the processor, was not proved harmless to
+  the chase of a fork loop, so it waits for four idle passes. Measured
+  with it, the three fork loops died 8 times out of 8 each, under real
+  load and under the simulated slowdown.
 - **Another jailed runtime still running is never frozen** for an orphan
   of the jail left in its group (its group is its leader's pid, the key of
   its mark until its teardown). The orphan itself is stopped and killed by
@@ -1166,6 +1204,11 @@ that survived a first campaign was removed before.
 **What stays open.** A loop whose every member leaves its group at each
 fork is caught only by the per-process stop; for `setpgid` it was measured
 (above), for `setsid` it cannot be: the barrier refuses any signal to a
-session the test did not make, so no test can show such a loop dies. Past
+session the test did not make, so no test can show such a loop dies. A
+bench that registered each new session as the sweep met it was weighed
+and refused: the list the barrier trusts would then be filled from inside
+the code under test, by reading each process's environment for the test's
+mark, and a mutant of that reading could register, then signal, a
+process of the person's. Past
 the deadline (5 s), a loop never stopped survives, by design. A survivor
 keeps the jail and none of the app's grants.

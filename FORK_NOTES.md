@@ -4940,9 +4940,15 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   date de départ) et ce que `gather` a rassemblé (par pid et date de
   départ) ne comptent que sous le jail ; la boucle finale tue chaque cible
   par pid et date de départ, sous le jail ;
-- un pid listé puis disparu avant sa lecture (`ESRCH`) rend la passe
-  incertaine (mesuré : aucun coût avec un build, environ 0,4 s sous un
-  fort roulement de processus) ;
+- un pid listé puis disparu avant sa lecture rend la passe incertaine ;
+  un zombie (que `proc_pidinfo` répond aussi `ESRCH`) ne la rend
+  incertaine qu'à sa première apparition, puis est écarté, reconnu par
+  pid et date de départ via `KERN_PROC_PID` (une erreur ne vaut jamais
+  zombie) ; compter tout zombie comme perdu faisait durer chaque arrêt
+  5,3 s, les écarter tous rouvrait une sortie calme trop tôt ; arrêt
+  mesuré à nouveau au niveau d'avant ce travail (0,34 s au calme) ; une
+  passe qui n'a rien gelé n'attend 15 ms que calme ou après quatre passes
+  oisives de suite ;
 - un autre runtime jailé encore vivant n'est jamais gelé pour un orphelin
   du jail resté dans son groupe (`live_runtime`, clés de `MARKS`) ;
 - un membre disparu pendant la question : le groupe répond par un membre
@@ -4962,11 +4968,15 @@ Tests : `a_recycled_group_number_is_never_signalled`,
 passe par la barrière), `a_link_by_number_alone_takes_nothing`,
 `a_process_gone_before_it_is_read_leaves_the_pass_unsure`,
 `a_group_is_frozen_only_through_a_witness_that_passes_every_check`,
-`a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group`. Les
+`a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group` (qui
+vérifie aussi la mort de l'orphelin), `a_zombie_leaves_one_pass_unsure`,
+`a_pass_waits_only_when_it_is_quiet_or_idle_for_long`. Les
 tests de boucle échouent si la barrière a refusé une cible hors de la
 boucle (crochet `before_the_group_signal`). Limite écrite : une boucle
 `setsid` à chaque fork n'est pas mesurable sous la barrière. Même
-correctif sur `fix/jail-reaper-load` (déplacement des tests, passe 2,
-passe 3). Mutants sur le code commité : 16, tous attrapés (une première
-campagne avait fait retirer la remise au gel). Bancs et journaux :
-`_pilot/reaper/`.
+correctif sur `fix/jail-reaper-load` (déplacement des tests, passes 2 à
+4). Mutants sur le code commité : 16, puis 9 pour la passe 4, tous
+attrapés (une première campagne avait fait retirer la remise au gel).
+Les tests des gardes (liens, témoin, zombie, pause, B3) vivent dans
+`jail_reaper_guard_tests.rs` (`tests::guards`), sous le plafond de taille.
+Bancs, mesures et journaux : `_pilot/reaper/`.

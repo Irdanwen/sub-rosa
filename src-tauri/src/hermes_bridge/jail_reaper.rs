@@ -196,6 +196,11 @@ fn sweep_deadline() -> std::time::Duration {
 #[cfg(target_os = "macos")]
 const QUIET_PASSES: u32 = 4;
 
+/// Passes in a row that prove nothing and freeze nothing before the sweep
+/// starts pausing between them.
+#[cfg(target_os = "macos")]
+const IDLE_PASSES: u32 = 4;
+
 /// How many times, in a row, a group is listed again for a living member
 /// of the jail's when the process a question was about is gone: a loop's
 /// member lives microseconds. The chase also stops as soon as the group's
@@ -662,20 +667,17 @@ fn sweep(
     let mut answers: HashMap<(u32, StartTime), bool> = HashMap::new();
     let mut jailed: HashMap<(u32, StartTime), bool> = HashMap::new();
     let mut chases: HashMap<u32, u32> = HashMap::new();
+    // The zombies seen, by pid and start time (see `listed_now`).
+    let mut zombies: HashSet<(u32, StartTime)> = HashSet::new();
     let started = std::time::Instant::now();
     let mut first = true;
     let mut quiet = 0;
+    let mut idle = 0;
     loop {
         let pass = read_pass(
             all_pids()
                 .into_iter()
-                .filter_map(|pid| match read_seen(pid) {
-                    Ok(found) => Some((pid, Some(found))),
-                    // Gone since the list was read.
-                    Err(libc::ESRCH) => Some((pid, None)),
-                    // Another user's, which the belt refuses anyway.
-                    Err(_) => None,
-                }),
+                .filter_map(|pid| listed_now(pid, &mut zombies)),
             &Linked {
                 own,
                 belt: &belt,
@@ -726,12 +728,18 @@ fn sweep(
         // this pass found: a deadline passed makes a sweep shorter, never
         // more permissive.
         let deadline_passed = started.elapsed() > sweep_deadline();
+        idle = if pass.is_quiet() || !pass.fresh.is_empty() {
+            0
+        } else {
+            idle + 1
+        };
+        let pause = pause_after(&pass, idle);
         if pass.is_quiet() {
             quiet += 1;
             if quiet >= QUIET_PASSES || deadline_passed {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(pause.unwrap_or_default());
             continue;
         }
         quiet = 0;
@@ -761,6 +769,9 @@ fn sweep(
             break;
         }
         hooks::between_passes();
+        if let Some(pause) = pause {
+            std::thread::sleep(pause);
+        }
     }
     // A sweep that ended quietly left every process it found stopped (a
     // member of a frozen group or a child of a frozen process still running
@@ -986,7 +997,79 @@ fn seen(pid: u32) -> Option<Seen> {
     read_seen(pid).ok()
 }
 
-/// What the table says of `pid`, or why it says nothing (`ESRCH`: gone).
+/// One pid of the list as a pass reads it: what the table says of it, or
+/// `None` when it could not be read (gone since the list was read, it may
+/// have started the next member of a loop): such a pass proves nothing.
+/// A zombie (`proc_pidinfo` answers `ESRCH` for one too, measured) proves
+/// nothing the first time it is seen, since it may have forked just before
+/// it ended; after that it is left out, since it forks nothing more and
+/// every child it made is in any list read since. `zombies` holds those
+/// seen, by pid and start time; the runtime's own leader, killed with its
+/// group and reaped by the app after the sweep, is one. Another user's
+/// process (`EPERM`), which the belt refuses anyway, is left out; any
+/// other error proves nothing.
+#[cfg(target_os = "macos")]
+fn listed_now(
+    pid: u32,
+    zombies: &mut std::collections::HashSet<(u32, StartTime)>,
+) -> Option<(u32, Option<Seen>)> {
+    match read_seen(pid) {
+        Ok(found) => Some((pid, Some(found))),
+        Err(libc::EPERM) => None,
+        Err(libc::ESRCH) => match zombie_started(pid) {
+            Some(started) if !zombies.insert((pid, started)) => None,
+            _ => Some((pid, None)),
+        },
+        Err(_) => Some((pid, None)),
+    }
+}
+
+/// When the zombie `pid` started, from its kernel entry (`KERN_PROC_PID`,
+/// one `kinfo_proc` of 648 bytes: `p_starttime` at 0, `p_stat` at 36,
+/// measured). `None` for anything else, an error included: what cannot be
+/// read is never taken for a zombie (the entry starts zeroed, and only a
+/// state of 5, `SZOMB`, makes one).
+#[cfg(target_os = "macos")]
+fn zombie_started(pid: u32) -> Option<StartTime> {
+    let mut name = [
+        libc::CTL_KERN,
+        libc::KERN_PROC,
+        libc::KERN_PROC_PID,
+        pid as libc::c_int,
+    ];
+    let mut entry = [0u8; 648];
+    let mut size = entry.len();
+    // SAFETY: the buffer holds `size` bytes; the call writes at most that.
+    let read = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as libc::c_uint,
+            entry.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let field = |at: usize, length: usize| &entry[at..at + length];
+    if read != 0 || size != entry.len() || field(36, 1)[0] != 5 {
+        return None;
+    }
+    let seconds = i64::from_ne_bytes(field(0, 8).try_into().ok()?);
+    let micros = i32::from_ne_bytes(field(8, 4).try_into().ok()?);
+    Some((u64::try_from(seconds).ok()?, u64::try_from(micros).ok()?))
+}
+
+/// The pause before the next pass. A quiet pass waits a little. A pass
+/// that proves nothing and froze nothing goes on at once, while a loop's
+/// next member may be running, until `IDLE_PASSES` such passes in a row:
+/// then it waits too, so a busy machine is not read over and over until
+/// the deadline. A pass that froze something goes on at once.
+#[cfg(target_os = "macos")]
+fn pause_after(pass: &Pass, idle: u32) -> Option<std::time::Duration> {
+    (pass.is_quiet() || idle >= IDLE_PASSES).then_some(std::time::Duration::from_millis(15))
+}
+
+/// What the table says of `pid`, or why it says nothing (`errno`).
 #[cfg(target_os = "macos")]
 fn read_seen(pid: u32) -> Result<Seen, i32> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
