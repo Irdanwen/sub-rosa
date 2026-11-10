@@ -4951,6 +4951,14 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   oisives de suite ;
 - un autre runtime jailé encore vivant n'est jamais gelé pour un orphelin
   du jail resté dans son groupe (`live_runtime`, clés de `MARKS`) ;
+- passe 5 : le profil laisse les processus du jail se signaler entre eux,
+  donc un gelé relancé par un pair (`SIGCONT`) est relu et stoppé de
+  nouveau (la passe n'est pas calme), et le balayage tourne par tours
+  (geler, tuer, regarder de nouveau ; au plus deux tours de reprise, puis
+  une passe de lecture seule) : ce qui vit encore est journalisé et rendu
+  comme un échec (`Swept` est un `Result`) ; restreindre la règle de
+  signal du profil (`children`, `pgrp`) casse le `pkill` d'un serveur de
+  dev lancé par une commande précédente : refusé, mesuré ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par
@@ -4970,13 +4978,21 @@ passe par la barrière), `a_link_by_number_alone_takes_nothing`,
 `a_group_is_frozen_only_through_a_witness_that_passes_every_check`,
 `a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group` (qui
 vérifie aussi la mort de l'orphelin), `a_zombie_leaves_one_pass_unsure`,
-`a_pass_waits_only_when_it_is_quiet_or_idle_for_long`. Les
+`a_pass_waits_only_when_it_is_quiet_or_idle_for_long`,
+`a_frozen_process_found_running_is_stopped_again`,
+`what_a_kill_leaves_running_dies_in_the_next_round`,
+`a_round_that_froze_nothing_ends_the_sweep_only_when_quiet`, la paire qui
+se relance (calme et ralentie), le tour coupé, la boucle `setsid` cadencée
+par le harnais (qui seul inscrit chaque pid et chaque session), l'échec
+rendu par la borne, les décalages de l'entrée noyau. Les
 tests de boucle échouent si la barrière a refusé une cible hors de la
 boucle (crochet `before_the_group_signal`). Limite écrite : une boucle
 `setsid` à chaque fork n'est pas mesurable sous la barrière. Même
 correctif sur `fix/jail-reaper-load` (déplacement des tests, passes 2 à
-4). Mutants sur le code commité : 16, puis 9 pour la passe 4, tous
-attrapés (une première campagne avait fait retirer la remise au gel).
+5). Mutants sur le code commité : 16, puis 9 pour la passe 4, puis
+7 pour la passe 5, tous attrapés (deux campagnes avaient d'abord
+laissé survivre le regel, les tours et la règle du tour vide : chacun a
+reçu un test déterministe) (une première campagne avait fait retirer la remise au gel).
 Les tests des gardes (liens, témoin, zombie, pause, B3) vivent dans
 `jail_reaper_guard_tests.rs` (`tests::guards`), sous le plafond de taille.
 Bancs, mesures et journaux : `_pilot/reaper/`.

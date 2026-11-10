@@ -319,8 +319,9 @@ pub(super) fn run_blocking_in(
     // and the jail's orphans (a reader runs when no sandboxed runtime is up
     // to own one).
     if let Some(mark) = &mark {
-        super::jail_reaper::reap_mark(mark);
-        super::jail_reaper::reap_jailed_orphans(mark);
+        // Each tells its own failure in the log.
+        let _ = super::jail_reaper::reap_mark(mark);
+        let _ = super::jail_reaper::reap_jailed_orphans(mark);
     }
     let finished = finished?;
     let text = std::fs::read_to_string(&out);

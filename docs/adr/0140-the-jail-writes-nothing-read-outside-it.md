@@ -1146,11 +1146,12 @@ a test run of the reaper is never stopped mid-run.
     the reaper's tests, zombies whose parent the sweep had itself frozen
     (a stopped process cannot reap its child) lasted whole sweeps, and the
     tests took 57 s.
-  - Now: a stop takes 0.34 s calm, 0.39 s during a build and 0.61 s
-    during the loops, against 0.35, 0.38 and 4.27 s for the code before
-    this work measured in the same run (its times during the loops
-    scatter from 0.8 to 5.4 s); the reaper's tests take 24 s (38 of
-    them).
+  - Now a stop is back at the level of the code before this work, and
+    the regression of the first version (5.3 s) is gone: 0.34 s calm and
+    0.39 s during a build, against 0.35 and 0.38 s in the same run. During
+    the shell loops both scatter too widely to rank them: the code before
+    this work had medians of 0.73, 0.54, 1.71 and 4.27 s over four
+    series. The reaper's tests take 24 s (38 of them).
 - **The pause between passes.** A pass that froze nothing waits 15 ms
   before the next only when it is quiet, or after four passes in a row
   that proved nothing and froze nothing; until then the next pass follows
@@ -1201,14 +1202,62 @@ stop as read, and a freeze aimed one group off (which the loop test turns
 red). All sixteen were caught (logs kept with the work); the hand-off
 that survived a first campaign was removed before.
 
+**A pair that resumes each other (fifth pass, 2026-11-10).** The jail's
+profile lets its processes signal each other (`target same-sandbox`), so
+a process the sweep froze could be resumed by a peer (`SIGCONT`), and the
+sweep never read a frozen one again: two processes resuming each other,
+one forking all the while, kept every pass busy to the deadline, and what
+they forked during the kill outlived the sweep. Now:
+- A frozen process read again and not stopped (its state is not `SSTOP`)
+  is stopped again, and the pass proves nothing.
+- A sweep runs in rounds: freeze until quiet, kill, then look again, since
+  what a peer resumed may have forked during the kill. A round that froze
+  nothing and ended quiet ends the sweep; one its deadline ended without a
+  quiet pass proves nothing, and the next round looks again (a first
+  version ended the sweep there too: its test, a loop whose first round is
+  cut after one pass, caught it once among the module's tests). After a
+  round that ended quiet, one quiet pass is enough. Past two more rounds (2 s each), one last pass only looks: what
+  still runs is written to the log and returned as the sweep's failure
+  (`Swept`), never taken for success.
+- Narrowing the profile's signal rule was measured and refused. Under
+  `target children`, and under `target pgrp`, a `pkill` of a development
+  server that an earlier command started (in a session of its own, as
+  each command runs) is refused (`Operation not permitted`), and under
+  `pgrp` so is a timeout's stop of a child in its own session; `kill %1`,
+  `wait` and job control still work under both. An agent that cannot stop
+  the server it started is broken, so the rule stays.
+- Proved one by one: a frozen process read running is stopped again and
+  its pass is not quiet, one read stopped is left alone (read on a table of
+  a real process, nothing signalled); what runs after a round's kill (an
+  orphan of the jail started from a test hook right after it) dies in the
+  next round; a round that froze nothing ends the sweep only if it ended
+  quiet (`after_round`); an orphan of the jail the barrier may not signal
+  survives every round, and the sweep returns it as its failure.
+- Measured (2026-11-10), under real load (two copies of a heavy suite and
+  eight CPU burners), 8 runs out of 8 each: the pair (A and B each in a
+  group of their own, B forking a child every 5 ms) dies with the runtime,
+  on a calm machine and under the simulated slowdown; a loop whose first
+  round is cut after one pass dies; the paced `setsid` loop below dies too;
+  and the two original loops still do. A first version of the pair's test
+  also required its round to end before a deadline; run among the module's
+  other tests, which keep starting and ending processes (passes then prove
+  nothing), it once did not, so the time is not asserted. The rounds cost
+  a normal stop nothing measurable: 0.34 s calm and 0.36 s during a
+  build, against 0.34 and 0.37 s for the code before this work in the
+  same run.
+
 **What stays open.** A loop whose every member leaves its group at each
-fork is caught only by the per-process stop; for `setpgid` it was measured
-(above), for `setsid` it cannot be: the barrier refuses any signal to a
-session the test did not make, so no test can show such a loop dies. A
-bench that registered each new session as the sweep met it was weighed
-and refused: the list the barrier trusts would then be filled from inside
-the code under test, by reading each process's environment for the test's
-mark, and a mutant of that reading could register, then signal, a
-process of the person's. Past
-the deadline (5 s), a loop never stopped survives, by design. A survivor
-keeps the jail and none of the app's grants.
+fork is caught only by the per-process stop; for `setpgid` it was
+measured (above). For `setsid`, a test now runs one: each member tells the
+test's harness its pid (from its parent's session, already registered),
+then its new session, and waits for the harness's answer after each before
+forking, so the harness, never the code under test, fills the barrier's
+list, and any refused signal aimed outside what the loop reported fails
+the test. The loop is slower than a free one (each fork waits for two
+answers). A bench where a free `setsid` loop can run would need a macOS
+user of its own, made by the person, whose processes the kernel forbids
+anyone else to signal. Registering each new session as the sweep met it
+was refused: the code under test would then fill the barrier's list, and
+a mutant of its reading could register, then signal, a process of the
+person's. Past the deadline, a loop never stopped survives, and the sweep
+says so. A survivor keeps the jail and none of the app's grants.

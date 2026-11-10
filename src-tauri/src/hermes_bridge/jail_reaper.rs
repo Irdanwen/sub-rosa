@@ -22,7 +22,11 @@
 //! again until several passes in a row find nothing new or the deadline
 //! passes, then kills what it froze and its groups' members under the jail:
 //! when it ended quietly, everything it found is stopped, and a stopped
-//! process starts nothing. A process that forks and exits in a loop changes
+//! process starts nothing. The jail may resume its own processes (its
+//! profile lets them signal each other): a frozen one found running again
+//! is stopped again, and after the kill the sweep looks again, in rounds,
+//! until one finds nothing; what its last round still finds running is
+//! told and returned as a failure. A process that forks and exits in a loop changes
 //! pid faster than it can be asked about: it is known by its pid and start
 //! time, a pass that asked about a process gone meanwhile proves nothing,
 //! and its group answers for it through a living member asked the same
@@ -39,8 +43,9 @@
 //! for a member already gone, so only the per-process stop catches it.
 //! Measured for `setpgid` at each fork: it died in 12 sweeps of 12 on a
 //! simulated loaded machine and 15 of 15 under real load. `setsid` at each
-//! fork is not measured: the test barrier refuses every signal to a session
-//! the test did not make, so no test can prove it dies. Such a survivor
+//! fork is measured only paced by the test's harness, which registers each
+//! new session the loop reports before it forks again (the barrier refuses
+//! every signal to a session the test did not make). Such a survivor
 //! keeps the jail and none of the app's privacy grants; a jailed process
 //! cannot change its profile, so it cannot stop answering as the jail's.
 
@@ -120,6 +125,11 @@ pub(super) fn doomed_with(pid: u32) -> Doomed {
     }
 }
 
+/// What a sweep did: how many processes it killed; or, when its rounds ran
+/// out while processes of the jail's kept starting others, the pids still
+/// running at the end, told in the log too. A failure, never ignored.
+pub(super) type Swept = Result<usize, Vec<u32>>;
+
 /// The processes to kill with a jailed runtime.
 #[derive(Debug, Default)]
 pub(super) struct Doomed {
@@ -132,9 +142,9 @@ impl Doomed {
     /// Freezes them, and whatever carries the mark, descends from a frozen
     /// one or is an orphan under this installation's jail, until a pass
     /// finds nothing new; then kills them all. Returns how many.
-    pub(super) fn kill(self) -> usize {
+    pub(super) fn kill(self) -> Swept {
         let Some(mark) = self.mark else {
-            return 0;
+            return Ok(0);
         };
         let floor = mark_floor(&mark);
         sweep(self.pids, Some(&mark), true, floor)
@@ -144,7 +154,7 @@ impl Doomed {
 /// Kills every process of this account whose environment carries `mark`
 /// (a one-off reader's or a sign-in's leftovers), frozen first so none can
 /// start another while the sweep runs.
-pub(super) fn reap_mark(mark: &str) -> usize {
+pub(super) fn reap_mark(mark: &str) -> Swept {
     sweep(Vec::new(), Some(mark), false, mark_floor(mark))
 }
 
@@ -152,7 +162,7 @@ pub(super) fn reap_mark(mark: &str) -> usize {
 /// spawn that made `mark`: after a one-off reader, when no sandboxed
 /// runtime is up to own them, and at the app's start for each runtime an
 /// earlier run left a record of.
-pub(super) fn reap_jailed_orphans(mark: &str) -> usize {
+pub(super) fn reap_jailed_orphans(mark: &str) -> Swept {
     sweep(Vec::new(), None, true, mark_floor(mark))
 }
 
@@ -161,8 +171,9 @@ pub(super) fn reap_jailed_orphans(mark: &str) -> usize {
 /// a runtime that was not jailed.
 pub(super) fn reap_an_earlier_run(mark: Option<&str>) {
     if let Some(mark) = mark {
-        reap_mark(mark);
-        reap_jailed_orphans(mark);
+        // Each tells its own failure in the log.
+        let _ = reap_mark(mark);
+        let _ = reap_jailed_orphans(mark);
     }
 }
 
@@ -201,6 +212,16 @@ const QUIET_PASSES: u32 = 4;
 #[cfg(target_os = "macos")]
 const IDLE_PASSES: u32 = 4;
 
+/// Rounds after the first, each run again after a kill: what a peer of the
+/// jail resumed may have forked during it. Past them, what still runs is a
+/// failure of the sweep, told and returned.
+#[cfg(target_os = "macos")]
+const MOP_UP_ROUNDS: u32 = 2;
+
+/// How long a round after the first may chase.
+#[cfg(target_os = "macos")]
+const MOP_UP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How many times, in a row, a group is listed again for a living member
 /// of the jail's when the process a question was about is gone: a loop's
 /// member lives microseconds. The chase also stops as soon as the group's
@@ -228,6 +249,7 @@ mod hooks {
             None
         }
         pub(in super::super) fn after_a_pass() {}
+        pub(in super::super) fn after_a_round(_round: u32) {}
         pub(in super::super) fn between_passes() {}
         pub(in super::super) fn seems_gone() -> bool {
             false
@@ -259,6 +281,9 @@ mod hooks {
             pub before_the_freeze: Hook,
             /// Run with each group just frozen.
             pub after_the_group_freeze: Hook,
+            /// Run with each round's number after its kill (what a peer
+            /// resumed may fork then).
+            pub after_a_round: Hook,
             /// Run with each group and its witness, right before the
             /// group's `killpg`.
             pub before_the_group_signal: Option<Box<dyn FnMut(u32, u32)>>,
@@ -293,6 +318,14 @@ mod hooks {
         pub(in super::super) fn after_a_pass() {
             std::thread::sleep(HOOKS.with(|hooks| hooks.borrow().slow_pass));
         }
+        pub(in super::super) fn after_a_round(round: u32) {
+            let hook = HOOKS.with(|hooks| hooks.borrow_mut().after_a_round.take());
+            if let Some(mut hook) = hook {
+                hook(round);
+                HOOKS.with(|hooks| hooks.borrow_mut().after_a_round = Some(hook));
+            }
+        }
+
         pub(in super::super) fn between_passes() {
             std::thread::sleep(HOOKS.with(|hooks| hooks.borrow().pause_between_passes));
         }
@@ -522,13 +555,16 @@ struct Pass {
     unsure: bool,
     /// How many processes the pass read.
     read: usize,
+    /// A process already frozen was found running again (another process
+    /// of the jail may send it `SIGCONT`), and was stopped again.
+    resumed: bool,
 }
 
 #[cfg(target_os = "macos")]
 impl Pass {
     /// Whether the pass counts toward the quiet ones that end a sweep.
     fn is_quiet(&self) -> bool {
-        self.fresh.is_empty() && !self.unsure
+        self.fresh.is_empty() && !self.unsure && !self.resumed
     }
 }
 
@@ -563,6 +599,13 @@ fn read_pass(
         }
         let key = (pid, seen.started);
         if linked.frozen.contains(&key) {
+            // Frozen, but not stopped: the jail's profile lets its processes
+            // signal each other, and a peer resumed it. It is stopped again,
+            // and the pass proves nothing.
+            if seen.status != SSTOP {
+                stop_now(pid, seen);
+                pass.resumed = true;
+            }
             continue;
         }
         // A number is not a witness: what was gathered counts if it is
@@ -647,7 +690,7 @@ fn sweep(
     mark: Option<&str>,
     orphans: bool,
     floor: Option<StartTime>,
-) -> usize {
+) -> Swept {
     use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
     let own = std::process::id();
     let belt = Belt::for_this_app(floor);
@@ -656,12 +699,6 @@ fn sweep(
     let own_group = unsafe { libc::getpgrp() } as u32;
     let own_session = unsafe { libc::getsid(0) };
     let needle = mark.map(mark_needle);
-    let mut frozen: HashSet<(u32, StartTime)> = HashSet::new();
-    // A frozen process ends only if something kills it (another process of
-    // the same jail may): every signal below checks first that the pid is
-    // still the process found, by its start time.
-    let mut frozen_pids: BTreeMap<u32, StartTime> = BTreeMap::new();
-    let mut frozen_groups: BTreeSet<u32> = hooks::seeded_groups().into_iter().collect();
     // Whether a process carries the mark or is an orphan under the jail:
     // asked once per process, so a pass stays fast.
     let mut answers: HashMap<(u32, StartTime), bool> = HashMap::new();
@@ -669,119 +706,214 @@ fn sweep(
     let mut chases: HashMap<u32, u32> = HashMap::new();
     // The zombies seen, by pid and start time (see `listed_now`).
     let mut zombies: HashSet<(u32, StartTime)> = HashSet::new();
-    let started = std::time::Instant::now();
-    let mut first = true;
-    let mut quiet = 0;
-    let mut idle = 0;
-    loop {
-        let pass = read_pass(
-            all_pids()
-                .into_iter()
-                .filter_map(|pid| listed_now(pid, &mut zombies)),
-            &Linked {
-                own,
-                belt: &belt,
-                spared: &spared,
-                initial: if first { &initial[..] } else { &[] },
-                frozen: &frozen,
-                frozen_pids: &frozen_pids,
-                frozen_groups: &frozen_groups,
-            },
-            &mut answers,
-            &mut |pid, found| {
-                let answer = !hooks::seems_gone()
-                    && the_jails(pid, found, orphans, needle.as_deref(), &mut jailed);
-                let still = !hooks::seems_gone() && same_process(pid, found.started);
-                if answer || still {
-                    return (answer, still);
-                }
-                // Gone while asked (a fork loop's member lives microseconds,
-                // and a loaded machine makes every question late): its group
-                // answers for it, through a living member the belt lets
-                // through and that is the jail's by the same question
-                // (ADR-0140, addendum 2026-11-09). The group is then frozen
-                // in this pass, its witness found again by the same bounded
-                // chase (`freeze_group`).
-                let tries = chases.entry(found.group).or_insert(0);
-                if found.group <= 1 || found.group == own_group || *tries >= CHASES_PER_GROUP {
-                    return (false, false);
-                }
-                *tries += 1;
-                let stand_in = living_member(found.group, &belt, |member, member_found| {
-                    the_jails(
-                        member,
-                        member_found,
-                        orphans,
-                        needle.as_deref(),
-                        &mut jailed,
-                    )
-                });
-                (stand_in.is_some(), false)
-            },
-            &mut |pid, found| {
-                stop_if_same(pid, found.started);
-            },
-        );
-        first = false;
-        hooks::after_a_pass();
-        // Past the deadline the sweep ends, but never before freezing what
-        // this pass found: a deadline passed makes a sweep shorter, never
-        // more permissive.
-        let deadline_passed = started.elapsed() > sweep_deadline();
-        idle = if pass.is_quiet() || !pass.fresh.is_empty() {
-            0
+    let mut initial = initial;
+    let mut killed = 0;
+    // Rounds: freeze until quiet (or the deadline), kill, then look again,
+    // since what a peer resumed may have forked during the kill. A round
+    // that froze nothing and ended quiet ends the sweep; the last one only
+    // looks.
+    let mut ended_quiet = false;
+    for round in 0..=MOP_UP_ROUNDS + 1 {
+        let look_only = round > MOP_UP_ROUNDS;
+        let deadline = if round == 0 {
+            sweep_deadline()
         } else {
-            idle + 1
+            MOP_UP_DEADLINE
         };
-        let pause = pause_after(&pass, idle);
-        if pass.is_quiet() {
-            quiet += 1;
-            if quiet >= QUIET_PASSES || deadline_passed {
+        // After a round that ended quiet, every process it froze was
+        // stopped at its kill; one quiet pass then shows nothing was left.
+        let quiet_needed = if round > 0 && ended_quiet {
+            1
+        } else {
+            QUIET_PASSES
+        };
+        let mut frozen: HashSet<(u32, StartTime)> = HashSet::new();
+        // A frozen process ends only if something kills it (another process
+        // of the same jail may): every signal below checks first that the
+        // pid is still the process found, by its start time.
+        let mut frozen_pids: BTreeMap<u32, StartTime> = BTreeMap::new();
+        let mut frozen_groups: BTreeSet<u32> = if round == 0 {
+            hooks::seeded_groups().into_iter().collect()
+        } else {
+            BTreeSet::new()
+        };
+        let started = std::time::Instant::now();
+        let mut first = true;
+        let mut quiet = 0;
+        let mut idle = 0;
+        ended_quiet = false;
+        loop {
+            let pass = read_pass(
+                all_pids()
+                    .into_iter()
+                    .filter_map(|pid| listed_now(pid, &mut zombies)),
+                &Linked {
+                    own,
+                    belt: &belt,
+                    spared: &spared,
+                    initial: if first { &initial[..] } else { &[] },
+                    frozen: &frozen,
+                    frozen_pids: &frozen_pids,
+                    frozen_groups: &frozen_groups,
+                },
+                &mut answers,
+                &mut |pid, found| {
+                    let answer = !hooks::seems_gone()
+                        && the_jails(pid, found, orphans, needle.as_deref(), &mut jailed);
+                    let still = !hooks::seems_gone() && same_process(pid, found.started);
+                    if answer || still {
+                        return (answer, still);
+                    }
+                    // Gone while asked (a fork loop's member lives
+                    // microseconds, and a loaded machine makes every question
+                    // late): its group answers for it, through a living
+                    // member the belt lets through and that is the jail's by
+                    // the same question (ADR-0140, addendum 2026-11-09). The
+                    // group is then frozen in this pass, its witness found
+                    // again by the same bounded chase (`freeze_group`).
+                    let tries = chases.entry(found.group).or_insert(0);
+                    if found.group <= 1 || found.group == own_group || *tries >= CHASES_PER_GROUP {
+                        return (false, false);
+                    }
+                    *tries += 1;
+                    let stand_in = living_member(found.group, &belt, |member, member_found| {
+                        the_jails(
+                            member,
+                            member_found,
+                            orphans,
+                            needle.as_deref(),
+                            &mut jailed,
+                        )
+                    });
+                    (stand_in.is_some(), false)
+                },
+                &mut |pid, found| {
+                    if !look_only {
+                        stop_if_same(pid, found.started);
+                    }
+                },
+            );
+            if look_only {
+                // What the rounds left running, told and returned.
+                let left: Vec<u32> = pass.fresh.iter().map(|(pid, _)| *pid).collect();
+                if left.is_empty() {
+                    return Ok(killed);
+                }
+                eprintln!(
+                    "hermes runtime: the jail's sweep gave up after {} rounds, still running: {left:?}",
+                    MOP_UP_ROUNDS + 1
+                );
+                return Err(left);
+            }
+            first = false;
+            hooks::after_a_pass();
+            // Past the deadline the round ends, but never before freezing
+            // what this pass found: a deadline passed makes a sweep shorter,
+            // never more permissive.
+            let deadline_passed = started.elapsed() > deadline;
+            idle = if pass.is_quiet() || !pass.fresh.is_empty() || pass.resumed {
+                0
+            } else {
+                idle + 1
+            };
+            let pause = pause_after(&pass, idle);
+            if pass.is_quiet() {
+                quiet += 1;
+                if quiet >= quiet_needed {
+                    ended_quiet = true;
+                    break;
+                }
+                if deadline_passed {
+                    break;
+                }
+                std::thread::sleep(pause.unwrap_or_default());
+                continue;
+            }
+            quiet = 0;
+            for (pid, found) in pass.fresh {
+                hooks::before_the_freeze(pid);
+                // Once per group: a member running in a group already frozen
+                // (one that forked at the stop) is stopped as it is read,
+                // which a second `killpg` did not improve (measured,
+                // 2026-11-09).
+                if !frozen_groups.contains(&found.group)
+                    && freeze_group(
+                        found.group,
+                        (pid, found.started),
+                        &belt,
+                        own_group,
+                        own_session,
+                    )
+                {
+                    frozen_groups.insert(found.group);
+                }
+                stop_if_same(pid, found.started);
+                if same_process(pid, found.started) {
+                    frozen.insert((pid, found.started));
+                    frozen_pids.insert(pid, found.started);
+                }
+            }
+            if deadline_passed {
                 break;
             }
-            std::thread::sleep(pause.unwrap_or_default());
-            continue;
-        }
-        quiet = 0;
-        for (pid, found) in pass.fresh {
-            hooks::before_the_freeze(pid);
-            // Once per group: a member running in a group already frozen
-            // (one that forked at the stop) is stopped as it is read, which
-            // a second `killpg` did not improve (measured, 2026-11-09).
-            if !frozen_groups.contains(&found.group)
-                && freeze_group(
-                    found.group,
-                    (pid, found.started),
-                    &belt,
-                    own_group,
-                    own_session,
-                )
-            {
-                frozen_groups.insert(found.group);
-            }
-            stop_if_same(pid, found.started);
-            if same_process(pid, found.started) {
-                frozen.insert((pid, found.started));
-                frozen_pids.insert(pid, found.started);
+            hooks::between_passes();
+            if let Some(pause) = pause {
+                std::thread::sleep(pause);
             }
         }
-        if deadline_passed {
-            break;
+        initial = Vec::new();
+        let froze = !(frozen.is_empty() && frozen_groups.is_empty());
+        match after_round(froze, ended_quiet) {
+            AfterRound::Done => return Ok(killed),
+            AfterRound::LookAgain => continue,
+            AfterRound::Kill => {}
         }
-        hooks::between_passes();
-        if let Some(pause) = pause {
-            std::thread::sleep(pause);
-        }
+        killed += kill_the_frozen(&frozen, &frozen_groups, &belt, own);
+        hooks::after_a_round(round);
     }
-    // A sweep that ended quietly left every process it found stopped (a
-    // member of a frozen group or a child of a frozen process still running
-    // is found again, and a pass that finds one is not quiet), and a
-    // stopped process starts nothing: one kill each is enough. Each by its
-    // pid and start time, checked just before the signal; a frozen group's
-    // members one by one, never its number, and each under the jail
-    // itself, since the number may have been given to another program.
+    unreachable!("the last round only looks, and returns")
+}
+
+/// What follows a round.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, Eq)]
+enum AfterRound {
+    /// It froze nothing and ended quiet: the sweep is done.
+    Done,
+    /// It froze nothing, but its deadline ended it without a quiet pass,
+    /// which proves nothing: the next round looks again.
+    LookAgain,
+    /// What it froze is killed, and the next round looks again.
+    Kill,
+}
+
+#[cfg(target_os = "macos")]
+fn after_round(froze: bool, ended_quiet: bool) -> AfterRound {
+    match (froze, ended_quiet) {
+        (true, _) => AfterRound::Kill,
+        (false, true) => AfterRound::Done,
+        (false, false) => AfterRound::LookAgain,
+    }
+}
+
+/// The kill at the end of a round. A round that ended quietly left every
+/// process it found stopped (a member of a frozen group or a child of a
+/// frozen process still running is found again, a frozen one resumed by a
+/// peer is stopped again, and a pass that meets one is not quiet), and a
+/// stopped process starts nothing: one kill each is enough; what a peer
+/// resumed during the kill, the next round finds. Each by its pid and start
+/// time, checked just before the signal; a frozen group's members one by
+/// one, never its number, and each under the jail itself, since the number
+/// may have been given to another program.
+#[cfg(target_os = "macos")]
+fn kill_the_frozen(
+    frozen: &std::collections::HashSet<(u32, StartTime)>,
+    frozen_groups: &std::collections::BTreeSet<u32>,
+    belt: &Belt,
+    own: u32,
+) -> usize {
     let mut killed = 0;
-    for (pid, started) in &frozen {
+    for (pid, started) in frozen {
         if kill_if_same(*pid, *started) {
             killed += 1;
         }
@@ -814,8 +946,8 @@ fn sweep(
     _mark: Option<&str>,
     _orphans: bool,
     _floor: Option<(u64, u64)>,
-) -> usize {
-    0
+) -> Swept {
+    Ok(0)
 }
 
 #[cfg(target_os = "macos")]
@@ -981,6 +1113,10 @@ type StartTime = (u64, u64);
 #[cfg(target_os = "macos")]
 const SZOMB: u32 = 5;
 
+/// The state of a stopped process (`SSTOP`).
+#[cfg(target_os = "macos")]
+const SSTOP: u32 = 4;
+
 /// What the process table says of one process.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug)]
@@ -1013,7 +1149,18 @@ fn listed_now(
     pid: u32,
     zombies: &mut std::collections::HashSet<(u32, StartTime)>,
 ) -> Option<(u32, Option<Seen>)> {
-    match read_seen(pid) {
+    listed_as(pid, read_seen(pid), zombies)
+}
+
+/// `listed_now` once `pid` was read (`read`: what the table said, or its
+/// `errno`).
+#[cfg(target_os = "macos")]
+fn listed_as(
+    pid: u32,
+    read: Result<Seen, i32>,
+    zombies: &mut std::collections::HashSet<(u32, StartTime)>,
+) -> Option<(u32, Option<Seen>)> {
+    match read {
         Ok(found) => Some((pid, Some(found))),
         Err(libc::EPERM) => None,
         Err(libc::ESRCH) => match zombie_started(pid) {
@@ -1024,20 +1171,28 @@ fn listed_now(
     }
 }
 
-/// When the zombie `pid` started, from its kernel entry (`KERN_PROC_PID`,
-/// one `kinfo_proc` of 648 bytes: `p_starttime` at 0, `p_stat` at 36,
-/// measured). `None` for anything else, an error included: what cannot be
-/// read is never taken for a zombie (the entry starts zeroed, and only a
-/// state of 5, `SZOMB`, makes one).
+/// The size of one kernel entry (`kinfo_proc`), and where its fields
+/// are: `p_starttime` (seconds, then microseconds) at 0 and 8, `p_stat` at
+/// 36, `p_pid` at 40. Measured, and checked against a real entry by a test
+/// (the `libc` crate has no `kinfo_proc` for this target).
 #[cfg(target_os = "macos")]
-fn zombie_started(pid: u32) -> Option<StartTime> {
+const KINFO_SIZE: usize = 648;
+#[cfg(target_os = "macos")]
+const KINFO_STAT: usize = 36;
+#[cfg(all(test, target_os = "macos"))]
+const KINFO_PID: usize = 40;
+
+/// The kernel's entry for `pid` (`KERN_PROC_PID`), whole, or `None`: an
+/// error, a pid without an entry, an entry of another size.
+#[cfg(target_os = "macos")]
+fn kernel_entry(pid: u32) -> Option<[u8; KINFO_SIZE]> {
     let mut name = [
         libc::CTL_KERN,
         libc::KERN_PROC,
         libc::KERN_PROC_PID,
         pid as libc::c_int,
     ];
-    let mut entry = [0u8; 648];
+    let mut entry = [0u8; KINFO_SIZE];
     let mut size = entry.len();
     // SAFETY: the buffer holds `size` bytes; the call writes at most that.
     let read = unsafe {
@@ -1050,12 +1205,26 @@ fn zombie_started(pid: u32) -> Option<StartTime> {
             0,
         )
     };
-    let field = |at: usize, length: usize| &entry[at..at + length];
-    if read != 0 || size != entry.len() || field(36, 1)[0] != 5 {
+    (read == 0 && size == KINFO_SIZE).then_some(entry)
+}
+
+/// When the zombie `pid` started, from its kernel entry. `None` for
+/// anything else, an error included: what cannot be read is never taken
+/// for a zombie (only a state of 5, `SZOMB`, makes one).
+#[cfg(target_os = "macos")]
+fn zombie_started(pid: u32) -> Option<StartTime> {
+    let entry = kernel_entry(pid)?;
+    if u32::from(entry[KINFO_STAT]) != SZOMB {
         return None;
     }
-    let seconds = i64::from_ne_bytes(field(0, 8).try_into().ok()?);
-    let micros = i32::from_ne_bytes(field(8, 4).try_into().ok()?);
+    entry_started(&entry)
+}
+
+/// The start time a kernel entry holds.
+#[cfg(target_os = "macos")]
+fn entry_started(entry: &[u8; KINFO_SIZE]) -> Option<StartTime> {
+    let seconds = i64::from_ne_bytes(entry[0..8].try_into().ok()?);
+    let micros = i32::from_ne_bytes(entry[8..12].try_into().ok()?);
     Some((u64::try_from(seconds).ok()?, u64::try_from(micros).ok()?))
 }
 

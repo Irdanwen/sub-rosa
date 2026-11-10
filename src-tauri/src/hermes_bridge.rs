@@ -3773,7 +3773,7 @@ pub async fn hermes_mcp_oauth_login(
         })?;
         let finished = wait_with_timeout(child, MCP_OAUTH_LOGIN_TIMEOUT);
         if let Some(mark) = mark {
-            jail_reaper::reap_mark(&mark);
+            let _ = jail_reaper::reap_mark(&mark);
         }
         finished
     })
@@ -6233,7 +6233,7 @@ fn kill_process_group(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    doomed.kill();
+    let _ = doomed.kill();
 }
 
 async fn resolve_hermes_command(

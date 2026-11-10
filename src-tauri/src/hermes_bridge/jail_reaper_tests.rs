@@ -75,9 +75,6 @@ fn jail_like() -> String {
     )
 }
 
-/// A stopped process (`p_stat`).
-const SSTOP: u32 = 4;
-
 /// A made-up table, every process read.
 fn listed(table: &[(u32, Seen)]) -> impl Iterator<Item = (u32, Option<Seen>)> + '_ {
     table.iter().map(|&(pid, found)| (pid, Some(found)))
@@ -339,7 +336,7 @@ fn a_group_answers_for_a_member_gone_while_asked() {
             hooks.as_if_gone = true;
             hooks.deadline = Some(std::time::Duration::from_secs(2));
         });
-        reap_jailed_orphans(&mark);
+        let _ = reap_jailed_orphans(&mark);
     }
     let mut gone = false;
     for _ in 0..40 {
@@ -415,7 +412,7 @@ fn a_recycled_group_number_is_never_signalled() {
             hooks.seeded_groups = vec![group];
             hooks.deadline = Some(std::time::Duration::from_millis(500));
         });
-        reap_mark(&mark);
+        let _ = reap_mark(&mark);
         // And asked directly, with itself as the hint.
         let belt = Belt::for_this_app(mark_floor(&mark));
         let found = seen(group).unwrap();
@@ -524,9 +521,16 @@ fn a_loop_that_changes_group_at_each_fork_dies_on_a_loaded_machine() {
 /// A fork loop (`moves`: what each new member runs first), its first member
 /// in a session of its own; the loop must not outlive the runtime's stop.
 fn a_loop_dies(marked: bool, moves: &str) {
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let loop_script = format!("import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    open(sys.argv[1], 'w').write(str(os.getpid()))\n    while True:\n        if os.fork():\n            os._exit(0)\n{moves}time.sleep(120)\n");
-    let loop_script = loop_script.as_str();
+    a_jailed_program_dies(marked, &loop_script);
+}
+
+/// A jailed runtime running `loop_script`, which writes to `sys.argv[1]`
+/// the session it runs in (one this test registers); the runtime is
+/// stopped, and nothing of that session may outlive the stop, nor may the
+/// barrier have refused a signal aimed outside it.
+fn a_jailed_program_dies(marked: bool, loop_script: &str) {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mark = new_mark();
     let sid_file = tempfile::NamedTempFile::new().unwrap();
     let profile_file = tempfile::NamedTempFile::new().unwrap();
@@ -656,7 +660,7 @@ fn a_live_runtimes_processes_are_spared() {
     }
     assert!(child > 0, "the runtime never started its child");
     assert!(runs_under_the_jail(child), "the child is not jailed");
-    reap_jailed_orphans(&mark);
+    let _ = reap_jailed_orphans(&mark);
     let alive = seen(child).is_some_and(|seen| seen.status != SZOMB);
     super::super::kill_process_group(runtime.id());
     let _ = runtime.wait();
@@ -902,7 +906,7 @@ fn a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone() {
                 }
             }));
         });
-        reap_mark(&mark);
+        let _ = reap_mark(&mark);
     }
     assert!(
         found.borrow().is_none(),
@@ -975,7 +979,7 @@ fn a_child_that_dropped_the_mark_dies_with_its_frozen_parent() {
         let _hooks = hooks::with_hooks(|hooks| {
             hooks.pause_between_passes = std::time::Duration::from_millis(300);
         });
-        reap_mark(&mark);
+        let _ = reap_mark(&mark);
     }
     let _ = reader.wait();
     let mut gone = false;
@@ -1034,7 +1038,7 @@ fn an_unmarked_member_of_a_found_group_dies_with_it() {
         "the member kept the mark"
     );
     assert_eq!(seen(member).map(|seen| seen.group), Some(reader.id()));
-    reap_mark(&mark);
+    let _ = reap_mark(&mark);
     let _ = reader.wait();
     let mut gone = false;
     for _ in 0..40 {
@@ -1146,7 +1150,7 @@ fn a_marked_process_older_than_its_mark_is_spared() {
     }
     assert!(seen(older.id()).unwrap().started < mark_floor(&mark).unwrap());
     assert!(seen(newer.id()).unwrap().started >= mark_floor(&mark).unwrap());
-    reap_mark(&mark);
+    let _ = reap_mark(&mark);
     let mut newer_gone = false;
     for _ in 0..40 {
         if newer.try_wait().unwrap().is_some() {
@@ -1179,7 +1183,7 @@ fn a_sweep_that_takes_every_process_for_the_jails_touches_nothing_older() {
     assert!(seen(old).unwrap().started < floor);
     super::super::jail_reaper_gate::note_only_here(true);
     FAKE_UNDER.with(|fake| fake.set(true));
-    reap_jailed_orphans(&mark);
+    let _ = reap_jailed_orphans(&mark);
     FAKE_UNDER.with(|fake| fake.set(false));
     super::super::jail_reaper_gate::note_only_here(false);
     let attempts = super::super::jail_reaper_gate::attempts();
@@ -1340,7 +1344,7 @@ fn a_process_outside_the_jail_is_never_taken_for_the_marks() {
     assert!(!environment_carries(as_argument.id(), &needle));
     let doomed = gather(999_998, &mark);
     super::super::jail_reaper_gate::note_only_here(true);
-    reap_mark(&mark);
+    let _ = reap_mark(&mark);
     super::super::jail_reaper_gate::note_only_here(false);
     let attempts = super::super::jail_reaper_gate::attempts();
     use super::super::jail_reaper_gate::Target;
@@ -1494,7 +1498,7 @@ fn a_slow_pass_past_the_deadline_still_freezes_what_it_found() {
             hooks.deadline = Some(std::time::Duration::from_millis(100));
             hooks.slow_pass = std::time::Duration::from_millis(300);
         });
-        reap_mark(&mark);
+        let _ = reap_mark(&mark);
     }
     let mut gone = false;
     for _ in 0..40 {
