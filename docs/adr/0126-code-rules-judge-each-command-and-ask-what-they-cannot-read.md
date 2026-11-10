@@ -1847,49 +1847,47 @@ words matched inside others (`SUPPORT_TOKEN` read as `port`, `GHOST_TOKEN`
 as `host`), then secret words compared whole (`Authorization`,
 `PASSWORD1`, `SECRET2` lost) and a last word of setting exempting
 `AUTH_HEADER=Bearer <token>`; then, in addresses, a token in the fragment
-or in a piece of the query without `=`, and the address whole never kept.
-Every word a hand-written list forgets, and every branch of a parser that
-returns early, becomes a leak: it is the second parser this lot and C3.2
-already paid for. So the rule is turned over:
+or in a piece of the query without `=`, and the address whole never kept;
+then the rules added to answer those (words in lower case, an address
+public whole, a `k=v` value cut into short pieces). Every word a
+hand-written list forgets, and every rule that leaves a value out, became
+a leak: it is the second parser this lot and C3.2 already paid for. The
+coordinator set the exact rule, applied as written:
 
-- in a file of the table of secrets, every field's value from eight
-  characters is kept, whatever its field's name, and each piece of it cut
-  on blanks too (`Bearer <token>`, `Basic <base64>`);
-- an address (the exact form: a scheme, `://`, no blank) is kept whole,
-  and each of its pieces, cut on `/ ? # & = : @ ;`, as written and decoded
-  from percent escapes, each by the same rule; its password and the value
-  of a query or fragment field named as a secret are kept whatever their
-  form. No branch returns before the pieces are kept;
-- a name only adds: a field whose name holds a piece of a secret's name
-  (`secret`, `pass`, `pwd`, `token`, `auth`, `key`, `credential`,
-  `private`, `session`, `cookie`, ..., found anywhere in it, so `monkey`
-  counts: a value kept, never one lost) keeps its value even when its
-  form is public (a password `eu-west-1`, `12345678`,
-  `correcthorsebattery`);
-- what leaves a value out is its form alone, compared on the whole value
-  (or the whole piece): a cloud region (`^[a-z]{2}(-gov)?-[a-z]+-\d$`), a
-  boolean, a number, a section line (`[default]`), a public OAuth client
-  (`*.apps.googleusercontent.com`), a placeholder (`changeme`,
-  `production`) or a reference (`${OTHER}`); and, each added after a
-  measure, a host name in lower case, words in lower case
-  (`^[a-z]+([_ -][a-z]+)*$`), and an address whose every piece is left out
-  and that holds no password (`https://registry.npmjs.org/`).
+- **kept**, for each value of a file of the table: the value whole; for an
+  address (a scheme, `://`, no blank), the address whole, its authority,
+  the value of each `k=v` of its query or fragment whole, and each piece
+  cut on `/ ? # & = : @ ;`; each piece of a value cut on blanks; each
+  element as written and decoded from percent escapes;
+- **threshold**: eight characters, four in a field whose name holds a
+  piece of a secret's name (`secret`, `pass`, `pwd`, `token`, `auth`,
+  `key`, `credential`, `private`, `session`, `cookie`, ..., anywhere in
+  it), and in a secret's position (a password, a token);
+- **excluded forms**, a closed list compared on the whole element, and
+  nothing else: a cloud region (`^[a-z]{2}(-gov)?-[a-z]+-\d$`), `true`
+  `false` `yes` `no` `on` `off` `null`, a decimal number, a section line
+  (`[name]`), `*.apps.googleusercontent.com`, a scheme alone (`https`,
+  `postgres`, ...). A host name kept is an accepted false positive;
+- a field named as a secret never leaves anything out: only the length
+  counts there.
 
-Measured (`the_false_positives_are_measured_on_real_repositories`): the
-values kept from thirteen fake secret files of every format, made by the
-test with the settings real projects keep beside their secrets (an OAuth
-callback and a webhook among them), against the source files of four
-repositories of this disk (CarpeDiem, Carpe Reporter, Carpe MCP,
-budget-engine; their code only, never a secret file of theirs), one form
-added at a time:
-
-| Forms | Files refused (of about 21,720) | Values that hit |
-|---|---|---|
-| the five the review named | 3 | `api.github.com` (a `.netrc`'s machine) |
-| + host name | 0 | (before addresses were cut on `= & # ;`) |
-| + addresses whole and in pieces | 5,827 | `services` 4,988, `callback` 625, `client_id` 128, `response_type` 44, `openid email` 42 |
-| + words in lower case (final, 21,783 files, 39 values) | 0 | none |
-| an address whole, had it no form | 393 | `https://registry.npmjs.org/`, token endpoints |
+**Measured, the rate is bad: 18,346 of 21,784 source files (84 %) of the
+four repositories hold a value the rule keeps** from thirteen fake secret
+files made with the settings real projects keep beside their secrets
+(`the_false_positives_are_measured_on_real_repositories`, 89 values). The
+values that hit, by files: `true` 11,564 (`always-auth=true`, a field named
+`auth`, four characters suffice), `code` 8,663, `token` 7,263, `auth`
+5,521, `state` 4,058, `scope` 1,397 (pieces of an OAuth callback whose
+field, `OAUTH_CALLBACK`, holds `auth`), `services` 4,989, `production`
+4,198, `Bearer` 2,175 (`AUTH_HEADER`), `github.com` 666, `callback` 626,
+`localhost` 602, `database` 598 (`SESSION_DRIVER`), `http://localhost`
+313, `oauth` 218, `client_id` 130, `registry.npmjs.org` 69, and fewer
+below. Every one of them would refuse, outside a TEE, any request that
+carries it, until "Forget them". Nothing was added to the closed list:
+the decision is the coordinator's. The measures of the earlier rules, for
+the record: the five forms alone, 3 files (`api.github.com`); with a host
+name form, 0; with addresses cut in pieces, 5,827; with words in lower
+case, 0 (of 21,783).
 
 **D1d, the reach of the prints.** Bound to the runtime's home that received
 the value, the prints would not hold: the jail's kernel lets a runtime read
@@ -1912,13 +1910,11 @@ views, 600 prints; `_pilot/secrets/bench6/`), 119 ms in a debug build.
 Still out of reach by construction: a value reversed, compressed, split
 across two messages, or told in other words.
 
-**D1c, said plainly: a password shorter than eight characters, a PIN, a
-number, and a password of lower-case words (`correcthorsebattery`), under a
-field whose name does not hold a secret's, and a placeholder anywhere, are
-not kept, so a copy of them can still reach a model outside a TEE.** Under
-a field named as a secret, the last three are kept. Keeping shorter
-values would refuse ordinary words everywhere; the threshold stays where
-the measure put it.
+**D1c, said plainly: under a field whose name holds no secret's, a value
+shorter than eight characters (a PIN) and a value of an excluded form (a
+number, a region) are not kept; under one that does, a value shorter than
+four. So a copy of them can still reach a model outside a TEE.** Anything
+else is kept: a dictionary password, a placeholder, a host name.
 
 **The key.** The prints' key is a file beside them (`code-secret-values-key`,
 `0600`, made once, never over a file) that the jail's kernel neither reads,
@@ -1949,13 +1945,14 @@ and that is the case the prints are for.
 
 **Limits that remain.** A value reversed, compressed, encrypted, split
 across two messages or told in other words is not found; nor is a short
-password, a PIN, or a number or lower-case words under a field not named
-as a secret (D1c).
-The other side of failing closed: every setting of a secret file without
-a public form (a user name, a project's name, a bucket) is kept, so a
-request that carries it is refused outside a TEE until it is forgotten;
-the measure found none in four repositories, and the remedy for one is a
-value form, never a name. A file of an unknown format gives only its
+password, a PIN, or a number or a region under a field not named as a
+secret (D1c).
+The other side of failing closed: every setting of a secret file outside
+the closed list (a user name, a host, a word of setting, a piece of an
+address) is kept, so a request that carries it is refused outside a TEE
+until it is forgotten; measured, 84 % of the source files of four
+repositories (above). The remedy is a form added to the closed list, by
+the coordinator's decision, never a name. A file of an unknown format gives only its
 tokens of high entropy. The unrestricted runtime (sandbox off) can read the key and the secret files themselves, as before. "Forget
 them" reopens every copy already written. A model is in a TEE when Carpe
 Diem says so (`model_facts`), not when Sub Rosa has measured it. S4 is the

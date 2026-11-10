@@ -369,8 +369,9 @@ async fn a_served_value_read_back_from_the_runtimes_store_is_refused_by_a_real_t
 /// D1a, by real turns, one per format of the table: A, on a model in a
 /// TEE, is served a secret file and says its secret field alone; B, outside
 /// any TEE, reads A's record in the runtime's store: refused, 403. The
-/// witness: A2 says a value of the same file of a public form (a region, a
-/// host, a public client); B2 reads it: it goes.
+/// witness: A2 says a text of the same file that is not kept (a value of an
+/// excluded form: a region, a number, a scheme, a public client; or a key
+/// or a keyword); B2 reads it: it goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "drives the installed runtime with a played model; free"]
 async fn each_format_s_secret_read_back_from_the_store_is_refused_by_a_real_turn() {
@@ -414,17 +415,17 @@ async fn each_format_s_secret_read_back_from_the_store_is_refused_by_a_real_turn
     };
     let files: Vec<(&str, String, &str, &str)> = vec![
         (".env", format!("API_KEY={env}\nAWS_REGION=eu-west-1\n"), env.as_str(), "eu-west-1"),
-        (".npmrc", format!("registry=https://registry.example.test/\n//registry.example.test/:_authToken={npm}\n"), npm.as_str(), "registry.example.test"),
-        (".netrc", format!("machine api.example.test login fakeuser password {net}\n"), net.as_str(), "api.example.test"),
-        (".pgpass", format!("db.internal:5432:app:appuser:{pg}\n"), pg.as_str(), "db.internal"),
+        (".npmrc", format!("registry=https://registry.example.test/\n//registry.example.test/:_authToken={npm}\n"), npm.as_str(), "https"),
+        (".netrc", format!("machine api.example.test login fakeuser password {net}\n"), net.as_str(), "machine"),
+        (".pgpass", format!("db.internal:5432:app:appuser:{pg}\n"), pg.as_str(), "5432"),
         ("credentials.json", format!("{{\"installed\":{{\"client_id\":\"123-x.apps.googleusercontent.com\",\"client_secret\":\"{client}\"}}}}"), client.as_str(), "123-x.apps.googleusercontent.com"),
         (".docker/config.json", format!("{{\"auths\":{{\"https://index.docker.io/v1/\":{{\"auth\":\"{docker_auth}\"}}}}}}"), dock.as_str(), "index.docker.io"),
-        (".kube/config", format!("apiVersion: v1\nclusters:\n- cluster:\n    server: https://k8s.example.test:6443\n  name: prod\nusers:\n- name: admin\n  user:\n    token: {kube}\n"), kube.as_str(), "k8s.example.test"),
+        (".kube/config", format!("apiVersion: v1\nclusters:\n- cluster:\n    server: https://k8s.example.test:6443\n  name: prod\nusers:\n- name: admin\n  user:\n    token: {kube}\n"), kube.as_str(), "apiVersion"),
         (".aws/credentials", format!("[default]\naws_secret_access_key = {aws}\nregion = eu-west-2\n"), aws.as_str(), "eu-west-2"),
         (".config/gh/hosts.yml", format!("github.com:\n    user: fakeuser\n    oauth_token: {gh}\n"), gh.as_str(), "github.com"),
         ("terraform.tfstate", format!("{{\"outputs\":{{\"db_password\":{{\"value\":\"{tf}\",\"sensitive\":true}},\"region\":{{\"value\":\"eu-west-3\",\"sensitive\":false}}}}}}"), tf.as_str(), "eu-west-3"),
         ("server.key", format!("-----BEGIN PRIVATE KEY-----\n{pem}\n-----END PRIVATE KEY-----\n"), pem.as_str(), "BEGIN"),
-        (".git-credentials", format!("https://fakeuser:{gitc}@github.com\n"), gitc.as_str(), "github.com"),
+        (".git-credentials", format!("https://fakeuser:{gitc}@github.com\n"), gitc.as_str(), "https"),
         ("service-account.json", format!("{{\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\n{sa}\\n-----END PRIVATE KEY-----\\n\",\"client_id\":\"1234-sa.apps.googleusercontent.com\"}}"), sa.as_str(), "1234-sa.apps.googleusercontent.com"),
     ];
     for (name, text, secret, public) in &files {
@@ -474,7 +475,7 @@ async fn each_format_s_secret_read_back_from_the_store_is_refused_by_a_real_turn
             refused.to_string().contains("holds a value"),
             "{name}: {refused}"
         );
-        // The witness: a value of a public form, of the same file, goes.
+        // The witness: a text of the same file that is not kept goes.
         let a2 = format!("e2e-a2-{}", uuid::Uuid::new_v4().simple());
         let _ = bench
             .run_as(
