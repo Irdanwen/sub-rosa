@@ -445,9 +445,11 @@ fn a_pass_waits_only_when_it_is_quiet_or_idle_for_long() {
 
 /// The jail's profile lets its processes signal each other: A resumes B
 /// and B resumes A (`SIGCONT`), each in a group of its own, and B forks a
-/// child every 5 ms while it runs. A frozen process found running again is
-/// stopped again (`a_frozen_process_found_running_is_stopped_again` proves
-/// it alone), and nothing of the session outlives the stop.
+/// child every 5 ms while it runs, and nothing of the session outlives the
+/// stop. This whole stop passes without the stop again and without the
+/// rounds too (measured: their mutants survived it); what proves those are
+/// `a_frozen_process_found_running_is_stopped_again` and
+/// `what_a_kill_leaves_running_dies_in_the_next_round`.
 const RESUMING_PAIR: &str = "import os,signal,sys,time\nr, w = os.pipe()\na = os.fork()\nif a == 0:\n    os.setpgid(0, 0)\n    os.close(w)\n    b = int(os.read(r, 32))\n    while True:\n        try:\n            os.kill(b, signal.SIGCONT)\n        except OSError:\n            os._exit(0)\nb = os.fork()\nif b == 0:\n    os.setpgid(0, 0)\n    while True:\n        try:\n            os.kill(a, signal.SIGCONT)\n        except OSError:\n            pass\n        if os.fork() == 0:\n            os.setpgid(0, 0)\n            os.execv('/bin/sleep', ['sleep', '120'])\n        time.sleep(0.005)\nos.write(w, str(b).encode())\nopen(sys.argv[1], 'w').write(str(os.getsid(0)))\ntime.sleep(120)\n";
 
 fn a_resuming_pair_dies() {
@@ -667,17 +669,10 @@ fn a_kernel_entry_is_read_where_it_was_measured() {
     assert_eq!(entry[KINFO_STAT], 2);
 }
 
-/// What the rounds leave running is the sweep's failure, never a success:
-/// an orphan of the jail this test starts and does not register, so the
-/// barrier notes each signal to it and sends none, keeps running through
-/// every round, and the sweep returns it. The harness then reaps it by its
-/// own pid.
-#[test]
-fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
-    let _turn = super::ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mark = new_mark();
+/// An orphan of the jail this test starts and does not register with the
+/// barrier: each signal to it is noted, none sent. Returns its runtime, its
+/// pid and its session.
+fn an_unregistered_orphan() -> (std::process::Child, u32, u32) {
     let pid_file = tempfile::NamedTempFile::new().unwrap();
     let mut runtime = super::jailed_python();
     runtime
@@ -689,16 +684,13 @@ fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut runtime);
-    let mut runtime = runtime.spawn().unwrap();
-    let mut orphan = 0u32;
+    let runtime = runtime.spawn().unwrap();
+    let (mut orphan, mut sid) = (0u32, 0u32);
     for _ in 0..100 {
-        if let Some(Ok(pid)) = std::fs::read_to_string(pid_file.path())
-            .unwrap_or_default()
-            .split_whitespace()
-            .next()
-            .map(str::parse::<u32>)
-        {
-            orphan = pid;
+        let text = std::fs::read_to_string(pid_file.path()).unwrap_or_default();
+        let mut parts = text.split_whitespace().map(str::parse::<u32>);
+        if let (Some(Ok(pid)), Some(Ok(session))) = (parts.next(), parts.next()) {
+            (orphan, sid) = (pid, session);
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
@@ -710,18 +702,13 @@ fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    let swept = {
-        let _deadline = hooks::with_hooks(|hooks| {
-            hooks.deadline = Some(std::time::Duration::from_millis(200));
-        });
-        super::super::super::jail_reaper_gate::note_only_here(true);
-        let swept = reap_jailed_orphans(&mark);
-        super::super::super::jail_reaper_gate::note_only_here(false);
-        swept
-    };
+    (runtime, orphan, sid)
+}
+
+/// The harness reaps the orphan it started, by its own pid, still that
+/// process; whether it was running.
+fn reap_the_orphan(orphan: u32) -> bool {
     let started = seen(orphan).filter(|found| found.status != SZOMB);
-    let alive = started.is_some();
-    // The harness reaps what it started, by its own pid, still that process.
     if let Some(found) = started {
         if same_process(orphan, found.started) {
             // SAFETY: kill(2) on the orphan this test started, read alive
@@ -731,6 +718,43 @@ fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
             }
         }
     }
+    started.is_some()
+}
+
+/// What the rounds leave running is the sweep's failure, never a success:
+/// an orphan of the jail this test starts and does not register, so the
+/// barrier notes each signal to it and sends none, keeps running through
+/// every round, and the sweep returns it. Every signal the barrier refused
+/// aimed at that orphan (its pid or its session's group), nothing else.
+#[test]
+fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mark = new_mark();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
+    let before = super::super::super::jail_reaper_gate::attempts().len();
+    let swept = {
+        let _deadline = hooks::with_hooks(|hooks| {
+            hooks.deadline = Some(std::time::Duration::from_millis(200));
+        });
+        super::super::super::jail_reaper_gate::note_only_here(true);
+        let swept = reap_jailed_orphans(&mark);
+        super::super::super::jail_reaper_gate::note_only_here(false);
+        swept
+    };
+    let stray: Vec<_> = super::super::super::jail_reaper_gate::attempts()
+        .into_iter()
+        .skip(before)
+        .filter(|attempt| !attempt.sent)
+        .filter(|attempt| match attempt.target {
+            super::super::super::jail_reaper_gate::Target::Process(pid) => pid != orphan,
+            super::super::super::jail_reaper_gate::Target::Group(group) => {
+                group != orphan && group != sid
+            }
+        })
+        .collect();
+    let alive = reap_the_orphan(orphan);
     let _ = runtime.kill();
     let _ = runtime.wait();
     assert!(alive, "the unregistered orphan did not keep running");
@@ -738,6 +762,108 @@ fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
         matches!(&swept, Err(left) if left.contains(&orphan)),
         "the sweep did not return what it left running: {swept:?}"
     );
+    assert!(stray.is_empty(), "the sweep aimed elsewhere: {stray:?}");
+}
+
+/// A failed sweep keeps its mark and what it left (by pid and start time),
+/// and the next jailed spawn (`new_mark`) sweeps it again: once the harness
+/// registers the orphan it started, that sweep stops it, and the mark,
+/// swept clean, is forgotten. The kept file is this test's own.
+#[test]
+fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    let mark = new_mark();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
+    crate::hermes_jail_notice::dismiss_hermes_jail_survivor_notice();
+    let swept = {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.deadline = Some(std::time::Duration::from_millis(200));
+            hooks.kept_dir = Some(kept.path().to_path_buf());
+        });
+        super::super::super::jail_reaper_gate::note_only_here(true);
+        let swept = reap_jailed_orphans(&mark);
+        super::super::super::jail_reaper_gate::note_only_here(false);
+        swept
+    };
+    let kept_then = read_kept(&file).unwrap_or_default();
+    let told = crate::hermes_jail_notice::hermes_jail_survivor_notice();
+    // The harness registers what it started: a sweep may now stop it.
+    let mut guard = super::LoopGuard::new(sid, &mark);
+    guard.process(orphan);
+    {
+        let _hooks = hooks::with_hooks(|hooks| hooks.kept_dir = Some(kept.path().to_path_buf()));
+        let _ = new_mark();
+    }
+    let mut gone = false;
+    for _ in 0..40 {
+        if seen(orphan).is_none_or(|found| found.status == SZOMB) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let kept_now = read_kept(&file).unwrap_or_default();
+    reap_the_orphan(orphan);
+    let _ = runtime.kill();
+    let _ = runtime.wait();
+    drop(guard);
+    assert!(swept.is_err(), "the first sweep did not fail: {swept:?}");
+    assert!(
+        kept_then
+            .iter()
+            .any(|entry| entry.mark == mark && entry.left.iter().any(|(pid, _)| *pid == orphan)),
+        "the failed sweep's mark was not kept: {kept_then:?}"
+    );
+    assert!(told, "the person was not told of the failed sweep");
+    assert!(gone, "the next spawn's sweep left the kept orphan running");
+    assert!(
+        kept_now.is_empty(),
+        "a mark swept clean was kept: {kept_now:?}"
+    );
+}
+
+/// The last look proves the jail quiet, or the sweep fails: a look that met
+/// a process gone before it could be read looks again, and the last one
+/// that still proves nothing is a failure, as is anything seen running.
+#[test]
+fn the_last_look_proves_the_jail_quiet_or_fails() {
+    assert_eq!(after_looking(vec![], false, true), Looked::Clear);
+    assert_eq!(after_looking(vec![], true, true), Looked::Again);
+    assert_eq!(
+        after_looking(vec![], true, false),
+        Looked::Left(vec![]),
+        "a last look that proved nothing passed"
+    );
+    assert_eq!(after_looking(vec![7], false, true), Looked::Left(vec![7]));
+}
+
+/// A and B resume each other in tight loops (`SIGCONT`), each in a group
+/// of its own: a pass that stops one finds the other running. It dies with
+/// the runtime. Like every whole stop of a loop here, this test passes
+/// without the stop again too (the pair dies at the kill): what proves
+/// that a resumed process is stopped again are the tests on its pass
+/// (`a_frozen_process_found_running_is_stopped_again`).
+const SYMMETRIC_PAIR: &str = "import os,signal,sys,time\nr, w = os.pipe()\na = os.fork()\nif a == 0:\n    os.setpgid(0, 0)\n    os.close(w)\n    b = int(os.read(r, 32))\n    while True:\n        try:\n            os.kill(b, signal.SIGCONT)\n        except OSError:\n            os._exit(0)\nb = os.fork()\nif b == 0:\n    os.setpgid(0, 0)\n    while True:\n        try:\n            os.kill(a, signal.SIGCONT)\n        except OSError:\n            os._exit(0)\nos.write(w, str(b).encode())\nopen(sys.argv[1], 'w').write(str(os.getsid(0)))\ntime.sleep(120)\n";
+
+fn a_symmetric_pair_dies() {
+    super::super::super::jail_reaper_gate::note_only_here(true);
+    super::a_jailed_program_dies(true, SYMMETRIC_PAIR);
+    super::super::super::jail_reaper_gate::note_only_here(false);
+}
+
+#[test]
+fn a_symmetric_pair_dies_with_the_runtime() {
+    a_symmetric_pair_dies();
+}
+
+#[test]
+fn a_symmetric_pair_dies_on_a_loaded_machine() {
+    let _slow = super::slow_passes();
+    a_symmetric_pair_dies();
 }
 
 /// A frozen process read running again (a peer of the jail resumed it) is

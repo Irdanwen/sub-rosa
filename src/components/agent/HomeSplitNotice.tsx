@@ -13,6 +13,8 @@ import {
   type HermesRestoreOutcome,
 } from "../../lib/tauri";
 
+import { JailSurvivorNotice } from "./JailSurvivorNotice";
+
 const CLOSED_EVENT = "subrosa:home-split-notice-closed";
 
 function redoLine(code: string): string | null {
@@ -42,7 +44,19 @@ function redoLine(code: string): string | null {
   }
 }
 
+// Where the app opens, the jail's other notice (a process a sandboxed
+// session left running) shows beside this one.
 export function HomeSplitNotice({ placement }: { placement: "banner" | "settings" }) {
+  if (placement !== "banner") return <HomeSplitNoticeBody placement={placement} />;
+  return (
+    <>
+      <JailSurvivorNotice />
+      <HomeSplitNoticeBody placement={placement} />
+    </>
+  );
+}
+
+function HomeSplitNoticeBody({ placement }: { placement: "banner" | "settings" }) {
   const [notice, setNotice] = useState<HermesQuarantineNotice | null>(null);
   const [chosen, setChosen] = useState<string[]>([]);
   const [confirming, setConfirming] = useState(false);

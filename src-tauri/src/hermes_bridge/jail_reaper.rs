@@ -63,6 +63,10 @@ static MARKS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
 /// sweep for it may touch, started before (the belt, see `Belt`), and a
 /// record of an earlier run keeps that floor with the mark.
 pub(super) fn new_mark() -> String {
+    // Before any jailed spawn, what an earlier sweep failed to stop is
+    // swept again (ADR-0140, addendum 2026-11-10).
+    #[cfg(target_os = "macos")]
+    sweep_kept_marks();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -126,8 +130,11 @@ pub(super) fn doomed_with(pid: u32) -> Doomed {
 }
 
 /// What a sweep did: how many processes it killed; or, when its rounds ran
-/// out while processes of the jail's kept starting others, the pids still
-/// running at the end, told in the log too. A failure, never ignored.
+/// out while processes of the jail's kept starting others (or its last look
+/// could not prove the jail quiet), the pids still running at the end. On
+/// such a failure the sweep's mark is kept, with what it left, the next
+/// jailed spawn sweeps it again, and the person is told once
+/// (`crate::hermes_jail_notice`): a caller has nothing more to do with it.
 pub(super) type Swept = Result<usize, Vec<u32>>;
 
 /// The processes to kill with a jailed runtime.
@@ -147,7 +154,7 @@ impl Doomed {
             return Ok(0);
         };
         let floor = mark_floor(&mark);
-        sweep(self.pids, Some(&mark), true, floor)
+        kept_if_failed(&mark, sweep(self.pids, Some(&mark), true, floor))
     }
 }
 
@@ -155,7 +162,7 @@ impl Doomed {
 /// (a one-off reader's or a sign-in's leftovers), frozen first so none can
 /// start another while the sweep runs.
 pub(super) fn reap_mark(mark: &str) -> Swept {
-    sweep(Vec::new(), Some(mark), false, mark_floor(mark))
+    kept_if_failed(mark, sweep(Vec::new(), Some(mark), false, mark_floor(mark)))
 }
 
 /// Kills every orphan under this installation's jail started since the
@@ -163,7 +170,7 @@ pub(super) fn reap_mark(mark: &str) -> Swept {
 /// runtime is up to own them, and at the app's start for each runtime an
 /// earlier run left a record of.
 pub(super) fn reap_jailed_orphans(mark: &str) -> Swept {
-    sweep(Vec::new(), None, true, mark_floor(mark))
+    kept_if_failed(mark, sweep(Vec::new(), None, true, mark_floor(mark)))
 }
 
 /// What a jailed runtime of an earlier run left behind, from its record:
@@ -171,10 +178,166 @@ pub(super) fn reap_jailed_orphans(mark: &str) -> Swept {
 /// a runtime that was not jailed.
 pub(super) fn reap_an_earlier_run(mark: Option<&str>) {
     if let Some(mark) = mark {
-        // Each tells its own failure in the log.
+        // A failure keeps the mark for the next spawn (`kept_if_failed`).
         let _ = reap_mark(mark);
         let _ = reap_jailed_orphans(mark);
     }
+}
+
+/// `swept`, after keeping `mark` and what it left when it failed.
+fn kept_if_failed(mark: &str, swept: Swept) -> Swept {
+    #[cfg(target_os = "macos")]
+    if let Err(left) = &swept {
+        keep_failed(mark, left);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = mark;
+    swept
+}
+
+/// The file the marks of failed sweeps are kept in, beside the runtime
+/// ownership records (the app's config folder). A test names its own
+/// folder; without one, a test never touches the app's.
+#[cfg(target_os = "macos")]
+const KEPT_MARKS_FILE: &str = "jail-marks-to-sweep-again.json";
+
+/// One at a time on the kept marks' file.
+#[cfg(target_os = "macos")]
+static KEPT: Mutex<()> = Mutex::new(());
+
+/// A failed sweep's mark, and what it left running, by pid and start time.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct KeptMark {
+    mark: String,
+    left: Vec<(u32, StartTime)>,
+}
+
+/// The folder a process without the app's window (the code CLI) keeps
+/// failed sweeps' marks in, its own records' folder.
+#[cfg(target_os = "macos")]
+static KEPT_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Where a process without the app's window keeps failed sweeps' marks.
+#[cfg(target_os = "macos")]
+pub(super) fn keep_failed_marks_in(dir: &std::path::Path) {
+    let _ = KEPT_DIR.set(dir.to_path_buf());
+}
+
+#[cfg(target_os = "macos")]
+fn kept_marks_path() -> Option<std::path::PathBuf> {
+    if let Some(dir) = hooks::kept_dir() {
+        return Some(dir.join(KEPT_MARKS_FILE));
+    }
+    #[cfg(not(test))]
+    if let Some(dir) = KEPT_DIR.get() {
+        return Some(dir.join(KEPT_MARKS_FILE));
+    }
+    #[cfg(not(test))]
+    {
+        use tauri::Manager;
+        crate::carpe_diem::sidecar::app_handle()
+            .and_then(|app| app.path().app_config_dir().ok())
+            .map(|dir| dir.join(KEPT_MARKS_FILE))
+    }
+    #[cfg(test)]
+    None
+}
+
+/// The kept marks; none when the file is missing or unreadable (a file
+/// that cannot be read is left as it is, never rewritten empty).
+#[cfg(target_os = "macos")]
+fn read_kept(path: &std::path::Path) -> Option<Vec<KeptMark>> {
+    match std::fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_kept(path: &std::path::Path, kept: &[KeptMark]) {
+    if kept.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let Ok(raw) = serde_json::to_vec(kept) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let staged = path.with_extension("json.new");
+    if std::fs::write(&staged, raw).is_ok() {
+        let _ = std::fs::rename(&staged, path);
+    }
+}
+
+/// Keeps `mark` and what it left running, for the next jailed spawn to
+/// sweep again, and tells the person once.
+#[cfg(target_os = "macos")]
+fn keep_failed(mark: &str, left: &[u32]) {
+    let left: Vec<(u32, StartTime)> = left
+        .iter()
+        .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))
+        .collect();
+    match kept_marks_path() {
+        Some(path) => {
+            let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut kept) = read_kept(&path) {
+                match kept.iter_mut().find(|entry| entry.mark == mark) {
+                    Some(entry) => {
+                        for one in left {
+                            if !entry.left.contains(&one) {
+                                entry.left.push(one);
+                            }
+                        }
+                    }
+                    None => kept.push(KeptMark {
+                        mark: mark.to_string(),
+                        left,
+                    }),
+                }
+                write_kept(&path, &kept);
+            }
+        }
+        None => eprintln!("hermes runtime: the jail's failed sweep could not be kept for later"),
+    }
+    crate::hermes_jail_notice::raise();
+}
+
+/// Sweeps again each kept mark: what it left, what carries it, the jail's
+/// orphans since its birth. A mark swept clean is forgotten; one that fails
+/// again is kept, and the person told. Never fails the spawn it precedes.
+#[cfg(target_os = "macos")]
+fn sweep_kept_marks() {
+    let Some(path) = kept_marks_path() else {
+        return;
+    };
+    let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(kept) = read_kept(&path) else {
+        return;
+    };
+    if kept.is_empty() {
+        return;
+    }
+    let mut still = Vec::new();
+    for entry in kept {
+        let floor = mark_floor(&entry.mark);
+        if let Err(left) = sweep(entry.left.clone(), Some(&entry.mark), true, floor) {
+            still.push(KeptMark {
+                mark: entry.mark,
+                left: left
+                    .iter()
+                    .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))
+                    .collect(),
+            });
+        }
+    }
+    if !still.is_empty() {
+        crate::hermes_jail_notice::raise();
+    }
+    write_kept(&path, &still);
 }
 
 /// How long a sweep may chase processes that keep starting others.
@@ -260,6 +423,9 @@ mod hooks {
         pub(in super::super) fn seeded_groups() -> Vec<u32> {
             Vec::new()
         }
+        pub(in super::super) fn kept_dir() -> Option<std::path::PathBuf> {
+            None
+        }
     }
 
     #[cfg(test)]
@@ -290,6 +456,8 @@ mod hooks {
             /// Group numbers the sweep starts with as frozen (a number of
             /// the jail's that another program has since been given).
             pub seeded_groups: Vec<u32>,
+            /// The folder failed sweeps keep their marks in (a test's own).
+            pub kept_dir: Option<std::path::PathBuf>,
         }
 
         thread_local! {
@@ -355,6 +523,9 @@ mod hooks {
         }
         pub(in super::super) fn seeded_groups() -> Vec<u32> {
             HOOKS.with(|hooks| hooks.borrow().seeded_groups.clone())
+        }
+        pub(in super::super) fn kept_dir() -> Option<std::path::PathBuf> {
+            HOOKS.with(|hooks| hooks.borrow().kept_dir.clone())
         }
     }
 }
@@ -741,6 +912,7 @@ fn sweep(
         let mut first = true;
         let mut quiet = 0;
         let mut idle = 0;
+        let mut looks = 0;
         ended_quiet = false;
         loop {
             let pass = read_pass(
@@ -794,16 +966,24 @@ fn sweep(
                 },
             );
             if look_only {
-                // What the rounds left running, told and returned.
+                // What the rounds left running, told and returned; a look
+                // that met a process gone proves nothing, and looks again.
+                looks += 1;
                 let left: Vec<u32> = pass.fresh.iter().map(|(pid, _)| *pid).collect();
-                if left.is_empty() {
-                    return Ok(killed);
+                match after_looking(left, pass.unsure, looks < LOOKS) {
+                    Looked::Clear => return Ok(killed),
+                    Looked::Again => {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        continue;
+                    }
+                    Looked::Left(left) => {
+                        eprintln!(
+                            "hermes runtime: the jail's sweep gave up after {} rounds, still running (or not proved quiet): {left:?}",
+                            MOP_UP_ROUNDS + 1
+                        );
+                        return Err(left);
+                    }
                 }
-                eprintln!(
-                    "hermes runtime: the jail's sweep gave up after {} rounds, still running: {left:?}",
-                    MOP_UP_ROUNDS + 1
-                );
-                return Err(left);
             }
             first = false;
             hooks::after_a_pass();
@@ -872,6 +1052,36 @@ fn sweep(
         hooks::after_a_round(round);
     }
     unreachable!("the last round only looks, and returns")
+}
+
+/// How many times the last pass may look, while each look meets a process
+/// gone before it could be read.
+#[cfg(target_os = "macos")]
+const LOOKS: u32 = 3;
+
+/// What the last look says.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, Eq)]
+enum Looked {
+    /// Nothing of the jail's running, and every process read: done.
+    Clear,
+    /// Nothing seen, but a process went before it could be read: look again.
+    Again,
+    /// What still runs (none seen, if no look was ever sure): a failure.
+    Left(Vec<u32>),
+}
+
+#[cfg(target_os = "macos")]
+fn after_looking(left: Vec<u32>, unsure: bool, may_look_again: bool) -> Looked {
+    if !left.is_empty() {
+        Looked::Left(left)
+    } else if !unsure {
+        Looked::Clear
+    } else if may_look_again {
+        Looked::Again
+    } else {
+        Looked::Left(Vec::new())
+    }
 }
 
 /// What follows a round.

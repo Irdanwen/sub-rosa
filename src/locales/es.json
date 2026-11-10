@@ -6822,5 +6822,6 @@
   "Zone tools": "Herramientas de zona",
   "Zoom": "Zoom",
   "Zoom in": "Acercar",
-  "Zoom out": "Alejar"
+  "Zoom out": "Alejar",
+  "A process started by a sandboxed session could not be stopped. Sub Rosa will try again at the next start.": "No se pudo detener un proceso iniciado por una sesión aislada. Sub Rosa lo intentará de nuevo en el próximo inicio."
 }

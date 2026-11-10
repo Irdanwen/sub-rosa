@@ -61,6 +61,8 @@ pub mod health;
 pub mod hermes_bridge;
 pub mod hermes_image_fit;
 #[cfg(desktop)]
+pub mod hermes_jail_notice;
+#[cfg(desktop)]
 pub mod hermes_working_dir;
 pub mod http_client;
 pub mod i18n;
@@ -435,6 +437,8 @@ pub fn run() {
             hermes_bridge::set_hermes_agent_cli_access,
             hermes_bridge::quarantine::hermes_quarantine_notice,
             hermes_bridge::quarantine::dismiss_hermes_quarantine_notice,
+            hermes_jail_notice::hermes_jail_survivor_notice,
+            hermes_jail_notice::dismiss_hermes_jail_survivor_notice,
             hermes_bridge::quarantine::restore_hermes_quarantine,
             hermes_bridge::session_owner::hermes_record_session_home,
             hermes_bridge::open_hermes_tui_debug,

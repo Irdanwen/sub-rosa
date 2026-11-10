@@ -286,6 +286,15 @@ pub(crate) fn reap_an_earlier_run(mark: &str) {
     let _ = mark;
 }
 
+/// Where a CLI run keeps the marks of its jail's failed sweeps (its records'
+/// folder), for the next run to sweep again before its runtime starts.
+pub(crate) fn keep_failed_marks_in(dir: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    super::jail_reaper::keep_failed_marks_in(dir);
+    #[cfg(not(target_os = "macos"))]
+    let _ = dir;
+}
+
 /// SIGKILL to the process group `pid` leads (a child spawned with
 /// `process_group(0)`). Nothing where there are no process groups.
 pub(crate) fn kill_group(pid: u32) {

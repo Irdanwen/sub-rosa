@@ -382,6 +382,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
 /// (`carpe_diem::orphan`). Both lead their own process group.
 fn reap_orphans(data_dir: &Path) {
     let dir = data_dir.join(headless::CODE_CLI_DIR);
+    headless::keep_failed_marks_in(&dir);
     for record in [BACKEND_RECORD, RUNTIME_RECORD] {
         if let Some(pid) = orphan::reap_group(&dir.join(record)) {
             eprintln!("Stopped process {pid}, left running by an earlier code run.");

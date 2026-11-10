@@ -1111,12 +1111,22 @@ fn the_belt_refuses_each_process_it_guards() {
 #[test]
 fn a_marked_process_older_than_its_mark_is_spared() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    // Born two seconds from now: its floor is one second from now.
-    let mark = format!("jail-{}-000000-{}", now + 2, super::super::random_token());
+    let seconds = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    // The floor is a whole second (the mark's birth, less one). From the
+    // start of a second, a mark born three seconds on leaves the older
+    // process nearly two seconds to start before its floor, however slow
+    // the machine; a mark born on the next second left it between none and
+    // one, and the test failed under load.
+    let then = seconds().as_secs();
+    while seconds().as_secs() == then {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let now = then + 1;
+    let mark = format!("jail-{}-000000-{}", now + 3, super::super::random_token());
     let spawn = |mark: &str| {
         // Not `/bin/sleep`: the system hides an Apple program's
         // environment, mark included.
@@ -1133,7 +1143,10 @@ fn a_marked_process_older_than_its_mark_is_spared() {
     };
     let mut older = spawn(&mark);
     let mut guard = LoopGuard::new(older.id(), &mark);
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // The newer one starts once the floor has passed.
+    while seconds() < std::time::Duration::from_millis((now + 2) * 1000 + 200) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let mut newer = spawn(&mark);
     guard.session(newer.id());
     // Until `/usr/bin/python3` (an Apple shim, its environment hidden)

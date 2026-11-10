@@ -4959,6 +4959,16 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   comme un échec (`Swept` est un `Result`) ; restreindre la règle de
   signal du profil (`children`, `pgrp`) casse le `pkill` d'un serveur de
   dev lancé par une commande précédente : refusé, mesuré ;
+- passe 6 : un balayage en échec garde sa marque et ce qu'il a laissé
+  (pid, date de départ) dans `jail-marks-to-sweep-again.json`, à côté des
+  enregistrements de propriété (l'app) ou dans le dossier d'enregistrements
+  de la CLI (`headless::keep_failed_marks_in`, appelé par `reap_orphans`) ;
+  avant tout lancement emprisonné (`new_mark`), les marques gardées sont
+  rebalayées ; la personne est avertie une fois par une bannière
+  (`hermes_jail_notice`, `JailSurvivorNotice`, phrase par `t()`) ; la
+  dernière passe incertaine vaut un échec ; l'e2e
+  `the_guards_hold_end_to_end` affiche la sortie d'erreur de la CLI quand
+  elle échoue ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

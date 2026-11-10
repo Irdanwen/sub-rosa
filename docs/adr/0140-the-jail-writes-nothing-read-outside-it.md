@@ -1216,9 +1216,10 @@ they forked during the kill outlived the sweep. Now:
   quiet pass proves nothing, and the next round looks again (a first
   version ended the sweep there too: its test, a loop whose first round is
   cut after one pass, caught it once among the module's tests). After a
-  round that ended quiet, one quiet pass is enough. Past two more rounds (2 s each), one last pass only looks: what
-  still runs is written to the log and returned as the sweep's failure
-  (`Swept`), never taken for success.
+  round that ended quiet, one quiet pass is enough. Past two more rounds
+  (2 s each), one last pass only looks: what still runs is written to the
+  log and returned as the sweep's failure (`Swept`). That return alone
+  changed nothing, its callers ignoring it, until the sixth pass below.
 - Narrowing the profile's signal rule was measured and refused. Under
   `target children`, and under `target pgrp`, a `pkill` of a development
   server that an earlier command started (in a session of its own, as
@@ -1245,6 +1246,52 @@ they forked during the kill outlived the sweep. Now:
   a normal stop nothing measurable: 0.34 s calm and 0.36 s during a
   build, against 0.34 and 0.37 s for the code before this work in the
   same run.
+
+**A failure kept, and swept again (sixth pass, 2026-11-10).** The fifth
+pass returned a failed sweep, but every caller dropped it, and the
+runtime's ownership record, which holds its mark, was removed once its
+leader was reaped: a later sweep has a later floor, and the belt refuses
+anything older, so a survivor was never aimed at again. Now:
+- A failed sweep keeps its mark and what it left running, by pid and start
+  time, in a file beside the ownership records
+  (`jail-marks-to-sweep-again.json`). Before any jailed spawn (a runtime,
+  a one-off reader, a sign-in: each makes a mark first), the kept marks are
+  swept again, each with its own floor; one swept clean is forgotten, one
+  that fails again is kept. A kept mark never stops a spawn, nor the app's
+  start; the cost is a sweep's time before that spawn, only while a mark
+  is kept.
+- The person is told once per run of the app, in one sentence, through
+  `t()`: "A process started by a sandboxed session could not be stopped.
+  Sub Rosa will try again at the next start." (a banner where the app
+  opens; the French says "session en bac à sable", the app's word for a
+  sandboxed session).
+- The last look proves the jail quiet, or the sweep fails: a look that met
+  a process gone before it could be read looks again, three times at most,
+  and one that still proves nothing is a failure (it used to pass).
+- Proved: a failed sweep (an orphan of the jail the barrier may not
+  signal) keeps its mark, and once the test's harness registers that
+  orphan, the next `new_mark` sweeps it and forgets the mark; the last
+  look's verdict is a pure function, tested; the test of what the rounds
+  leave also fails if the barrier refused a signal aimed at anything but
+  its orphan. A bounded hydra (heads that keep remaking a forking pair)
+  was not built: under the barrier, a hydra that reliably outlives three
+  rounds has to be one the barrier itself holds back, which is what the
+  orphan test does deterministically.
+- A pair that resumes each other in tight loops (each in a group of its
+  own) dies with the runtime: 5 stops out of 5 took 0.66 to 0.79 s on a
+  calm machine, and 1.8 to 6.5 s under the simulated slowdown, where some
+  rounds run to their deadline and the pair dies at the kill.
+- The whole-stop tests of the pairs, the asymmetric one as the symmetric
+  one, pass without the stop again and without the rounds too (their
+  mutants survived them in the fifth pass): the pairs die at the kill.
+  What proves those mechanisms are the tests on one pass, on a round's
+  verdict and on what runs after a kill.
+- The barrier keeps pids and sessions without their start times. A number
+  the setsid bench registered could be reused by another program only if
+  the pid space (about 99,000 numbers, given out in turn) wrapped during
+  the bench's few seconds, while it forks a few hundred processes; the
+  reaper would also have to aim at it, which only a mutant does. The
+  barrier, frozen and compared at every run, is left as it is.
 
 **What stays open.** A loop whose every member leaves its group at each
 fork is caught only by the per-process stop; for `setpgid` it was
