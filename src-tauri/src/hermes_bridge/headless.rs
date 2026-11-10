@@ -518,9 +518,10 @@ pub(crate) fn cli_jail_profile_for_tests(
 /// A runtime home made as the app makes it before a start (its folders,
 /// its `.env`), for the trust's sieve.
 #[cfg(all(test, unix))]
-pub(crate) fn prepare_home_for_tests(hermes_home: &Path) {
-    super::home_prep::prepare(hermes_home).unwrap();
-    super::home_prep::write_owned(&hermes_home.join("SOUL.md"), "You are Sub Rosa.\n").unwrap();
+pub(crate) fn prepare_home_for_tests(hermes_home: &Path) -> Result<(), AppError> {
+    super::home_prep::prepare(hermes_home)?;
+    super::home_prep::write_owned(&hermes_home.join("SOUL.md"), "You are Sub Rosa.\n")
+        .map_err(|error| AppError::new("hermes_bridge_soul_failed", error.to_string()))
 }
 
 /// The jail's temp folder as a jailed runtime gets it in `TMPDIR`, for the

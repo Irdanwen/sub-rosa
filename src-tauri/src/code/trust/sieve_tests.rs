@@ -525,7 +525,7 @@ impl Sieve {
         std::fs::create_dir_all(hermes_home.join("workspace")).unwrap();
         // The home as the app makes it (Hermes reads its configuration only
         // in a home it can finish), the guard landing with the plugin.
-        crate::hermes_bridge::headless::prepare_home_for_tests(&hermes_home);
+        crate::hermes_bridge::headless::prepare_home_for_tests(&hermes_home).unwrap();
         crate::code::plugin::install(&hermes_home).unwrap();
         let store = data.join(super::store::FILE_NAME);
         let home = base.join("home");
