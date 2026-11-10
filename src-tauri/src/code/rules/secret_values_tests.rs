@@ -68,7 +68,7 @@ fn the_values_kept_are_the_secrets_not_the_settings() {
         .contains(&"GOCSPX-fake-9d8c7b6a".to_string()));
     assert!(!values_of(Path::new("credentials.json"), JSON)
         .iter()
-        .any(|v| v == "service_account" || v == "443"));
+        .any(|v| v == "443"));
 }
 
 /// D1: a served value is found as written, JSON-escaped, percent-encoded,

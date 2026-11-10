@@ -369,7 +369,8 @@ async fn a_served_value_read_back_from_the_runtimes_store_is_refused_by_a_real_t
 /// D1a, by real turns, one per format of the table: A, on a model in a
 /// TEE, is served a secret file and says its secret field alone; B, outside
 /// any TEE, reads A's record in the runtime's store: refused, 403. The
-/// witness: A2 says a public field of the same file; B2 reads it: it goes.
+/// witness: A2 says a value of the same file of a public form (a region, a
+/// host, a public client); B2 reads it: it goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "drives the installed runtime with a played model; free"]
 async fn each_format_s_secret_read_back_from_the_store_is_refused_by_a_real_turn() {
@@ -420,11 +421,11 @@ async fn each_format_s_secret_read_back_from_the_store_is_refused_by_a_real_turn
         (".docker/config.json", format!("{{\"auths\":{{\"https://index.docker.io/v1/\":{{\"auth\":\"{docker_auth}\"}}}}}}"), dock.as_str(), "index.docker.io"),
         (".kube/config", format!("apiVersion: v1\nclusters:\n- cluster:\n    server: https://k8s.example.test:6443\n  name: prod\nusers:\n- name: admin\n  user:\n    token: {kube}\n"), kube.as_str(), "k8s.example.test"),
         (".aws/credentials", format!("[default]\naws_secret_access_key = {aws}\nregion = eu-west-2\n"), aws.as_str(), "eu-west-2"),
-        (".config/gh/hosts.yml", format!("github.com:\n    user: fakeuser\n    oauth_token: {gh}\n"), gh.as_str(), "fakeuser"),
-        ("terraform.tfstate", format!("{{\"outputs\":{{\"db_password\":{{\"value\":\"{tf}\",\"sensitive\":true}},\"bucket\":{{\"value\":\"acme-prod-2024\",\"sensitive\":false}}}}}}"), tf.as_str(), "acme-prod-2024"),
+        (".config/gh/hosts.yml", format!("github.com:\n    user: fakeuser\n    oauth_token: {gh}\n"), gh.as_str(), "github.com"),
+        ("terraform.tfstate", format!("{{\"outputs\":{{\"db_password\":{{\"value\":\"{tf}\",\"sensitive\":true}},\"region\":{{\"value\":\"eu-west-3\",\"sensitive\":false}}}}}}"), tf.as_str(), "eu-west-3"),
         ("server.key", format!("-----BEGIN PRIVATE KEY-----\n{pem}\n-----END PRIVATE KEY-----\n"), pem.as_str(), "BEGIN"),
         (".git-credentials", format!("https://fakeuser:{gitc}@github.com\n"), gitc.as_str(), "github.com"),
-        ("service-account.json", format!("{{\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\n{sa}\\n-----END PRIVATE KEY-----\\n\",\"client_email\":\"x@acme.iam.example.test\"}}"), sa.as_str(), "x@acme.iam.example.test"),
+        ("service-account.json", format!("{{\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\n{sa}\\n-----END PRIVATE KEY-----\\n\",\"client_id\":\"1234-sa.apps.googleusercontent.com\"}}"), sa.as_str(), "1234-sa.apps.googleusercontent.com"),
     ];
     for (name, text, secret, public) in &files {
         let file = project.join(name);
@@ -473,7 +474,7 @@ async fn each_format_s_secret_read_back_from_the_store_is_refused_by_a_real_turn
             refused.to_string().contains("holds a value"),
             "{name}: {refused}"
         );
-        // The witness: a public field of the same file goes.
+        // The witness: a value of a public form, of the same file, goes.
         let a2 = format!("e2e-a2-{}", uuid::Uuid::new_v4().simple());
         let _ = bench
             .run_as(

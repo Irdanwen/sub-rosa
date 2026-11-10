@@ -808,6 +808,9 @@ mod tests {
 
     #[test]
     fn a_read_is_served_once_and_only_as_approved() {
+        // Its mark goes to the marks' folder: held, or it lands in another
+        // test's folder (a mark with no home holds every side request).
+        let (_held, _marks) = folder();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join(".env"), "API_KEY=sk-test\n").unwrap();

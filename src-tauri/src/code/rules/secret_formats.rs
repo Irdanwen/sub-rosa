@@ -1,14 +1,17 @@
 //! The secret values of a secret file, read the way its format writes them
 //! (lot C3.5, sixth pass, ADR-0126 addendum of 2026-11-10, D1a and D1d).
 //! The format comes from the agent's table of names
-//! (`secret_names::format_of`); each one keeps its secret fields (a key
-//! read word by word: a password, a token, a secret, a private key, an
-//! `auth`, whatever public word is beside it) from eight characters,
-//! whatever their shape. Any other field is kept only when its value reads
-//! as a token, and a region, a host, an email, a public identifier or a
-//! path never does: a value kept refuses, outside a TEE, any request that
-//! carries it. A format not known, or a file that does not read as its
-//! format, keeps the tokens of high entropy only, and the log says so.
+//! (`secret_names::format_of`), and the rule fails closed: in a secret
+//! file, every field's value from eight characters is kept, and each piece
+//! of it cut on blanks (`Bearer <token>`), whatever the field's name. A
+//! name only adds (a field named as a secret keeps even a public form); no
+//! name ever leaves a value out. What leaves a value out is its form alone,
+//! compared on the whole value ([`public_form`]: a region, a boolean, a
+//! number, a section line, a public OAuth client, a host name), or a
+//! placeholder. An address is read in parts (its password, user, query and
+//! path segments), not kept whole. A format not known, or a file that does
+//! not read as its format, keeps the tokens of high entropy only, and the
+//! log says so.
 
 use std::path::Path;
 
@@ -28,35 +31,25 @@ pub const ENTROPY_MIN_CHARS: usize = 16;
 /// (`the_false_positives_are_measured_on_real_repositories`).
 pub const ENTROPY_MIN_BITS: f64 = 3.5;
 
-/// Values that are never a secret, whatever their length.
-const BANAL: &[&str] = &[
-    "true",
-    "false",
-    "yes",
-    "no",
-    "on",
-    "off",
-    "null",
-    "none",
+/// Exact values that stand for no secret (placeholders and the words of
+/// a setting), compared whole and without case. They are value forms, not
+/// names: no key's name ever leaves a value out.
+const PLACEHOLDERS: &[&str] = &[
+    "password",
+    "changeme",
+    "changeit",
     "undefined",
     "localhost",
-    "127.0.0.1",
-    "0.0.0.0",
     "development",
     "production",
     "staging",
-    "test",
-    "debug",
-    "info",
-    "warning",
-    "error",
-    "changeme",
-    "password",
     "example",
-    "secret",
     "default",
     "enabled",
     "disabled",
+    "required",
+    "optional",
+    "placeholder",
 ];
 
 /// What the extraction of one file found.
@@ -152,23 +145,35 @@ struct Kept {
 }
 
 impl Kept {
-    /// A value from a secret field: kept unless it says nothing secret.
+    /// A value in a secret position (a password, a token, a key): kept from
+    /// the threshold, whatever its shape, unless it is a placeholder; each
+    /// piece cut on blanks too, and a value over several lines line by line
+    /// and whole without its blanks.
     fn secret(&mut self, value: &str) {
+        self.keep(value, true);
+    }
+
+    /// A field's value in a secret file, whatever its field's name: kept
+    /// from the threshold unless its whole is one of the public value
+    /// forms ([`public_form`]). `named` (the field's name says a secret)
+    /// only adds: the forms do not apply.
+    fn value(&mut self, value: &str, named: bool) {
+        self.keep(value, named);
+    }
+
+    fn keep(&mut self, value: &str, named: bool) {
         let value = unquoted(value.trim());
-        if value.contains("://") {
+        if address(value) {
+            // An address is read in parts; whole, it is a public value form
+            // (measured: see the addendum).
             self.url(value);
             return;
         }
-        if worth_keeping(value, self.min) && !self.values.iter().any(|kept| kept == value) {
-            self.values.push(value.to_string());
-        }
-        // A value written over several lines (a private key in a variable):
-        // each line, and the whole without its blanks.
         if value.contains('\n') {
             for line in value.lines() {
                 let line = line.trim();
                 if !(line.starts_with("-----") && line.ends_with("-----")) {
-                    self.secret(line);
+                    self.keep(line, named);
                 }
             }
             let joined: String = value
@@ -177,73 +182,88 @@ impl Kept {
                 .collect::<String>()
                 .split_whitespace()
                 .collect();
-            self.secret(&joined);
+            self.keep(&joined, named);
+            return;
+        }
+        self.push(value, named);
+        // `Bearer <token>`, `Basic <base64>`: each piece too.
+        if value.contains(char::is_whitespace) {
+            for piece in value.split_whitespace() {
+                if address(piece) {
+                    self.url(piece);
+                } else {
+                    self.push(piece, named);
+                }
+            }
         }
     }
 
-    /// A field whose name says nothing: kept only when it reads as a token.
-    fn maybe(&mut self, value: &str) {
-        let value = unquoted(value.trim());
-        if value.contains("://") {
-            self.url(value);
-        } else if high_entropy(value) {
-            self.secret(value);
+    fn push(&mut self, value: &str, named: bool) {
+        let value = unquoted(value);
+        if worth_keeping(value, self.min, named) && !self.values.iter().any(|kept| kept == value) {
+            self.values.push(value.to_string());
         }
     }
 
-    /// An address: its password, and the values of its query that name a
-    /// token. The address itself names where a service lives.
+    /// An address: its password (decoded and as written), the user part,
+    /// each value of its query, and each segment of its path, each kept by
+    /// the rule of any value (from the threshold, unless a public form).
     fn url(&mut self, value: &str) {
         let Some((_, rest)) = value.split_once("://") else {
             return;
         };
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
-            if let Some((_, password)) = userinfo.split_once(':') {
+            if let Some((user, password)) = userinfo.split_once(':') {
                 let decoded = urlencoding::decode(password)
                     .map(|text| text.into_owned())
                     .unwrap_or_else(|_| password.to_string());
-                self.secret(&decoded);
+                self.push(&decoded, true);
                 if decoded != password {
-                    self.secret(password);
+                    self.push(password, true);
                 }
-            } else if high_entropy(userinfo) {
-                // `https://<token>@github.com`.
-                self.secret(userinfo);
+                self.push(user, false);
+            } else {
+                // `https://<token>@github.com`, a DSN's key.
+                self.push(userinfo, false);
             }
         }
         if let Some((_, query)) = rest.split_once('?') {
-            for pair in query.split('&') {
+            for pair in query.split(['&', '#']) {
                 if let Some((key, value)) = pair.split_once('=') {
-                    if sensitive_key(key) {
-                        self.secret(value);
-                    } else {
-                        self.maybe(value);
-                    }
+                    let value = urlencoding::decode(value)
+                        .map(|text| text.into_owned())
+                        .unwrap_or_else(|_| value.to_string());
+                    self.push(&value, sensitive_key(key));
                 }
             }
         }
         // A token in the path (`hooks.slack.com/services/T00/B00/XXXX`).
-        for segment in rest.split(['/', '?', '#', '&', '=']).skip(1) {
-            if high_entropy(segment) {
-                self.secret(segment);
-            }
+        let path = rest.split(['?', '#']).next().unwrap_or_default();
+        for segment in path.split('/').skip(1) {
+            let segment = urlencoding::decode(segment)
+                .map(|text| text.into_owned())
+                .unwrap_or_else(|_| segment.to_string());
+            self.push(&segment, false);
         }
     }
 
     /// A field named `key` holding `value`. An address gives its password
     /// whatever its field's name (`DATABASE_URL`).
     fn field(&mut self, key: &str, value: &str) {
-        if unquoted(value.trim()).contains("://") {
-            self.url(unquoted(value.trim()));
-        } else if sensitive_key(key) {
-            self.secret(value);
-        } else {
-            // A name public or silent: kept only when the value reads as a
-            // token (the test of entropy, where the public shapes apply).
-            self.maybe(value);
-        }
+        self.value(value, sensitive_key(key));
     }
+}
+
+/// An address, the exact form: a scheme (a letter, then letters, digits,
+/// `+`, `.` or `-`), `://`, and no blank.
+fn address(value: &str) -> bool {
+    value.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    }) && !value.contains(char::is_whitespace)
 }
 
 fn unquoted(value: &str) -> &str {
@@ -258,132 +278,35 @@ fn unquoted(value: &str) -> &str {
     value
 }
 
-/// The words of a key: cut on `_`, `-`, `.`, `/`, a blank, and where a
-/// lower case letter or a digit meets a capital (`_authToken`, `apiKey`),
-/// in lower case. Words are compared whole: `SUPPORT_TOKEN` holds no
-/// `port`, `GHOST_TOKEN` no `host`.
-fn key_words(key: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut previous: Option<char> = None;
-    for c in key.chars() {
-        if !c.is_ascii_alphanumeric() {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-            previous = None;
-            continue;
-        }
-        if c.is_ascii_uppercase()
-            && previous.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
-            && !word.is_empty()
-        {
-            words.push(std::mem::take(&mut word));
-        }
-        word.push(c.to_ascii_lowercase());
-        previous = Some(c);
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
-
-/// Words that name a secret, whole.
-const SECRET_WORDS: &[&str] = &[
+/// Pieces of a key's name that say a secret, looked for anywhere in it
+/// (`Authorization`, `PASSWORD1`, `SECRET2`, `clientSecret`). A name only
+/// ever adds: a field whose name says a secret keeps its value whatever
+/// its form. No name leaves a value out, so a piece found by chance
+/// (`monkey`) keeps a value, it never loses one.
+const SECRET_NAME_PIECES: &[&str] = &[
     "secret",
-    "secrets",
-    "token",
-    "tokens",
-    "password",
-    "passwords",
-    "passwd",
-    "pwd",
     "pass",
-    "passphrase",
-    "key",
-    "keys",
-    "apikey",
+    "pwd",
+    "token",
     "auth",
     "credential",
-    "credentials",
     "private",
-    "privatekey",
     "signature",
     "signing",
     "salt",
     "cookie",
     "session",
+    "key",
     "bearer",
     "jwt",
     "dsn",
 ];
 
-/// Endings of a word written without a cut (`clientsecret`, `authtoken`).
-const SECRET_ENDINGS: &[&str] = &[
-    "secret",
-    "token",
-    "password",
-    "passwd",
-    "apikey",
-    "privatekey",
-    "passphrase",
-    "credential",
-    "credentials",
-];
-
-/// The last word of a key that names a setting about a secret, not the
-/// secret (`SESSION_DRIVER=database`, `TOKEN_TYPE=Bearer`,
-/// `PRIVATE_KEY_PATH=/etc/...`): such a field goes through the test of
-/// entropy, as a field whose name says nothing.
-const SETTING_WORDS: &[&str] = &[
-    "type",
-    "mode",
-    "driver",
-    "provider",
-    "store",
-    "method",
-    "algorithm",
-    "alg",
-    "samesite",
-    "lifetime",
-    "timeout",
-    "ttl",
-    "expiry",
-    "expires",
-    "expiration",
-    "length",
-    "size",
-    "name",
-    "file",
-    "path",
-    "dir",
-    "enabled",
-    "version",
-    "header",
-    "prefix",
-    "format",
-    "duration",
-];
-
-/// A key whose value is a secret: one of its words names a secret
-/// ([`SECRET_WORDS`], or a word ending like one), whatever public word is
-/// beside it (`PASSPORT_SECRET`, `AUTH_URL_SECRET`), unless its last word
-/// names a setting about the secret ([`SETTING_WORDS`]).
+/// A key whose name says a secret ([`SECRET_NAME_PIECES`], without case).
 #[must_use]
 pub fn sensitive_key(key: &str) -> bool {
-    let words = key_words(key);
-    if words
-        .last()
-        .is_some_and(|last| SETTING_WORDS.contains(&last.as_str()))
-        && words.len() > 1
-    {
-        return false;
-    }
-    words.iter().any(|word| {
-        SECRET_WORDS.contains(&word.as_str())
-            || SECRET_ENDINGS.iter().any(|ending| word.ends_with(ending))
-    })
+    let key = key.to_ascii_lowercase();
+    SECRET_NAME_PIECES.iter().any(|piece| key.contains(piece))
 }
 
 /// Shannon's bits per character.
@@ -489,28 +412,94 @@ fn cloud_region(lower: &str) -> bool {
     }
 }
 
-/// Whether a value from a secret field is kept: from `min` characters, on
-/// one line, unless it is a placeholder (`changeme`, `true`) or a
-/// reference to another variable (`${DB_PASSWORD}`). No public shape is
-/// judged here: in a secret field, `p@ss.word`, `/abc...` or
-/// `db.internal.example` is the secret. Shapes are for the test of entropy
-/// ([`high_entropy`]) alone.
-fn worth_keeping(value: &str, min: usize) -> bool {
+/// Whether a value of a secret file is kept: from `min` characters, on one
+/// line, unless it is a placeholder or a reference to another variable
+/// (`${DB_PASSWORD}`), or, for a field whose name says no secret, unless
+/// its whole is a public value form ([`public_form`]).
+fn worth_keeping(value: &str, min: usize, named: bool) -> bool {
     if value.chars().count() < min || value.contains('\n') {
         return false;
     }
-    let lower = value.to_lowercase();
-    if BANAL.contains(&lower.as_str()) {
+    if PLACEHOLDERS.contains(&value.to_lowercase().as_str()) {
         return false;
     }
-    let name = value
+    let reference = value
         .strip_prefix("${")
-        .and_then(|rest| rest.strip_suffix('}'));
-    !name.is_some_and(|name| {
-        !name.is_empty()
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-    })
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+        });
+    if reference {
+        return false;
+    }
+    named || !public_form(value)
+}
+
+/// The value forms that are public, each compared on the whole value: a
+/// cloud region (`eu-west-1`, `us-gov-west-1`), a boolean, a number, a
+/// section line (`[default]`), a public OAuth client identifier
+/// (`*.apps.googleusercontent.com`). Added after the measure, one form at
+/// a time (ADR-0126 addendum of 2026-11-10): a host name in lower case
+/// (`api.github.com`, the machine of a `.netrc`, found in 3 of 21,714
+/// source files).
+fn public_form(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    host_name(value)
+        || aws_region(&lower)
+        || matches!(
+            lower.as_str(),
+            "true" | "false" | "yes" | "no" | "on" | "off"
+        )
+        || number(&lower)
+        || (value.starts_with('[')
+            && value.ends_with(']')
+            && !value[1..value.len() - 1].contains(['[', ']']))
+        || lower.ends_with(".apps.googleusercontent.com")
+}
+
+/// `^[a-z]{2}(-gov)?-[a-z]+-\d$`.
+fn aws_region(lower: &str) -> bool {
+    let parts: Vec<&str> = lower.split('-').collect();
+    let letters = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase());
+    let (area, middle, number) = match parts.as_slice() {
+        [area, word, number] => (*area, vec![*word], *number),
+        [area, "gov", word, number] => (*area, vec!["gov", *word], *number),
+        _ => return false,
+    };
+    area.len() == 2
+        && letters(area)
+        && middle.iter().all(|part| letters(part))
+        && number.len() == 1
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// `^[a-z0-9-]+(\.[a-z0-9-]+)+$` ending in letters: a host name as written
+/// (in lower case, two labels at least, a top level of letters).
+fn host_name(value: &str) -> bool {
+    let labels: Vec<&str> = value.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        && labels
+            .last()
+            .is_some_and(|top| top.len() >= 2 && top.chars().all(|c| c.is_ascii_lowercase()))
+}
+
+/// A number: digits, a sign, one decimal point.
+fn number(lower: &str) -> bool {
+    let digits = lower.strip_prefix(['-', '+']).unwrap_or(lower);
+    let mut parts = digits.splitn(2, '.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+    !whole.is_empty()
+        && whole.chars().all(|c| c.is_ascii_digit())
+        && fraction.is_none_or(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// `KEY=value` lines, `export`, quotes, and a quoted value over several
@@ -613,20 +602,21 @@ fn npmrc(text: &str, out: &mut Kept) {
     }
 }
 
-/// `.netrc`: the word after `password`; after `login` or `account`, when it
-/// reads as a token.
+/// `.netrc`: the word after `password`, a secret; the word after
+/// `machine`, `login` or `account`, a field's value.
 fn netrc(text: &str, out: &mut Kept) {
     let words: Vec<&str> = text.split_whitespace().collect();
     for pair in words.windows(2) {
         match pair[0] {
             "password" => out.secret(pair[1]),
-            "login" | "account" => out.maybe(pair[1]),
+            "machine" | "login" | "account" => out.value(pair[1], false),
             _ => {}
         }
     }
 }
 
-/// `.pgpass`: the fifth field (`\:` and `\\` escaped).
+/// `.pgpass`: the fifth field, a secret, and the four before it, values
+/// (`\:` and `\\` escaped).
 fn pgpass(text: &str, out: &mut Kept) {
     for line in text.lines() {
         if line.trim_start().starts_with('#') {
@@ -651,6 +641,9 @@ fn pgpass(text: &str, out: &mut Kept) {
         }
         if let Some(password) = fields.get(4) {
             out.secret(password);
+            for field in &fields[..4] {
+                out.value(field, false);
+            }
         }
     }
 }
@@ -695,7 +688,7 @@ fn string_field(key: Option<&str>, text: &str, out: &mut Kept) {
             }
         }
         Some(key) => out.field(key, text),
-        None => out.maybe(text),
+        None => out.value(text, false),
     }
 }
 
