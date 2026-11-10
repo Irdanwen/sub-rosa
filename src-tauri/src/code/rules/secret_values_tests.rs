@@ -100,6 +100,26 @@ fn a_served_value_is_found_however_it_is_written() {
     for text in &found {
         assert_eq!(carried_in(&body(text)), Ok(true), "{text}");
     }
+    // Written by a client that escapes characters as `\u…`: found only in
+    // the strings the JSON decodes to.
+    let escaped: String = value
+        .chars()
+        .enumerate()
+        .map(|(at, c)| {
+            if at % 3 == 0 {
+                format!("\\u{:04x}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    let body_escaped = format!(r#"{{"messages":[{{"role":"tool","content":"x {escaped} y"}}]}}"#);
+    assert!(!body_escaped.contains(value));
+    assert_eq!(
+        carried_in(body_escaped.as_bytes()),
+        Ok(true),
+        "{body_escaped}"
+    );
     // Written raw into the body (not a JSON string at all).
     let mut raw = b"not json: ".to_vec();
     raw.extend_from_slice(value.as_bytes());

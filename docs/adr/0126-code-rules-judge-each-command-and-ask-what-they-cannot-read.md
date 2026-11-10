@@ -1786,5 +1786,14 @@ say the same.
 is built, its masking of output reuses these prints (`secret_values`), not a
 second masker.
 
-**Mutations and figures** are in the pass's report and in
-`_pilot/secrets/`.
+**Mutations** on a copy of the final commit: 20 guards (the served read
+keeping its values, base64 at every alignment, the decoded JSON view,
+unreadable prints and a missing key failing closed, the proxy holding a
+value and an unknown store, the threshold, plain words left out, a call that
+ran keeping its files' values, the store read asked, the ignore files
+checked and a new `.rgignore` seen, a deleted conversation forgotten, a
+mark's home, "Forget them", the kernel note, the content mark, a credential
+folder never renamed, the memory allowlist). 19 were caught on the first
+run. The decoded view's was not: every case of the test was also found in
+the body as sent. A body whose value a client wrote as `\u…` escapes is now
+tried, which only the decoded view finds, and the mutant is caught.
