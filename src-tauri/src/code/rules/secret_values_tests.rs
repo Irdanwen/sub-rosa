@@ -49,7 +49,7 @@ fn the_values_kept_are_the_secrets_not_the_settings() {
     for value in ["sk-live-4f9c2e7a1b3d5f60", "Pa55-w0rd-q", "zq8-Hb2!kL0p"] {
         assert!(kept.contains(&value.to_string()), "{value}: {kept:?}");
     }
-    for value in ["true", "8080", "abc12"] {
+    for value in ["true", "8080", "localhost", "development", "abc12"] {
         assert!(!kept.contains(&value.to_string()), "{value}: {kept:?}");
     }
     let pem = values_of(Path::new("server.key"), PEM);
@@ -121,9 +121,7 @@ fn a_served_value_is_found_however_it_is_written() {
     for text in [
         "the key is sk-live-4f9c2e7a1b3d5f6X",
         "sk-live-4f9c2e7a",
-        // (The settings of a served file, `development`, `localhost`, are
-        // kept by the exact rule: a request naming them is refused.)
-        "a request about the weather in Lyon",
+        "development on localhost:8080 with DEBUG=true",
         "",
     ] {
         assert_eq!(carried_in(&body(text)), Ok(false), "{text}");
@@ -197,8 +195,8 @@ fn the_cost_on_a_large_request_is_measured() {
 }
 
 /// D1, the threshold: the values a realistic secret file keeps at
-/// [`MIN_VALUE_CHARS`] are found in fewer of this repository's own source
-/// files than at four characters (measured, printed).
+/// [`MIN_VALUE_CHARS`] are found in none of this repository's own source
+/// files; at four characters, they would be.
 #[test]
 fn the_threshold_is_measured_on_this_repository() {
     let mut sources = Vec::new();
@@ -234,14 +232,7 @@ fn the_threshold_is_measured_on_this_repository() {
         "secret values threshold: {} source files; files holding a kept value: {at_threshold} at {MIN_VALUE_CHARS} characters, {at_four} at 4",
         sources.len()
     );
-    // The exact rule keeps every setting of a secret file outside a closed
-    // list of forms (ADR-0126 addendum): measured here, 25 source files of
-    // this repository at eight characters (`localhost`, `development`,
-    // an address). Eight still keeps fewer than four.
-    assert!(
-        at_threshold < at_four,
-        "{at_threshold} at eight, {at_four} at four"
-    );
+    assert_eq!(at_threshold, 0);
 }
 
 /// D1b: what common tools write a value as, found once the body is read

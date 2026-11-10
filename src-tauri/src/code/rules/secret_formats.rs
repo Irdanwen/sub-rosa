@@ -1,15 +1,21 @@
 //! The secret values of a secret file, read the way its format writes them
 //! (lot C3.5, sixth pass, ADR-0126 addendum of 2026-11-10, D1a and D1d).
 //! The format comes from the agent's table of names
-//! (`secret_names::format_of`), and the rule fails closed (ADR-0126
-//! addendum of 2026-11-10, the exact rule): every element of a secret
-//! file is kept (a value whole; an address whole, its authority, each
-//! `k=v` value whole and each piece; each piece cut on blanks; each as
-//! written and decoded from percent escapes) from eight characters, four in
-//! a field named as a secret. Only a closed list of forms, compared on the
-//! whole element, leaves one out ([`excluded_form`]), and never in a field
-//! named as a secret. A format not known, or a file that does not read as
-//! its format, keeps the tokens of high entropy only, and the log says so.
+//! (`secret_names::format_of`), and the rule fails closed, pieces judged
+//! by their form, never by a field's name (ADR-0126 addendum of
+//! 2026-11-10, the rule decided after the measure):
+//! - a field named as a secret keeps its value whole from four characters
+//!   unless trivial (a boolean, a number, a scheme alone), and its pieces
+//!   cut on blanks from eight;
+//! - a field not named keeps its value whole from eight characters unless
+//!   of a public form (the closed list, words in lower case, a host name);
+//! - an address, whatever its field, is kept whole, with its password from
+//!   four, each `k=v` value whole by the two rules above, and any other
+//!   piece only when it reads as a token;
+//! - every element as written and decoded from percent escapes.
+//!
+//! A format not known, or a file that does not read as its format, keeps
+//! the tokens of high entropy only, and the log says so.
 
 use std::path::Path;
 
@@ -34,8 +40,7 @@ pub const ENTROPY_MIN_BITS: f64 = 3.5;
 pub const NAMED_MIN_CHARS: usize = 4;
 
 /// A scheme alone (`https`, `postgres`): the one piece of an address that
-/// names no place and holds nothing. Part of the closed list of
-/// [`excluded_form`].
+/// names no place and holds nothing: a trivial form ([`trivial_form`]).
 const SCHEMES: &[&str] = &[
     "http",
     "https",
@@ -173,12 +178,13 @@ impl Kept {
         self.keep(value, named);
     }
 
-    /// The set kept for one value (ADR-0126 addendum, the exact rule): the
-    /// value whole; for an address, the address whole, its authority, the
-    /// value of each `k=v` of its query or fragment whole, and each piece
-    /// cut on `/ ? # & = : @ ;`; a value cut on blanks, each piece; every
-    /// element as written and decoded from percent escapes. Each element is
-    /// then kept by [`worth_keeping`] alone.
+    /// One value of a field (ADR-0126 addendum, the rule decided after the
+    /// measure). An address, whatever its field: [`Kept::address`]. A field
+    /// named as a secret: the value whole from four characters unless
+    /// trivial ([`trivial_form`]), its pieces cut on blanks from eight. A
+    /// field not named: the value whole and its pieces from eight, unless
+    /// of a public form ([`public_form`]). Every element as written and
+    /// decoded from percent escapes.
     fn keep(&mut self, value: &str, named: bool) {
         let value = unquoted(value.trim());
         if value.contains('\n') {
@@ -197,56 +203,84 @@ impl Kept {
             self.keep(&joined, named);
             return;
         }
-        self.element(value, named);
-        self.address_parts(value, named);
+        if address(value) {
+            self.address(value);
+            return;
+        }
+        let min = self.min;
+        if named {
+            self.add(value, |v| named_value(v, min));
+        } else {
+            self.add(value, |v| unnamed_value(v, min));
+        }
         if value.contains(char::is_whitespace) {
             for piece in value.split_whitespace() {
-                self.element(piece, named);
-                self.address_parts(piece, named);
+                if address(piece) {
+                    self.address(piece);
+                } else if named {
+                    self.add(piece, |v| v.chars().count() >= min && !trivial_form(v));
+                } else {
+                    self.add(piece, |v| unnamed_value(v, min));
+                }
             }
         }
     }
 
-    /// One element, as written and decoded from percent escapes.
-    fn element(&mut self, value: &str, named: bool) {
-        self.push(value, named);
-        let decoded = percent_decoded(value);
-        if decoded != value {
-            self.push(&decoded, named);
-        }
-    }
-
-    fn push(&mut self, value: &str, named: bool) {
-        let value = unquoted(value);
-        if worth_keeping(value, self.min, named) && !self.values.iter().any(|kept| kept == value) {
-            self.values.push(value.to_string());
-        }
-    }
-
-    /// An address's parts (the address whole is kept by the caller): its
-    /// authority, its password (a secret's position), the value of each
-    /// `k=v` of its query and fragment whole (a field named as a secret by
-    /// its key, or by the address's own field), and each piece.
-    fn address_parts(&mut self, value: &str, named: bool) {
-        let Some((_, rest)) = value.split_once("://").filter(|_| address(value)) else {
+    /// An address, whatever its field's name: the address whole; the
+    /// password of `user:pass@` from four characters; the value of each
+    /// `k=v` (query, fragment, `;` parameters) whole, as a field named `k`;
+    /// any other piece (a segment of the path, a piece without `=`) only
+    /// when it reads as a token ([`token_like`]). The host is not a piece.
+    fn address(&mut self, value: &str) {
+        self.add(value, |v| !v.is_empty());
+        let Some((_, rest)) = value.split_once("://") else {
             return;
         };
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        self.element(authority, named);
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(end);
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
-            self.element(userinfo, named);
             if let Some((_, password)) = userinfo.split_once(':') {
-                self.element(password, true);
+                self.add(password, |v| v.chars().count() >= NAMED_MIN_CHARS);
             }
         }
-        let after_path = rest.find(['?', '#']).map_or("", |at| &rest[at + 1..]);
-        for pair in after_path.split(['?', '#', '&', ';']) {
-            if let Some((key, field)) = pair.split_once('=') {
-                self.element(field, named || sensitive_key(&percent_decoded(key)));
+        let min = self.min;
+        // The path (segments, and their `;` parameters), the query and the
+        // fragment (`&` and `;` pairs), cut apart first so that a `k=v`
+        // value stays whole whatever it holds (`code=ab/cd:ef@gh`).
+        let (before_fragment, fragment) = tail.split_once('#').unwrap_or((tail, ""));
+        let (path, query) = before_fragment
+            .split_once('?')
+            .unwrap_or((before_fragment, ""));
+        let pieces = path
+            .split(['/', ';'])
+            .chain(query.split(['&', ';']))
+            .chain(fragment.split(['&', ';']));
+        for piece in pieces {
+            match piece.split_once('=') {
+                Some((key, field)) => {
+                    if sensitive_key(&percent_decoded(key)) {
+                        self.add(field, |v| named_value(v, min));
+                    } else {
+                        self.add(field, |v| unnamed_value(v, min));
+                    }
+                }
+                None => self.add(piece, |v| token_like(v, min)),
             }
         }
-        for piece in rest.split(['/', '?', '#', '&', '=', ':', '@', ';']) {
-            self.element(piece, named);
+    }
+
+    /// An element as written and decoded from percent escapes, each kept
+    /// when `keep` says so.
+    fn add(&mut self, value: &str, keep: impl Fn(&str) -> bool) {
+        let value = unquoted(value);
+        let decoded = percent_decoded(value);
+        for element in [value, decoded.as_str()] {
+            if !element.contains('\n')
+                && keep(element)
+                && !self.values.iter().any(|kept| kept == element)
+            {
+                self.values.push(element.to_string());
+            }
         }
     }
 
@@ -286,35 +320,95 @@ fn unquoted(value: &str) -> &str {
     value
 }
 
-/// Pieces of a key's name that say a secret, looked for anywhere in it
-/// (`Authorization`, `PASSWORD1`, `SECRET2`, `clientSecret`). A name only
-/// ever adds: a field whose name says a secret keeps its value whatever
-/// its form. No name leaves a value out, so a piece found by chance
-/// (`monkey`) keeps a value, it never loses one.
-const SECRET_NAME_PIECES: &[&str] = &[
+/// Words that name a secret, compared whole (after the trailing digits of
+/// a word are removed: `PASSWORD1`, `SECRET2`).
+const SECRET_WORDS: &[&str] = &[
     "secret",
-    "pass",
-    "pwd",
+    "secrets",
     "token",
+    "tokens",
+    "password",
+    "passwords",
+    "passwd",
+    "pwd",
+    "pass",
+    "passphrase",
+    "key",
+    "keys",
+    "apikey",
     "auth",
     "credential",
+    "credentials",
     "private",
+    "privatekey",
     "signature",
     "signing",
     "salt",
     "cookie",
     "session",
-    "key",
     "bearer",
     "jwt",
     "dsn",
 ];
 
-/// A key whose name says a secret ([`SECRET_NAME_PIECES`], without case).
+/// Roots that name a secret inside a word (`Authorization`, `clientsecret`,
+/// `authtoken`, `apikey`).
+const SECRET_ROOTS: &[&str] = &[
+    "passw",
+    "pwd",
+    "secret",
+    "token",
+    "auth",
+    "credential",
+    "apikey",
+    "privatekey",
+];
+
+/// The words of a key: cut on what is not a letter or a digit and where a
+/// lower case letter or a digit meets a capital, in lower case, trailing
+/// digits removed.
+fn key_words(key: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut previous: Option<char> = None;
+    for c in key.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            previous = None;
+            continue;
+        }
+        if c.is_ascii_uppercase()
+            && previous.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+            && !word.is_empty()
+        {
+            words.push(std::mem::take(&mut word));
+        }
+        word.push(c.to_ascii_lowercase());
+        previous = Some(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+        .into_iter()
+        .map(|word| {
+            word.trim_end_matches(|c: char| c.is_ascii_digit())
+                .to_string()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// A key named as a secret: one of its words is a secret's word, or holds
+/// a secret's root. A name only lowers the threshold; it never leaves a
+/// value out.
 #[must_use]
 pub fn sensitive_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    SECRET_NAME_PIECES.iter().any(|piece| key.contains(piece))
+    key_words(key).iter().any(|word| {
+        SECRET_WORDS.contains(&word.as_str()) || SECRET_ROOTS.iter().any(|root| word.contains(root))
+    })
 }
 
 /// Shannon's bits per character.
@@ -420,37 +514,73 @@ fn cloud_region(lower: &str) -> bool {
     }
 }
 
-/// Whether an element of a secret file is kept: from `min` characters
-/// ([`NAMED_MIN_CHARS`] in a field named as a secret), on one line, and,
-/// outside a field named as a secret, unless its whole is one of the
-/// closed list of [`excluded_form`]. A field named as a secret never
-/// leaves anything out: only the length counts there.
-fn worth_keeping(value: &str, min: usize, named: bool) -> bool {
-    let least = if named { min.min(NAMED_MIN_CHARS) } else { min };
-    if value.chars().count() < least || value.contains('\n') {
-        return false;
-    }
-    named || !excluded_form(value)
+/// A value of a field named as a secret: kept from four characters
+/// (`min` when lower), unless it is a trivial form.
+fn named_value(value: &str, min: usize) -> bool {
+    value.chars().count() >= min.min(NAMED_MIN_CHARS) && !trivial_form(value)
 }
 
-/// The closed list of the forms that leave an element out, each compared
-/// on the whole element, and nothing else (ADR-0126 addendum of
-/// 2026-11-10, the exact rule): a cloud region
-/// (`^[a-z]{2}(-gov)?-[a-z]+-\d$`), `true` `false` `yes` `no` `on` `off`
-/// `null` (any case), a decimal number, a section line (`[name]`), a public
-/// OAuth client (`*.apps.googleusercontent.com`), a scheme alone
-/// ([`SCHEMES`]). A host name kept is an accepted false positive.
-fn excluded_form(value: &str) -> bool {
+/// A value of a field not named as a secret: kept from `min` characters,
+/// unless it is of a public form.
+fn unnamed_value(value: &str, min: usize) -> bool {
+    value.chars().count() >= min && !public_form(value)
+}
+
+/// A piece of an address that is not a `k=v`: kept when it reads as a
+/// token, sixteen characters or more, or `min` or more mixing letters and
+/// digits (`T0123ABCD`, the parts of a webhook's path).
+fn token_like(piece: &str, min: usize) -> bool {
+    let chars = piece.chars().count();
+    let letters = piece.chars().any(|c| c.is_ascii_alphabetic());
+    let digits = piece.chars().any(|c| c.is_ascii_digit());
+    chars >= ENTROPY_MIN_CHARS || (chars >= min && letters && digits)
+}
+
+/// The trivial forms, which leave out even a value named as a secret: a
+/// boolean or `null`, a decimal number, a scheme alone. So a PIN or a short
+/// numeric password is not kept (D1c).
+fn trivial_form(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
-    aws_region(value)
-        || matches!(
-            lower.as_str(),
-            "true" | "false" | "yes" | "no" | "on" | "off" | "null"
-        )
-        || number(value)
+    matches!(
+        lower.as_str(),
+        "true" | "false" | "yes" | "no" | "on" | "off" | "null"
+    ) || number(value)
+        || SCHEMES.contains(&lower.as_str())
+}
+
+/// The public forms, compared on the whole value, for a field not named as
+/// a secret only: the trivial forms; a cloud region
+/// (`^[a-z]{2}(-gov)?-[a-z]+-\d$`); a section line (`[name]`); a public
+/// OAuth client (`*.apps.googleusercontent.com`); words in lower case
+/// (letters, `-` and `_`, 24 characters at most: `production`,
+/// `localhost`); a host name alone (letters, digits, `-` and `.`, a dot at
+/// least, no `@` or `:`).
+fn public_form(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    trivial_form(value)
+        || aws_region(value)
         || section(value)
         || lower.ends_with(".apps.googleusercontent.com")
-        || SCHEMES.contains(&lower.as_str())
+        || lower_words(value)
+        || host_name(value)
+}
+
+/// One or more words of lower case letters, joined by `-` or `_`, 24
+/// characters at most.
+fn lower_words(value: &str) -> bool {
+    value.chars().count() <= 24
+        && value.chars().any(|c| c.is_ascii_lowercase())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
+}
+
+/// A host name alone: letters, digits, `-` and `.`, a dot at least.
+fn host_name(value: &str) -> bool {
+    value.contains('.')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
 }
 
 /// `^[a-z]{2}(-gov)?-[a-z]+-\d$`.
