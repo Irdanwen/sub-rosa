@@ -456,6 +456,20 @@ mod tests {
             r#"{{"model":"claude-opus-5-5","messages":[{{"role":"user","content":"x {MARK}"}}]}}"#
         );
         assert!(block(refusal(carried.as_bytes(), named(None), facts(Tee::Router))).is_some());
+        // The content mark alone holds a request, whatever the marks say
+        // (none here, and this process's memory left out): a compaction's
+        // input of an unmarked session id, and the session is marked.
+        let fresh = format!("fresh-{}", uuid::Uuid::new_v4().simple());
+        let alone = block(refusal_from(
+            Ok(File::default()),
+            &HashMap::new(),
+            carried.as_bytes(),
+            named(Some(&fresh)),
+            facts(Tee::Router),
+        ));
+        assert!(alone.is_some());
+        assert!(marked(&[fresh.as_str()]));
+        MEMORY.lock().unwrap().remove(&fresh);
         assert_eq!(
             block(refusal(
                 carried.as_bytes(),
