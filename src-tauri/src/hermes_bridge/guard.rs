@@ -240,7 +240,12 @@ mod tests {
         assert_eq!(names(PLUGIN_NAME), vec!["__init__.py", "plugin.yaml"]);
         assert_eq!(
             names(crate::code::plugin::PLUGIN_NAME),
-            vec!["__init__.py", "guards.py", "plugin.yaml", "untrusted_path.sh"]
+            vec![
+                "__init__.py",
+                "guards.py",
+                "plugin.yaml",
+                "untrusted_path.sh"
+            ]
         );
         let source = std::fs::read_to_string(
             home.path()
