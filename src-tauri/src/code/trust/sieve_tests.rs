@@ -544,14 +544,14 @@ impl Sieve {
             home,
             path: String::new(),
         };
-        let out = sieve
-            .command(&format!(
-                ". '{}'; printf %s \"$PATH\"",
-                super::runtime::path_guard(&sieve.hermes_home).display()
-            ))
-            .stdout(std::process::Stdio::piped())
-            .output()
-            .unwrap();
+        let mut probe = sieve.command(&format!(
+            ". '{}'; printf %s \"$PATH\"",
+            super::runtime::path_guard(&sieve.hermes_home).display()
+        ));
+        probe.stdout(std::process::Stdio::piped());
+        let child = probe.spawn().unwrap();
+        // A guard that never ends fails the sieve rather than hanging it.
+        let out = output_bounded(child).expect("the guard did not end");
         sieve.path = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(sieve.path.starts_with('/'), "{}", sieve.path);
         Some(sieve)
@@ -685,6 +685,22 @@ fn jail_tmp() -> PathBuf {
 #[cfg(not(target_os = "macos"))]
 fn jail_tmp() -> PathBuf {
     std::env::temp_dir()
+}
+
+/// The test's own child's output, or nothing when it has not ended within
+/// a minute (then it is stopped).
+fn output_bounded(mut child: std::process::Child) -> Option<std::process::Output> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            // The test's own child only.
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().ok()
 }
 
 /// Waits for the test's own child, at most a minute.
