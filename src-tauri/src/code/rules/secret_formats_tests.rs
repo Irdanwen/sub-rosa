@@ -75,7 +75,10 @@ fn each_format_keeps_its_secret_fields_and_nothing_public() {
                 "eyJhbGciOiJSUzI1NiJ9.FAKE0123.FAKE4567",
                 "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpGQUtFCg==",
             ],
-            &["prod", "x", "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNGQUtFCg=="],
+            // The authority's certificate is public, but its name says no
+            // secret: it goes through the test of entropy, which keeps it
+            // (a token's shape), as any field whose name is not secret.
+            &["prod", "x"],
         ),
         (
             "home/.config/gh/hosts.yml",
@@ -176,17 +179,115 @@ fn yaml_read_by_lines_keeps_what_a_parser_would() {
     assert!(!extract(Path::new("secrets.yaml"), "just words, no field\n").recognized);
 }
 
-/// D1c: what is not kept by design, said in the addendum.
+/// D1c: what is not kept by design, said in the addendum. In a secret
+/// field, a password made of dictionary words is kept from eight
+/// characters; shorter, a PIN, a placeholder, a reference to another
+/// variable, or a word under a name that says nothing, is not.
 #[test]
 fn short_and_dictionary_passwords_are_not_kept() {
     for text in [
-        "DB_PASSWORD=correcthorsebattery\n",
-        "ADMIN_PASSWORD=sunshine-dragon\n",
         "PASS=Hk7!x2\n",
         "PIN=48213\n",
         "ACCOUNT=12345678901\n",
+        "ADMIN=correcthorsebattery\n",
+        "DB_PASSWORD=changeme\n",
+        "DB_PASSWORD=${OTHER_PASSWORD}\n",
     ] {
         assert!(kept(".env", text).is_empty(), "{text}");
+    }
+    for (text, value) in [
+        ("DB_PASSWORD=correcthorsebattery\n", "correcthorsebattery"),
+        ("ADMIN_PASSWORD=sunshine-dragon\n", "sunshine-dragon"),
+        ("DB_PASSWORD=$ecretPa55\n", "$ecretPa55"),
+    ] {
+        assert_eq!(kept(".env", text), vec![value.to_string()], "{text}");
+    }
+}
+
+/// A key is read word by word: a word that names a secret wins over a
+/// public one beside it (`SUPPORT_TOKEN` holds no `port`), a last word
+/// that names a setting about the secret does not (`SESSION_DRIVER`), and
+/// a public name still goes through the test of entropy.
+#[test]
+fn a_secret_word_wins_over_a_public_one() {
+    for key in [
+        "SUPPORT_TOKEN",
+        "PASSPORT_SECRET",
+        "GHOST_TOKEN",
+        "AUTH_URL_SECRET",
+        "_authToken",
+        "apiKey",
+        "clientSecret",
+        "client_secret",
+        "AWS_SECRET_ACCESS_KEY",
+        "aws_access_key_id",
+        "client-key-data",
+        "SESSION_COOKIE",
+        "x-api-key",
+    ] {
+        assert!(sensitive_key(key), "{key}");
+    }
+    for key in [
+        "PORT",
+        "SUPPORT_EMAIL",
+        "HOST",
+        "DATABASE_URL",
+        "SESSION_DRIVER",
+        "TOKEN_TYPE",
+        "PRIVATE_KEY_PATH",
+        "REGION",
+        "KEYBOARD_LAYOUT",
+        "MONKEY_COUNT",
+    ] {
+        assert!(!sensitive_key(key), "{key}");
+    }
+    let text = "SUPPORT_TOKEN=Support-tok-77\nPASSPORT_SECRET=Passport-sec-88\nGHOST_TOKEN=ghost-admin-99\nAUTH_URL_SECRET=auth-url-sec-11\nDATABASE_URL=postgres://app:Pa55-w0rd-q@db.internal:5432/app\nSESSION_DRIVER=database\n";
+    let mut found = kept(".env", text);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "Pa55-w0rd-q",
+            "Passport-sec-88",
+            "Support-tok-77",
+            "auth-url-sec-11",
+            "ghost-admin-99"
+        ]
+    );
+    assert_eq!(
+        kept(
+            ".env",
+            "SUPPORT_EMAIL=Zx8Qp2Lm9Vt4Rk7Wn3Hy\nPORT=8080\nHOST=db.example.test\n"
+        ),
+        vec!["Zx8Qp2Lm9Vt4Rk7Wn3Hy".to_string()],
+        "a public name goes through the test of entropy"
+    );
+}
+
+/// In a secret field, no public shape is judged: a password that reads as
+/// an email, a path, a host or a region is the secret (the shapes are for
+/// the test of entropy alone).
+#[test]
+fn a_secret_field_keeps_its_value_whatever_its_shape() {
+    for value in [
+        "p@ss.word",
+        "/abc/def/ghi",
+        "db.internal.example",
+        "eu-west-1",
+        "user@example.com",
+        "arn:aws:iam::1",
+        "12345678",
+    ] {
+        let dotenv = format!("DB_PASSWORD={value}\n");
+        assert_eq!(kept(".env", &dotenv), vec![value.to_string()], "{dotenv}");
+        let json = format!("{{\"password\": \"{value}\"}}");
+        assert_eq!(
+            kept("credentials.json", &json),
+            vec![value.to_string()],
+            "{json}"
+        );
+        let netrc = format!("machine h login u password {value}\n");
+        assert_eq!(kept(".netrc", &netrc), vec![value.to_string()], "{netrc}");
     }
 }
 

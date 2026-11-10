@@ -1840,14 +1840,25 @@ read as its format, keeps its tokens of high entropy only (from 16
 characters, 3.5 bits per character, a digit or both cases), and the log
 says the format was not recognized.
 
-**D1d, only secret fields.** A field is kept when its name says a secret (a
-password, a token, a secret, a private key, an `auth`, a key), or, in a
-dotenv or INI file, when its value reads as a token. Never kept: a field
-whose name says it is public (an identifier, a region, a host, an endpoint,
-a bucket, a user name, an email, a port, an address, a certificate,
-`publishable`), a cloud region's name, a host name, an email address, a
-public client identifier (`*.apps.googleusercontent.com`), an ARN without a
-path, a path, a line of structure. Measured
+**D1d, only secret fields.** A key is read word by word (cut on `_`, `-`,
+`.` and where a small letter meets a capital), and words are compared
+whole. A field is secret when one of its words names a secret (`token`,
+`secret`, `password`, `passwd`, `pwd`, `pass`, `key`, `auth`, `credential`,
+`private`, `signature`, `salt`, `cookie`, `session`, and their like), and
+that word wins over any public one beside it: `SUPPORT_TOKEN` holds no
+`port`, `GHOST_TOKEN` no `host`, `PASSPORT_SECRET` and `AUTH_URL_SECRET`
+are secret (the first build matched public words inside others, which the
+automatic security review caught). Only a last word that names a setting
+about the secret (`SESSION_DRIVER`, `TOKEN_TYPE`, `PRIVATE_KEY_PATH`)
+makes the field not secret. A secret field's value is kept from eight
+characters whatever its shape: `p@ss.word`, `/abc...`, a host or a region
+in a password field is the password. Only a placeholder (`changeme`,
+`true`) or a reference (`${OTHER}`) is left out. Every other field, public
+by its name or silent, goes through the test of entropy, and only there do
+the public shapes apply: a cloud region's name, a host name, an email
+address, a public client identifier (`*.apps.googleusercontent.com`), an
+ARN without a path, a path. An address keeps its password whatever its
+field (`DATABASE_URL`). Measured
 (`the_false_positives_are_measured_on_real_repositories`): the values kept
 from twelve fake secret files of every format, made by the test with the
 public settings real projects keep beside their secrets, are found in none
@@ -1877,10 +1888,12 @@ Still out of reach by construction: a value reversed, compressed, split
 across two messages, or told in other words.
 
 **D1c, said plainly: a password shorter than eight characters, a PIN, a
-number under twelve digits, or a password made of lowercase dictionary
-words under twenty characters (`correcthorsebattery`) is not kept, so a copy
-of it can still reach a model outside a TEE.** Keeping them would refuse
-ordinary words everywhere; the threshold stays where the measure put it.
+placeholder, and a password made of dictionary words under a field whose
+name says no secret (`ADMIN=correcthorsebattery`) are not kept, so a copy
+of them can still reach a model outside a TEE.** In a secret field, a
+dictionary password is kept from eight characters. Keeping shorter values
+would refuse ordinary words everywhere; the threshold stays where the
+measure put it.
 
 **The key.** The prints' key is a file beside them (`code-secret-values-key`,
 `0600`, made once, never over a file) that the jail's kernel neither reads,
@@ -1911,7 +1924,10 @@ and that is the case the prints are for.
 
 **Limits that remain.** A value reversed, compressed, encrypted, split
 across two messages or told in other words is not found; nor is a short
-or dictionary password (D1c). A file of an unknown format gives only its
+password, a PIN, or a dictionary password under a silent name (D1c). A
+public value with a token's shape under a public name (an authority's
+certificate in base64) is kept by the test of entropy: a refusal, never
+a leak. A file of an unknown format gives only its
 tokens of high entropy. The unrestricted runtime (sandbox off) can read the key and the secret files themselves, as before. "Forget
 them" reopens every copy already written. A model is in a TEE when Carpe
 Diem says so (`model_facts`), not when Sub Rosa has measured it. S4 is the

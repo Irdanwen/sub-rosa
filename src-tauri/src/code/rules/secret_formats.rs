@@ -1,12 +1,14 @@
 //! The secret values of a secret file, read the way its format writes them
 //! (lot C3.5, sixth pass, ADR-0126 addendum of 2026-11-10, D1a and D1d).
 //! The format comes from the agent's table of names
-//! (`secret_names::format_of`); each one keeps only its secret fields: a
-//! password, a token, a secret, a private key, an `auth`. A region, a host,
-//! a bucket's name, a public identifier or a line of structure is never
-//! kept: a value kept refuses, outside a TEE, any request that carries it.
-//! A format not known, or a file that does not read as its format, keeps
-//! the tokens of high entropy only, and the log says so.
+//! (`secret_names::format_of`); each one keeps its secret fields (a key
+//! read word by word: a password, a token, a secret, a private key, an
+//! `auth`, whatever public word is beside it) from eight characters,
+//! whatever their shape. Any other field is kept only when its value reads
+//! as a token, and a region, a host, an email, a public identifier or a
+//! path never does: a value kept refuses, outside a TEE, any request that
+//! carries it. A format not known, or a file that does not read as its
+//! format, keeps the tokens of high entropy only, and the log says so.
 
 use std::path::Path;
 
@@ -236,7 +238,9 @@ impl Kept {
             self.url(unquoted(value.trim()));
         } else if sensitive_key(key) {
             self.secret(value);
-        } else if !public_key(key) {
+        } else {
+            // A name public or silent: kept only when the value reads as a
+            // token (the test of entropy, where the public shapes apply).
             self.maybe(value);
         }
     }
@@ -254,75 +258,132 @@ fn unquoted(value: &str) -> &str {
     value
 }
 
-/// A key whose value is a secret: a password, a token, a secret, a private
-/// key, an `auth`.
-#[must_use]
-pub fn sensitive_key(key: &str) -> bool {
-    let key = key
-        .trim()
-        .trim_start_matches('_')
-        .to_ascii_lowercase()
-        .replace(['-', '.'], "_");
-    if public_key(&key) {
-        return false;
+/// The words of a key: cut on `_`, `-`, `.`, `/`, a blank, and where a
+/// lower case letter or a digit meets a capital (`_authToken`, `apiKey`),
+/// in lower case. Words are compared whole: `SUPPORT_TOKEN` holds no
+/// `port`, `GHOST_TOKEN` no `host`.
+fn key_words(key: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut previous: Option<char> = None;
+    for c in key.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            previous = None;
+            continue;
+        }
+        if c.is_ascii_uppercase()
+            && previous.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
+            && !word.is_empty()
+        {
+            words.push(std::mem::take(&mut word));
+        }
+        word.push(c.to_ascii_lowercase());
+        previous = Some(c);
     }
-    const WORDS: &[&str] = &[
-        "secret",
-        "passw",
-        "pwd",
-        "token",
-        "private",
-        "credential",
-        "apikey",
-        "api_key",
-        "auth",
-        "signing",
-        "salt",
-        "cookie",
-        "bearer",
-        "jwt",
-        "dsn",
-        "key_data",
-        "passphrase",
-    ];
-    WORDS.iter().any(|word| key.contains(word))
-        || key == "key"
-        || key == "pass"
-        || key.ends_with("_key")
-        || key.ends_with("_pass")
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
-/// A key whose value is public by its name: an identifier, a region, a
-/// host, a certificate.
-fn public_key(key: &str) -> bool {
-    let key = key
-        .trim()
-        .trim_start_matches('_')
-        .to_ascii_lowercase()
-        .replace(['-', '.'], "_");
-    const WORDS: &[&str] = &[
-        "public",
-        "publishable",
-        "certificate",
-        "region",
-        "host",
-        "endpoint",
-        "bucket",
-        "username",
-        "user_name",
-        "email",
-        "port",
-        "url",
-        "uri",
-        "domain",
-        "issuer",
-    ];
-    WORDS.iter().any(|word| key.contains(word))
-        || key.ends_with("_id")
-        || key == "id"
-        || key == "name"
-        || key == "user"
-        || key == "type"
+/// Words that name a secret, whole.
+const SECRET_WORDS: &[&str] = &[
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
+    "password",
+    "passwords",
+    "passwd",
+    "pwd",
+    "pass",
+    "passphrase",
+    "key",
+    "keys",
+    "apikey",
+    "auth",
+    "credential",
+    "credentials",
+    "private",
+    "privatekey",
+    "signature",
+    "signing",
+    "salt",
+    "cookie",
+    "session",
+    "bearer",
+    "jwt",
+    "dsn",
+];
+
+/// Endings of a word written without a cut (`clientsecret`, `authtoken`).
+const SECRET_ENDINGS: &[&str] = &[
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "apikey",
+    "privatekey",
+    "passphrase",
+    "credential",
+    "credentials",
+];
+
+/// The last word of a key that names a setting about a secret, not the
+/// secret (`SESSION_DRIVER=database`, `TOKEN_TYPE=Bearer`,
+/// `PRIVATE_KEY_PATH=/etc/...`): such a field goes through the test of
+/// entropy, as a field whose name says nothing.
+const SETTING_WORDS: &[&str] = &[
+    "type",
+    "mode",
+    "driver",
+    "provider",
+    "store",
+    "method",
+    "algorithm",
+    "alg",
+    "samesite",
+    "lifetime",
+    "timeout",
+    "ttl",
+    "expiry",
+    "expires",
+    "expiration",
+    "length",
+    "size",
+    "name",
+    "file",
+    "path",
+    "dir",
+    "enabled",
+    "version",
+    "header",
+    "prefix",
+    "format",
+    "duration",
+];
+
+/// A key whose value is a secret: one of its words names a secret
+/// ([`SECRET_WORDS`], or a word ending like one), whatever public word is
+/// beside it (`PASSPORT_SECRET`, `AUTH_URL_SECRET`), unless its last word
+/// names a setting about the secret ([`SETTING_WORDS`]).
+#[must_use]
+pub fn sensitive_key(key: &str) -> bool {
+    let words = key_words(key);
+    if words
+        .last()
+        .is_some_and(|last| SETTING_WORDS.contains(&last.as_str()))
+        && words.len() > 1
+    {
+        return false;
+    }
+    words.iter().any(|word| {
+        SECRET_WORDS.contains(&word.as_str())
+            || SECRET_ENDINGS.iter().any(|ending| word.ends_with(ending))
+    })
 }
 
 /// Shannon's bits per character.
@@ -428,25 +489,28 @@ fn cloud_region(lower: &str) -> bool {
     }
 }
 
-/// Whether a value from a secret field says something secret.
+/// Whether a value from a secret field is kept: from `min` characters, on
+/// one line, unless it is a placeholder (`changeme`, `true`) or a
+/// reference to another variable (`${DB_PASSWORD}`). No public shape is
+/// judged here: in a secret field, `p@ss.word`, `/abc...` or
+/// `db.internal.example` is the secret. Shapes are for the test of entropy
+/// ([`high_entropy`]) alone.
 fn worth_keeping(value: &str, min: usize) -> bool {
-    let chars = value.chars().count();
-    if chars < min || value.contains('\n') {
+    if value.chars().count() < min || value.contains('\n') {
         return false;
     }
     let lower = value.to_lowercase();
-    if BANAL.contains(&lower.as_str()) || public_value(value) {
+    if BANAL.contains(&lower.as_str()) {
         return false;
     }
-    if value.chars().all(|c| c.is_ascii_digit()) && chars < 12 {
-        return false;
-    }
-    // A word written for people or programs to read (`service_account`):
-    // a setting, not a secret, unless it is long enough to be a phrase.
-    let word = value
-        .split(['_', '-', '.'])
-        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
-    !(word && chars < 20)
+    let name = value
+        .strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'));
+    !name.is_some_and(|name| {
+        !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// `KEY=value` lines, `export`, quotes, and a quoted value over several
