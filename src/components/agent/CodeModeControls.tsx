@@ -77,7 +77,7 @@ export function CodeModeControls({
           {t("Review changes")}
         </button>
       ) : null}
-      {on ? <ProjectTrust folder={workingDir} /> : null}
+      {on ? <ProjectTrust folder={workingDir} sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
       {reviewOpen ? (
         <CodeReviewPanel

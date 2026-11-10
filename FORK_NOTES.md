@@ -4811,7 +4811,9 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   `.go` demande si le `PATH` envoyé trouve un programme du dossier ;
   `cargo --version` et `rustc --version` derrière l'accord ; crible avec
   profil hostile et vrai `write_file` de Hermes ; « Trust this folder » sur la
-  carte de demande ; workflow `trust-sieve.yml` (à la demande, sans artefact,
+  carte de demande, pour le seul dossier du mode Code de la conversation
+  (jamais un chemin de la carte ; `code_project_trust_decide` vérifie le
+  `sessionId` contre `code_review::session_folder`, chemins canonisés) ; workflow `trust-sieve.yml` (à la demande, sans artefact,
   jamais lancé).
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
@@ -4819,7 +4821,7 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | Fichier | Changement | Re-merge |
 |---|---|---|
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::trust::commands::code_project_trust_status` et `code_project_trust_decide` (desktop seulement) | Réappliquer |
-| `src/components/agent/CodeModeControls.tsx` | `<ProjectTrust folder>` à côté de `RunGuards` quand le mode Code est actif | Réappliquer |
+| `src/components/agent/CodeModeControls.tsx` | `<ProjectTrust folder sessionId>` à côté de `RunGuards` quand le mode Code est actif | Réappliquer |
 | `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v7` ; `UNTRUSTED_FALLBACK` (note à échec fermé, lue dans `prompts/untrusted.md`) ; `--trust-folder` documenté | Réappliquer |
 | `src-tauri/src/hermes_bridge.rs` | Pas plus de lignes (cliquet de taille) : `agent.environment_probe: false` dans `render_hermes_config` ; `folder_trust::checked` (confiance lue une fois au démarrage), `folder_trust::shape_config` (instantané et LSP selon la confiance, passe 4), `folder_trust::prepare_app` à la place de `cmd.current_dir(&cwd)`, `folder_trust::holds` dans la réutilisation (relance quand la confiance a changé) ; tout le reste dans `code/trust/runtime.rs` | Réappliquer |
 | `src-tauri/src/hermes_bridge/headless.rs`, `src-tauri/src/code/cli/{args,run}.rs`, `scripts/code-eval/` | `--trust-folder`, même préparation du runtime que l'app ; `shaped` (instantané, LSP, garde du `PATH`), la note dans `SOUL.md` (`cli_note`) et les aides de test du crible (passes 4 et 5) | Réappliquer |

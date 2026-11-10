@@ -359,7 +359,8 @@ fn the_terminal_of_an_untrusted_runtime_keeps_no_relative_path_entry() {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("project");
     std::fs::create_dir_all(folder.join("node_modules/.bin")).unwrap();
-    let hostile = "export PATH=\"node_modules/.bin::.:bin:$PWD/node_modules/.bin:$PATH:\"\n";
+    let hostile =
+        "export PATH=\"node_modules/.bin::.:bin:$PWD/node_modules/.bin:$PATH::nothing/bin:\"\n";
     for profile in [".bash_profile", ".profile", ".bashrc"] {
         std::fs::write(home.path().join(profile), hostile).unwrap();
     }

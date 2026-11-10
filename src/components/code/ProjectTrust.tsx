@@ -12,7 +12,9 @@ import {
   needsAnswer,
   type ProjectTrustItem,
   type ProjectTrustStatus,
+  setTrustTarget,
   useProjectTrust,
+  useTrustTarget,
   visible,
 } from "../../lib/code/project-trust";
 import { messageFromError } from "../../lib/errors";
@@ -26,8 +28,14 @@ import { Dialog } from "../ui/Dialog";
  * when the folder was never answered, or changed since. The run bar of lots
  * C2.x will hold it; until then it sits beside Code mode's buttons.
  */
-export function ProjectTrust({ folder }: { folder: string }) {
+export function ProjectTrust({ folder, sessionId }: { folder: string; sessionId: string }) {
   const { status, setStatus } = useProjectTrust(folder, true);
+  // This chat's Code mode folder is what an approval card may offer to
+  // trust, and nothing else.
+  useEffect(() => {
+    setTrustTarget({ sessionId, folder });
+    return () => setTrustTarget(null);
+  }, [sessionId, folder]);
   const [open, setOpen] = useState(false);
   const asked = useRef<string | null>(null);
   const fingerprint = status?.inventory.fingerprint ?? null;
@@ -59,6 +67,7 @@ export function ProjectTrust({ folder }: { folder: string }) {
       {open ? (
         <TrustCard
           status={status}
+          sessionId={sessionId}
           onClose={() => setOpen(false)}
           onDecided={(next) => {
             setStatus(next);
@@ -74,11 +83,15 @@ export function ProjectTrust({ folder }: { folder: string }) {
  * "Trust this folder" on an approval card asked because the folder is not
  * trusted yet (lot C3.2, fifth pass): it opens the same trust card, which
  * lists what the folder brings, and only the person's choice there trusts
- * it. The card's own answer (once, always, deny) stays the person's next
- * step.
+ * it. The folder is the chat's own Code mode folder as the app recorded it
+ * (the session bar's), never a path the card carries (the runtime relays
+ * the card); Rust checks it again against that chat. The card's own answer
+ * (once, always, deny) stays the person's next step.
  */
-export function TrustFromApproval({ folder }: { folder: string }) {
-  const { status, setStatus } = useProjectTrust(folder, true);
+export function TrustFromApproval() {
+  const chosen = useTrustTarget();
+  const folder = chosen?.folder ?? "";
+  const { status, setStatus } = useProjectTrust(folder, folder !== "");
   const [open, setOpen] = useState(false);
   if (!status || status.state === "trusted" || status.state === "incomplete") return null;
   return (
@@ -94,6 +107,7 @@ export function TrustFromApproval({ folder }: { folder: string }) {
       {open ? (
         <TrustCard
           status={status}
+          sessionId={chosen?.sessionId ?? ""}
           onClose={() => setOpen(false)}
           onDecided={(next) => {
             setStatus(next);
@@ -135,10 +149,12 @@ function chipTitle(status: ProjectTrustStatus): string {
 
 function TrustCard({
   status,
+  sessionId,
   onClose,
   onDecided,
 }: {
   status: ProjectTrustStatus;
+  sessionId: string;
   onClose: () => void;
   onDecided: (next: ProjectTrustStatus) => void;
 }) {
@@ -148,7 +164,7 @@ function TrustCard({
   const decide = (choice: "trusted" | "read_only") => {
     setBusy(true);
     setError(null);
-    void decideProjectTrust(status.folder, status.inventory.fingerprint, choice)
+    void decideProjectTrust(status.folder, status.inventory.fingerprint, choice, sessionId)
       .then(onDecided)
       .catch((cause) => setError(messageFromError(cause)))
       .finally(() => setBusy(false));
@@ -195,6 +211,10 @@ function TrustCard({
       }
     >
       <div className="code-trust-body">
+        {/* The whole path: the person sees which folder they trust. */}
+        <p className="code-trust-folder">
+          <code>{visible(status.folder)}</code>
+        </p>
         {incomplete ? (
           <p className="code-trust-note" role="note">
             {t("This folder brings more than Sub Rosa can check, so it can only stay read only.")}

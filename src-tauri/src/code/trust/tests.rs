@@ -1128,12 +1128,9 @@ fn a_write_whose_linter_the_folder_could_provide_asks_until_the_trust() {
                 let answer = ask_in(root, &bench.store, tool, extra);
                 assert_eq!(answer["action"], "ask", "{ext} {hostile} {tool}: {answer}");
                 assert!(answer.to_string().contains("folder_linter"), "{answer}");
-                // The card offers to trust the folder, by its path.
-                assert_eq!(
-                    answer["card"]["trust_folder"],
-                    serde_json::json!(root.canonicalize().unwrap().to_string_lossy()),
-                    "{answer}"
-                );
+                // The card offers to trust the folder, and names none.
+                assert_eq!(answer["card"]["offer_trust"], true, "{answer}");
+                assert!(!answer.to_string().contains("trust_folder"), "{answer}");
                 assert!(answer.to_string().contains(program), "{answer}");
             }
         }
@@ -1179,6 +1176,79 @@ fn a_write_whose_linter_the_folder_could_provide_asks_until_the_trust() {
         trusted_card["card"]["trust_folder"].is_null(),
         "{trusted_card}"
     );
+}
+
+/// The security review of the fifth pass: an answer is kept only for the
+/// project of the chat it comes from, as the disk resolves both. A parent,
+/// the home, another project, a link to elsewhere, a `..` out of the
+/// project, or a chat with no project are refused; the project named
+/// through a link or through `..` is the project.
+#[test]
+fn trust_is_given_only_for_the_chats_own_project() {
+    let bench = bench();
+    let root = &bench.folder;
+    let other = bench.base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::os::unix::fs::symlink(root, bench.base.join("alias")).unwrap();
+    std::os::unix::fs::symlink(&other, bench.base.join("elsewhere")).unwrap();
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    for refused in [
+        bench.base.clone(),
+        home,
+        other.clone(),
+        bench.base.join("elsewhere"),
+        root.join(".."),
+        root.join("sub"),
+        PathBuf::from("/"),
+    ] {
+        assert!(
+            super::session_root(&refused, Some(root)).is_err(),
+            "{}",
+            refused.display()
+        );
+    }
+    assert!(super::session_root(root, None).is_err());
+    // Through the command's own path: a forged folder keeps no answer, and
+    // the project stays unanswered until its own folder is answered.
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    for forged in [bench.base.clone(), other.clone(), root.join("..")] {
+        let shown_there = status_with(&forged, Some(&bench.store))
+            .inventory
+            .fingerprint;
+        assert!(super::commands::decide_in_session(
+            &forged,
+            Some(root),
+            &bench.store,
+            &shown_there,
+            Choice::Trusted
+        )
+        .is_err());
+        assert_ne!(
+            status_with(&forged, Some(&bench.store)).state,
+            State::Trusted
+        );
+    }
+    assert_ne!(status_with(root, Some(&bench.store)).state, State::Trusted);
+    let kept = super::commands::decide_in_session(
+        &bench.base.join("alias"),
+        Some(root),
+        &bench.store,
+        &shown,
+        Choice::Trusted,
+    )
+    .unwrap();
+    assert_eq!(kept.state, State::Trusted);
+    assert!(super::session_root(root, Some(&other)).is_err());
+    let canonical = root.canonicalize().unwrap();
+    for same in [root.clone(), bench.base.join("alias"), root.join("sub/..")] {
+        assert_eq!(
+            super::session_root(&same, Some(root)).unwrap(),
+            canonical,
+            "{}",
+            same.display()
+        );
+    }
 }
 
 /// The rules' table of Hermes' shell linters is the pinned runtime's own

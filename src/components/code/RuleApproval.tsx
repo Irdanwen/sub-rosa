@@ -33,7 +33,7 @@ export function ApprovalDescription({ part }: { part: AgentChatApprovalPart }) {
       {rule && pending && part.allowPermanent && rule.keepable ? (
         <RuleEditor part={part} proposals={rule.proposals} />
       ) : null}
-      {rule?.trustFolder && pending ? <TrustFromApproval folder={rule.trustFolder} /> : null}
+      {rule?.offerTrust && pending ? <TrustFromApproval /> : null}
     </>
   );
 }

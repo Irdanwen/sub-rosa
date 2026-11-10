@@ -104,3 +104,8 @@
   gap: var(--sp-1);
   margin-top: var(--sp-2);
 }
+
+.code-trust-folder {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

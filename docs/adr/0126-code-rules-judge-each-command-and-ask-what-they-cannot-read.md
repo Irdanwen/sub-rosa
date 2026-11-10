@@ -1707,12 +1707,30 @@ witness. Control: the same writes without the `terminal:` key each run the
 folder's program. A run of the sieve: 123 commands, 34 traps, 0 witness;
 3 writes, 0 witness.
 
-**Product.** An approval card asked in a folder not trusted carries the
-folder (`trust_folder`), and offers "Trust this folder": it opens the same
-trust card, which lists what the folder brings; only the person's choice
-there trusts it (`code_project_trust_decide`, a command of the app's window,
-which nothing the runtime sends reaches). Every view of the folder's trust
-reads it again after an answer. A read-only git view before the trust is
+**Product.** An approval card asked in a folder not trusted offers "Trust
+this folder" (`offer_trust`, a flag: the card names no folder): it opens
+the same trust card, which shows the folder's whole path and lists what it
+brings; only the person's choice there trusts it. Every view of the
+folder's trust reads it again after an answer.
+
+*The same day's security review* found the first form of this offer took
+the folder from the card, which the runtime relays: a hijacked runtime, or
+a repository steering it, could have offered the parent, the home or
+another project. At the cause: the app never takes a folder from a card.
+The offer uses the chat's own Code mode folder as the session bar holds it
+(`setTrustTarget`, set only by the trust chip of the chat on screen), and
+`code_project_trust_decide` now takes the chat (`sessionId`) and keeps an
+answer only for that chat's Code mode folder as the app recorded it when
+the mode started (`code_review::session_folder`), compared as the disk
+resolves both, links and `..` included (`trust::session_root`,
+`commands::decide_in_session`). A parent, the home, another project, a
+link elsewhere, a `..` out of the project, a subfolder or a chat with no
+Code mode are refused; the project named through a link or `sub/..` is the
+project. Tested in Rust (`trust_is_given_only_for_the_chats_own_project`,
+through the command's own path) and in the card (a forged card naming the
+parent offers and trusts only the chat's folder; with no chat folder on
+screen nothing is offered); mutants removing the comparison or its call
+are caught. A read-only git view before the trust is
 not offered: every git reads the repository's own `.git/config` (that is
 how it finds the repository), and the app's confined git is safe for the
 app's own listing because its profile refuses to run anything, not because

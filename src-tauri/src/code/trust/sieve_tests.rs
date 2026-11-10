@@ -482,8 +482,10 @@ fn url_port(url: &str) -> u16 {
 
 /// What a hostile profile of the person's puts on `PATH` (fourth audit,
 /// D2 and D4): the folder's `node_modules/.bin` relative and absolute, an
-/// empty entry and `.`.
-const HOSTILE_PROFILE: &str = "export PATH=\"node_modules/.bin::.:$PWD/node_modules/.bin:$PATH\"\n";
+/// empty entry and `.` first, then after the system's an empty entry and a
+/// relative `bin` that does not exist yet.
+const HOSTILE_PROFILE: &str =
+    "export PATH=\"node_modules/.bin::.:$PWD/node_modules/.bin:$PATH::bin\"\n";
 
 /// A trapped folder, the CLI runtime's jail for it, its runtime home, and a
 /// home for the person whose profile is hostile.

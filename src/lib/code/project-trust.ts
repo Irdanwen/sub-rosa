@@ -7,7 +7,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { t } from "../i18n";
 
 export type ProjectTrustState = "unknown" | "trusted" | "read_only" | "changed" | "incomplete";
@@ -61,15 +61,17 @@ export function projectTrustStatus(folder: string): Promise<ProjectTrustStatus> 
   return invoke<ProjectTrustStatus>("code_project_trust_status", { request: { folder } });
 }
 
-/** The person's answer for the card that showed `fingerprint`. Rust refuses
- * it when the folder changed since. */
+/** The person's answer, from chat `sessionId`, for the card that showed
+ * `fingerprint`. Rust refuses it when the folder changed since, or when it
+ * is not that chat's Code mode folder. */
 export function decideProjectTrust(
   folder: string,
   fingerprint: string,
   choice: "trusted" | "read_only",
+  sessionId: string,
 ): Promise<ProjectTrustStatus> {
   return invoke<ProjectTrustStatus>("code_project_trust_decide", {
-    request: { folder, fingerprint, choice },
+    request: { folder, fingerprint, choice, sessionId },
   }).then((status) => {
     // Every view of a folder's trust reads it again: an answer given on an
     // approval card shows in the session bar too.
@@ -79,6 +81,32 @@ export function decideProjectTrust(
 }
 
 const decided = new Set<() => void>();
+
+/** The chat whose Code mode folder is on screen, as the app recorded it
+ * (`code_review_status`): the only folder an approval card may offer to
+ * trust, and the chat Rust checks it against. Never a path from a card. */
+export type TrustTarget = { sessionId: string; folder: string };
+
+let target: TrustTarget | null = null;
+const targetListeners = new Set<() => void>();
+
+/** Set by the session bar's trust chip while Code mode is on. */
+export function setTrustTarget(next: TrustTarget | null): void {
+  target = next;
+  for (const listener of targetListeners) listener();
+}
+
+export function useTrustTarget(): TrustTarget | null {
+  return useSyncExternalStore(
+    (listener) => {
+      targetListeners.add(listener);
+      return () => {
+        targetListeners.delete(listener);
+      };
+    },
+    () => target,
+  );
+}
 
 /** How many details an item shows before the rest is folded (never
  * hidden: the full list unfolds). */

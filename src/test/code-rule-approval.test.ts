@@ -86,12 +86,14 @@ describe("a code rule's approval", () => {
     expect(ruleApprovalAllowsAlways("Delete the build directory")).toBe(true);
   });
 
-  it("names the folder the card offers to trust, and only a folder not trusted", () => {
+  it("reads only whether the card offers to trust the folder, never a path in it", () => {
     rememberRuleApproval("rt", "req-t1", KEY, RULE_APPROVAL_CODE + JSON.stringify(asked));
-    expect(ruleApprovalFor("rt", "req-t1")?.trustFolder).toBeNull();
-    const untrusted = { ...asked, untrusted: true, trust_folder: "/Users/me/project" };
-    rememberRuleApproval("rt", "req-t2", KEY, RULE_APPROVAL_CODE + JSON.stringify(untrusted));
-    expect(ruleApprovalFor("rt", "req-t2")?.trustFolder).toBe("/Users/me/project");
+    expect(ruleApprovalFor("rt", "req-t1")?.offerTrust).toBe(false);
+    const forged = { ...asked, offer_trust: true, trust_folder: "/Users/me" };
+    rememberRuleApproval("rt", "req-t2", KEY, RULE_APPROVAL_CODE + JSON.stringify(forged));
+    const pending = ruleApprovalFor("rt", "req-t2");
+    expect(pending?.offerTrust).toBe(true);
+    expect(JSON.stringify(pending)).not.toContain("/Users/me");
   });
 
   it("shows the rules always keeps, editable, and the run without a sandbox", async () => {

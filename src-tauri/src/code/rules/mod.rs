@@ -713,13 +713,11 @@ pub fn answer_trusting(
     if !trusted && sandboxed {
         card["untrusted"] = serde_json::json!(true);
     }
-    // The folder to trust, for the card's own "Trust this folder" (lot
-    // C3.2, fifth pass): the person's gesture on the trust card, which
-    // lists what the folder brings; nothing the runtime sends decides it.
-    if !trusted {
-        if let Some(root) = root.as_deref() {
-            card["trust_folder"] = serde_json::json!(root.to_string_lossy());
-        }
+    // The card offers "Trust this folder" (lot C3.2, fifth pass). Which
+    // folder is the app's to know: the chat's own Code mode folder, never
+    // a path the card carries (it is relayed by the runtime).
+    if !trusted && root.is_some() {
+        card["offer_trust"] = serde_json::json!(true);
     }
     if !set.set_aside.is_empty() {
         card["set_aside"] = serde_json::json!(set.set_aside.len());

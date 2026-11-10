@@ -211,6 +211,32 @@ pub fn instructions_note(
     Some(note)
 }
 
+/// The folder an answer may be kept for: `received` only when it is the
+/// project of the chat the person answers from (`project`, the app's record
+/// of that chat's Code mode), compared as the disk resolves both (links,
+/// `..`). A parent, the home, another project or no project at all is
+/// refused (lot C3.2, fifth pass: the folder never comes from a card).
+pub fn session_root(
+    received: &Path,
+    project: Option<&Path>,
+) -> Result<PathBuf, crate::domain::types::AppError> {
+    let refused = || {
+        crate::domain::types::AppError::new(
+            "code_project_trust_refused",
+            "Only the folder this chat works on can be trusted from it.",
+        )
+    };
+    let received = received.canonicalize().map_err(|_| refused())?;
+    let project = project
+        .and_then(|project| project.canonicalize().ok())
+        .ok_or_else(refused)?;
+    if received == project {
+        Ok(received)
+    } else {
+        Err(refused())
+    }
+}
+
 /// The note, for the fixed `labels` of the files found.
 #[must_use]
 pub fn note_for(labels: &[String]) -> String {
