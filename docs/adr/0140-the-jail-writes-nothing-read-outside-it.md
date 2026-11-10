@@ -1273,10 +1273,7 @@ anything older, so a survivor was never aimed at again. Now:
   orphan, the next `new_mark` sweeps it and forgets the mark; the last
   look's verdict is a pure function, tested; the test of what the rounds
   leave also fails if the barrier refused a signal aimed at anything but
-  its orphan. A bounded hydra (heads that keep remaking a forking pair)
-  was not built: under the barrier, a hydra that reliably outlives three
-  rounds has to be one the barrier itself holds back, which is what the
-  orphan test does deterministically.
+  its orphan.
 - A pair that resumes each other in tight loops (each in a group of its
   own) dies with the runtime: 5 stops out of 5 took 0.66 to 0.79 s on a
   calm machine, and 1.8 to 6.5 s under the simulated slowdown, where some
@@ -1292,6 +1289,36 @@ anything older, so a survivor was never aimed at again. Now:
   the bench's few seconds, while it forks a few hundred processes; the
   reaper would also have to aim at it, which only a mutant does. The
   barrier, frozen and compared at every run, is left as it is.
+
+**Kept marks, per installation and bounded (seventh pass, 2026-11-10).**
+- The kept marks' file sits in the app's config folder, shared by the
+  installed app and every development build, while the jail's marker
+  depends on the executable's path: an installation sweeping another's
+  mark could not see its survivors, and would have forgotten the mark as
+  clean. Each kept mark now records the marker of the installation that
+  kept it; another installation (and a mark kept before the marker was
+  recorded) leaves it as it is, for its own installation to sweep.
+- The kept marks were swept again synchronously in the async start of a
+  runtime, up to some 9 s per spawn while a mark kept failing. Now the
+  sweep runs on a thread of its own, one at a time, and a jailed spawn
+  waits for it 500 ms at most (it goes on past that): measured, a spawn
+  that swept a kept mark clean waited under that bound. A mark that fails
+  again waits 60 s before its next sweep, then twice as long each time;
+  past five failures it is set aside (told in the log, the person told)
+  and no longer swept before each spawn.
+- A kept marks' file that cannot be parsed is told in the log, set apart
+  (`.corrupt-<time>`) and the person told; a new file starts. It used to
+  stop every kept mark, silently.
+- What stays open: a process tree that outlives the three rounds of a
+  sweep (a hydra whose heads keep remaking a forking pair, say) survives
+  that sweep; its mark is kept, and the next jailed spawn sweeps it again.
+  That recovery is proved by a deterministic test, on an orphan the test
+  barrier holds back, then lets go. A real bounded hydra was not built in
+  the test bench: whether one can outlive three rounds there was not
+  measured. One that keeps outliving its sweeps is swept again at growing
+  intervals, then set aside after five failures: past that, no sweep aims
+  at it on its own, its mark stays in the file, and the person has been
+  told.
 
 **What stays open.** A loop whose every member leaves its group at each
 fork is caught only by the per-process stop; for `setpgid` it was

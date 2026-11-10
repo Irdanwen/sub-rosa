@@ -4969,6 +4969,14 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   dernière passe incertaine vaut un échec ; l'e2e
   `the_guards_hold_end_to_end` affiche la sortie d'erreur de la CLI quand
   elle échoue ;
+- passe 7 : chaque marque gardée enregistre le marqueur de son
+  installation (le fichier est partagé entre l'app installée et les
+  builds de dev) et une autre installation la laisse telle quelle ; le
+  rebalayage tourne sur un fil à lui, un seul à la fois, et un lancement
+  ne l'attend que 500 ms au plus ; une marque qui échoue encore attend
+  60 s puis deux fois plus à chaque échec, et est mise de côté après cinq ;
+  un fichier illisible est journalisé, mis à part (`.corrupt-<date>`) et
+  un nouveau repart ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

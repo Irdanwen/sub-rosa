@@ -64,9 +64,10 @@ static MARKS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
 /// record of an earlier run keeps that floor with the mark.
 pub(super) fn new_mark() -> String {
     // Before any jailed spawn, what an earlier sweep failed to stop is
-    // swept again (ADR-0140, addendum 2026-11-10).
+    // swept again, on a thread of its own, waited for a bounded time
+    // (ADR-0140, addendum 2026-11-10).
     #[cfg(target_os = "macos")]
-    sweep_kept_marks();
+    rescan_kept_marks();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -211,7 +212,39 @@ static KEPT: Mutex<()> = Mutex::new(());
 struct KeptMark {
     mark: String,
     left: Vec<(u32, StartTime)>,
+    /// The jail's marker of the installation that kept it: the file is
+    /// shared by the installed app and every development build, whose
+    /// marker differs (`sandbox_profile::marker_for`). Only that
+    /// installation can see its survivors; another leaves the mark alone.
+    #[serde(default)]
+    marker: Option<String>,
+    /// Sweeps again that failed, and the earliest time (epoch seconds) the
+    /// next may run: each failure doubles the wait.
+    #[serde(default)]
+    fails: u32,
+    #[serde(default)]
+    next: u64,
+    /// Past `KEPT_TRIES` failures, no longer swept before each spawn.
+    #[serde(default)]
+    set_aside: bool,
 }
+
+/// Sweeps again that may fail before a mark is set aside.
+#[cfg(target_os = "macos")]
+const KEPT_TRIES: u32 = 5;
+
+/// The wait after the first failed sweep again; it doubles at each failure.
+#[cfg(target_os = "macos")]
+const KEPT_BACKOFF_SECS: u64 = 60;
+
+/// How long a jailed spawn waits for the kept marks' sweep, which runs on a
+/// thread of its own and goes on past it.
+#[cfg(target_os = "macos")]
+const RESCAN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// One sweep again of the kept marks at a time.
+#[cfg(target_os = "macos")]
+static RESCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The folder a process without the app's window (the code CLI) keeps
 /// failed sweeps' marks in, its own records' folder.
@@ -244,12 +277,38 @@ fn kept_marks_path() -> Option<std::path::PathBuf> {
     None
 }
 
-/// The kept marks; none when the file is missing or unreadable (a file
-/// that cannot be read is left as it is, never rewritten empty).
+#[cfg(target_os = "macos")]
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|now| now.as_secs())
+        .unwrap_or(0)
+}
+
+/// The kept marks. A missing file holds none. A file that cannot be parsed
+/// is told in the log, set apart (`.corrupt-<epoch seconds>`) and the
+/// person told; a new file starts empty. A file that cannot be read at all
+/// is left as it is: `None`, nothing rewritten.
 #[cfg(target_os = "macos")]
 fn read_kept(path: &std::path::Path) -> Option<Vec<KeptMark>> {
     match std::fs::read(path) {
-        Ok(raw) => serde_json::from_slice(&raw).ok(),
+        Ok(raw) => match serde_json::from_slice(&raw) {
+            Ok(kept) => Some(kept),
+            Err(error) => {
+                let apart = path.with_extension(format!("json.corrupt-{}", now_secs()));
+                let moved = std::fs::rename(path, &apart).is_ok();
+                eprintln!(
+                    "hermes runtime: the jail's kept marks could not be read ({error}); {}",
+                    if moved {
+                        format!("set apart as {}", apart.display())
+                    } else {
+                        "and could not be set apart".to_string()
+                    }
+                );
+                crate::hermes_jail_notice::raise();
+                moved.then(Vec::new)
+            }
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
         Err(_) => None,
     }
@@ -273,8 +332,8 @@ fn write_kept(path: &std::path::Path, kept: &[KeptMark]) {
     }
 }
 
-/// Keeps `mark` and what it left running, for the next jailed spawn to
-/// sweep again, and tells the person once.
+/// Keeps `mark` and what it left running, with this installation's marker,
+/// for the next jailed spawn to sweep again, and tells the person once.
 #[cfg(target_os = "macos")]
 fn keep_failed(mark: &str, left: &[u32]) {
     let left: Vec<(u32, StartTime)> = left
@@ -296,6 +355,10 @@ fn keep_failed(mark: &str, left: &[u32]) {
                     None => kept.push(KeptMark {
                         mark: mark.to_string(),
                         left,
+                        marker: Some(super::sandbox_profile::jail_marker_service()),
+                        fails: 0,
+                        next: 0,
+                        set_aside: false,
                     }),
                 }
                 write_kept(&path, &kept);
@@ -306,38 +369,83 @@ fn keep_failed(mark: &str, left: &[u32]) {
     crate::hermes_jail_notice::raise();
 }
 
-/// Sweeps again each kept mark: what it left, what carries it, the jail's
-/// orphans since its birth. A mark swept clean is forgotten; one that fails
-/// again is kept, and the person told. Never fails the spawn it precedes.
+/// Sweeps the kept marks again on a thread of its own, one at a time, and
+/// waits for it `RESCAN_WAIT` at most: a jailed spawn never waits longer.
 #[cfg(target_os = "macos")]
-fn sweep_kept_marks() {
+fn rescan_kept_marks() {
     let Some(path) = kept_marks_path() else {
         return;
     };
+    if RESCANNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    within(RESCAN_WAIT, move || {
+        sweep_kept_marks_at(&path, now_secs());
+        RESCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// Runs `job` on a thread of its own; whether it ended within `bound`. The
+/// caller never waits longer; the job goes on.
+#[cfg(target_os = "macos")]
+fn within(bound: std::time::Duration, job: impl FnOnce() + Send + 'static) -> bool {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        job();
+        let _ = done.send(());
+    });
+    ended.recv_timeout(bound).is_ok()
+}
+
+/// Whether a kept mark is this installation's (`marker`), not set aside,
+/// and due at `now`.
+#[cfg(target_os = "macos")]
+fn due(entry: &KeptMark, marker: &str, now: u64) -> bool {
+    entry.marker.as_deref() == Some(marker) && !entry.set_aside && entry.next <= now
+}
+
+/// Sweeps again each kept mark of this installation that is due: what it
+/// left, what carries it, the jail's orphans since its birth. A mark swept
+/// clean is forgotten. One that fails again waits twice as long as before
+/// for its next sweep, and past `KEPT_TRIES` failures is set aside (told
+/// in the log; the person told). Another installation's marks, marks set
+/// aside and marks not due are left as they are, never forgotten.
+#[cfg(target_os = "macos")]
+fn sweep_kept_marks_at(path: &std::path::Path, now: u64) {
     let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(kept) = read_kept(&path) else {
+    let Some(kept) = read_kept(path) else {
         return;
     };
     if kept.is_empty() {
         return;
     }
+    let marker = super::sandbox_profile::jail_marker_service();
     let mut still = Vec::new();
-    for entry in kept {
+    for mut entry in kept {
+        if !due(&entry, &marker, now) {
+            still.push(entry);
+            continue;
+        }
         let floor = mark_floor(&entry.mark);
         if let Err(left) = sweep(entry.left.clone(), Some(&entry.mark), true, floor) {
-            still.push(KeptMark {
-                mark: entry.mark,
-                left: left
-                    .iter()
-                    .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))
-                    .collect(),
-            });
+            entry.left = left
+                .iter()
+                .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))
+                .collect();
+            entry.fails += 1;
+            entry.next = now + KEPT_BACKOFF_SECS * (1u64 << (entry.fails - 1).min(16));
+            if entry.fails >= KEPT_TRIES {
+                entry.set_aside = true;
+                eprintln!(
+                    "hermes runtime: the jail's mark {} failed {} sweeps again and is set aside",
+                    entry.mark, entry.fails
+                );
+            }
+            crate::hermes_jail_notice::raise();
+            still.push(entry);
         }
     }
-    if !still.is_empty() {
-        crate::hermes_jail_notice::raise();
-    }
-    write_kept(&path, &still);
+    write_kept(path, &still);
 }
 
 /// How long a sweep may chase processes that keep starting others.
@@ -426,6 +534,9 @@ mod hooks {
         pub(in super::super) fn kept_dir() -> Option<std::path::PathBuf> {
             None
         }
+        pub(in super::super) fn mop_up_deadline() -> Option<std::time::Duration> {
+            None
+        }
     }
 
     #[cfg(test)]
@@ -458,6 +569,8 @@ mod hooks {
             pub seeded_groups: Vec<u32>,
             /// The folder failed sweeps keep their marks in (a test's own).
             pub kept_dir: Option<std::path::PathBuf>,
+            /// A shorter deadline for the rounds after the first.
+            pub mop_up_deadline: Option<std::time::Duration>,
         }
 
         thread_local! {
@@ -526,6 +639,9 @@ mod hooks {
         }
         pub(in super::super) fn kept_dir() -> Option<std::path::PathBuf> {
             HOOKS.with(|hooks| hooks.borrow().kept_dir.clone())
+        }
+        pub(in super::super) fn mop_up_deadline() -> Option<std::time::Duration> {
+            HOOKS.with(|hooks| hooks.borrow().mop_up_deadline)
         }
     }
 }
@@ -889,7 +1005,7 @@ fn sweep(
         let deadline = if round == 0 {
             sweep_deadline()
         } else {
-            MOP_UP_DEADLINE
+            hooks::mop_up_deadline().unwrap_or(MOP_UP_DEADLINE)
         };
         // After a round that ended quiet, every process it froze was
         // stopped at its kill; one quiet pass then shows nothing was left.

@@ -737,6 +737,7 @@ fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
     let swept = {
         let _deadline = hooks::with_hooks(|hooks| {
             hooks.deadline = Some(std::time::Duration::from_millis(200));
+            hooks.mop_up_deadline = Some(std::time::Duration::from_millis(200));
         });
         super::super::super::jail_reaper_gate::note_only_here(true);
         let swept = reap_jailed_orphans(&mark);
@@ -782,6 +783,7 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
     let swept = {
         let _hooks = hooks::with_hooks(|hooks| {
             hooks.deadline = Some(std::time::Duration::from_millis(200));
+            hooks.mop_up_deadline = Some(std::time::Duration::from_millis(200));
             hooks.kept_dir = Some(kept.path().to_path_buf());
         });
         super::super::super::jail_reaper_gate::note_only_here(true);
@@ -794,31 +796,42 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
     // The harness registers what it started: a sweep may now stop it.
     let mut guard = super::LoopGuard::new(sid, &mark);
     guard.process(orphan);
-    {
+    // `new_mark` sweeps the kept marks on a thread of its own, waited for a
+    // bounded time; the test waits for it to end.
+    let spawn_waited = {
         let _hooks = hooks::with_hooks(|hooks| hooks.kept_dir = Some(kept.path().to_path_buf()));
+        let started = std::time::Instant::now();
         let _ = new_mark();
-    }
+        started.elapsed()
+    };
+    eprintln!("a jailed spawn waited {spawn_waited:?} for the kept marks");
     let mut gone = false;
-    for _ in 0..40 {
-        if seen(orphan).is_none_or(|found| found.status == SZOMB) {
-            gone = true;
+    let mut kept_now = kept_then.clone();
+    for _ in 0..100 {
+        gone = seen(orphan).is_none_or(|found| found.status == SZOMB);
+        kept_now = read_kept(&file).unwrap_or_default();
+        if gone && kept_now.is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let kept_now = read_kept(&file).unwrap_or_default();
     reap_the_orphan(orphan);
     let _ = runtime.kill();
     let _ = runtime.wait();
     drop(guard);
     assert!(swept.is_err(), "the first sweep did not fail: {swept:?}");
     assert!(
-        kept_then
-            .iter()
-            .any(|entry| entry.mark == mark && entry.left.iter().any(|(pid, _)| *pid == orphan)),
-        "the failed sweep's mark was not kept: {kept_then:?}"
+        kept_then.iter().any(|entry| entry.mark == mark
+            && entry.left.iter().any(|(pid, _)| *pid == orphan)
+            && entry.marker.as_deref()
+                == Some(super::super::super::sandbox_profile::jail_marker_service().as_str())),
+        "the failed sweep's mark was not kept with this installation's marker: {kept_then:?}"
     );
     assert!(told, "the person was not told of the failed sweep");
+    assert!(
+        spawn_waited < RESCAN_WAIT + std::time::Duration::from_millis(300),
+        "a jailed spawn waited {spawn_waited:?} for the kept marks"
+    );
     assert!(gone, "the next spawn's sweep left the kept orphan running");
     assert!(
         kept_now.is_empty(),
@@ -993,4 +1006,144 @@ fn a_round_that_froze_nothing_ends_the_sweep_only_when_quiet() {
     );
     assert_eq!(after_round(true, true), AfterRound::Kill);
     assert_eq!(after_round(true, false), AfterRound::Kill);
+}
+
+/// A kept mark as this test writes it.
+fn kept_entry(mark: String, marker: Option<String>, fails: u32, next: u64) -> KeptMark {
+    KeptMark {
+        mark,
+        left: Vec::new(),
+        marker,
+        fails,
+        next,
+        set_aside: false,
+    }
+}
+
+/// The file is shared by the installed app and every development build,
+/// whose jail's marker differs: a mark another installation kept (or one
+/// kept before the marker was recorded) is left as it is, never swept by
+/// this one (which cannot see its survivors) and never forgotten.
+#[test]
+fn another_installations_kept_mark_is_left_as_it_is() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    let theirs = vec![
+        kept_entry(
+            new_mark(),
+            Some("xyz.carpediem.subrosa.jail.another".into()),
+            0,
+            0,
+        ),
+        kept_entry(new_mark(), None, 0, 0),
+    ];
+    write_kept(&file, &theirs);
+    sweep_kept_marks_at(&file, now_secs());
+    assert_eq!(
+        read_kept(&file).unwrap_or_default(),
+        theirs,
+        "another installation's kept mark was swept or forgotten"
+    );
+}
+
+/// A kept mark of this installation that is not due yet is left as it is;
+/// one that fails again waits twice as long for its next sweep, and past
+/// `KEPT_TRIES` failures is set aside. The failure is an orphan of the jail
+/// the barrier holds back (noted, never signalled).
+#[test]
+fn a_kept_mark_that_keeps_failing_waits_longer_and_is_set_aside() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    let marker = Some(super::super::super::sandbox_profile::jail_marker_service());
+    let now = now_secs();
+    let later = kept_entry(new_mark(), marker.clone(), 1, now + 3600);
+    let failing_mark = new_mark();
+    let (mut runtime, orphan, _) = an_unregistered_orphan();
+    write_kept(
+        &file,
+        &[
+            later.clone(),
+            kept_entry(failing_mark.clone(), marker, KEPT_TRIES - 2, 0),
+        ],
+    );
+    let after = |now: u64| {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.deadline = Some(std::time::Duration::from_millis(200));
+            hooks.mop_up_deadline = Some(std::time::Duration::from_millis(200));
+        });
+        super::super::super::jail_reaper_gate::note_only_here(true);
+        sweep_kept_marks_at(&file, now);
+        super::super::super::jail_reaper_gate::note_only_here(false);
+        read_kept(&file).unwrap_or_default()
+    };
+    let once = after(now);
+    let failing = |kept: &[KeptMark]| {
+        kept.iter()
+            .find(|entry| entry.mark == failing_mark)
+            .cloned()
+    };
+    let first = failing(&once);
+    let twice = after(first.as_ref().map_or(now, |entry| entry.next));
+    let second = failing(&twice);
+    reap_the_orphan(orphan);
+    let _ = runtime.kill();
+    let _ = runtime.wait();
+    assert!(once.contains(&later), "a mark not due was swept: {once:?}");
+    let first = first.expect("a mark that failed again was forgotten");
+    assert_eq!(first.fails, KEPT_TRIES - 1);
+    assert!(
+        first.next >= now + KEPT_BACKOFF_SECS * (1 << (KEPT_TRIES - 2)),
+        "a failed mark does not wait longer: {first:?}"
+    );
+    assert!(!first.set_aside);
+    let second = second.expect("a mark that failed again was forgotten");
+    assert_eq!(second.fails, KEPT_TRIES);
+    assert!(second.set_aside, "a mark past its tries was not set aside");
+}
+
+/// A jailed spawn waits for the kept marks' sweep a bounded time only: the
+/// sweep goes on on its own thread.
+#[test]
+fn a_spawn_waits_for_the_kept_marks_a_bounded_time() {
+    let started = std::time::Instant::now();
+    let ended = within(std::time::Duration::from_millis(100), || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    });
+    assert!(!ended);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "the wait was not bounded: {:?}",
+        started.elapsed()
+    );
+}
+
+/// A kept marks' file that cannot be read as such is told, set apart
+/// (`.corrupt-<time>`) and the person told; a new file starts.
+#[test]
+fn a_corrupt_kept_marks_file_is_set_apart_and_a_new_one_starts() {
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    std::fs::write(&file, b"{ not a list").unwrap();
+    crate::hermes_jail_notice::dismiss_hermes_jail_survivor_notice();
+    let read = read_kept(&file);
+    let told = crate::hermes_jail_notice::hermes_jail_survivor_notice();
+    let apart: Vec<_> = std::fs::read_dir(kept.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+        .collect();
+    assert_eq!(
+        read,
+        Some(Vec::new()),
+        "a corrupt file did not start a new one"
+    );
+    assert!(!file.exists(), "the corrupt file was left in place");
+    assert_eq!(apart.len(), 1, "the corrupt file was not set apart");
+    assert!(told, "the person was not told");
 }
