@@ -94,8 +94,15 @@ async fn a_search_that_brings_a_marked_sessions_words_is_refused_by_a_real_turn(
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    std::env::set_var("OS_JUNE_LOCAL_DEV", "1");
-    std::env::set_var("JUNE_API_URL", format!("http://127.0.0.1:{port}"));
+    // The played backend, published as the sidecar publishes it (never in
+    // this process's environment, which every child would inherit).
+    crate::carpe_diem::local_session::publish(crate::carpe_diem::local_session::LocalSession {
+        api_url: format!("http://127.0.0.1:{port}"),
+        bearer_token: crate::redacted::Redacted::new(
+            crate::carpe_diem::local_session::new_bearer_token(),
+        ),
+        user_id: "e2e".into(),
+    });
     let proxy = crate::hermes_bridge::headless::start_provider_proxy("fake-model".into())
         .await
         .unwrap();
@@ -166,6 +173,7 @@ async fn a_search_that_brings_a_marked_sessions_words_is_refused_by_a_real_turn(
         .unwrap();
     eprintln!("session A resumed: {third}");
     assert_eq!(log_of(&log, "secret-remember").len(), before, "{third}");
+    crate::carpe_diem::local_session::clear();
     let _ = backend.kill();
     let _ = backend.wait();
 }

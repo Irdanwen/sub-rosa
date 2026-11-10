@@ -1658,6 +1658,21 @@ pass of this lot. Not done half.
   rotation (the lineage at the proxy), the fail-closed file, `memory`
   refused, `search_past_chats` filtered, the index's change.
 
+**Mutations** on a copy of the final commit: 34 guards (the kernel's
+folder rule, its reach over the temp folder, the state folders and the
+state files' names, the write refusal, no allow after the refusal, the
+other names and their folders, the section itself; the folder names; the
+engine's moved folder, its kernel refusals of a folder and of a write, the
+other names walked and a home key's other name, the stale index; the
+proxy's received sessions, a home's side requests, the unreadable file, the
+marking of a held session, the content mark, `403 Forbidden`, the home
+header; the plugin's header on every request, what a session received,
+memory closed, closed when unreadable, the allowlist and the batch; both
+searches of past chats; the kernel refusal of a named read and git's
+objects). 33 were caught on the first run. The content mark's was not: the
+test's request named no session, and the home's marks held it anyway. The
+mark is now tried alone, and the mutant is caught.
+
 **Also true and not said before**: under the jail, `execute_code` is
 refused for a model outside a TEE in a project that tracks a secret in git
 (its objects are readable, so the code may read them).
