@@ -302,6 +302,15 @@ fn a_value_cut_in_lines_dumped_or_in_capitals_is_found() {
     ] {
         assert_eq!(carried_in(&body(&content)), Ok(true), "{label}: {content}");
     }
+    // A value in mixed case, served, then sent in capitals or in lower
+    // case: found by its lower-case print (from sixteen characters).
+    remember(
+        Path::new(".npmrc"),
+        "//r.example.test/:_authToken=MixedCaseTok3nAbCdEf\n",
+    );
+    for content in ["MIXEDCASETOK3NABCDEF", "x mixedcasetok3nabcdef y"] {
+        assert_eq!(carried_in(&body(content)), Ok(true), "{content}");
+    }
     // A value split by a blank is found now; still out of reach by
     // construction: reversed, or in two messages.
     assert_eq!(carried_in(&body("sk-live-4f9c 2e7a1b3d5f60")), Ok(true));
