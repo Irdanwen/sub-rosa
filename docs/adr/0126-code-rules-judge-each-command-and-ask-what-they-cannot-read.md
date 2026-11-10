@@ -1773,8 +1773,8 @@ working folder.
 | Launcher | How it starts | What holds it before the trust |
 |---|---|---|
 | `terminal`, foreground (`tools/environments/local.py`, `init_session`, `_run_bash`) | once `bash -l -c` sourcing `~/.profile`, `~/.bash_profile`, `~/.bashrc` to take the snapshot, then `bash -c` sourcing it | the guard sourced last (`terminal.shell_init_files`); the rules judge on the snapshot's `PATH` |
-| `terminal(background=true)`, pipe (`tools/process_registry.py:763-772`) | `[$SHELL, "-lic", "set +m; <cmd>"]`, the runtime's environment | `SHELL` is Sub Rosa's wrapper (below); the rules judge on the `PATH` that very shell gives, measured by the plugin (`background_path`), unknown when it cannot be told |
-| `terminal(background=true)`, pseudo-terminal (`process_registry.py:724-729`) | the same argument list | the same wrapper and measure |
+| `terminal(background=true)`, pipe (`tools/process_registry.py:763-772`) | `[$SHELL, "-lic", "set +m; <cmd>"]`, the runtime's environment | `SHELL` is Sub Rosa's wrapper (below), so its `PATH` is guarded like the snapshot's; before the trust, a `SHELL` that is not the wrapper makes the command's `PATH` unknown, and it asks |
+| `terminal(background=true)`, pseudo-terminal (`process_registry.py:724-729`) | the same argument list | the same wrapper and rule |
 | the linter after a write (`tools/file_operations.py`, `_check_lint`) | through the foreground terminal | the guard; `.ts` asks; `.js`, `.rs`, `.go` ask when the `PATH` sent finds a program of the folder (`SHELL_LINTERS`) |
 | `execute_code` (`tools/code_execution_tool.py:1398`) | `[python, script]`, no shell, the runtime's environment (no profile) | a `sandboxed` rule: it asks before the trust |
 | `process` (write, submit) | writes to a background process started as above | the rules judge the text |
@@ -1817,14 +1817,21 @@ the wrapper, the `PATH` it gives keeps nothing of the folder, the rules
 asked with that `PATH` allow them, and none runs a file of the folder. The
 control (the person's zsh as `SHELL`) runs the folder's `ls`. Unit tests run
 the wrapper in every form of `-c` for zsh and bash against the seven
-hostile files (the control: the shell alone runs the folder's `node`), and
-the plugin's test shows a background command judged on its own `PATH`
-(asked when it holds the folder, asked when it cannot be read, while the
-same command in the foreground is allowed). End to end in the real
+hostile files (the control: the shell alone runs the folder's `node`).
+
+*The same day's security review* found the first form of the rules' side
+probed the background `PATH` by running `$SHELL -lic` in the model's
+working folder before the trust: the person's start-up files, and the
+`direnv` or `mise` hooks they set, ran there to answer a question. The
+probe is gone. The wrapper covers the background: before the trust
+(`GIT_DIR=/dev/null`, set only then) a background command whose `SHELL` is
+the wrapper is judged as in the foreground, its `PATH` guarded alike; one
+whose `SHELL` is not is judged with an unknown `PATH` and asks. The
+plugin's test shows both, and that no shell is run to find out. End to end in the real
 runtime: a model that starts `node --version` in the background, for a
 person whose start-up files all put `node_modules/.bin` on `PATH`, runs
 nothing of the folder before the trust; trusted (the person's `SHELL`
-again), the rules, told that `PATH`, ask.
+again), the folder's `node` runs, which is the control.
 
 **A read-only git view before the trust.** The fifth audit corrected the
 previous addendum: reading a configuration runs nothing; running a program
@@ -1839,7 +1846,24 @@ server's token (`code::structure::git_view`, route `/structure/git`):
 `rev:path`), `branch`, `tag`, `ls-files`, `blame`, `grep` (a fixed string).
 The arguments are the view's: a command among nine, a revision and a path
 each checked and given on their side of `--`. Not a third implementation of
-git. A repository the layers refuse is said so, and the person can trust
+git.
+
+*Secrets* (the same security review). The first form served a secret
+file's content (`show HEAD:.env`, `grep`, `diff`, `show` of a commit). Now
+a file whose name is in the app's one table of secrets
+(`path_confinement::is_secret_file`, ADR-0140) never has its content
+shown: a path that names one is refused (`blame`, `show rev:path`, any
+path limit); `diff`, `show` and `grep` get the table's `:(exclude)`
+pathspecs, and their output is filtered again file by file (a patch
+section whose file cannot be told, a quoted name, is dropped; `grep` runs
+with `--null`, so every line's file is told); every revision must name a
+commit, since a blob or a tree by its id would show a secret's bytes past
+every name. Names alone (`status`, `ls-files`, `--stat`) show, as the code
+review shows them. Tested with `.env`, `config/.env.local`, `.ssh/id_rsa`
+and a `.pem`, committed and changed: no command shows their content, and
+the blob and the tree by their ids are refused. When lot C3.5 (`read_file`
+served, its TEE condition) lands, the view takes its rule for secrets from
+the same place (a comment marks the seam). A repository the layers refuse is said so, and the person can trust
 the folder from the card. The note to the agent names the tool
 (`code-prompt-v8`). Tested on the repositories a jail can plant
 (`jailed_git::planted`): settings that name programs (an fsmonitor, a

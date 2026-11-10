@@ -13,8 +13,24 @@
 //! the layers forbid. A repository they refuse is said so, and the person
 //! can trust the folder.
 //!
-//! The arguments are the view's, never the agent's: a command among four, a
+//! The arguments are the view's, never the agent's: a command among nine, a
 //! revision and a path, each checked, each given after its own separator.
+//!
+//! **Secrets** (security review of the sixth pass). A file whose name is in
+//! the app's one table of secrets (`path_confinement::is_secret_file`,
+//! ADR-0140) never has its content shown: a path that names one is refused;
+//! a command that shows contents (`diff`, `show`, `grep`) gets the table's
+//! `:(exclude)` pathspecs (`path_confinement::secret_pathspecs`) and its
+//! output is filtered again, file by file, a section whose file cannot be
+//! told dropped; a revision must name a commit (a blob or a tree by its id
+//! would show a secret's bytes past every name). Names alone (`status`,
+//! `ls-files`, `--stat`) are shown, as the code review shows them.
+//!
+//! MERGE WITH C3.5: when the lot that serves `read_file` (and its TEE
+//! condition) lands, this view must take its rule for secrets from the same
+//! place, so that a secret's content reaches the model through `git_read`
+//! exactly when, and to the model, that `read_file` would serve it, never
+//! more.
 
 use std::path::Path;
 
@@ -67,6 +83,13 @@ fn invalid(message: &str) -> AppError {
     AppError::new("git_read_invalid", message)
 }
 
+fn secret() -> AppError {
+    AppError::new(
+        "git_read_secret",
+        "This file is a secret by its name: git_read never shows its content.",
+    )
+}
+
 /// A revision as the view accepts it: a name, a hash, `HEAD~2`, `a..b`,
 /// never an option.
 fn revision(rev: &str) -> Result<&str, AppError> {
@@ -97,13 +120,103 @@ fn relative_path(path: &str) -> Result<&str, AppError> {
         && !Path::new(path)
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir));
-    if ok {
-        Ok(path)
-    } else {
-        Err(invalid(
+    if !ok {
+        return Err(invalid(
             "This path is not one git_read takes: a path inside the working folder.",
-        ))
+        ));
     }
+    if crate::path_confinement::is_secret_file(Path::new(path)) {
+        return Err(secret());
+    }
+    Ok(path)
+}
+
+/// The revisions `request` names, each endpoint of `a..b` and `a...b`
+/// apart, and the name before `rev:path`.
+fn endpoints(request: &GitRead) -> Vec<String> {
+    let Some(rev) = request.rev.as_deref() else {
+        return Vec::new();
+    };
+    let rev = rev.split_once(':').map_or(rev, |(name, _)| name);
+    rev.split("...")
+        .flat_map(|part| part.split(".."))
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The names of the files a patch section's header line names, or `None`
+/// when they cannot be told (a quoted name): the section is then dropped.
+fn section_names(header: &str) -> Option<Vec<String>> {
+    if let Some(rest) = header
+        .strip_prefix("diff --cc ")
+        .or_else(|| header.strip_prefix("diff --combined "))
+    {
+        return (!rest.contains('"')).then(|| vec![rest.to_string()]);
+    }
+    let rest = header.strip_prefix("diff --git ")?;
+    if rest.contains('"') || !rest.starts_with("a/") {
+        return None;
+    }
+    // Every way the line can split into `a/X b/Y` counts: a name with
+    // " b/" in it is read both ways.
+    let names: Vec<String> = rest
+        .match_indices(" b/")
+        .flat_map(|(at, _)| [rest[2..at].to_string(), rest[at + 3..].to_string()])
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+/// `text` without the patch sections of secret files (or of files whose
+/// names cannot be told), and how many it left out.
+fn without_secret_sections(text: &str) -> (String, usize) {
+    let mut kept = String::new();
+    let mut dropping = false;
+    let mut dropped = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("diff --git ")
+            || line.starts_with("diff --cc ")
+            || line.starts_with("diff --combined ")
+        {
+            dropping = section_names(line.trim_end_matches('\n')).is_none_or(|names| {
+                names
+                    .iter()
+                    .any(|name| crate::path_confinement::is_secret_file(Path::new(name)))
+            });
+            dropped += usize::from(dropping);
+        }
+        if !dropping {
+            kept.push_str(line);
+        }
+    }
+    (kept, dropped)
+}
+
+/// The section filter, for the tests.
+#[cfg(test)]
+pub fn filter_for_tests(text: &str) -> (String, usize) {
+    without_secret_sections(text)
+}
+
+/// `git grep --null` output (`path\0line:text`) without the lines of secret
+/// files, as `path:line:text`, and how many it left out.
+fn without_secret_lines(text: &str) -> (String, usize) {
+    let mut kept = String::new();
+    let mut dropped = 0;
+    for line in text.split_inclusive('\n') {
+        let Some((path, rest)) = line.split_once('\0') else {
+            dropped += 1;
+            continue;
+        };
+        if crate::path_confinement::is_secret_file(Path::new(path)) {
+            dropped += 1;
+            continue;
+        }
+        kept.push_str(path);
+        kept.push(':');
+        kept.push_str(&rest.replace('\0', ":"));
+    }
+    (kept, dropped)
 }
 
 /// A revision, or `rev:path` (a file as it was), as `show` takes it.
@@ -124,9 +237,13 @@ pub fn arguments(request: &GitRead) -> Result<Vec<String>, AppError> {
                 .map(String::from)
                 .to_vec();
             args.push("--no-show-signature".to_string());
+            let blob = shown.contains(':');
             args.push(shown);
             args.push("--".to_string());
             args.extend(path.map(str::to_string));
+            if !blob {
+                args.extend(crate::path_confinement::secret_pathspecs());
+            }
             return Ok(args);
         }
     }
@@ -212,7 +329,17 @@ pub fn arguments(request: &GitRead) -> Result<Vec<String>, AppError> {
                 return Err(invalid("git_read grep searches the working tree only."));
             }
             args.extend(
-                ["grep", "-n", "-I", "--no-color", "--no-textconv", "-F", "-e"].map(String::from),
+                [
+                    "grep",
+                    "--null",
+                    "-n",
+                    "-I",
+                    "--no-color",
+                    "--no-textconv",
+                    "-F",
+                    "-e",
+                ]
+                .map(String::from),
             );
             args.push(pattern.to_string());
         }
@@ -230,12 +357,35 @@ pub fn arguments(request: &GitRead) -> Result<Vec<String>, AppError> {
     }
     args.push("--".to_string());
     args.extend(path.map(str::to_string));
+    if matches!(request.command.as_str(), "diff" | "show" | "grep") {
+        args.extend(crate::path_confinement::secret_pathspecs());
+    }
     Ok(args)
 }
 
 /// Runs the view on `root` (the folder the request's token was granted).
 pub fn read(root: &Path, request: &GitRead) -> Result<Value, AppError> {
     let args = arguments(request)?;
+    // Every revision names a commit: a blob or a tree by its id would show
+    // a secret's bytes past every name.
+    for endpoint in endpoints(request) {
+        let commit = format!("{endpoint}^{{commit}}");
+        let verified = match crate::hermes_bridge::jailed_git::run(
+            root,
+            &["rev-parse", "--verify", "--quiet", &commit],
+        ) {
+            Ok(output) => output.status.success(),
+            Err(error) if error.code == "git_unsafe_folder" => {
+                return Ok(json!({"refused": true, "error": REFUSED}));
+            }
+            Err(error) => return Err(error),
+        };
+        if !verified {
+            return Err(invalid(
+                "This revision does not name a commit here: git_read takes a branch, a tag, a commit, HEAD~n or a..b.",
+            ));
+        }
+    }
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = match crate::hermes_bridge::jailed_git::run(root, &borrowed) {
         Ok(output) => output,
@@ -244,14 +394,27 @@ pub fn read(root: &Path, request: &GitRead) -> Result<Value, AppError> {
         }
         Err(error) => return Err(error),
     };
-    let truncated = output.stdout.len() > MAX_OUTPUT;
-    let shown = &output.stdout[..output.stdout.len().min(MAX_OUTPUT)];
+    // Filtered again, file by file, whatever the pathspecs left.
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (text, withheld) = match request.command.as_str() {
+        "diff" | "show" => without_secret_sections(&text),
+        "grep" => without_secret_lines(&text),
+        _ => (text, 0),
+    };
+    let truncated = text.len() > MAX_OUTPUT;
+    let mut end = text.len().min(MAX_OUTPUT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
     let mut answer = json!({
         "command": request.command,
-        "output": String::from_utf8_lossy(shown),
+        "output": &text[..end],
         "truncated": truncated,
         "exit_code": output.status.code(),
     });
+    if withheld > 0 {
+        answer["secrets_withheld"] = json!(withheld);
+    }
     if !output.status.success() {
         let stderr = &output.stderr[..output.stderr.len().min(4096)];
         answer["error"] = json!(String::from_utf8_lossy(stderr));

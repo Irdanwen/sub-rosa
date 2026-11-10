@@ -616,7 +616,7 @@ fn an_untrusted_runtime_is_given_the_shell_wrapper() {
         .get_envs()
         .find(|(key, _)| *key == "SHELL")
         .and_then(|(_, value)| value)
-        .map(|value| PathBuf::from(value));
+        .map(PathBuf::from);
     let shell = shell.unwrap();
     assert!(
         shell.starts_with(repo.home.join("plugins")),

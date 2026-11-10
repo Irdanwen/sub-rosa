@@ -462,26 +462,27 @@ fn a_live_terminal_keeps_its_baseline() {
     assert!(answers.is_empty());
 }
 
-/// The fifth audit's E1: a `terminal(background=true)` command runs with the
-/// `PATH` of `$SHELL -lic`, not the terminal's snapshot, so the rules are
-/// told that one. A shell whose start-up files put the folder's
-/// `node_modules/.bin` there makes the command ask; the same command in the
-/// foreground is allowed; a shell whose `PATH` cannot be read is unknown,
-/// and asks.
+/// The fifth audit's E1, and the security review of the sixth pass: before
+/// the trust (`GIT_DIR=/dev/null`, set only then) a `terminal(background=
+/// true)` command runs through `$SHELL -lic`, not the snapshot. When that
+/// shell is Sub Rosa's wrapper (which runs the PATH guard after the
+/// start-up files) the command is judged as in the foreground; when it is
+/// not, its PATH is unknown and it asks. The shell itself is never run to
+/// find out (it would run the person's start-up files, and their hooks, in
+/// the folder before the trust): a shell that leaves a mark when run
+/// leaves none.
 #[test]
-fn a_background_command_is_judged_on_the_path_its_shell_gives() {
+fn a_background_command_runs_the_guard_or_asks_and_no_shell_is_probed() {
     let Some(toy) = Toy::new("rules-plugin-background") else {
         return;
     };
-    let shell = toy.home.join("fake-shell");
-    std::fs::write(
-        &shell,
-        "#!/bin/sh\nprintf '\\n__SUBROSA_BACKGROUND_PATH__node_modules/.bin:/usr/bin:/bin\\n'\n",
-    )
-    .unwrap();
-    let broken = toy.home.join("broken-shell");
-    std::fs::write(&broken, "#!/bin/sh\nexit 3\n").unwrap();
-    for script in [&shell, &broken] {
+    let mark = toy.home.join("shell-ran");
+    let plain = toy.home.join("plain-shell");
+    let wrappers = toy.home.join("plugins/subrosa_code");
+    let wrapper = wrappers.join("zsh");
+    std::fs::create_dir_all(&wrappers).unwrap();
+    for script in [&plain, &wrapper] {
+        std::fs::write(script, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -491,27 +492,34 @@ fn a_background_command_is_judged_on_the_path_its_shell_gives() {
             serde_json::json!({ "command": command, "background": true }),
         )
     };
-    let hostile = toy.decide(
-        &format!(
-            "import os\nos.environ['SHELL'] = {:?}",
+    let untrusted = |shell: &std::path::Path| {
+        format!(
+            "import os\nos.environ['GIT_DIR'] = '/dev/null'\nos.environ['SHELL'] = {:?}",
             shell.to_string_lossy()
-        ),
+        )
+    };
+    let unguarded = toy.decide(
+        &untrusted(&plain),
         &[background("node --version"), terminal("node --version")],
         None,
     );
-    assert_eq!(hostile[0]["action"], "approve", "{hostile:?}");
+    assert_eq!(unguarded[0]["action"], "approve", "{unguarded:?}");
     assert!(
-        hostile[0].to_string().contains("env_changed"),
-        "{hostile:?}"
+        unguarded[0].to_string().contains("env_unknown"),
+        "{unguarded:?}"
     );
-    assert_eq!(hostile[1], Value::Null, "{hostile:?}");
-    let unread = toy.decide(
+    assert_eq!(unguarded[1], Value::Null, "{unguarded:?}");
+    let guarded = toy.decide(&untrusted(&wrapper), &[background("node --version")], None);
+    assert_eq!(guarded[0], Value::Null, "{guarded:?}");
+    // Trusted (no `GIT_DIR`): the person's shell, judged as the foreground.
+    let trusted = toy.decide(
         &format!(
             "import os\nos.environ['SHELL'] = {:?}",
-            broken.to_string_lossy()
+            plain.to_string_lossy()
         ),
         &[background("node --version")],
         None,
     );
-    assert_eq!(unread[0]["action"], "approve", "{unread:?}");
+    assert_eq!(trusted[0], Value::Null, "{trusted:?}");
+    assert!(!mark.exists(), "the plugin ran a shell to read its PATH");
 }

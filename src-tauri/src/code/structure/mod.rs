@@ -420,7 +420,7 @@ pub async fn route(
 
 #[cfg(test)]
 mod bounds_tests;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod git_view_tests;
 #[cfg(test)]
 mod tests;

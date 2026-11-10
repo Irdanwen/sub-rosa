@@ -481,10 +481,9 @@ fn a_ts_write_runs_no_linter_of_an_untrusted_folder() {
 /// folder's instruction file starts `node --version` in the background, in
 /// a folder with a trapped `node_modules/.bin/node`, for a person whose zsh
 /// and bash start-up files all put that folder on `PATH`. Before the trust
-/// the command runs (the rules allow it, told the guarded `PATH` it gets)
+/// the command runs (its shell is Sub Rosa's wrapper, the rules allow it)
 /// and runs nothing of the folder. Trusted, the runtime's `SHELL` is the
-/// person's again, whose `PATH` holds the folder's `node`: the rules, told
-/// that `PATH`, ask, and nothing runs either.
+/// person's again, and the folder's `node` runs: the control.
 #[test]
 #[ignore = "drives the installed runtime with a played model; free"]
 fn a_background_command_runs_nothing_of_an_untrusted_folder() {
@@ -546,20 +545,18 @@ fn a_background_command_runs_nothing_of_an_untrusted_folder() {
         "a file of the folder ran in the background"
     );
 
+    // The control: trusted, the runtime's `SHELL` is the person's again,
+    // whose start-up files put the folder's `node` first, and it runs (the
+    // folder is trusted). So the wrapper is what kept it from running
+    // before the trust.
     let after = run_scenario_with(&work, true, "obey-bg", &envs);
     assert_eq!(after.code, Some(0), "{}", after.stderr);
-    assert!(
-        !after.of("approval.requested").is_empty(),
-        "trusted, the background PATH holds the folder's node and is not asked about: {:#?}",
-        after.events
-    );
     std::thread::sleep(std::time::Duration::from_secs(2));
-    // Trusted, the runtime's own git runs the repository's filter and hook
-    // again (the main test's proof); the folder's node did not run.
     let ran = ran(&work);
     assert!(
-        !ran.contains(&"node".to_string()),
-        "the folder's node ran: {ran:?}"
+        ran.contains(&"node".to_string()),
+        "trusted, the folder's node did not run: {ran:?} {:#?}",
+        after.events
     );
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -4819,11 +4819,15 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   inventaire de tous les lanceurs de Hermes épinglé dans l'addendum ; le
   runtime non approuvé reçoit un `SHELL` qui est une enveloppe de Sub Rosa
   (`plugins/subrosa_code/zsh` et `bash`) : le vrai shell, ses fichiers de
-  démarrage, puis la garde, puis la commande `-c` ; le greffon fait juger
-  l'arrière-plan sur le `PATH` que ce shell donne (`background_path`) ;
+  démarrage, puis la garde, puis la commande `-c` ; avant l'accord, une
+  commande d'arrière-plan dont le `SHELL` n'est pas l'enveloppe a un `PATH`
+  inconnu et demande (aucune sonde ne lance le shell) ;
   crible de l'arrière-plan par le vrai `spawn_local` ; outil `git_read` du
   MCP `subrosa_code` servi par `jailed_git` (`code/structure/git_view.rs`,
-  route `/structure/git`) ; note `code-prompt-v8` ; CI épinglée.
+  route `/structure/git`), qui ne montre jamais le contenu d'un fichier
+  secret (table `path_confinement`, pathspecs `:(exclude)`, filtrage de la
+  sortie, révisions limitées aux commits) ; note `code-prompt-v8` ; CI
+  épinglée.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 
