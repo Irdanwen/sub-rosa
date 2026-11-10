@@ -434,7 +434,7 @@ where
     let name = facts.name.clone().unwrap_or_else(|| facts.model.clone());
     Some(match (&read, sessions.is_empty()) {
         _ if values.is_err() => format!(
-            "Sub Rosa cannot read the values of the secret files it served, so every request goes only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}."
+            "Sub Rosa cannot read the values of the secret files it served (their file or its key is missing or cannot be read), so every request goes only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}, or forget them in Settings, Privacy."
         ),
         _ if values == Ok(true) => format!(
             "This request holds a value of a file that may hold secrets, which Sub Rosa served to a model in a TEE, so it goes only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}, or start a new conversation that does not carry it."
@@ -496,7 +496,7 @@ pub fn serve(sessions: &[&str], path: &Path, home: Option<&str>) -> Result<(Stri
     let text = String::from_utf8_lossy(&bytes).into_owned();
     // Its values: any request that carries one later goes only to a model
     // in a TEE, whatever way it took (lot C3.5, fifth pass, D1).
-    super::secret_values::remember(&text);
+    super::secret_values::remember(&path, &text);
     mark_in(&session, home);
     Ok((text, truncated))
 }

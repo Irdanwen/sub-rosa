@@ -1040,6 +1040,20 @@ fn push_agent_secrets(out: &mut String, grants: &SandboxGrants<'_>) {
         "(deny {moves}\n  (require-all {scope}{outside}\n    (require-any {})))\n",
         regexes(&filters.containers)
     ));
+    // The key of the served values' prints, beside the marks (the folder
+    // above the runtime's home): never read, written or replaced by the
+    // jail (lot C3.5, sixth pass).
+    if let Some(folder) = grants.hermes_home.parent() {
+        out.push_str(";; The key of the secret values' prints: the app's alone.\n");
+        out.push_str(&format!(
+            "(deny file-read* file-write* (literal {}))\n",
+            sbpl_quote(
+                &folder
+                    .join(crate::code::rules::secret_values::KEY_FILE_NAME)
+                    .to_string_lossy()
+            )
+        ));
+    }
     // The other names of a secret, made before the run (S1, hard links),
     // refused by name; and every folder on the way to one, inside the
     // reach, never renamed, swapped or cloned: moved, the name would be

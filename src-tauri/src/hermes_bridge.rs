@@ -9759,6 +9759,10 @@ mod tests {
         .expect("sync config");
 
         let config = std::fs::read_to_string(home.path().join("config.yaml")).expect("read config");
+        // Every request names its home, side requests too (lot C3.5).
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&config).expect("yaml");
+        let named = parsed["model"]["default_headers"]["X-Subrosa-Home"].as_str();
+        assert_eq!(named, Some(home.path().to_string_lossy().as_ref()));
         assert!(config.contains("platform_toolsets:"));
         assert!(config.contains(&builtin_mcp::cron_entry(CRON_SANDBOXED_TOOLSETS)));
         for toolset in [

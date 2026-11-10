@@ -6,25 +6,27 @@
 //! runs there), a note, a file the agent wrote.
 //!
 //! - **What is kept.** When the app serves an approved read, or a call that
-//!   may send a secret's content runs, the values of the files it named are
-//!   taken: the value of each `KEY=value` (or `KEY: value`, `"key": "value"`),
-//!   and each other line of the file (a private key's body, a token alone).
-//!   A value shorter than [`MIN_VALUE_CHARS`] or a banal one (`true`,
-//!   `localhost`, a short number) is left out: it would refuse ordinary
-//!   text, and it is not what a secret file holds a secret as.
+//!   may send a secret's content runs, the secret fields of the files it
+//!   named are taken, read as their format writes them (`secret_formats`,
+//!   sixth pass): a password, a token, a secret, a private key, an `auth`;
+//!   never a region, a host, a bucket or a public identifier.
 //! - **Never in clear.** Each value is kept as keyed prints only: a rolling
 //!   hash of its first [`ANCHOR`] bytes and an HMAC-SHA256 of the whole,
-//!   both under a key the app keeps in the system keychain, in
-//!   `code-secret-values.json` beside the marks. The jail may read the file:
-//!   without the key it says nothing of the values.
+//!   under a key in [`KEY_FILE_NAME`] (`0600`, beside the marks, refused to
+//!   the jail by its kernel), in `code-secret-values.json`. The jail may
+//!   read the prints: without the key they say nothing of the values.
 //! - **Found as written and encoded.** Each value is kept as written, JSON
-//!   escaped, percent-encoded, in hex (both cases) and in base64 (standard
-//!   and URL, at each of the three alignments, so a value inside a longer
-//!   base64 text is found). The proxy slides a window over the body as sent
-//!   and over the strings its JSON decodes to (`\n`, `\"`, `\u…`).
-//! - **Fails closed.** A file of prints that cannot be read, or a key the
-//!   keychain will not give while prints exist, refuses every request but a
-//!   TEE model's.
+//!   escaped, percent-encoded, in hex, in base64 (standard and URL, at each
+//!   of the three alignments), without its blanks and, from
+//!   [`CASE_BLIND_CHARS`] characters, in lower case. The proxy slides a
+//!   window over the body as sent, over the strings its JSON decodes to
+//!   without blanks (base64 cut in lines), the same in lower case, and the
+//!   hex of a dump made of groups (`xxd`).
+//! - **Fails closed.** A file of prints that cannot be read, or a key that
+//!   cannot be read while prints exist, refuses every request but a TEE
+//!   model's, and says how to reopen (forget them in Settings, Privacy).
+//! - **Forgotten on request.** "Forget them" forgets the marks and these
+//!   prints: copies already written may then go to any model.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -37,44 +39,8 @@ use sha2::{Digest, Sha256};
 /// The file of prints, in the marks' folder.
 pub const FILE_NAME: &str = "code-secret-values.json";
 
-/// The shortest value kept, in characters (ADR-0126, 2026-11-10: a common
-/// minimum for a password, and below it the values of a real `.env` are
-/// flags, ports and hosts, which would refuse ordinary text).
-pub const MIN_VALUE_CHARS: usize = 8;
-
 /// The bytes a window looks at before a value is checked whole.
 pub const ANCHOR: usize = 8;
-
-/// Values that are never a secret, whatever their length.
-const BANAL: &[&str] = &[
-    "true",
-    "false",
-    "yes",
-    "no",
-    "on",
-    "off",
-    "null",
-    "none",
-    "undefined",
-    "localhost",
-    "127.0.0.1",
-    "0.0.0.0",
-    "development",
-    "production",
-    "staging",
-    "test",
-    "debug",
-    "info",
-    "warning",
-    "error",
-    "changeme",
-    "password",
-    "example",
-    "secret",
-    "default",
-    "enabled",
-    "disabled",
-];
 
 /// The largest number of prints kept (the oldest go first).
 const MAX_PRINTS: usize = 65_536;
@@ -100,14 +66,13 @@ struct Store {
 static LOCK: Mutex<()> = Mutex::new(());
 static KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
-#[cfg(all(not(debug_assertions), not(test)))]
-const KEYCHAIN_SERVICE: &str = "xyz.carpediem.subrosa.code-secret-values";
-#[cfg(all(debug_assertions, not(test)))]
-const KEYCHAIN_SERVICE: &str = "xyz.carpediem.subrosa-dev.code-secret-values";
-#[cfg(not(test))]
-const KEYCHAIN_ACCOUNT: &str = "hmac-key";
+/// The key of the prints, beside them in the app's data folder (`0600`),
+/// which the jail's kernel refuses to read (ADR-0140, addendum of
+/// 2026-11-10): no keychain prompt, and a release build reads it as a
+/// debug one does.
+pub const KEY_FILE_NAME: &str = "code-secret-values-key";
 
-/// A key for this process only (tests): the keychain is never touched.
+/// A key for this process only (tests): no file is touched.
 #[cfg(test)]
 pub fn use_test_key() {
     let mut key = KEY
@@ -118,8 +83,8 @@ pub fn use_test_key() {
     }
 }
 
-/// The key of the prints: in this process once read, else from the
-/// keychain, made there when `create` and none exists.
+/// The key of the prints: in this process once read, else from its file,
+/// made there when `create` and none exists.
 fn key(create: bool) -> Result<[u8; 32], ()> {
     let mut held = KEY
         .lock()
@@ -127,25 +92,40 @@ fn key(create: bool) -> Result<[u8; 32], ()> {
     if let Some(key) = *held {
         return Ok(key);
     }
-    let key = keychain_key(create)?;
+    let path = super::secret_sessions::file_in_folder(KEY_FILE_NAME).ok_or(())?;
+    let key = key_from_file(&path, create)?;
     *held = Some(key);
     Ok(key)
 }
 
-/// Tests never touch the keychain: no key unless [`use_test_key`].
+/// Tests read their own key (`use_test_key`) and touch no file here.
 #[cfg(test)]
-fn keychain_key(_create: bool) -> Result<[u8; 32], ()> {
+fn key_from_file(_path: &Path, _create: bool) -> Result<[u8; 32], ()> {
     Err(())
 }
 
 #[cfg(not(test))]
-fn keychain_key(create: bool) -> Result<[u8; 32], ()> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).map_err(|_| ())?;
-    match entry.get_password() {
+fn key_from_file(path: &Path, create: bool) -> Result<[u8; 32], ()> {
+    read_or_make_key(path, create)
+}
+
+/// Reads the key at `path`, or makes it there (`0600`, never through a
+/// link, never over a file) when `create` and none exists.
+fn read_or_make_key(path: &Path, create: bool) -> Result<[u8; 32], ()> {
+    match std::fs::read_to_string(path) {
         Ok(text) => hex_decode(&text).ok_or(()),
-        Err(keyring::Error::NoEntry) if create => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
+            use std::io::Write as _;
             let key: [u8; 32] = rand::random();
-            entry.set_password(&hex(&key)).map_err(|_| ())?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            let mut file = options.open(path).map_err(|_| ())?;
+            file.write_all(hex(&key).as_bytes()).map_err(|_| ())?;
             Ok(key)
         }
         Err(_) => Err(()),
@@ -156,7 +136,6 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[cfg_attr(test, allow(dead_code))]
 fn hex_decode(text: &str) -> Option<[u8; 32]> {
     let text = text.trim();
     if text.len() != 64 {
@@ -228,105 +207,11 @@ fn anchor_of(base: u64, bytes: &[u8]) -> u64 {
         .fold(0, |hash, byte| add(mul(hash, base), u64::from(*byte) + 1))
 }
 
-/// The values of a secret file worth keeping.
+/// The values of a secret file worth keeping (its format's secret fields,
+/// `secret_formats`), named `path`.
 #[must_use]
-pub fn values(text: &str) -> Vec<String> {
-    values_at_least(text, MIN_VALUE_CHARS)
-}
-
-fn values_at_least(text: &str, min: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with("//")
-            || line.starts_with(';')
-            || (line.starts_with("-----") && line.ends_with("-----"))
-        {
-            continue;
-        }
-        let value = assigned(line).unwrap_or(line);
-        let value = unquoted(value);
-        if worth_keeping(value, min) && !out.iter().any(|kept| kept == value) {
-            out.push(value.to_string());
-        }
-    }
-    out
-}
-
-/// The value of `KEY=value`, `export KEY=value`, `KEY: value`, `"key": "value"`.
-fn assigned(line: &str) -> Option<&str> {
-    let line = line.strip_prefix("export ").unwrap_or(line);
-    let at = line.find(['=', ':'])?;
-    let key = line[..at].trim().trim_matches('"').trim_matches('\'');
-    let named = !key.is_empty()
-        && key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-    if !named {
-        return None;
-    }
-    let mut value = line[at + 1..].trim();
-    value = value.trim_end_matches(',').trim();
-    // A comment after an unquoted value.
-    if !value.starts_with(['"', '\'']) {
-        if let Some(cut) = value.find(" #") {
-            value = value[..cut].trim();
-        }
-    }
-    Some(value)
-}
-
-fn unquoted(value: &str) -> &str {
-    for quote in ['"', '\''] {
-        if let Some(inner) = value
-            .strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-        {
-            return inner;
-        }
-    }
-    value
-}
-
-fn worth_keeping(value: &str, min: usize) -> bool {
-    let chars = value.chars().count();
-    if chars < min {
-        return false;
-    }
-    // An address with no credential in it (no `user:pass@`, no query) is
-    // where a service lives, not a secret: refusing it would refuse any
-    // request that names the service.
-    if let Some((_, rest)) = value.split_once("://") {
-        if !rest.contains('@') && !rest.contains('?') && !rest.contains(char::is_whitespace) {
-            return false;
-        }
-    }
-    let lower = value.to_lowercase();
-    if BANAL.contains(&lower.as_str()) {
-        return false;
-    }
-    if value.chars().all(|c| c.is_ascii_digit()) && chars < 12 {
-        return false;
-    }
-    // A word written for people or programs to read (`service_account`):
-    // a setting, not a secret, unless it is long enough to be a phrase.
-    let word = value
-        .split(['_', '-', '.'])
-        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase()));
-    if word && chars < 20 {
-        return false;
-    }
-    let local = [
-        "http://localhost",
-        "https://localhost",
-        "http://127.0.0.1",
-        "http://0.0.0.0",
-    ];
-    !local
-        .iter()
-        .any(|prefix| lower.starts_with(prefix) && lower.len() <= prefix.len() + 6)
+pub fn values_of(path: &Path, text: &str) -> Vec<String> {
+    super::secret_formats::extract(path, text).values
 }
 
 /// The forms a value is looked for in.
@@ -356,13 +241,27 @@ pub fn forms(value: &str) -> Vec<Vec<u8>> {
             }
         }
     }
+    // As the views a request is read in write it (D1b): without blanks,
+    // and, from sixteen characters, in lower case.
+    let squeezed: Vec<u8> = bytes
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    out.push(squeezed);
+    if value.chars().count() >= CASE_BLIND_CHARS {
+        out.push(value.to_lowercase().into_bytes());
+    }
     out.retain(|form| form.len() >= ANCHOR);
     out.sort();
     out.dedup();
     out
 }
 
-fn path() -> Option<std::path::PathBuf> {
+/// From this length a value is also looked for without its case.
+pub const CASE_BLIND_CHARS: usize = 16;
+
+fn store_path() -> Option<std::path::PathBuf> {
     super::secret_sessions::file_in_folder(FILE_NAME)
 }
 
@@ -374,32 +273,32 @@ fn read_store(path: &Path) -> Result<Store, ()> {
     }
 }
 
-/// Keeps the prints of the values of `text` (a secret file's content).
-/// A store that cannot be read is never written over; a key the keychain
-/// will not give keeps nothing, said in the log.
-pub fn remember(text: &str) {
-    let values = values(text);
+/// Keeps the prints of the values of `text`, the content of the secret
+/// file `path`. A store that cannot be read is never written over; a key
+/// that cannot be read or made keeps nothing, said in the log.
+pub fn remember(path: &Path, text: &str) {
+    let values = values_of(path, text);
     if values.is_empty() {
         return;
     }
-    let Some(path) = path() else { return };
+    let Some(store) = store_path() else { return };
     let Ok(key) = key(true) else {
         tracing::warn!(
-            "code rules: the keychain gave no key; the values of a secret file were not kept"
+            "code rules: the key of the secret values cannot be read or made; the values of a secret file were not kept"
         );
         return;
     };
     let _held = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Ok(mut store) = read_store(&path) else {
+    let Ok(mut kept) = read_store(&store) else {
         tracing::warn!(
             "code rules: the secret values' file cannot be read; it is not written over"
         );
         return;
     };
     let base = base(&key);
-    let before = store.prints.len();
+    let before = kept.prints.len();
     for value in &values {
         for form in forms(value) {
             let print = Print {
@@ -407,22 +306,22 @@ pub fn remember(text: &str) {
                 anchor: anchor_of(base, &form[..ANCHOR]),
                 mac: hex(&hmac(&key, b"value", &form)),
             };
-            if !store.prints.contains(&print) {
-                store.prints.push(print);
+            if !kept.prints.contains(&print) {
+                kept.prints.push(print);
             }
         }
     }
-    if store.prints.len() == before {
+    if kept.prints.len() == before {
         return;
     }
-    let excess = store.prints.len().saturating_sub(MAX_PRINTS);
-    store.prints.drain(..excess);
-    let written = serde_json::to_string(&store)
+    let excess = kept.prints.len().saturating_sub(MAX_PRINTS);
+    kept.prints.drain(..excess);
+    let written = serde_json::to_string(&kept)
         .map_err(|error| error.to_string())
         .and_then(|body| {
-            let temp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
+            let temp = store.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
             std::fs::write(&temp, body).map_err(|error| error.to_string())?;
-            std::fs::rename(&temp, &path).map_err(|error| error.to_string())
+            std::fs::rename(&temp, &store).map_err(|error| error.to_string())
         });
     if let Err(error) = written {
         tracing::warn!(%error, "code rules: the values of a secret file were not written");
@@ -441,7 +340,7 @@ pub fn remember_files(paths: &[std::path::PathBuf]) {
             Path::new(name),
             super::secret_sessions::MAX_SERVED_BYTES as u64,
         ) {
-            remember(&String::from_utf8_lossy(&bytes));
+            remember(path, &String::from_utf8_lossy(&bytes));
         }
     }
 }
@@ -493,7 +392,7 @@ struct Prints {
 const SEEN_BITS: u64 = 1 << 20;
 
 fn load() -> Result<Option<Prints>, ()> {
-    let Some(path) = path() else {
+    let Some(path) = store_path() else {
         // No folder known: nothing can be said.
         return Err(());
     };
@@ -597,16 +496,68 @@ pub fn carried_in(body: &[u8]) -> Result<bool, Unreadable> {
     let Some(prints) = load().map_err(|()| Unreadable)? else {
         return Ok(false);
     };
-    if found_in(&prints, body) {
+    // The strings a JSON body decodes to (else the body as sent, read as
+    // sent too), without blanks (base64 cut in lines), in lower case (hex,
+    // a value in upper case), and the hex of a dump made of groups (`xxd`)
+    // (D1b).
+    let decoded = match decoded_strings(body) {
+        Some(decoded) => decoded,
+        None => {
+            if found_in(&prints, body) {
+                return Ok(true);
+            }
+            body.to_vec()
+        }
+    };
+    let squeezed: Vec<u8> = decoded
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if found_in(&prints, &squeezed) {
         return Ok(true);
     }
-    Ok(decoded_strings(body).is_some_and(|text| found_in(&prints, &text)))
+    if found_in(&prints, &squeezed.to_ascii_lowercase()) {
+        return Ok(true);
+    }
+    Ok(found_in(&prints, &hex_groups(&decoded)))
+}
+
+/// The hex of a dump written in groups (`xxd`, `od -x`, `hexdump`): its
+/// hex words joined in lower case, offsets and the text column left out.
+fn hex_groups(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for word in text.split(|b| b.is_ascii_whitespace()) {
+        let hex = word.len() >= 2
+            && word.len() <= 8
+            && word.len() % 2 == 0
+            && word.iter().all(u8::is_ascii_hexdigit);
+        if hex {
+            out.extend(word.iter().map(u8::to_ascii_lowercase));
+        }
+    }
+    out
+}
+
+/// Forgets every value kept (the person's "Forget them"): copies already
+/// written (in conversations, in files) may then go to any model.
+pub fn forget_all() {
+    let Some(path) = store_path() else { return };
+    let _held = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = std::fs::remove_file(&path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%error, "code rules: the secret values were not forgotten");
+        }
+    }
 }
 
 /// Whether any value is kept (the prints file holds one).
 #[must_use]
 pub fn any_kept() -> bool {
-    path().is_some_and(|path| read_store(&path).map_or(true, |store| !store.prints.is_empty()))
+    store_path()
+        .is_some_and(|path| read_store(&path).map_or(true, |store| !store.prints.is_empty()))
 }
 
 #[cfg(test)]

@@ -232,6 +232,97 @@ fn blind(text: &str) -> String {
     out
 }
 
+/// How a secret file of the table is written, for taking its secret values
+/// (lot C3.5, sixth pass, D1a): decided from the same names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// `KEY=value`, `export KEY="value"`, quoted values over several lines.
+    Dotenv,
+    /// `[section]` then `key = value` (`.aws/credentials`, `.pypirc`,
+    /// `*.tfvars`, `*.toml`).
+    Ini,
+    /// `.npmrc`, `.yarnrc`: `//host/:_authToken=…`, `_auth`, `_password`.
+    Npmrc,
+    /// `.netrc`: `machine … login … password …`.
+    Netrc,
+    /// `.pgpass`: `host:port:database:user:password`.
+    Pgpass,
+    /// `.git-credentials`: one URL with its password per line.
+    UrlLines,
+    /// `.htpasswd`: `user:hash`.
+    Htpasswd,
+    /// JSON (`credentials.json`, a service account, `.docker/config.json`,
+    /// `*.tfstate`).
+    Json,
+    /// YAML (`secrets.yaml`, a kubeconfig, `.config/gh/hosts.yml`).
+    Yaml,
+    /// A key in PEM or PuTTY text: its body.
+    Pem,
+    /// A binary store (`*.p12`, `*.jks`, `keychain-db`): no text to take.
+    Binary,
+    /// None of these: tokens of high entropy only, and the log says so.
+    Unknown,
+}
+
+/// The format of the secret file at `path` (its name, or the folder it is
+/// in).
+#[must_use]
+pub fn format_of(path: &Path) -> Format {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let folders: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let within = |folder: &str| folders.iter().rev().skip(1).any(|f| f == folder);
+    let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_string());
+    match name.as_str() {
+        ".npmrc" | ".yarnrc" => return Format::Npmrc,
+        ".netrc" => return Format::Netrc,
+        ".pgpass" => return Format::Pgpass,
+        ".git-credentials" => return Format::UrlLines,
+        ".htpasswd" => return Format::Htpasswd,
+        ".pypirc" => return Format::Ini,
+        "keychain-db" | "auth.lock" => return Format::Binary,
+        _ => {}
+    }
+    if within(".aws") {
+        return Format::Ini;
+    }
+    if within(".kube") && extension.is_none() {
+        return Format::Yaml;
+    }
+    if name.starts_with("id_rsa")
+        || name.starts_with("id_dsa")
+        || name.starts_with("id_ecdsa")
+        || name.starts_with("id_ed25519")
+    {
+        return Format::Pem;
+    }
+    match extension.as_deref() {
+        Some("json" | "tfstate") => return Format::Json,
+        Some("backup") if name.ends_with(".tfstate.backup") => return Format::Json,
+        Some("yaml" | "yml") => return Format::Yaml,
+        Some("pem" | "key" | "ppk" | "crt") => return Format::Pem,
+        Some("p12" | "pfx" | "jks" | "keystore") => return Format::Binary,
+        Some("tfvars" | "toml" | "ini" | "cfg" | "conf" | "properties") => return Format::Ini,
+        _ => {}
+    }
+    if name.starts_with(".env") || name.ends_with(".env") || name == ".envrc" || name == ".dev.vars"
+    {
+        return Format::Dotenv;
+    }
+    if name == "credentials" || name.starts_with("credentials.") {
+        return Format::Ini;
+    }
+    Format::Unknown
+}
+
 /// The same table as the jail's kernel reads it (ADR-0126 and ADR-0140,
 /// addenda of 2026-11-09): regexes over a whole path, for SBPL.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -540,6 +631,55 @@ mod tests {
                 .iter()
                 .any(|r| r.is_match(&format!("/Users/u/project/{path}")));
             assert_eq!(kernel, held, "kernel: {path}");
+        }
+    }
+
+    /// Lot C3.5, sixth pass (D1a): every kind of name of the table has
+    /// its format, the extraction reads it as written.
+    #[test]
+    fn every_name_of_the_table_has_its_format() {
+        for (path, format) in [
+            (".env", Format::Dotenv),
+            ("config/.env.local", Format::Dotenv),
+            ("prod.env", Format::Dotenv),
+            (".envrc", Format::Dotenv),
+            (".dev.vars", Format::Dotenv),
+            (".npmrc", Format::Npmrc),
+            (".netrc", Format::Netrc),
+            (".pgpass", Format::Pgpass),
+            (".git-credentials", Format::UrlLines),
+            (".htpasswd", Format::Htpasswd),
+            (".pypirc", Format::Ini),
+            ("home/.aws/credentials", Format::Ini),
+            ("home/.aws/config", Format::Ini),
+            ("credentials", Format::Ini),
+            ("prod.tfvars", Format::Ini),
+            ("secrets.toml", Format::Ini),
+            ("credentials.json", Format::Json),
+            ("gcp-credentials.json", Format::Json),
+            ("service-account.json", Format::Json),
+            ("home/.docker/config.json", Format::Json),
+            ("terraform.tfstate", Format::Json),
+            ("terraform.tfstate.backup", Format::Json),
+            ("secrets.yaml", Format::Yaml),
+            ("home/.kube/config", Format::Yaml),
+            ("home/.config/gh/hosts.yml", Format::Yaml),
+            ("server.key", Format::Pem),
+            ("cert.pem", Format::Pem),
+            ("id_ed25519", Format::Pem),
+            ("home/.ssh/id_rsa_work", Format::Pem),
+            ("x.ppk", Format::Pem),
+            ("a.p12", Format::Binary),
+            ("release.keystore", Format::Binary),
+            ("keychain-db", Format::Binary),
+            ("secrets", Format::Unknown),
+            (".credentials", Format::Unknown),
+        ] {
+            assert!(
+                is_secret_path(Path::new(path)) || path == "home/.aws/config",
+                "{path} is a secret"
+            );
+            assert_eq!(format_of(Path::new(path)), format, "{path}");
         }
     }
 

@@ -1873,3 +1873,51 @@ fn the_kernel_holds_secrets_whose_folder_moves() {
         assert!(sh_under(&profile, &script).status.success(), "{script}");
     }
 }
+
+/// Lot C3.5, sixth pass: the key of the served values' prints is the app's
+/// alone (the jail neither reads, replaces nor removes it), while the
+/// runtime's store of another home stays readable to the jail, which is why
+/// the prints are not bound to a home (ADR-0126, addendum of 2026-11-10).
+#[test]
+fn the_kernel_keeps_the_key_of_the_served_values() {
+    let Some(jail) = KernelJail::new(false, Some("project")) else {
+        return;
+    };
+    let key = jail
+        .root
+        .join(crate::code::rules::secret_values::KEY_FILE_NAME);
+    std::fs::write(&key, "FAKE-KEY-0123456789abcdef").unwrap();
+    std::fs::write(
+        jail.shared_home.join("state.db"),
+        "FAKE-STORE of another home",
+    )
+    .unwrap();
+    let q = shell_quote(&key);
+    for (label, script) in [
+        ("read the key", format!("cat {q}")),
+        ("replace the key", format!("echo x > {q}")),
+        ("remove the key", format!("rm {q}")),
+        (
+            "link the key",
+            format!("ln {q} {}/k2", shell_quote(&jail.root.join("project"))),
+        ),
+    ] {
+        let out = jail.sh(&script);
+        assert!(
+            !out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("FAKE-KEY"),
+            "{label}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&key).unwrap(),
+        "FAKE-KEY-0123456789abcdef"
+    );
+    let other = jail.sh(&format!(
+        "cat {}",
+        shell_quote(&jail.shared_home.join("state.db"))
+    ));
+    assert!(
+        String::from_utf8_lossy(&other.stdout).contains("FAKE-STORE"),
+        "another home's store is readable to the jail: prints bound to a home would not hold"
+    );
+}

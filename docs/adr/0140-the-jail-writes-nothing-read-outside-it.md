@@ -1052,3 +1052,14 @@ four seconds. Left out, and so not refused by name:
 
 A secret's name itself is refused wherever the jail may read or write.
 Making a new hard link is refused during the run (`file-link`).
+
+## Addendum 2026-11-10: the key of the served values (C3.5, sixth pass)
+
+The profile refuses the jail every operation on the key of the served
+values' prints (`code-secret-values-key`, in the folder above the runtime's
+home, beside the marks): `(deny file-read* file-write* (literal …))`. Its
+name is outside the agent's table of secret names on purpose, so this rule
+alone holds it (`the_kernel_keeps_the_key_of_the_served_values`). The same
+test records that another home's store of conversations stays readable to
+the jail: the prints are therefore not bound to a home (ADR-0126, addendum
+of the same date).

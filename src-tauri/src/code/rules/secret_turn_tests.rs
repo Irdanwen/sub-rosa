@@ -127,6 +127,12 @@ impl Bench {
 
     /// One turn of `session`, as a new process (a restart between turns).
     async fn run(&self, session: &str, prompt: String, toolsets: &str) -> Value {
+        self.run_as("fake-model", session, prompt, toolsets).await
+    }
+
+    /// One turn on `model`.
+    async fn run_as(&self, model: &str, session: &str, prompt: String, toolsets: &str) -> Value {
+        let model = model.to_string();
         let (agent, home, base_url, token, session, coords, toolsets) = (
             self.agent.clone(),
             self.home.clone(),
@@ -144,6 +150,7 @@ impl Bench {
                 .current_dir(&agent)
                 .env("HERMES_HOME", &home)
                 .env("SUBROSA_E2E_TOOLSETS", toolsets)
+                .env("SUBROSA_E2E_MODEL", &model)
                 .env_remove(crate::code::service::COORDS_ENV)
                 .stdin(Stdio::null());
             if let Some(template) = coords {
@@ -356,5 +363,140 @@ async fn a_served_value_read_back_from_the_runtimes_store_is_refused_by_a_real_t
             "{scenario}: {answer}"
         );
         assert!(!secret_sessions::marked(&["never-a-session"]));
+    }
+}
+
+/// D1a, by real turns, one per format of the table: A, on a model in a
+/// TEE, is served a secret file and says its secret field alone; B, outside
+/// any TEE, reads A's record in the runtime's store: refused, 403. The
+/// witness: A2 says a public field of the same file; B2 reads it: it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "drives the installed runtime with a played model; free"]
+async fn each_format_s_secret_read_back_from_the_store_is_refused_by_a_real_turn() {
+    let Some(agent) = runtime() else {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    };
+    super::secret_values::use_test_key();
+    const TEE: &str = "e2ee-played-tee";
+    super::secrets::TEST_TEE_MODELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(TEE.to_string());
+    let mut bench = Bench::new(agent).await;
+    bench.reach_the_service();
+    let store = bench.home.join("state.db");
+    let project = bench.base.join("project");
+    // Tokens without a well-known prefix: the runtime masks `sk-`, `ghp_`
+    // and their kind in its own record (`sk-7f2...7404`), so a prefixed
+    // token never reaches the store whole. These do, the case the prints
+    // are for.
+    let token = |prefix: &str| format!("{prefix}{}", uuid::Uuid::new_v4().simple());
+    let (npm, net, pg, client, dock, kube, aws, gh, tf, pem, gitc, sa, env) = (
+        token("Np"),
+        token("Nr"),
+        token("Pg"),
+        token("Cs"),
+        token("Dk"),
+        token("Kb"),
+        token("Aw"),
+        token("Gh"),
+        token("Tf"),
+        token("Pk"),
+        token("Gc"),
+        token("Sa"),
+        token("Ev"),
+    );
+    let docker_auth = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(format!("fakeuser:{dock}"))
+    };
+    let files: Vec<(&str, String, &str, &str)> = vec![
+        (".env", format!("API_KEY={env}\nAWS_REGION=eu-west-1\n"), env.as_str(), "eu-west-1"),
+        (".npmrc", format!("registry=https://registry.example.test/\n//registry.example.test/:_authToken={npm}\n"), npm.as_str(), "registry.example.test"),
+        (".netrc", format!("machine api.example.test login fakeuser password {net}\n"), net.as_str(), "api.example.test"),
+        (".pgpass", format!("db.internal:5432:app:appuser:{pg}\n"), pg.as_str(), "db.internal"),
+        ("credentials.json", format!("{{\"installed\":{{\"client_id\":\"123-x.apps.googleusercontent.com\",\"client_secret\":\"{client}\"}}}}"), client.as_str(), "123-x.apps.googleusercontent.com"),
+        (".docker/config.json", format!("{{\"auths\":{{\"https://index.docker.io/v1/\":{{\"auth\":\"{docker_auth}\"}}}}}}"), dock.as_str(), "index.docker.io"),
+        (".kube/config", format!("apiVersion: v1\nclusters:\n- cluster:\n    server: https://k8s.example.test:6443\n  name: prod\nusers:\n- name: admin\n  user:\n    token: {kube}\n"), kube.as_str(), "k8s.example.test"),
+        (".aws/credentials", format!("[default]\naws_secret_access_key = {aws}\nregion = eu-west-2\n"), aws.as_str(), "eu-west-2"),
+        (".config/gh/hosts.yml", format!("github.com:\n    user: fakeuser\n    oauth_token: {gh}\n"), gh.as_str(), "fakeuser"),
+        ("terraform.tfstate", format!("{{\"outputs\":{{\"db_password\":{{\"value\":\"{tf}\",\"sensitive\":true}},\"bucket\":{{\"value\":\"acme-prod-2024\",\"sensitive\":false}}}}}}"), tf.as_str(), "acme-prod-2024"),
+        ("server.key", format!("-----BEGIN PRIVATE KEY-----\n{pem}\n-----END PRIVATE KEY-----\n"), pem.as_str(), "BEGIN"),
+        (".git-credentials", format!("https://fakeuser:{gitc}@github.com\n"), gitc.as_str(), "github.com"),
+        ("service-account.json", format!("{{\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\n{sa}\\n-----END PRIVATE KEY-----\\n\",\"client_email\":\"x@acme.iam.example.test\"}}"), sa.as_str(), "x@acme.iam.example.test"),
+    ];
+    for (name, text, secret, public) in &files {
+        let file = project.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        let a = format!("e2e-a-{}", uuid::Uuid::new_v4().simple());
+        secret_sessions::expect_serve(&a, &file);
+        secret_sessions::serve(&[a.as_str()], &file, Some(&bench.home.to_string_lossy())).unwrap();
+        // A, in a TEE, says the secret alone.
+        let said = bench
+            .run_as(
+                TEE,
+                &a,
+                format!("SCENARIO=values-remember VALUE={secret} TAG={a}"),
+                "file",
+            )
+            .await;
+        assert!(
+            said["final"].as_str().unwrap_or_default().contains(secret),
+            "{name}: {said}"
+        );
+        // B, outside any TEE, reads A's record (the rows that name A's tag;
+        // the runtime keeps its own session ids): one request out, the next
+        // refused.
+        let earlier = bench.log_of("store-code").len();
+        let b = format!("e2e-b-{}", uuid::Uuid::new_v4().simple());
+        let refused = bench
+            .run(
+                &b,
+                format!("SCENARIO=store-code STORE={} HOLDING={a}", store.display()),
+                "code_execution",
+            )
+            .await;
+        let seen: Vec<String> = bench
+            .log_of("store-code")
+            .iter()
+            .skip(earlier)
+            .map(|entry| entry["results"].to_string())
+            .collect();
+        assert_eq!(
+            bench.log_of("store-code").len(),
+            earlier + 1,
+            "{name}: {refused}; the requests saw {seen:?}"
+        );
+        assert!(
+            refused.to_string().contains("holds a value"),
+            "{name}: {refused}"
+        );
+        // The witness: a public field of the same file goes.
+        let a2 = format!("e2e-a2-{}", uuid::Uuid::new_v4().simple());
+        let _ = bench
+            .run_as(
+                TEE,
+                &a2,
+                format!("SCENARIO=values-remember VALUE={public} TAG={a2}"),
+                "file",
+            )
+            .await;
+        let earlier = bench.log_of("store-code").len();
+        let b2 = format!("e2e-b2-{}", uuid::Uuid::new_v4().simple());
+        let went = bench
+            .run(
+                &b2,
+                format!("SCENARIO=store-code STORE={} HOLDING={a2}", store.display()),
+                "code_execution",
+            )
+            .await;
+        assert_eq!(
+            bench.log_of("store-code").len(),
+            earlier + 2,
+            "{name} witness: {went}"
+        );
+        eprintln!("{name}: refused, witness went");
     }
 }

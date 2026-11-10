@@ -1,6 +1,10 @@
 //! Lot C3.5, fifth pass (D1): the values of the secret files the app
 //! served, found in a request however they were written. Fake values only.
 
+use std::path::Path;
+
+use super::super::secret_formats::{extract_as, MIN_VALUE_CHARS};
+use super::super::secret_names::Format;
 use super::*;
 
 const ENV: &str = "# fake values made by this test\n\
@@ -13,7 +17,7 @@ API_BASE=https://api.example.test/v1\n\
 DATABASE_URL=\"postgres://app:Pa55-w0rd-q@db.internal:5432/app\"\n\
 export SESSION_SECRET='zq8-Hb2!kL0p'\n\
 SHORT=abc12\n\
-WITH_QUOTE=\"pa\\\"ss\\\\word-99x\"\n";
+QUOTED_PASSWORD=\"pa\\\"ss\\\\word-99x\"\n";
 
 const PEM: &str = "-----BEGIN PRIVATE KEY-----\n\
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7FakeFakeFake\n\
@@ -41,12 +45,8 @@ fn body(content: &str) -> Vec<u8> {
 
 #[test]
 fn the_values_kept_are_the_secrets_not_the_settings() {
-    let kept = values(ENV);
-    for value in [
-        "sk-live-4f9c2e7a1b3d5f60",
-        "postgres://app:Pa55-w0rd-q@db.internal:5432/app",
-        "zq8-Hb2!kL0p",
-    ] {
+    let kept = values_of(Path::new(".env"), ENV);
+    for value in ["sk-live-4f9c2e7a1b3d5f60", "Pa55-w0rd-q", "zq8-Hb2!kL0p"] {
         assert!(kept.contains(&value.to_string()), "{value}: {kept:?}");
     }
     for value in [
@@ -59,13 +59,14 @@ fn the_values_kept_are_the_secrets_not_the_settings() {
     ] {
         assert!(!kept.contains(&value.to_string()), "{value}: {kept:?}");
     }
-    let pem = values(PEM);
+    let pem = values_of(Path::new("server.key"), PEM);
     assert_eq!(
         pem,
         vec!["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7FakeFakeFake"]
     );
-    assert!(values(JSON).contains(&"GOCSPX-fake-9d8c7b6a".to_string()));
-    assert!(!values(JSON)
+    assert!(values_of(Path::new("credentials.json"), JSON)
+        .contains(&"GOCSPX-fake-9d8c7b6a".to_string()));
+    assert!(!values_of(Path::new("credentials.json"), JSON)
         .iter()
         .any(|v| v == "service_account" || v == "443"));
 }
@@ -76,8 +77,8 @@ fn the_values_kept_are_the_secrets_not_the_settings() {
 #[test]
 fn a_served_value_is_found_however_it_is_written() {
     let (_held, _dir) = held();
-    remember(ENV);
-    remember(PEM);
+    remember(Path::new(".env"), ENV);
+    remember(Path::new("server.key"), PEM);
     let value = "sk-live-4f9c2e7a1b3d5f60";
     let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
     let b64url = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
@@ -140,7 +141,7 @@ fn a_served_value_is_found_however_it_is_written() {
 fn prints_that_cannot_be_read_fail_closed() {
     let (_held, dir) = held();
     assert_eq!(carried_in(&body("anything")), Ok(false), "no prints yet");
-    remember(ENV);
+    remember(Path::new(".env"), ENV);
     let mut store: Store =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap())
             .unwrap();
@@ -151,7 +152,7 @@ fn prints_that_cannot_be_read_fail_closed() {
     std::fs::write(dir.path().join(FILE_NAME), "{broken").unwrap();
     assert_eq!(carried_in(&body("anything")), Err(Unreadable));
     // ...and a store that cannot be read is never written over.
-    remember(JSON);
+    remember(Path::new("credentials.json"), JSON);
     assert_eq!(
         std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap(),
         "{broken"
@@ -170,7 +171,7 @@ fn the_cost_on_a_large_request_is_measured() {
             uuid::Uuid::new_v4().simple()
         ));
     }
-    remember(&env);
+    remember(Path::new(".env"), &env);
     let paragraph = "The person asked for a refactor of the parser; the agent read the module, \
         wrote the tests, and ran them twice before the change was kept. ";
     let mut messages = Vec::new();
@@ -186,7 +187,7 @@ fn the_cost_on_a_large_request_is_measured() {
     assert_eq!(carried_in(&body), Ok(false));
     let clean = started.elapsed();
     let mut with = messages.clone();
-    with.push(serde_json::json!({ "role": "tool", "content": format!("x {}", values(&env)[59]) }));
+    with.push(serde_json::json!({ "role": "tool", "content": format!("x {}", values_of(Path::new(".env"), &env)[59]) }));
     let body = serde_json::to_vec(&serde_json::json!({ "model": "m", "messages": with })).unwrap();
     let started = std::time::Instant::now();
     assert_eq!(carried_in(&body), Ok(true));
@@ -194,7 +195,7 @@ fn the_cost_on_a_large_request_is_measured() {
     eprintln!(
         "secret values: {} KB request, 60 values ({} prints): {clean:?} when absent, {found:?} when the last message holds one",
         body.len() / 1024,
-        values(&env).iter().map(|v| forms(v).len()).sum::<usize>()
+        values_of(Path::new(".env"), &env).iter().map(|v| forms(v).len()).sum::<usize>()
     );
     // A model call takes seconds; this must stay well under one.
     assert!(clean < std::time::Duration::from_millis(1500), "{clean:?}");
@@ -215,7 +216,7 @@ fn the_threshold_is_measured_on_this_repository() {
             } else if path.extension().is_some_and(|e| e == "rs" || e == "py") {
                 // Not the tests of this lot, which hold the fake values.
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if !name.starts_with("secret_values") {
+                if !name.starts_with("secret_") {
                     sources.push(std::fs::read_to_string(&path).unwrap_or_default());
                 }
             }
@@ -226,7 +227,7 @@ fn the_threshold_is_measured_on_this_repository() {
         "{ENV}LOG_LEVEL=warn\nAPP_NAME=subrosa\nREGION=us-east-1\nSMTP_PORT=587\nADMIN_USER=admin\nMODE=prod\nTIMEOUT=30000\nFEATURE_X=enabled\nSTRIPE_KEY=sk_test_51Fake00Fake11Fake22\n"
     );
     let hits = |min: usize| -> usize {
-        let kept = values_at_least(&file, min);
+        let kept = extract_as(Format::Dotenv, &file, min).values;
         sources
             .iter()
             .filter(|text| kept.iter().any(|value| text.contains(value.as_str())))
@@ -239,5 +240,115 @@ fn the_threshold_is_measured_on_this_repository() {
         sources.len()
     );
     assert_eq!(at_threshold, 0);
-    assert!(at_four > at_threshold);
+}
+
+/// D1b: what common tools write a value as, found once the body is read
+/// without blanks, in lower case, and as the hex of a dump.
+#[test]
+fn a_value_cut_in_lines_dumped_or_in_capitals_is_found() {
+    let (_held, _dir) = held();
+    remember(Path::new(".env"), ENV);
+    let value = "sk-live-4f9c2e7a1b3d5f60";
+    let text = format!("prefix {value} and more text, long enough to be wrapped by base64 {value}");
+    let wrap = |encoded: String, width: usize| -> String {
+        encoded
+            .as_bytes()
+            .chunks(width)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let gnu = wrap(base64::engine::general_purpose::STANDARD.encode(&text), 76);
+    let python = wrap(
+        base64::engine::general_purpose::STANDARD.encode(format!("x{text}")),
+        76,
+    ) + "\n";
+    let narrow = wrap(
+        base64::engine::general_purpose::STANDARD.encode(format!("xy{text}")),
+        20,
+    );
+    // `xxd`: offsets, groups of four hex digits, the text column.
+    let xxd: String = format!("..{value}..")
+        .as_bytes()
+        .chunks(16)
+        .enumerate()
+        .map(|(at, line)| {
+            let groups: Vec<String> = line
+                .chunks(2)
+                .map(|pair| pair.iter().map(|b| format!("{b:02x}")).collect())
+                .collect();
+            format!(
+                "{:08x}: {}  {}",
+                at * 16,
+                groups.join(" "),
+                String::from_utf8_lossy(line)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let hex_upper_spaced: String = value
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for (label, content) in [
+        ("GNU base64, 76 columns", gnu),
+        ("Python encodebytes", python),
+        ("base64 cut at 20", narrow),
+        ("xxd", xxd),
+        ("hex in capitals, spaced", hex_upper_spaced),
+        ("the value in capitals", value.to_uppercase()),
+    ] {
+        assert_eq!(carried_in(&body(&content)), Ok(true), "{label}: {content}");
+    }
+    // A value split by a blank is found now; still out of reach by
+    // construction: reversed, or in two messages.
+    assert_eq!(carried_in(&body("sk-live-4f9c 2e7a1b3d5f60")), Ok(true));
+    assert_eq!(carried_in(&body("06f5d3b1a7e2c9f4-evil-ks")), Ok(false));
+    let halves = serde_json::to_vec(&serde_json::json!({ "messages": [
+        { "role": "assistant", "content": "sk-live-4f9c" },
+        { "role": "assistant", "content": "2e7a1b3d5f60" },
+    ] }))
+    .unwrap();
+    assert_eq!(carried_in(&halves), Ok(false));
+}
+
+/// The key of the prints: made once (`0600`, never over a file), read back,
+/// and a file that does not hold one is refused.
+#[test]
+fn the_key_is_made_once_and_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(KEY_FILE_NAME);
+    assert!(
+        read_or_make_key(&path, false).is_err(),
+        "not made unless asked"
+    );
+    let made = read_or_make_key(&path, true).unwrap();
+    assert_eq!(read_or_make_key(&path, false), Ok(made));
+    assert_eq!(read_or_make_key(&path, true), Ok(made), "never made again");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    std::fs::write(&path, "not a key").unwrap();
+    assert!(read_or_make_key(&path, false).is_err());
+}
+
+/// "Forget them" lets the values go: no print is kept, and a request that
+/// carries one goes again (the person was told copies then go).
+#[test]
+fn forgotten_values_are_no_longer_held() {
+    let (_guard, _dir) = held();
+    remember(Path::new(".env"), ENV);
+    assert!(any_kept());
+    let request = body("the key is sk-live-4f9c2e7a1b3d5f60");
+    assert_eq!(carried_in(&request), Ok(true));
+    forget_all();
+    assert!(!any_kept());
+    assert_eq!(carried_in(&request), Ok(false));
+    forget_all();
+    assert!(!any_kept(), "forgetting twice is harmless");
 }

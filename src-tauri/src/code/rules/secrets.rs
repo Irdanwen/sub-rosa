@@ -1189,6 +1189,23 @@ async fn catalog_with(
 /// serves. Without a backend, or when the catalog does not answer in
 /// time, nothing is known and no secret goes.
 pub async fn model_facts(model: &str) -> ModelFacts {
+    #[cfg(test)]
+    {
+        let tee = TEST_TEE_MODELS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|known| known == model);
+        if tee {
+            return ModelFacts {
+                model: model.to_string(),
+                name: None,
+                tee: Tee::Confirmed,
+                attested: true,
+                tee_models: Vec::new(),
+            };
+        }
+    }
     let Some(base) = backend_base() else {
         return ModelFacts::unknown(model);
     };
@@ -1196,6 +1213,11 @@ pub async fn model_facts(model: &str) -> ModelFacts {
         catalog_with(|| Box::pin(async { crate::june_api::list_models("text").await.ok() })).await;
     judge_catalog(model, Some(&base), catalog.as_deref().map(Vec::as_slice))
 }
+
+/// Models a test plays as running in a TEE (the real turns of
+/// `secret_turn_tests`, where the model is played).
+#[cfg(test)]
+pub static TEST_TEE_MODELS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 pub(super) async fn catalog_for_tests(

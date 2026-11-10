@@ -1797,3 +1797,128 @@ folder never renamed, the memory allowlist). 19 were caught on the first
 run. The decoded view's was not: every case of the test was also found in
 the body as sent. A body whose value a client wrote as `\u…` escapes is now
 tried, which only the decoded view finds, and the mutant is caught.
+
+## Addendum 2026-11-10: secret files, sixth pass (each format read as written)
+
+The fifth audit (8/10) found the prints of the fifth pass taken from lines
+and `KEY=` alone: whole formats of the agent's table were missed (the token
+of an `.npmrc`, whose line starts with `//`; a `.netrc` password; the fifth
+field of a `.pgpass`; a minified JSON; the password inside an address; the
+lines of a key escaped in a JSON), and public values were kept (a region, a
+bucket, a public client identifier, a host, `[default]`), refusing ordinary
+text for the whole app and for good.
+
+**D1a, decision: one extractor per format, from the table.** The agent's
+table of names now says each file's format (`secret_names::format_of`, held
+by a test over every kind of name), and `secret_formats.rs` reads it:
+
+- dotenv (`export`, quotes, escapes, a quoted value over several lines);
+- INI (`.aws/credentials`, `.pypirc`, `*.tfvars`, `*.toml`);
+- `.npmrc` / `.yarnrc` (`//host/:_authToken=`, `_auth` and `_password`
+  kept encoded, decoded, and the password after `user:`);
+- `.netrc` (`password`; `login` or `account` when it reads as a token);
+- `.pgpass` (the fifth field, escapes read);
+- `.git-credentials` and any address `scheme://user:password@host`
+  (the password alone, decoded; a token in the user part, the query or the
+  path when it reads as one);
+- `.htpasswd` (the hash);
+- JSON and YAML, leaf by leaf under their field's name (`credentials.json`,
+  a service account, `.docker/config.json` whose `auth` is kept encoded,
+  decoded and as its password, a kubeconfig's `token` and
+  `client-key-data`, gh's `oauth_token`, a Terraform state's `sensitive`
+  values); a value with escaped newlines (`private_key`) is kept line by
+  line and whole without its blanks. YAML is read line by line (`key:
+  value` in lists and maps, quotes, a block scalar whole, a document
+  written as JSON): the app ships no YAML parser, the one its tests use is
+  deprecated, and a test holds the reader equal to that parser on the
+  shapes these files take;
+- PEM and PuTTY keys (each line of the body, and the body whole);
+- a binary store (`*.p12`, `*.jks`, `keychain-db`): nothing to take.
+
+A format not known (`secrets`, `.credentials`), or a file that does not
+read as its format, keeps its tokens of high entropy only (from 16
+characters, 3.5 bits per character, a digit or both cases), and the log
+says the format was not recognized.
+
+**D1d, only secret fields.** A field is kept when its name says a secret (a
+password, a token, a secret, a private key, an `auth`, a key), or, in a
+dotenv or INI file, when its value reads as a token. Never kept: a field
+whose name says it is public (an identifier, a region, a host, an endpoint,
+a bucket, a user name, an email, a port, an address, a certificate,
+`publishable`), a cloud region's name, a host name, an email address, a
+public client identifier (`*.apps.googleusercontent.com`), an ARN without a
+path, a path, a line of structure. Measured
+(`the_false_positives_are_measured_on_real_repositories`): the values kept
+from twelve fake secret files of every format, made by the test with the
+public settings real projects keep beside their secrets, are found in none
+of 21,714 source files of four repositories of this disk (CarpeDiem, Carpe
+Reporter, Carpe MCP, budget-engine; their code only, never a secret file
+of theirs).
+
+**D1d, the reach of the prints.** Bound to the runtime's home that received
+the value, the prints would not hold: the jail's kernel lets a runtime read
+another home's store of conversations (it is closed to writing only;
+`the_kernel_keeps_the_key_of_the_served_values` proves the read), and the
+unrestricted runtime reads everything. So the prints stay app-wide, and
+"Forget them" (Settings, Privacy) now forgets them with the marks. The card
+says what that reopens: copies already written, in conversations or in
+files, may then be sent to any model.
+
+**D1b, read as tools write it.** The proxy now reads the strings a JSON body
+decodes to (the body as sent when it is not JSON) without blanks, the same in
+lower case, and the hex words of a dump (`xxd`, `od`, `hexdump`, offsets and
+the text column left out). Each value is kept without its blanks too and,
+from sixteen characters, in lower case. Found now: base64 cut in lines (GNU
+`base64` and Python at 76 columns, any width), `xxd`, hex in capitals and
+spaced, a value in capitals, a value split by a blank. Cost, the same
+786 KB request: 10.5 ms optimized for the whole check (JSON decoded, three
+views, 600 prints; `_pilot/secrets/bench6/`), 119 ms in a debug build.
+Still out of reach by construction: a value reversed, compressed, split
+across two messages, or told in other words.
+
+**D1c, said plainly: a password shorter than eight characters, a PIN, a
+number under twelve digits, or a password made of lowercase dictionary
+words under twenty characters (`correcthorsebattery`) is not kept, so a copy
+of it can still reach a model outside a TEE.** Keeping them would refuse
+ordinary words everywhere; the threshold stays where the measure put it.
+
+**The key.** The prints' key is a file beside them (`code-secret-values-key`,
+`0600`, made once, never over a file) that the jail's kernel neither reads,
+writes, links nor removes (a literal in the profile, ADR-0140 addendum of
+the same date). Chosen over the keychain: a keychain item may prompt (an
+unsigned or re-signed build) or be refused, and a key refused while prints
+exist closes every request but a TEE model's; a file the app owns has
+neither cost, and the jail cannot reach it. The unrestricted runtime can read
+it, as it can read the secret files themselves. If the key is missing or
+cannot be read while prints exist, every request but a TEE model's is
+refused, with a sentence that names the remedy (forget them in Settings,
+Privacy). Proved under the real kernel and by a unit test (made once,
+`0600`, a file that holds no key refused); the release build is the app
+run's point 5.
+
+**Proved by real turns, one per format** (`secret_turn_tests`): for each of
+thirteen files (`.env`, `.npmrc`, `.netrc`, `.pgpass`, `credentials.json`,
+`.docker/config.json`, a kubeconfig, `.aws/credentials`, gh's `hosts.yml`,
+a Terraform state, a PEM key, `.git-credentials`, a service account with
+its key escaped), A, on a model played as in a TEE, is served the file and
+says its secret field alone; B, outside any TEE, reads A's record in the
+runtime's store: one request out, the next refused (403). The witness: A2
+says a public field of the same file, and B2 reading it goes. The tokens
+carry no well-known prefix: the runtime masks `sk-`, `ghp_` and their kind
+in its own record (`sk-7f2...7404`, seen in the first run of this test), so
+a prefixed token never reaches the store whole; one without a prefix does,
+and that is the case the prints are for.
+
+**Limits that remain.** A value reversed, compressed, encrypted, split
+across two messages or told in other words is not found; nor is a short
+or dictionary password (D1c). A file of an unknown format gives only its
+tokens of high entropy. The unrestricted runtime (sandbox off) can read the key and the secret files themselves, as before. "Forget
+them" reopens every copy already written. A model is in a TEE when Carpe
+Diem says so (`model_facts`), not when Sub Rosa has measured it. S4 is the
+next lot's.
+
+**The app.** `with_home_header` written by `sync_hermes_config` is now held
+by a test of the written `config.yaml`. The release key, the marks' folder
+at the app's first request, the card and "Forget them" are checked by the
+fifteen-minute run in `docs/qa/c35-secret-files-app-run.md`, run at the gate
+P3 of the tier after the merge into `feat/code-plan`.

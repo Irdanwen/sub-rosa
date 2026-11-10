@@ -4798,6 +4798,15 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   Confidentialité, `SecretConversationsCard.tsx`, commandes
   `code_secret_marks*`) ; une note dit à la personne pourquoi un programme
   échoue en `EPERM` sur un secret. S4 reste un lot suivant.
+- **Passe 6 (audit 5 à 8/10, 2026-11-10)** : un extracteur par format,
+  piloté par la table (`secret_names::format_of`, `secret_formats.rs`) :
+  dotenv, INI, `.npmrc`, `.netrc`, `.pgpass`, adresses, JSON, YAML, PEM ;
+  seulement les champs secrets (jamais région, hôte, bucket, identifiant
+  public) ; repli par entropie pour un format inconnu. Vues normalisées au
+  proxy (sans blancs, minuscules, hex de `xxd`). Clé des empreintes dans un
+  fichier `0600` refusé à la prison (`code-secret-values-key`), plus de
+  trousseau. « Les oublier » oublie aussi les empreintes. Script de l'essai
+  dans l'app : `docs/qa/c35-secret-files-app-run.md` (non lancé).
 - **Piège** : Hermes refuse lui-même `read_file` de `.env`, `.env.local`,
   `.envrc`… même après l'accord (`agent/file_safety.py`) ; la lecture
   approuvée passe alors par le terminal.

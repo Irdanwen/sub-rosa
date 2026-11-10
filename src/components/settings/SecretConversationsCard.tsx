@@ -8,21 +8,24 @@ import { t } from "../../lib/i18n";
  * that may hold secrets (lot C3.5, ADR-0126 addendum of 2026-11-10, D3).
  * While one exists, the agent's requests that name no conversation (a
  * summary, a compression, reading an image) go only to a model in a TEE: the
- * runtime sends them without saying which conversation they serve. This card
- * says so, and lets the person forget them. The values Sub Rosa served stay
- * refused to a model outside a TEE whatever is forgotten.
+ * runtime sends them without saying which conversation they serve. The values
+ * Sub Rosa served from secret files are refused to such a model in any
+ * request (D1). This card says so, and lets the person forget both; copies
+ * already written may then be sent (sixth pass, D1d).
  */
+
+type SecretMarks = { conversations: number | null; values: boolean };
 export function SecretConversationsCard() {
-  const [count, setCount] = useState<number | null | undefined>(undefined);
+  const [marks, setMarks] = useState<SecretMarks | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
     Promise.resolve()
-      .then(() => invoke<number | null>("code_secret_marks"))
-      .then((next) => setCount(typeof next === "number" ? next : null))
+      .then(() => invoke<SecretMarks>("code_secret_marks"))
+      .then((next) => setMarks(next && typeof next === "object" ? next : undefined))
       // A bridge without the command (a preview page, an older build): quiet.
-      .catch(() => setCount(undefined));
+      .catch(() => setMarks(undefined));
   }, []);
 
   useEffect(() => {
@@ -33,8 +36,7 @@ export function SecretConversationsCard() {
     setBusy(true);
     setError(null);
     try {
-      const next = await invoke<number | null>("code_secret_marks_forget");
-      setCount(typeof next === "number" ? next : null);
+      setMarks(await invoke<SecretMarks>("code_secret_marks_forget"));
     } catch (err) {
       setError(messageFromError(err));
     } finally {
@@ -42,7 +44,9 @@ export function SecretConversationsCard() {
     }
   }
 
-  if (count === undefined || count === 0) return null;
+  if (marks === undefined) return null;
+  const count = typeof marks.conversations === "number" ? marks.conversations : null;
+  if (count === 0 && marks.values !== true) return null;
 
   return (
     <div className="settings-card">
@@ -61,7 +65,7 @@ export function SecretConversationsCard() {
           </p>
           <p className="settings-row-description">
             {t(
-              "Forget them to let them, and those requests, use any model again. The values Sub Rosa served from those files stay refused to a model outside a TEE.",
+              "Sub Rosa also refuses, to a model outside a TEE, any request that carries a value it served from a secret file. Forget them to let all of it go to any model again: copies already written, in conversations or in files, can then be sent.",
             )}
           </p>
           {error ? <p className="settings-row-description">{error}</p> : null}

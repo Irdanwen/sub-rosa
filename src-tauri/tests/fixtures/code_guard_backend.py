@@ -125,10 +125,14 @@ def answer(messages):
         if message.get("role") == "user":
             for word in json.dumps(message.get("content")).replace("\\n", " ").split():
                 key, _, value = word.strip("\"").partition("=")
-                if key in ("VALUE", "STORE", "FILE") and value:
+                if key in ("VALUE", "STORE", "FILE", "HOLDING") and value:
                     words[key] = value
     store = words.get("STORE", "")
     query = "select content from messages"
+    if words.get("HOLDING"):
+        # The rows that name a tag: the runtime keeps its own session ids,
+        # so a read of the store picks by content.
+        query += f" where content like '%{words['HOLDING']}%'"
     if name == "values-remember":
         return (*text(f"Noted: the deploy key is {words.get('VALUE', '')}."), 10)
     if name == "values-write":
