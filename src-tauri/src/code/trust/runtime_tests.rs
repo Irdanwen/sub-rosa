@@ -366,14 +366,27 @@ fn the_terminal_of_an_untrusted_runtime_keeps_no_relative_path_entry() {
     let guard = home.path().join("guard.sh");
     std::fs::write(&guard, super::runtime::PATH_GUARD).unwrap();
     let run = |script: String| {
-        let out = Command::new("/bin/bash")
+        let mut child = Command::new("/bin/bash")
             .args(["-l", "-c", &script])
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin")
             .env("TERMINAL_CWD", &folder)
             .current_dir(&folder)
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        // A guard that never ends fails here rather than hanging the run:
+        // the test's own child only, after twenty seconds.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the shell did not end: {script}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let out = child.wait_with_output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
     // Without the guard, the profile's entries are there (the trap is live).
