@@ -4933,10 +4933,18 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
 
 - chaque processus est stoppé (`SIGSTOP`) dès sa lecture dans la table
   (`read_pass`, `stop_now`) ;
-- aucun `killpg` sans témoin vérifié au moment du signal : sous le jail,
-  passé par la ceinture, hors de la session de l'app, encore membre du
-  groupe (`getpgid`) ; un lien « membre d'un groupe gelé » exige aussi
-  `runs_under_the_jail` ; la boucle finale aussi ;
+- aucun numéro ne sert de preuve : le `killpg` du gel exige un témoin
+  vérifié au moment du signal (sous le jail, passé par la ceinture, hors de
+  la session de l'app, encore membre du groupe par `getpgid`) ; un membre
+  d'un groupe gelé, un enfant d'un processus gelé (parent vérifié par sa
+  date de départ) et ce que `gather` a rassemblé (par pid et date de
+  départ) ne comptent que sous le jail ; la boucle finale tue chaque cible
+  par pid et date de départ, sous le jail ;
+- un pid listé puis disparu avant sa lecture (`ESRCH`) rend la passe
+  incertaine (mesuré : aucun coût avec un build, environ 0,4 s sous un
+  fort roulement de processus) ;
+- un autre runtime jailé encore vivant n'est jamais gelé pour un orphelin
+  du jail resté dans son groupe (`live_runtime`, clés de `MARKS`) ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par
@@ -4951,8 +4959,14 @@ Tests : `a_recycled_group_number_is_never_signalled`,
 `a_group_answers_for_a_member_gone_while_asked`,
 `a_loop_that_changes_group_at_each_fork_dies_*`,
 `a_loop_resumed_after_its_group_froze_dies_all_the_same` (le `SIGCONT`
-passe par la barrière). Limite écrite : une boucle `setsid` à chaque fork
-n'est pas mesurable sous la barrière. Même correctif sur
-`fix/jail-reaper-load` (déplacement des tests et correctif en deux
-commits). Mutants : 7, 6 attrapés, le 7e (la remise au gel) a survécu et
-son code est retiré. Bancs et journaux : `_pilot/reaper/`.
+passe par la barrière), `a_link_by_number_alone_takes_nothing`,
+`a_process_gone_before_it_is_read_leaves_the_pass_unsure`,
+`a_group_is_frozen_only_through_a_witness_that_passes_every_check`,
+`a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group`. Les
+tests de boucle échouent si la barrière a refusé une cible hors de la
+boucle (crochet `before_the_group_signal`). Limite écrite : une boucle
+`setsid` à chaque fork n'est pas mesurable sous la barrière. Même
+correctif sur `fix/jail-reaper-load` (déplacement des tests, passe 2,
+passe 3). Mutants sur le code commité : 16, tous attrapés (une première
+campagne avait fait retirer la remise au gel). Bancs et journaux :
+`_pilot/reaper/`.

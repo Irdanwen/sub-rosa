@@ -92,6 +92,16 @@ pub(super) fn mark_of(pid: u32) -> Option<String> {
     marks.as_ref().and_then(|marks| marks.get(&pid).cloned())
 }
 
+/// Whether `group` is the group of a jailed runtime still running: its
+/// leader's pid, the key of its mark until its teardown takes it.
+#[cfg(target_os = "macos")]
+fn live_runtime(group: u32) -> bool {
+    let marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    marks
+        .as_ref()
+        .is_some_and(|marks| marks.contains_key(&group))
+}
+
 /// What to kill with the jailed runtime whose leader is `pid`, gathered
 /// before its group is killed (parents still alive): its descendants, the
 /// processes of its session, and those carrying its mark. Empty for a
@@ -113,7 +123,8 @@ pub(super) fn doomed_with(pid: u32) -> Doomed {
 /// The processes to kill with a jailed runtime.
 #[derive(Debug, Default)]
 pub(super) struct Doomed {
-    pids: Vec<u32>,
+    /// Each by its pid and start time.
+    pids: Vec<(u32, (u64, u64))>,
     mark: Option<String>,
 }
 
@@ -218,6 +229,7 @@ mod hooks {
         }
         pub(in super::super) fn before_the_freeze(_pid: u32) {}
         pub(in super::super) fn after_the_group_freeze(_group: u32) {}
+        pub(in super::super) fn before_the_group_signal(_group: u32, _witness: u32) {}
         pub(in super::super) fn seeded_groups() -> Vec<u32> {
             Vec::new()
         }
@@ -242,6 +254,9 @@ mod hooks {
             pub before_the_freeze: Hook,
             /// Run with each group just frozen.
             pub after_the_group_freeze: Hook,
+            /// Run with each group and its witness, right before the
+            /// group's `killpg`.
+            pub before_the_group_signal: Option<Box<dyn FnMut(u32, u32)>>,
             /// Group numbers the sweep starts with as frozen (a number of
             /// the jail's that another program has since been given).
             pub seeded_groups: Vec<u32>,
@@ -291,6 +306,13 @@ mod hooks {
             if let Some(mut hook) = hook {
                 hook(group);
                 HOOKS.with(|hooks| hooks.borrow_mut().after_the_group_freeze = Some(hook));
+            }
+        }
+        pub(in super::super) fn before_the_group_signal(group: u32, witness: u32) {
+            let hook = HOOKS.with(|hooks| hooks.borrow_mut().before_the_group_signal.take());
+            if let Some(mut hook) = hook {
+                hook(group, witness);
+                HOOKS.with(|hooks| hooks.borrow_mut().before_the_group_signal = Some(hook));
             }
         }
         pub(in super::super) fn seeded_groups() -> Vec<u32> {
@@ -373,6 +395,12 @@ fn freeze_group(
     if group <= 1 || group == own_group || belt.ancestors.contains(&group) {
         return false;
     }
+    // The group of another jailed runtime still running (its leader's pid
+    // is its group): an orphan of the jail left in it is stopped by its
+    // own pid, but the runtime is not frozen with it.
+    if live_runtime(group) {
+        return false;
+    }
     // A group whose leader the belt refuses is not frozen whole.
     if seen_leader(group).is_some_and(|leader| belt.refuses(group, &leader).is_some()) {
         return false;
@@ -390,13 +418,14 @@ fn freeze_group(
     };
     let (pid, started) = first;
     let witness = seen(pid)
-        .filter(|found| found.started == started && found.group == group)
+        .filter(|found| found.started == started)
         .filter(|&found| verified(pid, found))
         .map(|found| (pid, found))
         .or_else(|| living_member(group, belt, verified));
-    if witness.is_none() {
+    let Some((witness, _)) = witness else {
         return false;
-    }
+    };
+    hooks::before_the_group_signal(group, witness);
     super::jail_reaper_gate::killpg(group, libc::SIGSTOP);
     hooks::after_the_group_freeze(group);
     true
@@ -466,10 +495,12 @@ thread_local! {
 struct Linked<'a> {
     own: u32,
     belt: &'a Belt,
-    /// The pids gathered before the sweep (its first pass only).
-    initial: &'a [u32],
+    /// What was gathered before the sweep, by pid and start time (its
+    /// first pass only).
+    initial: &'a [(u32, StartTime)],
     frozen: &'a std::collections::HashSet<(u32, StartTime)>,
-    frozen_pids: &'a std::collections::BTreeSet<u32>,
+    /// Each frozen process's start time, by its pid.
+    frozen_pids: &'a std::collections::BTreeMap<u32, StartTime>,
     frozen_groups: &'a std::collections::BTreeSet<u32>,
     /// Processes the belt refused, each told once.
     spared: &'a std::cell::RefCell<std::collections::HashSet<(u32, StartTime)>>,
@@ -507,7 +538,7 @@ impl Pass {
 /// nothing, whatever group or session it would have moved to.
 #[cfg(target_os = "macos")]
 fn read_pass(
-    table: impl IntoIterator<Item = (u32, Seen)>,
+    table: impl IntoIterator<Item = (u32, Option<Seen>)>,
     linked: &Linked<'_>,
     answers: &mut std::collections::HashMap<(u32, StartTime), bool>,
     ask: &mut dyn FnMut(u32, Seen) -> (bool, bool),
@@ -516,6 +547,12 @@ fn read_pass(
     let mut pass = Pass::default();
     for (pid, seen) in table {
         pass.read += 1;
+        // Listed, then gone before it could be read: it may have started
+        // the next one of a loop, so the pass proves nothing.
+        let Some(seen) = seen else {
+            pass.unsure = true;
+            continue;
+        };
         if pid <= 1 || pid == linked.own || seen.status == SZOMB {
             continue;
         }
@@ -523,10 +560,17 @@ fn read_pass(
         if linked.frozen.contains(&key) {
             continue;
         }
-        let wanted = linked.initial.contains(&pid)
-            || linked.frozen_pids.contains(&seen.parent)
-            // A number is not a witness: a member of a frozen group
-            // counts only if it is under the jail itself.
+        // A number is not a witness: what was gathered counts if it is
+        // still the process gathered (its start time) and under the jail,
+        // and a child counts while its parent is still the process frozen
+        // (its start time) and if it is under the jail itself.
+        let wanted = (linked.initial.contains(&key) && runs_under_the_jail(pid))
+            || (linked
+                .frozen_pids
+                .get(&seen.parent)
+                .is_some_and(|&started| same_process(seen.parent, started))
+                && runs_under_the_jail(pid))
+            // Nor for a member of a frozen group.
             || (linked.frozen_groups.contains(&seen.group) && runs_under_the_jail(pid))
             // A process can become the jail's just after it starts
             // (`sandbox-exec` applies the profile, a shim execs into its
@@ -593,8 +637,13 @@ fn the_jails(
 /// is frozen whole once, and only through a witness verified at the signal
 /// (`freeze_group`).
 #[cfg(target_os = "macos")]
-fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<StartTime>) -> usize {
-    use std::collections::{BTreeSet, HashMap, HashSet};
+fn sweep(
+    initial: Vec<(u32, StartTime)>,
+    mark: Option<&str>,
+    orphans: bool,
+    floor: Option<StartTime>,
+) -> usize {
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
     let own = std::process::id();
     let belt = Belt::for_this_app(floor);
     let spared = std::cell::RefCell::new(HashSet::new());
@@ -606,7 +655,7 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
     // A frozen process ends only if something kills it (another process of
     // the same jail may): every signal below checks first that the pid is
     // still the process found, by its start time.
-    let mut frozen_pids: BTreeSet<u32> = BTreeSet::new();
+    let mut frozen_pids: BTreeMap<u32, StartTime> = BTreeMap::new();
     let mut frozen_groups: BTreeSet<u32> = hooks::seeded_groups().into_iter().collect();
     // Whether a process carries the mark or is an orphan under the jail:
     // asked once per process, so a pass stays fast.
@@ -620,7 +669,13 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
         let pass = read_pass(
             all_pids()
                 .into_iter()
-                .filter_map(|pid| seen(pid).map(|found| (pid, found))),
+                .filter_map(|pid| match read_seen(pid) {
+                    Ok(found) => Some((pid, Some(found))),
+                    // Gone since the list was read.
+                    Err(libc::ESRCH) => Some((pid, None)),
+                    // Another user's, which the belt refuses anyway.
+                    Err(_) => None,
+                }),
             &Linked {
                 own,
                 belt: &belt,
@@ -699,7 +754,7 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
             stop_if_same(pid, found.started);
             if same_process(pid, found.started) {
                 frozen.insert((pid, found.started));
-                frozen_pids.insert(pid);
+                frozen_pids.insert(pid, found.started);
             }
         }
         if deadline_passed {
@@ -744,7 +799,7 @@ fn sweep(initial: Vec<u32>, mark: Option<&str>, orphans: bool, floor: Option<Sta
 
 #[cfg(not(target_os = "macos"))]
 fn sweep(
-    _initial: Vec<u32>,
+    _initial: Vec<(u32, (u64, u64))>,
     _mark: Option<&str>,
     _orphans: bool,
     _floor: Option<(u64, u64)>,
@@ -774,7 +829,7 @@ fn kill_if_same(pid: u32, started: StartTime) -> bool {
 /// The runtime's descendants by parent link, the processes of its session
 /// (its pid is its session's), and those carrying its mark.
 #[cfg(target_os = "macos")]
-fn gather(leader: u32, mark: &str) -> Vec<u32> {
+fn gather(leader: u32, mark: &str) -> Vec<(u32, StartTime)> {
     let own = std::process::id();
     let needle = mark_needle(mark);
     let table: Vec<(u32, u32)> = all_pids()
@@ -804,10 +859,13 @@ fn gather(leader: u32, mark: &str) -> Vec<u32> {
     }
     doomed.retain(|pid| *pid != own && *pid != leader);
     doomed
+        .into_iter()
+        .filter_map(|pid| seen(pid).map(|found| (pid, found.started)))
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn gather(_leader: u32, _mark: &str) -> Vec<u32> {
+fn gather(_leader: u32, _mark: &str) -> Vec<(u32, (u64, u64))> {
     Vec::new()
 }
 
@@ -925,6 +983,12 @@ struct Seen {
 
 #[cfg(target_os = "macos")]
 fn seen(pid: u32) -> Option<Seen> {
+    read_seen(pid).ok()
+}
+
+/// What the table says of `pid`, or why it says nothing (`ESRCH`: gone).
+#[cfg(target_os = "macos")]
+fn read_seen(pid: u32) -> Result<Seen, i32> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: the buffer is one `proc_bsdinfo`.
@@ -937,7 +1001,10 @@ fn seen(pid: u32) -> Option<Seen> {
             size,
         )
     };
-    (read == size).then_some(Seen {
+    if read != size {
+        return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+    }
+    Ok(Seen {
         parent: info.pbi_ppid,
         group: info.pbi_pgid,
         started: (info.pbi_start_tvsec, info.pbi_start_tvusec),

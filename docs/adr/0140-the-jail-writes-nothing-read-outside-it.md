@@ -1095,16 +1095,38 @@ a test run of the reaper is never stopped mid-run.
 - **Each process is stopped as it is read**, before any question about its
   group: a stopped member forks nothing, whatever group or session it
   would move to next.
-- **No group is signalled by its number alone.** Every `killpg`, and every
-  kill of a frozen group's member at the end, needs a witness checked at
-  the signal: under the jail, let through by the belt, outside the app's
-  session, and still in that group (`getpgid` read just before). A group
-  with no such living member is not signalled. A process counts as linked
-  to a frozen group only if it is under the jail itself. Without this, a
-  group number reused by another program after the jail's group emptied
-  would have been frozen and its members killed (the scenario needs the
-  pid space to wrap in a sweep, but the check made it impossible rather
-  than unlikely).
+- **No number is a witness.** The one `killpg` (a group's freeze) needs
+  a witness checked at the signal: a living member, let through by the
+  belt, under the jail, outside the app's session, and still in that
+  group (`getpgid` read just before). A group with no such member is not
+  signalled. The kill at the end goes to each process frozen, by its pid
+  and start time, and to each member of a frozen group that the table
+  shows in it, the belt lets through and is under the jail, by its pid and
+  start time checked just before the `SIGKILL`; it reads neither the
+  session nor `getpgid`, and needs neither, since each target is signalled
+  alone. The links that need no question need the same proof: a member of
+  a frozen group counts only if it is under the jail; a child of a frozen
+  process only while that pid is still the process frozen (its start
+  time) and if the child is under the jail itself; what was gathered
+  before the sweep only if it is still the process gathered (its start
+  time) and under the jail. Without these, a pid or group number reused by
+  another program after the jail's process ended would have been taken
+  for the jail's (the scenario needs the pid space to wrap during a sweep;
+  the checks make it impossible rather than unlikely).
+- **A pass that lost a process proves nothing.** A process listed and gone
+  before it could be read (`ESRCH`) leaves the pass unsure, as one that
+  ended while asked about: it may have started the next member of a loop.
+  Measured on this Mac: no pass in 200 met one with a build running; with
+  four shell loops spawning processes nonstop, 83 passes in 200 did, which
+  makes a sweep wait about 18 passes (some 0.4 s) for its four quiet ones.
+  Another user's process, which cannot be read, does not count: the belt
+  refuses it anyway.
+- **Another jailed runtime still running is never frozen** for an orphan
+  of the jail left in its group (its group is its leader's pid, the key of
+  its mark until its teardown). The orphan itself is stopped and killed by
+  its own pid, as any orphan of the jail: when one runtime stops, an
+  orphan that another runtime left behind dies too, but that runtime goes
+  on with its task.
 - **A member gone while asked about is answered for by its group.** The
   group's list is read again, and a living member under the jail is asked
   the same question; the chase stops when the list is empty or the same
@@ -1129,10 +1151,17 @@ the stand-in out fails the test of a member gone while asked 12 out of 12;
 taking the group freeze out fails the test of a loop resumed after its
 group froze 12 out of 12 (and two module tests). Under real load, the two
 original tests and a loop that moves to a new process group at each fork
-passed 15 out of 15. Seven mutants, one per mechanism (the witness under
-the jail at each of its three places, the chase's end, the stand-in, the
-stop as read, the hand-off above): six caught by their test, the hand-off
-survived and was removed (logs kept with the work).
+passed 15 out of 15. Those loop tests now fail if the barrier refused a
+signal aimed at anything but the loop (a group whose witness was in the
+loop's session or the runtime's): a stray target is a failure, not a
+note. Sixteen mutants were then run on the committed code, one per
+check: the witness under the jail at its three places, `getpgid`, the
+app's session, the belt at the freeze, the parent's start time and the
+child under the jail, the gathered start time and under the jail, a lost
+process, another live runtime's group, the chase's end, the stand-in, the
+stop as read, and a freeze aimed one group off (which the loop test turns
+red). All sixteen were caught (logs kept with the work); the hand-off
+that survived a first campaign was removed before.
 
 **What stays open.** A loop whose every member leaves its group at each
 fork is caught only by the per-process stop; for `setpgid` it was measured
