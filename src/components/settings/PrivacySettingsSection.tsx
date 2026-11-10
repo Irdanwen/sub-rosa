@@ -9,6 +9,7 @@ import { ProtectedModeSection } from "./ProtectedModeSection";
 import { ReflexCard } from "./ReflexCard";
 import { SemanticAskCard } from "./SemanticAskCard";
 import { ScreenAwarenessCard } from "./ScreenAwarenessCard";
+import { SecretConversationsCard } from "./SecretConversationsCard";
 import {
   type EgressHost,
   carpeDiemGetSettings,
@@ -84,6 +85,8 @@ export function PrivacySettingsSection() {
       <ScreenAwarenessCard />
 
       <ReflexCard />
+
+      <SecretConversationsCard />
 
       <div className="settings-card privacy-stays">
         <div className="privacy-stays-icon" aria-hidden>

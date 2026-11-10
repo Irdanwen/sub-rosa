@@ -52,6 +52,7 @@ pub mod schema_table_run;
 pub mod secret_index;
 pub mod secret_names;
 pub mod secret_sessions;
+pub mod secret_values;
 pub mod secrets;
 pub mod session;
 pub mod shell;
@@ -351,6 +352,18 @@ impl RuleSet {
 
 static PERSON_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// The runtime's home of this process (its store of conversations).
+static RUNTIME_HOME: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The runtime's home, when a runtime was spawned.
+#[must_use]
+pub fn runtime_home() -> Option<PathBuf> {
+    RUNTIME_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 fn person_file() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
     PERSON_FILE
         .lock()
@@ -361,6 +374,9 @@ fn person_file() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
 /// (as `checks::trust::use_home`): the app's data folder for the app, the
 /// CLI's own folder for the code CLI.
 pub fn use_home(hermes_home: &Path) {
+    *RUNTIME_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hermes_home.to_path_buf());
     if let Some(dir) = hermes_home.parent() {
         *person_file() = Some(dir.join(FILE_NAME));
         secret_sessions::use_dir(dir);
@@ -652,6 +668,24 @@ pub fn answer_with(
         for path in &ask.paths {
             secret_sessions::expect_serve(&ask.session_id, &paths::real(Path::new(path)));
         }
+    }
+    // The files a call that may send a secret's content may read: their
+    // values are kept once it ran (lot C3.5, fifth pass, D1).
+    if exposes && decision.action != Action::Deny {
+        let files: Vec<PathBuf> = decision
+            .secrets
+            .iter()
+            .map(|subject| {
+                if let Some(rest) = subject.strip_prefix("~/") {
+                    home.join(rest)
+                } else if subject.starts_with('/') {
+                    PathBuf::from(subject)
+                } else {
+                    root.as_deref().unwrap_or(&home).join(subject)
+                }
+            })
+            .collect();
+        secret_values::expect(&ask.session_id, files);
     }
     let project_secrets = root
         .as_deref()

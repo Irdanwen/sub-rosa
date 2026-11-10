@@ -4788,6 +4788,16 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   La mémoire d'Hermes n'est pas écrite depuis une session marquée ;
   `search_past_chats` saute les conversations marquées. S4 (lancer une
   commande avec son `.env`) reporté en lot suivant.
+- **Passe 5 (audit 4 à 7,5/10, 2026-11-10)** : le proxy refuse hors TEE
+  toute requête qui porte une valeur que l'app a servie
+  (`secret_values.rs` : empreintes HMAC sous une clé du trousseau, formes
+  encodées, fenêtre glissante, échec fermé) ; le moteur demande avant une
+  lecture du magasin des conversations du runtime (`session_store`) ;
+  l'index contrôle ses fichiers d'exclusion à chaque décision ; les marques
+  sont bornées (oubliées à la suppression, action « Oublier » dans
+  Confidentialité, `SecretConversationsCard.tsx`, commandes
+  `code_secret_marks*`) ; une note dit à la personne pourquoi un programme
+  échoue en `EPERM` sur un secret. S4 reste un lot suivant.
 - **Piège** : Hermes refuse lui-même `read_file` de `.env`, `.env.local`,
   `.envrc`… même après l'accord (`agent/file_safety.py`) ; la lecture
   approuvée passe alors par le terminal.
@@ -4800,8 +4810,9 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/hermes_bridge/sandbox_profile.rs` | `push_agent_secrets` : section du profil qui refuse les secrets de l'agent | Réappliquer |
 | `src-tauri/src/memory/extract.rs` | Extraction sautée pour une session marquée hors TEE | Réappliquer |
 | `src-tauri/src/memory/past_chats.rs`, `src-tauri/src/hermes/june_context_mcp.py` | La recherche des conversations passées saute les conversations marquées (rien si les marques sont illisibles) | Réappliquer |
-| `src-tauri/src/lib.rs` | Le dossier des marques est connu dès le démarrage (`secret_sessions::use_dir`) | Réappliquer |
-| `src-tauri/src/hermes_bridge.rs` | `sync_hermes_config` nomme le home (`provider_proxy::with_home_header`) ; `http_status_reason` déplacée dans `provider_proxy.rs` (403 Forbidden) | Réappliquer |
+| `src-tauri/src/lib.rs` | Le dossier des marques est connu dès le démarrage (`secret_sessions::use_dir`) ; commandes `code_secret_marks` et `code_secret_marks_forget` | Réappliquer |
+| `src/components/settings/PrivacySettingsSection.tsx` | La carte des conversations qui ont reçu un secret (`SecretConversationsCard`) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | `sync_hermes_config` nomme le home (`provider_proxy::with_home_header`) ; `http_status_reason` déplacée dans `provider_proxy.rs` (403 Forbidden) ; la suppression d'une conversation oublie sa marque | Réappliquer |
 
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)
 

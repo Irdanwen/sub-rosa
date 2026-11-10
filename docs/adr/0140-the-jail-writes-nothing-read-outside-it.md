@@ -1036,3 +1036,19 @@ that was false for a credential folder, and is corrected here.
 
 Measured under `sandbox-exec` (`the_kernel_holds_secrets_whose_folder_moves`):
 see ADR-0126's addendum of 2026-11-10 for the figures.
+
+## Addendum 2026-11-10: what the search for a secret's other names leaves out (D5)
+
+The other names of a secret (hard links made before the run) are looked
+for in the working folder, then, when one is missing, in the home within
+four seconds. Left out, and so not refused by name:
+
+- the home's `Library` (skipped: it is large, and holds the app's data);
+- another volume, and any folder outside the home (`/tmp`, `/Users/Shared`);
+- a name found after the four seconds;
+- an other name of a secret of another project of the home: only the
+  working folder's secrets and the files of the home's credential folders
+  are the ones whose names are looked for.
+
+A secret's name itself is refused wherever the jail may read or write.
+Making a new hard link is refused during the run (`file-link`).

@@ -70,10 +70,12 @@ struct File {
     /// Session id, and when it was marked (RFC 3339).
     #[serde(default)]
     sessions: BTreeMap<String, String>,
-    /// The homes a marked session lives in, and when one was last marked
-    /// there.
+    /// The home each marked session lives in (lot C3.5, fifth pass, D3); a
+    /// session with none, or with [`ANY_HOME`], counts for every home.
     #[serde(default)]
-    homes: BTreeMap<String, String>,
+    session_homes: BTreeMap<String, String>,
+    // The fourth pass's `homes` is no longer read: a session without a home
+    // here counts for every home.
 }
 
 impl File {
@@ -81,16 +83,24 @@ impl File {
         sessions.iter().any(|s| self.sessions.contains_key(*s))
     }
 
-    /// Whether a marked session lives in `home` (any, when not said).
+    /// Whether a marked session lives in `home` (any, when not said). A
+    /// forgotten session, or a deleted one, no longer counts.
     fn home_marked(&self, home: Option<&str>) -> bool {
-        if self.sessions.is_empty() {
-            return false;
+        self.sessions.keys().any(|session| {
+            match (self.session_homes.get(session).map(String::as_str), home) {
+                (None | Some(ANY_HOME), _) | (_, None) => true,
+                (Some(lives), Some(home)) => lives == home,
+            }
+        })
+    }
+
+    fn forget(&mut self, sessions: &[&str]) -> bool {
+        let mut changed = false;
+        for session in sessions {
+            changed |= self.sessions.remove(*session).is_some();
+            self.session_homes.remove(*session);
         }
-        // Marks from before homes were kept: every home.
-        if self.homes.is_empty() || self.homes.contains_key(ANY_HOME) {
-            return true;
-        }
-        home.is_none_or(|home| self.homes.contains_key(home))
+        changed
     }
 }
 
@@ -114,6 +124,14 @@ pub fn dir_known() -> bool {
     DIR.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .is_some()
+}
+
+/// A file of the marks' folder, when it is known.
+pub(crate) fn file_in_folder(name: &str) -> Option<PathBuf> {
+    DIR.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|dir| dir.join(name))
 }
 
 fn path() -> Option<PathBuf> {
@@ -164,14 +182,19 @@ pub fn mark_in(session: &str, home: Option<&str>) {
         return;
     };
     let home = home.filter(|home| !home.is_empty()).unwrap_or(ANY_HOME);
-    if file.sessions.contains_key(session) && file.homes.contains_key(home) {
+    let lives = match file.session_homes.get(session).map(String::as_str) {
+        Some(known) if known != home => ANY_HOME,
+        _ => home,
+    };
+    if file.sessions.contains_key(session)
+        && file.session_homes.get(session).map(String::as_str) == Some(lives)
+    {
         return;
     }
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    file.sessions
-        .entry(session.to_string())
-        .or_insert_with(|| now.clone());
-    file.homes.insert(home.to_string(), now);
+    file.sessions.entry(session.to_string()).or_insert(now);
+    file.session_homes
+        .insert(session.to_string(), lives.to_string());
     while file.sessions.len() > MAX_SESSIONS {
         let oldest = file
             .sessions
@@ -179,7 +202,10 @@ pub fn mark_in(session: &str, home: Option<&str>) {
             .min_by(|a, b| a.1.cmp(b.1))
             .map(|(id, _)| id.clone());
         match oldest {
-            Some(id) => file.sessions.remove(&id),
+            Some(id) => {
+                file.session_homes.remove(&id);
+                file.sessions.remove(&id)
+            }
             None => break,
         };
     }
@@ -192,6 +218,74 @@ pub fn mark_in(session: &str, home: Option<&str>) {
         });
     if let Err(error) = written {
         tracing::warn!(%error, "code rules: a secret session's mark was not written");
+    }
+}
+
+/// Forgets the marks of `sessions` (deleted, or forgotten by the person):
+/// they no longer hold their home's requests that name no conversation.
+/// The values the app served stay kept (`secret_values`).
+pub fn forget(sessions: &[&str]) {
+    {
+        let mut memory = MEMORY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for session in sessions {
+            memory.remove(*session);
+        }
+    }
+    rewrite(|file| file.forget(sessions));
+}
+
+/// Forgets every mark (the person's action, in Settings).
+pub fn forget_all() {
+    MEMORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+    rewrite(|file| {
+        let any = !file.sessions.is_empty();
+        file.sessions.clear();
+        file.session_homes.clear();
+        any
+    });
+}
+
+/// Whether a conversation is marked, or may be (marks that cannot be read).
+#[must_use]
+pub fn any_marked() -> bool {
+    !MEMORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty()
+        || state().map_or(true, |file| !file.sessions.is_empty())
+}
+
+/// How many conversations are marked; `None` when the marks cannot be read.
+#[must_use]
+pub fn count() -> Option<usize> {
+    state().ok().map(|file| file.sessions.len())
+}
+
+/// Rewrites the marks with `change` when it changed them; a file that
+/// cannot be read is left as it is.
+fn rewrite(change: impl FnOnce(&mut File) -> bool) {
+    let Some(path) = path() else { return };
+    let _held = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(mut file) = state() else { return };
+    if !change(&mut file) {
+        return;
+    }
+    let written = serde_json::to_string_pretty(&file)
+        .map_err(|error| error.to_string())
+        .and_then(|body| {
+            let temp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
+            std::fs::write(&temp, body).map_err(|error| error.to_string())?;
+            std::fs::rename(&temp, &path).map_err(|error| error.to_string())
+        });
+    if let Err(error) = written {
+        tracing::warn!(%error, "code rules: the secret sessions' marks were not rewritten");
     }
 }
 
@@ -265,12 +359,14 @@ where
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    refusal_from(state(), &memory, body, named, facts).await
+    let values = super::secret_values::carried_in(body).map_err(|_| ());
+    refusal_from(state(), &memory, values, body, named, facts).await
 }
 
 async fn refusal_from<F, Fut>(
     marks: Result<File, ()>,
     memory: &HashMap<String, String>,
+    values: Result<bool, ()>,
     body: &[u8],
     named: Named<'_>,
     facts: F,
@@ -292,12 +388,17 @@ where
         });
         marks.map(|file| (file, in_memory, home_in_memory))
     };
+    // A value the app served, in whatever words and encoding (D1).
+    let carries_value = values != Ok(false);
     let held = match &read {
         // Not read: every request is held, as marked.
         Err(()) => true,
         Ok((file, in_memory, home_in_memory)) => {
-            let session_held =
-                *in_memory || file.holds(&sessions) || file.holds(&received) || carries_mark(body);
+            let session_held = *in_memory
+                || file.holds(&sessions)
+                || file.holds(&received)
+                || carries_mark(body)
+                || carries_value;
             if session_held {
                 if let Some(session) = sessions.first() {
                     mark_in(session, home);
@@ -332,6 +433,12 @@ where
     };
     let name = facts.name.clone().unwrap_or_else(|| facts.model.clone());
     Some(match (&read, sessions.is_empty()) {
+        _ if values.is_err() => format!(
+            "Sub Rosa cannot read the values of the secret files it served, so every request goes only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}."
+        ),
+        _ if values == Ok(true) => format!(
+            "This request holds a value of a file that may hold secrets, which Sub Rosa served to a model in a TEE, so it goes only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}, or start a new conversation that does not carry it."
+        ),
         (Err(()), _) => format!(
             "Sub Rosa cannot read which conversations received the content of a file that may hold secrets, so every request goes only to a model that runs in a TEE, and {name} is not confirmed as one. Pick {models}."
         ),
@@ -387,6 +494,9 @@ pub fn serve(sessions: &[&str], path: &Path, home: Option<&str>) -> Result<(Stri
         crate::confined_read::read_prefix_beneath(folder, Path::new(name), MAX_SERVED_BYTES as u64)
             .map_err(|error| error.to_string())?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
+    // Its values: any request that carries one later goes only to a model
+    // in a TEE, whatever way it took (lot C3.5, fifth pass, D1).
+    super::secret_values::remember(&text);
     mark_in(&session, home);
     Ok((text, truncated))
 }
@@ -463,6 +573,7 @@ mod tests {
         let alone = block(refusal_from(
             Ok(File::default()),
             &HashMap::new(),
+            Ok(false),
             carried.as_bytes(),
             named(Some(&fresh)),
             facts(Tee::Router),
@@ -499,6 +610,7 @@ mod tests {
             block(refusal_from(
                 state_at(Some(&file)),
                 &HashMap::new(),
+                Ok(false),
                 body,
                 named,
                 facts(tee),
@@ -564,6 +676,7 @@ mod tests {
         let refused = block(refusal_from(
             state_at(Some(&corrupt)),
             &HashMap::new(),
+            Ok(false),
             body,
             unrelated,
             facts(Tee::NotListed),
@@ -574,6 +687,7 @@ mod tests {
             block(refusal_from(
                 state_at(Some(&corrupt)),
                 &HashMap::new(),
+                Ok(false),
                 body,
                 unrelated,
                 facts(Tee::Confirmed)
@@ -585,6 +699,7 @@ mod tests {
         assert!(block(refusal_from(
             state_at(None),
             &HashMap::new(),
+            Ok(false),
             body,
             unrelated,
             facts(Tee::NotListed)
@@ -610,6 +725,85 @@ mod tests {
         // A new process reads the file: not only this one's memory.
         MEMORY.lock().unwrap().remove(&session);
         assert!(marked(&[session.as_str()]));
+    }
+
+    /// Lot C3.5, fifth pass (D1): a request that holds a value the app
+    /// served is held whatever names it, and a store of values that cannot
+    /// be read holds every request but a TEE model's.
+    #[test]
+    fn a_served_value_holds_any_request_that_carries_it() {
+        let body = br#"{"model":"claude-opus-5-5","messages":[{"role":"tool","content":"plain"}]}"#;
+        let fresh = format!("v-{}", uuid::Uuid::new_v4().simple());
+        let carried = block(refusal_from(
+            Ok(File::default()),
+            &HashMap::new(),
+            Ok(true),
+            body,
+            named(Some(&fresh)),
+            facts(Tee::NotListed),
+        ))
+        .unwrap();
+        assert!(carried.contains("holds a value"), "{carried}");
+        MEMORY.lock().unwrap().remove(&fresh);
+        let unknown = block(refusal_from(
+            Ok(File::default()),
+            &HashMap::new(),
+            Err(()),
+            body,
+            named(Some("never")),
+            facts(Tee::NotListed),
+        ))
+        .unwrap();
+        assert!(unknown.contains("cannot read the values"), "{unknown}");
+        assert_eq!(
+            block(refusal_from(
+                Ok(File::default()),
+                &HashMap::new(),
+                Err(()),
+                body,
+                named(Some("never")),
+                facts(Tee::Confirmed)
+            )),
+            None
+        );
+        MEMORY.lock().unwrap().remove("never");
+    }
+
+    /// Lot C3.5, fifth pass (D3): a mark is bounded. A deleted or
+    /// forgotten conversation no longer holds its home's requests that name
+    /// no conversation; another home's mark never did.
+    #[test]
+    fn a_mark_ends_when_its_conversation_is_deleted_or_forgotten() {
+        let (_held, dir) = folder();
+        let file = dir.path().join(FILE_NAME);
+        let body = br#"{"model":"m","messages":[]}"#;
+        let side = |home: &str| {
+            block(refusal_from(
+                state_at(Some(&file)),
+                &HashMap::new(),
+                Ok(false),
+                body,
+                Named {
+                    session: None,
+                    received: None,
+                    home: Some(home),
+                },
+                facts(Tee::NotListed),
+            ))
+        };
+        let a = format!("a-{}", uuid::Uuid::new_v4().simple());
+        let b = format!("b-{}", uuid::Uuid::new_v4().simple());
+        mark_in(&a, Some("/h1"));
+        mark_in(&b, Some("/h2"));
+        assert!(side("/h1").is_some() && side("/h2").is_some());
+        assert_eq!(count(), Some(2));
+        forget(&[a.as_str()]);
+        assert!(side("/h1").is_none(), "the deleted conversation's home");
+        assert!(side("/h2").is_some());
+        assert!(!marked(&[a.as_str()]));
+        forget_all();
+        assert!(side("/h2").is_none());
+        assert_eq!(count(), Some(0));
     }
 
     #[test]

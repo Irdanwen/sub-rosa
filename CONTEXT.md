@@ -1755,7 +1755,9 @@ the jail, the kernel refuses every read of one; an approved read is served
 by the app (addendum of 2026-11-09). A conversation that received one, or
 received the words of one (a search of past sessions, a delegated child),
 is a **marked session**: the provider proxy sends its requests only to a
-model in a TEE, from the marks it reads itself. _Avoid:_
+model in a TEE, from the marks it reads itself. A **served value** is a
+value of a secret file the app let a model read, kept as keyed prints: no
+request that carries it goes to a model outside a TEE. _Avoid:_
 "sensitive file" for it (the Files panel's wider check), "the one list"
 (the council's broader `SECRET_FILE_PATTERNS`), "private model" (the
 catalog's `private` is a retention policy, not a TEE).

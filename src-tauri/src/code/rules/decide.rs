@@ -1088,6 +1088,22 @@ fn secret_tree(
     }
 }
 
+/// Whether `text` names the runtime's store of conversations (its home,
+/// `$HERMES_HOME`, `state.db`), while a conversation is marked or a secret
+/// file's values are kept.
+fn names_the_session_store(text: &str, home: &Path) -> bool {
+    let named = text.contains("HERMES_HOME")
+        || text.contains("state.db")
+        || super::runtime_home().is_some_and(|runtime| {
+            let full = runtime.to_string_lossy().into_owned();
+            let shown = super::paths::shown(&runtime, home)
+                .to_string_lossy()
+                .into_owned();
+            text.contains(&full) || (shown.starts_with('~') && text.contains(&shown))
+        });
+    named && (super::secret_sessions::any_marked() || super::secret_values::any_kept())
+}
+
 /// A folder a command moves, copies or links elsewhere (lot C3.5, fourth
 /// pass, S1). Under the jail the kernel refuses renaming a folder whose
 /// name makes its files secrets (`.ssh`) and a folder on the way to a
@@ -1449,6 +1465,20 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             reasons: verdict.reasons,
         });
     };
+    // The runtime's own store of conversations (lot C3.5, fifth pass, D1):
+    // the jail must read it, the runtime runs there, and a conversation
+    // that received a secret's content is kept in it. A command or code
+    // that names it may read those conversations: asked, said on the card.
+    let named_text: Option<String> = match call {
+        Call::Terminal { command } => Some((*command).to_string()),
+        Call::Code { text, .. } | Call::Text { text, .. } => Some((*text).to_string()),
+        Call::Paths { paths, .. } | Call::Search { paths, .. } => Some(paths.join("\n")),
+    };
+    if let Some(text) = named_text.filter(|text| names_the_session_store(text, &ctx.home)) {
+        let mut verdict = Verdict::new();
+        verdict.floor("session_store", String::new());
+        record(text.chars().take(200).collect(), verdict);
+    }
     let (tool, whole) = match call {
         Call::Terminal { command } => {
             let analysis = shell::analyze(command, ctx.cwd.clone(), &ctx.home);
@@ -1597,7 +1627,7 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                 .join(", ")
         ),
         None if !kernel_refused.is_empty() => format!(
-            "Sub Rosa's sandbox does not let this run read {}: it may hold secrets. Do not read it another way. To read one, call read_file on it: Sub Rosa asks the person, and only a model that runs in a TEE gets its content.",
+            "Sub Rosa's sandbox does not let this run read {}: it may hold secrets. Do not read it another way. To read one, call read_file on it: Sub Rosa asks the person, and only a model that runs in a TEE gets its content. A program that loads it (a test, a development server) fails the same way: tell the person they can name the file in a rule in Settings, which makes it readable to every program and every model.",
             kernel_refused
                 .iter()
                 .take(3)

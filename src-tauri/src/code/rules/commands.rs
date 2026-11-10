@@ -48,3 +48,32 @@ pub fn code_rules_keep(
         }
     }
 }
+
+/// How many conversations received a secret file's content (lot C3.5,
+/// fifth pass, D3): while one of a runtime's lives, that runtime's requests
+/// that name no conversation (a summary, a compression, reading an image)
+/// go only to a model that runs in a TEE. `None` when the marks cannot be
+/// read.
+#[tauri::command]
+pub fn code_secret_marks(app: tauri::AppHandle) -> Option<usize> {
+    if !super::secret_sessions::dir_known() {
+        if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+            super::secret_sessions::use_dir(&dir);
+        }
+    }
+    super::secret_sessions::count()
+}
+
+/// The person forgets those conversations: they, and the requests that
+/// name none, go to any model again. The values Sub Rosa served stay
+/// refused to a model outside a TEE (`secret_values`), in any request.
+#[tauri::command]
+pub fn code_secret_marks_forget(app: tauri::AppHandle) -> Option<usize> {
+    if !super::secret_sessions::dir_known() {
+        if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+            super::secret_sessions::use_dir(&dir);
+        }
+    }
+    super::secret_sessions::forget_all();
+    super::secret_sessions::count()
+}

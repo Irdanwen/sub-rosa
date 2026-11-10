@@ -662,6 +662,30 @@ fn what_a_session_received_is_named_and_memory_is_closed() {
     assert_eq!(out[8], Value::Null);
 }
 
+/// Lot C3.5, fifth pass (D4): a program the sandbox refused a file that
+/// may hold secrets (a test that loads `.env`) gets a note the model is
+/// told to pass on, naming what lets it; any other failure gets none.
+#[test]
+fn a_kernel_refusal_of_a_secret_is_said_to_the_person() {
+    let Some(toy) = Toy::new("rules-plugin-kernel-note") else {
+        return;
+    };
+    let out = toy.script(
+        "failed = \"Error: EPERM: operation not permitted, open '/p/.env'\\n  at Object.openSync (node:fs:573:18)\\nError: Operation not permitted\"\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=failed, tool_call_id='k1', session_id=SESSION)))\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='cat: notes.txt: Operation not permitted', tool_call_id='k2', session_id=SESSION)))\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='ok: .env loaded', tool_call_id='k3', session_id=SESSION)))",
+    );
+    let noted = out[0].as_str().unwrap();
+    assert!(
+        noted.contains("[Sub Rosa] The sandbox refused reading /p/.env"),
+        "{noted}"
+    );
+    assert!(noted.contains("name the file in a rule"), "{noted}");
+    assert_eq!(out[1], Value::Null, "not a secret's name");
+    assert_eq!(out[2], Value::Null, "no refusal");
+}
+
 /// Lot C3.5, D8: a call the service could not judge is refused when it
 /// may read a secret, whatever the tool; asked or let through otherwise.
 #[test]

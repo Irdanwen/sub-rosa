@@ -123,6 +123,9 @@ const NOT_FLOORS: &[&str] = &[
     "secret_possible",
     // A read the kernel refuses is named, not unresolved.
     "secret_kernel",
+    // The runtime's store of conversations: asked for what it holds of
+    // marked conversations, not a read of the project's files.
+    "session_store",
 ];
 
 /// Whether a reason is a read the engine cannot resolve.

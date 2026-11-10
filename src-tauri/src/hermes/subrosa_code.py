@@ -2221,9 +2221,42 @@ def _mark_result(
     with _secret_lock:
         read = call in _marked_calls
         _marked_calls.discard(call)
-    if not read or SECRET_MARK in result:
+    out = result
+    note = kernel_note(result)
+    if note and note not in out:
+        out = out + "\n" + note
+    if read and SECRET_MARK not in out:
+        out = out + "\n" + SECRET_MARK
+    return None if out == result else out
+
+
+# What a program says when the jail's kernel refuses it a file.
+_REFUSED = re.compile(r"Operation not permitted|PermissionError|EPERM|Errno 1\b")
+_PATHS = re.compile(r"[\w./~-]+")
+
+
+def kernel_note(result: str) -> Optional[str]:
+    """A note for the person, through the model (lot C3.5, fifth pass, D4):
+    a program that failed because the sandbox refused it a file that may
+    hold secrets (a test, a server that loads `.env`), and what lets it."""
+    if not _REFUSED.search(result or ""):
         return None
-    return result + "\n" + SECRET_MARK
+    files = []
+    for word in _PATHS.findall(result[:200_000]):
+        word = word.strip(".:'\"")
+        if word and secret_name(word) and word not in files:
+            files.append(word)
+        if len(files) >= 3:
+            break
+    if not files:
+        return None
+    named = ", ".join(files)
+    return (
+        f"[Sub Rosa] The sandbox refused reading {named}: it may hold secrets, so a program "
+        "that loads it (a test, a development server) fails. Tell the person: to let programs "
+        "read it, they can name the file in a rule in Settings, which makes it readable to every "
+        "program and every model."
+    )
 
 
 def _marks_on_disk() -> Optional[set]:

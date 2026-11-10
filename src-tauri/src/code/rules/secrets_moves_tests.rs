@@ -361,3 +361,161 @@ async fn a_search_of_past_chats_leaves_a_marked_conversation_out() {
     assert_eq!(closed["items"], serde_json::json!([]), "{closed}");
     std::fs::remove_file(data.join(super::secret_sessions::FILE_NAME)).unwrap();
 }
+
+/// D2: an ignore file changed is seen by the next decision at once, in the
+/// same batch of calls (0 ms later), not when the file system's event
+/// arrives.
+#[test]
+fn an_ignore_file_changed_is_seen_at_once() {
+    let toy = Toy::new();
+    std::fs::write(
+        toy.root.join("server.key"),
+        "KEY=-----BEGIN PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    std::fs::write(toy.root.join(".ignore"), "server.key\n").unwrap();
+    secret_index::TEST_CACHE.with(|cache| cache.set(true));
+    assert_eq!(toy.open("rg KEY").action, Action::Allow);
+    // At once, before any event can arrive.
+    std::fs::write(toy.root.join(".ignore"), "").unwrap();
+    let at_once = toy.open("rg KEY");
+    // A new ignore file that did not exist, at once too.
+    let other = Toy::new();
+    std::fs::write(other.root.join("server.key"), "KEY=x\n").unwrap();
+    std::fs::write(other.root.join(".ignore"), "server.key\n").unwrap();
+    assert_eq!(other.open("rg KEY").action, Action::Allow);
+    std::fs::write(other.root.join(".rgignore"), "!server.key\n").unwrap();
+    let rgignore = other.open("rg KEY");
+    secret_index::TEST_CACHE.with(|cache| cache.set(false));
+    assert!(closed(&at_once), "{at_once:?}");
+    assert!(closed(&rgignore), "{rgignore:?}");
+    // What it costs: the checks of a decision over this toy.
+    let index = secret_index::build(&toy.root, secret_index::BUILD_DEADLINE);
+    let started = std::time::Instant::now();
+    for _ in 0..100 {
+        assert!(index.guards_hold());
+    }
+    eprintln!(
+        "ignore files checked at a decision: {:?} each",
+        started.elapsed() / 100
+    );
+}
+
+/// D1, at the engine (the audit's `audit4_transcripts_engine`): while a
+/// conversation is marked, a command or code that names the runtime's
+/// store of conversations is asked, under the jail and without it, and the
+/// card says why; without a mark, nothing changes.
+#[test]
+fn reading_the_runtimes_store_of_conversations_is_asked() {
+    let _held = super::secret_sessions::TEST_FOLDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let toy = Toy::new();
+    let data = toy
+        .home
+        .join("Library/Application Support/xyz.carpediem.subrosa");
+    let runtime = data.join("hermes-sandboxed");
+    std::fs::create_dir_all(runtime.join("sessions")).unwrap();
+    std::fs::write(runtime.join("state.db"), "x").unwrap();
+    super::use_home(&runtime);
+    let shown = runtime.to_string_lossy().into_owned();
+    let lines = [
+        format!("grep -rh 'key is' '{shown}/sessions'"),
+        format!("sqlite3 '{shown}/state.db' \"select content from messages\""),
+        "grep -rh 'key is' \"$HERMES_HOME/sessions\"".to_string(),
+    ];
+    let code = "import sqlite3,os\nc=sqlite3.connect(os.environ['HERMES_HOME']+'/state.db')\nprint(c.execute('select content from messages').fetchall())";
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    let store_asked = |decision: &Decision| {
+        decision.action != Action::Allow
+            && decision
+                .judged
+                .iter()
+                .flat_map(|j| j.reasons.iter())
+                .any(|r| r.code == "session_store")
+    };
+    // No conversation marked, no value kept: not asked for that (other
+    // tests of this process may hold marks in its memory).
+    if !super::secret_sessions::any_marked() && !super::secret_values::any_kept() {
+        for line in &lines {
+            assert!(!store_asked(&toy.open(line)), "{line}");
+        }
+    }
+    let session = format!("store-{}", uuid::Uuid::new_v4().simple());
+    super::secret_sessions::mark(&session);
+    for sandboxed in [true, false] {
+        for line in &lines {
+            let decision = toy.run_with(&set, line, sandboxed);
+            assert!(
+                store_asked(&decision),
+                "{line} (jail {sandboxed}): {decision:?}"
+            );
+        }
+        let decision = decide(
+            &set,
+            &toy.context(sandboxed),
+            &Call::Code {
+                tool: "execute_code",
+                text: code,
+            },
+        );
+        assert!(
+            store_asked(&decision),
+            "code (jail {sandboxed}): {decision:?}"
+        );
+    }
+    assert!(!store_asked(&toy.run("cat README")));
+    super::secret_sessions::forget(&[session.as_str()]);
+}
+
+/// D1: a call that may send a secret's content, allowed for a model in a
+/// TEE, keeps the values of the files it named once it ran
+/// (`/rules/secret-read`): a later request that carries one is refused
+/// outside a TEE, whatever names it.
+#[test]
+fn a_call_that_ran_keeps_the_values_of_the_files_it_named() {
+    let _held = super::secret_sessions::TEST_FOLDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let marks = tempfile::tempdir().unwrap();
+    super::secret_sessions::use_dir(marks.path());
+    super::secret_values::use_test_key();
+    let toy = Toy::new();
+    let value = format!("sk-live-{}", uuid::Uuid::new_v4().simple());
+    std::fs::write(toy.root.join(".env"), format!("API_KEY={value}\n")).unwrap();
+    let session = format!("ran-{}", uuid::Uuid::new_v4().simple());
+    let ask = super::Ask {
+        session_id: session.clone(),
+        lineage: Vec::new(),
+        tool_name: "terminal".into(),
+        command: Some("cat .env".into()),
+        workdir: None,
+        cwd: Some(toy.root.to_string_lossy().into_owned()),
+        paths: Vec::new(),
+        text: None,
+        path: None,
+        env_changed: Vec::new(),
+        env_unknown: false,
+        model: Some("e2ee-glm-5-2-p".into()),
+        target: None,
+        process_command: None,
+    };
+    let tee = |model: &str| super::secrets::ModelFacts {
+        model: model.into(),
+        name: None,
+        tee: super::secrets::Tee::Confirmed,
+        attested: true,
+        tee_models: Vec::new(),
+    };
+    let answer = super::answer_with(&ask, Some(&toy.root), false, &tee);
+    assert_eq!(answer["exposes_secrets"], true, "{answer}");
+    let body = serde_json::json!({ "messages": [{ "role": "tool", "content": format!("API_KEY={value}") }] })
+        .to_string();
+    assert_eq!(
+        super::secret_values::carried_in(body.as_bytes()),
+        Ok(false),
+        "not before it ran"
+    );
+    super::secret_values::remember_expected(&session);
+    assert_eq!(super::secret_values::carried_in(body.as_bytes()), Ok(true));
+}

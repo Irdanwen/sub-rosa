@@ -45,6 +45,7 @@ pub const NEVER_LIFTED: &[&str] = &[
     "secret_possible",
     "secret_unknown",
     "secret_kernel",
+    "session_store",
 ];
 
 /// A reason as the card showed it.

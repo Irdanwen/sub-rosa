@@ -2574,6 +2574,7 @@ pub async fn delete_hermes_bridge_session(
     )
     .await?;
     crate::reply_ratings::forget_deleted_session(&app, &request.session_id).await;
+    crate::code::rules::secret_sessions::forget(&[request.session_id.as_str()]);
     Ok(deleted)
 }
 

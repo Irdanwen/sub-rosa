@@ -58,6 +58,70 @@ pub struct Index {
     /// time a git reader needs it; `None` when git could not say (every
     /// entry is then taken as tracked).
     tracked: OnceLock<Option<HashSet<String>>>,
+    /// The files that decide what `rg` and git read, as the build saw them
+    /// (lot C3.5, fifth pass, D2): checked at each decision, so a change is
+    /// seen at once, never only when the file system's event arrives.
+    guards: Vec<(PathBuf, Option<Identity>)>,
+}
+
+/// A file's identity on disk: modified (nanoseconds), size, inode.
+type Identity = (i128, u64, u64);
+
+fn identity(path: &Path) -> Option<Identity> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |at| i128::try_from(at.as_nanos()).unwrap_or(i128::MAX));
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((modified, meta.len(), inode))
+}
+
+/// The names that decide what `rg` reads in a folder.
+const IGNORE_FILES: &[&str] = &[".gitignore", ".ignore", ".rgignore"];
+
+/// The files whose change changes what `rg` and git read in `root`: the
+/// ignore files of each folder `rg` walks (present or not), of the folders
+/// above it, git's own exclude list, and the person's global ignore file.
+fn guard_paths(root: &Path, walked: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for folder in walked
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(root.ancestors().skip(1))
+    {
+        for name in IGNORE_FILES {
+            out.push(folder.join(name));
+        }
+    }
+    // Not git's index: `git status` rewrites it, and what it tracks is
+    // read from git itself, once per index (the watcher sees it change).
+    out.push(root.join(".git/info/exclude"));
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    if let Some(config) = config {
+        out.push(config.join("git/ignore"));
+    }
+    out
+}
+
+impl Index {
+    /// Whether every file that decides what `rg` and git read is as the
+    /// build saw it.
+    #[must_use]
+    pub fn guards_hold(&self) -> bool {
+        self.guards
+            .iter()
+            .all(|(path, seen)| identity(path) == *seen)
+    }
 }
 
 impl Index {
@@ -401,6 +465,7 @@ fn build_with(root: &Path, deadline: Duration, searched_too: bool) -> Index {
     }
     // What `rg` reads by default: the walk of the `ignore` crate, which is
     // `rg`'s own (hidden files and the project's ignore files skipped).
+    let mut walked: Vec<PathBuf> = vec![root.to_path_buf()];
     if searched_too && complete && !entries.is_empty() {
         let mut searched = HashSet::new();
         // `rg`'s own walk: its `.rgignore` too, which outranks the others.
@@ -414,6 +479,9 @@ fn build_with(root: &Path, deadline: Duration, searched_too: bool) -> Index {
                 searched = entries.iter().map(|e| e.relative.clone()).collect();
                 break;
             }
+            if found.file_type().is_some_and(|kind| kind.is_dir()) {
+                walked.push(found.path().to_path_buf());
+            }
             if let Ok(relative) = found.path().strip_prefix(root) {
                 let relative = relative.to_string_lossy();
                 if entries.iter().any(|entry| entry.relative == relative) {
@@ -426,11 +494,24 @@ fn build_with(root: &Path, deadline: Duration, searched_too: bool) -> Index {
         }
     }
     entries.sort_by(|a, b| a.relative.cmp(&b.relative));
+    walked.dedup();
+    let guards = if searched_too {
+        guard_paths(root, &walked)
+            .into_iter()
+            .map(|path| {
+                let seen = identity(&path);
+                (path, seen)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Index {
         complete,
         entries,
         root: root.to_path_buf(),
         tracked: OnceLock::new(),
+        guards,
     }
 }
 
@@ -597,6 +678,16 @@ pub fn for_root(root: &Path) -> Arc<Index> {
     if slot.dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
         slot.changes += 1;
     }
+    // An ignore file changed since the build, whatever the file system has
+    // said so far (D2).
+    let stale = slot.built_after == slot.changes
+        && slot
+            .index
+            .as_ref()
+            .is_some_and(|(_, index)| !index.guards_hold());
+    if stale {
+        slot.changes += 1;
+    }
     let interval = TTL.max(slot.took.saturating_mul(10)).min(MAX_STALE);
     let current = slot.built_after == slot.changes;
     let fresh = current
@@ -620,6 +711,7 @@ pub fn for_root(root: &Path) -> Arc<Index> {
                     entries: index.entries.clone(),
                     root: index.root.clone(),
                     tracked: OnceLock::new(),
+                    guards: Vec::new(),
                 })
             }
             None if late => return Arc::new(Index::default()),

@@ -1676,3 +1676,115 @@ mark is now tried alone, and the mutant is caught.
 **Also true and not said before**: under the jail, `execute_code` is
 refused for a model outside a TEE in a project that tracks a secret in git
 (its objects are readable, so the code may read them).
+
+## Addendum 2026-11-10: secret files, fifth pass (the values the app served, held at the proxy)
+
+The fourth audit (7.5/10) found the gate P3 still open on two conditions:
+a secret's content left through the runtime's own store of conversations
+(D1), and the engine's index could use a state the file system had not yet
+reported (D2). Two costs were also too wide or unsaid (D3, D4).
+
+**D1, the cause: retention followed paths, not content.** A conversation's
+words are kept by the runtime (`sessions/`, `state.db`), which the jail must
+read since the runtime runs there; an unmarked conversation could read them
+by code or by the terminal, and send what a marked one had said back, with
+no mark and no header to stop it. The kernel cannot close that path.
+
+**Decision: the proxy refuses, outside a TEE, any request that carries a
+value the app served.**
+
+- When the app serves an approved read, or a call that may send a secret's
+  content runs (`/rules/secret-read`), the values of the files it named are
+  taken (`secret_values.rs`): the value of each `KEY=value`, `KEY: value`
+  or `"key": "value"`, and each other line (a private key's body).
+- Left out: a value under eight characters, a banal one (`true`,
+  `localhost`, `development`...), a number under twelve digits, an address
+  with no credential in it (`https://api.example.test/v1`), and a lowercase
+  word under twenty characters (`service_account`). Measured
+  (`the_threshold_is_measured_on_this_repository`): the values a realistic
+  `.env` keeps are found in none of this repository's 558 source files at
+  eight characters, and in 7 at four.
+- Kept as prints only, never in clear: a keyed rolling hash of the first
+  eight bytes and an HMAC-SHA256 of the whole, under a key in the system
+  keychain (`code-secret-values.json` beside the marks, which the jail may
+  read and learns nothing from). They outlive a restart and are not
+  forgotten with the marks.
+- Each value is kept as written, JSON-escaped, percent-encoded, in hex
+  (both cases) and in base64, standard and URL, at each of the three
+  alignments (a value inside a longer base64 text is found). The proxy
+  slides a window over the body as sent and over the strings its JSON
+  decodes to (`\n`, `\"`, `\u…`).
+- A file of prints that cannot be read, or a key the keychain will not give
+  while prints exist, refuses every request but a TEE model's.
+- The cost, measured on a request of about 200,000 tokens (786 KB) against
+  60 values (360 prints): 55 ms in a debug build of the whole check; the
+  scan loop alone, built optimized (`_pilot/secrets/scan-bench.rs`), 11 ms
+  for both views. A model call of that size takes seconds.
+- At the engine, a command or code that names the runtime's store (its home,
+  `$HERMES_HOME`, `state.db`) is asked while a conversation is marked or a
+  value is kept (`session_store`), and the card says why. A store read by a
+  path the engine cannot see is held by the proxy.
+- **Proved by real turns of the pinned runtime** (`secret_turn_tests`): A
+  says a value and writes it to a file; the app serves A a `.env` holding
+  it; B, never marked, on a model outside any TEE, reads the runtime's
+  store by `execute_code`, by the terminal (`sqlite3`), in base64, or reads
+  A's file by the terminal: each time one request goes out (the tool call)
+  and the next is refused, 403. Before the value is served, the same read
+  goes out unrefused.
+
+**The limit, written down.** A value transformed otherwise than these
+encodings (reversed, split across two messages, summarised in words) is not
+found; the marks still hold the conversation that received it, and its
+lineage, received sessions and home.
+
+**D2, the index's state at the decision.** An index records, when it is
+built, the identity (modified time, size, inode) of every ignore file of each
+folder `rg` walks (present or not: a new one counts), of the folders above
+the project, of git's `info/exclude` and of the person's global git ignore
+file. Each decision checks them again, synchronously (52 µs on the toy, a
+few milliseconds on a large tree): one that changed makes the index stale
+at once, so the decision waits for the rebuild or takes every secret as
+possible. `.ignore` emptied then `rg KEY` at 0 ms is refused
+(`an_ignore_file_changed_is_seen_at_once`); the file system's event is no
+longer needed for that. Git's index is not checked (`git status` rewrites
+it); what git tracks is read from git itself.
+
+**D3, the requests that name no conversation.** The pinned runtime
+(`3ef6bbd2`) sends its side requests (a compression, `vision_analyze`, a
+`web_extract` summary) through `agent/auxiliary_client.py`, whose headers
+come from the configuration only (`model.default_headers`, read again at
+each call) and whose per-turn state carries the provider, the model, the
+base URL and the key (`set_runtime_main`, from `turn_context.py`), never the
+session. No plugin hook reaches them; naming the session there would mean
+rewriting the runtime's internals at each turn, which this lot does not do.
+So the refusal by home stays, bounded:
+
+- a mark is per conversation with its home; deleting the conversation
+  forgets its mark (`delete_hermes_bridge_session`), and the home's
+  sessionless requests go to any model again once no marked conversation of
+  that home is left;
+- Settings, Privacy says how many conversations are marked and what it
+  costs, and "Forget them" forgets every mark (`code_secret_marks_forget`):
+  they, and the sessionless requests, go to any model again. The values the
+  app served stay refused to a model outside a TEE;
+- the approval card of a secret read says the cost before the person
+  allows it: afterwards the conversation and the agent's summaries,
+  compressions and image reading go only to a model in a TEE, until
+  forgotten. It also says that the model can still send what it reads to
+  the internet from the sandbox (the jail's network is C4.1's).
+
+**D4, a program the sandbox refused a secret.** Under the jail, a test or a
+development server that loads `.env` fails with `EPERM`. When a tool's
+result shows a refusal (`Operation not permitted`, `EPERM`,
+`PermissionError`) on a file the agent's table calls a secret, the plugin
+adds a note to the result for the model to pass on: why it failed, and the
+remedy (name the file in a rule in Settings, which makes it readable to
+every program and every model). The engine's refusal and the card's reason
+say the same.
+
+**S4 stays a next lot**, with the cost written in the fourth pass. When it
+is built, its masking of output reuses these prints (`secret_values`), not a
+second masker.
+
+**Mutations and figures** are in the pass's report and in
+`_pilot/secrets/`.

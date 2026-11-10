@@ -31,7 +31,7 @@ def main() -> int:
         provider="custom",
         api_mode="chat_completions",
         model="fake-model",
-        enabled_toolsets=["session_search"],
+        enabled_toolsets=os.environ.get("SUBROSA_E2E_TOOLSETS", "session_search").split(","),
         quiet_mode=True,
         session_id=session_id,
         session_db=SessionDB(),

@@ -100,9 +100,14 @@ export function ruleReasonText(reason: Reason, command: string): string {
         { files: detail },
       );
     case "secret_kernel":
-      return t("{path} may hold secrets, and the sandbox does not let commands read it.", {
-        path: detail,
-      });
+      return t(
+        "{path} may hold secrets, and the sandbox does not let commands read it. A test or a server that loads it fails for the same reason. To let them, name the file in a rule in Settings, which makes it readable to every program and every model.",
+        { path: detail },
+      );
+    case "session_store":
+      return t(
+        "It may read the agent's own record of conversations, where a conversation that received a file that may hold secrets is kept.",
+      );
     case "secret_unknown":
       return t(
         "Sub Rosa has not finished listing this project's files that may hold secrets, so it may read one.",
@@ -349,6 +354,11 @@ export function ruleApprovalDescription(description: unknown): string | null {
   if (exposes) {
     sentences.push(
       t("Sub Rosa asks again each time the agent reads a file that may hold secrets."),
+    );
+    sentences.push(
+      t(
+        "Afterwards, this conversation, and the agent's summaries, compressions and image reading, go only to a model that runs in a TEE until you forget it in Settings, Privacy. The model can still send what it reads to the internet from the sandbox.",
+      ),
     );
   } else if (card.session === false) {
     sentences.push(

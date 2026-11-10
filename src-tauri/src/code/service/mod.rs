@@ -1220,6 +1220,11 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         &asked.session_id,
                         asked.home.as_deref(),
                     );
+                    let session = asked.session_id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::code::rules::secret_values::remember_expected(&session);
+                    })
+                    .await;
                     (200, json!({"tracked": true, "marked": true}))
                 }
                 _ => {
