@@ -355,11 +355,15 @@ export function ruleApprovalDescription(description: unknown): string | null {
     sentences.push(
       t("Sub Rosa asks again each time the agent reads a file that may hold secrets."),
     );
-    sentences.push(
-      t(
-        "Afterwards, this conversation, and the agent's summaries, compressions and image reading, go only to a model that runs in a TEE until you forget it in Settings, Privacy. The model can still send what it reads to the internet from the sandbox.",
-      ),
-    );
+    // The cost of an approval, said only where one is possible: a model the
+    // catalog lists in a TEE (any other is refused, and never claimed one).
+    if ((card.model as { tee?: unknown } | undefined)?.tee === true) {
+      sentences.push(
+        t(
+          "Afterwards, this conversation, and the agent's summaries, compressions and image reading, go only to a model that runs in a TEE until you forget it in Settings, Privacy. The model can still send what it reads to the internet from the sandbox.",
+        ),
+      );
+    }
   } else if (card.session === false) {
     sentences.push(
       t("Part of this request is known only when it runs, so this session will ask again."),
