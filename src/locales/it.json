@@ -5887,6 +5887,7 @@
   "This file has no audio extension.": "Questo file non ha un'estensione audio.",
   "This file has no audio track this app can read.": "Questo file non ha una traccia audio che l'app possa leggere.",
   "This file has not changed since Code mode started.": "Questo file non è cambiato da quando hai attivato la modalità Codice.",
+  "This file is a secret by its name: git_read never shows its content.": "Questo file è un segreto per il suo nome: git_read non ne mostra mai il contenuto.",
   "This file is neither a Sub Rosa nor a ComfyUI workflow.": "Questo file non è un flusso né di Sub Rosa né di ComfyUI.",
   "This file is no longer in the project.": "Questo file non è più nel progetto.",
   "This file is not a skill. It needs a name and a description at the top, between two lines of three dashes.": "Questo file non è una competenza. Servono un nome e una descrizione in cima, tra due righe di tre trattini.",

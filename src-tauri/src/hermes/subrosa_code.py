@@ -172,8 +172,16 @@ UNFRAMED_MCP = {
     "june_studio": ("bible", "shots", "workflows"),
     # The structural tools (ADR-0125 addendum) read the folder; only
     # `structural_rewrite_apply` writes it, and it stays framed: the app
-    # applies a rewrite only inside that call's step.
-    "subrosa_code": ("find_symbol", "structural_rewrite", "structural_search", "symbols"),
+    # applies a rewrite only inside that call's step. `git_read` (lot C3.2,
+    # sixth pass) reads git through the app's confined git, and writes
+    # nothing.
+    "subrosa_code": (
+        "find_symbol",
+        "git_read",
+        "structural_rewrite",
+        "structural_search",
+        "symbols",
+    ),
 }
 UNFRAMED_MCP["june_personal"] = UNFRAMED_MCP["june_context"]
 UNFRAMED_TOOLS = UNFRAMED_TOOLS | frozenset(
