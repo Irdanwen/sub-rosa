@@ -106,7 +106,7 @@ fn each_format_keeps_its_secret_fields_and_nothing_public() {
             ".git-credentials",
             "https://fakeuser:ghp_FAKEgitcred0123456789@github.com\n",
             &["ghp_FAKEgitcred0123456789"],
-            &["github.com", "https://fakeuser:ghp_FAKEgitcred0123456789@github.com"],
+            &["github.com"],
         ),
         (
             "server.key",
@@ -130,7 +130,6 @@ fn each_format_keeps_its_secret_fields_and_nothing_public() {
                 "eu-west-1",
                 "123456-abc.apps.googleusercontent.com",
                 "db.internal.example.com",
-                "postgres://app:Pa55-w0rd-q@db.internal:5432/app",
             ],
         ),
     ];
@@ -189,8 +188,9 @@ fn yaml_read_by_lines_keeps_what_a_parser_would() {
 
 /// D1c: what is not kept by design, said in the addendum: a value shorter
 /// than eight characters (a short password, a PIN), a placeholder, a
-/// reference to another variable, a number. A password of dictionary
-/// words is kept from eight characters, whatever its field's name.
+/// reference to another variable, a number, and words in lower case under
+/// a field not named as a secret. In a field named as a secret, a password
+/// of dictionary words is kept from eight characters.
 #[test]
 fn short_and_dictionary_passwords_are_not_kept() {
     for text in [
@@ -199,12 +199,12 @@ fn short_and_dictionary_passwords_are_not_kept() {
         "ACCOUNT=12345678901\n",
         "DB_PASSWORD=changeme\n",
         "DB_PASSWORD=${OTHER_PASSWORD}\n",
+        "ADMIN=correcthorsebattery\n",
     ] {
         assert!(kept(".env", text).is_empty(), "{text}");
     }
     for (text, value) in [
         ("DB_PASSWORD=correcthorsebattery\n", "correcthorsebattery"),
-        ("ADMIN=correcthorsebattery\n", "correcthorsebattery"),
         ("ADMIN_PASSWORD=sunshine-dragon\n", "sunshine-dragon"),
         ("DB_PASSWORD=$ecretPa55\n", "$ecretPa55"),
     ] {
@@ -275,17 +275,87 @@ fn every_field_of_a_secret_file_is_kept_whatever_its_name() {
     // A token in an address's path, in plain words: kept.
     assert!(kept(
         ".env",
-        "HOOK=https://hooks.example.test/services/my-long-hook-word\n"
+        "HOOK=https://hooks.example.test/services/Zq81-long-hook-word\n"
     )
-    .contains(&"my-long-hook-word".to_string()));
+    .contains(&"Zq81-long-hook-word".to_string()));
     // An address gives its password whatever its field.
     assert_eq!(
         kept(
             ".env",
             "DATABASE_URL=postgres://app:Pa55-w0rd-q@db.internal:5432/app\n"
         ),
-        vec!["Pa55-w0rd-q".to_string()]
+        vec![
+            "postgres://app:Pa55-w0rd-q@db.internal:5432/app".to_string(),
+            "Pa55-w0rd-q".to_string()
+        ]
     );
+}
+
+/// An address is kept whole and in pieces, cut on `/ ? # & = : @ ;`, as
+/// written and decoded: a token in the fragment, a piece of the query
+/// without `=`, a password in percent escapes, a token in the path. Whole,
+/// it is left out only when none of its pieces is kept and it holds no
+/// password.
+#[test]
+fn an_address_is_kept_whole_and_in_pieces() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "CALLBACK=https://h.example.test/cb#access_token=Zq81plainfragtoken\n",
+            &[
+                "Zq81plainfragtoken",
+                "https://h.example.test/cb#access_token=Zq81plainfragtoken",
+            ],
+        ),
+        (
+            "HOOK=https://h.example.test/x?Zq81plainquerytoken\n",
+            &[
+                "Zq81plainquerytoken",
+                "https://h.example.test/x?Zq81plainquerytoken",
+            ],
+        ),
+        (
+            "DATABASE_URL=postgres://app:eu%2Dwest%2D1@db.internal:5432/app\n",
+            &["eu-west-1", "eu%2Dwest%2D1"],
+        ),
+        (
+            "DATABASE_URL=postgres://app:p%40ss%2Fw0rd-x@db.internal:5432/app\n",
+            &["p@ss/w0rd-x", "p%40ss%2Fw0rd-x"],
+        ),
+        (
+            "SLACK=https://hooks.slack.com/services/T0123ABCD/B0456EFGH/XXXXabcdXXXXabcdXXXXabcd\n",
+            &[
+                "T0123ABCD",
+                "B0456EFGH",
+                "XXXXabcdXXXXabcdXXXXabcd",
+                "https://hooks.slack.com/services/T0123ABCD/B0456EFGH/XXXXabcdXXXXabcdXXXXabcd",
+            ],
+        ),
+        (
+            "HOOK=https://h.example.test/a/Zq81%2Dplain%2Dpath%2Dtoken\n",
+            &["Zq81-plain-path-token", "Zq81%2Dplain%2Dpath%2Dtoken"],
+        ),
+        (
+            "AUTH_HEADER=Bearer https://h.example.test/t;sid=Zq81plainsemitoken\n",
+            &["Zq81plainsemitoken"],
+        ),
+    ];
+    for (text, values) in cases {
+        let found = kept(".env", text);
+        for value in *values {
+            assert!(
+                found.contains(&value.to_string()),
+                "{text}: {value} not kept: {found:?}"
+            );
+        }
+    }
+    // Public whole: no password, no piece kept.
+    for text in [
+        "REGISTRY=https://registry.npmjs.org/\n",
+        "TOKEN_URI=https://oauth2.googleapis.com/token\n",
+        "SERVER=https://k8s.example.test:6443\n",
+    ] {
+        assert!(kept(".env", text).is_empty(), "{text}");
+    }
 }
 
 /// What leaves a value out is its form alone, the whole value compared: a
@@ -302,6 +372,9 @@ fn only_a_public_value_form_leaves_a_value_out() {
         "123456-abc.apps.googleusercontent.com",
         "api.github.com",
         "db.internal.example",
+        "callback-services",
+        "response_type",
+        "openid email",
     ] {
         let text = format!("SETTING={value}\n");
         assert!(kept(".env", &text).is_empty(), "{text}");
@@ -314,6 +387,9 @@ fn only_a_public_value_form_leaves_a_value_out() {
         "[abc][def]",
         "Api.GitHub.com",
         "db.internal.example2",
+        "callback2",
+        "Callback-services",
+        "two  blanks",
     ] {
         let text = format!("SETTING={value}\n");
         assert_eq!(kept(".env", &text), vec![value.to_string()], "{text}");
@@ -321,6 +397,10 @@ fn only_a_public_value_form_leaves_a_value_out() {
     assert_eq!(
         kept(".env", "DB_PASSWORD=12345678\n"),
         vec!["12345678".to_string()]
+    );
+    assert_eq!(
+        kept(".env", "DB_PASSWORD=correcthorsebattery\n"),
+        vec!["correcthorsebattery".to_string()]
     );
 }
 
@@ -379,8 +459,8 @@ fn fake_files() -> Vec<(&'static str, String)> {
     let t = fake_token;
     vec![
         (".env", format!(
-            "API_KEY={}\nSTRIPE_SECRET_KEY=sk_live_{}\nDATABASE_URL=postgres://app:{}@db.internal:5432/app\nAWS_REGION=eu-west-1\nS3_BUCKET=acme-prod-2024\nGOOGLE_CLIENT_ID=123456-abc.apps.googleusercontent.com\nNEXT_PUBLIC_API_URL=https://api.example.com\nSENTRY_DSN=https://{}@o123.ingest.sentry.io/456\nLOG_LEVEL=warn\nPORT=3000\nNODE_ENV=production\nAPP_NAME=AcmeDashboard\nSESSION_SECRET={}\nJWT_SECRET={}\n",
-            t("sk-"), t(""), t("Pw-"), t(""), t(""), t("")
+            "API_KEY={}\nSTRIPE_SECRET_KEY=sk_live_{}\nDATABASE_URL=postgres://app:{}@db.internal:5432/app\nAWS_REGION=eu-west-1\nS3_BUCKET=acme-prod-2024\nGOOGLE_CLIENT_ID=123456-abc.apps.googleusercontent.com\nNEXT_PUBLIC_API_URL=https://api.example.com\nSENTRY_DSN=https://{}@o123.ingest.sentry.io/456\nLOG_LEVEL=warn\nPORT=3000\nNODE_ENV=production\nAPP_NAME=AcmeDashboard\nSESSION_SECRET={}\nJWT_SECRET={}\nOAUTH_CALLBACK=https://app.example.com/oauth/callback?response_type=code&client_id=123456-abc.apps.googleusercontent.com&scope=openid%20email#state=xyz\nSLACK_WEBHOOK=https://hooks.slack.com/services/T{}/B{}/{}\n",
+            t("sk-"), t(""), t("Pw-"), t(""), t(""), t(""), &t("").to_uppercase()[..10], &t("").to_uppercase()[..10], t("")
         )),
         (".npmrc", format!("registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=npm_{}\n", t(""))),
         (".netrc", format!("machine api.github.com login fakeuser password ghp_{}\n", t(""))),

@@ -7,9 +7,11 @@
 //! name only adds (a field named as a secret keeps even a public form); no
 //! name ever leaves a value out. What leaves a value out is its form alone,
 //! compared on the whole value ([`public_form`]: a region, a boolean, a
-//! number, a section line, a public OAuth client, a host name), or a
-//! placeholder. An address is read in parts (its password, user, query and
-//! path segments), not kept whole. A format not known, or a file that does
+//! number, a section line, a public OAuth client, a host name, words in
+//! lower case), or a placeholder. An address is kept whole and in pieces
+//! (cut on `/ ? # & = : @ ;`, as written and decoded); whole, it is left
+//! out only when none of its pieces is kept and it holds no password. A
+//! format not known, or a file that does
 //! not read as its format, keeps the tokens of high entropy only, and the
 //! log says so.
 
@@ -97,7 +99,7 @@ pub fn extract_as(format: Format, text: &str, min: usize) -> Extraction {
         }
         Format::UrlLines => {
             for line in text.lines() {
-                out.url(line.trim());
+                out.value(line, false);
             }
             true
         }
@@ -163,12 +165,6 @@ impl Kept {
 
     fn keep(&mut self, value: &str, named: bool) {
         let value = unquoted(value.trim());
-        if address(value) {
-            // An address is read in parts; whole, it is a public value form
-            // (measured: see the addendum).
-            self.url(value);
-            return;
-        }
         if value.contains('\n') {
             for line in value.lines() {
                 let line = line.trim();
@@ -185,17 +181,27 @@ impl Kept {
             self.keep(&joined, named);
             return;
         }
-        self.push(value, named);
-        // `Bearer <token>`, `Basic <base64>`: each piece too.
+        // The value whole, then its pieces: an address cut on its
+        // separators, any value cut on blanks (`Bearer <token>`). Nothing
+        // returns before the pieces are kept.
+        self.whole(value, named);
+        self.address_pieces(value);
         if value.contains(char::is_whitespace) {
             for piece in value.split_whitespace() {
-                if address(piece) {
-                    self.url(piece);
-                } else {
-                    self.push(piece, named);
-                }
+                self.whole(piece, named);
+                self.address_pieces(piece);
             }
         }
+    }
+
+    /// A value whole. An address is public whole only when it holds no
+    /// password and none of its pieces is kept ([`public_address`]),
+    /// whatever its field's name: then nothing in it is a secret.
+    fn whole(&mut self, value: &str, named: bool) {
+        if address(value) && public_address(value, self.min) {
+            return;
+        }
+        self.push(value, named);
     }
 
     fn push(&mut self, value: &str, named: bool) {
@@ -205,46 +211,33 @@ impl Kept {
         }
     }
 
-    /// An address: its password (decoded and as written), the user part,
-    /// each value of its query, and each segment of its path, each kept by
-    /// the rule of any value (from the threshold, unless a public form).
-    fn url(&mut self, value: &str) {
-        let Some((_, rest)) = value.split_once("://") else {
+    /// An address's pieces, each kept by the rule of any value: cut on
+    /// `/ ? # & = : @ ;`, as written and decoded from percent escapes; its
+    /// password (`user:pass@`) and the value of a query or fragment field
+    /// named as a secret are kept whatever their form.
+    fn address_pieces(&mut self, value: &str) {
+        if !address(value) {
             return;
-        };
+        }
+        let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
-            if let Some((user, password)) = userinfo.split_once(':') {
-                let decoded = urlencoding::decode(password)
-                    .map(|text| text.into_owned())
-                    .unwrap_or_else(|_| password.to_string());
-                self.push(&decoded, true);
-                if decoded != password {
-                    self.push(password, true);
-                }
-                self.push(user, false);
-            } else {
-                // `https://<token>@github.com`, a DSN's key.
-                self.push(userinfo, false);
+            if let Some((_, password)) = userinfo.split_once(':') {
+                self.push(password, true);
+                self.push(&percent_decoded(password), true);
             }
         }
-        if let Some((_, query)) = rest.split_once('?') {
-            for pair in query.split(['&', '#']) {
-                if let Some((key, value)) = pair.split_once('=') {
-                    let value = urlencoding::decode(value)
-                        .map(|text| text.into_owned())
-                        .unwrap_or_else(|_| value.to_string());
-                    self.push(&value, sensitive_key(key));
+        for pair in rest.split(['?', '#', '&', ';']) {
+            if let Some((key, value)) = pair.split_once('=') {
+                if sensitive_key(&percent_decoded(key)) {
+                    self.push(value, true);
+                    self.push(&percent_decoded(value), true);
                 }
             }
         }
-        // A token in the path (`hooks.slack.com/services/T00/B00/XXXX`).
-        let path = rest.split(['?', '#']).next().unwrap_or_default();
-        for segment in path.split('/').skip(1) {
-            let segment = urlencoding::decode(segment)
-                .map(|text| text.into_owned())
-                .unwrap_or_else(|_| segment.to_string());
-            self.push(&segment, false);
+        for piece in address_split(rest) {
+            self.push(piece, false);
+            self.push(&percent_decoded(piece), false);
         }
     }
 
@@ -253,6 +246,34 @@ impl Kept {
     fn field(&mut self, key: &str, value: &str) {
         self.value(value, sensitive_key(key));
     }
+}
+
+/// The pieces of an address after its scheme: cut on `/ ? # & = : @ ;`.
+fn address_split(rest: &str) -> impl Iterator<Item = &str> {
+    rest.split(['/', '?', '#', '&', '=', ':', '@', ';'])
+        .filter(|piece| !piece.is_empty())
+}
+
+/// Percent escapes decoded (`%40` to `@`); the text as written when they do
+/// not decode.
+fn percent_decoded(text: &str) -> String {
+    urlencoding::decode(text).map_or_else(|_| text.to_string(), |decoded| decoded.into_owned())
+}
+
+/// An address public whole: no password in it, and no piece of it kept by
+/// the rule of any value (each a public form, a placeholder, or under the
+/// threshold): `https://registry.npmjs.org/`, a token endpoint. An address
+/// with one piece kept is kept whole too. Measured (ADR-0126 addendum).
+fn public_address(value: &str, min: usize) -> bool {
+    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let password = authority
+        .rsplit_once('@')
+        .is_some_and(|(userinfo, _)| userinfo.contains(':'));
+    !password
+        && address_split(rest).all(|piece| {
+            !worth_keeping(piece, min, false) && !worth_keeping(&percent_decoded(piece), min, false)
+        })
 }
 
 /// An address, the exact form: a scheme (a letter, then letters, digits,
@@ -443,10 +464,12 @@ fn worth_keeping(value: &str, min: usize, named: bool) -> bool {
 /// (`*.apps.googleusercontent.com`). Added after the measure, one form at
 /// a time (ADR-0126 addendum of 2026-11-10): a host name in lower case
 /// (`api.github.com`, the machine of a `.netrc`, found in 3 of 21,714
-/// source files).
+/// source files), and words in lower case (`services`, `callback`,
+/// `response_type`, the pieces of an address, found in 5,827 of 21,726).
 fn public_form(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
-    host_name(value)
+    lower_words(value)
+        || host_name(value)
         || aws_region(&lower)
         || matches!(
             lower.as_str(),
@@ -473,6 +496,15 @@ fn aws_region(lower: &str) -> bool {
         && middle.iter().all(|part| letters(part))
         && number.len() == 1
         && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// `^[a-z]+([_ -][a-z]+)*$`: words in lower case, without a digit or a
+/// capital, joined by `_`, `-` or a blank (`services`, `client_id`,
+/// `openid email`).
+fn lower_words(value: &str) -> bool {
+    value
+        .split(['_', '-', ' '])
+        .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 /// `^[a-z0-9-]+(\.[a-z0-9-]+)+$` ending in letters: a host name as written

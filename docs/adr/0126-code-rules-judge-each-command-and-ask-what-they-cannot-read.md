@@ -1846,42 +1846,50 @@ leave out, and the automatic security review found a leak in each: public
 words matched inside others (`SUPPORT_TOKEN` read as `port`, `GHOST_TOKEN`
 as `host`), then secret words compared whole (`Authorization`,
 `PASSWORD1`, `SECRET2` lost) and a last word of setting exempting
-`AUTH_HEADER=Bearer <token>`. Every word a hand-written list forgets
-becomes a leak: it is the second parser this lot and C3.2 already paid
-for. So the rule is turned over:
+`AUTH_HEADER=Bearer <token>`; then, in addresses, a token in the fragment
+or in a piece of the query without `=`, and the address whole never kept.
+Every word a hand-written list forgets, and every branch of a parser that
+returns early, becomes a leak: it is the second parser this lot and C3.2
+already paid for. So the rule is turned over:
 
 - in a file of the table of secrets, every field's value from eight
   characters is kept, whatever its field's name, and each piece of it cut
   on blanks too (`Bearer <token>`, `Basic <base64>`);
+- an address (the exact form: a scheme, `://`, no blank) is kept whole,
+  and each of its pieces, cut on `/ ? # & = : @ ;`, as written and decoded
+  from percent escapes, each by the same rule; its password and the value
+  of a query or fragment field named as a secret are kept whatever their
+  form. No branch returns before the pieces are kept;
 - a name only adds: a field whose name holds a piece of a secret's name
   (`secret`, `pass`, `pwd`, `token`, `auth`, `key`, `credential`,
   `private`, `session`, `cookie`, ..., found anywhere in it, so `monkey`
   counts: a value kept, never one lost) keeps its value even when its
-  form is public (a password `eu-west-1`, `12345678`);
-- what leaves a value out is its form alone, compared on the whole value:
-  a cloud region (`^[a-z]{2}(-gov)?-[a-z]+-\d$`), a boolean, a number, a
-  section line (`[default]`), a public OAuth client
-  (`*.apps.googleusercontent.com`), and, added after the measure, a host
-  name in lower case; and a placeholder (`changeme`, `production`) or a
-  reference (`${OTHER}`);
-- an address (the exact form: a scheme, `://`, no blank) is read in parts,
-  each kept by the same rule (its password decoded and as written, its
-  user, each value of its query, each segment of its path), and is not
-  kept whole: the password of `DATABASE_URL` is kept whatever the field.
-  Not keeping it whole is a value form too, measured: kept whole, the addresses of the fake files would refuse 392
-  of the 21,726 source files. A
-  value that holds `://` without that form is kept whole.
+  form is public (a password `eu-west-1`, `12345678`,
+  `correcthorsebattery`);
+- what leaves a value out is its form alone, compared on the whole value
+  (or the whole piece): a cloud region (`^[a-z]{2}(-gov)?-[a-z]+-\d$`), a
+  boolean, a number, a section line (`[default]`), a public OAuth client
+  (`*.apps.googleusercontent.com`), a placeholder (`changeme`,
+  `production`) or a reference (`${OTHER}`); and, each added after a
+  measure, a host name in lower case, words in lower case
+  (`^[a-z]+([_ -][a-z]+)*$`), and an address whose every piece is left out
+  and that holds no password (`https://registry.npmjs.org/`).
 
 Measured (`the_false_positives_are_measured_on_real_repositories`): the
 values kept from thirteen fake secret files of every format, made by the
-test with the settings real projects keep beside their secrets, against
-21,714 source files of four repositories of this disk (CarpeDiem, Carpe
-Reporter, Carpe MCP, budget-engine; their code only, never a secret file
-of theirs). With the five forms the review named, one value hit:
-`api.github.com`, a `.netrc`'s machine, in 3 files. A host name form was
-added (one form, no name). Final measure, after the reset of 2026-11-10:
-34 values kept from the thirteen files, found in none of 21,726 source
-files (the repositories had moved on by twelve files).
+test with the settings real projects keep beside their secrets (an OAuth
+callback and a webhook among them), against the source files of four
+repositories of this disk (CarpeDiem, Carpe Reporter, Carpe MCP,
+budget-engine; their code only, never a secret file of theirs), one form
+added at a time:
+
+| Forms | Files refused (of about 21,720) | Values that hit |
+|---|---|---|
+| the five the review named | 3 | `api.github.com` (a `.netrc`'s machine) |
+| + host name | 0 | (before addresses were cut on `= & # ;`) |
+| + addresses whole and in pieces | 5,827 | `services` 4,988, `callback` 625, `client_id` 128, `response_type` 44, `openid email` 42 |
+| + words in lower case (final, 21,783 files, 39 values) | 0 | none |
+| an address whole, had it no form | 393 | `https://registry.npmjs.org/`, token endpoints |
 
 **D1d, the reach of the prints.** Bound to the runtime's home that received
 the value, the prints would not hold: the jail's kernel lets a runtime read
@@ -1905,11 +1913,12 @@ Still out of reach by construction: a value reversed, compressed, split
 across two messages, or told in other words.
 
 **D1c, said plainly: a password shorter than eight characters, a PIN, a
-number (outside a field named as a secret), and a placeholder are not
-kept, so a copy of them can still reach a model outside a TEE.** A
-password of dictionary words is kept from eight characters, whatever its
-field. Keeping shorter values would refuse ordinary words everywhere; the
-threshold stays where the measure put it.
+number, and a password of lower-case words (`correcthorsebattery`), under a
+field whose name does not hold a secret's, and a placeholder anywhere, are
+not kept, so a copy of them can still reach a model outside a TEE.** Under
+a field named as a secret, the last three are kept. Keeping shorter
+values would refuse ordinary words everywhere; the threshold stays where
+the measure put it.
 
 **The key.** The prints' key is a file beside them (`code-secret-values-key`,
 `0600`, made once, never over a file) that the jail's kernel neither reads,
@@ -1940,7 +1949,8 @@ and that is the case the prints are for.
 
 **Limits that remain.** A value reversed, compressed, encrypted, split
 across two messages or told in other words is not found; nor is a short
-password, a PIN, or a number under a field not named as a secret (D1c).
+password, a PIN, or a number or lower-case words under a field not named
+as a secret (D1c).
 The other side of failing closed: every setting of a secret file without
 a public form (a user name, a project's name, a bucket) is kept, so a
 request that carries it is refused outside a TEE until it is forgotten;
