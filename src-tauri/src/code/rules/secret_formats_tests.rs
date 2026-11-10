@@ -21,7 +21,7 @@ fn each_format_keeps_its_secret_fields_and_nothing_public() {
             "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=npm_FAKEa1b2c3d4e5f6g7h8i9\nalways-auth=true\n",
             &["npm_FAKEa1b2c3d4e5f6g7h8i9"],
             // `always-auth` is named, but `true` is a trivial form.
-            &["true", "https", "registry.npmjs.org"],
+            &["true", "https", "registry.npmjs.org", "https://registry.npmjs.org/"],
         ),
         (
             ".npmrc",
@@ -86,7 +86,7 @@ fn each_format_keeps_its_secret_fields_and_nothing_public() {
             // The authority's certificate is public, but its name says no
             // secret: it goes through the test of entropy, which keeps it
             // (a token's shape), as any field whose name is not secret.
-            &["prod", "x", "https", "k8s.example.test"],
+            &["prod", "x", "https", "k8s.example.test", "https://k8s.example.test:6443"],
         ),
         (
             "home/.config/gh/hosts.yml",
@@ -377,10 +377,10 @@ fn an_address_is_kept_whole_and_in_pieces() {
             );
         }
     }
-    // Kept whole; its host is not a piece, its scheme and port are not
-    // kept.
+    // Under a field not named, an address with no element kept is public:
+    // nothing of it is kept.
     let server = kept(".env", "SERVER=https://k8s.example.test:6443\n");
-    assert_eq!(server, vec!["https://k8s.example.test:6443".to_string()]);
+    assert!(server.is_empty(), "{server:?}");
     for value in ["https", "6443", "k8s.example.test"] {
         assert!(!server.contains(&value.to_string()), "{value}: {server:?}");
     }
@@ -409,6 +409,59 @@ fn an_address_is_kept_whole_and_in_pieces() {
     }
 }
 
+/// The rule after the second measure (ADR-0126 addendum): `session` and
+/// `signature` no longer name a field; an address under a field not named
+/// is kept whole only when one of its elements is; the lower-case form
+/// accepts words separated by single spaces.
+#[test]
+fn the_rule_after_the_second_measure() {
+    assert!(kept(".env", "SESSION_DRIVER=database\n").is_empty());
+    assert!(kept(".env", "SESSION=database\n").is_empty());
+    assert_eq!(
+        kept(".env", "SESSION=Ab12cd34ef\n"),
+        vec!["Ab12cd34ef".to_string()]
+    );
+    for key in [
+        "SESSION_SECRET",
+        "SESSION_TOKEN",
+        "SESSION_KEY",
+        "SIGNATURE_KEY",
+    ] {
+        let text = format!("{key}=database\n");
+        assert_eq!(kept(".env", &text), vec!["database".to_string()], "{text}");
+    }
+    assert!(kept(".env", "EVENT_SIGNATURE=localhost\n").is_empty());
+    for key in ["COOKIE", "LOG_SALT"] {
+        let text = format!("{key}=database\n");
+        assert_eq!(kept(".env", &text), vec!["database".to_string()], "{text}");
+    }
+    // A public address, under a field not named: nothing kept.
+    assert!(kept(".env", "API=https://api.example.test/v1/items\n").is_empty());
+    // The same address with a token in its query: kept whole, and the token.
+    let token = "Zq81plainquerytokenX";
+    let with = kept(
+        ".env",
+        &format!("API=https://api.example.test/v1/items?token={token}\n"),
+    );
+    for value in [
+        format!("https://api.example.test/v1/items?token={token}"),
+        token.to_string(),
+    ] {
+        assert!(with.contains(&value), "{value}: {with:?}");
+    }
+    // Under a field named as a secret, the address whole is kept always.
+    assert_eq!(
+        kept(".env", "SECRET_URL=https://h/x\n"),
+        vec!["https://h/x".to_string()]
+    );
+    // Words with single spaces: public under a field not named only.
+    assert!(kept(".env", "SCOPE=openid email\n").is_empty());
+    assert_eq!(
+        kept(".env", "DB_PASSWORD=openid email\n"),
+        vec!["openid email".to_string()]
+    );
+}
+
 /// What leaves a value out is its form alone, the whole value compared: a
 /// region, a boolean, a number, a section line, a public OAuth client.
 /// A field whose name says a secret keeps even those forms.
@@ -433,6 +486,8 @@ fn only_a_public_value_form_leaves_a_value_out() {
         "v1.2.3-beta",
         "Api.GitHub.com",
         "db.internal.example2",
+        "openid email",
+        "two words-and_more",
     ] {
         let text = format!("SETTING={value}\n");
         assert!(kept(".env", &text).is_empty(), "{text}");
@@ -445,7 +500,7 @@ fn only_a_public_value_form_leaves_a_value_out() {
         "callback2",
         "Callback-services",
         "two  blanks",
-        "openid email",
+        "a lowercase phrase of thirty",
         "a-lowercase-phrase-of-thirty-chars",
         "user@example.com",
     ] {
@@ -636,11 +691,12 @@ fn the_false_positives_are_measured_on_real_repositories() {
         }
     }
     eprintln!(
-        "false positives: {} source files of {} repositories, {} values kept from {} fake secret files; files holding a kept value: {}",
+        "false positives: {} source files of {} repositories, {} values kept from {} fake secret files; files holding a kept value: {} ({} hits)",
         files.len(),
         std::env::split_paths(&repos).count(),
         kept_values.len(),
         fake_files().len(),
+        hits.iter().map(|(path, _)| path).collect::<std::collections::HashSet<_>>().len(),
         hits.len()
     );
     for (path, value) in &hits {
@@ -682,7 +738,18 @@ fn the_false_positives_are_measured_on_real_repositories() {
         .count();
     eprintln!("files that hold an address of the fake files (refused had addresses been kept whole): {by_address}");
     assert!(files.len() > 100, "too few source files read");
-    assert!(hits.is_empty());
+    // The target set after the measures (ADR-0126 addendum): fewer than one
+    // source file in a hundred holds a value kept; every hit is printed
+    // above. Measured with the rule decided: 1 of 21,730 (the token
+    // endpoint of a service account, under `token_uri`, a field named as a
+    // secret whose address is kept whole).
+    let refused: std::collections::HashSet<&String> = hits.iter().map(|(path, _)| path).collect();
+    assert!(
+        refused.len() * 100 < files.len(),
+        "{} of {} source files hold a kept value",
+        refused.len(),
+        files.len()
+    );
 }
 
 /// The values kept from the same fake files hold no public setting.
@@ -692,9 +759,8 @@ fn the_fake_files_keep_no_public_form() {
         let found = extract(Path::new(path), &text);
         assert!(found.recognized, "{path}");
         assert!(!found.values.is_empty(), "{path}");
-        // Public by their form, or pieces of an address that read as no
-        // token. (`database`, under `SESSION_DRIVER`, a field named as a
-        // secret, is kept: measured in the addendum.)
+        // Public by their form, pieces of an address that read as no token,
+        // and addresses that hold no element kept.
         for public in [
             "eu-west-1",
             "123456-abc.apps.googleusercontent.com",
@@ -711,6 +777,11 @@ fn the_fake_files_keep_no_public_form() {
             "callback",
             "code",
             "Bearer",
+            "database",
+            "openid email",
+            "https://registry.npmjs.org/",
+            "http://localhost",
+            "https://api.example.com",
         ] {
             assert!(
                 !found.values.iter().any(|v| v == public),

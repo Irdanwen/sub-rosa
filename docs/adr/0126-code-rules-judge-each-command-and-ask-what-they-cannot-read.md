@@ -1902,6 +1902,31 @@ form), `https://api.example.com` 14 (an address kept whole), and
 `https://oauth2.googleapis.com/token` 1; no other value hits. Nothing was
 changed after this measure: the decision is the coordinator's.
 
+**The second decision, applied as written.** (1) `session` no longer
+names a field: it set a threshold of four and kept the public forms out
+(`SESSION_DRIVER=database`); `SESSION_SECRET`, `SESSION_TOKEN` and
+`SESSION_KEY` stay named by their other word, and a field `SESSION=` alone
+follows rule 2. The same review of the key names in the source of the
+four repositories (`grep` of `name=` and `name:`, code only) removed
+`signature` too: `signature` (1,909 times: a wallet's signed message, a
+public proof), `DIEM_STAKED_EVENT_SIGNATURE` (an event's public hash),
+`SignatureCheck`, `REFUSAL_SIGNATURES` name public values and settings,
+not secrets. `cookie` (`cookie`, `cookieValue`, `sessionCookie`) and
+`salt` (`salt`, `visitSalt`, `LOG_SALT`) name the secret itself and stay;
+no strong secret's word was removed. (2) Under a field not named, an
+address is kept whole only when one of its elements is kept (a password
+of `user:pass@`, a `k=v` value kept, a piece that reads as a token);
+without one it is a public address. Under a field named as a secret, the
+address whole is always kept. (3) The lower-case form, for a field not
+named only, accepts words separated by a single space (`openid email`),
+within the same 24 characters.
+
+**Measured: 1 of 21,730 source files (0.005 %), under the target of
+1 %.** The one hit is `https://oauth2.googleapis.com/token`, the
+`token_uri` of a service account: a field named by `token`, whose address
+is kept whole by rule. The false-positive test now asserts that target
+(fewer than one source file in a hundred) and prints every hit.
+
 The measures of every rule of this pass, for the record:
 
 | Rule | Files refused | Values that hit most |
@@ -1912,6 +1937,7 @@ The measures of every rule of this pass, for the record:
 | + words in lower case | 0 of 21,783 | |
 | the exact rule | 18,346 of 21,784 (84 %) | `true`, `code`, `token`, `auth` |
 | the rule decided | 1,031 of 21,730 (4.7 %) | `database`, `http://localhost`, `https://registry.npmjs.org/` |
+| + the second decision | 1 of 21,730 (0.005 %) | `https://oauth2.googleapis.com/token` |
 
 **D1d, the reach of the prints.** Bound to the runtime's home that received
 the value, the prints would not hold: the jail's kernel lets a runtime read
@@ -1937,9 +1963,11 @@ across two messages, or told in other words.
 **D1c, said plainly: under a field named as a secret, a value shorter
 than four characters or of a trivial form (a PIN, a numeric password);
 under one not named, a value shorter than eight characters or of a public
-form (a number, words in lower case such as `correcthorsebattery`, a host
-name) is not kept, so a copy of it can still reach a model outside a
-TEE.** A dictionary password under a named field is kept.
+form (a number, words in lower case such as `correcthorsebattery` or
+`open sesame`, a host name), and an address with no element kept, are
+not kept, so a copy of them can still reach a model outside a TEE.** A
+dictionary password under a named field is kept. `SESSION=` and
+`SIGNATURE=` are not named fields.
 
 **The key.** The prints' key is a file beside them (`code-secret-values-key`,
 `0600`, made once, never over a file) that the jail's kernel neither reads,
@@ -1968,16 +1996,18 @@ in its own record (`sk-7f2...7404`, seen in the first run of this test), so
 a prefixed token never reaches the store whole; one without a prefix does,
 and that is the case the prints are for.
 
-**An unstable test, its cause not found.** Once in about forty runs of
+**An unstable test, and its likely cause.** Once in about forty runs of
 the secret tests, `a_mark_ends_when_its_conversation_is_deleted_or_forgotten`
 counted one mark after "Forget them". Ruled out: every test that touches
 the marks' folder holds its lock (`a_read_is_served_once_and_only_as_approved`
 did not, and now does: its mark with no home could land in another test's
-folder); `count` reads the file, not the process's memory; thirty runs in
-a row of the same tests, on the same binary, all passed. A hypothesis, not
-a proof: the lots of this machine build into one shared target folder,
-where the test binary of every worktree has the same name, so a run can
-start a binary another lot has just rebuilt.
+folder); `count` reads the file, not the process's memory. The likely
+cause: the lots of this machine build into one shared target folder, where
+the test binary of every worktree has the same name, so a run can start a
+binary another lot has just rebuilt. Since then every repeated series runs
+on a copy of the binary, its sha256 checked before and after
+(`_pilot/secrets/run-copy.sh`): on such a copy, that test alone thirty
+times and the whole secret suite thirty times all passed.
 
 **Limits that remain.** A value reversed, compressed, encrypted, split
 across two messages or told in other words is not found; nor is a short

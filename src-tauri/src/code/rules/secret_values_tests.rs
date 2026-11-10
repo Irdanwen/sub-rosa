@@ -49,7 +49,14 @@ fn the_values_kept_are_the_secrets_not_the_settings() {
     for value in ["sk-live-4f9c2e7a1b3d5f60", "Pa55-w0rd-q", "zq8-Hb2!kL0p"] {
         assert!(kept.contains(&value.to_string()), "{value}: {kept:?}");
     }
-    for value in ["true", "8080", "localhost", "development", "abc12"] {
+    for value in [
+        "true",
+        "8080",
+        "localhost",
+        "development",
+        "abc12",
+        "https://api.example.test/v1",
+    ] {
         assert!(!kept.contains(&value.to_string()), "{value}: {kept:?}");
     }
     let pem = values_of(Path::new("server.key"), PEM);

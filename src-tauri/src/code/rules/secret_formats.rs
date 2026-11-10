@@ -204,7 +204,7 @@ impl Kept {
             return;
         }
         if address(value) {
-            self.address(value);
+            self.address(value, named);
             return;
         }
         let min = self.min;
@@ -216,7 +216,7 @@ impl Kept {
         if value.contains(char::is_whitespace) {
             for piece in value.split_whitespace() {
                 if address(piece) {
-                    self.address(piece);
+                    self.address(piece, named);
                 } else if named {
                     self.add(piece, |v| v.chars().count() >= min && !trivial_form(v));
                 } else {
@@ -226,21 +226,31 @@ impl Kept {
         }
     }
 
-    /// An address, whatever its field's name: the address whole; the
-    /// password of `user:pass@` from four characters; the value of each
-    /// `k=v` (query, fragment, `;` parameters) whole, as a field named `k`;
-    /// any other piece (a segment of the path, a piece without `=`) only
-    /// when it reads as a token ([`token_like`]). The host is not a piece.
-    fn address(&mut self, value: &str) {
-        self.add(value, |v| !v.is_empty());
+    /// An address: the password of `user:pass@` from four characters; the
+    /// value of each `k=v` (query, fragment, `;` parameters) whole, as a
+    /// field named `k`; any other piece (a segment of the path, a piece
+    /// without `=`) only when it reads as a token ([`token_like`]); the host
+    /// is not a piece. The address whole is kept in a field named as a
+    /// secret, and in any other field when one of its elements is kept:
+    /// without one, it is a public address.
+    fn address(&mut self, value: &str, named: bool) {
+        let secret = self.address_parts(value);
+        if named || secret {
+            self.add(value, |v| !v.is_empty());
+        }
+    }
+
+    /// The elements of an address, kept; whether any was.
+    fn address_parts(&mut self, value: &str) -> bool {
+        let mut secret = false;
         let Some((_, rest)) = value.split_once("://") else {
-            return;
+            return false;
         };
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (authority, tail) = rest.split_at(end);
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
             if let Some((_, password)) = userinfo.split_once(':') {
-                self.add(password, |v| v.chars().count() >= NAMED_MIN_CHARS);
+                secret |= self.add(password, |v| v.chars().count() >= NAMED_MIN_CHARS);
             }
         }
         let min = self.min;
@@ -256,32 +266,35 @@ impl Kept {
             .chain(query.split(['&', ';']))
             .chain(fragment.split(['&', ';']));
         for piece in pieces {
-            match piece.split_once('=') {
+            secret |= match piece.split_once('=') {
                 Some((key, field)) => {
                     if sensitive_key(&percent_decoded(key)) {
-                        self.add(field, |v| named_value(v, min));
+                        self.add(field, |v| named_value(v, min))
                     } else {
-                        self.add(field, |v| unnamed_value(v, min));
+                        self.add(field, |v| unnamed_value(v, min))
                     }
                 }
                 None => self.add(piece, |v| token_like(v, min)),
-            }
+            };
         }
+        secret
     }
 
     /// An element as written and decoded from percent escapes, each kept
-    /// when `keep` says so.
-    fn add(&mut self, value: &str, keep: impl Fn(&str) -> bool) {
+    /// when `keep` says so; whether either was.
+    fn add(&mut self, value: &str, keep: impl Fn(&str) -> bool) -> bool {
         let value = unquoted(value);
         let decoded = percent_decoded(value);
+        let mut any = false;
         for element in [value, decoded.as_str()] {
-            if !element.contains('\n')
-                && keep(element)
-                && !self.values.iter().any(|kept| kept == element)
-            {
-                self.values.push(element.to_string());
+            if !element.contains('\n') && keep(element) {
+                any = true;
+                if !self.values.iter().any(|kept| kept == element) {
+                    self.values.push(element.to_string());
+                }
             }
         }
+        any
     }
 
     /// A field named `key` holding `value`. An address gives its password
@@ -322,6 +335,14 @@ fn unquoted(value: &str) -> &str {
 
 /// Words that name a secret, compared whole (after the trailing digits of
 /// a word are removed: `PASSWORD1`, `SECRET2`).
+///
+/// Not here, after a review of the key names of four repositories' source
+/// (ADR-0126 addendum): `session` (`sessionId`, `SESSION_DRIVER`,
+/// `MAX_SIWE_SESSION_AGE_MS`) and `signature` (`signature` of a wallet's
+/// message, `DIEM_STAKED_EVENT_SIGNATURE`, `SignatureCheck`) name settings
+/// and public values far more than secrets; `SESSION_SECRET` and
+/// `SIGNATURE_KEY` stay named by their other word. `cookie` and `salt`
+/// name the secret itself (`sessionCookie`, `LOG_SALT`) and stay.
 const SECRET_WORDS: &[&str] = &[
     "secret",
     "secrets",
@@ -341,11 +362,9 @@ const SECRET_WORDS: &[&str] = &[
     "credentials",
     "private",
     "privatekey",
-    "signature",
     "signing",
     "salt",
     "cookie",
-    "session",
     "bearer",
     "jwt",
     "dsn",
@@ -552,8 +571,8 @@ fn trivial_form(value: &str) -> bool {
 /// a secret only: the trivial forms; a cloud region
 /// (`^[a-z]{2}(-gov)?-[a-z]+-\d$`); a section line (`[name]`); a public
 /// OAuth client (`*.apps.googleusercontent.com`); words in lower case
-/// (letters, `-` and `_`, 24 characters at most: `production`,
-/// `localhost`); a host name alone (letters, digits, `-` and `.`, a dot at
+/// (letters, `-` and `_`, single spaces between words, 24 characters at
+/// most: `production`, `openid email`); a host name alone (letters, digits, `-` and `.`, a dot at
 /// least, no `@` or `:`).
 fn public_form(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
@@ -565,14 +584,16 @@ fn public_form(value: &str) -> bool {
         || host_name(value)
 }
 
-/// One or more words of lower case letters, joined by `-` or `_`, 24
-/// characters at most.
+/// One or more words of lower case letters (and `-` or `_`), separated by
+/// a single space (`openid email`), 24 characters at most.
 fn lower_words(value: &str) -> bool {
     value.chars().count() <= 24
-        && value.chars().any(|c| c.is_ascii_lowercase())
-        && value
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
+        && value.split(' ').all(|word| {
+            word.chars().any(|c| c.is_ascii_lowercase())
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
+        })
 }
 
 /// A host name alone: letters, digits, `-` and `.`, a dot at least.
