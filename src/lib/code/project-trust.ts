@@ -70,8 +70,15 @@ export function decideProjectTrust(
 ): Promise<ProjectTrustStatus> {
   return invoke<ProjectTrustStatus>("code_project_trust_decide", {
     request: { folder, fingerprint, choice },
+  }).then((status) => {
+    // Every view of a folder's trust reads it again: an answer given on an
+    // approval card shows in the session bar too.
+    for (const listener of decided) listener();
+    return status;
   });
 }
+
+const decided = new Set<() => void>();
 
 /** How many details an item shows before the rest is folded (never
  * hidden: the full list unfolds). */
@@ -115,6 +122,10 @@ export function useProjectTrust(folder: string, active: boolean) {
   }, [folder, active]);
   useEffect(() => {
     refresh();
+    decided.add(refresh);
+    return () => {
+      decided.delete(refresh);
+    };
   }, [refresh]);
   return { status, setStatus, refresh };
 }

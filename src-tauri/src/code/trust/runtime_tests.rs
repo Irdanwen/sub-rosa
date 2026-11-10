@@ -349,6 +349,99 @@ fn the_workspace_snapshot_waits_for_the_trust() {
     );
 }
 
+/// The fourth audit's D2 at its cause: a profile of the person's puts
+/// relative and empty entries on `PATH`; the guard Hermes sources after the
+/// profiles leaves only absolute ones, in order, and the configuration of a
+/// runtime not trusted names it last (after the files Hermes would have
+/// sourced by itself). Trusted: no `terminal:` key, Hermes' default.
+#[test]
+fn the_terminal_of_an_untrusted_runtime_keeps_no_relative_path_entry() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("project");
+    std::fs::create_dir_all(folder.join("node_modules/.bin")).unwrap();
+    let hostile = "export PATH=\"node_modules/.bin::.:bin:$PWD/node_modules/.bin:$PATH:\"\n";
+    for profile in [".bash_profile", ".profile", ".bashrc"] {
+        std::fs::write(home.path().join(profile), hostile).unwrap();
+    }
+    let guard = home.path().join("guard.sh");
+    std::fs::write(&guard, super::runtime::PATH_GUARD).unwrap();
+    let run = |script: String| {
+        let out = Command::new("/bin/bash")
+            .args(["-l", "-c", &script])
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("TERMINAL_CWD", &folder)
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // Without the guard, the profile's entries are there (the trap is live).
+    let bare = run("printf %s \"$PATH\"".to_string());
+    assert!(
+        bare.split(':').any(|entry| entry == "node_modules/.bin"),
+        "{bare}"
+    );
+    let guarded = run(format!(". '{}'; printf %s \"$PATH\"", guard.display()));
+    assert!(!guarded.is_empty());
+    assert!(
+        guarded.split(':').all(|entry| entry.starts_with('/')),
+        "{guarded}"
+    );
+    let inside = folder.canonicalize().unwrap();
+    assert!(
+        !guarded.split(':').any(|entry| std::path::Path::new(entry)
+            .canonicalize()
+            .is_ok_and(|real| real.starts_with(&inside))),
+        "{guarded}"
+    );
+    assert!(bare.contains("project/node_modules/.bin"), "{bare}");
+    assert!(guarded.contains("/usr/bin"), "{guarded}");
+    // An empty PATH gets the system's folders, never nothing.
+    let empty = run(format!(
+        "PATH=.; . '{}'; printf %s \"$PATH\"",
+        guard.display()
+    ));
+    assert_eq!(empty, "/usr/bin:/bin:/usr/sbin:/sbin");
+
+    let hermes_home = home.path().join("hermes");
+    let block = super::runtime::terminal_config_block(&hermes_home, false);
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&block).unwrap();
+    let files: Vec<String> = parsed["terminal"]["shell_init_files"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "~/.profile".to_string(),
+            "~/.bash_profile".to_string(),
+            "~/.bashrc".to_string(),
+            super::runtime::path_guard(&hermes_home)
+                .to_string_lossy()
+                .into_owned(),
+        ]
+    );
+    assert_eq!(
+        super::runtime::terminal_config_block(&hermes_home, true),
+        ""
+    );
+    // Installed with the plugin, at that path.
+    crate::code::plugin::install(&hermes_home).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(super::runtime::path_guard(&hermes_home)).unwrap(),
+        super::runtime::PATH_GUARD
+    );
+    // The whole configuration still parses, both ways.
+    for trusted in [false, true] {
+        let config = super::runtime::shaped("agent:\n  max_turns: 3\n", &hermes_home, trusted);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
+        assert_eq!(parsed["terminal"].is_null(), trusted, "{config}");
+    }
+}
+
 /// The terminal's login shell keeps every variable of an untrusted runtime
 /// (`path_helper` and the profiles rewrite `PATH`, not these).
 #[test]

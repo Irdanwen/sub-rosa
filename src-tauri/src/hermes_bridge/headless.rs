@@ -330,7 +330,7 @@ pub(crate) async fn start_runtime(
     // was the jail's to write before, so a link may wait there.
     super::home_prep::write_owned(
         &hermes_home.join("config.yaml"),
-        &(crate::code::trust::runtime::coding_context_for(
+        &crate::code::trust::runtime::shaped(
             &render_code_config(
                 options.model,
                 options.proxy_port,
@@ -338,8 +338,9 @@ pub(crate) async fn start_runtime(
                 &code_mcp,
                 &checks_entry,
             ),
+            &hermes_home,
             folder_trusted,
-        ) + &crate::code::toolchain::lsp_config_block(&hermes_home, folder_trusted)),
+        ),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;
@@ -512,6 +513,21 @@ pub(crate) fn cli_jail_profile_for_tests(
         loopback,
         &[],
     ))
+}
+
+/// A runtime home made as the app makes it before a start (its folders,
+/// its `.env`), for the trust's sieve.
+#[cfg(all(test, unix))]
+pub(crate) fn prepare_home_for_tests(hermes_home: &Path) {
+    super::home_prep::prepare(hermes_home).unwrap();
+    super::home_prep::write_owned(&hermes_home.join("SOUL.md"), "You are Sub Rosa.\n").unwrap();
+}
+
+/// The jail's temp folder as a jailed runtime gets it in `TMPDIR`, for the
+/// trust's sieve.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn jail_tmp_for_tests() -> Option<PathBuf> {
+    super::sandbox_profile::jail_tmp_for_env()
 }
 
 /// Where a run of the CLI is jailed.

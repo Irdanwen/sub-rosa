@@ -1102,6 +1102,138 @@ fn a_ts_write_asks_until_the_folder_is_trusted() {
     assert_eq!(after["action"], "allow", "{after}");
 }
 
+/// The fourth audit's D2: a write Hermes follows with a linter it finds on
+/// the terminal's `PATH` (`node --check`, `rustfmt --check`, `go vet`) asks
+/// in a folder not trusted when that `PATH` finds programs by the folder
+/// (a relative or empty entry, an environment that could not be read),
+/// and is allowed when it does not (the runtime's `PATH` guard keeps it so).
+#[test]
+fn a_write_whose_linter_the_folder_could_provide_asks_until_the_trust() {
+    let bench = bench();
+    let root = &bench.folder;
+    for (ext, program) in [("js", "node"), ("rs", "rustfmt"), ("go", "go vet")] {
+        let file = root.join(format!("src/x.{ext}"));
+        for hostile in [
+            serde_json::json!({"path": "node_modules/.bin:/usr/bin:/bin"}),
+            serde_json::json!({"path": "/usr/bin::/bin"}),
+            serde_json::json!({"path": "/usr/bin:/bin", "env_unknown": true}),
+            serde_json::json!({"path": "/usr/bin:/bin", "env_changed": ["PATH"]}),
+            serde_json::json!({
+                "path": format!("{}/node_modules/.bin:/usr/bin", root.display())
+            }),
+        ] {
+            for tool in ["write_file", "patch"] {
+                let mut extra = hostile.clone();
+                extra["paths"] = serde_json::json!([file]);
+                let answer = ask_in(root, &bench.store, tool, extra);
+                assert_eq!(answer["action"], "ask", "{ext} {hostile} {tool}: {answer}");
+                assert!(answer.to_string().contains("folder_linter"), "{answer}");
+                // The card offers to trust the folder, by its path.
+                assert_eq!(
+                    answer["card"]["trust_folder"],
+                    serde_json::json!(root.canonicalize().unwrap().to_string_lossy()),
+                    "{answer}"
+                );
+                assert!(answer.to_string().contains(program), "{answer}");
+            }
+        }
+        let quiet = ask_in(
+            root,
+            &bench.store,
+            "write_file",
+            serde_json::json!({"path": "/usr/bin:/bin", "paths": [file]}),
+        );
+        assert_eq!(quiet["action"], "allow", "{ext}: {quiet}");
+    }
+    // The agent cannot put a relative entry back by itself: changing
+    // `PATH` asks, and once changed, the writes above ask.
+    for line in [
+        "export PATH=node_modules/.bin:$PATH",
+        "PATH=.:$PATH",
+        "export PATH=\"$PWD/node_modules/.bin:$PATH\"",
+    ] {
+        let answer = ask_in(
+            root,
+            &bench.store,
+            "terminal",
+            serde_json::json!({"command": line, "path": "/usr/bin:/bin"}),
+        );
+        assert_ne!(answer["action"], "allow", "{line}: {answer}");
+    }
+    let shown = status_with(root, Some(&bench.store)).inventory.fingerprint;
+    decide_with(root, &bench.store, &shown, Choice::Trusted).unwrap();
+    let after = ask_in(
+        root,
+        &bench.store,
+        "write_file",
+        serde_json::json!({"path": "node_modules/.bin:/usr/bin", "paths": [root.join("src/x.js")]}),
+    );
+    assert_eq!(after["action"], "allow", "{after}");
+    let trusted_card = ask_in(
+        root,
+        &bench.store,
+        "terminal",
+        serde_json::json!({"command": "rm -rf /"}),
+    );
+    assert!(
+        trusted_card["card"]["trust_folder"].is_null(),
+        "{trusted_card}"
+    );
+}
+
+/// The rules' table of Hermes' shell linters is the pinned runtime's own
+/// (`LINTERS` without `LINTERS_INPROC`): a linter Hermes adds, removes or
+/// changes fails here (lot C3.2, fifth pass).
+#[test]
+fn the_shell_linters_are_hermes_own() {
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hermes-pinned/tools/file_operations.py"),
+    )
+    .unwrap();
+    let table = |name: &str| -> Vec<(String, String)> {
+        let start = source
+            .find(&format!("\n{name} = {{\n"))
+            .unwrap_or_else(|| panic!("{name} not found"));
+        let body = &source[start..];
+        let body = &body[..body.find("\n}").unwrap()];
+        body.lines()
+            .skip(2)
+            .filter_map(|line| {
+                let line = line.trim();
+                let (key, value) = line.split_once(':')?;
+                let key = key.trim().trim_matches('\'');
+                let value = value.trim().trim_end_matches(',').trim_matches('\'');
+                key.starts_with('.')
+                    .then(|| (key[1..].to_string(), value.to_string()))
+            })
+            .collect()
+    };
+    let shell = table("LINTERS");
+    let inproc: Vec<String> = table("LINTERS_INPROC")
+        .into_iter()
+        .map(|(ext, _)| ext)
+        .collect();
+    assert!(
+        shell.len() >= 5 && inproc.len() >= 5,
+        "{shell:?} {inproc:?}"
+    );
+    let pinned: Vec<(String, String, bool)> = shell
+        .into_iter()
+        .filter(|(ext, _)| !inproc.contains(ext))
+        .map(|(ext, command)| {
+            let program = command.split(" {file}").next().unwrap().trim().to_string();
+            let always = program.starts_with("npx ");
+            (ext, program, always)
+        })
+        .collect();
+    let ours: Vec<(String, String, bool)> = crate::code::rules::decide::SHELL_LINTERS
+        .iter()
+        .map(|(ext, program, always)| ((*ext).to_string(), (*program).to_string(), *always))
+        .collect();
+    assert_eq!(ours, pinned);
+}
+
 /// A configuration git cannot list (here a `.git` that is no repository)
 /// is unknown: the inventory is incomplete, the folder read only.
 #[test]

@@ -19,6 +19,7 @@ import {
   keepRuleAnswer,
   RULE_APPROVAL_CODE,
   rememberRuleApproval,
+  ruleApprovalFor,
   ruleApprovalAllowsAlways,
   ruleApprovalDescription,
   runtimeChoice,
@@ -83,6 +84,14 @@ describe("a code rule's approval", () => {
     expect(ruleApprovalAllowsAlways(RULE_APPROVAL_CODE + JSON.stringify(floor))).toBe(false);
     expect(ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(floor))).toContain("eval");
     expect(ruleApprovalAllowsAlways("Delete the build directory")).toBe(true);
+  });
+
+  it("names the folder the card offers to trust, and only a folder not trusted", () => {
+    rememberRuleApproval("rt", "req-t1", KEY, RULE_APPROVAL_CODE + JSON.stringify(asked));
+    expect(ruleApprovalFor("rt", "req-t1")?.trustFolder).toBeNull();
+    const untrusted = { ...asked, untrusted: true, trust_folder: "/Users/me/project" };
+    rememberRuleApproval("rt", "req-t2", KEY, RULE_APPROVAL_CODE + JSON.stringify(untrusted));
+    expect(ruleApprovalFor("rt", "req-t2")?.trustFolder).toBe("/Users/me/project");
   });
 
   it("shows the rules always keeps, editable, and the run without a sandbox", async () => {

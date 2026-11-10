@@ -522,12 +522,17 @@ pub struct Ask {
 pub const ENV_UNKNOWN: &str = "\0unknown";
 
 /// Whether a `PATH` has an entry that is relative or empty (the folder a
-/// command runs in).
+/// command runs in), or one inside the project folder `root`.
 #[must_use]
-pub fn path_finds_in_folder(path: Option<&str>) -> bool {
+pub fn path_finds_in_folder(path: Option<&str>, root: Option<&Path>) -> bool {
     path.is_some_and(|path| {
-        std::env::split_paths(std::ffi::OsStr::new(path))
-            .any(|entry| entry.as_os_str().is_empty() || !entry.is_absolute())
+        std::env::split_paths(std::ffi::OsStr::new(path)).any(|entry| {
+            entry.as_os_str().is_empty()
+                || !entry.is_absolute()
+                // An absolute entry inside the folder finds its programs
+                // too (`$PWD/node_modules/.bin`, lot C3.2, fifth pass).
+                || root.is_some_and(|root| paths::real(&entry).starts_with(root))
+        })
     })
 }
 
@@ -622,7 +627,10 @@ pub fn answer_trusting(
             // A relative or empty entry of the terminal's `PATH` finds a
             // program by the folder a command runs in: a program of the
             // folder (`node_modules/.bin/git`) under a known name.
-            .chain(path_finds_in_folder(ask.path.as_deref()).then(|| "PATH".to_string()))
+            .chain(
+                path_finds_in_folder(ask.path.as_deref(), root.as_deref())
+                    .then(|| "PATH".to_string()),
+            )
             .chain(
                 ask.env_changed
                     .iter()
@@ -704,6 +712,14 @@ pub fn answer_trusting(
     }
     if !trusted && sandboxed {
         card["untrusted"] = serde_json::json!(true);
+    }
+    // The folder to trust, for the card's own "Trust this folder" (lot
+    // C3.2, fifth pass): the person's gesture on the trust card, which
+    // lists what the folder brings; nothing the runtime sends decides it.
+    if !trusted {
+        if let Some(root) = root.as_deref() {
+            card["trust_folder"] = serde_json::json!(root.to_string_lossy());
+        }
     }
     if !set.set_aside.is_empty() {
         card["set_aside"] = serde_json::json!(set.set_aside.len());

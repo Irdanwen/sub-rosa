@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import type { AgentChatApprovalPart } from "../../lib/agent-chat-runtime";
 import { t } from "../../lib/i18n";
 import { ruleApprovalFor, setRuleEdit } from "../../lib/code/rule-approval";
+import { TrustFromApproval } from "./ProjectTrust";
 
 // The card's "always" note lives with the check approvals; the approval card
 // imports both from here so it reads one module for its code-rule parts.
@@ -32,6 +33,7 @@ export function ApprovalDescription({ part }: { part: AgentChatApprovalPart }) {
       {rule && pending && part.allowPermanent && rule.keepable ? (
         <RuleEditor part={part} proposals={rule.proposals} />
       ) : null}
+      {rule?.trustFolder && pending ? <TrustFromApproval folder={rule.trustFolder} /> : null}
     </>
   );
 }

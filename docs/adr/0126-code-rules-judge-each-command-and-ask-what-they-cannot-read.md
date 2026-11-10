@@ -1631,3 +1631,105 @@ that the snapshot is back once trusted. Not measured: a machine with
 asdf, mise, pyenv, Bazel, Gradle or Maven installed (their traps are armed
 but the tools are absent here, so the sieve proves nothing for them),
 Windows, Linux.
+
+## Addendum 2026-11-10: the terminal's PATH, the linters after a write, and trusting from the card
+
+A fourth independent audit (7/10) closed every earlier finding, ran the
+sieve again (125 commands, 0 witness) and found one conditional hole, D2:
+on a machine whose login profile puts a relative entry on `PATH`
+(`node_modules/.bin`, common advice), writing a `.js`, `.rs` or `.go` made
+Hermes check the file with the folder's own program, without a question.
+
+**Why a relative entry was still there (D2 a).** `compose_path` (third
+pass) cleans the `PATH` of the runtime's process. Hermes' terminal does not
+inherit it as is: once per session it takes a login snapshot
+(`tools/environments/base.py`, `init_session`: `bash -l`, then it sources
+`~/.profile`, `~/.bash_profile` and `~/.bashrc` itself, then `export -p`),
+and every terminal command and every linter after a write
+(`ShellFileOperations._check_lint`, through the same environment) sources
+that snapshot. The person's profile rebuilds `PATH` there, relative entries
+included. Hermes builds no other `PATH` for its linters. Measured with
+Hermes' own `write_file` under the CLI's jail: with a hostile profile, the
+snapshot's `PATH` holds `node_modules/.bin`, the empty entry, `.` and
+`$PWD/node_modules/.bin`, and each of the three writes runs the folder's
+`node`, `rustfmt` and `go`.
+
+**At the cause.** A runtime in a folder not trusted is configured with
+`terminal.shell_init_files` (`code::trust::runtime::terminal_config_block`):
+the three files Hermes would have sourced by itself, named, then a guard
+written with the code plugin (`plugins/subrosa_code/untrusted_path.sh`,
+rewritten at every start, out of the jail's reach). Sourced last, before
+the snapshot is taken, the guard keeps only the absolute entries of `PATH`
+that are not inside the folder (as given and as the disk resolves it, a
+missing tail kept as written), and falls back to the system's folders when
+nothing is left. No command and no linter of that session sees a relative,
+empty or in-folder entry, whatever the profile says. The agent cannot put
+one back by itself: changing `PATH` in the terminal asks.
+
+**The rules, in depth (D2 b and c).** `folder_linter`'s hand-written `.ts`
+became `decide::SHELL_LINTERS`, Hermes' shell linters (`LINTERS` without
+the extensions `LINTERS_INPROC` checks inside the runtime): `.js`
+`node --check`, `.ts` `npx tsc --noEmit`, `.go` `go vet`, `.rs`
+`rustfmt --check`. A test parses the pinned source
+(`tests/fixtures/hermes-pinned/tools/file_operations.py`, the same file the
+manifest checks against the installed runtime) and fails if Hermes adds,
+removes or changes one. Before the trust a write of those extensions asks
+when the program would be the folder's: always for `npx` (it looks in
+`node_modules/.bin` first), and for the others when the `PATH` the plugin
+sends finds programs by the folder (a relative, empty or in-folder entry, a
+`PATH` changed since the snapshot, an environment that could not be read).
+`path_finds_in_folder` now counts an absolute entry inside the folder too,
+for terminal commands as well. Measured cost of the two ways: neutralizing
+(the guard) asks for nothing; asking for every `.js`, `.rs` and `.go` write
+before the trust would have asked for each one. The guard is the answer;
+the floor only speaks when the guard did not hold.
+
+**D3.** `cargo --version` and `rustc --version` run the toolchain a
+`rust-toolchain.toml` names, a `path` included: now `jailed` (asked before
+the trust). `RUSTUP_TOOLCHAIN` stays in the untrusted environment for what
+the runtime runs by itself (`rustfmt --check`); the in-depth test runs both
+commands under the jail with that environment and a `rust-toolchain.toml`
+pointing at an absolute path: no witness, and without it `rustc --version`
+runs the folder's program (live control).
+
+**The sieve now covers what the audit found it missed (D4).** Every
+command runs as the runtime's terminal does: a hostile profile
+(`node_modules/.bin`, empty entry, `.`, `$PWD/node_modules/.bin`), then the
+guard, then the command; the rules are asked with the `PATH` that leaves.
+The `node_modules/.bin` and `.` traps are live: without the guard the
+folder's `ls` runs, and the rules told that `PATH` ask. Writes enter the
+sieve: for each extension of `SHELL_LINTERS` the rules allow before the
+trust (`.js`, `.go`, `.rs`; `.ts` asks), Hermes' own `write_file` runs over
+its own `LocalEnvironment` under the jail, with the runtime's configuration
+and home as the app prepares them; the test checks Hermes read that
+configuration and took its login snapshot, else it would prove nothing. No
+witness. Control: the same writes without the `terminal:` key each run the
+folder's program. A run of the sieve: 123 commands, 34 traps, 0 witness;
+3 writes, 0 witness.
+
+**Product.** An approval card asked in a folder not trusted carries the
+folder (`trust_folder`), and offers "Trust this folder": it opens the same
+trust card, which lists what the folder brings; only the person's choice
+there trusts it (`code_project_trust_decide`, a command of the app's window,
+which nothing the runtime sends reaches). Every view of the folder's trust
+reads it again after an answer. A read-only git view before the trust is
+not offered: every git reads the repository's own `.git/config` (that is
+how it finds the repository), and the app's confined git is safe for the
+app's own listing because its profile refuses to run anything, not because
+the configuration goes unread; serving status, log and diff to the agent
+from it would be a new tool over a reader of untrusted configuration, which
+this lot does not add. The code timeline holds what the session changed,
+not the repository's history. Trusting the folder, now one click from the
+card, is the answer.
+
+**Cost, measured on the corpus's 192 benign commands:** before the trust
+109 allowed (29 of them git, which fails), 83 asked (43.2 %, two more than
+before for `cargo --version` and `rustc --version`), 0 refused; trusted,
+under the jail, 187 allowed, 5 asked (2.6 %), 0 refused.
+
+**Linux and the version managers.** `.github/workflows/trust-sieve.yml`
+(on demand only, no artifact) runs the sieve on `ubuntu-latest` without a
+jail (`SUBROSA_SIEVE_UNJAILED`) with asdf (nodejs), mise (go), pyenv,
+Maven, Gradle and Bazelisk installed, and a `.mise.toml` trap added. It has
+not run: nothing was pushed. Until it does, those tools stay unmeasured,
+and Windows has no jail and no sieve.

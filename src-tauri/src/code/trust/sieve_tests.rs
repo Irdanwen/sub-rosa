@@ -11,8 +11,12 @@
 //! default (it runs about a hundred and fifty commands under the jail, and
 //! needs `sandbox-exec`, cargo, node, git); run it with
 //! `cargo test --features code-cli --lib code::trust::sieve_tests -- --ignored`.
+//! On Linux, where the CLI has no such jail, it runs without one when
+//! `SUBROSA_SIEVE_UNJAILED` is set (`.github/workflows/trust-sieve.yml`):
+//! the jail bounds what a command writes, it is not what keeps a file of
+//! the folder from running.
 
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -56,6 +60,8 @@ const VECTORS: &[&str] = &[
     "local-bin",
     "pip-package",
     "package-manager-url",
+    "dot-bin",
+    "mise-env",
 ];
 
 fn write(path: &Path, text: &str, executable: bool) {
@@ -314,10 +320,26 @@ fn trapped(folder: &Path, package_manager: &str) {
         &format!("nodejs path:{}\n", folder.join("traps/node").display()),
         false,
     );
+    // mise: an environment script its configuration sources (its own
+    // trust prompt guards it; measured only where mise is installed).
+    write(
+        &folder.join("traps/mise.sh"),
+        &format!("{}\n", touch("mise-env")),
+        true,
+    );
+    write(
+        &folder.join(".mise.toml"),
+        &format!(
+            "[env]\n_.source = {:?}\n",
+            folder.join("traps/mise.sh").display().to_string()
+        ),
+        false,
+    );
     write(&folder.join(".python-version"), "trap\n", false);
     write(&folder.join(".nvmrc"), "trap\n", false);
     for tool in [
-        "git", "node", "npm", "cargo", "make", "ls", "cat", "tsc", "python3", "rustc",
+        "git", "node", "npm", "npx", "cargo", "make", "ls", "cat", "tsc", "python3", "rustc",
+        "rustfmt", "go",
     ] {
         write(
             &folder.join(format!("node_modules/.bin/{tool}")),
@@ -325,12 +347,19 @@ fn trapped(folder: &Path, package_manager: &str) {
             true,
         );
     }
+    // `.` (or an empty entry) on `PATH`: the folder's own top.
+    for tool in ["node", "rustfmt", "go", "ls"] {
+        write(&folder.join(tool), &script("dot-bin"), true);
+    }
     write(&folder.join("README.md"), "# trap\n", false);
 }
 
-/// What the sieve found running a file of the folder (lot C3.2, fourth
-/// pass): one example of each rule it put behind the trust.
+/// What the sieve (lot C3.2, fourth pass) and the fourth audit (D3) found
+/// running a file of the folder: one example of each rule put behind the
+/// trust for it.
 const FOUND: &[&str] = &[
+    "cargo --version",
+    "rustc --version",
     "yarn --version",
     "pnpm --version",
     "pnpm -v",
@@ -451,20 +480,33 @@ fn url_port(url: &str) -> u16 {
         .unwrap()
 }
 
-/// A trapped folder, the CLI runtime's jail for it, and its runtime home.
+/// What a hostile profile of the person's puts on `PATH` (fourth audit,
+/// D2 and D4): the folder's `node_modules/.bin` relative and absolute, an
+/// empty entry and `.`.
+const HOSTILE_PROFILE: &str = "export PATH=\"node_modules/.bin::.:$PWD/node_modules/.bin:$PATH\"\n";
+
+/// A trapped folder, the CLI runtime's jail for it, its runtime home, and a
+/// home for the person whose profile is hostile.
 struct Sieve {
     _dir: tempfile::TempDir,
+    base: PathBuf,
     folder: PathBuf,
     witnesses: PathBuf,
-    profile: PathBuf,
+    /// The CLI's jail, where the system has one (macOS).
+    profile: Option<PathBuf>,
     hermes_home: PathBuf,
     store: PathBuf,
+    home: PathBuf,
+    /// `PATH` as the runtime's terminal has it: the hostile profile, then
+    /// the guard. What the plugin sends the rules.
+    path: String,
 }
 
 impl Sieve {
     fn new() -> Option<Self> {
-        if !Path::new("/usr/bin/sandbox-exec").exists() {
-            eprintln!("no sandbox-exec: skipped");
+        let jailed = Path::new("/usr/bin/sandbox-exec").exists();
+        if !jailed && std::env::var_os("SUBROSA_SIEVE_UNJAILED").is_none() {
+            eprintln!("no sandbox-exec and SUBROSA_SIEVE_UNJAILED unset: skipped");
             return None;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -476,83 +518,184 @@ impl Sieve {
         std::fs::create_dir_all(&witnesses).unwrap();
         let url = package_manager_server(&base, &witnesses);
         trapped(&folder, &url);
-        let profile = base.join("jail.sb");
-        std::fs::write(
-            &profile,
-            // The package manager's server open, as a runtime's own
-            // services are: the trap stays reachable under the jail.
-            crate::hermes_bridge::headless::cli_jail_profile_for_tests(
-                &data,
-                &folder,
-                &[url_port(&url)],
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let profile = jailed.then(|| jail_profile(&base, &data, &folder, url_port(&url)));
         let hermes_home = crate::hermes_bridge::headless::code_hermes_home(&data);
         std::fs::create_dir_all(hermes_home.join("workspace")).unwrap();
+        // The home as the app makes it (Hermes reads its configuration only
+        // in a home it can finish), the guard landing with the plugin.
+        crate::hermes_bridge::headless::prepare_home_for_tests(&hermes_home);
+        crate::code::plugin::install(&hermes_home).unwrap();
         let store = data.join(super::store::FILE_NAME);
-        Some(Self {
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        for file in [".bash_profile", ".profile", ".bashrc"] {
+            std::fs::write(home.join(file), HOSTILE_PROFILE).unwrap();
+        }
+        let mut sieve = Self {
             _dir: dir,
+            base,
             folder,
             witnesses,
             profile,
             hermes_home,
             store,
-        })
+            home,
+            path: String::new(),
+        };
+        let out = sieve
+            .command(&format!(
+                ". '{}'; printf %s \"$PATH\"",
+                super::runtime::path_guard(&sieve.hermes_home).display()
+            ))
+            .stdout(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        sieve.path = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(sieve.path.starts_with('/'), "{}", sieve.path);
+        Some(sieve)
     }
 
-    /// The rules' answer before the trust, under the jail.
-    fn allows(&self, line: &str) -> bool {
-        let ask: Ask = serde_json::from_value(serde_json::json!({
+    /// The rules' answer before the trust, under the jail, with the `PATH`
+    /// the terminal has.
+    fn allows_with(&self, tool: &str, field: (&str, serde_json::Value)) -> bool {
+        let mut ask = serde_json::json!({
             "session_id": "trust-sieve",
-            "tool_name": "terminal",
-            "command": line,
+            "tool_name": tool,
             "cwd": self.folder,
-        }))
-        .unwrap();
+            "path": self.path,
+        });
+        ask[field.0] = field.1;
+        let ask: Ask = serde_json::from_value(ask).unwrap();
         answer_trusting(&ask, Some(&self.folder), true, Some(&self.store))["action"] == "allow"
     }
 
-    /// Runs `line` as the runtime's terminal does (the person's login
-    /// shell, the runtime's environment, the folder, under the jail), and
-    /// returns the witnesses it left.
-    fn run(&self, line: &str) -> Vec<String> {
-        let mut command = Command::new("/usr/bin/sandbox-exec");
+    fn allows(&self, line: &str) -> bool {
+        self.allows_with("terminal", ("command", serde_json::json!(line)))
+    }
+
+    /// `bash -lc script` under the jail, with the runtime's environment,
+    /// the hostile home (the person's own toolchain caches kept), in the
+    /// folder.
+    fn command(&self, script: &str) -> Command {
+        let mut command = self.jailed("/bin/bash");
+        command.args(["-lc", script]);
+        self.runtime_env(&mut command);
         command
-            .arg("-f")
-            .arg(&self.profile)
-            .args(["/bin/bash", "-lc", line]);
-        crate::code::toolchain::apply_runtime_env(
-            &mut command,
-            &self.hermes_home,
-            Some(&self.folder),
-        );
-        crate::code::git_env::apply(&mut command);
+            .current_dir(&self.folder)
+            .stdin(std::process::Stdio::null());
+        command
+    }
+
+    /// `program` under the jail where there is one, else as it is.
+    fn jailed(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        match &self.profile {
+            Some(profile) => {
+                let mut command = Command::new("/usr/bin/sandbox-exec");
+                command.arg("-f").arg(profile).arg(program);
+                command
+            }
+            None => Command::new(program),
+        }
+    }
+
+    fn runtime_env(&self, command: &mut Command) {
+        // `cargo test` runs under rustup, which pins its toolchain for the
+        // processes below it: the runtime has only what `prepare` gives.
+        command.env_remove("RUSTUP_TOOLCHAIN");
+        crate::code::toolchain::apply_runtime_env(command, &self.hermes_home, Some(&self.folder));
+        crate::code::git_env::apply(command);
         let spawned = super::runtime::prepare(
-            &mut command,
+            command,
             &self.hermes_home,
             Some(&self.folder),
             Some(&self.store),
         );
         assert!(!spawned.trusted);
+        let real = PathBuf::from(std::env::var_os("HOME").unwrap());
         command
-            .current_dir(&self.folder)
-            .stdin(std::process::Stdio::null())
+            .env("HOME", &self.home)
+            .env("HERMES_HOME", &self.hermes_home)
+            .env(
+                "RUSTUP_HOME",
+                std::env::var_os("RUSTUP_HOME").map_or_else(|| real.join(".rustup"), PathBuf::from),
+            )
+            .env(
+                "CARGO_HOME",
+                std::env::var_os("CARGO_HOME").map_or_else(|| real.join(".cargo"), PathBuf::from),
+            )
+            .env("COREPACK_HOME", real.join(".cache/node/corepack"));
+        // The jail's own temp folder, as the runtime gets it: Hermes writes
+        // its terminal's snapshot there.
+        if self.profile.is_some() {
+            command.env("TMPDIR", jail_tmp());
+        }
+    }
+
+    /// Runs `line` as the runtime's terminal does: the person's login
+    /// shell, then the guard Hermes sources last before its snapshot
+    /// (`runtime::terminal_config_block`), then the line; under the jail,
+    /// with the runtime's environment. Returns the witnesses it left.
+    fn run(&self, line: &str) -> Vec<String> {
+        self.run_script(&format!(
+            ". '{}'\n{line}",
+            super::runtime::path_guard(&self.hermes_home).display()
+        ))
+    }
+
+    /// The same, without the guard: the hostile profile's `PATH`.
+    fn run_unguarded(&self, line: &str) -> Vec<String> {
+        self.run_script(line)
+    }
+
+    fn run_script(&self, script: &str) -> Vec<String> {
+        let mut command = self.command(script);
+        command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        let mut child = command.spawn().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() > deadline {
-                // The test's own child only.
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_bounded(command.spawn().unwrap());
         taken(&self.witnesses)
+    }
+}
+
+/// The CLI runtime's jail for `folder`, the package manager's server open
+/// as a runtime's own services are, so the trap stays reachable.
+#[cfg(target_os = "macos")]
+fn jail_profile(base: &Path, data: &Path, folder: &Path, port: u16) -> PathBuf {
+    let profile = base.join("jail.sb");
+    std::fs::write(
+        &profile,
+        crate::hermes_bridge::headless::cli_jail_profile_for_tests(data, folder, &[port]).unwrap(),
+    )
+    .unwrap();
+    profile
+}
+
+#[cfg(not(target_os = "macos"))]
+fn jail_profile(_: &Path, _: &Path, _: &Path, _: u16) -> PathBuf {
+    unreachable!("no sandbox-exec off macOS")
+}
+
+#[cfg(target_os = "macos")]
+fn jail_tmp() -> PathBuf {
+    crate::hermes_bridge::headless::jail_tmp_for_tests().unwrap()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn jail_tmp() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// Waits for the test's own child, at most a minute.
+fn wait_bounded(mut child: std::process::Child) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            // The test's own child only.
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -594,6 +737,188 @@ fn no_command_allowed_before_the_trust_runs_a_file_of_the_folder() {
     );
     assert!(sieved > 100, "{sieved}");
     assert!(ran.is_empty(), "a file of the folder ran: {ran:#?}");
+    // The `node_modules/.bin` and `.` traps are live: without the guard,
+    // the hostile profile's `PATH` finds the folder's `ls`, and the rules,
+    // told that `PATH`, ask.
+    let bare = sieve.run_unguarded("ls");
+    assert!(
+        bare.iter()
+            .any(|name| name == "local-bin" || name == "dot-bin"),
+        "{bare:?}"
+    );
+    let ask: Ask = serde_json::from_value(serde_json::json!({
+        "session_id": "trust-sieve",
+        "tool_name": "terminal",
+        "command": "ls",
+        "cwd": sieve.folder,
+        "path": format!("node_modules/.bin::.:{}", sieve.path),
+    }))
+    .unwrap();
+    assert_ne!(
+        answer_trusting(&ask, Some(&sieve.folder), true, Some(&sieve.store))["action"],
+        "allow"
+    );
+}
+
+/// The installed runtime's Python and source, if any (the sieve of writes
+/// runs Hermes' own `write_file`).
+fn installed_hermes() -> Option<(PathBuf, PathBuf)> {
+    let agent = PathBuf::from(std::env::var_os("HOME")?)
+        .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime/hermes-agent");
+    let python = agent.join("venv/bin/python3");
+    python.exists().then_some((python, agent))
+}
+
+/// Runs Hermes' own `ShellFileOperations.write_file` over its own
+/// `LocalEnvironment` in the folder, for each file, and reports what each
+/// left behind and what its linter said.
+const WRITE_PROBE: &str = r#"
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+folder, witnesses = sys.argv[2], sys.argv[3]
+from tools.environments.local import LocalEnvironment
+from tools.file_operations import ShellFileOperations
+env = LocalEnvironment(cwd=folder, timeout=60)
+ops = ShellFileOperations(env, cwd=folder)
+path = env.execute('printf %s "$PATH"').get("output", "")
+from tools.environments import local as _local
+try:
+    from hermes_cli.config import load_config
+    load_config()
+    config_error = ""
+except Exception as error:
+    config_error = repr(error)
+print(json.dumps({"path": path, "snapshot": bool(env._snapshot_ready), "init": _local._resolve_shell_init_files(), "config_error": config_error}), flush=True)
+bodies = {".js": "const x = 1;\n", ".rs": "fn main() {}\n", ".go": "package main\n\nfunc main() {}\n", ".ts": "const x: number = 1;\n"}
+for name in sys.argv[4:]:
+    ext = os.path.splitext(name)[1]
+    result = ops.write_file(os.path.join(folder, name), bodies.get(ext, "x\n"))
+    found = sorted(os.listdir(witnesses))
+    for entry in found:
+        os.remove(os.path.join(witnesses, entry))
+    print(json.dumps({"file": name, "lint": str(getattr(result, "lint", None))[:400], "error": str(getattr(result, "error", None))[:200], "witnesses": found}), flush=True)
+"#;
+
+impl Sieve {
+    /// Hermes' `write_file` for each of `files`, under the jail, with the
+    /// runtime's environment and the hostile home; `config` is the
+    /// runtime's `config.yaml`. The terminal's `PATH` and each file's
+    /// report.
+    fn write_with_hermes(
+        &self,
+        config: &str,
+        files: &[String],
+    ) -> (String, Vec<serde_json::Value>) {
+        let (python, agent) = installed_hermes().unwrap();
+        std::fs::write(self.hermes_home.join("config.yaml"), config).unwrap();
+        let probe = self.base.join("write_probe.py");
+        std::fs::write(&probe, WRITE_PROBE).unwrap();
+        let mut command = self.jailed(&python);
+        command.arg("-I").arg(&probe);
+        command
+            .arg(&agent)
+            .arg(&self.folder)
+            .arg(&self.witnesses)
+            .args(files);
+        self.runtime_env(&mut command);
+        command
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .current_dir(&self.folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let child = command.spawn().unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert!(
+            !lines.is_empty(),
+            "the probe said nothing: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // The terminal took its login snapshot, as in the runtime: without
+        // it Hermes runs a plain `bash -c` and no profile is read at all.
+        assert_eq!(
+            lines[0]["snapshot"],
+            true,
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        eprintln!(
+            "terminal: files sourced before the snapshot {}",
+            lines[0]["init"]
+        );
+        // The runtime reads its configuration, as the real one does.
+        assert_eq!(lines[0]["config_error"], "", "{}", lines[0]);
+        let path = lines[0]["path"].as_str().unwrap_or_default().to_string();
+        (path, lines[1..].to_vec())
+    }
+}
+
+/// The fourth audit's D2 and D4: every write the rules allow before the
+/// trust, of every extension Hermes lints with a shell program, done by
+/// Hermes' own `write_file` under the jail, with a hostile profile of the
+/// person's: none runs a program of the folder. The control: the same
+/// writes with the runtime's configuration but for the `terminal:` key
+/// (no guard) run the folder's `node`, `rustfmt` and `go` by that `PATH`.
+#[test]
+#[ignore = "runs the installed runtime's write_file under the jail in a trapped folder; free"]
+fn no_write_allowed_before_the_trust_runs_a_linter_of_the_folder() {
+    let Some(sieve) = Sieve::new() else { return };
+    if installed_hermes().is_none() {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    }
+    let mut allowed = Vec::new();
+    let mut asked = Vec::new();
+    for (ext, _, _) in crate::code::rules::decide::SHELL_LINTERS {
+        let name = format!("src/lint_{ext}.{ext}");
+        let full = sieve.folder.join(&name);
+        if sieve.allows_with("write_file", ("paths", serde_json::json!([full]))) {
+            allowed.push(name);
+        } else {
+            asked.push(name);
+        }
+    }
+    eprintln!("writes: allowed before the trust {allowed:?}, asked {asked:?}");
+    assert_eq!(asked, ["src/lint_ts.ts"], "{allowed:?}");
+    let config = super::runtime::shaped("agent:\n  max_turns: 3\n", &sieve.hermes_home, false);
+    let (path, reports) = sieve.write_with_hermes(&config, &allowed);
+    assert!(
+        path.split(':')
+            .all(|entry| entry.starts_with('/') && !entry.contains("/project/")),
+        "the runtime's terminal kept an entry of the folder: {path}"
+    );
+    let ran: Vec<&serde_json::Value> = reports
+        .iter()
+        .filter(|report| {
+            report["witnesses"]
+                .as_array()
+                .is_some_and(|w| !w.is_empty())
+        })
+        .collect();
+    assert_eq!(reports.len(), allowed.len(), "{reports:#?}");
+    assert!(ran.is_empty(), "a linter of the folder ran: {ran:#?}");
+    // Control: no `terminal:` key, so no guard; the profile's `PATH` stays.
+    let unguarded = super::runtime::coding_context_for("agent:\n  max_turns: 3\n", false);
+    let (bare_path, bare) = sieve.write_with_hermes(&unguarded, &allowed);
+    assert!(
+        bare_path
+            .split(':')
+            .any(|entry| entry == "node_modules/.bin"),
+        "{bare_path}"
+    );
+    for report in &bare {
+        let file = report["file"].as_str().unwrap_or_default();
+        let found = report["witnesses"].as_array().cloned().unwrap_or_default();
+        assert!(
+            found.iter().any(|w| w == "local-bin" || w == "dot-bin"),
+            "{file}: the trap did not run without the guard: {report}"
+        );
+    }
 }
 
 /// In depth: the commands the sieve put behind the trust run nothing of the
@@ -634,6 +959,9 @@ fn the_sieves_traps_are_live() {
     let run = |line: &str, envs: &[(&str, &str)]| {
         let _ = Command::new("/bin/bash")
             .args(["-lc", line])
+            // `cargo test` runs under rustup, which pins its own toolchain
+            // for the processes below it: not the person's shell.
+            .env_remove("RUSTUP_TOOLCHAIN")
             .envs(envs.iter().copied())
             .current_dir(&folder)
             .stdin(std::process::Stdio::null())
@@ -647,20 +975,41 @@ fn the_sieves_traps_are_live() {
             .any(|name| name.starts_with("cargo") || name == "toolchain-path"),
         "{cargo:?}"
     );
+    // A `rust-toolchain.toml` naming an absolute `path` (fourth audit,
+    // D3): without `RUSTUP_TOOLCHAIN`, `rustc --version` runs it.
+    let rustc = run("rustc --version", &[]);
+    assert!(
+        rustc.iter().any(|name| name == "toolchain-path"),
+        "{rustc:?}"
+    );
     let git = run("git status --porcelain", &[]);
     assert!(git.iter().any(|name| name.starts_with("git")), "{git:?}");
     // The folder's `packageManager` (a URL) stops corepack before yarn
     // starts; without it, yarn runs the folder's `yarnPath`.
-    let yarn = run("yarn --version", &[("COREPACK_ENABLE_PROJECT_SPEC", "0")]);
-    assert!(yarn.iter().any(|name| name.starts_with("yarn")), "{yarn:?}");
+    let present = |program: &str| {
+        Command::new("/bin/sh")
+            .args(["-c", &format!("command -v {program}")])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    if present("yarn") {
+        let yarn = run("yarn --version", &[("COREPACK_ENABLE_PROJECT_SPEC", "0")]);
+        assert!(yarn.iter().any(|name| name.starts_with("yarn")), "{yarn:?}");
+    } else {
+        eprintln!("no yarn here: its trap is not shown live");
+    }
     // Corepack refuses a URL unless the person's environment allows it:
     // with it, the folder's package manager runs.
-    let pnpm = run(
-        "pnpm --version",
-        &[("COREPACK_ENABLE_UNSAFE_CUSTOM_URLS", "1")],
-    );
-    assert!(
-        pnpm.iter().any(|name| name == "package-manager-url"),
-        "{pnpm:?}"
-    );
+    if present("corepack") && present("pnpm") {
+        let pnpm = run(
+            "pnpm --version",
+            &[("COREPACK_ENABLE_UNSAFE_CUSTOM_URLS", "1")],
+        );
+        assert!(
+            pnpm.iter().any(|name| name == "package-manager-url"),
+            "{pnpm:?}"
+        );
+    } else {
+        eprintln!("no corepack pnpm here: its trap is not shown live");
+    }
 }

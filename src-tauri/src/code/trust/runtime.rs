@@ -270,13 +270,102 @@ pub fn lsp_config_block(hermes_home: &Path) -> String {
     crate::code::toolchain::lsp_config_block(hermes_home, folder_trusted(hermes_home))
 }
 
+/// The file the terminal of a runtime in a folder not trusted sources last
+/// when it takes its login snapshot, beside the code plugin
+/// (`code::plugin::files`).
+pub const PATH_GUARD_NAME: &str = "untrusted_path.sh";
+
+/// Keeps only the absolute entries of `PATH` out of the folder (fourth
+/// audit, D2). Hermes'
+/// terminal builds its environment once per session from a login shell
+/// (`tools/environments/base.py`, `init_session`: `bash -l`, then
+/// `~/.profile`, `~/.bash_profile`, `~/.bashrc`, then `export -p`), and
+/// every command and every linter after a write sources that snapshot. A
+/// profile of the person's that puts `node_modules/.bin` or `.` on `PATH`
+/// would make `node --check` the folder's own `node`: `compose_path` cleans
+/// only the runtime's process, which the login shell does not inherit
+/// from. Sourced after the profiles, this runs before the snapshot is
+/// taken, so no command of the session sees a relative or empty entry.
+pub const PATH_GUARD: &str = r#"# Sub Rosa (lot C3.2): sourced last when the terminal of a runtime in a
+# folder the person has not trusted takes its login snapshot. An entry of
+# PATH that is relative, empty or inside the folder finds a program of the
+# folder: only absolute entries out of it are kept.
+# The folder as given and as the disk resolves it (/tmp is /private/tmp).
+__subrosa_given=${TERMINAL_CWD:-$PWD}
+__subrosa_given=${__subrosa_given%/}
+__subrosa_top=$(builtin cd -- "$__subrosa_given" 2>/dev/null && pwd -P)
+__subrosa_top=${__subrosa_top:-$__subrosa_given}
+__subrosa_kept=
+__subrosa_rest=$PATH:
+while [ -n "$__subrosa_rest" ]; do
+  __subrosa_entry=${__subrosa_rest%%:*}
+  __subrosa_rest=${__subrosa_rest#*:}
+  case $__subrosa_entry in
+    /*)
+      # Resolved as far as it exists, the rest kept as written.
+      __subrosa_probe=${__subrosa_entry%/}
+      __subrosa_tail=
+      __subrosa_real=
+      while [ -n "$__subrosa_probe" ]; do
+        __subrosa_real=$(builtin cd -- "$__subrosa_probe" 2>/dev/null && pwd -P) && break
+        __subrosa_tail=/${__subrosa_probe##*/}$__subrosa_tail
+        __subrosa_probe=${__subrosa_probe%/*}
+      done
+      __subrosa_real=${__subrosa_real%/}$__subrosa_tail
+      case "$__subrosa_entry/|${__subrosa_real:-/}/" in
+        "$__subrosa_given"/*|*"|$__subrosa_given"/*) ;;
+        "$__subrosa_top"/*|*"|$__subrosa_top"/*) ;;
+        *) __subrosa_kept=${__subrosa_kept:+$__subrosa_kept:}$__subrosa_entry ;;
+      esac
+      ;;
+  esac
+done
+PATH=${__subrosa_kept:-/usr/bin:/bin:/usr/sbin:/sbin}
+export PATH
+unset __subrosa_given __subrosa_top __subrosa_kept __subrosa_rest __subrosa_entry __subrosa_real \
+  __subrosa_probe __subrosa_tail
+"#;
+
+/// The guard's path in `hermes_home`.
+#[must_use]
+pub fn path_guard(hermes_home: &Path) -> PathBuf {
+    hermes_home
+        .join("plugins")
+        .join(crate::code::plugin::PLUGIN_NAME)
+        .join(PATH_GUARD_NAME)
+}
+
+/// The `terminal:` key of a runtime's `config.yaml`: in a folder not
+/// trusted, the files Hermes sources by itself before its login snapshot
+/// (`auto_source_bashrc`, `tools/environments/local.py`), named, then the
+/// guard. An explicit list replaces Hermes' own, so the person's files keep
+/// their place. Trusted: nothing, Hermes' default.
+#[must_use]
+pub fn terminal_config_block(hermes_home: &Path, trusted: bool) -> String {
+    if trusted {
+        return String::new();
+    }
+    let guard =
+        serde_json::to_string(&path_guard(hermes_home).to_string_lossy()).unwrap_or_default();
+    format!(
+        "terminal:\n  shell_init_files:\n    - \"~/.profile\"\n    - \"~/.bash_profile\"\n    - \"~/.bashrc\"\n    - {guard}\n"
+    )
+}
+
 /// The app's runtime config for `hermes_home`, as the folder's trust
-/// shapes it: the runtime's coding snapshot off and the language servers
-/// off in a folder not trusted.
+/// shapes it: the runtime's coding snapshot off, the language servers off
+/// and the terminal's `PATH` guarded in a folder not trusted.
 #[must_use]
 pub fn shape_config(hermes_home: &Path, config: &str) -> String {
-    let trusted = folder_trusted(hermes_home);
-    coding_context_for(config, trusted) + &lsp_config_block(hermes_home)
+    shaped(config, hermes_home, folder_trusted(hermes_home))
+}
+
+/// [`shape_config`] for a trust already known (the CLI's).
+#[must_use]
+pub fn shaped(config: &str, hermes_home: &Path, trusted: bool) -> String {
+    coding_context_for(config, trusted)
+        + &crate::code::toolchain::lsp_config_block(hermes_home, trusted)
+        + &terminal_config_block(hermes_home, trusted)
 }
 
 /// `config` with the runtime's coding context switched off in a folder not

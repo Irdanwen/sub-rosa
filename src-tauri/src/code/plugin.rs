@@ -36,11 +36,18 @@ pub const CONFIG_BLOCK: &str = "checkpoints:\n  enabled: false\n";
 
 /// The plugin's files, by name. The app writes them at every runtime start
 /// through `hermes_bridge::guard`, which owns the plugin folders (ADR-0140).
-pub fn files() -> [(&'static str, &'static str); 3] {
+pub fn files() -> [(&'static str, &'static str); 4] {
     [
         ("plugin.yaml", PLUGIN_MANIFEST),
         ("guards.py", GUARDS_SOURCE),
         ("__init__.py", PLUGIN_SOURCE),
+        // Sourced by the terminal of a runtime in a folder not trusted (lot
+        // C3.2, fifth pass): written with the plugin, so an app update and
+        // a home the jail once wrote get it new.
+        (
+            crate::code::trust::runtime::PATH_GUARD_NAME,
+            crate::code::trust::runtime::PATH_GUARD,
+        ),
     ]
 }
 

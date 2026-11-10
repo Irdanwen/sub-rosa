@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
-import { ProjectTrust } from "../components/code/ProjectTrust";
+import { ProjectTrust, TrustFromApproval } from "../components/code/ProjectTrust";
 import type { ProjectTrustStatus } from "../lib/code/project-trust";
 import { isBroadRule, itemEffect, needsAnswer, visible } from "../lib/code/project-trust";
 import { UNTRUSTED_FALLBACK } from "../lib/code-mode";
@@ -68,6 +68,42 @@ describe("project trust", () => {
       request: { folder: FOLDER, fingerprint: "f1", choice: "trusted" },
     });
     expect(screen.getByRole("button", { name: /Trusted folder/ })).toBeTruthy();
+  });
+
+  it("offers the trust card on an approval card, and only the person's choice there trusts", async () => {
+    render(
+      <>
+        <ProjectTrust folder={FOLDER} />
+        <TrustFromApproval folder={FOLDER} />
+      </>,
+    );
+    // The session bar's card opens by itself: close it first.
+    fireEvent.click(await screen.findByRole("button", { name: "Read only" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    current = status("unknown");
+    mocks.invoke.mockClear();
+    render(<TrustFromApproval folder={FOLDER} />);
+    const offers = await screen.findAllByRole("button", { name: "Trust this folder" });
+    // Rendering the offer decides nothing.
+    expect(mocks.invoke).not.toHaveBeenCalledWith("code_project_trust_decide", expect.anything());
+    fireEvent.click(offers[offers.length - 1]);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(".claude/settings.json");
+    const inside = screen
+      .getAllByRole("button", { name: "Trust this folder" })
+      .find((button) => dialog.contains(button));
+    expect(inside).toBeTruthy();
+    fireEvent.click(inside as HTMLElement);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("code_project_trust_decide", {
+        request: { folder: FOLDER, fingerprint: "f1", choice: "trusted" },
+      }),
+    );
+    // Trusted: the offer goes, and the session bar reads the answer again.
+    await waitFor(() =>
+      expect(screen.queryAllByRole("button", { name: "Trust this folder" })).toHaveLength(0),
+    );
+    expect(screen.getAllByRole("button", { name: /Trusted folder/ }).length).toBeGreaterThan(0);
   });
 
   it("keeps a folder read only", async () => {

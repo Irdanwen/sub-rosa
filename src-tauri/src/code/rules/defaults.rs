@@ -216,8 +216,13 @@ pub const DEFAULTS: &[Default] = &[
     read("git --version", &["git --version"], &[]),
     read("git help *", &["git help log"], &[]),
     // Versions of the usual tools.
-    read("cargo --version", &["cargo --version"], &[]),
-    read("rustc --version *", &["rustc --version"], &[]),
+    // `cargo` and `rustc` through rustup run the toolchain a
+    // `rust-toolchain.toml` names, a `path` of the folder's choosing
+    // included (fourth audit, D3): only in a folder the person trusts.
+    // Before it, `RUSTUP_TOOLCHAIN` pins the person's toolchain for what
+    // the runtime runs by itself (the linter after a `.rs` write).
+    jailed("cargo --version", &["cargo --version"], &[]),
+    jailed("rustc --version *", &["rustc --version"], &[]),
     read("rustup show *", &["rustup show"], &[]),
     read("node --version", &["node --version"], &[]),
     read("node -v", &["node -v"], &[]),

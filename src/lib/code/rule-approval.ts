@@ -38,6 +38,7 @@ type RuleCard = {
   project_rules?: unknown;
   project_rules_read?: unknown;
   untrusted?: unknown;
+  trust_folder?: unknown;
   set_aside?: unknown;
 };
 
@@ -334,6 +335,9 @@ type Pending = {
   session: boolean;
   /** The card's own identifier, used once to answer "this session". */
   cardId: string;
+  /** The folder not trusted yet, which the card offers to trust (the
+   * person's gesture on the trust card, never the runtime's). */
+  trustFolder: string | null;
 };
 
 /** Rule approvals by session and request: what the card proposes, and the
@@ -361,6 +365,8 @@ export function rememberRuleApproval(
     keepable: keepable(card),
     session: card.session === true,
     cardId: text(card.card_id),
+    trustFolder:
+      typeof card.trust_folder === "string" && card.trust_folder ? card.trust_folder : null,
   });
   if (pending.size > 256) {
     const first = pending.keys().next().value;

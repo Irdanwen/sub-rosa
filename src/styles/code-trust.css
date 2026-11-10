@@ -97,3 +97,10 @@
   color: var(--muted-foreground);
   cursor: pointer;
 }
+
+.code-trust-from-approval {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+}

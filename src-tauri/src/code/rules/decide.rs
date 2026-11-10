@@ -47,20 +47,40 @@ pub struct Context {
     pub trusted: bool,
 }
 
-/// The program of the folder the runtime runs to check a file it just
-/// wrote (Hermes' `LINTERS`, `tools/file_operations.py`): `npx tsc` for a
-/// `.ts`, which runs the folder's own `node_modules/.bin/tsc`. The other
-/// linters run the person's toolchain, pinned for a folder not trusted
+/// Hermes' shell linters, by extension: what the runtime runs to check a
+/// file it just wrote (`tools/file_operations.py`, `LINTERS` without the
+/// extensions `LINTERS_INPROC` checks inside the runtime), and whether the
+/// program it runs is the folder's own whatever the `PATH` (`npx` looks in
+/// `node_modules/.bin` first). The others are found on the terminal's
+/// `PATH`. Compared with the pinned source by
+/// `the_shell_linters_are_hermes_own` (lot C3.2, fifth pass): a linter
+/// Hermes adds fails that test.
+pub const SHELL_LINTERS: &[(&str, &str, bool)] = &[
+    ("js", "node --check", false),
+    ("ts", "npx tsc --noEmit", true),
+    ("go", "go vet", false),
+    ("rs", "rustfmt --check", false),
+];
+
+/// The program of the folder the runtime would run to check a file it
+/// just wrote, in a folder not trusted: `npx tsc` for a `.ts` always (the
+/// folder's own `node_modules/.bin/tsc`); for the others only when the
+/// terminal's `PATH` finds programs by the folder (`path_in_folder`: a
+/// relative or empty entry, a `PATH` changed since the snapshot, or an
+/// environment that could not be read). A runtime not trusted keeps no
+/// relative entry (`code::trust::runtime::PATH_GUARD`), so the second case
+/// is the depth. Their toolchains are pinned
 /// (`code::trust::runtime::apply_untrusted`).
 #[must_use]
-pub fn folder_linter(path: &str) -> Option<&'static str> {
+pub fn folder_linter(path: &str, path_in_folder: bool) -> Option<&'static str> {
     let ext = Path::new(path)
         .extension()
-        .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("ts") => Some("npx tsc"),
-        _ => None,
-    }
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())?;
+    SHELL_LINTERS
+        .iter()
+        .find(|(known, _, _)| *known == ext)
+        .filter(|(_, _, always)| *always || path_in_folder)
+        .map(|(_, program, _)| *program)
 }
 
 /// What is asked about.
@@ -1039,7 +1059,11 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             for raw in *paths {
                 let mut verdict = Verdict::new();
                 if writes && !ctx.trusted {
-                    if let Some(linter) = folder_linter(raw) {
+                    let path_in_folder = ctx
+                        .env_changed
+                        .iter()
+                        .any(|name| name == "PATH" || name == super::ENV_UNKNOWN);
+                    if let Some(linter) = folder_linter(raw, path_in_folder) {
                         verdict.floor("folder_linter", linter);
                     }
                 }

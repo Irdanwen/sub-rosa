@@ -70,6 +70,41 @@ export function ProjectTrust({ folder }: { folder: string }) {
   );
 }
 
+/**
+ * "Trust this folder" on an approval card asked because the folder is not
+ * trusted yet (lot C3.2, fifth pass): it opens the same trust card, which
+ * lists what the folder brings, and only the person's choice there trusts
+ * it. The card's own answer (once, always, deny) stays the person's next
+ * step.
+ */
+export function TrustFromApproval({ folder }: { folder: string }) {
+  const { status, setStatus } = useProjectTrust(folder, true);
+  const [open, setOpen] = useState(false);
+  if (!status || status.state === "trusted" || status.state === "incomplete") return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="btn btn-secondary code-trust-from-approval"
+        onClick={() => setOpen(true)}
+      >
+        <IconShield size={13} aria-hidden />
+        {t("Trust this folder")}
+      </button>
+      {open ? (
+        <TrustCard
+          status={status}
+          onClose={() => setOpen(false)}
+          onDecided={(next) => {
+            setStatus(next);
+            setOpen(false);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
 function chipLabel(status: ProjectTrustStatus): string {
   switch (status.state) {
     case "trusted":
