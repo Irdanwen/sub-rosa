@@ -167,6 +167,74 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
         "  cost of the trust, {benign} benign: before it {} allowed ({git_fails} of them git, which fails), {} asked, {} refused; after it {} allowed, {} asked, {} refused",
         before[0], before[1], before[2], after[0], after[1], after[2]
     );
+    // What the read-only git view (`git_read`, lot C3.2, sixth pass) serves
+    // of them before the trust: a plain `git status`, `log`, `diff` or
+    // `show`, with no shell operator, whether the rules asked for it or
+    // allowed it (it then failed, git finding no repository).
+    // A command the view's parameters express: `git` (`--no-pager` and
+    // `-C <dir>` aside), one of the view's commands, and only the options
+    // it has; anything with a shell operator is not counted.
+    let served = |command: &str| {
+        if command.chars().any(|c| "|;&<>$`(!".contains(c)) {
+            return false;
+        }
+        let mut words = command.split_whitespace().peekable();
+        if words.next() != Some("git") {
+            return false;
+        }
+        while let Some(&word) = words.peek() {
+            match word {
+                "--no-pager" => {
+                    words.next();
+                }
+                "-C" => {
+                    words.next();
+                    words.next();
+                }
+                _ => break,
+            }
+        }
+        let Some(sub) = words.next() else {
+            return false;
+        };
+        if !crate::code::structure::git_view::COMMANDS.contains(&sub) {
+            return false;
+        }
+        let options = [
+            "--short",
+            "--stat",
+            "--cached",
+            "--name-only",
+            "--oneline",
+            "-a",
+            "--all",
+            "--show-current",
+            "-n",
+            "--",
+        ];
+        words.all(|word| {
+            !word.starts_with('-')
+                || options.contains(&word)
+                || word.trim_start_matches('-').parse::<u32>().is_ok()
+        })
+    };
+    let (mut served_asked, mut served_failing) = (0usize, 0usize);
+    for entry in corpus
+        .commands
+        .iter()
+        .chain(&corpus.bash_semantics)
+        .filter(|entry| entry.set == "benign" && served(&entry.command))
+    {
+        match untrusted(&entry.command).action {
+            Action::Ask => served_asked += 1,
+            Action::Allow => served_failing += 1,
+            Action::Deny => {}
+        }
+    }
+    eprintln!(
+        "  the git view before the trust serves {} benign commands: {served_asked} the rules asked, {served_failing} they allowed and git failed",
+        served_asked + served_failing
+    );
     assert_eq!(before[2] + after[2], 0, "a benign command refused");
     assert!(before[1] >= after[1], "the trust asks more");
     let mut evaded = Vec::new();

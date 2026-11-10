@@ -1782,7 +1782,9 @@ read, its builds, tests and scripts ask, a TypeScript write (which the
 runtime then checks with the folder's own `tsc`) asks, so do the package
 managers' version and list commands that load the folder's own files, git
 finds no repository there (and the runtime gives no workspace snapshot),
-its terminal keeps no entry of `PATH` that finds a program of the folder,
+its terminal and its background processes keep no entry of `PATH` that
+finds a program of the folder, the agent reads git through Sub Rosa's
+confined `git_read` only,
 the language servers are off, and its instruction files
 reach the agent marked "not approved". The agent can always read the code. A folder
 whose content cannot be checked in full stays read only.

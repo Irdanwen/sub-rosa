@@ -114,6 +114,9 @@ pub fn prepare_with(
     let trusted = status.state == State::Trusted;
     if !trusted {
         apply_untrusted(command);
+        // Every shell Hermes starts by `$SHELL` (its background processes,
+        // `tools/process_registry.py`) runs the guard too (fifth audit, E1).
+        command.env("SHELL", shell_wrapper(hermes_home));
     }
     SpawnTrust {
         trusted,
@@ -325,6 +328,78 @@ export PATH
 unset __subrosa_given __subrosa_top __subrosa_kept __subrosa_rest __subrosa_entry __subrosa_real \
   __subrosa_probe __subrosa_tail
 "#;
+
+/// The `SHELL` of a runtime in a folder not trusted (fifth audit, E1).
+/// Hermes starts its background processes and their pseudo-terminals as
+/// `[$SHELL, "-lic", "set +m; <cmd>"]` (`tools/process_registry.py`,
+/// `_find_shell`), with no snapshot and no `shell_init_files`: a profile's
+/// `PATH` reached them unguarded. The wrapper runs the person's shell of the
+/// same name (`/bin/zsh`, `/bin/bash`), whose start-up files run as usual,
+/// and puts the guard first in the command it is given with `-c`, so it
+/// runs after them and before the command. Hermes honours `$SHELL` only for
+/// a name of the `sh` family, hence one wrapper per name. Without `-c` it
+/// refuses: no launcher of the pinned runtime calls it so.
+pub const SHELL_WRAPPER: &str = r#"#!/bin/sh
+# Sub Rosa (lot C3.2): the SHELL of a runtime in a folder the person has
+# not trusted. The person's shell of this name runs, its start-up files
+# read as usual, then the PATH guard beside this file, then the command.
+here=$(cd -P -- "$(dirname -- "$0")" && pwd -P) || exit 126
+guard="$here/untrusted_path.sh"
+real="/bin/${0##*/}"
+[ -x "$real" ] || real=/bin/sh
+case $guard in
+  *"'"*) echo "Sub Rosa: the PATH guard's path cannot be quoted" >&2; exit 126 ;;
+esac
+[ -r "$guard" ] || { echo "Sub Rosa: the PATH guard is missing" >&2; exit 126; }
+n=$#
+want=0
+found=0
+for a do
+  if [ "$found" = 0 ] && [ "$want" = 1 ]; then
+    a=". '$guard'
+$a"
+    want=0
+    found=1
+  elif [ "$found" = 0 ]; then
+    case $a in
+      --*) ;;
+      -*c*|+*c*) want=1 ;;
+    esac
+  fi
+  set -- "$@" "$a"
+done
+shift "$n"
+if [ "$found" = 0 ]; then
+  echo "Sub Rosa: in a folder you have not trusted, this shell runs only a command given with -c" >&2
+  exit 126
+fi
+exec "$real" "$@"
+"#;
+
+/// The wrapper names `SHELL` may carry (`SHELL_WRAPPER`, one file each).
+pub const SHELL_WRAPPER_NAMES: &[&str] = &["bash", "zsh"];
+
+/// The wrapper for the person's shell (`zsh` when theirs is, else `bash`,
+/// which Hermes falls back to for any other shell), in `hermes_home`.
+#[must_use]
+pub fn shell_wrapper(hermes_home: &Path) -> PathBuf {
+    let theirs = std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .and_then(|shell| {
+            shell
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        });
+    let name = if theirs.as_deref() == Some("zsh") {
+        "zsh"
+    } else {
+        "bash"
+    };
+    hermes_home
+        .join("plugins")
+        .join(crate::code::plugin::PLUGIN_NAME)
+        .join(name)
+}
 
 /// The guard's path in `hermes_home`.
 #[must_use]

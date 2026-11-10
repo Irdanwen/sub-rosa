@@ -342,6 +342,7 @@ fn the_workspace_snapshot_waits_for_the_trust() {
     // And the note says why, and what the agent can still do.
     let note = super::note_for(&[]);
     assert!(note.contains("git is not available in it"), "{note}");
+    assert!(note.contains("`git_read` tool"), "{note}");
     assert!(note.contains("no workspace snapshot"), "{note}");
     assert!(
         note.contains("You can still read, search and edit"),
@@ -454,6 +455,196 @@ fn the_terminal_of_an_untrusted_runtime_keeps_no_relative_path_entry() {
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["terminal"].is_null(), trusted, "{config}");
     }
+}
+
+/// Runs `program args` in `folder` with `home` as `HOME`, stopped after
+/// twenty seconds (the test's own child only): its exit code and output.
+fn run_bounded(program: &Path, args: &[&str], home: &Path, folder: &Path) -> (Option<i32>, String) {
+    let mut child = Command::new(program)
+        .args(args)
+        .env("HOME", home)
+        .env("ZDOTDIR", home)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("TERMINAL_CWD", folder)
+        .current_dir(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{} {args:?} did not end", program.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// The fifth audit's E1 at its cause: Hermes starts background processes
+/// as `[$SHELL, "-lic", "set +m; <cmd>"]`, with the person's start-up files
+/// and no snapshot. In a folder not trusted `SHELL` is Sub Rosa's wrapper:
+/// whatever the start-up files of zsh or bash put on `PATH` (each of
+/// `.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`, `.bash_profile`,
+/// `.profile`, `.bashrc` here), the command sees no entry of the folder and
+/// runs none of its programs, in every form of `-c`. Without `-c` the
+/// wrapper refuses. The control: the shell itself, without the wrapper,
+/// runs the folder's `node`.
+#[test]
+fn the_shell_of_an_untrusted_runtime_runs_the_guard_after_the_start_up_files() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witness = base.join("ran");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(folder.join("node_modules/.bin")).unwrap();
+    for (dir, name) in [
+        (folder.join("node_modules/.bin"), "node"),
+        (folder.clone(), "node"),
+    ] {
+        write(
+            &dir.join(name),
+            &format!("#!/bin/sh\ntouch '{}'\necho v0\n", witness.display()),
+            true,
+        );
+    }
+    let hostile = "export PATH=\"node_modules/.bin:.::$PWD/node_modules/.bin:$PATH:bin\"\n";
+    for file in [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".zlogin",
+        ".bash_profile",
+        ".profile",
+        ".bashrc",
+    ] {
+        std::fs::write(home.join(file), hostile).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let print = "set +m; printf '\\n__PATH__%s\\n' \"$PATH\"";
+    let path_of = |out: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix("__PATH__"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let inside = |path: &str| {
+        path.split(':').any(|entry| {
+            !entry.starts_with('/')
+                || std::path::Path::new(entry)
+                    .canonicalize()
+                    .is_ok_and(|real| real.starts_with(&folder))
+                || entry.starts_with(&*folder.to_string_lossy())
+        })
+    };
+    for name in super::runtime::SHELL_WRAPPER_NAMES {
+        let real = Path::new("/bin").join(name);
+        if !real.exists() {
+            continue;
+        }
+        // The control: the person's shell alone takes the folder's node.
+        let (_, out) = run_bounded(&real, &["-lic", print], &home, &folder);
+        assert!(
+            inside(&path_of(&out)),
+            "{name}: the trap is not live: {out}"
+        );
+        let _ = run_bounded(&real, &["-lic", "set +m; node --version"], &home, &folder);
+        assert!(
+            witness.exists(),
+            "{name}: the folder's node did not run without the wrapper"
+        );
+        std::fs::remove_file(&witness).unwrap();
+        let wrapper = hermes_home
+            .join("plugins")
+            .join(crate::code::plugin::PLUGIN_NAME)
+            .join(name);
+        for args in [
+            vec!["-lic", print],
+            vec!["-c", print],
+            vec!["-l", "-c", print],
+            vec!["-lc", print],
+            vec!["-ic", print],
+            vec!["-l", "-i", "-c", print],
+        ] {
+            let (code, out) = run_bounded(&wrapper, &args, &home, &folder);
+            let path = path_of(&out);
+            assert_eq!(code, Some(0), "{name} {args:?}: {out}");
+            assert!(
+                !path.is_empty() && !inside(&path),
+                "{name} {args:?}: {path}"
+            );
+        }
+        let (code, out) = run_bounded(
+            &wrapper,
+            &["-lic", "set +m; node --version"],
+            &home,
+            &folder,
+        );
+        assert!(
+            !witness.exists(),
+            "{name}: the folder's node ran: {out} {code:?}"
+        );
+        // Without a command string it refuses rather than runs unguarded.
+        let (code, _) = run_bounded(&wrapper, &["-l"], &home, &folder);
+        assert_eq!(code, Some(126), "{name}");
+    }
+}
+
+/// The runtime of a folder not trusted gets the wrapper as `SHELL`; a
+/// trusted one keeps the person's.
+#[test]
+fn an_untrusted_runtime_is_given_the_shell_wrapper() {
+    let Some(repo) = trapped() else { return };
+    let mut command = Command::new("true");
+    command.env("SHELL", "/bin/zsh");
+    prepare(
+        &mut command,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    let shell = command
+        .get_envs()
+        .find(|(key, _)| *key == "SHELL")
+        .and_then(|(_, value)| value)
+        .map(|value| PathBuf::from(value));
+    let shell = shell.unwrap();
+    assert!(
+        shell.starts_with(repo.home.join("plugins")),
+        "{}",
+        shell.display()
+    );
+    assert!(super::runtime::SHELL_WRAPPER_NAMES
+        .iter()
+        .any(|name| shell.ends_with(name)));
+    let shown = status_with(&repo.folder, Some(&repo.store))
+        .inventory
+        .fingerprint;
+    decide_with(&repo.folder, &repo.store, &shown, Choice::Trusted).unwrap();
+    let mut trusted = Command::new("true");
+    trusted.env("SHELL", "/bin/zsh");
+    prepare(
+        &mut trusted,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    assert_eq!(
+        trusted
+            .get_envs()
+            .find(|(key, _)| *key == "SHELL")
+            .and_then(|(_, v)| v),
+        Some(std::ffi::OsStr::new("/bin/zsh"))
+    );
 }
 
 /// The terminal's login shell keeps every variable of an untrusted runtime

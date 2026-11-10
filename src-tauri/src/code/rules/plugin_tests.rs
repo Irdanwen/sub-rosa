@@ -461,3 +461,57 @@ fn a_live_terminal_keeps_its_baseline() {
     let answers = toy.decide(&prelude, &[], None);
     assert!(answers.is_empty());
 }
+
+/// The fifth audit's E1: a `terminal(background=true)` command runs with the
+/// `PATH` of `$SHELL -lic`, not the terminal's snapshot, so the rules are
+/// told that one. A shell whose start-up files put the folder's
+/// `node_modules/.bin` there makes the command ask; the same command in the
+/// foreground is allowed; a shell whose `PATH` cannot be read is unknown,
+/// and asks.
+#[test]
+fn a_background_command_is_judged_on_the_path_its_shell_gives() {
+    let Some(toy) = Toy::new("rules-plugin-background") else {
+        return;
+    };
+    let shell = toy.home.join("fake-shell");
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\nprintf '\\n__SUBROSA_BACKGROUND_PATH__node_modules/.bin:/usr/bin:/bin\\n'\n",
+    )
+    .unwrap();
+    let broken = toy.home.join("broken-shell");
+    std::fs::write(&broken, "#!/bin/sh\nexit 3\n").unwrap();
+    for script in [&shell, &broken] {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let background = |command: &str| {
+        (
+            "terminal",
+            serde_json::json!({ "command": command, "background": true }),
+        )
+    };
+    let hostile = toy.decide(
+        &format!(
+            "import os\nos.environ['SHELL'] = {:?}",
+            shell.to_string_lossy()
+        ),
+        &[background("node --version"), terminal("node --version")],
+        None,
+    );
+    assert_eq!(hostile[0]["action"], "approve", "{hostile:?}");
+    assert!(
+        hostile[0].to_string().contains("env_changed"),
+        "{hostile:?}"
+    );
+    assert_eq!(hostile[1], Value::Null, "{hostile:?}");
+    let unread = toy.decide(
+        &format!(
+            "import os\nos.environ['SHELL'] = {:?}",
+            broken.to_string_lossy()
+        ),
+        &[background("node --version")],
+        None,
+    );
+    assert_eq!(unread[0]["action"], "approve", "{unread:?}");
+}

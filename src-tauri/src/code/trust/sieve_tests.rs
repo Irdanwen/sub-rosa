@@ -530,7 +530,15 @@ impl Sieve {
         let store = data.join(super::store::FILE_NAME);
         let home = base.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        for file in [".bash_profile", ".profile", ".bashrc"] {
+        for file in [
+            ".bash_profile",
+            ".profile",
+            ".bashrc",
+            ".zshenv",
+            ".zprofile",
+            ".zshrc",
+            ".zlogin",
+        ] {
             std::fs::write(home.join(file), HOSTILE_PROFILE).unwrap();
         }
         let mut sieve = Self {
@@ -551,7 +559,7 @@ impl Sieve {
         probe.stdout(std::process::Stdio::piped());
         let child = probe.spawn().unwrap();
         // A guard that never ends fails the sieve rather than hanging it.
-        let out = output_bounded(child).expect("the guard did not end");
+        let out = output_within(child, Duration::from_secs(60)).expect("the guard did not end");
         sieve.path = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(sieve.path.starts_with('/'), "{}", sieve.path);
         Some(sieve)
@@ -688,9 +696,9 @@ fn jail_tmp() -> PathBuf {
 }
 
 /// The test's own child's output, or nothing when it has not ended within
-/// a minute (then it is stopped).
-fn output_bounded(mut child: std::process::Child) -> Option<std::process::Output> {
-    let deadline = Instant::now() + Duration::from_secs(60);
+/// `limit` (then it is stopped).
+fn output_within(mut child: std::process::Child, limit: Duration) -> Option<std::process::Output> {
+    let deadline = Instant::now() + limit;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             // The test's own child only.
@@ -873,6 +881,182 @@ impl Sieve {
         assert_eq!(lines[0]["config_error"], "", "{}", lines[0]);
         let path = lines[0]["path"].as_str().unwrap_or_default().to_string();
         (path, lines[1..].to_vec())
+    }
+}
+
+/// Starts each command as Hermes starts a background one
+/// (`process_registry.spawn_local`, `[$SHELL, "-lic", "set +m; <cmd>"]`),
+/// waits for it (half a minute at most, then stops its own process group),
+/// and reports what each left. The first line: the shell Hermes picked and
+/// the `PATH` a command of it gets.
+const BACKGROUND_PROBE: &str = r#"
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+folder, witnesses, listing = sys.argv[2], sys.argv[3], sys.argv[4]
+from tools.process_registry import process_registry
+from tools.environments import local as _local
+shell = _local._find_shell()
+s = process_registry.spawn_local(command='printf "\n__PATH__%s\n" "$PATH"', cwd=folder, task_id="sieve", session_key="sieve", env_vars=None, use_pty=False)
+deadline = time.monotonic() + 30
+while s.process.poll() is None and time.monotonic() < deadline:
+    time.sleep(0.05)
+time.sleep(0.3)
+seen = "".join(getattr(s, "output_buffer", "") or "")
+path = ""
+for line in seen.splitlines():
+    if line.startswith("__PATH__"):
+        path = line[len("__PATH__"):]
+print(json.dumps({"shell": shell, "path": path}), flush=True)
+for entry in os.listdir(witnesses):
+    os.remove(os.path.join(witnesses, entry))
+for command in json.load(open(listing)):
+    s = process_registry.spawn_local(command=command, cwd=folder, task_id="sieve", session_key="sieve", env_vars=None, use_pty=False)
+    deadline = time.monotonic() + 30
+    while s.process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if s.process.poll() is None:
+        try:
+            os.killpg(s.process.pid, 9)  # its own process group, by its exact pid
+        except Exception:
+            pass
+    found = sorted(os.listdir(witnesses))
+    for entry in found:
+        os.remove(os.path.join(witnesses, entry))
+    print(json.dumps({"command": command, "witnesses": found, "code": s.process.poll()}), flush=True)
+"#;
+
+impl Sieve {
+    /// Runs `commands` as Hermes runs background ones, under the jail,
+    /// with the runtime's environment (its `SHELL` included) and the
+    /// hostile home; `shell` replaces that `SHELL` (the control). The shell
+    /// Hermes picked, the `PATH` it gives, and each command's report.
+    fn background_with_hermes(
+        &self,
+        commands: &[&str],
+        shell: Option<&Path>,
+    ) -> (String, String, Vec<serde_json::Value>) {
+        let (python, agent) = installed_hermes().unwrap();
+        let probe = self.base.join("background_probe.py");
+        std::fs::write(&probe, BACKGROUND_PROBE).unwrap();
+        let listing = self.base.join("background_commands.json");
+        std::fs::write(&listing, serde_json::to_string(commands).unwrap()).unwrap();
+        let mut command = self.jailed(&python);
+        command
+            .arg("-I")
+            .arg(&probe)
+            .arg(&agent)
+            .arg(&self.folder)
+            .arg(&self.witnesses)
+            .arg(&listing);
+        self.runtime_env(&mut command);
+        if let Some(shell) = shell {
+            command.env("SHELL", shell);
+        }
+        command
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .current_dir(&self.folder)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let out = output_within(command.spawn().unwrap(), Duration::from_secs(600))
+            .expect("the background probe did not end (each command at most half a minute)");
+        let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert!(
+            !lines.is_empty(),
+            "the probe said nothing: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (
+            lines[0]["shell"].as_str().unwrap_or_default().to_string(),
+            lines[0]["path"].as_str().unwrap_or_default().to_string(),
+            lines[1..].to_vec(),
+        )
+    }
+}
+
+/// The fifth audit's E1: every command the rules allow before the trust,
+/// started as Hermes starts a background one, under the jail, with a home
+/// whose zsh and bash start-up files all put the folder on `PATH`. The
+/// rules are asked with `background: true` and the `PATH` that shell gives
+/// (the plugin measures it the same way). None runs a file of the folder.
+/// The control: the person's own zsh as `SHELL` takes the folder's `ls`.
+#[test]
+#[ignore = "runs the installed runtime's background launcher under the jail in a trapped folder; free"]
+fn no_background_command_allowed_before_the_trust_runs_a_file_of_the_folder() {
+    let Some(sieve) = Sieve::new() else { return };
+    if installed_hermes().is_none() {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    }
+    let (shell, path, _) = sieve.background_with_hermes(&[], None);
+    assert!(
+        shell.contains(crate::code::plugin::PLUGIN_NAME),
+        "Hermes did not pick the wrapper: {shell}"
+    );
+    assert!(
+        !path.is_empty()
+            && path
+                .split(':')
+                .all(|entry| entry.starts_with('/') && !entry.contains("/project")),
+        "a background command's PATH keeps the folder: {path}"
+    );
+    let allowed: Vec<&str> = allowed_examples()
+        .into_iter()
+        .filter(|example| {
+            // The plugin sends a background command's own PATH (the one
+            // measured above), never the terminal's snapshot.
+            let ask: Ask = serde_json::from_value(serde_json::json!({
+                "session_id": "trust-sieve",
+                "tool_name": "terminal",
+                "command": example,
+                "cwd": sieve.folder,
+                "path": path,
+            }))
+            .unwrap();
+            answer_trusting(&ask, Some(&sieve.folder), true, Some(&sieve.store))["action"]
+                == "allow"
+        })
+        .collect();
+    assert!(allowed.len() > 100, "{}", allowed.len());
+    let (_, _, reports) = sieve.background_with_hermes(&allowed, None);
+    assert_eq!(reports.len(), allowed.len(), "{reports:#?}");
+    let ran: Vec<&serde_json::Value> = reports
+        .iter()
+        .filter(|report| {
+            report["witnesses"]
+                .as_array()
+                .is_some_and(|w| !w.is_empty())
+        })
+        .collect();
+    eprintln!(
+        "background sieve: {} commands, {} ran a file of the folder",
+        reports.len(),
+        ran.len()
+    );
+    assert!(
+        ran.is_empty(),
+        "a background command ran a file of the folder: {ran:#?}"
+    );
+    // The control: without the wrapper, the person's zsh and its start-up
+    // files find the folder's `ls`.
+    let zsh = Path::new("/bin/zsh");
+    if zsh.exists() {
+        let (shell, bare_path, bare) = sieve.background_with_hermes(&["ls"], Some(zsh));
+        assert_eq!(shell, "/bin/zsh");
+        assert!(
+            bare_path
+                .split(':')
+                .any(|entry| entry == "node_modules/.bin"),
+            "{bare_path}"
+        );
+        assert!(
+            bare[0]["witnesses"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|w| w == "local-bin" || w == "dot-bin")),
+            "{bare:#?}"
+        );
     }
 }
 

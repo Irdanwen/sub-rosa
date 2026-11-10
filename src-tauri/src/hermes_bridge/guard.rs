@@ -68,10 +68,9 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
             ("__init__.py", PLUGIN_SOURCE),
         ],
     )?;
-    own_plugin_dir(
-        &plugins.join(crate::code::plugin::PLUGIN_NAME),
-        &crate::code::plugin::files(),
-    )
+    let code = plugins.join(crate::code::plugin::PLUGIN_NAME);
+    own_plugin_dir(&code, &crate::code::plugin::files())?;
+    crate::code::plugin::make_wrappers_executable(&code)
 }
 
 /// One of the app's plugin folders, made exactly `files`: a link or a file
@@ -242,9 +241,11 @@ mod tests {
             names(crate::code::plugin::PLUGIN_NAME),
             vec![
                 "__init__.py",
+                "bash",
                 "guards.py",
                 "plugin.yaml",
-                "untrusted_path.sh"
+                "untrusted_path.sh",
+                "zsh"
             ]
         );
         let source = std::fs::read_to_string(

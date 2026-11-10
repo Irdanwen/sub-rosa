@@ -38,18 +38,44 @@ jobs:
             libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev \
             maven gradle
 
-      - name: Version managers (asdf, mise, pyenv, Bazelisk)
+      - name: Version managers (asdf, mise, pyenv, Bazelisk), pinned
+        # Each one by an exact commit or a release asset whose SHA-256 is
+        # checked (the digests GitHub publishes for these assets), never a
+        # script piped into a shell.
+        env:
+          ASDF_COMMIT: f00f759f3d8d405468d0071310a91b8f5a9c3798 # v0.14.1
+          ASDF_NODEJS_COMMIT: 779c8dc84b3bdab38c2c80622d315c2c3267f74b
+          PYENV_COMMIT: 15b9340e1e69f605a078b8179dc18aefdb91aca8 # v2.8.11
+          MISE_VERSION: v2026.10.13
+          MISE_SHA256: b775d3feee8f0cdb1934c60a1ec26526d6eb7cdeb258b48c64cfadcec07a8fec
+          BAZELISK_VERSION: v1.29.0
+          BAZELISK_SHA256: 5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992
         run: |
           set -eu
-          git clone --depth 1 --branch v0.14.1 https://github.com/asdf-vm/asdf.git "$HOME/.asdf"
+          pinned_clone() {
+            git init -q "$2"
+            git -C "$2" remote add origin "$1"
+            git -C "$2" fetch -q --depth 1 origin "$3"
+            git -C "$2" checkout -q FETCH_HEAD
+            test "$(git -C "$2" rev-parse HEAD)" = "$3"
+          }
+          pinned_clone https://github.com/asdf-vm/asdf.git "$HOME/.asdf" "$ASDF_COMMIT"
+          pinned_clone https://github.com/pyenv/pyenv.git "$HOME/.pyenv" "$PYENV_COMMIT"
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo /tmp/mise.tar.gz \
+            "https://github.com/jdx/mise/releases/download/$MISE_VERSION/mise-$MISE_VERSION-linux-x64.tar.gz"
+          echo "$MISE_SHA256  /tmp/mise.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/mise.tar.gz -C /tmp
+          install -m 0755 /tmp/mise/bin/mise "$HOME/.local/bin/mise"
+          curl -fsSLo "$HOME/.local/bin/bazelisk" \
+            "https://github.com/bazelbuild/bazelisk/releases/download/$BAZELISK_VERSION/bazelisk-linux-amd64"
+          echo "$BAZELISK_SHA256  $HOME/.local/bin/bazelisk" | sha256sum -c -
+          chmod 0755 "$HOME/.local/bin/bazelisk"
           . "$HOME/.asdf/asdf.sh"
-          asdf plugin add nodejs
+          pinned_clone https://github.com/asdf-vm/asdf-nodejs.git "$HOME/.asdf/plugins/nodejs" "$ASDF_NODEJS_COMMIT"
           asdf install nodejs 22.11.0
           asdf global nodejs 22.11.0
-          curl -fsSL https://mise.run | MISE_INSTALL_PATH="$HOME/.local/bin/mise" sh
           "$HOME/.local/bin/mise" use -g go@1.22
-          git clone --depth 1 https://github.com/pyenv/pyenv.git "$HOME/.pyenv"
-          npm install -g @bazel/bazelisk
           {
             echo "$HOME/.asdf/shims"
             echo "$HOME/.asdf/bin"
@@ -69,6 +95,6 @@ jobs:
           SUBROSA_SIEVE_UNJAILED: "1"
         run: |
           set -o pipefail
-          which -a node go python3 mvn gradle bazel || true
+          which -a node go python3 mvn gradle bazelisk || true
           cargo test --manifest-path src-tauri/Cargo.toml --features code-cli --lib \
             code::trust::sieve_tests -- --include-ignored --test-threads=2 --nocapture

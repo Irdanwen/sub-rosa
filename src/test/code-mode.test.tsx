@@ -73,7 +73,7 @@ beforeEach(() => {
             model: "kimi-k2-7-code",
             family: "kimi",
             editFormat: "replace",
-            version: "code-prompt-v7",
+            version: "code-prompt-v8",
           };
         case "code_review_status":
           return status;

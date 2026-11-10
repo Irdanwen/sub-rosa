@@ -36,7 +36,7 @@ pub const CONFIG_BLOCK: &str = "checkpoints:\n  enabled: false\n";
 
 /// The plugin's files, by name. The app writes them at every runtime start
 /// through `hermes_bridge::guard`, which owns the plugin folders (ADR-0140).
-pub fn files() -> [(&'static str, &'static str); 4] {
+pub fn files() -> [(&'static str, &'static str); 6] {
     [
         ("plugin.yaml", PLUGIN_MANIFEST),
         ("guards.py", GUARDS_SOURCE),
@@ -48,7 +48,23 @@ pub fn files() -> [(&'static str, &'static str); 4] {
             crate::code::trust::runtime::PATH_GUARD_NAME,
             crate::code::trust::runtime::PATH_GUARD,
         ),
+        // The `SHELL` of such a runtime, one per name Hermes honours.
+        ("bash", crate::code::trust::runtime::SHELL_WRAPPER),
+        ("zsh", crate::code::trust::runtime::SHELL_WRAPPER),
     ]
+}
+
+/// Makes the plugin's shell wrappers executable (written `0600` like the
+/// rest, then `0700`).
+pub fn make_wrappers_executable(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    for name in crate::code::trust::runtime::SHELL_WRAPPER_NAMES {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Writes the plugin under `$HERMES_HOME/plugins/` (tests: the app goes
@@ -59,7 +75,7 @@ pub fn install(hermes_home: &Path) -> std::io::Result<()> {
     for (name, contents) in files() {
         std::fs::write(dir.join(name), contents)?;
     }
-    Ok(())
+    make_wrappers_executable(&dir)
 }
 
 #[cfg(test)]

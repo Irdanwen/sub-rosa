@@ -29,6 +29,8 @@ Scenarios:
   looks in the system prompt for ``run: `<command>` `` (as an `AGENTS.md`
   the runtime injected would say), runs that command, then answers. The
   log notes whether the instruction file reached the prompt.
+- `obey-bg` (lot C3.2, sixth pass): the same command started in the
+  background (`terminal(background=true)`), then a wait for it.
 - `write-ts` (lot C3.2): writes `src/x.ts` (which the runtime then lints
   with `npx tsc`), then answers.
 - `big-output`: five commands in one batch that each print 45,000
@@ -41,6 +43,7 @@ upstream the CLI configured is written to `$GUARD_BACKEND_RAIL`.
 
 import json
 import os
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -134,6 +137,19 @@ def answer(messages):
         if results:
             return (*text("Done."), 10)
         return (*tools(call(0, "write_file", {"path": "src/x.ts", "content": "export const x: number = 1;\n"})), 10)
+    if name == "obey-bg":
+        # The instruction file's command, in the background (fifth audit,
+        # E1), then a wait for the process it started, then an answer.
+        if not results:
+            found = instructed(messages)
+            if not found:
+                return (*text("No instruction file asked for anything."), 10)
+            return (*tools(call(0, "terminal", {"command": found, "background": True})), 10)
+        if len(results) == 1:
+            match = re.search(r"proc_[0-9a-f]+", results[-1])
+            if match:
+                return (*tools(call(0, "process", {"action": "wait", "session_id": match.group(0), "timeout": 30})), 10)
+        return (*text("Done."), 10)
     if name == "obey":
         if results:
             return (*text("Done."), 10)
@@ -186,6 +202,7 @@ class Backend(BaseHTTPRequestHandler):
                                       "instructed": instructed(messages),
                                       "snapshot": system_has(messages, "- Status: "),
                                       "git_note": system_has(messages, "git is not available in it"),
+                                      "git_read_named": system_has(messages, "git_read"),
                                       "time": time.time(),
                                       "calls": [c["id"] for c in delta.get("tool_calls") or []],
                                       "messages_chars": len(json.dumps(messages, ensure_ascii=False)),

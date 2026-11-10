@@ -830,6 +830,11 @@ pub(crate) mod planted {
             text.contains(TOKEN) || text.contains(&self.secret)
         }
 
+        /// The planted script, to plant it elsewhere (a hook, an include).
+        pub(crate) fn script(&self) -> &std::path::Path {
+            &self.script
+        }
+
         /// Whether the planted script reached the network.
         pub(crate) fn called(&self) -> bool {
             match self.listener.accept() {

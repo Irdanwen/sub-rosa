@@ -1971,6 +1971,60 @@ def terminal_env(task_id: str) -> tuple:
     return (found if isinstance(found, str) else None), changed, False
 
 
+BACKGROUND_PATH_MARK = "__SUBROSA_BACKGROUND_PATH__"
+BACKGROUND_PATH_TIMEOUT_S = 15
+BACKGROUND_PATH_TTL_S = 30
+_background_paths: dict = {}
+
+
+def background_path(cwd: str) -> tuple:
+    """`(PATH, unknown)` a `terminal(background=true)` command will run
+    with. It is not the terminal's snapshot: Hermes starts it as
+    `[$SHELL, "-lic", "set +m; <cmd>"]` from its own environment
+    (`tools/process_registry.py`), so the person's start-up files, then, in
+    a folder not trusted, Sub Rosa's guard (`SHELL` is its wrapper), decide
+    it. Measured by asking that very shell, in that folder, with that
+    environment; unknown when it cannot be (fifth audit, E1)."""
+    try:
+        from tools.environments.local import _find_shell, _sanitize_subprocess_env
+
+        shell = _find_shell()
+        env = _sanitize_subprocess_env(os.environ, None)
+    except Exception:
+        shell = os.environ.get("SHELL") or "/bin/bash"
+        env = dict(os.environ)
+    key = (shell, cwd, env.get("PATH"))
+    now = time.monotonic()
+    kept = _background_paths.get(key)
+    if kept is not None and now - kept[0] < BACKGROUND_PATH_TTL_S:
+        return kept[1], False
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            [shell, "-lic", f"set +m; printf '\\n{BACKGROUND_PATH_MARK}%s\\n' \"$PATH\""],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=BACKGROUND_PATH_TIMEOUT_S,
+            start_new_session=True,
+        )
+    except Exception:
+        return None, True
+    found = None
+    for line in done.stdout.decode("utf-8", "replace").splitlines():
+        if line.startswith(BACKGROUND_PATH_MARK):
+            found = line[len(BACKGROUND_PATH_MARK):]
+    if done.returncode != 0 or found is None:
+        return None, True
+    if len(_background_paths) > 64:
+        _background_paths.clear()
+    _background_paths[key] = (now, found)
+    return found, False
+
+
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
     """What `/rules/decide` is asked about this call; None when no rule
     speaks about it (`process` only when it writes to a process)."""
@@ -1984,6 +2038,14 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
     # environment changed: from the terminal's snapshot, never from this
     # process, whose environment is not the terminal's.
     path, changed, unknown = terminal_env(task_id)
+    if name == "terminal" and args.get("background"):
+        # A background command does not source the terminal's snapshot: the
+        # rules judge on the PATH it will really have, nothing the terminal
+        # changed carries over, and a PATH that cannot be told is unknown.
+        workdir = args.get("workdir")
+        where = workdir if isinstance(workdir, str) and os.path.isdir(workdir) else cwd
+        path, unknown = background_path(where)
+        changed = []
     if path is not None:
         body["path"] = path
     body["env_changed"] = changed

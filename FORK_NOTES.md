@@ -4815,6 +4815,15 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   (jamais un chemin de la carte ; `code_project_trust_decide` vérifie le
   `sessionId` contre `code_review::session_folder`, chemins canonisés) ; workflow `trust-sieve.yml` (à la demande, sans artefact,
   jamais lancé).
+- **Passe 6 (cinquième audit 7,5/10, 2026-11-10, addendum du jour)** :
+  inventaire de tous les lanceurs de Hermes épinglé dans l'addendum ; le
+  runtime non approuvé reçoit un `SHELL` qui est une enveloppe de Sub Rosa
+  (`plugins/subrosa_code/zsh` et `bash`) : le vrai shell, ses fichiers de
+  démarrage, puis la garde, puis la commande `-c` ; le greffon fait juger
+  l'arrière-plan sur le `PATH` que ce shell donne (`background_path`) ;
+  crible de l'arrière-plan par le vrai `spawn_local` ; outil `git_read` du
+  MCP `subrosa_code` servi par `jailed_git` (`code/structure/git_view.rs`,
+  route `/structure/git`) ; note `code-prompt-v8` ; CI épinglée.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 

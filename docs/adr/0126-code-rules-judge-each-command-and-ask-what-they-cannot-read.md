@@ -1751,3 +1751,114 @@ jail (`SUBROSA_SIEVE_UNJAILED`) with asdf (nodejs), mise (go), pyenv,
 Maven, Gradle and Bazelisk installed, and a `.mise.toml` trap added. It has
 not run: nothing was pushed. Until it does, those tools stay unmeasured,
 and Windows has no jail and no sieve.
+
+## Addendum 2026-11-10: every launcher of the runtime, the shell wrapper, and a read-only git view
+
+A fifth independent audit (7.5/10) closed D2 to D4 and found the `PATH`
+guard on one launcher only (E1): `terminal(background=true)` goes through
+`tools/process_registry.py`, which starts `[$SHELL, "-lic", "set +m; <cmd>"]`
+with neither the snapshot nor `shell_init_files`. With zsh, `~/.zshrc` is
+read there, and a relative `PATH` it sets made `node --version`, allowed
+before the trust, run the folder's `node` (proved with Hermes' own
+`spawn_local`). The rules, meanwhile, judged on the snapshot's guarded
+`PATH`, not on the one the command would have. The passage of the previous
+addendum saying no command of the session sees a relative entry was wrong
+for the background.
+
+**Every launcher of the pinned runtime (3ef6bbd2), and what holds it before
+the trust.** Read in its source: every place it starts a process whose shell
+or environment can come from the person's profile, or that runs in the
+working folder.
+
+| Launcher | How it starts | What holds it before the trust |
+|---|---|---|
+| `terminal`, foreground (`tools/environments/local.py`, `init_session`, `_run_bash`) | once `bash -l -c` sourcing `~/.profile`, `~/.bash_profile`, `~/.bashrc` to take the snapshot, then `bash -c` sourcing it | the guard sourced last (`terminal.shell_init_files`); the rules judge on the snapshot's `PATH` |
+| `terminal(background=true)`, pipe (`tools/process_registry.py:763-772`) | `[$SHELL, "-lic", "set +m; <cmd>"]`, the runtime's environment | `SHELL` is Sub Rosa's wrapper (below); the rules judge on the `PATH` that very shell gives, measured by the plugin (`background_path`), unknown when it cannot be told |
+| `terminal(background=true)`, pseudo-terminal (`process_registry.py:724-729`) | the same argument list | the same wrapper and measure |
+| the linter after a write (`tools/file_operations.py`, `_check_lint`) | through the foreground terminal | the guard; `.ts` asks; `.js`, `.rs`, `.go` ask when the `PATH` sent finds a program of the folder (`SHELL_LINTERS`) |
+| `execute_code` (`tools/code_execution_tool.py:1398`) | `[python, script]`, no shell, the runtime's environment (no profile) | a `sandboxed` rule: it asks before the trust |
+| `process` (write, submit) | writes to a background process started as above | the rules judge the text |
+| `run_checks` (Sub Rosa's checks server) | an argument list, no shell, the runtime's environment | asked on its card each time, unless the person confirmed it |
+| MCP stdio servers (`tools/mcp_tool.py`) | the commands `config.yaml` names, written by the app (absolute interpreters) | nothing of the folder names them; project plugins are off (`HERMES_ENABLE_PROJECT_PLUGINS` removed) |
+| `delegate_task` | child agents in the same process, the same tools | the rows above (the CLI disables it) |
+| hooks and cron (the home's `hooks/`, the gateway's jobs) | from the runtime's home | the home is closed to the jail (ADR-0140); the CLI disables `cronjob` |
+| language servers, workspace snapshot, environment probe | the folder's toolchain, git | off before the trust (`lsp.enabled`, `coding_context`, `environment_probe`) |
+| transcription (`tools/transcription_tools.py:1256`, `shell=True`) | `/bin/sh -c` with a command Hermes builds, non-interactive, the runtime's environment | no profile is read; nothing of the folder names the program |
+| the gateway's restart watcher (`gateway/run.py:6769`), the TUI and CLI-only `shell=True` (quick commands, `!cmd`, editor, web terminals, MCP catalog), Docker, SSH, Modal, Singularity | not on the agent's path in Sub Rosa (local backend, no TUI) | out of scope |
+
+**At the boundary: the shell wrapper.** A runtime in a folder not trusted
+gets `SHELL` set to a wrapper of Sub Rosa (`code::trust::runtime::SHELL_WRAPPER`),
+written with the code plugin (`plugins/subrosa_code/zsh` and `bash`, `0700`,
+rewritten at every start, in the home the jail cannot write). Hermes honours
+`$SHELL` only for a name of the `sh` family, hence one file per name, the
+person's (`zsh` for zsh, `bash` for anything else, as Hermes falls back to
+bash). The wrapper runs the person's shell of that name with the same
+options; its start-up files run as usual (`.zshenv`, `.zprofile`, `.zshrc`,
+`.zlogin`; `.bash_profile`, `.profile`, `.bashrc`), then the guard, which
+the wrapper puts first in the command it is given with `-c` (in `-lic`,
+`-lc`, `-ic`, `-l -c`, `-c`), then the command. Without `-c` it refuses:
+no launcher of the pinned runtime calls it so. The foreground terminal does
+not use `SHELL` (it finds `bash` by `PATH`) and keeps its own guard; a
+trusted runtime keeps the person's `SHELL`.
+
+What a start-up file runs, it runs before the guard: a profile that executes
+a program of the current folder (`./x`, a `direnv` or `mise` hook that runs
+one, `asdf` shims resolving a `.tool-versions`) does so in whatever shell
+the person opens there; it is the person's setting, not a hole of Sub Rosa.
+Not measured here: `direnv` and `mise` are not installed on this Mac (the
+Linux lane installs mise); asdf's file name is pinned by the untrusted
+environment.
+
+**The sieve and the tests.** The hostile home of the sieve now has all
+seven start-up files. A new ignored test starts each of the 123 commands
+allowed before the trust as Hermes starts a background one
+(`process_registry.spawn_local`, the real one, under the jail): Hermes picks
+the wrapper, the `PATH` it gives keeps nothing of the folder, the rules
+asked with that `PATH` allow them, and none runs a file of the folder. The
+control (the person's zsh as `SHELL`) runs the folder's `ls`. Unit tests run
+the wrapper in every form of `-c` for zsh and bash against the seven
+hostile files (the control: the shell alone runs the folder's `node`), and
+the plugin's test shows a background command judged on its own `PATH`
+(asked when it holds the folder, asked when it cannot be read, while the
+same command in the foreground is allowed). End to end in the real
+runtime: a model that starts `node --version` in the background, for a
+person whose start-up files all put `node_modules/.bin` on `PATH`, runs
+nothing of the folder before the trust; trusted (the person's `SHELL`
+again), the rules, told that `PATH`, ask.
+
+**A read-only git view before the trust.** The fifth audit corrected the
+previous addendum: reading a configuration runs nothing; running a program
+it names is what is dangerous, and `hermes_bridge::jailed_git` already
+forbids it (the command's own settings outrank the repository's, a
+configuration that defines a filter, a diff command, a textconv or a merge
+driver refuses the folder, and git runs under a profile that lets it run
+only git and its helpers). The `subrosa_code` MCP server now offers
+`git_read`, served by the app through `jailed_git` on the folder of the
+server's token (`code::structure::git_view`, route `/structure/git`):
+`status`, `log`, `diff` (index, stat, names), `show` (a revision or
+`rev:path`), `branch`, `tag`, `ls-files`, `blame`, `grep` (a fixed string).
+The arguments are the view's: a command among nine, a revision and a path
+each checked and given on their side of `--`. Not a third implementation of
+git. A repository the layers refuse is said so, and the person can trust
+the folder from the card. The note to the agent names the tool
+(`code-prompt-v8`). Tested on the repositories a jail can plant
+(`jailed_git::planted`): settings that name programs (an fsmonitor, a
+pager, an ssh command, an external diff) run nothing and the views answer;
+a filter, a diff command and a textconv refuse the repository and run
+nothing; a hooks path full of hooks runs none; an include that defines a
+driver refuses; a submodule's own filter runs nothing.
+
+**The gain, measured on the corpus's 192 benign commands.** Before the
+trust 109 are allowed (29 of them git, which fails there) and 83 ask. The
+view serves 19 of them as its parameters express them (`git status`,
+`log`, `diff`, `show`, `branch`, `tag`, `ls-files`, `blame`, `grep`, with
+the options it has): all 19 are among the 29 that failed, none among the 83
+that ask (the git commands that ask are writes: `add`, `commit`,
+`checkout`, `stash`...). So the asks stay 83 (43.2 %), and 19 of the 29
+reads that failed now answer; after the trust nothing changes (5 asks,
+2.6 %).
+
+**The CI lane.** `trust-sieve.yml` no longer pipes a script into a shell:
+mise and Bazelisk are release assets whose SHA-256 is checked (the digests
+GitHub publishes for them), asdf, its Node.js plugin and pyenv are fetched
+at an exact commit and checked. It has still not run: nothing was pushed.
