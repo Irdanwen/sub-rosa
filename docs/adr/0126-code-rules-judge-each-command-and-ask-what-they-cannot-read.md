@@ -2076,5 +2076,16 @@ a `.env` committed then renamed `config.txt` shows under that name; and
 off macOS, where the jail does not engage, git runs without the Seatbelt
 profile, under the first two layers only.
 
-**Mutations.** On the final head, in a copy, bounded in time
-(`_pilot/trust/mutations9.log`): see the lot's report.
+**Mutations.** On the final head (`dc14584d7`), in a copy, each run
+bounded in time (`_pilot/trust/mutations9.log`): 141 mutants, the 103 of
+the previous passes still standing and 38 new ones. 137 were proven at the
+first run. Four were not. Two are end-to-end runs that cannot tell the
+mutant apart, and say so: in the real runtime the nested shells are asked
+by the runtime's own approvals, so shims that are not first change nothing
+there, and zsh hooks left in place are stopped by the read-only `PATH`
+(both guards are proven by their unit and sieve mutants). Two named holes
+in the tests, not in the guards: the guard's `\cd` (instead of `builtin
+cd`, which `ksh` and `dash` lack) had no test in those shells, and git
+stopped at the cap had none that a closed pipe would not stop anyway. Two
+tests now hold them (`the_guard_resolves_the_folder_in_every_shell`, a
+process that ignores `SIGPIPE` past the cap), and both mutants fail them.

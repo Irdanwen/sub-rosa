@@ -1373,6 +1373,25 @@ mod tests {
         assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
     }
 
+    /// An output at its cap stops the process by its group, whether or not
+    /// it would die of the closed pipe: one that ignores `SIGPIPE` and keeps
+    /// going returns at once, cut, never at the deadline (sixth audit, J).
+    #[test]
+    fn a_process_past_the_cap_is_stopped_not_waited_for() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "trap '' PIPE; while :; do echo xxxxxxxxxxxxxxxx || :; done",
+        ]);
+        let started = std::time::Instant::now();
+        let (output, cut) =
+            output_capped(cmd, std::time::Duration::from_secs(20), Some(1000)).unwrap();
+        let took = started.elapsed();
+        assert!(cut);
+        assert_eq!(output.stdout.len(), 1000);
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+    }
+
     /// The check and git run off the async runtime: a task beside them
     /// keeps running while git hangs, on a runtime of one thread.
     #[tokio::test(flavor = "current_thread")]
