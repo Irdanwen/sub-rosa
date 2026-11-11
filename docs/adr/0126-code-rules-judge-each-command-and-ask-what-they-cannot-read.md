@@ -2372,3 +2372,37 @@ read says, in one sentence translated in the five languages, that a few
 default passwords (`password`, `changeme`, `admin`) are not protected,
 with a link to this ADR.
 
+
+**Mutations, on a copy of the head.** 71 mutants (`mutate12.py`), in
+eight batches bounded to 45 minutes, on a `git archive` copy of
+`daf8bf2f6`: 68 caught. The three that lived were tests the ninth pass
+had emptied, not rules left unguarded: A5 (a query value under a field
+not named) was caught first by the reading of `k=v` pairs, which an
+address alone does not reach; G1 (already readable) leaned on
+`kimi-k2-7-code`, which is no longer kept at all; V1 (a field added to
+the routing list) was tried with an object `response_format`, which is
+never left out. Each test gained the case that only its guard decides (an
+address alone with `?ref=`, a value of a secret's shape the project
+shows, a scalar `response_format`), and a mutant V1b was added (any
+scalar field of the root left out). Replayed on a copy of `9088cc8a6`:
+A5, G1, V1 and V1b caught, 4 of 4. The mutants of the review (V1 to V3,
+U1 to U6) run against code that has not changed since.
+
+**Verification, exit codes** (`verify11.sh`, head `9088cc8a6`): clippy
+0; the whole suite 0 (2,794 passed, 0 failed); the oracle 0; the real
+jail 0; three real Hermes turns 0 (75 s); the CLI end to end 0; the real
+worktree 0; third-party false positives 0 (1 file of 24,779); per project
+0; outside git 0 (0 of 3,561 files, 0 of 17 requests); the 403 corpus 0
+(0 of 19); glued roots 0; documented commands 0; the threshold 0 (99.9 %
+of 3,000 generated tokens at or above 3 bits, 144 public values kept,
+the same EVM addresses); public settings 0 (0 of 3,562, 0 of 14, in git
+and outside); the hostile databases 0 (peak resident memory 19 to 42
+MiB); latency 0 (14 ms for a 786 KB request); iOS 0 and its simulator 0;
+i18n 0; the ratchet 0; duplicates 0. `make verify` gave 2 on its first
+run (a line of the D8-4 test left unformatted, fixed), then 2 again: four
+`jail_reaper` tests refused by their own gate ("would have frozen group
+…") while another lot's mutation campaign ran on the machine; alone
+they pass (22 of 22, exit 0), and `make verify` then gave 0 (vitest 554
+files, 6,844 tests; the Rust lib 2,794 passed). The batches of the
+campaign ran longer than 45 minutes by the wall clock while the machine
+slept on battery: the bound counts the time awake.

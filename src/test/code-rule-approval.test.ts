@@ -208,7 +208,9 @@ describe("a code rule's approval", () => {
     );
     expect(maybe).toContain("image reading go there too, until you forget it");
     // What the reading leaves unprotected (D8-4).
-    expect(maybe).toContain("A few default passwords, such as password, changeme or admin, are not protected");
+    expect(maybe).toContain(
+      "A few default passwords, such as password, changeme or admin, are not protected",
+    );
     expect(maybe).toContain("docs/adr/0126-");
     // End-to-end encrypted, without the attestation: never said attested.
     const e2ee = { ...card, model: { id: "x", name: "X", tee: true, attested: false } };
