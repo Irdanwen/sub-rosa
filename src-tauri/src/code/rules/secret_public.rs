@@ -163,7 +163,11 @@ fn walked_lines(folder: &Path, values: &[&str], deadline: Instant) -> Result<Vec
         let Ok(relative) = found.path().strip_prefix(folder) else {
             continue;
         };
-        if super::secret_names::is_secret_path(relative) {
+        // A secret file judged by its whole path too: `config` alone is no
+        // secret, `.kube/config` is (the served file itself among them).
+        if super::secret_names::is_secret_path(relative)
+            || super::secret_names::is_secret_path(found.path())
+        {
             continue;
         }
         let Ok((read, _)) = crate::confined_read::read_prefix_beneath(folder, relative, FILE_BYTES)

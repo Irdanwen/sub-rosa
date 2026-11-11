@@ -219,3 +219,42 @@ fn whole_words_are_bounded_by_what_is_not_a_word() {
     assert!(whole_word("root", "root"));
     assert!(whole_word("(root)", "root"));
 }
+
+/// The served file itself never counts, though its name alone says no
+/// secret (`config` of `.kube/`): found by the per-format real turn.
+#[test]
+fn the_served_file_itself_never_counts() {
+    for repository in [false, true] {
+        let (_dir, served) = project(&[("README.md", "A project.\n")], repository);
+        let root = served.parent().unwrap().to_path_buf();
+        let kube = root.join(".kube/config");
+        std::fs::create_dir_all(kube.parent().unwrap()).unwrap();
+        std::fs::write(
+            &kube,
+            "users:\n- name: admin\n  user:\n    token: Kb-Served-Token-77\n",
+        )
+        .unwrap();
+        let docker = root.join(".docker/config.json");
+        std::fs::create_dir_all(docker.parent().unwrap()).unwrap();
+        std::fs::write(
+            &docker,
+            "{\"auths\":{\"x\":{\"auth\":\"QXV0aC1TZXJ2ZWQtODg=\"}}}",
+        )
+        .unwrap();
+        if repository {
+            git(&root, &["add", "-A", "-f"]);
+        }
+        let named: &[(&str, bool, &[&str])] = &[("Kb-Served-Token-77", true, &["token"])];
+        assert_eq!(
+            kept(&kube, named),
+            ["Kb-Served-Token-77"],
+            "repository: {repository}"
+        );
+        let named: &[(&str, bool, &[&str])] = &[("QXV0aC1TZXJ2ZWQtODg=", true, &["auth"])];
+        assert_eq!(
+            kept(&docker, named),
+            ["QXV0aC1TZXJ2ZWQtODg="],
+            "repository: {repository}"
+        );
+    }
+}

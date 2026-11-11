@@ -2218,6 +2218,15 @@ is not kept.
 - The third-party measure: 1 of 21,730, unchanged and, as the audit says,
   not representative.
 
+**A defect the real turns found.** Outside git, the walk started from the
+served file's folder and judged each file by its path within it: `config`
+alone is no secret, so the served `.kube/config` was read as a source of
+its own, and its token, beside its key, left out as already readable. The
+walk now judges a file by its whole path too (`.kube/config` is a secret
+file), so the served file is never read
+(`the_served_file_itself_never_counts`); in a repository the list of
+tracked secret files already left it out.
+
 **D7-5, `credentials.db` read as its cells.** The database is opened from
 memory, read-only, through the SQLite the app already links
 (`libsqlite3-sys`, bundled by sqlx; `rusqlite` is not a dependency of this
