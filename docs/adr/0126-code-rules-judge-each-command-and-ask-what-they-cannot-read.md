@@ -2215,8 +2215,9 @@ is not kept.
   Served from a copy of the code without `.git`, this test's own sources
   (which hold that `.env`) left out of the copy: 0 of 3,561, 0 of 17. In
   both, a secret made at run time is refused.
-- The third-party measure: 1 of 21,730, unchanged and, as the audit says,
-  not representative.
+- The third-party measure: 1 of 24,779 at the final head (the
+  repositories grew), unchanged in kind and, as the audit says, not
+  representative.
 
 **A defect the real turns found.** Outside git, the walk started from the
 served file's folder and judged each file by its path within it: `config`
@@ -2258,4 +2259,16 @@ secret files (0 %); 58 allowed, 1 refused, and 143 asked by the engine's
 other rules (programs it does not know: `vite`, `pnpm`, `cargo deny`,
 fragments of Makefile lines), which are not the secret condition P3
 measures.
+
+**Verified at the final head** (`_pilot/secrets/verify10.sh`, every step
+exit 0): clippy, the full test suite, the oracle, the real jail, the real
+Hermes turns (13 formats), the CLI end to end, the real worktree, the
+third-party measure, the counts per project, the measure outside git, the
+benign corpus (0 of 19), the glued roots, the 202 documented commands, the
+latency (9.0 ms per request of 786 KB, optimized), iOS and its simulator,
+i18n, the ratchet, the duplicates and `make verify`. Mutations
+(`mutate11.py`, on copies): 60 of 62 caught at the pass's first head; the
+two others had a test renamed and an anchor that did not compile; aimed
+again, with the mutant of the served-file defect, the nine of
+`secret_public` are caught at the final head.
 
