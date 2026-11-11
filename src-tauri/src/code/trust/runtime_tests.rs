@@ -788,8 +788,8 @@ fn the_shims_guard_a_nested_shell_and_the_hooks_of_the_start_up_files() {
 /// The guard resolves the folder in every shell it is sourced by (`sh`,
 /// `dash`, `ksh`, `bash`, `zsh`): an entry that names the folder by the
 /// disk's own path (`/private/tmp/...`) while the runtime gives it by
-/// another (`/tmp/...`) is still the folder's. `builtin cd`, which `ksh`
-/// and `dash` do not have, would leave it in.
+/// another (`/tmp/...`), or by a link to it, is still the folder's.
+/// `builtin cd`, which `ksh` and `dash` do not have, would leave it in.
 #[test]
 fn the_guard_resolves_the_folder_in_every_shell() {
     let base = tempfile::tempdir().unwrap();
@@ -802,7 +802,14 @@ fn the_guard_resolves_the_folder_in_every_shell() {
     }
     let guard = base.path().join("guard.sh");
     std::fs::write(&guard, super::runtime::PATH_GUARD).unwrap();
-    let entry = real.join("node_modules/.bin");
+    // And by a link to it, which only resolving the entry tells.
+    let alias = base.path().join("alias");
+    std::os::unix::fs::symlink(&given, &alias).unwrap();
+    let entry = format!(
+        "{}:{}",
+        real.join("node_modules/.bin").display(),
+        alias.join("node_modules/.bin").display()
+    );
     for shell in ["/bin/sh", "/bin/dash", "/bin/ksh", "/bin/bash", "/bin/zsh"] {
         if !Path::new(shell).exists() {
             continue;
@@ -812,7 +819,7 @@ fn the_guard_resolves_the_folder_in_every_shell() {
                 "-c",
                 &format!(". '{}'; printf %s \"$PATH\"", guard.display()),
             ])
-            .env("PATH", format!("{}:/usr/bin:/bin", entry.display()))
+            .env("PATH", format!("{entry}:/usr/bin:/bin"))
             .env("TERMINAL_CWD", &given)
             .env_remove("SUBROSA_UNTRUSTED_SHIMS")
             .current_dir(&given)
