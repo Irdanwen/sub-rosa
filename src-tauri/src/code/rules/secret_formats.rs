@@ -693,8 +693,8 @@ fn trivial_form(value: &str) -> bool {
 /// a secret only: the trivial forms; a cloud region
 /// (`^[a-z]{2}(-gov)?-[a-z]+-\d$`); a section line (`[name]`); a public
 /// OAuth client (`*.apps.googleusercontent.com`); words in lower case
-/// (letters, `-` and `_`, single spaces between words, 24 characters at
-/// most: `production`, `openid email`); a host name alone (letters, digits, `-` and `.`, a dot at
+/// (letters, `-` and `_`, 24 characters at most: `production`); a host
+/// name alone (letters, digits, `-` and `.`, a dot at
 /// least, no `@` or `:`).
 fn public_form(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
@@ -706,16 +706,16 @@ fn public_form(value: &str) -> bool {
         || host_name(value)
 }
 
-/// One or more words of lower case letters (and `-` or `_`), separated by
-/// a single space (`openid email`), 24 characters at most.
+/// One or more words of lower case letters joined by `-` or `_`, 24
+/// characters at most. (Words separated by a blank, `openid email`, need
+/// no form: under a field not named, a value with a blank is never a
+/// secret's shape, D6-1b.)
 fn lower_words(value: &str) -> bool {
     value.chars().count() <= 24
-        && value.split(' ').all(|word| {
-            word.chars().any(|c| c.is_ascii_lowercase())
-                && word
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
-        })
+        && value.chars().any(|c| c.is_ascii_lowercase())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
 }
 
 /// A host name alone: letters, digits, `-` and `.`, a dot at least, a last
