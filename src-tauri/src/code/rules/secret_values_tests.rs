@@ -741,15 +741,22 @@ fn a_served_value_the_project_already_shows_is_not_kept() {
     git(&["init", "-q"]);
     std::fs::write(
         root.join("README.md"),
-        "The default model is kimi-k2-7-code.\n",
+        "The default model is kimi-k2-7-code.\nThe deploy reference is Kq7xP2mZ9vL4nR8tW3yBfH6d.\n",
     )
     .unwrap();
     git(&["add", "-A"]);
     remember(
         &root.join(".env"),
-        "DEFAULT_MODEL=kimi-k2-7-code\nAPI_KEY=Zq81-unseen-token-55\n",
+        "DEFAULT_MODEL=kimi-k2-7-code\nDEPLOY_REF=Kq7xP2mZ9vL4nR8tW3yBfH6d\nAPI_KEY=Zq81-unseen-token-55\n",
     );
     assert_eq!(carried_in(&body("use kimi-k2-7-code")), Ok(false));
+    // A value of a secret's shape, kept by the extraction under a field not
+    // named, is left out only because the project shows it (since the ninth
+    // pass `kimi-k2-7-code` is not kept at all, so it proves nothing here).
+    assert_eq!(
+        carried_in(&body("the reference is Kq7xP2mZ9vL4nR8tW3yBfH6d")),
+        Ok(false)
+    );
     assert_eq!(
         carried_in(&body("the key is Zq81-unseen-token-55")),
         Ok(true)
@@ -814,6 +821,7 @@ fn only_scalar_routing_fields_are_left_out() {
         serde_json::json!({ "model": "m", "response_format": { "type": "json_schema", "json_schema": { "description": secret } } }),
         serde_json::json!({ "contents": [{ "role": "user", "parts": [{ "text": secret }] }] }),
         serde_json::json!({ "systemInstruction": { "parts": [{ "text": secret }] } }),
+        serde_json::json!({ "model": "m", "response_format": secret }),
         serde_json::json!({ "model": "m", "a_field_unknown_today": secret }),
         serde_json::json!({ "model": "m", "provider": { "order": [secret] } }),
         serde_json::json!({ "model": "m", "stop": [secret] }),

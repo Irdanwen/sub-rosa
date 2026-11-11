@@ -365,6 +365,16 @@ fn an_address_is_kept_whole_and_in_pieces() {
             "AUTH_HEADER=Bearer https://h.example.test/t;sid=Zq81xK7pQ2mZ9vL4nR8tW3yB\n",
             &["Zq81xK7pQ2mZ9vL4nR8tW3yB"],
         ),
+        // Under a field not named, an address alone with one `k=v` and no
+        // `;` or `&`: only the query's reading keeps the value, and with
+        // it the address whole (the pairs' reading does not apply).
+        (
+            "HOOK=https://h.example.test/x?ref=Zq81xK7pQ2mZ9vL4nR8tW3yB\n",
+            &[
+                "Zq81xK7pQ2mZ9vL4nR8tW3yB",
+                "https://h.example.test/x?ref=Zq81xK7pQ2mZ9vL4nR8tW3yB",
+            ],
+        ),
     ];
     for (text, values) in cases {
         let found = kept(".env", text);
