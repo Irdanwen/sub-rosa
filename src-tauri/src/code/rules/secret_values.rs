@@ -98,11 +98,20 @@ fn key(create: bool) -> Result<[u8; 32], ()> {
     Ok(key)
 }
 
-/// Tests read their own key (`use_test_key`) and touch no file here.
+/// Tests read their own key (`use_test_key`) and touch no file here, but
+/// the test of the key's file (`TEST_FILE_KEY`, under the folder's lock).
 #[cfg(test)]
-fn key_from_file(_path: &Path, _create: bool) -> Result<[u8; 32], ()> {
-    Err(())
+fn key_from_file(path: &Path, create: bool) -> Result<[u8; 32], ()> {
+    if TEST_FILE_KEY.load(std::sync::atomic::Ordering::SeqCst) {
+        read_or_make_key(path, create)
+    } else {
+        Err(())
+    }
 }
+
+#[cfg(test)]
+pub(crate) static TEST_FILE_KEY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(not(test))]
 fn key_from_file(path: &Path, create: bool) -> Result<[u8; 32], ()> {
@@ -277,14 +286,20 @@ fn read_store(path: &Path) -> Result<Store, ()> {
 /// file `path`. A store that cannot be read is never written over; a key
 /// that cannot be read or made keeps nothing, said in the log.
 pub fn remember(path: &Path, text: &str) {
-    let values = values_of(path, text);
+    // What the project already makes readable protects nothing (D6-1a).
+    let values = super::secret_public::not_readable(path, values_of(path, text));
     if values.is_empty() {
         return;
     }
     let Some(store) = store_path() else { return };
-    let Ok(key) = key(true) else {
+    // Never a new key under prints made with another (D6-4): those prints
+    // would match nothing again, silently. The key missing while prints
+    // exist, every request but a TEE model's stays refused, and "Forget
+    // them" is the remedy (it removes the prints and the key together).
+    let has_prints = read_store(&store).map_or(true, |kept| !kept.prints.is_empty());
+    let Ok(key) = key(!has_prints) else {
         tracing::warn!(
-            "code rules: the key of the secret values cannot be read or made; the values of a secret file were not kept"
+            "code rules: the key of the secret values cannot be read, or is missing while values are kept; nothing more is kept until they are forgotten"
         );
         return;
     };
@@ -546,11 +561,18 @@ pub fn forget_all() {
     let _held = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Err(error) = std::fs::remove_file(&path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(%error, "code rules: the secret values were not forgotten");
+    // The prints, then their key (D6-4): the next served read makes both
+    // anew, never a key under prints it did not make.
+    let key_file = super::secret_sessions::file_in_folder(KEY_FILE_NAME);
+    for file in std::iter::once(path).chain(key_file) {
+        if let Err(error) = std::fs::remove_file(&file) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(%error, "code rules: the secret values were not forgotten");
+            }
         }
     }
+    *KEY.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Whether any value is kept (the prints file holds one).

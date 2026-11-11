@@ -2029,3 +2029,92 @@ by a test of the written `config.yaml`. The release key, the marks' folder
 at the app's first request, the card and "Forget them" are checked by the
 fifteen-minute run in `docs/qa/c35-secret-files-app-run.md`, run at the gate
 P3 of the tier after the merge into `feat/code-plan`.
+
+## Addendum 2026-11-11: secret files, seventh pass (what a project already shows)
+
+The sixth audit (7/10) found a cost the gate P3 did not measure. Under a
+field not named as a secret, every value of eight characters or more was
+kept unless of a public form, so this project's realistic `.env` kept
+`Sub Rosa`, `Carpe Diem` and `kimi-k2-7-code`. After one served read,
+nearly every request outside a TEE was refused: the runtime's own identity
+says `Sub Rosa`. The measure of the sixth pass could not see it: it looked
+for fake values in other projects, while a project cites its own settings.
+
+**D6-1a, decision: what the project already shows is not kept.** A value
+found in a file git tracks that is not itself a secret file (the code, the
+docs, a `.env.example`) is readable by any model that reads the
+repository: keeping it protects nothing. So, when a file is served, the app
+searches the project for its values (`secret_public.rs`: `git grep -F`
+through the app's confined git, bounded at five seconds, the values on
+git's standard input, never in its arguments, which the process list
+shows) and leaves out what it finds, whatever the field. Tracked secret
+files (a committed `.env`) are left out of the search, never read. When git
+cannot say (no repository, a time out, a refusal), every value is kept. The
+log says how many values were left out, never which.
+
+**D6-1b: under a field not named, only a secret's shape.** Such a value is
+kept only when it has no blank and is sixteen characters or more, or eight
+or more mixing letters with digits or symbols (`-`, `_`, `.` and `/` join
+the words of a name and do not count), or twelve or more in both cases at
+3.5 bits per character; the public forms still leave it out. A phrase
+(`Sub Rosa`, `Carpe Diem`) is never kept there. Under a field named as a
+secret nothing changes.
+
+**Measured, each project against its own code** (a realistic `.env` made of
+its own documented settings: the audit's for this project, each
+repository's tracked template with fake secrets generated at run time),
+`each_project_s_own_settings_are_not_kept`:
+
+| Project | Values extracted | Kept after its own files | Source files that hold one |
+|---|---|---|---|
+| this worktree | 4 | 1 (the API key) | 0 of 3,561 |
+| CarpeDiem | 11 | 4 | 0 of 21,718 |
+| Carpe Reporter | 10 | 3 | 0 of 57 |
+| Carpe MCP | 2 | 1 | 0 of 56 |
+| budget-engine | 3 | 1 | 0 of 23 |
+
+Every project is at 0 %, under the target of 1 %. For this worktree, D6-1b
+leaves out `Sub Rosa` and `Carpe Diem` (phrases under fields not named),
+`carpe-diem` and the bundle id (public forms); D6-1a leaves out
+`kimi-k2-7-code`, the support address and the releases repository (found in
+the project's tracked files).
+
+The third-party measure of the sixth pass is kept as it was: THIRD_RESULT.
+
+**P3 counts the proxy's refusals** (`benign_requests_go_after_a_served_env`):
+once this project's realistic `.env` was served, the runtime's identity, a
+compression, a summary and a question about the project's code, none of
+which carries a served value, were refused to no model outside a TEE
+(0 of 4); the served API key, sent, is refused.
+
+**D6-2: "Forget them" says what it reopens.** A conversation that read a
+secret file holds its content, marked, and stays with a model in a TEE
+after "Forget them": that is right, it holds the secret. The Settings card
+now says forgetting reopens the agent's summaries, compressions and image
+reading, and the conversations that only repeat a value, and that a
+conversation that read the file keeps going only to a model in a TEE (start
+a new one to leave it). The approval card says the same of the conversation
+it approves. `what_the_cards_say_forgetting_reopens_is_what_it_does` reads
+both texts from their source and checks each claim against the proxy.
+
+**D6-3, values that were left out wrongly.** A host name now needs a last
+label of 2 to 24 letters and no label that reads as a token (20 characters
+or more, or 12 or more mixing letters and digits): a JWT or `sk.xxx.yyy` is
+no host name. A value made of `k=v` pairs joined by `;` or `&` is read as
+fields (`Server=db;User Id=sa;Password=...`, also inside an `appsettings`
+JSON). An address's scheme may hold `:` (`jdbc:postgresql://`), and its
+authority ends at a `;` (`jdbc:sqlserver://db:1433;password=...`). `pw`,
+`passcode`, `pin` and `psk` are secret words, whole. `.credentials` and
+`secrets` read as their content says (INI, dotenv or YAML), else as a format
+not known; `credentials.db` and any `*.db`, `*.sqlite` of the table give the
+tokens of high entropy among their printable strings, never read as INI.
+
+**D6-4: never a key under prints it did not make.** When the key is missing
+while prints exist, nothing more is kept and every request but a TEE
+model's stays refused, with the sentence that names the remedy. "Forget
+them" removes the prints and the key together; the next served read makes
+both anew (`a_key_is_never_made_under_prints_it_did_not_make`).
+
+**D6-5:** the latency bench runs in `verify9.sh` with its exit code:
+LATENCY_RESULT.
+

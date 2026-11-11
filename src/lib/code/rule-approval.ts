@@ -360,7 +360,7 @@ export function ruleApprovalDescription(description: unknown): string | null {
     if ((card.model as { tee?: unknown } | undefined)?.tee === true) {
       sentences.push(
         t(
-          "Afterwards, this conversation, and the agent's summaries, compressions and image reading, go only to a model that runs in a TEE until you forget it in Settings, Privacy. The model can still send what it reads to the internet from the sandbox.",
+          "Afterwards, this conversation goes only to a model that runs in a TEE for as long as it holds what it read, even after you forget it in Settings, Privacy. The agent's summaries, compressions and image reading go there too, until you forget it. The model can still send what it reads to the internet from the sandbox.",
         ),
       );
     }

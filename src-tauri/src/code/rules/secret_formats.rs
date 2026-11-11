@@ -143,20 +143,78 @@ pub fn extract_as(format: Format, text: &str, min: usize) -> Extraction {
             true
         }
         Format::Binary => true,
+        Format::Sniff => match sniffed(text) {
+            Some(format) => return extract_as(format, text, min),
+            None => false,
+        },
+        // A database: its printable strings, tokens of high entropy only.
+        Format::Strings => {
+            high_entropy_tokens(text, &mut out);
+            true
+        }
         Format::Unknown => false,
     };
     if !recognized {
         tracing::info!("code rules: a secret file's format was not recognized; its tokens of high entropy are kept");
-        for token in text.split(|c: char| c.is_whitespace() || "=:,;\"'()[]{}<>`".contains(c)) {
-            if high_entropy(token) {
-                out.secret(token);
-            }
-        }
+        high_entropy_tokens(text, &mut out);
     }
     Extraction {
         values: out.values,
         recognized,
     }
+}
+
+/// The tokens of high entropy of a text (a format not known, a database's
+/// printable strings), each kept as a secret.
+fn high_entropy_tokens(text: &str, out: &mut Kept) {
+    let separator = |c: char| {
+        c.is_whitespace() || c.is_control() || c == '\u{fffd}' || "=:,;\"'()[]{}<>`".contains(c)
+    };
+    for token in text.split(separator) {
+        if high_entropy(token) {
+            out.secret(token);
+        }
+    }
+}
+
+/// The format a file whose name says none reads as: INI when a line is a
+/// `[section]`, dotenv when lines are `KEY=value`, YAML when they are
+/// `key: value`; `None` otherwise.
+fn sniffed(text: &str) -> Option<Format> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ';']))
+        .collect();
+    let key = |part: &str| {
+        let part = part.trim().trim_start_matches("export ").trim();
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+    };
+    if lines
+        .iter()
+        .any(|line| line.starts_with('[') && line.ends_with(']'))
+    {
+        return Some(Format::Ini);
+    }
+    if !lines.is_empty()
+        && lines
+            .iter()
+            .all(|line| line.split_once('=').is_some_and(|(k, _)| key(k)))
+    {
+        return Some(Format::Dotenv);
+    }
+    if !lines.is_empty()
+        && lines.iter().all(|line| {
+            line.split_once(':')
+                .is_some_and(|(k, _)| key(k.trim_start_matches("- ")))
+        })
+    {
+        return Some(Format::Yaml);
+    }
+    None
 }
 
 /// The values kept so far.
@@ -207,6 +265,14 @@ impl Kept {
             self.address(value, named);
             return;
         }
+        // `k=v` pairs joined by `;` or `&` (an ADO.NET connection string,
+        // `Server=db;User Id=sa;Password=...`): each pair a field of its
+        // own, the whole kept as well by the rule of its field.
+        if let Some(pairs) = pairs(value) {
+            for (key, field) in pairs {
+                self.field(key, field);
+            }
+        }
         let min = self.min;
         if named {
             self.add(value, |v| named_value(v, min));
@@ -246,7 +312,9 @@ impl Kept {
         let Some((_, rest)) = value.split_once("://") else {
             return false;
         };
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        // The authority ends at the path, the query, the fragment, or the
+        // `;` parameters of a JDBC address (`db:1433;password=...`).
+        let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
         let (authority, tail) = rest.split_at(end);
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
             if let Some((_, password)) = userinfo.split_once(':') {
@@ -310,14 +378,40 @@ fn percent_decoded(text: &str) -> String {
     urlencoding::decode(text).map_or_else(|_| text.to_string(), |decoded| decoded.into_owned())
 }
 
+/// The `k=v` pairs of a value joined by `;` or `&`, when it holds two at
+/// least or one followed by a separator (`Password=x;`); `None` otherwise.
+fn pairs(value: &str) -> Option<Vec<(&str, &str)>> {
+    if !value.contains('=') || !value.contains([';', '&']) {
+        return None;
+    }
+    let pairs: Vec<(&str, &str)> = value
+        .split([';', '&'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.split_once('='))
+        .filter(|(key, _)| {
+            let key = key.trim();
+            !key.is_empty()
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " _-.".contains(c))
+        })
+        .map(|(key, field)| (key.trim(), field.trim()))
+        .collect();
+    (!pairs.is_empty()).then_some(pairs)
+}
+
 /// An address, the exact form: a scheme (a letter, then letters, digits,
 /// `+`, `.` or `-`), `://`, and no blank.
 fn address(value: &str) -> bool {
+    // A scheme, or schemes joined by `:` (`jdbc:postgresql`).
     value.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+        scheme.split(':').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic())
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+        })
     }) && !value.contains(char::is_whitespace)
 }
 
@@ -365,6 +459,10 @@ const SECRET_WORDS: &[&str] = &[
     "signing",
     "salt",
     "cookie",
+    "pw",
+    "passcode",
+    "pin",
+    "psk",
     "bearer",
     "jwt",
     "dsn",
@@ -539,10 +637,34 @@ fn named_value(value: &str, min: usize) -> bool {
     value.chars().count() >= min.min(NAMED_MIN_CHARS) && !trivial_form(value)
 }
 
-/// A value of a field not named as a secret: kept from `min` characters,
-/// unless it is of a public form.
+/// A value of a field not named as a secret: kept only when it has a
+/// secret's shape ([`secret_shaped`]) and is of no public form. A phrase
+/// (`Sub Rosa`), a name, a word is never kept here (ADR-0126 addendum of
+/// 2026-11-11, D6-1).
 fn unnamed_value(value: &str, min: usize) -> bool {
-    value.chars().count() >= min && !public_form(value)
+    value.chars().count() >= min && secret_shaped(value, min) && !public_form(value)
+}
+
+/// The shape of a secret: no blank, and sixteen characters or more, or
+/// `min` or more mixing letters with digits or symbols, or twelve or more
+/// in both cases at [`ENTROPY_MIN_BITS`] per character. Symbols leave out
+/// `-`, `_`, `.` and `/`, which join the words of a name, a slug, a host
+/// or a path.
+fn secret_shaped(value: &str, min: usize) -> bool {
+    if value.contains(char::is_whitespace) {
+        return false;
+    }
+    let chars = value.chars().count();
+    let letters = value.chars().any(|c| c.is_ascii_alphabetic());
+    let digits = value.chars().any(|c| c.is_ascii_digit());
+    let symbols = value
+        .chars()
+        .any(|c| c.is_ascii_punctuation() && !"-_./".contains(c));
+    let upper = value.chars().any(|c| c.is_ascii_uppercase());
+    let lower = value.chars().any(|c| c.is_ascii_lowercase());
+    chars >= ENTROPY_MIN_CHARS
+        || (chars >= min && letters && (digits || symbols))
+        || (chars >= 12 && upper && lower && bits(value) >= ENTROPY_MIN_BITS)
 }
 
 /// A piece of an address that is not a `k=v`: kept when it reads as a
@@ -596,12 +718,26 @@ fn lower_words(value: &str) -> bool {
         })
 }
 
-/// A host name alone: letters, digits, `-` and `.`, a dot at least.
+/// A host name alone: letters, digits, `-` and `.`, a dot at least, a last
+/// label of 2 to 24 letters, and no label that reads as a token (20
+/// characters or more, or 12 or more mixing letters and digits): a JWT or
+/// `sk.xxx.yyy` is no host name (D6-3).
 fn host_name(value: &str) -> bool {
-    value.contains('.')
+    let labels: Vec<&str> = value.split('.').collect();
+    let token = |label: &str| {
+        let chars = label.chars().count();
+        let letters = label.chars().any(|c| c.is_ascii_alphabetic());
+        let digits = label.chars().any(|c| c.is_ascii_digit());
+        chars >= 20 || (chars >= 12 && letters && digits)
+    };
+    labels.len() >= 2
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && labels.last().is_some_and(|top| {
+            (2..=24).contains(&top.len()) && top.chars().all(|c| c.is_ascii_alphabetic())
+        })
+        && !labels.iter().any(|label| label.is_empty() || token(label))
 }
 
 /// `^[a-z]{2}(-gov)?-[a-z]+-\d$`.

@@ -477,15 +477,16 @@ fn only_a_public_value_form_leaves_a_value_out() {
         "postgresql",
         "mongodb+srv",
         "TRUE",
+        // A phrase under a field not named: never a secret's shape (D6-1b).
+        "two  blanks",
+        "a lowercase phrase of thirty",
         "api.github.com",
         "db.internal.example",
         "callback-services",
         "response_type",
         "production",
         "localhost",
-        "v1.2.3-beta",
         "Api.GitHub.com",
-        "db.internal.example2",
         "openid email",
         "two words-and_more",
     ] {
@@ -497,10 +498,11 @@ fn only_a_public_value_form_leaves_a_value_out() {
         "eu-west-12",
         "eu-west-1-a",
         "[abc][def]",
+        // Letters and digits, and no host name (D6-3): kept.
+        "v1.2.3-beta",
+        "db.internal.example2",
         "callback2",
         "Callback-services",
-        "two  blanks",
-        "a lowercase phrase of thirty",
         "a-lowercase-phrase-of-thirty-chars",
         "user@example.com",
     ] {
@@ -788,5 +790,72 @@ fn the_fake_files_keep_no_public_form() {
                 "{path}: {public}"
             );
         }
+    }
+}
+
+/// The sixth audit's cases (`essais6/audit6_extract_tests.rs`), each with
+/// what the seventh pass keeps (D6-1b, D6-3). Fake values only.
+#[test]
+fn the_sixth_audits_cases() {
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZSJ9.Qm9vVGhpc0lzQUZha2VTaWduYXR1cmUx";
+    let kept_cases: Vec<(&str, String, &str)> = vec![
+        (".env", "ADMIN_PW=correcthorsebattery\n".into(), "correcthorsebattery"),
+        (".env", "ADMIN_PW=purple monkey dish\n".into(), "purple monkey dish"),
+        (".env", "DB_PASSCODE=sunsetboulevard\n".into(), "sunsetboulevard"),
+        (".env", "WIFI_PSK=hunter\n".into(), "hunter"),
+        (".env", "DOOR_PIN=ab12\n".into(), "ab12"),
+        (".env", format!("SUPABASE_SERVICE_ROLE={jwt}\n"), jwt),
+        (".env", "MAPBOX_DOWNLOADS=sk.a1b2c3d4e5.f6g7h8i9\n".into(), "sk.a1b2c3d4e5.f6g7h8i9"),
+        (".env", "CONN_STRING=Server=db;User Id=sa;Password=Hunter2024!;\n".into(), "Hunter2024!"),
+        (
+            "credentials.json",
+            "{\"ConnectionStrings\":{\"Default\":\"Server=db;Database=app;User Id=sa;Password=Hunter2024!;\"}}".into(),
+            "Hunter2024!",
+        ),
+        (".env", "JDBC_URL=jdbc:postgresql://db:5432/app?user=app&password=Secret12345\n".into(), "Secret12345"),
+        (".env", "JDBC_MS=jdbc:sqlserver://db:1433;databaseName=app;password=Secret67890\n".into(), "Secret67890"),
+        (".env", "MONGO_URI=mongodb+srv://user:p%40ssw0rd@cluster0.x.mongodb.net/?retryWrites=true\n".into(), "p@ssw0rd"),
+        (".env", "REDIS_URL=redis://:mypass1@cache:6379/0\n".into(), "mypass1"),
+        ("terraform.tfvars", "db = { password = \"hunterhunter2\" }\n".into(), "hunterhunter2"),
+        (".credentials", "password=hunterhunter2\nuser=bob\n".into(), "hunterhunter2"),
+        ("secrets", "db_password: hunterhunter2\n".into(), "hunterhunter2"),
+        (
+            ".config/gcloud/credentials.db",
+            "SQLite format 3\u{0}\u{0}refresh_token1//0gFAKErefreshTOKEN123456\n".into(),
+            "refresh_token1//0gFAKErefreshTOKEN123456",
+        ),
+        (".npmrc", "//registry.npmjs.org/:_authToken=npm_FAKEa1b2c3d4e5f6g7h8i9\n".into(), "npm_FAKEa1b2c3d4e5f6g7h8i9"),
+        (".netrc", "machine api.example.test login fakeuser password ghp_FAKE0123456789abcdef\n".into(), "ghp_FAKE0123456789abcdef"),
+        (".pgpass", "db.internal:5432:app:appuser:Fake-Pg-Pass-77\n".into(), "Fake-Pg-Pass-77"),
+        (".env", "S3_BUCKET=subrosa-media-prod2\n".into(), "subrosa-media-prod2"),
+        // A host whose label reads as a token is no host name (D6-3).
+        (
+            ".env",
+            "SERVICE=a1b2c3d4e5f6g7h8i9j0.example.com\n".into(),
+            "a1b2c3d4e5f6g7h8i9j0.example.com",
+        ),
+    ];
+    for (path, text, value) in &kept_cases {
+        let found = kept(path, text);
+        assert!(
+            found.contains(&value.to_string()),
+            "{path}: {value} not kept: {found:?}"
+        );
+    }
+    // Not kept: a phrase or a name under a field not named (D6-1b), and
+    // what D1c says (a PIN, a number).
+    for (path, text) in [
+        (".env", "APP_NAME=\"Sub Rosa\"\n"),
+        (".env", "VITE_APP_TITLE=\"Carpe Diem\"\n"),
+        (".env", "SENTRY_ORG=carpe-diem\n"),
+        (".env", "BUNDLE_ID=xyz.carpediem.subrosa\n"),
+        (
+            ".env",
+            "OPERATOR_BASE=https://carpe-diem.xyz/api/operator/v1\n",
+        ),
+        (".env", "PIN=4821\n"),
+        (".env", "RECOVERY_CODES=84629375028461\n"),
+    ] {
+        assert!(kept(path, text).is_empty(), "{path}: {text}");
     }
 }

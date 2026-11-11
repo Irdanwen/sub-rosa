@@ -260,6 +260,13 @@ pub enum Format {
     Pem,
     /// A binary store (`*.p12`, `*.jks`, `keychain-db`): no text to take.
     Binary,
+    /// A name that says no format (`.credentials`, `secrets`): read as its
+    /// content says (INI with a `[section]`, dotenv with `KEY=value`, YAML
+    /// with `key: value`), else tokens of high entropy.
+    Sniff,
+    /// A database (`credentials.db` of gcloud, SQLite): the tokens of high
+    /// entropy among its printable strings; never read as text.
+    Strings,
     /// None of these: tokens of high entropy only, and the log says so.
     Unknown,
 }
@@ -289,6 +296,7 @@ pub fn format_of(path: &Path) -> Format {
         ".htpasswd" => return Format::Htpasswd,
         ".pypirc" => return Format::Ini,
         "keychain-db" | "auth.lock" => return Format::Binary,
+        ".credentials" | "secrets" => return Format::Sniff,
         _ => {}
     }
     if within(".aws") {
@@ -310,6 +318,7 @@ pub fn format_of(path: &Path) -> Format {
         Some("yaml" | "yml") => return Format::Yaml,
         Some("pem" | "key" | "ppk" | "crt") => return Format::Pem,
         Some("p12" | "pfx" | "jks" | "keystore") => return Format::Binary,
+        Some("db" | "sqlite" | "sqlite3") => return Format::Strings,
         Some("tfvars" | "toml" | "ini" | "cfg" | "conf" | "properties") => return Format::Ini,
         _ => {}
     }
@@ -672,8 +681,10 @@ mod tests {
             ("a.p12", Format::Binary),
             ("release.keystore", Format::Binary),
             ("keychain-db", Format::Binary),
-            ("secrets", Format::Unknown),
-            (".credentials", Format::Unknown),
+            ("secrets", Format::Sniff),
+            (".credentials", Format::Sniff),
+            ("home/.config/gcloud/credentials.db", Format::Strings),
+            ("home/.config/gcloud/access_tokens.db", Format::Strings),
         ] {
             assert!(
                 is_secret_path(Path::new(path)) || path == "home/.aws/config",

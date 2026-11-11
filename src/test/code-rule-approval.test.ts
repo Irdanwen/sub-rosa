@@ -201,8 +201,12 @@ describe("a code rule's approval", () => {
       "It may read files Sub Rosa cannot name, and this project holds files that may hold secrets: .env, config/.env.local.",
     );
     expect(maybe).toContain("the content of .env, config/.env.local goes to GLM 5.2");
-    // What allowing it costs afterwards, and how to undo it.
-    expect(maybe).toContain("until you forget it in Settings, Privacy");
+    // What allowing it costs afterwards: forgetting does not reopen the
+    // conversation that read (ADR-0126 addendum of 2026-11-11, D6-2).
+    expect(maybe).toContain(
+      "for as long as it holds what it read, even after you forget it in Settings, Privacy",
+    );
+    expect(maybe).toContain("image reading go there too, until you forget it");
     // End-to-end encrypted, without the attestation: never said attested.
     const e2ee = { ...card, model: { id: "x", name: "X", tee: true, attested: false } };
     const said = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(e2ee)) ?? "";

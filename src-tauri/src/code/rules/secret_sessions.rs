@@ -806,6 +806,100 @@ mod tests {
         assert_eq!(count(), Some(0));
     }
 
+    /// D6-2: what the Settings card and the approval card, as displayed,
+    /// say forgetting reopens is what the proxy does: the side requests and
+    /// the conversations that only repeat a value go again; a conversation
+    /// that read the file still holds it, and stays with a model in a TEE.
+    #[test]
+    fn what_the_cards_say_forgetting_reopens_is_what_it_does() {
+        let ui = |path: &str| {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path))
+                .unwrap()
+        };
+        let card = ui("src/components/settings/SecretConversationsCard.tsx");
+        let approval = ui("src/lib/code/rule-approval.ts");
+        for claim in [
+            "Forgetting them lets the agent's summaries, compressions and image reading",
+            "and conversations that only repeat a value, go to any model again",
+            "A conversation that read a secret file still holds it, so it keeps going only to a model in a TEE",
+        ] {
+            assert!(card.contains(claim), "the card no longer says: {claim}");
+        }
+        for claim in [
+            "for as long as it holds what it read, even after you forget it in Settings, Privacy",
+            "image reading go there too, until you forget it",
+        ] {
+            assert!(
+                approval.contains(claim),
+                "the approval card no longer says: {claim}"
+            );
+        }
+        assert!(!card.contains("let all of it go to any model again"));
+
+        let (_held, _dir) = folder();
+        super::super::secret_values::use_test_key();
+        super::super::secret_values::remember(
+            Path::new(".env"),
+            "API_KEY=sk-live-FAKEabcdef123456\n",
+        );
+        let reader = format!("d62-reader-{}", uuid::Uuid::new_v4().simple());
+        let echoer = format!("d62-echo-{}", uuid::Uuid::new_v4().simple());
+        mark_in(&reader, Some("/h"));
+        let history = serde_json::to_vec(&serde_json::json!({
+            "model": "claude-opus-5-5",
+            "messages": [
+                { "role": "tool", "content": format!("API_KEY=sk-live-FAKEabcdef123456\n{MARK}") },
+                { "role": "user", "content": "go on" },
+            ],
+        }))
+        .unwrap();
+        let echo = serde_json::to_vec(&serde_json::json!({
+            "model": "claude-opus-5-5",
+            "messages": [{ "role": "assistant", "content": "the key is sk-live-FAKEabcdef123456" }],
+        }))
+        .unwrap();
+        let summary = serde_json::to_vec(&serde_json::json!({
+            "model": "claude-opus-5-5",
+            "messages": [{ "role": "user", "content": "Summarize the conversation so far." }],
+        }))
+        .unwrap();
+        let side = Named {
+            session: None,
+            received: None,
+            home: Some("/h"),
+        };
+        let refused = |body: &[u8], named: Named<'_>| {
+            block(refusal(body, named, facts(Tee::NotListed))).is_some()
+        };
+        fn in_session(session: &str) -> Named<'_> {
+            Named {
+                session: Some(session),
+                received: None,
+                home: Some("/h"),
+            }
+        }
+        // Before: all three held.
+        assert!(refused(&summary, side), "a side request, before");
+        assert!(refused(&echo, in_session(&echoer)), "an echo, before");
+        assert!(refused(&history, in_session(&reader)), "the reader, before");
+        // "Forget them" (both stores, as the command does).
+        forget_all();
+        super::super::secret_values::forget_all();
+        // After: what the cards say reopens, reopens; the reader does not.
+        assert!(
+            !refused(&summary, side),
+            "the card says side requests go again"
+        );
+        assert!(
+            !refused(&echo, in_session(&echoer)),
+            "the card says an echo goes again"
+        );
+        assert!(
+            refused(&history, in_session(&reader)),
+            "the card says a conversation that read the file stays in a TEE"
+        );
+    }
+
     #[test]
     fn a_read_is_served_once_and_only_as_approved() {
         // Its mark goes to the marks' folder: held, or it lands in another

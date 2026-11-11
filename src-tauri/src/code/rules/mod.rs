@@ -52,6 +52,7 @@ pub mod schema_table_run;
 pub mod secret_formats;
 pub mod secret_index;
 pub mod secret_names;
+pub mod secret_public;
 pub mod secret_sessions;
 pub mod secret_values;
 pub mod secrets;

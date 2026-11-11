@@ -65,7 +65,7 @@ export function SecretConversationsCard() {
           </p>
           <p className="settings-row-description">
             {t(
-              "Sub Rosa also refuses, to a model outside a TEE, any request that carries a value it served from a secret file. Forget them to let all of it go to any model again: copies already written, in conversations or in files, can then be sent.",
+              "Sub Rosa also refuses, to a model outside a TEE, any request that carries a value it served from a secret file. Forgetting them lets the agent's summaries, compressions and image reading, and conversations that only repeat a value, go to any model again. A conversation that read a secret file still holds it, so it keeps going only to a model in a TEE: start a new conversation to leave it.",
             )}
           </p>
           {error ? <p className="settings-row-description">{error}</p> : null}

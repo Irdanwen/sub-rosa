@@ -87,6 +87,17 @@ pub(crate) fn run_within(
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Result<Output, AppError> {
+    run_within_input(folder, args, None, timeout)
+}
+
+/// The same, with `input` on git's standard input (patterns read by
+/// `-f -`: what is searched for never shows in the process list).
+pub(crate) fn run_within_input(
+    folder: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+) -> Result<Output, AppError> {
     let sandbox = if super::sandbox_profile::jail_engages() {
         Some(sandbox_for(folder).map_err(|error| {
             AppError::new(
@@ -102,7 +113,7 @@ pub(crate) fn run_within(
     AFTER_THE_CHECK.with(|hook| hook.take().map(|hook| hook()));
     let mut cmd = build(folder, sandbox.as_ref(), true);
     cmd.args(confined_args(args));
-    output_within(cmd, timeout)
+    output_within(cmd, input, timeout)
 }
 
 // Tests only: what happens between the check and the command (the jail
@@ -150,17 +161,32 @@ pub(crate) fn confined_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// for the process and for its pipes (a process it started may hold them
 /// open after it ended). Past it, git's whole process group is killed (git
 /// starts its helpers in it) and the pipes are not waited on any longer.
-fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Output, AppError> {
+fn output_within(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+) -> Result<Output, AppError> {
     use std::io::Read as _;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    cmd.stdin(if input.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    })
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
     let deadline = std::time::Instant::now() + timeout;
     let mut child = cmd
         .spawn()
         .map_err(|error| AppError::new("git_unavailable", error.to_string()))?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = pipe.write_all(&input);
+        });
+    }
     let (sender, received) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>, is_out: bool| {
         let sender = sender.clone();
@@ -449,7 +475,7 @@ pub(crate) fn refuse_planted_programs(
 ) -> Result<(), AppError> {
     let mut cmd = build(folder, sandbox, true);
     cmd.args(["config", "--list", "-z"]);
-    let output = output_within(cmd, timeout)?;
+    let output = output_within(cmd, None, timeout)?;
     if !output.status.success() {
         eprintln!(
             "git: refused {} (its configuration could not be listed)",
@@ -1165,7 +1191,7 @@ mod tests {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "/bin/sleep 6 & echo started"]);
         let started = std::time::Instant::now();
-        let result = output_within(cmd, std::time::Duration::from_secs(1));
+        let result = output_within(cmd, None, std::time::Duration::from_secs(1));
         let took = started.elapsed();
         assert_eq!(result.expect_err("returned").code, "git_timed_out");
         assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
