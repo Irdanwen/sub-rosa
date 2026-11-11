@@ -780,19 +780,25 @@ fn the_ordinary_dev_env_refuses_no_benign_request() {
     }
 }
 
-/// D8-1: the proxy searches only what the model reads. A value kept,
-/// sent as the request's `model` (or another setting), is not refused;
-/// sent in a message, a tool's result or a tool's description, it is.
+/// D8-1, turned over after review: the proxy searches the whole body but
+/// the routing fields of its root holding a scalar (`model`, `user`,
+/// `tool_choice` as a string, `stop` as a boolean...). A value kept, sent
+/// as the request's `model`, is not refused; in any other field (a field
+/// unknown today, another API's `contents` or `systemInstruction`,
+/// `response_format`, `input`), or in an object under a routing name, it
+/// is.
 #[test]
-fn the_model_field_is_never_searched() {
+fn only_scalar_routing_fields_are_left_out() {
     let (_held, _marks) = held();
     let secret = format!("Ms{}", uuid::Uuid::new_v4().simple());
     remember(Path::new(".env"), &format!("MODEL_SECRET={secret}\n"));
     let routed = serde_json::to_vec(&serde_json::json!({
         "model": secret,
-        "provider": { "order": [secret] },
-        "metadata": { "note": secret },
-        "tool_choice": { "type": "function", "function": { "name": secret } },
+        "user": secret,
+        "tool_choice": secret,
+        "stop": true,
+        "temperature": 0.2,
+        "stream": true,
         "messages": [{ "role": "user", "content": "hello" }],
     }))
     .unwrap();
@@ -805,6 +811,13 @@ fn the_model_field_is_never_searched() {
         serde_json::json!({ "model": "m", "system": secret, "messages": [] }),
         serde_json::json!({ "model": "m", "input": secret }),
         serde_json::json!({ "model": "m", "messages": [], "tools": [{ "type": "function", "function": { "name": "f", "description": secret } }] }),
+        serde_json::json!({ "model": "m", "response_format": { "type": "json_schema", "json_schema": { "description": secret } } }),
+        serde_json::json!({ "contents": [{ "role": "user", "parts": [{ "text": secret }] }] }),
+        serde_json::json!({ "systemInstruction": { "parts": [{ "text": secret }] } }),
+        serde_json::json!({ "model": "m", "a_field_unknown_today": secret }),
+        serde_json::json!({ "model": "m", "provider": { "order": [secret] } }),
+        serde_json::json!({ "model": "m", "stop": [secret] }),
+        serde_json::json!({ "model": "m", "tool_choice": { "type": "function", "function": { "name": secret } } }),
     ] {
         let body = serde_json::to_vec(&body).unwrap();
         assert_eq!(

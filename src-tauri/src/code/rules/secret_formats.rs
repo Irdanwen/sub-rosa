@@ -1001,24 +1001,39 @@ fn known_token(value: &str, min: usize) -> bool {
 }
 
 /// A value made of segments that read as words or versions, joined by
-/// `- . : @ / _ ~` (`kimi-k2-7-code`, `~/.hermes/skills`, `postgres:16-alpine`, `web@1.4.2`,
-/// `Lumen-labs-ch/Carpe-diem`): each segment letters then digits
-/// (`example2`, `prod2`, `west1`, a word or a number alone), or at most
-/// four characters mixing them (`k2`, `4o`, `v1`, `b12`).
+/// `- . : @ / _ ~` (`kimi-k2-7-code`, `postgres:16-alpine`, `web@1.4.2`,
+/// `~/.hermes/skills`), each segment one of (D8-1, narrowed after review):
+/// - a word: letters only;
+/// - a version: digits, or `v` then digits (`1.4.2` cut on its dots);
+/// - a short tag mixing letters and digits, three characters at most
+///   (`k2`, `4o`, `x86`);
+/// - a known word that mixes them ([`KNOWN_SEGMENTS`]: `arm64`, `utf8`).
+///
+/// A segment of four characters or more mixing letters and digits that is
+/// none of those (`ab12x9`) makes the value not public: it then follows
+/// the rule of twenty characters and the entropy.
 fn segmented_identifier(value: &str) -> bool {
     let segments: Vec<&str> = value.split(['-', '.', ':', '@', '/', '_', '~']).collect();
     segments.len() >= 2
         && segments.iter().all(|segment| {
-            let digits_from = segment
-                .find(|c: char| c.is_ascii_digit())
-                .unwrap_or(segment.len());
-            let (word, number) = segment.split_at(digits_from);
-            (word.chars().all(|c| c.is_ascii_alphabetic())
-                && number.chars().all(|c| c.is_ascii_digit()))
-                || (segment.chars().count() <= 4
+            let lower = segment.to_ascii_lowercase();
+            let version = lower.strip_prefix('v').unwrap_or(&lower);
+            segment.chars().all(|c| c.is_ascii_alphabetic())
+                || (!version.is_empty() && version.chars().all(|c| c.is_ascii_digit()))
+                || (segment.chars().count() <= 3
                     && segment.chars().all(|c| c.is_ascii_alphanumeric()))
+                || KNOWN_SEGMENTS.contains(&lower.as_str())
         })
 }
+
+/// Known words of names, images and versions that mix letters and digits
+/// (architectures, encodings, digests, runtimes): a closed list.
+const KNOWN_SEGMENTS: &[&str] = &[
+    "arm64", "amd64", "aarch64", "armv7", "armv8", "i386", "i686", "s390x", "ppc64le", "win32",
+    "win64", "utf8", "utf16", "base32", "base64", "sha1", "sha256", "sha384", "sha512", "h264",
+    "h265", "oauth2", "http2", "http3", "ipv4", "ipv6", "node18", "node20", "node22", "py311",
+    "py312", "py313", "ubuntu22", "ubuntu24", "debian11", "debian12", "alpine3",
+];
 
 /// A piece of an address that is not a `k=v`: kept when it reads as a
 /// token, sixteen characters or more, or `min` or more mixing letters and

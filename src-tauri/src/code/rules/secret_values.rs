@@ -487,45 +487,62 @@ fn found_in(prints: &Prints, text: &[u8]) -> bool {
     }
 }
 
-/// The top-level fields of a request whose content the model reads, and
-/// so the only ones searched for a served value (D8-1, ADR-0126 addendum
-/// of 2026-11-13):
-/// - `messages`: every message's content, its tool calls' arguments, the
-///   tools' results, and the content of its parts (text, an image's data);
-/// - `system` and `instructions`: the system prompt, as a field;
-/// - `prompt` and `input`: the text of the older completions, the
-///   responses and the embeddings endpoints;
-/// - `tools` and `functions`: what the model reads of each tool, its
-///   description and its parameters' descriptions.
-///
-/// Never the fields that route or set the request (`model`, `provider`,
-/// `temperature`, `tool_choice`, `stream`, `stream_options`, `max_tokens`,
-/// `response_format`, `metadata`, `user`, ...), which no model reads as
-/// text: a model's name kept as a value would otherwise refuse every
-/// request sent to that model. Inside the content fields everything is
-/// searched (a tool's argument may be named `id` or `name`).
-const CONTENT_FIELDS: &[&str] = &[
-    "messages",
-    "system",
-    "instructions",
-    "prompt",
-    "input",
-    "tools",
-    "functions",
+/// The routing fields of a request, at its root, left out of the search
+/// when their value is a scalar (D8-1, ADR-0126 addendum of 2026-11-13,
+/// turned over after review): they set where and how the request goes, and
+/// no model reads them as text; a model's name kept as a value would
+/// otherwise refuse every request sent to that model. Everything else is
+/// searched, a field unknown today included (`response_format`, `contents`
+/// and `systemInstruction` of other APIs, a field yet to come); an object
+/// or an array is searched even under one of these names. `stop` is left
+/// out only as a boolean, `tool_choice` only as a string.
+const ROUTING_FIELDS: &[&str] = &[
+    "model",
+    "provider",
+    "stream",
+    "temperature",
+    "top_p",
+    "top_k",
+    "max_tokens",
+    "max_completion_tokens",
+    "n",
+    "seed",
+    "stop",
+    "tool_choice",
+    "stream_options",
+    "reasoning_effort",
+    "user",
 ];
 
-/// The strings of a JSON body's content fields ([`CONTENT_FIELDS`]), each
-/// followed by a NUL, and the names of the fields within them; `None` when
-/// the body is not JSON.
+/// Whether the root field `name` holding `value` routes the request and is
+/// left out of the search ([`ROUTING_FIELDS`]).
+fn routing(name: &str, value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    ROUTING_FIELDS.contains(&name)
+        && match (name, value) {
+            ("stop", value) => value.is_boolean(),
+            ("tool_choice", value) => value.is_string(),
+            (_, Value::Object(_) | Value::Array(_)) => false,
+            _ => true,
+        }
+}
+
+/// The strings of a JSON body, each followed by a NUL, and the names of its
+/// fields; the routing fields of its root left out ([`routing`]); `None`
+/// when the body is not JSON.
 fn decoded_strings(body: &[u8]) -> Option<Vec<u8>> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let mut out = Vec::new();
     let mut stack: Vec<&serde_json::Value> = match &value {
-        serde_json::Value::Object(fields) => CONTENT_FIELDS
+        serde_json::Value::Object(fields) => fields
             .iter()
-            .filter_map(|name| fields.get(*name))
+            .filter(|(name, field)| !routing(name, field))
+            .map(|(name, field)| {
+                out.extend_from_slice(name.as_bytes());
+                out.push(0);
+                field
+            })
             .collect(),
-        // A body that is not an object: all of it is content.
         other => vec![other],
     };
     while let Some(value) = stack.pop() {

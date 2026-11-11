@@ -485,7 +485,6 @@ fn only_a_secret_s_shape_is_kept_under_a_field_not_named() {
         "eu-west-1x",
         "[abc][def]",
         "v1.2.3-beta",
-        "db.internal.example2",
         "callback2",
         "Callback-services",
         "a-lowercase-phrase-of-thirty-chars",
@@ -510,6 +509,9 @@ fn only_a_secret_s_shape_is_kept_under_a_field_not_named() {
     for value in [
         "Kq7xP2mZ9vL4nR8tW3yBfH6d",
         "sk_live_FAKE0123456789abcd",
+        // Cut in segments, but random ones: no word, no version (D8-1).
+        "ab12x9-cd34q7-ef56z1-gh78w3",
+        "db.internal.example2",
         // Short, but a known token's prefix.
         "sk_live_ABCdef12",
         "a1b2c3d4e5f6g7h8i9j0.example.com",

@@ -2280,19 +2280,20 @@ former shape were kept under fields not named (`gpt-4o-mini`,
 searched the whole body, the `model` field included: a model whose name
 was kept refused every request sent to it.
 
-**D8-1, the proxy searches only what the model reads.** The fields
-searched, and why (`CONTENT_FIELDS` in `secret_values.rs`): `messages`
-(each message's content, its tool calls' arguments, the tools' results,
-its parts' text and an image's data: what the model reads), `system` and
-`instructions` (the system prompt as a field), `prompt` and `input` (the
-text of the older completions, the responses and the embeddings
-endpoints), `tools` and `functions` (what the model reads of each tool,
-its description and its parameters' descriptions). Never the fields that
-route or set the request (`model`, `provider`, `temperature`,
-`tool_choice`, `stream`, `stream_options`, `max_tokens`,
-`response_format`, `metadata`, `user`, the headers). Inside the content
-fields everything is searched, since a tool's argument may be named `id`
-or `name` (`the_model_field_is_never_searched`).
+**D8-1, the proxy leaves out only the routing fields.** A first build
+listed the fields to search (`messages`, `system`, `tools`...); the
+automatic review found that a list of fields searched is open by default:
+a field it does not name (`response_format`, the `contents` and
+`systemInstruction` of other APIs, a field yet to come) was never
+searched. Turned over: the whole body is searched, and only a closed list
+of routing fields of its root is left out, when their value is a scalar:
+`model`, `provider`, `stream`, `temperature`, `top_p`, `top_k`,
+`max_tokens`, `max_completion_tokens`, `n`, `seed`, `stop` as a boolean,
+`tool_choice` as a string, `stream_options`, `reasoning_effort`, `user`.
+They set where and how a request goes and no model reads them as text; a
+model's name kept as a value would otherwise refuse every request sent to
+that model. An object or an array is searched even under one of these
+names (`only_scalar_routing_fields_are_left_out`).
 
 **D8-1, a secret's shape under a field not named, one of two.** (a) A
 known token's prefix, from a closed list derived from the public rules of
@@ -2311,8 +2312,14 @@ DigitalOcean `dop_v1_` `doo_v1_` `dor_v1_`; Doppler `dp.pt.`; Linear
 Vault `hvs.` `hvb.`; age `AGE-SECRET-KEY-1`; a JWT `eyJ`; Carpe Diem
 `cdm_`. (b) Twenty characters or more, at 3.0 bits per
 character or more, and not made of segments that read as words or
-versions joined by `- . : @ / _ ~` (each segment letters then digits,
-or at most four characters mixing them): `kimi-k2-7-code`,
+versions joined by `- . : @ / _ ~`, each segment a word (letters only),
+a version (digits, or `v` then digits), a short tag of three characters
+at most mixing letters and digits (`k2`, `4o`), or a known word of a
+closed list (`arm64`, `utf8`, `sha256`); one segment of four characters
+or more mixing letters and digits otherwise (`ab12x9`) makes the value
+not public, and it follows the rule of twenty characters and the entropy
+(narrowed after the review, which found that random segments would have
+been left out): `kimi-k2-7-code`,
 `postgres:16-alpine` and `web@1.4.2` never pass. Measured (`the_unnamed_threshold_is_measured`) on two corpora. 3,000
 tokens generated in hex, base62 and base64 at 20 to 64 characters: their
 bits per character run from 2.81 (1 % under 3.15, median 4.22); 3.5 would
