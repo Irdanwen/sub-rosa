@@ -2083,7 +2083,8 @@ leaves out `Sub Rosa` and `Carpe Diem` (phrases under fields not named),
 `kimi-k2-7-code`, the support address and the releases repository (found in
 the project's tracked files).
 
-The third-party measure of the sixth pass is kept as it was: THIRD_RESULT.
+The third-party measure of the sixth pass is kept as it was: 1 of 21,730
+source files (the token endpoint of a service account, as before).
 
 **P3 counts the proxy's refusals** (`benign_requests_go_after_a_served_env`):
 once this project's realistic `.env` was served, the runtime's identity, a
@@ -2119,6 +2120,24 @@ model's stays refused, with the sentence that names the remedy. "Forget
 them" removes the prints and the key together; the next served read makes
 both anew (`a_key_is_never_made_under_prints_it_did_not_make`).
 
-**D6-5:** the latency bench runs in `verify9.sh` with its exit code:
-LATENCY_RESULT.
+**D6-5:** the latency bench runs in `verify9.sh` with its exit code: 0,
+8.2 ms per request of 786 KB with 600 prints, optimized (the sixth pass's
+101 came from the bench's manifest, which named no target).
+
+**The gate P3, measured at this head** (`verify9.sh`, every step exit 0):
+no false authorization (the oracle); on the real worktree, 1 request asked
+in 15 (`cat $(echo README.md)`, a substitution the engine cannot resolve
+and so asks); and now the proxy's refusals: 0 of 4 benign requests refused
+after a served `.env`, 0 % of each project's own source files holding a
+kept value.
+
+**Mutations** (`_pilot/secrets/mutate10.py`, on a copy, in batches of 45
+minutes at most): 47 of 51 caught on the pass's first head. The four that
+lived each said something: the single-space branch of the lower-case form
+was dead since D6-1b (removed); the length check of a value under a field
+not named repeated the one of `secret_shaped` (merged); the `jdbc:`
+scheme was covered by the `k=v` reading for query passwords, but not for a
+`user:pass@` password (a test added); and the test of "Forget them" ran
+with the key already gone (a second forget added). Replayed on the final
+head, all four are caught.
 
