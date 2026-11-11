@@ -213,6 +213,20 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("It lets this program run another one.");
     case "other_shell":
       return t("It runs {shell}, whose commands Sub Rosa does not read.", { shell: detail });
+    case "shell_rcfile":
+      return t(
+        "It starts a shell that first runs {file}, named on the command line. You have not trusted this folder yet.",
+        { file: detail },
+      );
+    case "shell_by_path":
+      return t(
+        "It starts {shell}, which reads your start-up files without Sub Rosa's guard. You have not trusted this folder yet.",
+        { shell: detail },
+      );
+    case "exec_options":
+      return t(
+        "It runs a command under another name or with an emptied environment (exec), which Sub Rosa cannot follow. You have not trusted this folder yet.",
+      );
     case "option_danger":
       return t("Its option {option} runs another program or writes a file.", { option: detail });
     case "option_unknown":

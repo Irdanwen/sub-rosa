@@ -1896,3 +1896,185 @@ name is plain and holds ` b/` while its new name is quoted (git quotes
 each name alone), which only the refusal of any quote stops: read without
 it, the quoted `clé.pem` keeps its closing quote and no longer looks like a
 key. Both cases are in the tests now, and both mutants fail them.
+
+## Addendum 2026-11-11: the guard as a property of every shell, folded secret names, a bounded view, and the inventory as a test
+
+A sixth independent audit (7.5/10) found E1 closed for the runtime's own
+launchers and `git_read` sound against 160 hostile requests, and the same
+family of defect one level down. The guard was one transformation of
+`PATH`, in one process, while the person's profile is read again by every
+shell the agent starts and by every `cd` a hook of theirs follows:
+`zsh -lic 'node --version'`, `bash -lc`, `env bash -lc`, `nohup zsh -lic`
+(G1), and `cd packages/a && node --version` under a `chpwd` or a bash `cd`
+function (G2), all allowed before the trust, ran the folder's `node` on a
+machine whose profile puts a relative entry on `PATH`. The previous
+addendum's limit ("what a start-up file runs, it runs before the guard")
+was said too narrowly: a start-up file's hooks act after it. It also found
+a secret name the disk folds (F1: `ſecrets.json` is `secrets.json` on APFS,
+not for `to_lowercase` nor for git's `icase`), `git_read` reading the
+neighbours of a folder inside a bigger repository (I), git's whole output
+held in memory before it was cut (J: 1.3 GiB for a 300 MB file), and an
+inventory of launchers that was not every launcher (K). Each of its essays
+(`_pilot/audit-trust/repro6/`) is now a test: `code::rules::trust_audit6_tests`,
+`code::structure::git_view_audit6_tests`.
+
+**G1 and G2, at the boundary: the guard holds for every shell.** Three parts,
+measured together.
+
+1. *What the start-up files left to act is cleared first.* The guard
+   (`PATH_GUARD`) now begins by removing, in zsh, its traps (`DEBUG`, `ZERR`,
+   `EXIT`), every function (`chpwd`, `precmd`, `preexec`, a `node` that
+   wraps the folder's, a command-not-found handler), the hook arrays and
+   every alias (suffix aliases included); in bash, its `DEBUG`, `RETURN`,
+   `ERR` and `EXIT` traps, every function (a `cd`, a `pushd`) and alias;
+   everywhere `PROMPT_COMMAND`, `BASH_ENV`, `ENV` and a `PS4` that could run
+   code. It does this before it reads `PATH`, so a trap that rewrote `PATH`
+   before each command cannot rewrite it during the guard. Then it keeps
+   only absolute entries out of the folder, as before, and leaves `PATH`
+   read-only (`typeset -r PATH path` in zsh, whose tied array is otherwise
+   writable, `readonly PATH` elsewhere): a command or a leftover hook that
+   changes it fails instead of passing in silence. The foreground keeps
+   both: the snapshot holds `declare -rx PATH`, no function and no alias.
+   The runtime itself no longer inherits `BASH_ENV` or `ENV`
+   (`UNTRUSTED_UNSET`), which every terminal command's `bash -c` would have
+   sourced before the snapshot.
+2. *Shims first on `PATH`.* The guarded `PATH` starts with Sub Rosa's shims
+   (`plugins/subrosa_code/shims/`, written and emptied of anything else at
+   every start, in the home the jail cannot write): `bash`, `zsh`, `sh`,
+   `dash`, `ksh`, `mksh`, `yash`, each with its name written in it (never
+   read from `$0`, which `exec -a` sets). `SHELL` is now the shim of the
+   person's shell. A shim runs the guard on its own `PATH`, finds the real
+   shell of its name on that guarded `PATH` (never a shim: a Homebrew bash
+   stays the bash a script gets), and then: with a command string, the real
+   shell reads its start-up files as usual and the guard runs again after
+   them; the command itself is handed over in a variable and read only by
+   an `eval` once the guard has run, because zsh expands an alias of the
+   start-up files as it reads its whole command string, and bash 3.2 puts
+   back after a sourced file a `DEBUG` trap the file removed (the shim takes
+   it off at the top level). Without a command string (a script, standard
+   input) no start-up file is read: bash with `--noprofile --norc`, zsh
+   with an empty `ZDOTDIR`; a login or interactive shell other than bash
+   is refused, and so is any login or interactive `dash`, `ksh`, `mksh` or
+   `yash`, whose start-up files the guard cannot follow.
+3. *Before the trust the rules ask for what passes the shims*: a POSIX
+   shell named by its path (`/bin/zsh -lic`, `shell_by_path`), a start-up
+   file named on the line (`bash --rcfile ./x -ic`, `shell_rcfile`), `exec`
+   with its own options (`-a`, `-l`, `-c`, `exec_options`). These three hold
+   only before the trust (`BEFORE_TRUST_FLOORS`); a trusted folder has
+   neither guard nor shims. The rest already asked and is now a test:
+   `busybox sh` (read as a script of the folder named `sh`), `env -i`, `env -u PATH`,
+   `env PATH=…`, `PATH=… cmd`, `export PATH=…`, `export -n PATH`,
+   `declare +x PATH`, `unset PATH`, `env -S`, `$SHELL`, `tmux`, `screen`,
+   `su`, `login`, `osascript`, `open`, fish, tcsh, nu.
+
+*Measured.* The sieve's hostile home now hooks everything a profile can
+(the folder on `PATH`, `chpwd`, a bash `cd` and `pushd`, a `node` function,
+an `ls` alias, a `DEBUG` trap that rewrites `PATH`), and a monorepo package
+whose `node_modules/.bin` a hook would put first is armed (`sub-bin`). A
+new ignored test runs thirty forms of G1 and G2 (nested shells of every
+kind, the wrappers, `cd`, `pushd`, a subshell, a nested shell that changes
+folder) around four commands, 120 lines: the rules allow 104 before the
+trust and ask for 16 (the shells named by their path, `env -i`, `exec -a`);
+the 104 run under the jail as the terminal runs them and as Hermes starts
+a background one: none runs a file of the folder. The control: the same
+nested shell named by its path is asked, and run it takes the folder's
+`ls`. The 123 commands of the sieve still run nothing of the folder in the
+foreground and in the background. Unit tests run the shims of zsh and bash
+against the hooked profile: 27 lines, nothing of the folder runs, every
+change of `PATH` (`export`, an assignment, `unset`, zsh's `path`) leaves it
+as the guard made it, the start-up files' `DEBUG` trap stops firing, `$0`,
+`$@` and functions of the command keep working; the control (`/bin/zsh`
+by its path) takes the folder's `node`. End to end, in the real runtime:
+`cd packages/a && node --version` under a hooked `cd` runs, in the
+foreground and the background, and runs nothing of the folder before the
+trust; trusted, the same line takes the folder's `node` (the control).
+`zsh -lic 'node --version'` and `bash -lc 'node --version'`, which the code
+rules allow, are asked by the runtime's own approvals ("shell command via
+-c/-lc flag", denied by the CLI's policy): what runs once a person approves
+such a card is what the sieve and the unit tests above run.
+
+*The cost of a read-only `PATH`.* None of the corpus's 192 benign commands
+writes `PATH`, sources a file or calls a function of the profile (read from
+each line: five `cd` forms, which still work); none breaks. What breaks
+before the trust, and is meant to: `nvm use`, `pyenv shell`, `conda
+activate` (functions of the profile, cleared), `source .venv/bin/activate`
+and `export PATH=…:$PATH` (the variable is read-only), a person's alias
+or function, a login `zsh` without `-c`. The trust card says so ("the
+terminal's PATH stays fixed: your shell's hooks do not run, and nvm use, a
+virtual environment's activate or export PATH fail"), and so does the note
+the agent gets (`code-prompt-v9`). A program run as a separate process
+(`npm run`, a script) changes its own `PATH` as before.
+
+*The limit, said again.* What a start-up file runs, it runs before the
+guard: a program of the folder it executes, a `direnv` or `mise` hook it
+calls while it loads, a `DEBUG` trap that fires at the first command after
+it (and, in bash 3.2, once more after the guard, before the shim's own
+`trap -`). Its hooks no longer act after the guard. What remains outside:
+a program the agent runs that itself starts a login or interactive shell
+by an absolute path (not the agent's command line, which the rules read),
+and a session that runs elsewhere (a `tmux` server already running, a
+Terminal window): both read the person's profile unguarded; the rules ask
+for the commands that reach them. `dash`, `ksh`, `mksh` and `yash` start
+only without their start-up files, so their own functions are not cleared.
+
+**F1: names compared as the disk compares them.** The one table of secrets
+(`path_confinement`) now folds every name before it compares it
+(`fold_name`: Unicode's compatibility caseless match, `NFKC(fold(NFKD(fold(
+NFD(x)))))` with an upper then lower case for the folding, from the
+`unicode-normalization` crate already in the tree). `ſecrets.json`,
+`SECRETS.JSON`, `.ENV`, a Kelvin sign in `.kube`, a ligature, a full-width
+dot, a composed or a decomposed accent all fold onto the table's names;
+folding wider than APFS is on purpose (a name that folds onto a secret is
+a secret, never the other way). The engine's index (`is_sensitive_path`),
+the council's capture, the code review and `git_read` read the same
+function. In `git_read` the audit's case is now refused by path and
+filtered out of `grep`. C3.5's `read_file` must go through it too (the
+merge comment in `git_view.rs` says so).
+
+**I: `git_read` sees only the working folder.** Every pathspec is read from
+the working folder (git runs there with `-C`): `.` when the request names
+no path, `rev:./path` for a file as it was. In a folder inside a bigger
+repository the neighbours stay invisible to `diff`, `show`, `log`,
+`status`, `ls-files` and `grep` (the audit's test, kept).
+
+**J: the output is cut while it is read.** `jailed_git::run_capped` reads
+each of git's outputs in chunks up to a cap and, the cap reached, stops
+git's group by its own id (the child's group, as the timeout already did).
+The view reads at most 256 KiB (`MAX_READ`, room for the secrets it filters
+out) and returns at most 64 KiB, a line the cap cut left out, `exit_code`
+null when git was stopped. Measured on a commit of a 300 MB text file:
+64 KiB returned in 0.44 s, the process grew by 7 MiB (1.3 GiB before).
+
+**K: the inventory is a test.** `code::trust::launchers_tests` reads the
+installed runtime's source when it is the pinned commit, every launch
+(`subprocess.run|Popen|call|check_*|getoutput`, `os.system|popen|exec*|
+spawn*|posix_spawn*|fork`, `pty.spawn|fork`, `asyncio.create_subprocess_*`,
+a bare `Popen(`), file by file, and fails when a file is not in its table
+or its number of launches changed. 123 files, 525 launches, in nine
+classes: the agent's terminal (3 files, 10 launches: guard, shims, rules);
+a tool the rules ask for (`execute_code`); off before the trust or always
+(7 files: language servers, the workspace snapshot, the environment probe,
+checkpoints, the browser toolset, a skill's inline shell, off by the
+runtime's default); git in the folder, which finds no repository (4); a
+program the runtime or the person names, found on the runtime's own `PATH`
+and started without a profile (13: speech, transcription, `ffmpeg`, `uv`,
+`gh`, `tirith`, `cua-driver`, the MCP servers the app configures, the
+hooks of the configuration, `sudo -n true`); started for the app or the
+person and not by an agent's tool call (54: the `hermes` command, the
+dashboard's API, the messaging gateway and its platforms, the TUI's own
+commands, which Sub Rosa does not send, cron's runs); parts Sub Rosa
+neither starts nor configures (27: other terminal backends, other
+providers, secret managers, memory providers and plugins not enabled, the
+repository's scripts); a skill's own script, run only through the terminal
+(10); and text that names a launcher (4). A second test pins what the
+classes rest on (the rendered settings, `GIT_DIR`, the guard in the
+terminal's configuration). The table says which toolsets Code mode has:
+Hermes' core set less `browser`, which the app disables.
+
+Two limits the view did not write: it knows a secret by its name only, so
+a `.env` committed then renamed `config.txt` shows under that name; and
+off macOS, where the jail does not engage, git runs without the Seatbelt
+profile, under the first two layers only.
+
+**Mutations.** On the final head, in a copy, bounded in time
+(`_pilot/trust/mutations9.log`): see the lot's report.

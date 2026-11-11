@@ -923,6 +923,12 @@ impl<'s> Walk<'s> {
             "builtin" | "nohup" => self.nest(rest(1), paths, floors, &words),
             "exec" => {
                 let at = skip_options(&words, 1, &["-a"]);
+                // `-a`, `-l`, `-c`: another name, a login shell, an emptied
+                // environment for what it runs (before the trust, past the
+                // shims and the guarded PATH).
+                if at > 1 {
+                    floors.push(Floor::new("exec_options", ""));
+                }
                 if at >= words.len() {
                     self.push(Vec::new(), paths, floors);
                 } else {
@@ -1033,7 +1039,17 @@ impl<'s> Walk<'s> {
                 }
                 self.generic(&name, words, paths, floors);
             }
-            shell if POSIX_SHELLS.contains(&shell) => self.shell(words, paths, floors),
+            shell if POSIX_SHELLS.contains(&shell) => {
+                // Before the trust a shell starts through Sub Rosa's shims,
+                // which run the PATH guard again after its start-up files
+                // (lot C3.2, seventh pass): one named by its path would read
+                // them unguarded. (`busybox sh` is read as a script named
+                // `sh`, a file of the folder, which asks already.)
+                if raw.contains('/') {
+                    floors.push(Floor::new("shell_by_path", raw.clone()));
+                }
+                self.shell(words, paths, floors);
+            }
             shell if OTHER_SHELLS.contains(&shell) => {
                 floors.push(Floor::new("other_shell", shell.to_string()));
                 self.push(words, paths, floors);
@@ -1191,6 +1207,12 @@ impl<'s> Walk<'s> {
                 break;
             }
             if ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"].contains(&text) {
+                // A start-up file named on the line is run before anything
+                // the guard could do (lot C3.2, seventh pass).
+                if text.starts_with("--") {
+                    let file = words.get(i + 1).map(Word::shown).unwrap_or_default();
+                    floors.push(Floor::new("shell_rcfile", file));
+                }
                 i += 2;
                 continue;
             }

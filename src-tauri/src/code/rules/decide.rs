@@ -83,6 +83,16 @@ pub fn folder_linter(path: &str, path_in_folder: bool) -> Option<&'static str> {
         .map(|(_, program, _)| *program)
 }
 
+/// Floors that hold only before the trust (lot C3.2, seventh pass): what
+/// reaches a shell past Sub Rosa's shims, which a folder not trusted has
+/// and a trusted one does not.
+pub const BEFORE_TRUST_FLOORS: &[&str] = &["shell_by_path", "shell_rcfile", "exec_options"];
+
+/// Whether `code` holds in `ctx`.
+fn floor_holds(ctx: &Context, code: &str) -> bool {
+    !(ctx.trusted && BEFORE_TRUST_FLOORS.contains(&code))
+}
+
 /// What is asked about.
 pub enum Call<'a> {
     /// A `terminal` command line.
@@ -550,7 +560,11 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
         verdict.floor(code, detail);
     }
     let sub = &expanded;
-    for floor in &sub.floors {
+    for floor in sub
+        .floors
+        .iter()
+        .filter(|floor| floor_holds(ctx, floor.code))
+    {
         verdict.floor(floor.code, floor.detail.clone());
     }
     if !sub.words.is_empty() {
@@ -1014,7 +1028,11 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                 }
                 record(String::new(), verdict);
             }
-            for floor in &analysis.floors {
+            for floor in analysis
+                .floors
+                .iter()
+                .filter(|floor| floor_holds(ctx, floor.code))
+            {
                 let mut verdict = Verdict::new();
                 verdict.floor(floor.code, floor.detail.clone());
                 record(String::new(), verdict);

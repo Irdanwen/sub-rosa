@@ -4828,6 +4828,20 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   secret (table `path_confinement`, pathspecs `:(exclude)`, filtrage de la
   sortie, révisions limitées aux commits) ; note `code-prompt-v8` ; CI
   épinglée.
+- **Passe 7 (sixième audit 7,5/10, 2026-11-11, addendum du jour)** : la
+  garde vaut pour chaque shell : elle vide d'abord ce que les fichiers de
+  démarrage laissent agir (pièges, fonctions, alias, crochets `chpwd`,
+  `PROMPT_COMMAND`, `BASH_ENV`), puis rend `PATH` en lecture seule ; le
+  `PATH` gardé commence par des cales de Sub Rosa
+  (`plugins/subrosa_code/shims/` : `bash zsh sh dash ksh mksh yash`, le nom
+  écrit dans chaque cale), qui relancent la garde après les fichiers de
+  démarrage d'un shell imbriqué ; `SHELL` est la cale du shell de la
+  personne ; avant l'accord, les règles demandent pour un shell nommé par son
+  chemin, `busybox`, `exec -a/-l/-c` (`BEFORE_TRUST_FLOORS`). Table des
+  secrets repliée comme le disque (`path_confinement::fold_name`) ;
+  `git_read` borné au dossier (`.`, `rev:./chemin`) et lu en flux
+  (`jailed_git::run_capped`) ; l'inventaire des lanceurs est un test
+  (`code::trust::launchers_tests`) ; note `code-prompt-v9`.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 

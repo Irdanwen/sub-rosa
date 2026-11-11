@@ -1980,8 +1980,9 @@ def terminal_env(task_id: str) -> tuple:
 
 
 SHELL_WRAPPER_NAMES = ("bash", "zsh")
-# The folder Sub Rosa writes this plugin and its shell wrappers in.
+# The folder Sub Rosa writes this plugin in, and its shims in it.
 PLUGIN_DIR_NAME = "subrosa_code"
+SHIMS_DIR_NAME = "shims"
 
 
 def background_shell_guarded() -> bool:
@@ -2004,8 +2005,9 @@ def background_shell_guarded() -> bool:
     path = Path(shell)
     return (
         path.name in SHELL_WRAPPER_NAMES
-        and path.parent.name == PLUGIN_DIR_NAME
-        and path.parent.parent.name == "plugins"
+        and path.parent.name == SHIMS_DIR_NAME
+        and path.parent.parent.name == PLUGIN_DIR_NAME
+        and path.parent.parent.parent.name == "plugins"
     )
 
 

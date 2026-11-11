@@ -30,7 +30,20 @@
 //! condition) lands, this view must take its rule for secrets from the same
 //! place, so that a secret's content reaches the model through `git_read`
 //! exactly when, and to the model, that `read_file` would serve it, never
-//! more.
+//! more. Since the seventh pass (sixth audit, F1) that place compares names
+//! as the disk does (`path_confinement::fold_name`: Unicode case folding and
+//! normalization, `ſecrets.json` is `secrets.json` on APFS): C3.5's check of
+//! a path served by `read_file` must go through the same `is_secret_file`,
+//! never a `to_lowercase` of its own, or a folded name reads a secret there.
+//!
+//! The view is bounded to the working folder (sixth audit, I): every
+//! pathspec is read from it (`.` when the request names none, `rev:./path`
+//! for a file as it was), so a folder inside a bigger repository shows none
+//! of its neighbours. It reads at most `MAX_READ` bytes of git's output and
+//! stops git there (J). It knows a secret by its name only: a `.env`
+//! renamed `config.txt` in the history is shown under that name. Off macOS,
+//! where the jail does not engage, git runs without the Seatbelt profile
+//! (`jailed_git`'s third layer), under the first two only.
 
 use std::path::Path;
 
@@ -41,6 +54,10 @@ use crate::domain::types::AppError;
 
 /// The most bytes of git's output the view returns.
 pub const MAX_OUTPUT: usize = 64 * 1024;
+/// The most bytes of git's output the view reads before stopping git: room
+/// for the secrets' sections it filters out, and a bound on the memory a
+/// request takes.
+pub const MAX_READ: usize = 4 * MAX_OUTPUT;
 /// The most commits `log` lists.
 pub const MAX_COMMITS: u32 = 200;
 
@@ -70,6 +87,12 @@ pub struct GitRead {
     #[serde(default)]
     pub pattern: Option<String>,
 }
+
+/// The pathspec of a request that names no path: the working folder, so a
+/// folder inside a bigger repository never shows its neighbours (sixth
+/// audit, I). Git reads it from the folder it runs in (`-C`), which is the
+/// working folder, not the repository's top.
+const HERE: &str = ".";
 
 /// The commands the view runs.
 pub const COMMANDS: &[&str] = &[
@@ -219,10 +242,13 @@ fn without_secret_lines(text: &str) -> (String, usize) {
     (kept, dropped)
 }
 
-/// A revision, or `rev:path` (a file as it was), as `show` takes it.
+/// A revision, or `rev:path` (a file as it was), as `show` takes it. The
+/// path is read from the working folder (`rev:./path`), never from the
+/// repository's top: a folder inside a bigger repository sees only itself
+/// (sixth audit, I).
 fn revision_or_blob(rev: &str) -> Result<String, AppError> {
     match rev.split_once(':') {
-        Some((name, path)) => Ok(format!("{}:{}", revision(name)?, relative_path(path)?)),
+        Some((name, path)) => Ok(format!("{}:./{}", revision(name)?, relative_path(path)?)),
         None => revision(rev).map(str::to_string),
     }
 }
@@ -239,9 +265,9 @@ pub fn arguments(request: &GitRead) -> Result<Vec<String>, AppError> {
             args.push("--no-show-signature".to_string());
             let blob = shown.contains(':');
             args.push(shown);
-            args.push("--".to_string());
-            args.extend(path.map(str::to_string));
             if !blob {
+                args.push("--".to_string());
+                args.push(path.unwrap_or(HERE).to_string());
                 args.extend(crate::path_confinement::secret_pathspecs());
             }
             return Ok(args);
@@ -356,7 +382,7 @@ pub fn arguments(request: &GitRead) -> Result<Vec<String>, AppError> {
         }
     }
     args.push("--".to_string());
-    args.extend(path.map(str::to_string));
+    args.push(path.unwrap_or(HERE).to_string());
     if matches!(request.command.as_str(), "diff" | "show" | "grep") {
         args.extend(crate::path_confinement::secret_pathspecs());
     }
@@ -387,21 +413,32 @@ pub fn read(root: &Path, request: &GitRead) -> Result<Value, AppError> {
         }
     }
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = match crate::hermes_bridge::jailed_git::run(root, &borrowed) {
-        Ok(output) => output,
-        Err(error) if error.code == "git_unsafe_folder" => {
-            return Ok(json!({"refused": true, "error": REFUSED}));
-        }
-        Err(error) => return Err(error),
-    };
-    // Filtered again, file by file, whatever the pathspecs left.
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    // Read up to `MAX_READ` and no further, git stopped there (sixth
+    // audit, J): a 300 MB file in a commit costs no more than this.
+    let (output, cut) =
+        match crate::hermes_bridge::jailed_git::run_capped(root, &borrowed, MAX_READ) {
+            Ok(read) => read,
+            Err(error) if error.code == "git_unsafe_folder" => {
+                return Ok(json!({"refused": true, "error": REFUSED}));
+            }
+            Err(error) => return Err(error),
+        };
+    // Filtered again, file by file, whatever the pathspecs left. A line the
+    // cap cut is left out whole.
+    let mut read = output.stdout.as_slice();
+    if cut {
+        read = read
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(&[][..], |at| &read[..=at]);
+    }
+    let text = String::from_utf8_lossy(read).into_owned();
     let (text, withheld) = match request.command.as_str() {
         "diff" | "show" => without_secret_sections(&text),
         "grep" => without_secret_lines(&text),
         _ => (text, 0),
     };
-    let truncated = text.len() > MAX_OUTPUT;
+    let truncated = cut || text.len() > MAX_OUTPUT;
     let mut end = text.len().min(MAX_OUTPUT);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -410,12 +447,13 @@ pub fn read(root: &Path, request: &GitRead) -> Result<Value, AppError> {
         "command": request.command,
         "output": &text[..end],
         "truncated": truncated,
-        "exit_code": output.status.code(),
+        // Stopped at the cap: git's own exit says nothing of the request.
+        "exit_code": if cut { None } else { output.status.code() },
     });
     if withheld > 0 {
         answer["secrets_withheld"] = json!(withheld);
     }
-    if !output.status.success() {
+    if !output.status.success() && !cut {
         let stderr = &output.stderr[..output.stderr.len().min(4096)];
         answer["error"] = json!(String::from_utf8_lossy(stderr));
     }

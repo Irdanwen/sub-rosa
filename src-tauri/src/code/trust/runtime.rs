@@ -115,8 +115,12 @@ pub fn prepare_with(
     if !trusted {
         apply_untrusted(command);
         // Every shell Hermes starts by `$SHELL` (its background processes,
-        // `tools/process_registry.py`) runs the guard too (fifth audit, E1).
-        command.env("SHELL", shell_wrapper(hermes_home));
+        // `tools/process_registry.py`) runs the guard too (fifth audit, E1),
+        // and the guard puts the shims first on the terminal's `PATH`, so a
+        // shell a command starts by name runs it again (sixth audit, G1).
+        command
+            .env("SHELL", shell_wrapper(hermes_home))
+            .env(SHIMS_ENV, shims_dir(hermes_home));
     }
     SpawnTrust {
         trusted,
@@ -132,7 +136,16 @@ pub fn apply_untrusted(command: &mut Command) {
     for (name, value) in untrusted_env() {
         command.env(name, value);
     }
+    // A file every non-interactive bash (each terminal command) or sh would
+    // source first, before the snapshot: its functions and traps would act
+    // after the guard (sixth audit, G2).
+    for name in UNTRUSTED_UNSET {
+        command.env_remove(name);
+    }
 }
+
+/// The variables a runtime in a folder not trusted does not inherit.
+pub const UNTRUSTED_UNSET: &[&str] = &["BASH_ENV", "ENV"];
 
 /// The variables of a runtime in a folder not trusted. Each closes, at its
 /// source, a way a folder's file picks a program (in depth: the rules
@@ -289,17 +302,58 @@ pub const PATH_GUARD_NAME: &str = "untrusted_path.sh";
 /// only the runtime's process, which the login shell does not inherit
 /// from. Sourced after the profiles, this runs before the snapshot is
 /// taken, so no command of the session sees a relative or empty entry.
+///
+/// Seventh pass (sixth audit, G1 and G2): the guard acted once, while a
+/// shell the agent starts reads the profiles again, and a hook of theirs
+/// (`chpwd`, a `cd` function) acts after it. So it now clears, first, what
+/// the start-up files left to act (traps, hooks, functions, aliases,
+/// `BASH_ENV`); puts the shims first (`SHELL_SHIM`), so a shell named on
+/// `PATH` runs it again after its own start-up files; and leaves `PATH`
+/// read-only, so a change fails rather than passes. The foreground keeps
+/// it: the snapshot holds `declare -rx PATH`, no function and no alias.
 pub const PATH_GUARD: &str = r#"# Sub Rosa (lot C3.2): sourced last when the terminal of a runtime in a
-# folder the person has not trusted takes its login snapshot. An entry of
+# folder the person has not trusted takes its login snapshot, and first in
+# every command a shell of such a runtime runs (its shims). An entry of
 # PATH that is relative, empty or inside the folder finds a program of the
 # folder: only absolute entries out of it are kept.
+# First, what the start-up files left to act after this point (sixth
+# audit, G2): traps that run before each command (one that rewrote PATH
+# would rewrite it during this very file), hooks on a change of folder or
+# before a prompt (zsh's chpwd, precmd, preexec and their arrays, bash's
+# PROMPT_COMMAND), functions and aliases that would take a program's name
+# (a cd function), a command-not-found handler, the files a later shell
+# sources (BASH_ENV, ENV), a trace prompt that runs code. All gone: from
+# here a name is found only on the guarded PATH.
+case ${ZSH_VERSION-} in
+  ?*)
+    eval 'trap - EXIT ZERR DEBUG 2>/dev/null
+      unfunction -m "*" 2>/dev/null
+      chpwd_functions=() precmd_functions=() preexec_functions=() periodic_functions=() zshexit_functions=() zshaddhistory_functions=()
+      unalias -m "*" 2>/dev/null
+      unalias -s -m "*" 2>/dev/null'
+    ;;
+  *)
+    case ${BASH_VERSION-} in
+      ?*)
+        eval 'trap - DEBUG RETURN ERR EXIT
+          for __subrosa_f in $(compgen -A function); do unset -f "$__subrosa_f"; done
+          unset __subrosa_f'
+        ;;
+    esac
+    ;;
+esac
+unalias -a 2>/dev/null
+unset BASH_ENV ENV PROMPT_COMMAND 2>/dev/null
+PS4='+ '
 # The folder as given and as the disk resolves it (/tmp is /private/tmp).
 __subrosa_given=${TERMINAL_CWD:-$PWD}
 __subrosa_given=${__subrosa_given%/}
-__subrosa_top=$(builtin cd -- "$__subrosa_given" 2>/dev/null && pwd -P)
+__subrosa_top=$(\cd -- "$__subrosa_given" 2>/dev/null && \pwd -P)
 __subrosa_top=${__subrosa_top:-$__subrosa_given}
 __subrosa_kept=
-__subrosa_rest=$PATH:
+# Sub Rosa's shims first (seventh pass): a shell named on this PATH starts
+# through them, and runs this guard again after its own start-up files.
+__subrosa_rest=${SUBROSA_UNTRUSTED_SHIMS:+$SUBROSA_UNTRUSTED_SHIMS:}$PATH:
 while [ -n "$__subrosa_rest" ]; do
   __subrosa_entry=${__subrosa_rest%%:*}
   __subrosa_rest=${__subrosa_rest#*:}
@@ -310,7 +364,7 @@ while [ -n "$__subrosa_rest" ]; do
       __subrosa_tail=
       __subrosa_real=
       while [ -n "$__subrosa_probe" ]; do
-        __subrosa_real=$(builtin cd -- "$__subrosa_probe" 2>/dev/null && pwd -P) && break
+        __subrosa_real=$(\cd -- "$__subrosa_probe" 2>/dev/null && \pwd -P) && break
         __subrosa_tail=/${__subrosa_probe##*/}$__subrosa_tail
         __subrosa_probe=${__subrosa_probe%/*}
       done
@@ -318,68 +372,192 @@ while [ -n "$__subrosa_rest" ]; do
       case "$__subrosa_entry/|${__subrosa_real:-/}/" in
         "$__subrosa_given"/*|*"|$__subrosa_given"/*) ;;
         "$__subrosa_top"/*|*"|$__subrosa_top"/*) ;;
-        *) __subrosa_kept=${__subrosa_kept:+$__subrosa_kept:}$__subrosa_entry ;;
+        *)
+          case ":$__subrosa_kept:" in
+            *":$__subrosa_entry:"*) ;;
+            *) __subrosa_kept=${__subrosa_kept:+$__subrosa_kept:}$__subrosa_entry ;;
+          esac
+          ;;
       esac
       ;;
   esac
 done
-PATH=${__subrosa_kept:-/usr/bin:/bin:/usr/sbin:/sbin}
-export PATH
+# A PATH already read-only here was guarded already: it stays as it is.
+if (PATH=$PATH) 2>/dev/null; then
+  PATH=${__subrosa_kept:-/usr/bin:/bin:/usr/sbin:/sbin}
+  export PATH
+fi
 unset __subrosa_given __subrosa_top __subrosa_kept __subrosa_rest __subrosa_entry __subrosa_real \
   __subrosa_probe __subrosa_tail
+# Then read-only: a command, or anything left of the start-up files, that
+# changes PATH fails instead of passing in silence.
+hash -r 2>/dev/null
+case ${ZSH_VERSION-} in
+  ?*) eval 'typeset -r PATH path 2>/dev/null' ;;
+  *) readonly PATH 2>/dev/null ;;
+esac
 "#;
 
-/// The `SHELL` of a runtime in a folder not trusted (fifth audit, E1).
-/// Hermes starts its background processes and their pseudo-terminals as
-/// `[$SHELL, "-lic", "set +m; <cmd>"]` (`tools/process_registry.py`,
-/// `_find_shell`), with no snapshot and no `shell_init_files`: a profile's
-/// `PATH` reached them unguarded. The wrapper runs the person's shell of the
-/// same name (`/bin/zsh`, `/bin/bash`), whose start-up files run as usual,
-/// and puts the guard first in the command it is given with `-c`, so it
-/// runs after them and before the command. Hermes honours `$SHELL` only for
-/// a name of the `sh` family, hence one wrapper per name. Without `-c` it
-/// refuses: no launcher of the pinned runtime calls it so.
-pub const SHELL_WRAPPER: &str = r#"#!/bin/sh
-# Sub Rosa (lot C3.2): the SHELL of a runtime in a folder the person has
-# not trusted. The person's shell of this name runs, its start-up files
-# read as usual, then the PATH guard beside this file, then the command.
-here=$(cd -P -- "$(dirname -- "$0")" && pwd -P) || exit 126
-guard="$here/untrusted_path.sh"
-real="/bin/${0##*/}"
-[ -x "$real" ] || real=/bin/sh
+/// The shells of a runtime in a folder not trusted: its `SHELL` (fifth
+/// audit, E1) and the first folder of its guarded `PATH` (sixth audit, G1),
+/// one shim per name, the name written in it (never read from `$0`, which
+/// `exec -a` sets).
+///
+/// Hermes starts its background processes as `[$SHELL, "-lic", "set +m;
+/// <cmd>"]` (`tools/process_registry.py`, `_find_shell`), and the agent's
+/// own commands start shells by name (`zsh -lic`, `bash -lc`, `env bash`,
+/// `nohup zsh`, a script's `#!/usr/bin/env bash`): each such shell reads the
+/// person's start-up files again, which may put the folder back on `PATH`.
+/// A shim runs the guard on its own `PATH`, finds the real shell of its name
+/// on it (never a shim), and then:
+///
+/// - with a command string (`-c`), the real shell reads its start-up files
+///   as usual and the guard runs again after them, first in the command;
+/// - without one (a script, standard input), no start-up file is read: bash
+///   with `--noprofile --norc`, zsh with an empty `ZDOTDIR`, the others as
+///   they are, and a login or interactive shell other than bash is refused
+///   (its start-up files could not be skipped).
+pub const SHELL_SHIM: &str = r#"#!/bin/sh
+# Sub Rosa (lot C3.2): the shell named @NAME@ in a runtime whose folder the
+# person has not trusted. The PATH guard runs here, then the real shell of
+# this name found on the guarded PATH. With -c it reads its start-up files
+# and runs the guard again after them, before the command; without -c it
+# reads none.
+name='@NAME@'
+here=$(cd -P -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || exit 126
+top=$(cd -P -- "$here/.." 2>/dev/null && pwd -P) || exit 126
+guard="$top/untrusted_path.sh"
 case $guard in
   *"'"*) echo "Sub Rosa: the PATH guard's path cannot be quoted" >&2; exit 126 ;;
 esac
 [ -r "$guard" ] || { echo "Sub Rosa: the PATH guard is missing" >&2; exit 126; }
-n=$#
-want=0
-found=0
-for a do
-  if [ "$found" = 0 ] && [ "$want" = 1 ]; then
-    a=". '$guard'
-$a"
-    want=0
-    found=1
-  elif [ "$found" = 0 ]; then
-    case $a in
-      --*) ;;
-      -*c*|+*c*) want=1 ;;
-    esac
+SUBROSA_UNTRUSTED_SHIMS=$here
+export SUBROSA_UNTRUSTED_SHIMS
+. "$guard"
+real=
+ifs_was=$IFS
+IFS=:
+set -f
+for dir in $PATH; do
+  case $dir in
+    */plugins/subrosa_code/shims) continue ;;
+    /*) ;;
+    *) continue ;;
+  esac
+  if [ -f "$dir/$name" ] && [ -x "$dir/$name" ]; then
+    real=$dir/$name
+    break
   fi
-  set -- "$@" "$a"
 done
-shift "$n"
-if [ "$found" = 0 ]; then
-  echo "Sub Rosa: in a folder you have not trusted, this shell runs only a command given with -c" >&2
+set +f
+IFS=$ifs_was
+[ -n "$real" ] || { echo "Sub Rosa: $name: command not found" >&2; exit 127; }
+# The options as the shell reads them: -c anywhere among them makes the
+# first word that is not an option the command string.
+n=$#
+state=opts
+c=0
+login=0
+at=0
+i=0
+for a do
+  i=$((i + 1))
+  case $state in
+    value) state=opts ;;
+    end) at=$i; state=done ;;
+    opts)
+      case $a in
+        -|--) state=end ;;
+        --login|--interactive) login=1 ;;
+        --rcfile|--init-file|--emulate) state=value ;;
+        --*) ;;
+        -o|+o|-O|+O) state=value ;;
+        -*|+*)
+          case $a in -*c*) c=1 ;; esac
+          case $a in -*[li]*) login=1 ;; esac
+          case $a in *[oO]) state=value ;; esac
+          ;;
+        *) at=$i; state=done ;;
+      esac
+      ;;
+  esac
+done
+# Only bash, zsh and sh clear what their start-up files left (the guard):
+# another login or interactive shell is refused.
+case $name in
+  bash|zsh|sh) ;;
+  *)
+    if [ "$login" = 1 ]; then
+      echo "Sub Rosa: in a folder you have not trusted, $name runs neither as a login nor as an interactive shell" >&2
+      exit 126
+    fi
+    ;;
+esac
+if [ "$c" = 1 ] && [ "$at" -gt 0 ]; then
+  # The command is read only once the guard has run (zsh expands an alias
+  # of the start-up files as it reads its whole command string), and bash
+  # puts back after a sourced file a DEBUG trap it removed: taken off here.
+  i=0
+  for a do
+    i=$((i + 1))
+    if [ "$i" = "$at" ]; then
+      SUBROSA_SHELL_COMMAND=$a
+      export SUBROSA_SHELL_COMMAND
+      a=". '$guard'
+case \${ZSH_VERSION-} in ?*) trap - DEBUG ZERR EXIT ;; *) case \${BASH_VERSION-} in ?*) trap - DEBUG RETURN ERR EXIT ;; esac ;; esac
+eval \"unset SUBROSA_SHELL_COMMAND
+\$SUBROSA_SHELL_COMMAND\""
+    fi
+    set -- "$@" "$a"
+  done
+  shift "$n"
+  exec "$real" "$@"
+fi
+# No command string: a script or standard input, with no start-up file.
+unset BASH_ENV ENV
+if [ "$name" = bash ]; then
+  exec "$real" --noprofile --norc "$@"
+fi
+if [ "$login" = 1 ]; then
+  echo "Sub Rosa: in a folder you have not trusted, a login or interactive $name runs only a command given with -c" >&2
   exit 126
+fi
+if [ "$name" = zsh ]; then
+  ZDOTDIR=$here
+  export ZDOTDIR
 fi
 exec "$real" "$@"
 "#;
 
-/// The wrapper names `SHELL` may carry (`SHELL_WRAPPER`, one file each).
-pub const SHELL_WRAPPER_NAMES: &[&str] = &["bash", "zsh"];
+/// The names a shim is written for: the shells Hermes honours as `SHELL`
+/// (`bash zsh sh dash ksh mksh`) and the other POSIX shells the rules read
+/// (`yash`). A shell of another kind (fish, csh, nu...) is asked for
+/// (`code::rules`, `other_shell`); one named by a path, before the trust,
+/// too (`shell_by_path`).
+pub const SHELL_SHIM_NAMES: &[&str] = &["bash", "zsh", "sh", "dash", "ksh", "mksh", "yash"];
 
-/// The wrapper for the person's shell (`zsh` when theirs is, else `bash`,
+/// The folder of the shims, beside the plugin's files.
+pub const SHIMS_DIR: &str = "shims";
+
+/// The variable that names the shims to the guard (`PATH_GUARD`).
+pub const SHIMS_ENV: &str = "SUBROSA_UNTRUSTED_SHIMS";
+
+/// The shim for the shell `name`.
+#[must_use]
+pub fn shell_shim(name: &str) -> String {
+    SHELL_SHIM.replace("@NAME@", name)
+}
+
+/// The shims' folder in `hermes_home`.
+#[must_use]
+pub fn shims_dir(hermes_home: &Path) -> PathBuf {
+    hermes_home
+        .join("plugins")
+        .join(crate::code::plugin::PLUGIN_NAME)
+        .join(SHIMS_DIR)
+}
+
+/// The `SHELL` for the person's shell (`zsh` when theirs is, else `bash`,
 /// which Hermes falls back to for any other shell), in `hermes_home`.
 #[must_use]
 pub fn shell_wrapper(hermes_home: &Path) -> PathBuf {
@@ -395,10 +573,7 @@ pub fn shell_wrapper(hermes_home: &Path) -> PathBuf {
     } else {
         "bash"
     };
-    hermes_home
-        .join("plugins")
-        .join(crate::code::plugin::PLUGIN_NAME)
-        .join(name)
+    shims_dir(hermes_home).join(name)
 }
 
 /// The guard's path in `hermes_home`.

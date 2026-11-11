@@ -34,8 +34,9 @@ const SENSITIVE_DIRECTORIES: &[&str] = &[".ssh", ".aws", ".azure", ".gnupg", ".k
 /// behalf (the Files panel), whatever git says about them (ADR-0140, third
 /// and fourth addenda of 2026-11-03). Recognized by their name only: a
 /// secret copied or hard-linked under a plain name is not. One leading or
-/// one trailing `*` at most; compared without case (the file systems of
-/// macOS and Windows do not tell case apart). Also the git pathspecs that
+/// one trailing `*` at most; compared as the disk compares names
+/// (`fold_name`: the file systems of macOS and Windows tell apart neither
+/// case, in Unicode's sense, nor normalization). Also the git pathspecs that
 /// keep them out of a diff (`secret_pathspecs`). Meant to be reused (C3.5).
 pub const SECRET_FILE_PATTERNS: &[&str] = &[
     // Environment files.
@@ -79,6 +80,23 @@ pub const SECRET_FILE_PATTERNS: &[&str] = &[
 /// (`is_sensitive_component`) adds it.
 const LOCK_SUFFIX: &str = ".lock";
 
+/// A file name as the disk compares it (lot C3.2, seventh pass, after the
+/// sixth audit, F1): APFS and NTFS tell names apart neither by case, with
+/// Unicode's own folding (`ſ` is `s`, the Kelvin sign is `k`), nor by
+/// normalization (a composed and a decomposed `é` are one name). Folded
+/// wider than the disk on purpose (compatibility forms too: a ligature, a
+/// full-width letter): a name that folds onto a secret is a secret, never
+/// the other way round. Unicode's compatibility caseless match, with an
+/// upper then lower case for its case folding: `NFKC(fold(NFKD(fold(NFD(x)))))`.
+#[must_use]
+pub fn fold_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let fold = |text: &str| text.to_uppercase().to_lowercase();
+    let once = fold(&name.nfd().collect::<String>());
+    let twice = fold(&once.nfkd().collect::<String>());
+    twice.nfkc().collect()
+}
+
 fn matches_pattern(name: &str, pattern: &str) -> bool {
     if let Some(suffix) = pattern.strip_prefix('*') {
         name.ends_with(suffix)
@@ -96,7 +114,7 @@ pub fn is_secret_file(relative: &Path) -> bool {
     let names: Vec<String> = relative
         .components()
         .filter_map(|component| match component {
-            Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            Component::Normal(name) => Some(fold_name(&name.to_string_lossy())),
             _ => None,
         })
         .collect();
@@ -106,7 +124,7 @@ pub fn is_secret_file(relative: &Path) -> bool {
     in_store || names.last().is_some_and(|name| is_secret_name(name))
 }
 
-/// Whether one lowercased file name is in `SECRET_FILE_PATTERNS`.
+/// Whether one folded file name (`fold_name`) is in `SECRET_FILE_PATTERNS`.
 fn is_secret_name(name: &str) -> bool {
     SECRET_FILE_PATTERNS
         .iter()
@@ -157,7 +175,7 @@ pub fn is_sensitive_path(path: &Path) -> bool {
 /// Hermes bridge and the media gallery each used to check on their own — when
 /// two lists are merged the wider one wins, or factoring loses coverage.
 pub fn is_sensitive_component(name: &str) -> bool {
-    let normalized = name.to_lowercase();
+    let normalized = fold_name(name);
     SENSITIVE_DIRECTORIES.contains(&normalized.as_str())
         || is_secret_name(&normalized)
         || normalized.ends_with(LOCK_SUFFIX)
@@ -480,5 +498,39 @@ mod tests {
         assert!(secret_pathspecs()
             .iter()
             .all(|spec| spec.starts_with(":(exclude,glob,icase)**/")));
+    }
+
+    /// Names the disk folds onto a secret are secrets (sixth audit, F1):
+    /// a long s, a Kelvin sign, a dotted capital, a ligature, a full-width
+    /// letter, upper case, and composed or decomposed accents alike.
+    #[test]
+    fn a_name_the_disk_folds_onto_a_secret_is_a_secret() {
+        for name in [
+            "\u{17f}ecrets.json",
+            "SECRETS.JSON",
+            ".ENV",
+            "config/.\u{212a}ube/config",
+            ".\u{17f}\u{17f}h/id_ed25519.pub",
+            "\u{fb01}rebase-\u{17f}ervice-account.json",
+            "\u{ff0e}env",
+            "CREDENTIALS",
+            "cl\u{e9}.pem",
+            "cle\u{301}.PEM",
+            "C\u{301}.key",
+        ] {
+            assert!(is_secret_file(Path::new(name)), "{name:?}");
+        }
+        assert!(is_sensitive_component("\u{17f}ecrets.json"));
+        assert!(is_sensitive_component(".\u{17f}SH"));
+        assert_eq!(fold_name("Cafe\u{301}"), fold_name("caf\u{e9}"));
+        assert_eq!(fold_name("STRA\u{df}E"), "strasse");
+        for name in [
+            "\u{17f}rc/main.rs",
+            "env.ts",
+            "r\u{e9}sum\u{e9}.md",
+            "\u{130}ndex.md",
+        ] {
+            assert!(!is_secret_file(Path::new(name)), "{name:?}");
+        }
     }
 }

@@ -70,7 +70,16 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
     )?;
     let code = plugins.join(crate::code::plugin::PLUGIN_NAME);
     own_plugin_dir(&code, &crate::code::plugin::files())?;
-    crate::code::plugin::make_wrappers_executable(&code)
+    // Its shims, in a folder of their own: made exactly these too (the
+    // plugin's folder was just emptied of it).
+    let shims = code.join(crate::code::trust::runtime::SHIMS_DIR);
+    let written = crate::code::plugin::shims();
+    let borrowed: Vec<(&str, &str)> = written
+        .iter()
+        .map(|(name, contents)| (*name, contents.as_str()))
+        .collect();
+    own_plugin_dir(&shims, &borrowed)?;
+    crate::code::plugin::make_shims_executable(&shims)
 }
 
 /// One of the app's plugin folders, made exactly `files`: a link or a file
@@ -241,13 +250,32 @@ mod tests {
             names(crate::code::plugin::PLUGIN_NAME),
             vec![
                 "__init__.py",
-                "bash",
                 "guards.py",
                 "plugin.yaml",
+                "shims",
                 "untrusted_path.sh",
-                "zsh"
             ]
         );
+        // A file planted among the shims (a `.zshenv` the empty `ZDOTDIR`
+        // would read) is gone at the next start.
+        let shims = home
+            .path()
+            .join("plugins")
+            .join(crate::code::plugin::PLUGIN_NAME)
+            .join("shims");
+        std::fs::write(shims.join(".zshenv"), "export PATH=.").unwrap();
+        install_plugin(home.path()).unwrap();
+        let mut shim_names: Vec<String> = std::fs::read_dir(&shims)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        shim_names.sort();
+        let mut expected: Vec<String> = crate::code::trust::runtime::SHELL_SHIM_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(shim_names, expected);
         let source = std::fs::read_to_string(
             home.path()
                 .join("plugins")

@@ -478,7 +478,7 @@ fn a_background_command_runs_the_guard_or_asks_and_no_shell_is_probed() {
     };
     let mark = toy.home.join("shell-ran");
     let plain = toy.home.join("plain-shell");
-    let wrappers = toy.home.join("plugins/subrosa_code");
+    let wrappers = toy.home.join("plugins/subrosa_code/shims");
     let wrapper = wrappers.join("zsh");
     std::fs::create_dir_all(&wrappers).unwrap();
     for script in [&plain, &wrapper] {

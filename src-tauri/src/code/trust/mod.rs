@@ -29,6 +29,8 @@ pub mod store;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]
+mod launchers_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod sieve_tests;

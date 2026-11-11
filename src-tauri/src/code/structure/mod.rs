@@ -421,6 +421,8 @@ pub async fn route(
 #[cfg(test)]
 mod bounds_tests;
 #[cfg(test)]
+mod git_view_audit6_tests;
+#[cfg(test)]
 mod git_view_tests;
 #[cfg(test)]
 mod tests;

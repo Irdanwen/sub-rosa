@@ -81,12 +81,34 @@ pub(crate) fn run(folder: &Path, args: &[&str]) -> Result<Output, AppError> {
     run_within(folder, args, GIT_TIMEOUT)
 }
 
+/// The same, reading at most `cap` bytes of each of git's outputs (lot
+/// C3.2, seventh pass, after the sixth audit, J): past them git's group is
+/// stopped and what was read is returned, with `true`. The memory a call
+/// takes is bounded by the cap, whatever the repository holds.
+pub(crate) fn run_capped(
+    folder: &Path,
+    args: &[&str],
+    cap: usize,
+) -> Result<(Output, bool), AppError> {
+    output_capped(prepared(folder, args, GIT_TIMEOUT)?, GIT_TIMEOUT, Some(cap))
+}
+
 /// The same, within `timeout`.
 pub(crate) fn run_within(
     folder: &Path,
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Result<Output, AppError> {
+    output_within(prepared(folder, args, timeout)?, timeout)
+}
+
+/// The command for git `args` on `folder`, every layer applied, once the
+/// folder's configuration is checked.
+fn prepared(
+    folder: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<Command, AppError> {
     let sandbox = if super::sandbox_profile::jail_engages() {
         Some(sandbox_for(folder).map_err(|error| {
             AppError::new(
@@ -102,7 +124,7 @@ pub(crate) fn run_within(
     AFTER_THE_CHECK.with(|hook| hook.take().map(|hook| hook()));
     let mut cmd = build(folder, sandbox.as_ref(), true);
     cmd.args(confined_args(args));
-    output_within(cmd, timeout)
+    Ok(cmd)
 }
 
 // Tests only: what happens between the check and the command (the jail
@@ -150,7 +172,18 @@ pub(crate) fn confined_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// for the process and for its pipes (a process it started may hold them
 /// open after it ended). Past it, git's whole process group is killed (git
 /// starts its helpers in it) and the pipes are not waited on any longer.
-fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Output, AppError> {
+fn output_within(cmd: Command, timeout: std::time::Duration) -> Result<Output, AppError> {
+    output_capped(cmd, timeout, None).map(|(output, _)| output)
+}
+
+/// [`output_within`], each output read up to `cap` bytes when given: the
+/// pipe is read in chunks and left at the cap, and git's group is stopped
+/// by its exact id (the child's own group) as soon as one output is full.
+fn output_capped(
+    mut cmd: Command,
+    timeout: std::time::Duration,
+    cap: Option<usize>,
+) -> Result<(Output, bool), AppError> {
     use std::io::Read as _;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -162,12 +195,27 @@ fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Outpu
         .spawn()
         .map_err(|error| AppError::new("git_unavailable", error.to_string()))?;
     let (sender, received) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
+    let full = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>, is_out: bool| {
         let sender = sender.clone();
+        let full = std::sync::Arc::clone(&full);
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+                let mut chunk = vec![0u8; 64 * 1024];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                    if let Some(cap) = cap.filter(|cap| bytes.len() >= *cap) {
+                        bytes.truncate(cap);
+                        full.store(true, std::sync::atomic::Ordering::SeqCst);
+                        break;
+                    }
+                }
             }
             let _ = sender.send((is_out, bytes));
         });
@@ -204,6 +252,18 @@ fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Outpu
             Ok(None) => {}
             Err(error) => return Err(AppError::new("git_unavailable", error.to_string())),
         }
+        // An output at its cap: git and its helpers are stopped, by the
+        // child's own group.
+        if full.load(std::sync::atomic::Ordering::SeqCst) {
+            #[cfg(unix)]
+            super::jail_reaper_gate::killpg_child(&child, libc::SIGKILL);
+            #[cfg(not(unix))]
+            let _ = child.kill();
+            match child.wait() {
+                Ok(status) => break status,
+                Err(error) => return Err(AppError::new("git_unavailable", error.to_string())),
+            }
+        }
         if std::time::Instant::now() >= deadline {
             return Err(timed_out(&mut child));
         }
@@ -223,11 +283,14 @@ fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Outpu
         }
         open -= 1;
     }
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok((
+        Output {
+            status,
+            stdout,
+            stderr,
+        },
+        full.load(std::sync::atomic::Ordering::SeqCst),
+    ))
 }
 
 /// Builds the command: under `sandbox` when given, with the neutral

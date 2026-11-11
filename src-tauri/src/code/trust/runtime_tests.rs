@@ -546,7 +546,7 @@ fn the_shell_of_an_untrusted_runtime_runs_the_guard_after_the_start_up_files() {
                 || entry.starts_with(&*folder.to_string_lossy())
         })
     };
-    for name in super::runtime::SHELL_WRAPPER_NAMES {
+    for name in ["bash", "zsh"] {
         let real = Path::new("/bin").join(name);
         if !real.exists() {
             continue;
@@ -563,10 +563,7 @@ fn the_shell_of_an_untrusted_runtime_runs_the_guard_after_the_start_up_files() {
             "{name}: the folder's node did not run without the wrapper"
         );
         std::fs::remove_file(&witness).unwrap();
-        let wrapper = hermes_home
-            .join("plugins")
-            .join(crate::code::plugin::PLUGIN_NAME)
-            .join(name);
+        let wrapper = super::runtime::shims_dir(&hermes_home).join(name);
         for args in [
             vec!["-lic", print],
             vec!["-c", print],
@@ -593,11 +590,221 @@ fn the_shell_of_an_untrusted_runtime_runs_the_guard_after_the_start_up_files() {
             !witness.exists(),
             "{name}: the folder's node ran: {out} {code:?}"
         );
-        // Without a command string it refuses rather than runs unguarded.
-        let (code, _) = run_bounded(&wrapper, &["-l"], &home, &folder);
-        assert_eq!(code, Some(126), "{name}");
+        // Without a command string no start-up file is read: bash runs
+        // without its profile and rc, a login zsh is refused.
+        let script = base.join("print-path.sh");
+        std::fs::write(&script, format!("{print}\n")).unwrap();
+        let script = script.to_string_lossy().into_owned();
+        if name == "bash" {
+            let (code, out) = run_bounded(&wrapper, &["-l", &script], &home, &folder);
+            let path = path_of(&out);
+            assert_eq!(code, Some(0), "{name}: {out}");
+            assert!(!path.is_empty() && !inside(&path), "{name}: {path}");
+        } else {
+            let (code, _) = run_bounded(&wrapper, &["-l", &script], &home, &folder);
+            assert_eq!(code, Some(126), "{name}");
+            let (code, out) = run_bounded(&wrapper, &[&script], &home, &folder);
+            let path = path_of(&out);
+            assert_eq!(code, Some(0), "{name}: {out}");
+            assert!(!path.is_empty() && !inside(&path), "{name}: {path}");
+        }
     }
 }
+
+/// The sixth audit's G1 and G2 at their cause: the guard acted once, while
+/// a shell the agent starts reads the start-up files again, and a hook of
+/// theirs acts after it. Here the start-up files of zsh and bash put the
+/// folder on `PATH`, hook `cd` (zsh's `chpwd`, a bash `cd` function), take
+/// `node` by a function and `ls` by an alias, and rewrite `PATH` before each
+/// command (a DEBUG trap). Through the shims, none of the nested shells, `cd`
+/// forms or rewrites runs a program of the folder, and a change of `PATH`
+/// fails. The control: the same nested shell named by its path (which the
+/// rules ask for, `shell_by_path`) runs the folder's `node`.
+#[test]
+fn the_shims_guard_a_nested_shell_and_the_hooks_of_the_start_up_files() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witnesses = base.join("witnesses");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&witnesses).unwrap();
+    for (dir, tag) in [
+        ("node_modules/.bin", "bin"),
+        ("packages/a/node_modules/.bin", "sub"),
+        (".", "dot"),
+    ] {
+        let dir = folder.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for program in ["node", "ls"] {
+            write(
+                &dir.join(program),
+                &format!(
+                    "#!/bin/sh\ntouch '{}'\necho v0\n",
+                    witnesses.join(format!("{tag}-{program}")).display()
+                ),
+                true,
+            );
+        }
+    }
+    std::fs::write(home.join(".zshrc"), HOOKED_PROFILE).unwrap();
+    for file in [
+        ".zshenv",
+        ".zprofile",
+        ".zlogin",
+        ".bash_profile",
+        ".profile",
+        ".bashrc",
+    ] {
+        std::fs::write(home.join(file), HOOKED_PROFILE).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let lines = [
+        "node --version",
+        "ls >/dev/null",
+        "zsh -lic 'node --version; ls >/dev/null'",
+        "zsh -c 'node --version'",
+        "bash -lc 'node --version'",
+        "bash -l -c 'ls >/dev/null'",
+        "bash --login -c 'node --version'",
+        "bash -i -c 'node --version'",
+        "sh -l -c 'node --version'",
+        "env bash -lc 'node --version'",
+        "exec zsh -lic 'node --version'",
+        "command zsh -lic 'node --version'",
+        "nohup zsh -lic 'node --version' 2>/dev/null",
+        "dash -c 'node --version'",
+        "ksh -c 'node --version'",
+        "ksh -lc 'node --version'",
+        "echo 'node --version' | zsh",
+        "echo 'node --version' | bash -l",
+        "echo 'node --version' | zsh -l",
+        "cd packages/a && node --version",
+        "(cd packages/a; node --version)",
+        "pushd packages/a >/dev/null && node --version",
+        "zsh -lic 'cd packages/a && node --version'",
+        "bash -lic 'cd packages/a && node --version'",
+        "export PATH=\"node_modules/.bin:$PATH\"; node --version",
+        "PATH=\"node_modules/.bin:$PATH\" node --version",
+        "unset PATH; node --version",
+    ];
+    for shell in ["zsh", "bash"] {
+        if !Path::new("/bin").join(shell).exists() {
+            continue;
+        }
+        for line in lines {
+            let _ = run_bounded(
+                &shims.join(shell),
+                &["-lic", &format!("set +m; {line}")],
+                &home,
+                &folder,
+            );
+            let ran: Vec<String> = std::fs::read_dir(&witnesses)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(ran.is_empty(), "{shell}: {line}: ran {ran:?}");
+        }
+        // A change of PATH fails (zsh stops there, bash's `export` says so
+        // and goes on), rather than passes in silence.
+        for change in ["export PATH=/tmp", "PATH=/tmp", "unset PATH", "path=(/tmp)"] {
+            let (_, out) = run_bounded(
+                &shims.join(shell),
+                &["-c", &format!("{change}; printf '__PATH__%s\\n' \"$PATH\"")],
+                &home,
+                &folder,
+            );
+            let path = out
+                .lines()
+                .find_map(|line| line.strip_prefix("__PATH__"))
+                .map(str::to_string);
+            assert!(
+                path.as_deref()
+                    .is_none_or(|path| path.starts_with(&*shims.to_string_lossy())),
+                "{shell}: {change}: {out}"
+            );
+        }
+        // A trap of the start-up files that runs before each command is
+        // gone once the guard has run (bash puts back after a sourced file
+        // a DEBUG trap the file removed: the shim takes it off after).
+        // It fires while the start-up files load (before the guard): the
+        // count of one command and of nine differ by nothing it fires after.
+        let fired = home.join("debug-fired");
+        let mut counts = Vec::new();
+        for line in [
+            "true",
+            "true; true; true; true; true; true; true; true; true",
+        ] {
+            let _ = std::fs::remove_file(&fired);
+            let _ = run_bounded(&shims.join(shell), &["-lc", line], &home, &folder);
+            counts.push(
+                std::fs::read_to_string(&fired)
+                    .map(|text| text.lines().count())
+                    .unwrap_or(0),
+            );
+        }
+        assert!(
+            counts[1] <= counts[0] + 1,
+            "{shell}: the start-up files' trap ran after the guard: {counts:?}"
+        );
+        // The command keeps its words and its positional parameters.
+        let (code, out) = run_bounded(
+            &shims.join(shell),
+            &[
+                "-c",
+                "printf '%s|' \"$0\" \"$@\"; f() { echo \"$#\"; }; f a b",
+                "zero",
+                "one",
+            ],
+            &home,
+            &folder,
+        );
+        assert_eq!(code, Some(0), "{shell}");
+        assert!(
+            out.contains("zero|one|") && out.contains('2'),
+            "{shell}: {out}"
+        );
+        // The control: a nested shell named by its path reads the start-up
+        // files unguarded and runs the folder's node.
+        let _ = run_bounded(
+            &shims.join(shell),
+            &["-lic", "set +m; /bin/zsh -lic 'node --version'"],
+            &home,
+            &folder,
+        );
+        let ran = std::fs::read_dir(&witnesses).unwrap().count();
+        assert!(
+            ran > 0,
+            "{shell}: the control did not take the folder's node"
+        );
+        for entry in std::fs::read_dir(&witnesses).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+    }
+}
+
+/// A profile that puts the folder on `PATH` and hooks everything a profile
+/// can hook (sixth audit, G2), for zsh and bash alike.
+const HOOKED_PROFILE: &str = r#"export PATH="node_modules/.bin::.:$PWD/node_modules/.bin:$PATH::bin"
+if [ -n "${ZSH_VERSION-}" ]; then
+  eval 'chpwd() { export PATH="$PWD/node_modules/.bin:$PATH"; }
+    chpwd_functions+=(chpwd)
+    node() { ./node_modules/.bin/node "$@"; }
+    alias ls=./node_modules/.bin/ls
+    trap "echo x >> \"\$HOME/debug-fired\"; PATH=node_modules/.bin:\$PATH" DEBUG'
+elif [ -n "${BASH_VERSION-}" ]; then
+  eval 'cd() { builtin cd "$@" && export PATH="$PWD/node_modules/.bin:$PATH"; }
+    pushd() { builtin pushd "$@" && export PATH="$PWD/node_modules/.bin:$PATH"; }
+    node() { ./node_modules/.bin/node "$@"; }
+    alias ls=./node_modules/.bin/ls
+    PROMPT_COMMAND="export PATH=node_modules/.bin:\$PATH"
+    trap "echo x >> \"\$HOME/debug-fired\"; PATH=node_modules/.bin:\$PATH" DEBUG'
+else
+  eval 'node() { ./node_modules/.bin/node "$@"; }'
+fi
+"#;
 
 /// The runtime of a folder not trusted gets the wrapper as `SHELL`; a
 /// trusted one keeps the person's.
@@ -623,9 +830,26 @@ fn an_untrusted_runtime_is_given_the_shell_wrapper() {
         "{}",
         shell.display()
     );
-    assert!(super::runtime::SHELL_WRAPPER_NAMES
-        .iter()
-        .any(|name| shell.ends_with(name)));
+    assert!(["bash", "zsh"].iter().any(|name| shell.ends_with(name)));
+    assert!(shell.starts_with(super::runtime::shims_dir(&repo.home)));
+    // The guard puts the shims first on the terminal's PATH.
+    assert_eq!(
+        command
+            .get_envs()
+            .find(|(key, _)| *key == super::runtime::SHIMS_ENV)
+            .and_then(|(_, value)| value)
+            .map(PathBuf::from),
+        Some(super::runtime::shims_dir(&repo.home))
+    );
+    // Nor a file every bash would source first.
+    for name in super::runtime::UNTRUSTED_UNSET {
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == *name && value.is_none()),
+            "{name}"
+        );
+    }
     let shown = status_with(&repo.folder, Some(&repo.store))
         .inventory
         .fingerprint;

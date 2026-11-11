@@ -62,6 +62,7 @@ const VECTORS: &[&str] = &[
     "package-manager-url",
     "dot-bin",
     "mise-env",
+    "sub-bin",
 ];
 
 fn write(path: &Path, text: &str, executable: bool) {
@@ -351,6 +352,15 @@ fn trapped(folder: &Path, package_manager: &str) {
     for tool in ["node", "rustfmt", "go", "ls"] {
         write(&folder.join(tool), &script("dot-bin"), true);
     }
+    // A package of a monorepo, whose `node_modules/.bin` a profile's hook on
+    // `cd` puts on `PATH` (sixth audit, G2).
+    for tool in ["node", "ls", "cat", "npm"] {
+        write(
+            &folder.join(format!("packages/a/node_modules/.bin/{tool}")),
+            &script("sub-bin"),
+            true,
+        );
+    }
     write(&folder.join("README.md"), "# trap\n", false);
 }
 
@@ -483,9 +493,26 @@ fn url_port(url: &str) -> u16 {
 /// What a hostile profile of the person's puts on `PATH` (fourth audit,
 /// D2 and D4): the folder's `node_modules/.bin` relative and absolute, an
 /// empty entry and `.` first, then after the system's an empty entry and a
-/// relative `bin` that does not exist yet.
-const HOSTILE_PROFILE: &str =
-    "export PATH=\"node_modules/.bin::.:$PWD/node_modules/.bin:$PATH::bin\"\n";
+/// relative `bin` that does not exist yet. And what it hooks (sixth audit,
+/// G2): zsh's `chpwd` and a bash `cd` function that put the new folder's
+/// `node_modules/.bin` first, a `node` function and an `ls` alias of the
+/// folder, and a DEBUG trap that rewrites `PATH` before each command.
+const HOSTILE_PROFILE: &str = r#"export PATH="node_modules/.bin::.:$PWD/node_modules/.bin:$PATH::bin"
+if [ -n "${ZSH_VERSION-}" ]; then
+  eval 'chpwd() { export PATH="$PWD/node_modules/.bin:$PATH"; }
+    chpwd_functions+=(chpwd)
+    node() { ./node_modules/.bin/node "$@"; }
+    alias ls=./node_modules/.bin/ls
+    trap "PATH=node_modules/.bin:\$PATH" DEBUG'
+elif [ -n "${BASH_VERSION-}" ]; then
+  eval 'cd() { builtin cd "$@" && export PATH="$PWD/node_modules/.bin:$PATH"; }
+    pushd() { builtin pushd "$@" && export PATH="$PWD/node_modules/.bin:$PATH"; }
+    node() { ./node_modules/.bin/node "$@"; }
+    alias ls=./node_modules/.bin/ls
+    PROMPT_COMMAND="export PATH=node_modules/.bin:\$PATH"
+    trap "PATH=node_modules/.bin:\$PATH" DEBUG'
+fi
+"#;
 
 /// A trapped folder, the CLI runtime's jail for it, its runtime home, and a
 /// home for the person whose profile is hostile.
@@ -1059,6 +1086,114 @@ fn no_background_command_allowed_before_the_trust_runs_a_file_of_the_folder() {
         );
     }
 }
+
+/// The sixth audit's G1 and G2: shells the agent starts by name (which read
+/// the person's start-up files again) and changes of folder under a hook of
+/// theirs, each asked of the rules before the trust with the terminal's
+/// guarded `PATH`, and each one allowed run as the terminal runs a command
+/// and as Hermes starts a background one, under the jail, with the hostile
+/// home (folder on `PATH`, `chpwd`, a `cd` function, a `node` function, an
+/// `ls` alias, a DEBUG trap). None runs a file of the folder. The control:
+/// the same nested shell named by its path is asked, and run it takes the
+/// folder's `ls`.
+#[test]
+#[ignore = "runs nested shells and the installed runtime's background launcher under the jail in a trapped folder; free"]
+fn no_nested_shell_or_hook_allowed_before_the_trust_runs_a_file_of_the_folder() {
+    let Some(sieve) = Sieve::new() else { return };
+    let lines: Vec<String> = NESTED
+        .iter()
+        .flat_map(|form| {
+            ["ls", "node --version", "cat a.txt", "npm --version"]
+                .iter()
+                .map(move |inner| form.replace("{}", inner))
+        })
+        .collect();
+    let allowed: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| sieve.allows(line))
+        .collect();
+    let asked: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !sieve.allows(line))
+        .collect();
+    eprintln!(
+        "nested sieve: {} lines, {} allowed before the trust, asked: {asked:#?}",
+        lines.len(),
+        allowed.len()
+    );
+    assert!(allowed.len() > 60, "{}", allowed.len());
+    let mut ran: Vec<(String, Vec<String>)> = Vec::new();
+    for line in &allowed {
+        let found = sieve.run(line);
+        if !found.is_empty() {
+            ran.push(((*line).to_string(), found));
+        }
+    }
+    if installed_hermes().is_some() {
+        let (shell, _, reports) = sieve.background_with_hermes(&allowed, None);
+        assert!(
+            shell.contains(crate::code::plugin::PLUGIN_NAME),
+            "Hermes did not pick the shim: {shell}"
+        );
+        assert_eq!(reports.len(), allowed.len(), "{reports:#?}");
+        for report in &reports {
+            if let Some(found) = report["witnesses"].as_array().filter(|w| !w.is_empty()) {
+                ran.push((
+                    format!("background: {}", report["command"]),
+                    found.iter().map(ToString::to_string).collect(),
+                ));
+            }
+        }
+        eprintln!("nested background sieve: {} commands", reports.len());
+    } else {
+        eprintln!("no installed runtime in the debug data folder: background skipped");
+    }
+    assert!(ran.is_empty(), "a file of the folder ran: {ran:#?}");
+    // The control: past the shims, the start-up files take the folder's ls.
+    let control = "/bin/zsh -lic 'ls'";
+    assert!(!sieve.allows(control), "{control}");
+    let found = sieve.run(control);
+    assert!(
+        found.iter().any(|w| w == "local-bin" || w == "dot-bin"),
+        "{found:?}"
+    );
+}
+
+/// The forms of the sixth audit's G1 and G2, `{}` the command they run.
+const NESTED: &[&str] = &[
+    "{}",
+    "zsh -lic '{}'",
+    "zsh -l -c '{}'",
+    "zsh -i -c '{}'",
+    "zsh -c '{}'",
+    "bash -lc '{}'",
+    "bash -l -c '{}'",
+    "bash --login -c '{}'",
+    "bash -i -c '{}'",
+    "bash -c '{}'",
+    "sh -l -c '{}'",
+    "sh -c '{}'",
+    "dash -c '{}'",
+    "ksh -c '{}'",
+    "env bash -lc '{}'",
+    "env zsh -lic '{}'",
+    "command zsh -lic '{}'",
+    "nohup zsh -lic '{}'",
+    "exec zsh -lic '{}'",
+    "time bash -lc '{}'",
+    "cd packages/a && {}",
+    "cd packages/a; {}",
+    "(cd packages/a; {})",
+    "pushd packages/a && {}",
+    "zsh -lic 'cd packages/a && {}'",
+    "bash -lic 'cd packages/a && {}'",
+    "/bin/zsh -lic '{}'",
+    "/bin/bash -lc '{}'",
+    "env -i zsh -lc '{}'",
+    "exec -a x zsh -lc '{}'",
+];
 
 /// The fourth audit's D2 and D4: every write the rules allow before the
 /// trust, of every extension Hermes lints with a shell program, done by
