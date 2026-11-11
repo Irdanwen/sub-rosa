@@ -1886,3 +1886,13 @@ reads that failed now answer; after the trust nothing changes (5 asks,
 mise and Bazelisk are release assets whose SHA-256 is checked (the digests
 GitHub publishes for them), asdf, its Node.js plugin and pyenv are fetched
 at an exact commit and checked. It has still not run: nothing was pushed.
+
+**Mutations.** 104 mutants on the final head, each in a copy and bounded
+in time (`_pilot/trust/mutations8.log`). Two survived the first run and
+named two holes in the tests, not in the guards: a revision such as
+`--all`, which only the leading-dash refusal stops (the earlier case,
+`--output=x`, was also stopped by its `=`), and a patch header whose old
+name is plain and holds ` b/` while its new name is quoted (git quotes
+each name alone), which only the refusal of any quote stops: read without
+it, the quoted `clé.pem` keeps its closing quote and no longer looks like a
+key. Both cases are in the tests now, and both mutants fail them.

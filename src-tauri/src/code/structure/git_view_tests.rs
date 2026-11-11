@@ -69,6 +69,8 @@ fn the_view_takes_only_its_own_arguments() {
     for (request, refused) in [
         (ask("config", None, None), true),
         (ask("log", Some("--output=/tmp/x"), None), true),
+        (ask("log", Some("--all"), None), true),
+        (ask("diff", Some("-R"), None), true),
         (ask("diff", Some("HEAD;ls"), None), true),
         (ask("show", None, Some("../outside")), true),
         (ask("show", None, Some("/etc/passwd")), true),
@@ -410,8 +412,11 @@ fn the_view_never_shows_a_secrets_content() {
 fn a_section_whose_file_cannot_be_told_is_left_out() {
     use super::git_view::filter_for_tests as filter;
     let text = "commit x\n\ndiff --git a/ok.txt b/ok.txt\n+fine\ndiff --git \"a/.env\" \"b/.env\"\n+leak\ndiff --git a/x b/.env b/x b/.env\n+leak2\ndiff --git a/.env b/.env\n+leak3\n";
-    let (kept, dropped) = filter(text);
+    // Git quotes each name alone: a plain old name holding " b/" next to a
+    // quoted new one splits into names that hide the quoted `*.pem`.
+    let text = format!("{text}diff --git a/x b/y \"b/cl\\303\\251.pem\"\n+leak4\n");
+    let (kept, dropped) = filter(&text);
     assert!(kept.contains("+fine"), "{kept}");
     assert!(!kept.contains("leak"), "{kept}");
-    assert_eq!(dropped, 3);
+    assert_eq!(dropped, 4);
 }
