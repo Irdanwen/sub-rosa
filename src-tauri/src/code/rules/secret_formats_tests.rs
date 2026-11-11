@@ -815,6 +815,9 @@ fn the_sixth_audits_cases() {
         ),
         (".env", "JDBC_URL=jdbc:postgresql://db:5432/app?user=app&password=Secret12345\n".into(), "Secret12345"),
         (".env", "JDBC_MS=jdbc:sqlserver://db:1433;databaseName=app;password=Secret67890\n".into(), "Secret67890"),
+        // A JDBC address with its password in `user:pass@`: no `k=v` pair
+        // gives it, only the address read with its `jdbc:` scheme.
+        (".env", "JDBC_URL=jdbc:mysql://app:Secret-Pass-9@db:3306/app\n".into(), "Secret-Pass-9"),
         (".env", "MONGO_URI=mongodb+srv://user:p%40ssw0rd@cluster0.x.mongodb.net/?retryWrites=true\n".into(), "p@ssw0rd"),
         (".env", "REDIS_URL=redis://:mypass1@cache:6379/0\n".into(), "mypass1"),
         ("terraform.tfvars", "db = { password = \"hunterhunter2\" }\n".into(), "hunterhunter2"),
