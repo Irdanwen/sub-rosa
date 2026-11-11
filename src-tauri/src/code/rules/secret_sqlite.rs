@@ -1,8 +1,24 @@
 //! The cells of a served SQLite database (`credentials.db` of gcloud), read
-//! from memory, read-only (lot C3.5, eighth pass, D7-5). Each column of each
-//! row of each table is a field, named by its column. Views are never read
-//! (their SQL would run), the schema is not trusted, and the work is bounded
-//! (a step budget through the progress handler, a cap on rows and bytes).
+//! from memory, read-only (lot C3.5, eighth and ninth passes, D7-5, D8-2).
+//! Each column of each row of each table is a field, named by its column.
+//!
+//! A database is a program as much as data: its schema may compute what a
+//! read returns. So:
+//! - views are never read (their SQL would run);
+//! - a schema that declares a generated column or a virtual table is
+//!   refused before any row is read (`None`: the caller falls back to the
+//!   printable strings, bounded): a generated column runs its expression on
+//!   every read, and a virtual table runs its module's code;
+//! - `trusted_schema` is off: SQLite then refuses to run, from the schema
+//!   (views, triggers, defaults, `CHECK` constraints, indexes on
+//!   expressions), any function not marked innocuous and any virtual
+//!   table. It does NOT stop the innocuous functions (`printf`, `zeroblob`,
+//!   which the eighth audit used to make a 100 MB cell from 8 KB): hence the
+//!   refusal above and the limits below;
+//! - no value may exceed 64 KiB and no statement 64 KiB
+//!   (`SQLITE_LIMIT_LENGTH`, `SQLITE_LIMIT_SQL_LENGTH`), set before any
+//!   query; the page cache is 1 MiB; at most 50,000 cells and 8 MiB of text
+//!   are read, and a step budget stops a long query.
 //!
 //! The SQLite is the one the app already links (`libsqlite3-sys`, bundled by
 //! sqlx); the database is opened with `sqlite3_deserialize`, so no copy of a
@@ -12,6 +28,8 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 use libsqlite3_sys as ffi;
 
+/// No value longer than this (a cell, a string a function returns).
+const MAX_VALUE: c_int = 64 * 1024;
 /// At most this many cells are read.
 const MAX_CELLS: usize = 50_000;
 /// At most this many bytes of text are read.
@@ -31,6 +49,12 @@ pub fn cells(bytes: &[u8]) -> Option<Vec<Cell>> {
         return None;
     }
     let db = Database::open(bytes)?;
+    // A generated column or a virtual table: refused (see the module).
+    let schema =
+        db.strings("SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")?;
+    if schema.iter().any(|sql| computes(sql)) {
+        return None;
+    }
     let tables = db.strings("SELECT name FROM sqlite_master WHERE type = 'table'")?;
     let mut out = Vec::new();
     let mut text = 0usize;
@@ -50,6 +74,18 @@ pub fn cells(bytes: &[u8]) -> Option<Vec<Cell>> {
 /// A handle, and the step count its progress handler keeps (boxed, so its
 /// address holds; freed after the handle is closed, fields drop after
 /// `drop`).
+/// Whether a table's SQL computes what a read returns: a generated column
+/// (`GENERATED ALWAYS AS (...)`, or its short form `AS (...)`) or a virtual
+/// table.
+fn computes(sql: &str) -> bool {
+    let lower = sql.to_ascii_lowercase();
+    let squeezed: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    squeezed.starts_with("create virtual table")
+        || squeezed.contains("generated")
+        || squeezed.contains(" as (")
+        || squeezed.contains(" as(")
+}
+
 struct Database {
     db: *mut ffi::sqlite3,
     _steps: Box<u32>,
@@ -109,7 +145,10 @@ impl Database {
                 return None;
             }
             ffi::sqlite3_progress_handler(db, 1000, Some(budget), counter);
+            ffi::sqlite3_limit(db, ffi::SQLITE_LIMIT_LENGTH, MAX_VALUE);
+            ffi::sqlite3_limit(db, ffi::SQLITE_LIMIT_SQL_LENGTH, MAX_VALUE);
             database.run("PRAGMA trusted_schema = OFF");
+            database.run("PRAGMA cache_size = -1024");
             Some(database)
         }
     }

@@ -15,6 +15,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 
+/// Where the closed list of default passwords that are never kept is
+/// written (ADR-0126, addendum of 2026-11-12).
+const DEFAULT_PASSWORDS_ADR =
+  "https://github.com/Irdanwen/sub-rosa/blob/main/docs/adr/0126-code-rules-judge-each-command-and-ask-what-they-cannot-read.md";
+
 /** The prefix the plugin's rule approvals start with
  * (`RULE_APPROVAL_CODE` in `src-tauri/src/hermes/subrosa_code.py`). */
 export const RULE_APPROVAL_CODE = "subrosa-rule-approval ";
@@ -354,6 +359,14 @@ export function ruleApprovalDescription(description: unknown): string | null {
   if (exposes) {
     sentences.push(
       t("Sub Rosa asks again each time the agent reads a file that may hold secrets."),
+    );
+    // What the reading leaves unprotected, said where the reading is asked
+    // (D8-4): the closed list of default passwords (ADR-0126).
+    sentences.push(
+      t(
+        "A few default passwords, such as password, changeme or admin, are not protected: they protect nothing ({link}).",
+        { link: DEFAULT_PASSWORDS_ADR },
+      ),
     );
     // The cost of an approval, said only where one is possible: a model the
     // catalog lists in a TEE (any other is refused, and never claimed one).

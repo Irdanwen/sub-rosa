@@ -7,8 +7,10 @@
 //! - a field named as a secret keeps its value whole from four characters
 //!   unless trivial (a boolean, a number, a scheme alone), and its pieces
 //!   cut on blanks from eight;
-//! - a field not named keeps its value whole from eight characters unless
-//!   of a public form (the closed list, words in lower case, a host name);
+//! - a field not named keeps a value only when it has a secret's shape: a
+//!   known token's prefix, or twenty characters or more at a measured
+//!   entropy and not made of words or versions joined by `- . : @ / _`
+//!   (D8-1);
 //! - an address, whatever its field, is kept whole, with its password from
 //!   four, each `k=v` value whole by the two rules above, and any other
 //!   piece only when it reads as a token;
@@ -296,15 +298,20 @@ impl Kept {
     /// named as a secret: the value whole from four characters unless
     /// trivial ([`trivial_form`]), its pieces cut on blanks from eight. A
     /// field not named: the value whole and its pieces from eight, unless
-    /// of a public form ([`public_form`]). Every element as written and
+    /// without a secret's shape ([`secret_shaped`]). Every element as written and
     /// decoded from percent escapes.
     fn keep(&mut self, value: &str, named: bool) {
         let value = unquoted(value.trim());
         // A recovery phrase (BIP39) is the worst secret of all: kept under
         // any field, whatever its blanks (D7-3).
-        if bip39_phrase(value) {
+        if let Some(canonical) = bip39_phrase(value) {
+            // As written, and in its canonical form, which an echo written
+            // with single spaces matches (D8-3).
             let key = self.key_now.clone();
-            self.under(true, key.as_deref(), |out| out.add(value, |_| true));
+            self.under(true, key.as_deref(), |out| {
+                out.add(value, |_| true);
+                out.add(&canonical, |_| true);
+            });
             return;
         }
         if named && !self.named_now {
@@ -334,6 +341,18 @@ impl Kept {
         // `k=v` pairs joined by `;` or `&` (an ADO.NET connection string,
         // `Server=db;User Id=sa;Password=...`): each pair a field of its
         // own, the whole kept as well by the rule of its field.
+        // An inline map (`{ password = "x", user = "y" }`, HCL or TOML): its
+        // pairs read as fields.
+        if let Some(inner) = value
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+        {
+            for pair in inner.split([',', ';', '\n']) {
+                if let Some((key, field)) = pair.split_once('=') {
+                    self.field(unquoted(key.trim()), unquoted(field.trim()));
+                }
+            }
+        }
         if let Some(pairs) = pairs(value) {
             for (key, field) in pairs {
                 self.field(key, field);
@@ -709,18 +728,32 @@ fn default_credential(value: &str) -> bool {
 pub(crate) const BIP39_ENGLISH: &str = include_str!("bip39_english.txt");
 
 /// A recovery phrase: 12, 15, 18, 21 or 24 words of the BIP39 English list,
-/// separated by blanks.
-fn bip39_phrase(value: &str) -> bool {
-    let words: Vec<&str> = value.split_whitespace().collect();
+/// however written (numbered, with commas, hyphens or line breaks between
+/// them, in any case), and its canonical form: the words in lower case,
+/// numbers left out, separated by single spaces (D8-3).
+fn bip39_phrase(value: &str) -> Option<String> {
+    // Only words, numbers and separators: nothing else may sit between.
+    if !value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c.is_whitespace() || ",.;:-)(/".contains(c))
+    {
+        return None;
+    }
+    let words: Vec<String> = value
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
     if !matches!(words.len(), 12 | 15 | 18 | 21 | 24) {
-        return false;
+        return None;
     }
     static LIST: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
         std::sync::OnceLock::new();
     let list = LIST.get_or_init(|| BIP39_ENGLISH.lines().collect());
     words
         .iter()
-        .all(|word| list.contains(&word.to_ascii_lowercase().as_str()))
+        .all(|word| list.contains(word.as_str()))
+        .then(|| words.join(" "))
 }
 
 /// Shannon's bits per character.
@@ -833,36 +866,158 @@ fn named_value(value: &str, min: usize) -> bool {
 }
 
 /// A value of a field not named as a secret: kept only when it has a
-/// secret's shape ([`secret_shaped`]) and is of no public form. A phrase
+/// secret's shape ([`secret_shaped`]). (The public forms of the earlier
+/// passes, a region, a host, words in lower case, a section line, a public
+/// OAuth client, have none since the ninth: they were removed.) A phrase
 /// (`Sub Rosa`), a name, a word is never kept here (ADR-0126 addendum of
 /// 2026-11-11, D6-1).
 fn unnamed_value(value: &str, min: usize) -> bool {
-    secret_shaped(value, min) && !public_form(value)
+    secret_shaped(value, min)
 }
 
-/// The shape of a secret, which holds the length too: no blank, and
-/// sixteen characters or more, or `min` or more mixing letters with digits
-/// or symbols, or twelve (and `min`) or more in both cases at
-/// [`ENTROPY_MIN_BITS`] per character. Symbols leave out
-/// `-`, `_`, `.` and `/`, which join the words of a name, a slug, a host
-/// or a path.
+/// The shape of a secret under a field not named (D8-1, ADR-0126 addendum
+/// of 2026-11-13), one of two:
+/// - a known token's prefix ([`TOKEN_PREFIXES`]) followed by at least
+///   `min` characters of a token;
+/// - twenty characters or more, at [`UNNAMED_MIN_BITS`] per character or
+///   more (measured: `the_unnamed_threshold_is_measured`), and not made of
+///   segments that read as words or versions joined by `- . : @ / _`
+///   ([`segmented_identifier`]): `kimi-k2-7-code`, `postgres:16-alpine`,
+///   `web@1.4.2` never pass.
+///
+/// A blank, or a single word in lower case, never is (D1b).
 fn secret_shaped(value: &str, min: usize) -> bool {
-    // A blank, or a single word in lower case, whatever its length (D1b,
-    // said as it is since the eighth pass): never a secret's shape here.
     if value.contains(char::is_whitespace) || value.chars().all(|c| c.is_ascii_lowercase()) {
         return false;
     }
-    let chars = value.chars().count();
-    let letters = value.chars().any(|c| c.is_ascii_alphabetic());
-    let digits = value.chars().any(|c| c.is_ascii_digit());
-    let symbols = value
-        .chars()
-        .any(|c| c.is_ascii_punctuation() && !"-_./".contains(c));
-    let upper = value.chars().any(|c| c.is_ascii_uppercase());
-    let lower = value.chars().any(|c| c.is_ascii_lowercase());
-    chars >= ENTROPY_MIN_CHARS
-        || (chars >= min && letters && (digits || symbols))
-        || (chars >= min.max(12) && upper && lower && bits(value) >= ENTROPY_MIN_BITS)
+    if known_token(value, min) {
+        return true;
+    }
+    value.chars().count() >= UNNAMED_MIN_CHARS
+        && bits(value) >= UNNAMED_MIN_BITS
+        && !segmented_identifier(value)
+}
+
+/// Under a field not named, a value without a token's prefix is kept from
+/// this length...
+pub const UNNAMED_MIN_CHARS: usize = 20;
+/// ...and this many bits per character (Shannon), measured on generated
+/// tokens of known shapes and on the public settings of `.env.example`
+/// files (`the_unnamed_threshold_is_measured`, ADR-0126 addendum of
+/// 2026-11-13): 3.5 let through only 89 % of the generated tokens (a hex
+/// token of twenty characters sits lower), and between 2.8 and 3.5 the
+/// public settings kept were the same nine contract addresses.
+pub const UNNAMED_MIN_BITS: f64 = 3.0;
+
+/// The prefixes of known tokens, derived from the public rules of gitleaks
+/// (`config/gitleaks.toml`, the rules of the v8 series, each prefix as its
+/// rule anchors it), plus this app's own (`cdm_`). A closed list, tested.
+pub(crate) const TOKEN_PREFIXES: &[&str] = &[
+    // AWS access keys.
+    "AKIA",
+    "ASIA",
+    "ABIA",
+    "ACCA",
+    // GitHub.
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    // GitLab.
+    "glpat-",
+    "gldt-",
+    "glptt-",
+    "glrt-",
+    "glsoat-",
+    "glcbt-",
+    // Slack.
+    "xoxb-",
+    "xoxa-",
+    "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "xoxe-",
+    "xapp-",
+    // Stripe (secret and restricted keys, webhook secrets; never `pk_`).
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "rk_test_",
+    "whsec_",
+    // OpenAI, Anthropic.
+    "sk-",
+    "sk-proj-",
+    "sk-ant-",
+    // Google: API keys, OAuth access and refresh tokens.
+    "AIza",
+    "ya29.",
+    "1//0",
+    // SendGrid, Hugging Face, npm, PyPI.
+    "SG.",
+    "hf_",
+    "npm_",
+    "pypi-",
+    // Shopify, DigitalOcean, Doppler, Linear, Postman, Databricks.
+    "shpat_",
+    "shpss_",
+    "shpca_",
+    "shppa_",
+    "dop_v1_",
+    "doo_v1_",
+    "dor_v1_",
+    "dp.pt.",
+    "lin_api_",
+    "PMAK-",
+    "dapi",
+    // Sentry, Grafana, Atlassian, Pulumi, HashiCorp Vault, age.
+    "sntrys_",
+    "sntryu_",
+    "glc_",
+    "glsa_",
+    "ATATT",
+    "pul-",
+    "hvs.",
+    "hvb.",
+    "AGE-SECRET-KEY-1",
+    // A JSON Web Token.
+    "eyJ",
+    // Carpe Diem.
+    "cdm_",
+];
+
+/// Whether `value` starts with a known token's prefix followed by at least
+/// `min` characters of a token (letters, digits, `_ - . / + =`).
+fn known_token(value: &str, min: usize) -> bool {
+    TOKEN_PREFIXES.iter().any(|prefix| {
+        value.strip_prefix(prefix).is_some_and(|rest| {
+            rest.chars().count() >= min
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-./+=".contains(c))
+        })
+    })
+}
+
+/// A value made of segments that read as words or versions, joined by
+/// `- . : @ / _ ~` (`kimi-k2-7-code`, `~/.hermes/skills`, `postgres:16-alpine`, `web@1.4.2`,
+/// `Lumen-labs-ch/Carpe-diem`): each segment letters then digits
+/// (`example2`, `prod2`, `west1`, a word or a number alone), or at most
+/// four characters mixing them (`k2`, `4o`, `v1`, `b12`).
+fn segmented_identifier(value: &str) -> bool {
+    let segments: Vec<&str> = value.split(['-', '.', ':', '@', '/', '_', '~']).collect();
+    segments.len() >= 2
+        && segments.iter().all(|segment| {
+            let digits_from = segment
+                .find(|c: char| c.is_ascii_digit())
+                .unwrap_or(segment.len());
+            let (word, number) = segment.split_at(digits_from);
+            (word.chars().all(|c| c.is_ascii_alphabetic())
+                && number.chars().all(|c| c.is_ascii_digit()))
+                || (segment.chars().count() <= 4
+                    && segment.chars().all(|c| c.is_ascii_alphanumeric()))
+        })
 }
 
 /// A piece of an address that is not a `k=v`: kept when it reads as a
@@ -887,73 +1042,6 @@ fn trivial_form(value: &str) -> bool {
         || SCHEMES.contains(&lower.as_str())
 }
 
-/// The public forms, compared on the whole value, for a field not named as
-/// a secret only: the trivial forms; a cloud region
-/// (`^[a-z]{2}(-gov)?-[a-z]+-\d$`); a section line (`[name]`); a public
-/// OAuth client (`*.apps.googleusercontent.com`); words in lower case
-/// (letters, `-` and `_`, 24 characters at most: `production`); a host
-/// name alone (letters, digits, `-` and `.`, a dot at
-/// least, no `@` or `:`).
-fn public_form(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    trivial_form(value)
-        || aws_region(value)
-        || section(value)
-        || lower.ends_with(".apps.googleusercontent.com")
-        || lower_words(value)
-        || host_name(value)
-}
-
-/// One or more words of lower case letters joined by `-` or `_`, 24
-/// characters at most. (Words separated by a blank, `openid email`, need
-/// no form: under a field not named, a value with a blank is never a
-/// secret's shape, D6-1b.)
-fn lower_words(value: &str) -> bool {
-    value.chars().count() <= 24
-        && value.chars().any(|c| c.is_ascii_lowercase())
-        && value
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
-}
-
-/// A host name alone: letters, digits, `-` and `.`, a dot at least, a last
-/// label of 2 to 24 letters, and no label that reads as a token (20
-/// characters or more, or 12 or more mixing letters and digits): a JWT or
-/// `sk.xxx.yyy` is no host name (D6-3).
-fn host_name(value: &str) -> bool {
-    let labels: Vec<&str> = value.split('.').collect();
-    let token = |label: &str| {
-        let chars = label.chars().count();
-        let letters = label.chars().any(|c| c.is_ascii_alphabetic());
-        let digits = label.chars().any(|c| c.is_ascii_digit());
-        chars >= 20 || (chars >= 12 && letters && digits)
-    };
-    labels.len() >= 2
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-        && labels.last().is_some_and(|top| {
-            (2..=24).contains(&top.len()) && top.chars().all(|c| c.is_ascii_alphabetic())
-        })
-        && !labels.iter().any(|label| label.is_empty() || token(label))
-}
-
-/// `^[a-z]{2}(-gov)?-[a-z]+-\d$`.
-fn aws_region(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('-').collect();
-    let letters = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase());
-    let (area, word, digit) = match parts.as_slice() {
-        [area, word, digit] => (*area, *word, *digit),
-        [area, "gov", word, digit] => (*area, *word, *digit),
-        _ => return false,
-    };
-    area.len() == 2
-        && letters(area)
-        && letters(word)
-        && digit.len() == 1
-        && digit.chars().all(|c| c.is_ascii_digit())
-}
-
 /// `^[+-]?\d+(\.\d+)?$`.
 fn number(value: &str) -> bool {
     let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
@@ -963,14 +1051,6 @@ fn number(value: &str) -> bool {
     !whole.is_empty()
         && whole.chars().all(|c| c.is_ascii_digit())
         && fraction.is_none_or(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_digit()))
-}
-
-/// `^\[[^\[\]]+\]$`.
-fn section(value: &str) -> bool {
-    value
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .is_some_and(|name| !name.is_empty() && !name.contains(['[', ']']))
 }
 
 /// `KEY=value` lines, `export`, quotes, and a quoted value over several

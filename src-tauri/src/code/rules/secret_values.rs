@@ -487,11 +487,47 @@ fn found_in(prints: &Prints, text: &[u8]) -> bool {
     }
 }
 
-/// The strings a JSON body decodes to, joined.
+/// The top-level fields of a request whose content the model reads, and
+/// so the only ones searched for a served value (D8-1, ADR-0126 addendum
+/// of 2026-11-13):
+/// - `messages`: every message's content, its tool calls' arguments, the
+///   tools' results, and the content of its parts (text, an image's data);
+/// - `system` and `instructions`: the system prompt, as a field;
+/// - `prompt` and `input`: the text of the older completions, the
+///   responses and the embeddings endpoints;
+/// - `tools` and `functions`: what the model reads of each tool, its
+///   description and its parameters' descriptions.
+///
+/// Never the fields that route or set the request (`model`, `provider`,
+/// `temperature`, `tool_choice`, `stream`, `stream_options`, `max_tokens`,
+/// `response_format`, `metadata`, `user`, ...), which no model reads as
+/// text: a model's name kept as a value would otherwise refuse every
+/// request sent to that model. Inside the content fields everything is
+/// searched (a tool's argument may be named `id` or `name`).
+const CONTENT_FIELDS: &[&str] = &[
+    "messages",
+    "system",
+    "instructions",
+    "prompt",
+    "input",
+    "tools",
+    "functions",
+];
+
+/// The strings of a JSON body's content fields ([`CONTENT_FIELDS`]), each
+/// followed by a NUL, and the names of the fields within them; `None` when
+/// the body is not JSON.
 fn decoded_strings(body: &[u8]) -> Option<Vec<u8>> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let mut out = Vec::new();
-    let mut stack = vec![&value];
+    let mut stack: Vec<&serde_json::Value> = match &value {
+        serde_json::Value::Object(fields) => CONTENT_FIELDS
+            .iter()
+            .filter_map(|name| fields.get(*name))
+            .collect(),
+        // A body that is not an object: all of it is content.
+        other => vec![other],
+    };
     while let Some(value) = stack.pop() {
         match value {
             serde_json::Value::String(text) => {

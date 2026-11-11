@@ -6841,5 +6841,6 @@
   "Zone tools": "Zone tools",
   "Zoom": "Zoom",
   "Zoom in": "Zoom in",
-  "Zoom out": "Zoom out"
+  "Zoom out": "Zoom out",
+  "A few default passwords, such as password, changeme or admin, are not protected: they protect nothing ({link}).": "A few default passwords, such as password, changeme or admin, are not protected: they protect nothing ({link})."
 }

@@ -2272,3 +2272,96 @@ two others had a test renamed and an anchor that did not compile; aimed
 again, with the mutant of the served-file defect, the nine of
 `secret_public` are caught at the final head.
 
+## Addendum 2026-11-13: secret files, ninth pass (the cost of a public setting)
+
+The eighth audit (7.5/10) found that public settings with a secret's
+former shape were kept under fields not named (`gpt-4o-mini`,
+`kimi-k2-7-code`, `postgres:16-alpine`, `web@1.4.2`), and that the proxy
+searched the whole body, the `model` field included: a model whose name
+was kept refused every request sent to it.
+
+**D8-1, the proxy searches only what the model reads.** The fields
+searched, and why (`CONTENT_FIELDS` in `secret_values.rs`): `messages`
+(each message's content, its tool calls' arguments, the tools' results,
+its parts' text and an image's data: what the model reads), `system` and
+`instructions` (the system prompt as a field), `prompt` and `input` (the
+text of the older completions, the responses and the embeddings
+endpoints), `tools` and `functions` (what the model reads of each tool,
+its description and its parameters' descriptions). Never the fields that
+route or set the request (`model`, `provider`, `temperature`,
+`tool_choice`, `stream`, `stream_options`, `max_tokens`,
+`response_format`, `metadata`, `user`, the headers). Inside the content
+fields everything is searched, since a tool's argument may be named `id`
+or `name` (`the_model_field_is_never_searched`).
+
+**D8-1, a secret's shape under a field not named, one of two.** (a) A
+known token's prefix, from a closed list derived from the public rules of
+gitleaks (`config/gitleaks.toml`, its v8 series; this pass had no network,
+so the list was written from those rules as published, not fetched), plus
+this app's `cdm_`: AWS `AKIA` `ASIA` `ABIA` `ACCA`; GitHub `ghp_` `gho_`
+`ghu_` `ghs_` `ghr_` `github_pat_`; GitLab `glpat-` `gldt-` `glptt-`
+`glrt-` `glsoat-` `glcbt-`; Slack `xoxb-` `xoxa-` `xoxp-` `xoxr-` `xoxs-`
+`xoxe-` `xapp-`; Stripe `sk_live_` `sk_test_` `rk_live_` `rk_test_`
+`whsec_` (never `pk_`); OpenAI and Anthropic `sk-` `sk-proj-` `sk-ant-`;
+Google `AIza` `ya29.` `1//0`; SendGrid `SG.`; Hugging Face `hf_`; npm
+`npm_`; PyPI `pypi-`; Shopify `shpat_` `shpss_` `shpca_` `shppa_`;
+DigitalOcean `dop_v1_` `doo_v1_` `dor_v1_`; Doppler `dp.pt.`; Linear
+`lin_api_`; Postman `PMAK-`; Databricks `dapi`; Sentry `sntrys_`
+`sntryu_`; Grafana `glc_` `glsa_`; Atlassian `ATATT`; Pulumi `pul-`;
+Vault `hvs.` `hvb.`; age `AGE-SECRET-KEY-1`; a JWT `eyJ`; Carpe Diem
+`cdm_`. (b) Twenty characters or more, at 3.0 bits per
+character or more, and not made of segments that read as words or
+versions joined by `- . : @ / _ ~` (each segment letters then digits,
+or at most four characters mixing them): `kimi-k2-7-code`,
+`postgres:16-alpine` and `web@1.4.2` never pass. Measured (`the_unnamed_threshold_is_measured`) on two corpora. 3,000
+tokens generated in hex, base62 and base64 at 20 to 64 characters: their
+bits per character run from 2.81 (1 % under 3.15, median 4.22); 3.5 would
+let only 89 % through (a hex token of twenty characters sits lower), 3.0
+lets 99.8 %. The values of 20 characters or more under fields not named
+in 52 public templates (`.env.example` and its kin in the five projects
+and the packages they install): 351, all at 3.0 bits or more; the shape
+keeps 144 of them, all nine EVM contract addresses repeated across
+templates (`0x` and forty hex characters), at any threshold from 2.8 to
+3.5. Those addresses are public and are kept outside git (in git, already
+readable leaves them out): the one class left, said here rather than
+turned into a third condition. Under
+a field named as a secret nothing changed. The public forms of the
+earlier passes (a region, a host, words in lower case, a section line, a
+public OAuth client) could no longer change anything under a field not
+named, none having this shape: they were removed. A tfvars inline map
+(`db = { password = "x" }`), which the earlier rule caught only through
+its pieces, is now read as fields.
+
+**D8-1, measured** (`public_settings_are_not_kept_in_git_or_outside`): a
+`.env` naming models, Docker images, versions, a public Supabase address,
+a bucket, regions and a host, served from this worktree (in git) and from
+an empty folder (outside git): 0 of 3,562 source files of this worktree refused,
+in git and outside git, and 0 of 14 requests naming those settings; the
+secret, made at run time, refused in both.
+
+**D8-2, a hostile SQLite database.** A schema that declares a generated
+column (`GENERATED ALWAYS AS`, or `AS (...)`) or a virtual table is
+refused before any row is read, and its printable strings are read
+instead, bounded. Before any query, no value may exceed 64 KiB
+(`SQLITE_LIMIT_LENGTH`) nor a statement 64 KiB (`SQLITE_LIMIT_SQL_LENGTH`);
+the page cache is 1 MiB, at most 50,000 cells and 8 MiB of text are read.
+The comment now says what `trusted_schema = OFF` does: it stops, from the
+schema, every function not marked innocuous and every virtual table; it
+does not stop `printf` or `zeroblob`, which are innocuous, and which made
+the audit's 100 MB cell. Measured on the audit's own databases
+(`make_hostile_db.py`): the generated column (`printf`, 100
+MB), the `zeroblob` column and the FTS5 table are refused (`None`), 200,000
+rows give 50,000 cells, the view is never read, no value kept exceeds 64
+KiB, and the process's peak resident memory goes from 19 to 41 MiB (the
+audit measured 337 MiB).
+
+**D8-3, a recovery phrase in its canonical form.** A phrase numbered,
+written with commas, hyphens or line breaks, in any case, is kept as
+written and in its canonical form (the words in lower case, numbers left
+out, single spaces), which an echo written with spaces matches.
+
+**D8-4, the card says it.** The card that asks before a secret file is
+read says, in one sentence translated in the five languages, that a few
+default passwords (`password`, `changeme`, `admin`) are not protected,
+with a link to this ADR.
+

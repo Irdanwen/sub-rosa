@@ -6841,5 +6841,6 @@
   "Zone tools": "Outils de zone",
   "Zoom": "Zoom",
   "Zoom in": "Zoom avant",
-  "Zoom out": "Zoom arrière"
+  "Zoom out": "Zoom arrière",
+  "A few default passwords, such as password, changeme or admin, are not protected: they protect nothing ({link}).": "Quelques mots de passe par défaut, comme password, changeme ou admin, ne sont pas protégés : ils ne protègent rien ({link})."
 }

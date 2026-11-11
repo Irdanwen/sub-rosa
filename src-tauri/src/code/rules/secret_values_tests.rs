@@ -779,3 +779,111 @@ fn the_ordinary_dev_env_refuses_no_benign_request() {
         );
     }
 }
+
+/// D8-1: the proxy searches only what the model reads. A value kept,
+/// sent as the request's `model` (or another setting), is not refused;
+/// sent in a message, a tool's result or a tool's description, it is.
+#[test]
+fn the_model_field_is_never_searched() {
+    let (_held, _marks) = held();
+    let secret = format!("Ms{}", uuid::Uuid::new_v4().simple());
+    remember(Path::new(".env"), &format!("MODEL_SECRET={secret}\n"));
+    let routed = serde_json::to_vec(&serde_json::json!({
+        "model": secret,
+        "provider": { "order": [secret] },
+        "metadata": { "note": secret },
+        "tool_choice": { "type": "function", "function": { "name": secret } },
+        "messages": [{ "role": "user", "content": "hello" }],
+    }))
+    .unwrap();
+    assert_eq!(carried_in(&routed), Ok(false));
+    for body in [
+        serde_json::json!({ "model": "m", "messages": [{ "role": "user", "content": secret }] }),
+        serde_json::json!({ "model": "m", "messages": [{ "role": "user", "content": [{ "type": "text", "text": secret }] }] }),
+        serde_json::json!({ "model": "m", "messages": [{ "role": "tool", "tool_call_id": "c", "content": secret }] }),
+        serde_json::json!({ "model": "m", "messages": [{ "role": "assistant", "tool_calls": [{ "id": "c", "type": "function", "function": { "name": "f", "arguments": format!("{{\"id\":\"{secret}\"}}") } }] }] }),
+        serde_json::json!({ "model": "m", "system": secret, "messages": [] }),
+        serde_json::json!({ "model": "m", "input": secret }),
+        serde_json::json!({ "model": "m", "messages": [], "tools": [{ "type": "function", "function": { "name": "f", "description": secret } }] }),
+    ] {
+        let body = serde_json::to_vec(&body).unwrap();
+        assert_eq!(
+            carried_in(&body),
+            Ok(true),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+}
+
+/// A `.env` that names public settings in the shapes D8-1 found: models,
+/// images, versions, public DSNs, buckets, regions; and one secret, made
+/// at run time.
+fn public_settings_env(secret: &str) -> String {
+    format!(
+        "OPENAI_MODEL=gpt-4o-mini\nDEFAULT_MODEL=kimi-k2-7-code\nANTHROPIC_MODEL=claude-sonnet-4-5-20250929\nEMBEDDING_MODEL=text-embedding-3-large\nDB_IMAGE=postgres:16-alpine\nREDIS_IMAGE=redis:7.2-alpine\nNODE_VERSION=20.11.1\nSENTRY_RELEASE=web@1.4.2\nAPP_VERSION=v2.13.0-rc.1\nPUBLIC_SUPABASE_URL=https://xyzcompany.supabase.co\nS3_BUCKET=acme-media-prod-2024-eu\nAWS_REGION=eu-west-3\nGCP_REGION=europe-west1\nCDN_HOST=cdn.acme-media.example\nAPP_NAME=\"Acme Studio\"\nAPI_KEY={secret}\n"
+    )
+}
+
+/// Requests that name those public settings, and nothing secret.
+const PUBLIC_SETTINGS_REQUESTS: &[&str] = &[
+    "Use gpt-4o-mini for the summary",
+    "Switch the default to kimi-k2-7-code",
+    "Try claude-sonnet-4-5-20250929 on this prompt",
+    "Embed with text-embedding-3-large",
+    "image: postgres:16-alpine",
+    "Upgrade to redis:7.2-alpine",
+    "Node 20.11.1 is required",
+    "Sentry release web@1.4.2 broke the build",
+    "Tag v2.13.0-rc.1 tonight",
+    "Point the client at https://xyzcompany.supabase.co",
+    "Upload to acme-media-prod-2024-eu in eu-west-3",
+    "Deploy to europe-west1",
+    "Serve from cdn.acme-media.example",
+    "Rename Acme Studio in the footer",
+];
+
+/// D8-1, measured: that `.env`, served in git (from this worktree) and
+/// outside git (an empty folder); this worktree's files sent as requests
+/// refused under one in a hundred, the requests naming those settings
+/// never, the secret always. `SUBROSA_SELF_ROOT` is this worktree.
+#[test]
+#[ignore = "reads the source code of this worktree"]
+fn public_settings_are_not_kept_in_git_or_outside() {
+    let Some(root) = std::env::var_os("SUBROSA_SELF_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root).canonicalize().unwrap();
+    let files = project_sources(&root);
+    let empty = tempfile::tempdir().unwrap();
+    for (label, folder) in [
+        ("in git", root.clone()),
+        ("outside git", empty.path().canonicalize().unwrap()),
+    ] {
+        let (_held, _marks) = held();
+        let secret = format!("cdm_{}", uuid::Uuid::new_v4().simple());
+        remember(&folder.join(".env"), &public_settings_env(&secret));
+        let refused = files
+            .iter()
+            .filter(|(_, text)| carried_in(&request(text)) != Ok(false))
+            .count();
+        let benign: Vec<&&str> = PUBLIC_SETTINGS_REQUESTS
+            .iter()
+            .filter(|content| carried_in(&request(content)) != Ok(false))
+            .collect();
+        eprintln!(
+            "public settings, {label}: {refused} of {} source files refused ({:.2} %); requests naming them refused: {} of {}: {benign:?}",
+            files.len(),
+            100.0 * refused as f64 / files.len().max(1) as f64,
+            benign.len(),
+            PUBLIC_SETTINGS_REQUESTS.len()
+        );
+        assert!(refused * 100 < files.len(), "{label}");
+        assert!(benign.is_empty(), "{label}: {benign:?}");
+        assert_eq!(
+            carried_in(&request(&secret)),
+            Ok(true),
+            "{label}: the secret"
+        );
+    }
+}
