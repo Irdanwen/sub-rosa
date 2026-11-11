@@ -797,7 +797,10 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
     let mut guard = super::LoopGuard::new(sid, &mark);
     guard.process(orphan);
     // `new_mark` sweeps the kept marks on a thread of its own, waited for a
-    // bounded time; the test waits for it to end.
+    // bounded time; the test waits for it to end, and reads what that
+    // thread signalled from its own barrier (`kept::rescan_seen`).
+    kept::rescan_seen::ATTEMPTS.lock().unwrap().clear();
+    kept::rescan_seen::PANICKED.store(false, std::sync::atomic::Ordering::SeqCst);
     let spawn_waited = {
         let _hooks = hooks::with_hooks(|hooks| hooks.kept_dir = Some(kept.path().to_path_buf()));
         let started = std::time::Instant::now();
@@ -826,6 +829,27 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
             && entry.marker.as_deref()
                 == Some(super::super::super::sandbox_profile::jail_marker_service().as_str())),
         "the failed sweep's mark was not kept with this installation's marker: {kept_then:?}"
+    );
+    for _ in 0..100 {
+        if !RESCANNING.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let refused: Vec<_> = kept::rescan_seen::ATTEMPTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, sent)| !sent)
+        .cloned()
+        .collect();
+    assert!(
+        !kept::rescan_seen::PANICKED.load(std::sync::atomic::Ordering::SeqCst),
+        "the sweep again's thread panicked"
+    );
+    assert!(
+        refused.is_empty(),
+        "the sweep again's thread aimed elsewhere: {refused:?}"
     );
     assert!(told, "the person was not told of the failed sweep");
     assert!(
@@ -1233,4 +1257,190 @@ fn a_corrupt_kept_marks_file_is_set_apart_and_a_new_one_starts() {
     assert!(!file.exists(), "the corrupt file was left in place");
     assert_eq!(apart.len(), 1, "the corrupt file was not set apart");
     assert!(told, "the person was not told");
+}
+
+/// Waits for the sweep again's thread to end (5 s at most).
+fn the_sweep_again_ends() {
+    for _ in 0..100 {
+        if !RESCANNING.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// A sweep again whose thread panics lets the next one run: the flag that
+/// keeps it one at a time is reset however the thread ends, and the panic
+/// is told. The first sweep again panics before reading the file (a
+/// simulated panic), the second sweeps a mark whose processes are gone.
+#[test]
+fn a_sweep_again_that_panics_lets_the_next_one_run() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    write_kept(&file, &[kept_entry(new_mark(), None, 0, 0)]);
+    kept::rescan_seen::PANICKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    kept::rescan_seen::PANIC_FIRST.store(true, std::sync::atomic::Ordering::SeqCst);
+    let again = || {
+        let _hooks = hooks::with_hooks(|hooks| hooks.kept_dir = Some(kept.path().to_path_buf()));
+        rescan_kept_marks(std::time::Duration::ZERO);
+        the_sweep_again_ends();
+        read_kept(&file).unwrap_or_default()
+    };
+    let after_the_panic = again();
+    let panicked = kept::rescan_seen::PANICKED.load(std::sync::atomic::Ordering::SeqCst);
+    let after_the_next = again();
+    assert!(panicked, "the simulated panic did not happen");
+    assert_eq!(after_the_panic.len(), 1);
+    assert!(
+        after_the_next.is_empty(),
+        "no sweep again ran after one panicked: {after_the_next:?}"
+    );
+}
+
+/// The installed app and a development build share the kept marks' file:
+/// each read-modify-write holds a lock beside it. While another holds it,
+/// a failed sweep's mark is not written; it waits, and goes in with the
+/// next write, never lost.
+#[test]
+fn a_mark_kept_while_the_file_is_held_waits_and_is_not_lost() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    let _hooks = hooks::with_hooks(|hooks| hooks.kept_dir = Some(kept.path().to_path_buf()));
+    let held = kept_lock(&file).expect("the lock");
+    keep_failed("jail-held-a", &[]);
+    let during = read_kept(&file).unwrap_or_default();
+    drop(held);
+    keep_failed("jail-held-b", &[]);
+    let after = read_kept(&file).unwrap_or_default();
+    assert!(
+        during.is_empty(),
+        "a mark was written while the file was held: {during:?}"
+    );
+    for mark in ["jail-held-a", "jail-held-b"] {
+        assert!(
+            after.iter().any(|entry| entry.mark == mark),
+            "{mark} was lost: {after:?}"
+        );
+    }
+}
+
+/// A mark kept before the marker was recorded whose recorded process is
+/// gone may have left children under this jail: it is swept all the same.
+/// The child (an orphan of the jail the barrier holds back at first) is
+/// returned as a survivor and merged into the mark, which takes this
+/// installation's marker; once the harness lets it go, the next sweep kills
+/// it, and only then is the mark forgotten.
+#[test]
+fn a_kept_mark_without_a_marker_is_swept_for_what_its_gone_processes_left() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    let mark = new_mark();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
+    let orphan_started = seen(orphan).unwrap().started;
+    let gone = {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let _ = child.wait();
+        (pid, (1, 1))
+    };
+    let mut entry = kept_entry(mark.clone(), None, 0, 0);
+    entry.left = vec![gone];
+    write_kept(&file, &[entry]);
+    let now = now_secs();
+    let first = {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.deadline = Some(std::time::Duration::from_millis(200));
+            hooks.mop_up_deadline = Some(std::time::Duration::from_millis(200));
+        });
+        super::super::super::jail_reaper_gate::note_only_here(true);
+        sweep_kept_marks_at(&file, now, false);
+        super::super::super::jail_reaper_gate::note_only_here(false);
+        read_kept(&file).unwrap_or_default()
+    };
+    let mut guard = super::LoopGuard::new(sid, &mark);
+    guard.process(orphan);
+    let next = first.first().map_or(now, |entry| entry.next);
+    sweep_kept_marks_at(&file, next, false);
+    let second = read_kept(&file).unwrap_or_default();
+    reap_the_orphan(orphan);
+    let _ = runtime.kill();
+    let _ = runtime.wait();
+    drop(guard);
+    let kept_once = first
+        .iter()
+        .find(|entry| entry.mark == mark)
+        .expect("a mark whose gone process left a child running was forgotten");
+    assert!(
+        kept_once.left.contains(&(orphan, orphan_started)),
+        "the sweep's survivor was not merged into the mark: {kept_once:?}"
+    );
+    assert_eq!(
+        kept_once.marker.as_deref(),
+        Some(super::super::super::sandbox_profile::jail_marker_service().as_str())
+    );
+    assert!(second.is_empty(), "the mark outlived its child: {second:?}");
+}
+
+/// The kept marks' file is named after the stem the jail's profile refuses.
+#[test]
+fn the_kept_marks_carry_the_name_the_jail_is_refused() {
+    let stem = super::super::super::sandbox_profile::KEPT_MARKS_STEM;
+    assert!(KEPT_MARKS_FILE.starts_with(&format!("{stem}.")));
+}
+
+/// A lock held elsewhere (here by this test) never keeps a kept mark's
+/// survivor alive: the sweep again reads the file without the lock and
+/// kills it; only the write waits, in memory, and the next pass that gets
+/// the lock forgets the mark.
+#[test]
+fn a_lock_held_elsewhere_never_keeps_a_survivor_alive() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    let mark = new_mark();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
+    let mut guard = super::LoopGuard::new(sid, &mark);
+    guard.process(orphan);
+    let marker = super::super::super::sandbox_profile::jail_marker_service();
+    let mut entry = kept_entry(mark.clone(), Some(marker), 0, 0);
+    entry.left = vec![(orphan, seen(orphan).unwrap().started)];
+    write_kept(&file, &[entry]);
+    let held = kept_lock(&file).expect("the lock");
+    sweep_kept_marks_at(&file, now_secs(), false);
+    let mut gone = false;
+    for _ in 0..40 {
+        if seen(orphan).is_none_or(|found| found.status == SZOMB) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let while_held = read_kept(&file).unwrap_or_default();
+    drop(held);
+    sweep_kept_marks_at(&file, now_secs(), false);
+    let after = read_kept(&file).unwrap_or_default();
+    reap_the_orphan(orphan);
+    let _ = runtime.kill();
+    let _ = runtime.wait();
+    drop(guard);
+    assert!(gone, "a lock held elsewhere kept the survivor alive");
+    assert_eq!(while_held.len(), 1, "the file was written without the lock");
+    assert!(
+        after.is_empty(),
+        "the mark swept clean was not forgotten: {after:?}"
+    );
 }

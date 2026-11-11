@@ -1512,3 +1512,39 @@ fn the_toolchains_stay_closed_under_every_grant() {
         assert!(profile[toolchains..].contains(&format!("(subpath \"{}\")", dir.display())));
     }
 }
+
+/// ADR-0140 (ninth pass): the app's kept marks of failed sweeps and their
+/// lock, wherever they are: a jailed process may neither open them (a read
+/// is all `flock` needs) nor lock them, so it cannot keep the app from
+/// writing them; nor can it reach the lock through a hard link of its own.
+#[test]
+fn the_jail_neither_reads_nor_locks_the_kept_marks() {
+    let Some(jail) = KernelJail::new(false, Some("work")) else {
+        return;
+    };
+    let dir = jail.root.join("Library/Application Support/xyz.kept");
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock = dir.join(format!("{KEPT_MARKS_STEM}.lock"));
+    let marks = dir.join(format!("{KEPT_MARKS_STEM}.json"));
+    std::fs::write(&lock, "").unwrap();
+    std::fs::write(&marks, "[]").unwrap();
+    let link = jail.root.join("work/kept-lock");
+    let script = format!(
+        "import fcntl,os\nfor p in [{lock:?}, {marks:?}]:\n    try:\n        fd = os.open(p, os.O_RDONLY)\n        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        print('locked', p)\n    except OSError:\n        print('refused', p)\ntry:\n    os.link({lock:?}, {link:?})\n    fd = os.open({link:?}, os.O_RDONLY)\n    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    print('locked through a link')\nexcept OSError:\n    print('refused through a link')\n",
+        lock = lock.to_string_lossy(),
+        marks = marks.to_string_lossy(),
+        link = link.to_string_lossy()
+    );
+    let out = Command::new(SANDBOX_EXEC_PATH)
+        .arg("-f")
+        .arg(&jail.profile_path)
+        .args(["/usr/bin/python3", "-I", "-c", &script])
+        .output()
+        .expect("run the probe");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !said.contains("locked"),
+        "the jail reached the kept marks: {said}"
+    );
+    assert_eq!(said.matches("refused").count(), 3, "{said}");
+}

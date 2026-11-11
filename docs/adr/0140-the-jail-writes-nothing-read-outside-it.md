@@ -1347,6 +1347,57 @@ the seventh pass found two ways a kept mark was dropped in silence.
   jail kept without a marker (the process left alone), and one whose
   process runs under this jail kept with this installation's marker.
 
+**The sweep again's thread, the file's lock, the app's start (ninth pass,
+2026-11-11).**
+- If the thread that sweeps the kept marks again panicked, the flag that
+  keeps that sweep one at a time was never reset, and no sweep again ran
+  for the rest of the run, silently. A guard held by the thread resets it
+  however the thread ends, and a panic is told in the log. In the tests,
+  the barrier is each thread's own: what the sweep again's thread signals
+  is now copied out when it ends (with whether it panicked), and the test
+  of a kept mark swept again requires every one of those signals to have
+  been sent (aimed at what the test made) and no panic.
+- The installed app and a development build may write the kept marks'
+  file at once and lose an entry. Each read-modify-write now holds an
+  exclusive `flock` on a file beside it, waited for two seconds at most;
+  a failed sweep's mark that cannot get it waits in memory and goes in
+  with the next write that does, never lost.
+- That lock must never be what stops a sweep: a security review saw that
+  a jailed process could hold it (reads are open in the app's folder, and
+  `flock` needs only a read; measured with the jail's profile: it opened
+  and locked both the file and its lock), so the sweep again would have
+  given up at the choice of a process it should stop. Now a sweep again
+  that cannot get the lock reads the file without it (whole: every write
+  replaces it at once) and sweeps the processes all the same; only its
+  write waits, in memory, for the next pass that gets the lock. The lock
+  held elsewhere three times in a row is told in the log, and the person
+  told. And the jail's profile refuses to read or write the kept marks'
+  file, its lock, a write in progress and a file set apart, wherever they
+  are (by their name): measured, the jail can no longer open or lock
+  them, nor reach the lock through a hard link of its own (refused).
+- "At each start of the app" meant the first jailed spawn of the run. The
+  kept marks are now also swept again, on their own thread and not waited
+  for, when the app starts with the record of a runtime an earlier run
+  left (`reap_an_earlier_run`), before any spawn. A start without such a
+  record and without a jailed spawn still sweeps nothing again: there is
+  then no runtime whose leftovers could need it before the next jailed
+  spawn, which sweeps every kept mark, due or not.
+- A mark kept before the marker was recorded was forgotten without a
+  sweep once every process it recorded was gone; a process gone may have
+  left children under this jail. It is now always swept with this marker
+  (the belt and the question of being under this jail bound it), and
+  forgotten only when that sweep is clean and none of its recorded
+  processes lives; the survivors a failed sweep returns are merged into
+  it. (A security review caught it.)
+- The kept marks' handling moved, as is, into a module of its own
+  (`jail_reaper_kept.rs`).
+- Proved: a sweep again that panics lets the next one run; a mark kept
+  while the file is held waits, then goes in, not lost; a lock held
+  elsewhere does not keep a kept mark's survivor alive; the jail neither
+  reads nor locks the kept marks (a kernel test under its profile); a mark
+  without a marker whose recorded process is gone is swept, its child
+  merged into it, and forgotten only once that child is dead.
+
 **What stays open.** A loop whose every member leaves its group at each
 fork is caught only by the per-process stop; for `setpgid` it was
 measured (above). For `setsid`, a test now runs one: each member tells the

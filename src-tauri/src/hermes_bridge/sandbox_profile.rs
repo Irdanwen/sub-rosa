@@ -383,6 +383,17 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     push_secret_stores(&mut out, home);
     out.push_str(")\n\n");
 
+    // ADR-0140 (ninth pass): the app's kept marks of failed sweeps, and the
+    // lock beside them. Reads are open elsewhere, and `flock` needs only a
+    // read: a jailed process holding that lock would keep the app from
+    // writing them. Neither read nor written from here (the file, its lock,
+    // a write in progress, a file set apart), wherever they are.
+    out.push_str(";; The app's kept marks and their lock: neither read nor locked from here.\n");
+    out.push_str(&format!(
+        "(deny file-read* file-write* (regex #\"/{}\\.\"))\n\n",
+        sbpl_regex_escape(KEPT_MARKS_STEM)
+    ));
+
     // Last on purpose: in SBPL the later rule wins, so this deny outranks
     // every write grant above it. Working-dir validation already refuses
     // folders that contain (or live inside) a credential store; this is the
@@ -1000,6 +1011,12 @@ pub(super) fn push_secret_stores(out: &mut String, home: &Path) {
         ));
     }
 }
+
+/// The name the app's kept marks of failed sweeps start with (the file,
+/// its lock, a write in progress, a file set apart): the jail's profile
+/// refuses them (`jail_reaper::kept`).
+#[cfg(target_os = "macos")]
+pub(super) const KEPT_MARKS_STEM: &str = "jail-marks-to-sweep-again";
 
 /// Quotes a string as an SBPL literal: wrap in double quotes, backslash-escape
 /// embedded quotes and backslashes. Spaces (e.g. "Application Support") are

@@ -169,27 +169,32 @@ pub(super) fn keep_failed(mark: &str, left: &[u32]) {
         .iter()
         .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))
         .collect();
+    let entry = KeptMark {
+        mark: mark.to_string(),
+        left,
+        marker: Some(super::super::sandbox_profile::jail_marker_service()),
+        fails: 0,
+        next: 0,
+    };
     match kept_marks_path() {
         Some(path) => {
             let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(mut kept) = read_kept(&path) {
-                match kept.iter_mut().find(|entry| entry.mark == mark) {
-                    Some(entry) => {
-                        for one in left {
-                            if !entry.left.contains(&one) {
-                                entry.left.push(one);
-                            }
+            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+            pending.push(entry);
+            // Another installation may hold the file: the marks wait here,
+            // never lost, and go in with the next write that gets it.
+            match kept_lock(&path) {
+                Some(_lock) => {
+                    if let Some(mut kept) = read_kept(&path) {
+                        for entry in pending.drain(..) {
+                            merge_kept(&mut kept, entry);
                         }
+                        write_kept(&path, &kept);
                     }
-                    None => kept.push(KeptMark {
-                        mark: mark.to_string(),
-                        left,
-                        marker: Some(super::super::sandbox_profile::jail_marker_service()),
-                        fails: 0,
-                        next: 0,
-                    }),
                 }
-                write_kept(&path, &kept);
+                None => eprintln!(
+                    "hermes runtime: the jail's kept marks' file is held elsewhere; the failed sweep's mark waits for the next write"
+                ),
             }
         }
         None => eprintln!("hermes runtime: the jail's failed sweep could not be kept for later"),
@@ -197,22 +202,121 @@ pub(super) fn keep_failed(mark: &str, left: &[u32]) {
     crate::hermes_jail_notice::raise();
 }
 
+/// Adds `entry` to the kept marks, or what it left to the same mark's.
+pub(super) fn merge_kept(kept: &mut Vec<KeptMark>, entry: KeptMark) {
+    match kept.iter_mut().find(|kept| kept.mark == entry.mark) {
+        Some(same) => {
+            for one in entry.left {
+                if !same.left.contains(&one) {
+                    same.left.push(one);
+                }
+            }
+        }
+        None => kept.push(entry),
+    }
+}
+
+/// Marks of failed sweeps not yet written: the file was held elsewhere.
+pub(super) static PENDING: Mutex<Vec<KeptMark>> = Mutex::new(Vec::new());
+
+/// How long a write of the kept marks waits for the file's lock.
+pub(super) const KEPT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The kept marks' lock (an exclusive `flock` on a file beside them), held
+/// for one read-modify-write: the installed app and a development build
+/// share the file, and two writers at once would lose an entry. Waited for
+/// `KEPT_LOCK_WAIT` at most; `None` past that. Released when dropped.
+pub(super) fn kept_lock(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let lock = path.with_extension("lock");
+    if let Some(dir) = lock.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .ok()?;
+    let until = std::time::Instant::now() + KEPT_LOCK_WAIT;
+    loop {
+        // SAFETY: flock(2) on a descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            CONTENDED.store(0, std::sync::atomic::Ordering::SeqCst);
+            return Some(file);
+        }
+        if std::time::Instant::now() >= until {
+            let times = CONTENDED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if times == KEPT_LOCK_CONTENDED {
+                eprintln!(
+                    "hermes runtime: the jail's kept marks' lock was held elsewhere {times} times in a row"
+                );
+                crate::hermes_jail_notice::raise();
+            }
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Times in a row the kept marks' lock was held elsewhere.
+pub(super) static CONTENDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Past this many in a row, the log says so and the person is told.
+pub(super) const KEPT_LOCK_CONTENDED: u32 = 3;
+
+/// What sweeps again did to this installation's kept marks while the file
+/// was held elsewhere, by mark: kept as it now is, or forgotten (`None`).
+/// Written by the next pass that gets the lock.
+pub(super) static UNWRITTEN: Mutex<Vec<(String, Option<KeptMark>)>> = Mutex::new(Vec::new());
+
+/// The kept marks read without the lock (the file was held elsewhere):
+/// whole, since every write replaces the file at once (`write_kept`); a
+/// file that cannot be parsed is left as it is here, for a pass with the
+/// lock to set apart.
+pub(super) fn read_kept_unlocked(path: &std::path::Path) -> Option<Vec<KeptMark>> {
+    match std::fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
 /// Sweeps the kept marks again on a thread of its own, one at a time, and
 /// waits for it `RESCAN_WAIT` at most: a jailed spawn never waits longer.
 #[cfg(target_os = "macos")]
-pub(super) fn rescan_kept_marks() {
+pub(super) fn rescan_kept_marks(wait: std::time::Duration) {
     let Some(path) = kept_marks_path() else {
         return;
     };
     if RESCANNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    // The app's start: its first jailed spawn sweeps every kept mark.
+    // The run's first sweep again takes every kept mark.
     let all = !SWEPT_THIS_RUN.swap(true, std::sync::atomic::Ordering::SeqCst);
-    within(RESCAN_WAIT, move || {
+    within(wait, move || {
+        let _rescanning = Rescanning;
+        #[cfg(test)]
+        rescan_seen::start();
         sweep_kept_marks_at(&path, now_secs(), all);
-        RESCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
     });
+}
+
+/// Held by the sweep again's thread: however it ends, a panic included,
+/// the next sweep again may run, and a panic is told in the log.
+pub(super) struct Rescanning;
+
+impl Drop for Rescanning {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!(
+                "hermes runtime: the sweep again of the jail's kept marks stopped on a panic"
+            );
+        }
+        #[cfg(test)]
+        rescan_seen::end();
+        RESCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Runs `job` on a thread of its own; whether it ended within `bound`. The
@@ -253,12 +357,40 @@ pub(super) fn due(entry: &KeptMark, marker: &str, now: u64, all: bool) -> bool {
 #[cfg(target_os = "macos")]
 pub(super) fn sweep_kept_marks_at(path: &std::path::Path, now: u64, all: bool) {
     let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(kept) = read_kept(path) else {
+    // The lock held elsewhere never stops the sweep: the file is read
+    // without it, the processes are swept, and only the write waits (in
+    // memory, for the next pass that gets the lock).
+    let lock = kept_lock(path);
+    let read = if lock.is_some() {
+        read_kept(path)
+    } else {
+        read_kept_unlocked(path)
+    };
+    let Some(mut kept) = read else {
         return;
     };
+    if lock.is_some() {
+        for entry in PENDING.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            merge_kept(&mut kept, entry);
+        }
+        for (mark, now_is) in UNWRITTEN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
+            kept.retain(|entry| entry.mark != mark);
+            if let Some(entry) = now_is {
+                kept.push(entry);
+            }
+        }
+    }
     if kept.is_empty() {
+        if lock.is_some() {
+            let _ = std::fs::remove_file(path);
+        }
         return;
     }
+    let swept_before: Vec<KeptMark> = kept.clone();
     let marker = super::super::sandbox_profile::jail_marker_service();
     let mut still = Vec::new();
     for mut entry in kept {
@@ -270,10 +402,13 @@ pub(super) fn sweep_kept_marks_at(path: &std::path::Path, now: u64, all: bool) {
         if entry.marker.is_none() {
             // Kept before the marker was recorded: possibly another
             // installation's, whose survivors this one's sweep cannot see.
-            // Forgotten only once every process it left is gone (read
-            // only); those still there are swept with this marker; while
-            // any lives the mark is kept, and takes this marker only if one
-            // of them runs under this jail.
+            // Always swept with this marker (a process it left may be gone
+            // and have left children under this jail), bound like any sweep
+            // by the belt and the question of being under this jail.
+            // Forgotten only when that sweep is clean AND no process it
+            // recorded still lives (read only: pid and start time). Kept
+            // otherwise, with the survivors the sweep returns; it takes this
+            // marker only if one of them runs under this jail.
             let alive = |left: &[(u32, StartTime)]| -> Vec<(u32, StartTime)> {
                 left.iter()
                     .copied()
@@ -281,18 +416,25 @@ pub(super) fn sweep_kept_marks_at(path: &std::path::Path, now: u64, all: bool) {
                     .collect()
             };
             let before = alive(&entry.left);
-            if before.is_empty() {
+            let swept = sweep(before.clone(), Some(&entry.mark), true, floor);
+            let mut left = alive(&before);
+            if let Err(survivors) = &swept {
+                for one in survivors
+                    .iter()
+                    .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))
+                {
+                    if !left.contains(&one) {
+                        left.push(one);
+                    }
+                }
+            }
+            if swept.is_ok() && left.is_empty() {
                 continue;
             }
-            let _ = sweep(before.clone(), Some(&entry.mark), true, floor);
-            let after = alive(&before);
-            if after.is_empty() {
-                continue;
-            }
-            if after.iter().any(|(pid, _)| runs_under_the_jail(*pid)) {
+            if left.iter().any(|(pid, _)| runs_under_the_jail(*pid)) {
                 entry.marker = Some(marker.clone());
             }
-            entry.left = after;
+            entry.left = left;
             still.push(kept_failing(entry, now));
             continue;
         }
@@ -304,7 +446,19 @@ pub(super) fn sweep_kept_marks_at(path: &std::path::Path, now: u64, all: bool) {
             still.push(kept_failing(entry, now));
         }
     }
-    write_kept(path, &still);
+    if lock.is_some() {
+        write_kept(path, &still);
+        return;
+    }
+    // Not written: what changed waits for a pass with the lock.
+    let mut unwritten = UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    for entry in swept_before {
+        let now_is = still.iter().find(|kept| kept.mark == entry.mark).cloned();
+        if now_is.as_ref() != Some(&entry) {
+            unwritten.retain(|(mark, _)| *mark != entry.mark);
+            unwritten.push((entry.mark, now_is));
+        }
+    }
 }
 
 /// A kept mark whose sweep again failed: one failure more, its next sweep
@@ -321,4 +475,43 @@ pub(super) fn kept_failing(mut entry: KeptMark, now: u64) -> KeptMark {
     }
     crate::hermes_jail_notice::raise();
     entry
+}
+
+/// Tests only: what the sweep again's thread did. The test barrier is the
+/// thread's own (`jail_reaper_gate::attempts`), so its signals are copied
+/// here when the thread ends, with whether it panicked; and a test may set
+/// that thread's barrier to note only, or make it panic first.
+#[cfg(test)]
+pub(super) mod rescan_seen {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    /// Each signal the thread tried: its target, and whether it was sent.
+    pub(in super::super) static ATTEMPTS: Mutex<
+        Vec<(crate::hermes_bridge::jail_reaper_gate::Target, bool)>,
+    > = Mutex::new(Vec::new());
+    pub(in super::super) static PANICKED: AtomicBool = AtomicBool::new(false);
+    pub(in super::super) static NOTE_ONLY: AtomicBool = AtomicBool::new(false);
+    pub(in super::super) static PANIC_FIRST: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn start() {
+        if NOTE_ONLY.load(Ordering::SeqCst) {
+            crate::hermes_bridge::jail_reaper_gate::note_only_here(true);
+        }
+        if PANIC_FIRST.swap(false, Ordering::SeqCst) {
+            panic!("a simulated panic in the sweep again");
+        }
+    }
+
+    pub(super) fn end() {
+        if std::thread::panicking() {
+            PANICKED.store(true, Ordering::SeqCst);
+        }
+        let attempts = crate::hermes_bridge::jail_reaper_gate::attempts();
+        ATTEMPTS.lock().unwrap_or_else(|e| e.into_inner()).extend(
+            attempts
+                .into_iter()
+                .map(|attempt| (attempt.target, attempt.sent)),
+        );
+    }
 }

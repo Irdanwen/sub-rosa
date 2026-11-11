@@ -4982,6 +4982,19 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   ne le prend que si l'un d'eux tourne sous cette prison) ;
   un fichier illisible est journalisé, mis à part (`.corrupt-<date>`) et
   un nouveau repart ;
+- passe 9 : les marques gardées vivent dans `jail_reaper_kept.rs`
+  (déplacement pur, commit à part) ; une garde (`Drop`) remet le drapeau
+  du rebalayage à zéro même si son fil panique (journalisé) ; chaque
+  lecture-modification-écriture prend un `flock` exclusif sur un fichier
+  voisin, 2 s au plus ; un verrou non obtenu n'empêche jamais le balayage
+  (lecture sans verrou, seule l'écriture attend en mémoire), tenu trois
+  passes de suite il est journalisé et dit à la personne ; le profil
+  Seatbelt refuse lecture et écriture de `jail-marks-to-sweep-again.*`
+  (mesuré : la prison ouvrait et verrouillait le fichier et son verrou) ;
+  le rebalayage part aussi au démarrage de l'app (`reap_an_earlier_run`,
+  fil à lui, non attendu) ; une marque sans marqueur est toujours balayée
+  et n'est oubliée que si le balayage réussit et qu'aucun de ses
+  processus ne vit ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

@@ -67,7 +67,7 @@ pub(super) fn new_mark() -> String {
     // swept again, on a thread of its own, waited for a bounded time
     // (ADR-0140, addendum 2026-11-10).
     #[cfg(target_os = "macos")]
-    rescan_kept_marks();
+    rescan_kept_marks(RESCAN_WAIT);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -183,6 +183,10 @@ pub(super) fn reap_an_earlier_run(mark: Option<&str>) {
         let _ = reap_mark(mark);
         let _ = reap_jailed_orphans(mark);
     }
+    // The app's start (a runtime of an earlier run left its record): the
+    // kept marks are swept again too, on their own thread, not waited for.
+    #[cfg(target_os = "macos")]
+    rescan_kept_marks(std::time::Duration::ZERO);
 }
 
 /// `swept`, after keeping `mark` and what it left when it failed.
