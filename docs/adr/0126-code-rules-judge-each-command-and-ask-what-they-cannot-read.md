@@ -2052,7 +2052,11 @@ files (a committed `.env`) are left out of the search, never read. When git
 cannot say (no repository, a time out, a refusal), every value is kept. The
 log says how many values were left out, never which.
 
-**D6-1b: under a field not named, only a secret's shape.** Such a value is
+**D6-1b: under a field not named, only a secret's shape.** (It made the
+single-space acceptance of the lower-case form, added at the sixth pass,
+dead: its mutant survived, and it was removed.)
+
+Such a value is
 kept only when it has no blank and is sixteen characters or more, or eight
 or more mixing letters with digits or symbols (`-`, `_`, `.` and `/` join
 the words of a name and do not count), or twelve or more in both cases at

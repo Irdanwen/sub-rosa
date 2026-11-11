@@ -411,8 +411,9 @@ fn an_address_is_kept_whole_and_in_pieces() {
 
 /// The rule after the second measure (ADR-0126 addendum): `session` and
 /// `signature` no longer name a field; an address under a field not named
-/// is kept whole only when one of its elements is; the lower-case form
-/// accepts words separated by single spaces.
+/// is kept whole only when one of its elements is; words separated by
+/// blanks are not kept under a field not named (since the seventh pass, by
+/// D6-1b: a value with a blank is never a secret's shape there).
 #[test]
 fn the_rule_after_the_second_measure() {
     assert!(kept(".env", "SESSION_DRIVER=database\n").is_empty());
@@ -454,7 +455,7 @@ fn the_rule_after_the_second_measure() {
         kept(".env", "SECRET_URL=https://h/x\n"),
         vec!["https://h/x".to_string()]
     );
-    // Words with single spaces: public under a field not named only.
+    // Words with blanks: left out under a field not named only.
     assert!(kept(".env", "SCOPE=openid email\n").is_empty());
     assert_eq!(
         kept(".env", "DB_PASSWORD=openid email\n"),

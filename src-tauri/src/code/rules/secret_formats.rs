@@ -642,12 +642,13 @@ fn named_value(value: &str, min: usize) -> bool {
 /// (`Sub Rosa`), a name, a word is never kept here (ADR-0126 addendum of
 /// 2026-11-11, D6-1).
 fn unnamed_value(value: &str, min: usize) -> bool {
-    value.chars().count() >= min && secret_shaped(value, min) && !public_form(value)
+    secret_shaped(value, min) && !public_form(value)
 }
 
-/// The shape of a secret: no blank, and sixteen characters or more, or
-/// `min` or more mixing letters with digits or symbols, or twelve or more
-/// in both cases at [`ENTROPY_MIN_BITS`] per character. Symbols leave out
+/// The shape of a secret, which holds the length too: no blank, and
+/// sixteen characters or more, or `min` or more mixing letters with digits
+/// or symbols, or twelve (and `min`) or more in both cases at
+/// [`ENTROPY_MIN_BITS`] per character. Symbols leave out
 /// `-`, `_`, `.` and `/`, which join the words of a name, a slug, a host
 /// or a path.
 fn secret_shaped(value: &str, min: usize) -> bool {
@@ -664,7 +665,7 @@ fn secret_shaped(value: &str, min: usize) -> bool {
     let lower = value.chars().any(|c| c.is_ascii_lowercase());
     chars >= ENTROPY_MIN_CHARS
         || (chars >= min && letters && (digits || symbols))
-        || (chars >= 12 && upper && lower && bits(value) >= ENTROPY_MIN_BITS)
+        || (chars >= min.max(12) && upper && lower && bits(value) >= ENTROPY_MIN_BITS)
 }
 
 /// A piece of an address that is not a `k=v`: kept when it reads as a
