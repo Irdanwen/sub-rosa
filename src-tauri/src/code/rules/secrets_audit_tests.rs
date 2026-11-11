@@ -1323,3 +1323,66 @@ fn refusals_for_a_model_outside_a_tee_are_measured() {
     assert!(refused[0].is_empty(), "{:#?}", refused[0]);
     assert!(refused[1].len() * 100 < benign * 5, "{:#?}", refused[1]);
 }
+
+/// The gate P3's needless asks, on more than fifteen commands (lot C3.5,
+/// eighth pass, point 7): the commands this repository documents
+/// (`tests/fixtures/documented_commands.txt`), each judged on the real
+/// worktree. An ask is counted against the secret files when the call
+/// reaches one (named, possible, or not all listed); the others are the
+/// engine's other rules (a push, a removal, a write outside the project).
+/// `SUBROSA_SECRETS_REAL_ROOT=<a worktree> cargo test ... --ignored`.
+#[test]
+#[ignore = "reads the decisions of a real worktree"]
+fn the_documented_commands_measured() {
+    let Some(root) = std::env::var_os("SUBROSA_SECRETS_REAL_ROOT") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root).canonicalize().unwrap();
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap();
+    let set = RuleSet::assemble(None, Some(&root));
+    let ctx = super::Context {
+        root: Some(root.clone()),
+        cwd: Some(root.clone()),
+        home,
+        sandboxed: true,
+        sed_bsd: false,
+        env_changed: Vec::new(),
+        glob_skips_dots: false,
+    };
+    let corpus = include_str!("../../../tests/fixtures/documented_commands.txt");
+    let commands: Vec<&str> = corpus
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .collect();
+    let (mut allowed, mut asked, mut refused) = (0usize, Vec::new(), 0usize);
+    for command in &commands {
+        let decision = super::decide(&set, &ctx, &Call::Terminal { command });
+        match decision.action {
+            Action::Allow => allowed += 1,
+            Action::Deny => refused += 1,
+            _ => {
+                let secret = !decision.secrets.is_empty()
+                    || !decision.possible_secrets.is_empty()
+                    || decision.secrets_unknown;
+                asked.push((*command, secret, decision.secrets.clone()));
+            }
+        }
+    }
+    let for_secrets = asked.iter().filter(|(_, secret, _)| *secret).count();
+    eprintln!(
+        "documented commands: {} judged; {allowed} allowed, {} asked ({for_secrets} for the secret files, {} for other rules), {refused} refused; asks for the secret files: {:.1} %",
+        commands.len(),
+        asked.len(),
+        asked.len() - for_secrets,
+        100.0 * for_secrets as f64 / commands.len() as f64
+    );
+    for (command, secret, secrets) in &asked {
+        eprintln!(
+            "  asked{}: {command} {secrets:?}",
+            if *secret { " (secret files)" } else { "" }
+        );
+    }
+    assert!(commands.len() >= 100, "too few commands");
+}

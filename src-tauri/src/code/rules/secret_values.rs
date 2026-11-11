@@ -286,8 +286,19 @@ fn read_store(path: &Path) -> Result<Store, ()> {
 /// file `path`. A store that cannot be read is never written over; a key
 /// that cannot be read or made keeps nothing, said in the log.
 pub fn remember(path: &Path, text: &str) {
-    // What the project already makes readable protects nothing (D6-1a).
-    let values = super::secret_public::not_readable(path, values_of(path, text));
+    remember_extraction(path, super::secret_formats::extract(path, text));
+}
+
+/// [`remember`], from the file's bytes: a database is read as its cells
+/// (D7-5).
+pub fn remember_bytes(path: &Path, bytes: &[u8]) {
+    remember_extraction(path, super::secret_formats::extract_bytes(path, bytes));
+}
+
+fn remember_extraction(path: &Path, extraction: super::secret_formats::Extraction) {
+    // What the project already makes readable protects nothing (D6-1a,
+    // D7-1, D7-2).
+    let (values, _) = super::secret_public::not_readable(path, extraction);
     if values.is_empty() {
         return;
     }
@@ -355,7 +366,7 @@ pub fn remember_files(paths: &[std::path::PathBuf]) {
             Path::new(name),
             super::secret_sessions::MAX_SERVED_BYTES as u64,
         ) {
-            remember(path, &String::from_utf8_lossy(&bytes));
+            remember_bytes(path, &bytes);
         }
     }
 }

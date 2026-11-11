@@ -493,10 +493,11 @@ pub fn serve(sessions: &[&str], path: &Path, home: Option<&str>) -> Result<(Stri
     let (bytes, truncated) =
         crate::confined_read::read_prefix_beneath(folder, Path::new(name), MAX_SERVED_BYTES as u64)
             .map_err(|error| error.to_string())?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
     // Its values: any request that carries one later goes only to a model
-    // in a TEE, whatever way it took (lot C3.5, fifth pass, D1).
-    super::secret_values::remember(&path, &text);
+    // in a TEE, whatever way it took (lot C3.5, fifth pass, D1); a database
+    // read as its cells (D7-5).
+    super::secret_values::remember_bytes(&path, &bytes);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     mark_in(&session, home);
     Ok((text, truncated))
 }

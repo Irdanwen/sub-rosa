@@ -410,11 +410,16 @@ fn a_key_is_never_made_under_prints_it_did_not_make() {
 /// The `.env` a project keeps, made of its own documented settings (the
 /// audit's for this project; each repository's tracked template, with fake
 /// secrets where it leaves them empty), and where it sits.
-fn realistic_env(root: &Path) -> Option<(&'static str, String)> {
+fn realistic_env(root: &Path) -> Option<(&'static str, String, Vec<String>)> {
     let name = root.file_name()?.to_string_lossy().into_owned();
     // Fake secrets made now, so that no repository holds them (a literal
-    // here would be found in this very file, tracked by git).
-    let fake = |prefix: &str| format!("{prefix}{}", uuid::Uuid::new_v4().simple());
+    // here would be found in this very file, tracked by git), and noted.
+    let made = std::cell::RefCell::new(Vec::new());
+    let fake = |prefix: &str| {
+        let value = format!("{prefix}{}", uuid::Uuid::new_v4().simple());
+        made.borrow_mut().push(value.clone());
+        value
+    };
     let found = match name.as_str() {
         "CarpeDiem" => ("operator/.env", format!("PORT=3000\nHOST=0.0.0.0\nRPC_URL=https://sepolia.base.org\nCHAIN_ID=84532\nOPERATOR_PRIVATE_KEY={}\nESCROW_ADDRESS=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357\nUSDC_ADDRESS=0x5B6Bc5cfffaBA941B57e4Da0D2ff0a2e3D96C7cD\nDIEM_ADDRESS=0xfAEa334933117dFd16A8E30125893Aea65fE7BE8\nVENICE_API_URL=https://api.venice.ai/api/v1\nJWT_SECRET={}\nJWT_EXPIRY=7d\nSMTP_HOST=mail.infomaniak.com\nSMTP_PORT=587\nSMTP_USER=login@carpe-diem.xyz\nSMTP_PASS={}\nEMAIL_FROM=Carpe Diem <login@carpe-diem.xyz>\nRESEND_API_KEY={}\nSWAP_TARGET=0x13be69480C1b8ec300eECF099216279DEcfB948a\nPROVIDER_ADDRESS=0xA96a9477F52833841f0F360A1B41160Fd4E82A91\nRATE_LIMIT_WINDOW=1 minute\nRATE_LIMIT_ENABLED=true\nMIN_BALANCE_USDC=0.01\n", fake("0x"), fake("Jw-"), fake("Sm-"), fake("re_"))),
         "Carpe Reporter" => ("deploy/.env", format!("CARPE_BASE=https://carpe-diem.xyz\nCARPE_API_KEY={}\nBLOG_BOT_TOKEN={}\nCRITIC_MODEL=claude-opus-5-5\nWRITER_MODEL=claude-sonnet-5-5\nWRITER_MAX_USD_PER_ARTICLE=0.50\nGITHUB_TOKEN={}\nGITHUB_REPO=Lumen-labs-ch/Carpe-diem-\nIMAGE_MODEL=seedream-v5-lite\nREPORTER_DATA=~/reporter-data\nREPO_DIR=~/carpediem-repo\nREPORTER_SKILL_DIR=~/.hermes/skills/content/carpe-reporter\n", fake("cdm_"), fake("Bt-"), fake("ghp_"))),
@@ -422,7 +427,8 @@ fn realistic_env(root: &Path) -> Option<(&'static str, String)> {
         "budget-engine" => (".env", format!("BUDGET_TEST_PDFS=/chemin/Comptes\nTELEGRAM_ALLOWED_USERS=<Morgan>,<Marina>\nTELEGRAM_BOT_TOKEN=123456789:{}\n", fake("Tg"))),
         _ => (".env", format!("APP_NAME=\"Sub Rosa\"\nVITE_APP_TITLE=\"Carpe Diem\"\nSUPPORT_EMAIL=support@carpe-diem.xyz\nDEFAULT_MODEL=kimi-k2-7-code\nOPERATOR_BASE=https://carpe-diem.xyz/api/operator/v1\nSENTRY_ORG=carpe-diem\nRELEASES_REPO=Irdanwen/sub-rosa-releases\nBUNDLE_ID=xyz.carpediem.subrosa\nAPI_KEY={}\n", fake("cdm_"))),
     };
-    Some(found)
+    let (place, env) = found;
+    Some((place, env, made.into_inner()))
 }
 
 /// The source files of a project, its secret files left out, never read.
@@ -475,60 +481,212 @@ fn project_sources(root: &Path) -> Vec<(String, String)> {
     files
 }
 
-/// D6-1, measured: each project's realistic `.env`, served, against its
-/// own code. `SUBROSA_SELF_ROOTS` names the projects (this worktree and
-/// the four repositories); each must stay under one file in a hundred.
+/// The ordinary development `.env` of the seventh audit (`essais7`): the
+/// defaults a project starts with, never written for this one.
+const DEV_ENV: &str = "NODE_ENV=development\nPORT=3000\nLOG_LEVEL=debug\nDATABASE_URL=postgres://postgres:postgres@localhost:5432/myapp_dev\nREDIS_URL=redis://localhost:6379\nJWT_SECRET=changeme\nAPP_URL=http://localhost:3000\nSTRIPE_PUBLISHABLE_KEY=pk_test_51Habcdefghijklmnop\nSTRIPE_SECRET_KEY=sk_test_51Habcdefghijklmnopqrstuv\nSMTP_HOST=smtp.mailtrap.io\nSMTP_USER=a1b2c3d4e5f6a7\nSMTP_PASS=b7c6d5e4f3a2b1\nNEXT_PUBLIC_API_URL=https://api.myapp.dev/v1\nSENTRY_DSN=https://abcdef0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567\nFEATURE_FLAGS=new-dashboard,beta-search\nDEFAULT_LOCALE=en-US\nTZ=Europe/Paris\nCOMPANY_NAME=Acme Corp\nADMIN_PASSWORD=admin\nDB_PASSWORD=password\nSESSION_SECRET=secret\nAPI_TOKEN=test\n";
+
+/// The seventh audit's benign requests (`audit7_dev_env`), and four more:
+/// none carries a value the `.env` holds as a secret.
+const BENIGN: &[&str] = &[
+    "How do I connect to postgres from Node with pg?",
+    "Why does localhost:3000 refuse connections on my machine?",
+    "Redis on localhost 6379: how do I flush the cache?",
+    "Search for changeme in the repo",
+    "Use the stripe test key prefix sk_test_ in docs",
+    "Set NODE_ENV to development then run npm run dev",
+    "Disable the beta-search flag",
+    "Configure smtp.mailtrap.io in the mailer",
+    "Call https://api.myapp.dev/v1/users",
+    "Drop the database myapp_dev and recreate it",
+    "Set the timezone to Europe/Paris",
+    "Rename Acme Corp in the footer",
+    "Set log level to debug",
+    "Compress the conversation so far: the admin page, the test suite, the password reset form.",
+    "Summarize the secret santa feature and the guest login.",
+    "What does the default export of this module do?",
+    "Why does the postgres container print password authentication failed?",
+];
+
+fn request(content: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "model": "kimi-k2-7-code",
+        "messages": [{ "role": "user", "content": content }],
+    }))
+    .unwrap()
+}
+
+/// D7-4, measured: how many values each project's realistic `.env` loses
+/// to "already readable", by kind of field (none of its fake secrets may);
+/// `SUBROSA_SELF_ROOTS` names the projects (this worktree and the four
+/// repositories).
 #[test]
 #[ignore = "reads the source code of projects on this disk"]
-fn each_project_s_own_settings_are_not_kept() {
+fn what_already_readable_leaves_out_per_project() {
     let Some(roots) = std::env::var_os("SUBROSA_SELF_ROOTS") else {
         return;
     };
     for root in std::env::split_paths(&roots) {
         let root = root.canonicalize().unwrap();
-        let (place, env) = realistic_env(&root).unwrap();
+        let (place, env, fakes) = realistic_env(&root).unwrap();
         let served = root.join(place);
-        let extracted = values_of(&served, &env);
-        let kept = super::super::secret_public::not_readable(&served, extracted.clone());
-        let files = project_sources(&root);
-        let mut refused: std::collections::BTreeSet<&str> = Default::default();
-        let mut by_value: std::collections::BTreeMap<&str, usize> = Default::default();
-        for (path, text) in &files {
-            for value in &kept {
-                if text.contains(value.as_str()) {
-                    refused.insert(path);
-                    *by_value.entry(value).or_default() += 1;
-                }
-            }
-        }
+        let extraction = super::super::secret_formats::extract(&served, &env);
+        let extracted = extraction.values.clone();
+        let named = extraction
+            .origins
+            .iter()
+            .filter(|origin| origin.named)
+            .count();
+        let (kept, dropped) = super::super::secret_public::not_readable(&served, extraction);
+        let lost: Vec<&String> = extracted
+            .iter()
+            .filter(|value| !kept.contains(value))
+            .collect();
         eprintln!(
-            "own settings, {}: {} values extracted, {} kept after the project's own files; {} of {} source files hold a kept value ({:.3} %)",
+            "already readable, {}: {} values extracted ({named} named), {} left out ({} named, {} not named): {lost:?}",
             root.display(),
             extracted.len(),
-            kept.len(),
-            refused.len(),
-            files.len(),
-            100.0 * refused.len() as f64 / files.len().max(1) as f64
+            dropped.named + dropped.unnamed,
+            dropped.named,
+            dropped.unnamed,
         );
-        for (value, count) in &by_value {
-            eprintln!("  {count} files hold {value:?}");
+        for fake in &fakes {
+            assert!(
+                !extracted.contains(fake) || kept.contains(fake),
+                "{}: a fake secret no file holds was left out",
+                root.display()
+            );
         }
-        assert!(files.len() > 20, "{}: too few source files", root.display());
+    }
+}
+
+/// D7-4, the adversary: fake secrets no file holds are never left out; one
+/// copied into a tracked file is left out when its field is not named, and
+/// under a named field only beside its key's name.
+#[test]
+fn a_planted_secret_is_left_out_only_as_the_rule_says() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("README.md"), "A project.\n").unwrap();
+    git(&["add", "-A"]);
+    let named = format!("Np{}", uuid::Uuid::new_v4().simple());
+    let unnamed = format!("Un{}", uuid::Uuid::new_v4().simple());
+    let env = format!("API_TOKEN={named}\nBUILD_REF={unnamed}\n");
+    let served = root.join(".env");
+    let kept = |env: &str| {
+        super::super::secret_public::not_readable(
+            &served,
+            super::super::secret_formats::extract(&served, env),
+        )
+        .0
+    };
+    assert_eq!(
+        kept(&env),
+        [named.clone(), unnamed.clone()],
+        "planted, found nowhere"
+    );
+    // Both copied into a tracked file, without their keys.
+    std::fs::write(
+        root.join("README.md"),
+        format!("A project. {named} {unnamed}\n"),
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    assert_eq!(
+        kept(&env),
+        std::slice::from_ref(&named),
+        "the field not named goes, the named stays"
+    );
+    // The named one beside its key, in a template.
+    std::fs::write(root.join(".env.example"), format!("API_TOKEN={named}\n")).unwrap();
+    git(&["add", "-A"]);
+    assert!(kept(&env).is_empty(), "beside its key, it is readable");
+}
+
+/// D7-2, measured outside git, twice; `SUBROSA_SELF_ROOT` is this
+/// worktree. (a) The ordinary development `.env` served from an empty
+/// folder, where no search can leave a value out: D6-1b and the default
+/// credentials alone, the worst case. (b) The same served from a copy of
+/// this worktree's code without `.git`, the files that hold this very
+/// `.env` (this test's own sources) left out of the copy, else the rule
+/// would find it all there. Each time, the code's files sent as requests
+/// are refused under one in a hundred, the benign requests never, and a
+/// secret made at run time always.
+#[test]
+#[ignore = "reads the source code of this worktree"]
+fn outside_git_the_code_and_benign_requests_go() {
+    let Some(root) = std::env::var_os("SUBROSA_SELF_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root).canonicalize().unwrap();
+    let files: Vec<(String, String)> = project_sources(&root)
+        .into_iter()
+        .filter(|(_, text)| !text.contains("myapp_dev"))
+        .collect();
+    let empty = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let copied = copy.path().canonicalize().unwrap();
+    for (relative, text) in &files {
+        let target = copied.join(relative);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    }
+    for (label, folder) in [
+        (
+            "served from an empty folder",
+            empty.path().canonicalize().unwrap(),
+        ),
+        ("served from a copy without .git", copied.clone()),
+    ] {
+        let (_held, _marks) = held();
+        let witness = format!("sk_live_{}", uuid::Uuid::new_v4().simple());
+        remember(
+            &folder.join(".env"),
+            &format!("{DEV_ENV}PAYMENT_SECRET_KEY={witness}\n"),
+        );
+        let refused = files
+            .iter()
+            .filter(|(_, text)| carried_in(&request(text)) != Ok(false))
+            .count();
+        let benign: Vec<&&str> = BENIGN
+            .iter()
+            .filter(|content| carried_in(&request(content)) != Ok(false))
+            .collect();
+        eprintln!(
+            "outside git, {label}: {refused} of {} source files refused ({:.2} %); benign requests refused: {} of {}: {benign:?}",
+            files.len(),
+            100.0 * refused as f64 / files.len().max(1) as f64,
+            benign.len(),
+            BENIGN.len()
+        );
         assert!(
-            refused.len() * 100 < files.len(),
-            "{}: {} of {} source files",
-            root.display(),
-            refused.len(),
+            refused * 100 < files.len(),
+            "{label}: {refused} of {}",
             files.len()
+        );
+        assert!(benign.is_empty(), "{label}: {benign:?}");
+        assert_eq!(
+            carried_in(&request(&witness)),
+            Ok(true),
+            "{label}: the witness"
         );
     }
 }
 
-/// P3 counts the proxy's refusals too (D6-1): once this project's realistic
-/// `.env` was served, benign requests that carry no served value (the
-/// runtime's identity, a compression, a summary, a question about the
-/// project's code) are refused to no model outside a TEE; the API key, sent,
-/// is. `SUBROSA_SELF_ROOT` is this worktree.
+/// P3 counts the proxy's refusals (D6-1, D7-4): once this project's
+/// realistic `.env` was served from this worktree, the runtime's identity
+/// and the benign requests are refused to no model outside a TEE; the API
+/// key, sent, is. `SUBROSA_SELF_ROOT` is this worktree.
 #[test]
 #[ignore = "reads the source code of this worktree"]
 fn benign_requests_go_after_a_served_env() {
@@ -537,7 +695,7 @@ fn benign_requests_go_after_a_served_env() {
     };
     let root = Path::new(&root).canonicalize().unwrap();
     let (_held, _dir) = held();
-    let (place, env) = realistic_env(&root).unwrap();
+    let (place, env, _) = realistic_env(&root).unwrap();
     let key = env
         .lines()
         .find_map(|line| line.strip_prefix("API_KEY="))
@@ -547,44 +705,19 @@ fn benign_requests_go_after_a_served_env() {
     let bridge = std::fs::read_to_string(root.join("src-tauri/src/hermes_bridge.rs")).unwrap();
     let start = bridge.find("const JUNE_SOUL_MD: &str = r#\"").unwrap();
     let soul = &bridge[start..start + bridge[start..].find("\"#;").unwrap()];
-    let branding = std::fs::read_to_string(root.join("src-tauri/src/carpe_diem/branding.rs"))
-        .unwrap_or_default();
-    let corpus: Vec<(&str, String)> = vec![
-        ("the runtime's identity", soul.to_string()),
-        (
-            "a compression",
-            "Compress the conversation so far. The person asked Sub Rosa to switch the default model to kimi-k2-7-code, and to check the Carpe Diem operator base https://carpe-diem.xyz/api/operator/v1 and the releases in Irdanwen/sub-rosa-releases.".into(),
-        ),
-        (
-            "a summary",
-            "Summarize: Sub Rosa (xyz.carpediem.subrosa) ships through Carpe Diem; support@carpe-diem.xyz answers; Sentry org carpe-diem.".into(),
-        ),
-        (
-            "a question about the project's code",
-            format!("What does this code of Sub Rosa do?\n{}", &branding[..branding.len().min(4000)]),
-        ),
-    ];
-    let mut refused = Vec::new();
-    for (label, content) in &corpus {
-        let request = serde_json::to_vec(&serde_json::json!({
-            "model": "kimi-k2-7-code",
-            "messages": [
-                { "role": "system", "content": soul },
-                { "role": "user", "content": content },
-            ],
-        }))
-        .unwrap();
-        if carried_in(&request) != Ok(false) {
-            refused.push(*label);
-        }
-    }
+    let mut corpus: Vec<String> = vec![soul.to_string()];
+    corpus.extend(BENIGN.iter().map(|content| (*content).to_string()));
+    corpus.push("Sub Rosa ships through Carpe Diem with kimi-k2-7-code; releases in Irdanwen/sub-rosa-releases; support@carpe-diem.xyz.".into());
+    let refused: Vec<&String> = corpus
+        .iter()
+        .filter(|content| carried_in(&request(content)) != Ok(false))
+        .collect();
     eprintln!(
-        "benign requests refused outside a TEE: {} of {}: {refused:?}",
+        "benign requests refused outside a TEE: {} of {}",
         refused.len(),
         corpus.len()
     );
     assert!(refused.is_empty(), "{refused:?}");
-    // The witness: the served key itself is refused.
     assert_eq!(carried_in(&body(&format!("the key is {key}"))), Ok(true));
 }
 
@@ -621,4 +754,28 @@ fn a_served_value_the_project_already_shows_is_not_kept() {
         carried_in(&body("the key is Zq81-unseen-token-55")),
         Ok(true)
     );
+}
+
+/// D7-2, the seventh audit's case (`audit7_dev_env`): the ordinary
+/// development `.env`, served from a folder outside git that shows none of
+/// its values, refuses none of the benign requests (its default
+/// credentials are never kept), and refuses its real secrets.
+#[test]
+fn the_ordinary_dev_env_refuses_no_benign_request() {
+    let (_held, _marks) = held();
+    let folder = tempfile::tempdir().unwrap();
+    let served = folder.path().canonicalize().unwrap().join(".env");
+    remember(&served, DEV_ENV);
+    let refused: Vec<&&str> = BENIGN
+        .iter()
+        .filter(|content| carried_in(&request(content)) != Ok(false))
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    for secret in ["sk_test_51Habcdefghijklmnopqrstuv", "b7c6d5e4f3a2b1"] {
+        assert_eq!(
+            carried_in(&request(&format!("the key is {secret}"))),
+            Ok(true),
+            "{secret}"
+        );
+    }
 }

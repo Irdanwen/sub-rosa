@@ -168,10 +168,7 @@ fn yaml_read_by_lines_keeps_what_a_parser_would() {
     for doc in docs {
         let by_lines = kept("secrets.yaml", doc);
         let tree: serde_json::Value = serde_yaml::from_str(doc).unwrap();
-        let mut by_parser = Kept {
-            values: Vec::new(),
-            min: MIN_VALUE_CHARS,
-        };
+        let mut by_parser = Kept::new(MIN_VALUE_CHARS);
         super::tree(&tree, None, &mut by_parser);
         let (mut a, mut b) = (by_lines.clone(), by_parser.values);
         a.sort();
@@ -201,12 +198,13 @@ fn short_and_dictionary_passwords_are_not_kept() {
         "DB_PASSWORD=12345678\n",
         "API_KEY=1234\n",
         "ADMIN=correcthorsebattery\n",
+        // A default credential, even named (D7-2).
+        "DB_PASSWORD=changeme\n",
     ] {
         assert!(kept(".env", text).is_empty(), "{text}");
     }
     for (text, value) in [
         ("PASS=Hk7!x2\n", "Hk7!x2"),
-        ("DB_PASSWORD=changeme\n", "changeme"),
         ("DB_PASSWORD=${OTHER_PASSWORD}\n", "${OTHER_PASSWORD}"),
         ("DB_PASSWORD=correcthorsebattery\n", "correcthorsebattery"),
         ("ADMIN_PASSWORD=sunshine-dragon\n", "sunshine-dragon"),
@@ -818,7 +816,8 @@ fn the_sixth_audits_cases() {
         // A JDBC address with its password in `user:pass@`: no `k=v` pair
         // gives it, only the address read with its `jdbc:` scheme.
         (".env", "JDBC_URL=jdbc:mysql://app:Secret-Pass-9@db:3306/app\n".into(), "Secret-Pass-9"),
-        (".env", "MONGO_URI=mongodb+srv://user:p%40ssw0rd@cluster0.x.mongodb.net/?retryWrites=true\n".into(), "p@ssw0rd"),
+        // (`p@ssw0rd` itself is a default credential since D7-2.)
+        (".env", "MONGO_URI=mongodb+srv://user:p%40ssw0rd-x9@cluster0.x.mongodb.net/?retryWrites=true\n".into(), "p@ssw0rd-x9"),
         (".env", "REDIS_URL=redis://:mypass1@cache:6379/0\n".into(), "mypass1"),
         ("terraform.tfvars", "db = { password = \"hunterhunter2\" }\n".into(), "hunterhunter2"),
         (".credentials", "password=hunterhunter2\nuser=bob\n".into(), "hunterhunter2"),
@@ -862,4 +861,273 @@ fn the_sixth_audits_cases() {
     ] {
         assert!(kept(path, text).is_empty(), "{path}: {text}");
     }
+}
+
+/// The seventh audit's cases (`essais7/audit7_tests.rs`, `audit7_extract`),
+/// each with what the eighth pass keeps (D7-2, D7-3, D1b).
+#[test]
+fn the_seventh_audits_cases() {
+    let phrase =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    let kept_cases: &[(&str, &str, &str)] = &[
+        (".env", "SEED=0123456789abcdef", "0123456789abcdef"),
+        // Lower-case letters: kept only because the name says a secret.
+        (".env", "WALLET_SEED=correcthorse", "correcthorse"),
+        (".env", "MNEMONIC=staplebattery", "staplebattery"),
+        (".env", "DBPASS=sunset", "sunset"),
+        (".env", "USERPASS=sunsetboulevard", "sunsetboulevard"),
+        (".env", "ACCESSKEY=abcdefgh", "abcdefgh"),
+        (
+            ".env",
+            "OTP_URI=otpauth://totp/x?secret=JBSWY3DPEHPK3PXP",
+            "JBSWY3DPEHPK3PXP",
+        ),
+        (
+            ".env",
+            "AZURE_SAS=sv=2020&sig=abc123def456ghi789%3D",
+            "abc123def456ghi789=",
+        ),
+        (".env", "ADMIN_PW=sunshine", "sunshine"),
+        (
+            ".env",
+            "JDBC=jdbc:mysql://h/db?user=u&password=ab12",
+            "ab12",
+        ),
+        (
+            ".env",
+            "CONN=Server=h;Database=d;Uid=u;Pwd=Winter2024;",
+            "Winter2024",
+        ),
+        (
+            ".env",
+            "CONN=Data Source=h;Initial Catalog=d;User ID=u;Password=hunterhunter;",
+            "hunterhunter",
+        ),
+        (
+            "config.json",
+            "{\"db\":{\"user\":\"admin\",\"pass\":\"hunter2x\"}}",
+            "hunter2x",
+        ),
+        (
+            ".env",
+            "HTTP_PROXY=http://user:p4ss@proxy.corp:3128",
+            "p4ss",
+        ),
+        (
+            ".env",
+            "NOTIFY=https://hooks.slack.com/services/T0123ABCD/B0123ABCD/abcdefghij0123456789abcd",
+            "abcdefghij0123456789abcd",
+        ),
+    ];
+    for (path, text, value) in kept_cases {
+        let found = kept(path, text);
+        assert!(
+            found.contains(&value.to_string()),
+            "{text}: {value} not kept: {found:?}"
+        );
+    }
+    // A recovery phrase, under any field, named or not (D7-3).
+    for key in ["MNEMONIC", "WALLET_SEED", "BACKUP", "NOTE"] {
+        let text = format!("{key}={phrase}");
+        assert!(kept(".env", &text).contains(&phrase.to_string()), "{text}");
+    }
+    assert!(
+        kept(".env", &format!("NOTE={} zoo", phrase)).is_empty(),
+        "13 words: no phrase"
+    );
+    // Not kept: a default credential, even named (D7-2); a single word in
+    // lower case under a field not named, whatever its length (D1b); a
+    // value shorter than the threshold (D1c).
+    for text in [
+        "PASSWORD=demo",
+        "PASSWORD=abc",
+        "PASSWORD=12345678",
+        "DB_PASSWORD=Postgres",
+        "JWT_SECRET=changeme",
+        "DB=Passw0rd",
+        "DATABASE_URL=postgres://postgres:postgres@localhost:5432/app",
+        "DATABASE_URL=mysql://root:root@localhost/app",
+        "DATABASE_URL=postgres://localhost:5432/app",
+        "ADMIN=hunterhunter",
+        "ADMIN=correcthorsebatte",
+        "ADMIN=correcthorsebatterystaplecorrecthorse",
+        "ADMIN=Hunterfoxy",
+        "DB=Hk7!x2q",
+    ] {
+        assert!(
+            kept(".env", text).is_empty(),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+}
+
+/// The list of default credentials stays closed (40 at most), and every
+/// entry is in lower case (compared without case).
+#[test]
+fn the_default_credentials_are_a_closed_list() {
+    assert!(
+        DEFAULT_CREDENTIALS.len() <= 40,
+        "{}",
+        DEFAULT_CREDENTIALS.len()
+    );
+    for entry in DEFAULT_CREDENTIALS {
+        assert_eq!(*entry, entry.to_ascii_lowercase());
+    }
+}
+
+/// The BIP39 list is the published one.
+#[test]
+fn the_bip39_list_is_the_published_one() {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(BIP39_ENGLISH.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        hex,
+        "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+    );
+    assert_eq!(BIP39_ENGLISH.lines().count(), 2048);
+}
+
+/// A database made by the test with the shape of gcloud's
+/// `credentials.db`, through the SQLite the app links.
+fn database(statements: &str) -> Vec<u8> {
+    use libsqlite3_sys as ffi;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("credentials.db");
+    let name = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let sql = std::ffi::CString::new(statements).unwrap();
+    // SAFETY: a handle opened, used and closed here.
+    unsafe {
+        let mut db = std::ptr::null_mut();
+        let flags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE;
+        assert_eq!(
+            ffi::sqlite3_open_v2(name.as_ptr(), &mut db, flags, std::ptr::null()),
+            ffi::SQLITE_OK
+        );
+        let code = ffi::sqlite3_exec(
+            db,
+            sql.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(code, ffi::SQLITE_OK);
+        ffi::sqlite3_close(db);
+    }
+    std::fs::read(path).unwrap()
+}
+
+/// D7-5: `credentials.db` is read as its cells: the access token alone,
+/// though its neighbours touch it in the file; the JSON of a credential.
+#[test]
+fn a_credentials_database_is_read_as_its_cells() {
+    let bytes = database(
+        "CREATE TABLE access_tokens (account_id TEXT PRIMARY KEY, access_token TEXT, token_expiry TIMESTAMP, rapt_token TEXT, id_token TEXT);\
+         INSERT INTO access_tokens VALUES ('a@b.test', 'ya29.a0FAKEaccessToken0123456789', '2026-11-11 10:00:00', NULL, NULL);\
+         CREATE TABLE credentials (account_id TEXT PRIMARY KEY, value BLOB);\
+         INSERT INTO credentials VALUES ('a@b.test', '{\"client_id\":\"764-x.apps.googleusercontent.com\",\"client_secret\":\"d-FAKEclientSecret7\",\"refresh_token\":\"1//0gFAKErefreshToken0123456789\",\"type\":\"authorized_user\"}');",
+    );
+    let path = Path::new(".config/gcloud/credentials.db");
+    let found = extract_bytes(path, &bytes);
+    assert!(found.recognized);
+    for value in [
+        "ya29.a0FAKEaccessToken0123456789",
+        "d-FAKEclientSecret7",
+        "1//0gFAKErefreshToken0123456789",
+    ] {
+        assert!(
+            found.values.contains(&value.to_string()),
+            "{value}: {:?}",
+            found.values
+        );
+    }
+    assert!(!found.values.iter().any(|v| v.contains("googleusercontent")));
+    // Not a database: its printable strings.
+    let broken = extract_bytes(
+        path,
+        b"SQLite format 3\0broken ya29.a0FAKEaccessToken0123456789\0",
+    );
+    assert!(broken
+        .values
+        .contains(&"ya29.a0FAKEaccessToken0123456789".to_string()));
+}
+
+/// D7-3, measured: of the key names the projects on this disk use (their
+/// code and templates, `KEY=` and `KEY:`), how many the glued roots name
+/// as a secret beyond the earlier words, listed for judgment.
+/// `SUBROSA_FP_REPOS` names the projects.
+#[test]
+#[ignore = "reads the source code of repositories on this disk"]
+fn the_glued_roots_measured_on_real_key_names() {
+    let Some(repos) = std::env::var_os("SUBROSA_FP_REPOS") else {
+        return;
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for repo in std::env::split_paths(&repos) {
+        let mut stack = vec![repo.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if matches!(
+                    name.as_str(),
+                    "node_modules"
+                        | "target"
+                        | ".git"
+                        | "dist"
+                        | "build"
+                        | ".venv"
+                        | "venv"
+                        | "__pycache__"
+                ) {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let relative = path.strip_prefix(&repo).unwrap_or(&path);
+                if super::super::secret_names::is_secret_path(relative) {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                for line in text.lines() {
+                    let line = line.trim_start().trim_start_matches("export ");
+                    let key: String = line
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    let rest = line[key.len()..].trim_start();
+                    if key.len() >= 3
+                        && key.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && key
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                        && (rest.starts_with('=') || rest.starts_with(':'))
+                    {
+                        names.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    let named: Vec<&String> = names.iter().filter(|name| sensitive_key(name)).collect();
+    let glued: Vec<&&String> = named
+        .iter()
+        .filter(|name| {
+            key_words(name).iter().all(|word| {
+                !SECRET_WORDS.contains(&word.as_str())
+                    && !SECRET_ROOTS.iter().any(|root| word.contains(root))
+            })
+        })
+        .collect();
+    eprintln!(
+        "key names: {} distinct, {} named as a secret, {} of them only by a glued root: {glued:?}",
+        names.len(),
+        named.len(),
+        glued.len()
+    );
 }

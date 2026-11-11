@@ -2141,3 +2141,112 @@ scheme was covered by the `k=v` reading for query passwords, but not for a
 with the key already gone (a second forget added). Replayed on the final
 head, all four are caught.
 
+## Addendum 2026-11-12: secret files, eighth pass (already readable, said exactly)
+
+The seventh audit (7.5/10) found that "already readable" matched any
+substring (`Hunter2024!` was left out because `Hunter2024!x` sat in a
+README), did nothing outside git, and that `seed` and `mnemonic` were not
+secret words. The rule is now said exactly.
+
+**D7-1, a whole word, and the key beside a named value.** A value counts
+as readable only as a whole WORD: the character before it and the one
+after are neither a letter, a digit nor `_` (git searches with `-w`, and
+each line it returns is checked again). A value of a field not named as a
+secret is left out on that alone. A value of a field named as a secret is
+left out only where the same line names its key too (without case): a
+`.env.example` carrying the same value under the same name. A secret's
+position with no key name (a `.netrc` password, a key's body) is never
+left out. The log gives the counts left out, by kind of field, never the
+values.
+
+**D7-2, outside git, and the default credentials.** Outside a repository,
+the same search reads the files `rg` reads by default (hidden files and
+the project's ignore files left out), secret files left out, each through
+the confined reader, within the same deadline, at most 20,000 files, 64
+MiB in all and 1 MiB of each; never the home folder itself or the root.
+And a closed list of 40 default credentials is never kept, even under a
+field named as a secret, compared on the whole value without case,
+because they protect nothing and keeping them refuses every text that
+holds them: `password`, `passwd`, `pass`, `changeme`, `changeit`,
+`postgres`, `postgresql`, `mysql`, `root`, `toor`, `admin`,
+`administrator`, `secret`, `example`, `default`, `test`, `testing`,
+`guest`, `user`, `demo`, `sample`, `dummy`, `letmein`, `welcome`,
+`qwerty`, `123456`, `1234567`, `12345678`, `123456789`, `password1`,
+`password123`, `admin123`, `secret123`, `pa55word`, `p@ssw0rd`,
+`passw0rd`, `hunter2`, `foobar`, `redis`, `rabbitmq`.
+
+**D7-3.** `seed` and `mnemonic` are secret words (`passphrase` already
+was). A value of 12, 15, 18, 21 or 24 words of the BIP39 English list is
+kept under any field, named or not, whatever its blanks; the list is
+embedded (`bip39_english.txt`, from github.com/bitcoin/bips,
+`bip-0039/english.txt`, sha256
+`2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda`, held by
+a test). The strong roots `pass`, `passwd`, `secret`, `token`, `apikey`,
+`accesskey`, `privatekey`, `credential` are also found glued at a word's
+start or end (`DBPASS`, `USERPASS`, `ACCESSKEY`). Measured on the key
+names of five projects' code and templates (1,226 distinct): 134 are named
+as a secret, 3 only by a glued root, `KCPASS` rightly, `MAX_REFINE_PASSES`
+and `PROJECT_PASSAGE_CHARS` wrongly: 2 false named fields in 1,226 names
+(0.16 %), whose only cost is a lower threshold. And D1b, as it is: **a
+single word in lower case is never a secret's shape, whatever its
+length**; under a field not named, `correcthorsebatterystaplecorrecthorse`
+is not kept.
+
+**D7-4, measured honestly.**
+
+- What "already readable" leaves out, per project (its realistic `.env`,
+  fake secrets generated at run time, none of which may be left out, and
+  none is): this worktree 3 of 4 values (0 named, 3 not named: the support
+  address, the model, the releases repository); CarpeDiem 7 of 11 (0
+  named, 7 not: five contract addresses, the sender address twice);
+  Carpe Reporter 7 of 10 (0 named, 7 not: model names, a repository,
+  paths); Carpe MCP 1 of 2 (1 named, beside its key in the template: the
+  OAuth issuer); budget-engine 2 of 3 (0 named, 2 not).
+- The adversary (`a_planted_secret_is_left_out_only_as_the_rule_says`):
+  fake secrets no file holds are kept; copied into a tracked file without
+  their keys, the one of a field not named is left out and the named one
+  kept; beside its key in a template, the named one is left out.
+- Outside git (`outside_git_the_code_and_benign_requests_go`), the seventh
+  audit's ordinary development `.env`, the worktree's code sent as
+  requests and the audit's 13 benign requests plus 4. (a) Served from an
+  empty folder, where no search can leave anything out (D6-1b and the
+  default credentials alone, the worst case): 0 of 3,561 source files
+  refused, against 174 (5.6 %) in the audit; 0 of 17 benign requests. (b)
+  Served from a copy of the code without `.git`, this test's own sources
+  (which hold that `.env`) left out of the copy: 0 of 3,561, 0 of 17. In
+  both, a secret made at run time is refused.
+- The third-party measure: 1 of 21,730, unchanged and, as the audit says,
+  not representative.
+
+**D7-5, `credentials.db` read as its cells.** The database is opened from
+memory, read-only, through the SQLite the app already links
+(`libsqlite3-sys`, bundled by sqlx; `rusqlite` is not a dependency of this
+app, and a second binding was not added): `sqlite3_deserialize`, so no copy
+of a secret file is written. Tables only (views would run SQL), the schema
+not trusted, a step budget, 50,000 cells and 8 MiB of text at most. Each
+column of each row is a field named by its column; a cell that is JSON is
+read as JSON. Its printable strings are read only when it does not open.
+The access token `ya29.…` is now kept alone.
+
+**D7-6 and D7-7, what the search reads and how far.** In a repository the
+search reads git's INDEX (`git grep --cached`), not the working tree: a
+change not added does not count, a file not tracked does not, a file added
+does even before a commit. One deadline (five seconds) holds the whole
+search, `ls-files` and `grep` together; git's output is read up to 8 MiB,
+then its pipe is closed; what was found before a bound is left out,
+everything else kept. Past 1,000 tracked secret files nothing is searched
+and every value is kept. The prints are not recomputed when a value leaves
+the project: a value public when the file was read stays unkept until the
+next read of the file. A secret committed by mistake in a file that is not
+a secret file (a `.env.example`) is readable, so it is not kept: it is
+exposed already.
+
+**The gate P3's needless asks, on 202 commands.** The commands this
+repository documents (`tests/fixtures/documented_commands.txt`: its
+`package.json` scripts, its Makefile, the shell blocks of its docs), judged
+on the real worktree (`the_documented_commands_measured`): 0 asks for the
+secret files (0 %); 58 allowed, 1 refused, and 143 asked by the engine's
+other rules (programs it does not know: `vite`, `pnpm`, `cargo deny`,
+fragments of Makefile lines), which are not the secret condition P3
+measures.
+

@@ -77,8 +77,21 @@ const SCHEMES: &[&str] = &[
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Extraction {
     pub values: Vec<String>,
+    /// Where each value came from, in the same order as `values`.
+    pub origins: Vec<Origin>,
     /// The file read as its format (else: tokens of high entropy only).
     pub recognized: bool,
+}
+
+/// Where a value came from: a field named as a secret (or a secret's
+/// position: a password, a key's body) or not, and the names of the keys
+/// it was found under. The rule "already readable" (`secret_public`) reads
+/// it: a value of a field named as a secret is left out only where a line
+/// of the project names its key too.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub named: bool,
+    pub keys: Vec<String>,
 }
 
 /// The secret values of the file named `path`, whose text is `text`.
@@ -87,14 +100,39 @@ pub fn extract(path: &Path, text: &str) -> Extraction {
     extract_as(format_of(path), text, MIN_VALUE_CHARS)
 }
 
+/// The secret values of the file named `path`, from its bytes: a database
+/// (`Format::Strings`) is read as its cells, each a field named by its
+/// column ([`super::secret_sqlite`]); a cell that is JSON is read as JSON.
+/// Its printable strings are read only when it does not open as one. Any
+/// other format is read as text.
+#[must_use]
+pub fn extract_bytes(path: &Path, bytes: &[u8]) -> Extraction {
+    if format_of(path) == Format::Strings {
+        if let Some(cells) = super::secret_sqlite::cells(bytes) {
+            let mut out = Kept::new(MIN_VALUE_CHARS);
+            for (column, text) in cells {
+                match serde_json::from_str::<serde_json::Value>(&text) {
+                    Ok(value @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) => {
+                        tree(&value, None, &mut out);
+                    }
+                    _ => out.field(&column, &text),
+                }
+            }
+            return Extraction {
+                values: out.values,
+                origins: out.origins,
+                recognized: true,
+            };
+        }
+    }
+    extract(path, &String::from_utf8_lossy(bytes))
+}
+
 /// [`extract`] with a format given and another shortest value (for the
 /// measure of the threshold).
 #[must_use]
 pub fn extract_as(format: Format, text: &str, min: usize) -> Extraction {
-    let mut out = Kept {
-        values: Vec::new(),
-        min,
-    };
+    let mut out = Kept::new(min);
     let recognized = match format {
         Format::Dotenv => {
             dotenv(text, &mut out);
@@ -160,6 +198,7 @@ pub fn extract_as(format: Format, text: &str, min: usize) -> Extraction {
     }
     Extraction {
         values: out.values,
+        origins: out.origins,
         recognized,
     }
 }
@@ -217,17 +256,33 @@ fn sniffed(text: &str) -> Option<Format> {
     None
 }
 
-/// The values kept so far.
+/// The values kept so far, with their origins, and where the reading is.
 struct Kept {
     values: Vec<String>,
+    origins: Vec<Origin>,
     min: usize,
+    /// The value being read is a named field's (or a secret's position).
+    named_now: bool,
+    /// The key of the field being read.
+    key_now: Option<String>,
 }
 
 impl Kept {
+    fn new(min: usize) -> Self {
+        Kept {
+            values: Vec::new(),
+            origins: Vec::new(),
+            min,
+            named_now: false,
+            key_now: None,
+        }
+    }
+
     /// A value in a secret position (a password, a token, a key): kept as a
     /// field named as a secret is.
     fn secret(&mut self, value: &str) {
-        self.keep(value, true);
+        let key = self.key_now.clone();
+        self.under(true, key.as_deref(), |out| out.keep(value, true));
     }
 
     /// A field's value in a secret file; `named` when its field's name says
@@ -245,6 +300,17 @@ impl Kept {
     /// decoded from percent escapes.
     fn keep(&mut self, value: &str, named: bool) {
         let value = unquoted(value.trim());
+        // A recovery phrase (BIP39) is the worst secret of all: kept under
+        // any field, whatever its blanks (D7-3).
+        if bip39_phrase(value) {
+            let key = self.key_now.clone();
+            self.under(true, key.as_deref(), |out| out.add(value, |_| true));
+            return;
+        }
+        if named && !self.named_now {
+            let key = self.key_now.clone();
+            return self.under(true, key.as_deref(), |out| out.keep(value, true));
+        }
         if value.contains('\n') {
             for line in value.lines() {
                 let line = line.trim();
@@ -318,7 +384,10 @@ impl Kept {
         let (authority, tail) = rest.split_at(end);
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
             if let Some((_, password)) = userinfo.split_once(':') {
-                secret |= self.add(password, |v| v.chars().count() >= NAMED_MIN_CHARS);
+                let key = self.key_now.clone();
+                secret |= self.under(true, key.as_deref(), |out| {
+                    out.add(password, |v| v.chars().count() >= NAMED_MIN_CHARS)
+                });
             }
         }
         let min = self.min;
@@ -336,10 +405,15 @@ impl Kept {
         for piece in pieces {
             secret |= match piece.split_once('=') {
                 Some((key, field)) => {
-                    if sensitive_key(&percent_decoded(key)) {
-                        self.add(field, |v| named_value(v, min))
+                    let key = percent_decoded(key);
+                    if sensitive_key(&key) {
+                        self.under(true, Some(&key), |out| {
+                            out.add(field, |v| named_value(v, min))
+                        })
                     } else {
-                        self.add(field, |v| unnamed_value(v, min))
+                        self.under(false, Some(&key), |out| {
+                            out.add(field, |v| unnamed_value(v, min))
+                        })
                     }
                 }
                 None => self.add(piece, |v| token_like(v, min)),
@@ -355,20 +429,45 @@ impl Kept {
         let decoded = percent_decoded(value);
         let mut any = false;
         for element in [value, decoded.as_str()] {
-            if !element.contains('\n') && keep(element) {
-                any = true;
-                if !self.values.iter().any(|kept| kept == element) {
+            if element.contains('\n') || default_credential(element) || !keep(element) {
+                continue;
+            }
+            any = true;
+            let at = match self.values.iter().position(|kept| kept == element) {
+                Some(at) => at,
+                None => {
                     self.values.push(element.to_string());
+                    self.origins.push(Origin::default());
+                    self.values.len() - 1
+                }
+            };
+            let origin = &mut self.origins[at];
+            origin.named |= self.named_now;
+            if let Some(key) = &self.key_now {
+                if !origin.keys.contains(key) {
+                    origin.keys.push(key.clone());
                 }
             }
         }
         any
     }
 
+    /// Reads with `named` and `key` as the reading's origin, then puts the
+    /// former back.
+    fn under<T>(&mut self, named: bool, key: Option<&str>, read: impl FnOnce(&mut Self) -> T) -> T {
+        let named = std::mem::replace(&mut self.named_now, named);
+        let key = std::mem::replace(&mut self.key_now, key.map(str::to_string));
+        let out = read(self);
+        self.named_now = named;
+        self.key_now = key;
+        out
+    }
+
     /// A field named `key` holding `value`. An address gives its password
     /// whatever its field's name (`DATABASE_URL`).
     fn field(&mut self, key: &str, value: &str) {
-        self.value(value, sensitive_key(key));
+        let named = sensitive_key(key);
+        self.under(named, Some(key), |out| out.value(value, named));
     }
 }
 
@@ -458,6 +557,8 @@ const SECRET_WORDS: &[&str] = &[
     "privatekey",
     "signing",
     "salt",
+    "seed",
+    "mnemonic",
     "cookie",
     "pw",
     "passcode",
@@ -478,7 +579,23 @@ const SECRET_ROOTS: &[&str] = &[
     "auth",
     "credential",
     "apikey",
+    "accesskey",
     "privatekey",
+];
+
+/// Strong roots also found glued at a word's start or end (`DBPASS`,
+/// `USERPASS`, `PASSCODE`, `ACCESSKEY`): `pass` alone is too common inside
+/// a word to be looked for anywhere (`compass` ends with it, and counts;
+/// `bypassed` does not). D7-3.
+const GLUED_ROOTS: &[&str] = &[
+    "pass",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "credential",
 ];
 
 /// The words of a key: cut on what is not a letter or a digit and where a
@@ -524,8 +641,86 @@ fn key_words(key: &str) -> Vec<String> {
 #[must_use]
 pub fn sensitive_key(key: &str) -> bool {
     key_words(key).iter().any(|word| {
-        SECRET_WORDS.contains(&word.as_str()) || SECRET_ROOTS.iter().any(|root| word.contains(root))
+        SECRET_WORDS.contains(&word.as_str())
+            || SECRET_ROOTS.iter().any(|root| word.contains(root))
+            || GLUED_ROOTS
+                .iter()
+                .any(|root| word.starts_with(root) || word.ends_with(root))
     })
+}
+
+/// Default credentials, well known and protecting nothing: never kept,
+/// even under a field named as a secret, compared on the whole value
+/// without case (D7-2). Keeping them would refuse every text that holds
+/// them (`postgres`, `admin`, `changeme`). A closed list, cited whole in
+/// the ADR-0126 addendum of 2026-11-12.
+const DEFAULT_CREDENTIALS: &[&str] = &[
+    "password",
+    "passwd",
+    "pass",
+    "changeme",
+    "changeit",
+    "postgres",
+    "postgresql",
+    "mysql",
+    "root",
+    "toor",
+    "admin",
+    "administrator",
+    "secret",
+    "example",
+    "default",
+    "test",
+    "testing",
+    "guest",
+    "user",
+    "demo",
+    "sample",
+    "dummy",
+    "letmein",
+    "welcome",
+    "qwerty",
+    "123456",
+    "1234567",
+    "12345678",
+    "123456789",
+    "password1",
+    "password123",
+    "admin123",
+    "secret123",
+    "pa55word",
+    "p@ssw0rd",
+    "passw0rd",
+    "hunter2",
+    "foobar",
+    "redis",
+    "rabbitmq",
+];
+
+/// Whether `value` is a default credential ([`DEFAULT_CREDENTIALS`]).
+fn default_credential(value: &str) -> bool {
+    DEFAULT_CREDENTIALS.contains(&value.to_ascii_lowercase().as_str())
+}
+
+/// The English wordlist of BIP39, as published with the standard
+/// (github.com/bitcoin/bips, `bip-0039/english.txt`; sha256
+/// `2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda`,
+/// held by a test).
+pub(crate) const BIP39_ENGLISH: &str = include_str!("bip39_english.txt");
+
+/// A recovery phrase: 12, 15, 18, 21 or 24 words of the BIP39 English list,
+/// separated by blanks.
+fn bip39_phrase(value: &str) -> bool {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    if !matches!(words.len(), 12 | 15 | 18 | 21 | 24) {
+        return false;
+    }
+    static LIST: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    let list = LIST.get_or_init(|| BIP39_ENGLISH.lines().collect());
+    words
+        .iter()
+        .all(|word| list.contains(&word.to_ascii_lowercase().as_str()))
 }
 
 /// Shannon's bits per character.
@@ -652,7 +847,9 @@ fn unnamed_value(value: &str, min: usize) -> bool {
 /// `-`, `_`, `.` and `/`, which join the words of a name, a slug, a host
 /// or a path.
 fn secret_shaped(value: &str, min: usize) -> bool {
-    if value.contains(char::is_whitespace) {
+    // A blank, or a single word in lower case, whatever its length (D1b,
+    // said as it is since the eighth pass): never a secret's shape here.
+    if value.contains(char::is_whitespace) || value.chars().all(|c| c.is_ascii_lowercase()) {
         return false;
     }
     let chars = value.chars().count();

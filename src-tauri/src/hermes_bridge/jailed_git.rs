@@ -98,6 +98,19 @@ pub(crate) fn run_within_input(
     input: Option<&[u8]>,
     timeout: std::time::Duration,
 ) -> Result<Output, AppError> {
+    run_within_capped(folder, args, input, timeout, None)
+}
+
+/// The same, reading at most `cap` bytes of git's output: past it, the
+/// pipe is closed and git stops (its status then is not a success; the
+/// output holds the first `cap` bytes).
+pub(crate) fn run_within_capped(
+    folder: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+    cap: Option<usize>,
+) -> Result<Output, AppError> {
     let sandbox = if super::sandbox_profile::jail_engages() {
         Some(sandbox_for(folder).map_err(|error| {
             AppError::new(
@@ -113,7 +126,7 @@ pub(crate) fn run_within_input(
     AFTER_THE_CHECK.with(|hook| hook.take().map(|hook| hook()));
     let mut cmd = build(folder, sandbox.as_ref(), true);
     cmd.args(confined_args(args));
-    output_within(cmd, input, timeout)
+    output_within(cmd, input, timeout, cap)
 }
 
 // Tests only: what happens between the check and the command (the jail
@@ -165,6 +178,7 @@ fn output_within(
     mut cmd: Command,
     input: Option<&[u8]>,
     timeout: std::time::Duration,
+    cap: Option<usize>,
 ) -> Result<Output, AppError> {
     use std::io::Read as _;
     #[cfg(unix)]
@@ -190,10 +204,20 @@ fn output_within(
     let (sender, received) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>, is_out: bool| {
         let sender = sender.clone();
+        // The output's cap: read so far, then the pipe is dropped (closed).
+        let cap = if is_out { cap } else { None };
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+            if let Some(pipe) = pipe {
+                match cap {
+                    Some(cap) => {
+                        let _ = pipe.take(cap as u64).read_to_end(&mut bytes);
+                    }
+                    None => {
+                        let mut pipe = pipe;
+                        let _ = pipe.read_to_end(&mut bytes);
+                    }
+                }
             }
             let _ = sender.send((is_out, bytes));
         });
@@ -475,7 +499,7 @@ pub(crate) fn refuse_planted_programs(
 ) -> Result<(), AppError> {
     let mut cmd = build(folder, sandbox, true);
     cmd.args(["config", "--list", "-z"]);
-    let output = output_within(cmd, None, timeout)?;
+    let output = output_within(cmd, None, timeout, None)?;
     if !output.status.success() {
         eprintln!(
             "git: refused {} (its configuration could not be listed)",
@@ -1191,7 +1215,7 @@ mod tests {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "/bin/sleep 6 & echo started"]);
         let started = std::time::Instant::now();
-        let result = output_within(cmd, None, std::time::Duration::from_secs(1));
+        let result = output_within(cmd, None, std::time::Duration::from_secs(1), None);
         let took = started.elapsed();
         assert_eq!(result.expect_err("returned").code, "git_timed_out");
         assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
