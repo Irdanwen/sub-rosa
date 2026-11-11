@@ -23,7 +23,7 @@ pub const SEARCH_LIMIT: Duration = Duration::from_secs(5);
 /// The values of `values` found in a tracked, non-secret file of the
 /// repository that holds `file`; `Err` when git cannot say.
 #[cfg(desktop)]
-pub fn readable_in_project(file: &Path, values: &[String]) -> Result<HashSet<String>, ()> {
+pub(crate) fn readable_in_project(file: &Path, values: &[String]) -> Result<HashSet<String>, ()> {
     let folder = file
         .parent()
         .filter(|folder| folder.is_absolute())
@@ -92,7 +92,7 @@ pub fn readable_in_project(file: &Path, values: &[String]) -> Result<HashSet<Str
 
 /// No confined git on this platform: nothing is taken as readable.
 #[cfg(not(desktop))]
-pub fn readable_in_project(_file: &Path, _values: &[String]) -> Result<HashSet<String>, ()> {
+pub(crate) fn readable_in_project(_file: &Path, _values: &[String]) -> Result<HashSet<String>, ()> {
     Err(())
 }
 
