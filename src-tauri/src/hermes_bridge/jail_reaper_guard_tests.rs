@@ -1016,14 +1016,13 @@ fn kept_entry(mark: String, marker: Option<String>, fails: u32, next: u64) -> Ke
         marker,
         fails,
         next,
-        set_aside: false,
     }
 }
 
 /// The file is shared by the installed app and every development build,
-/// whose jail's marker differs: a mark another installation kept (or one
-/// kept before the marker was recorded) is left as it is, never swept by
-/// this one (which cannot see its survivors) and never forgotten.
+/// whose jail's marker differs: a mark another installation kept is left
+/// as it is, never swept by this one (which cannot see its survivors) and
+/// never forgotten, not even by the sweep at the app's start.
 #[test]
 fn another_installations_kept_mark_is_left_as_it_is() {
     let _turn = super::ONE_AT_A_TIME
@@ -1031,17 +1030,14 @@ fn another_installations_kept_mark_is_left_as_it_is() {
         .unwrap_or_else(|e| e.into_inner());
     let kept = tempfile::tempdir().unwrap();
     let file = kept.path().join(KEPT_MARKS_FILE);
-    let theirs = vec![
-        kept_entry(
-            new_mark(),
-            Some("xyz.carpediem.subrosa.jail.another".into()),
-            0,
-            0,
-        ),
-        kept_entry(new_mark(), None, 0, 0),
-    ];
+    let theirs = vec![kept_entry(
+        new_mark(),
+        Some("xyz.carpediem.subrosa.jail.another".into()),
+        0,
+        0,
+    )];
     write_kept(&file, &theirs);
-    sweep_kept_marks_at(&file, now_secs());
+    sweep_kept_marks_at(&file, now_secs(), true);
     assert_eq!(
         read_kept(&file).unwrap_or_default(),
         theirs,
@@ -1049,62 +1045,153 @@ fn another_installations_kept_mark_is_left_as_it_is() {
     );
 }
 
-/// A kept mark of this installation that is not due yet is left as it is;
-/// one that fails again waits twice as long for its next sweep, and past
-/// `KEPT_TRIES` failures is set aside. The failure is an orphan of the jail
-/// the barrier holds back (noted, never signalled).
+/// A mark kept before the marker was recorded (none) may be another
+/// installation's, whose survivors this one cannot see: it is forgotten
+/// only once every process it left is gone (read, never signalled). One
+/// whose process still runs, outside this jail, is kept as it is, without
+/// a marker, and waits for its next sweep; the process is left alone.
 #[test]
-fn a_kept_mark_that_keeps_failing_waits_longer_and_is_set_aside() {
+fn a_kept_mark_without_a_marker_is_forgotten_only_once_its_processes_are_gone() {
     let _turn = super::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let kept = tempfile::tempdir().unwrap();
     let file = kept.path().join(KEPT_MARKS_FILE);
-    let marker = Some(super::super::super::sandbox_profile::jail_marker_service());
+    let gone = {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let started = seen(pid).map(|found| found.started).unwrap_or((1, 1));
+        let _ = child.wait();
+        (pid, started)
+    };
+    let mut outside = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let running = (outside.id(), seen(outside.id()).unwrap().started);
+    let mut all_gone = kept_entry(new_mark(), None, 0, 0);
+    all_gone.left = vec![gone];
+    let mut one_running = kept_entry(new_mark(), None, 0, 0);
+    one_running.left = vec![running];
+    write_kept(&file, &[all_gone.clone(), one_running.clone()]);
     let now = now_secs();
-    let later = kept_entry(new_mark(), marker.clone(), 1, now + 3600);
+    sweep_kept_marks_at(&file, now, false);
+    let after = read_kept(&file).unwrap_or_default();
+    let still_running = outside.try_wait().unwrap().is_none();
+    let _ = outside.kill();
+    let _ = outside.wait();
+    assert!(
+        !after.iter().any(|entry| entry.mark == all_gone.mark),
+        "a mark whose processes are all gone was kept: {after:?}"
+    );
+    let kept_one = after
+        .iter()
+        .find(|entry| entry.mark == one_running.mark)
+        .expect("a mark whose process still runs was forgotten");
+    assert_eq!(
+        kept_one.marker, None,
+        "a mark seen under no jail of this one took its marker"
+    );
+    assert_eq!(kept_one.left, vec![running]);
+    assert_eq!((kept_one.fails, kept_one.next), (1, now + backoff(1)));
+    assert!(still_running, "the process outside the jail was signalled");
+}
+
+/// The wait between two sweeps again of a mark that keeps failing doubles
+/// from a minute, and stops at thirty: a mark is never given up.
+#[test]
+fn a_failing_mark_waits_thirty_minutes_at_most() {
+    assert_eq!(backoff(1), 60);
+    assert_eq!(backoff(2), 120);
+    assert_eq!(backoff(5), 960);
+    assert_eq!(backoff(6), 30 * 60, "the wait is not capped");
+    assert_eq!(backoff(1000), 30 * 60, "the wait is not capped");
+}
+
+/// A kept mark not due is left as it is by an ordinary sweep, but swept by
+/// the run's first (the app's start). One that fails again, even past
+/// `KEPT_TRIES` failures, is kept and waits the capped time; it is never
+/// given up. Kept without a marker, it takes this installation's once one
+/// of its processes is seen under this jail. The failure is an orphan of
+/// the jail the barrier holds back (noted, never sent).
+#[test]
+fn a_kept_mark_that_keeps_failing_is_never_given_up() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let kept = tempfile::tempdir().unwrap();
+    let file = kept.path().join(KEPT_MARKS_FILE);
+    let marker = super::super::super::sandbox_profile::jail_marker_service();
     let failing_mark = new_mark();
     let (mut runtime, orphan, _) = an_unregistered_orphan();
+    let orphan_started = seen(orphan).unwrap().started;
+    // A mark born over a second after the orphan: its floor (birth less a
+    // second) leaves the orphan out of its sweeps, which then end clean.
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let now = now_secs();
+    let later = kept_entry(new_mark(), Some(marker.clone()), 1, now + 3600);
     write_kept(
         &file,
         &[
             later.clone(),
-            kept_entry(failing_mark.clone(), marker, KEPT_TRIES - 2, 0),
+            KeptMark {
+                left: vec![(orphan, orphan_started)],
+                ..kept_entry(failing_mark.clone(), None, KEPT_TRIES + 2, 0)
+            },
         ],
     );
-    let after = |now: u64| {
+    let after = |all: bool| {
         let _hooks = hooks::with_hooks(|hooks| {
             hooks.deadline = Some(std::time::Duration::from_millis(200));
             hooks.mop_up_deadline = Some(std::time::Duration::from_millis(200));
         });
         super::super::super::jail_reaper_gate::note_only_here(true);
-        sweep_kept_marks_at(&file, now);
+        sweep_kept_marks_at(&file, now, all);
         super::super::super::jail_reaper_gate::note_only_here(false);
         read_kept(&file).unwrap_or_default()
     };
-    let once = after(now);
     let failing = |kept: &[KeptMark]| {
         kept.iter()
             .find(|entry| entry.mark == failing_mark)
             .cloned()
     };
+    let once = after(false);
     let first = failing(&once);
-    let twice = after(first.as_ref().map_or(now, |entry| entry.next));
+    // Not due again; the app's start sweeps it all the same.
+    let twice = after(true);
     let second = failing(&twice);
     reap_the_orphan(orphan);
     let _ = runtime.kill();
     let _ = runtime.wait();
     assert!(once.contains(&later), "a mark not due was swept: {once:?}");
     let first = first.expect("a mark that failed again was forgotten");
-    assert_eq!(first.fails, KEPT_TRIES - 1);
-    assert!(
-        first.next >= now + KEPT_BACKOFF_SECS * (1 << (KEPT_TRIES - 2)),
-        "a failed mark does not wait longer: {first:?}"
+    assert_eq!(first.fails, KEPT_TRIES + 3);
+    assert_eq!(
+        first.marker.as_deref(),
+        Some(marker.as_str()),
+        "a claimed mark was not kept with this marker"
     );
-    assert!(!first.set_aside);
+    assert_eq!(
+        first.next,
+        now + KEPT_BACKOFF_CAP_SECS,
+        "a failing mark does not wait the capped time"
+    );
+    assert!(
+        !twice.iter().any(|entry| entry.mark == later.mark),
+        "the sweep at the app's start left a mark not due: {twice:?}"
+    );
     let second = second.expect("a mark that failed again was forgotten");
-    assert_eq!(second.fails, KEPT_TRIES);
-    assert!(second.set_aside, "a mark past its tries was not set aside");
+    assert_eq!(
+        second.fails,
+        KEPT_TRIES + 4,
+        "the sweep at the app's start skipped a failing mark"
+    );
 }
 
 /// A jailed spawn waits for the kept marks' sweep a bounded time only: the

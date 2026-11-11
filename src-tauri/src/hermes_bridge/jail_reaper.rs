@@ -216,26 +216,44 @@ struct KeptMark {
     /// shared by the installed app and every development build, whose
     /// marker differs (`sandbox_profile::marker_for`). Only that
     /// installation can see its survivors; another leaves the mark alone.
+    /// A mark kept before the marker was recorded has none: any
+    /// installation sweeps what it left, and forgets it only once all of
+    /// that is gone.
     #[serde(default)]
     marker: Option<String>,
     /// Sweeps again that failed, and the earliest time (epoch seconds) the
-    /// next may run: each failure doubles the wait.
+    /// next may run (`backoff`).
     #[serde(default)]
     fails: u32,
     #[serde(default)]
     next: u64,
-    /// Past `KEPT_TRIES` failures, no longer swept before each spawn.
-    #[serde(default)]
-    set_aside: bool,
 }
 
-/// Sweeps again that may fail before a mark is set aside.
+/// Failed sweeps again past which a mark is told in the log as one that
+/// keeps failing; it is still swept again, never given up.
 #[cfg(target_os = "macos")]
 const KEPT_TRIES: u32 = 5;
 
-/// The wait after the first failed sweep again; it doubles at each failure.
+/// The wait after the first failed sweep again; it doubles at each failure,
+/// up to `KEPT_BACKOFF_CAP_SECS`.
 #[cfg(target_os = "macos")]
 const KEPT_BACKOFF_SECS: u64 = 60;
+
+/// The longest wait between two sweeps again of a mark that keeps failing.
+#[cfg(target_os = "macos")]
+const KEPT_BACKOFF_CAP_SECS: u64 = 30 * 60;
+
+/// The wait before the next sweep again of a mark that failed `fails`
+/// times: one minute, doubled at each failure, thirty at most.
+#[cfg(target_os = "macos")]
+fn backoff(fails: u32) -> u64 {
+    (KEPT_BACKOFF_SECS << fails.saturating_sub(1).min(16)).min(KEPT_BACKOFF_CAP_SECS)
+}
+
+/// Whether this run of the app swept its kept marks yet: its first sweep
+/// takes every one of its installation's, due or not.
+#[cfg(target_os = "macos")]
+static SWEPT_THIS_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How long a jailed spawn waits for the kept marks' sweep, which runs on a
 /// thread of its own and goes on past it.
@@ -358,7 +376,6 @@ fn keep_failed(mark: &str, left: &[u32]) {
                         marker: Some(super::sandbox_profile::jail_marker_service()),
                         fails: 0,
                         next: 0,
-                        set_aside: false,
                     }),
                 }
                 write_kept(&path, &kept);
@@ -379,8 +396,10 @@ fn rescan_kept_marks() {
     if RESCANNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    // The app's start: its first jailed spawn sweeps every kept mark.
+    let all = !SWEPT_THIS_RUN.swap(true, std::sync::atomic::Ordering::SeqCst);
     within(RESCAN_WAIT, move || {
-        sweep_kept_marks_at(&path, now_secs());
+        sweep_kept_marks_at(&path, now_secs(), all);
         RESCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 }
@@ -397,21 +416,31 @@ fn within(bound: std::time::Duration, job: impl FnOnce() + Send + 'static) -> bo
     ended.recv_timeout(bound).is_ok()
 }
 
-/// Whether a kept mark is this installation's (`marker`), not set aside,
-/// and due at `now`.
+/// Whether a kept mark is to be swept now: this installation's
+/// (`marker`), or one kept before the marker was recorded; and due at
+/// `now`, or `all` (the run's first sweep).
 #[cfg(target_os = "macos")]
-fn due(entry: &KeptMark, marker: &str, now: u64) -> bool {
-    entry.marker.as_deref() == Some(marker) && !entry.set_aside && entry.next <= now
+fn due(entry: &KeptMark, marker: &str, now: u64, all: bool) -> bool {
+    entry
+        .marker
+        .as_deref()
+        .is_none_or(|kept_by| kept_by == marker)
+        && (all || entry.next <= now)
 }
 
-/// Sweeps again each kept mark of this installation that is due: what it
-/// left, what carries it, the jail's orphans since its birth. A mark swept
-/// clean is forgotten. One that fails again waits twice as long as before
-/// for its next sweep, and past `KEPT_TRIES` failures is set aside (told
-/// in the log; the person told). Another installation's marks, marks set
-/// aside and marks not due are left as they are, never forgotten.
+/// Sweeps again each kept mark of this installation, or kept without a
+/// marker, that is due, or every one when `all`: what it left, what
+/// carries it, the jail's orphans since its birth. Each sweep is the same as
+/// any other: bound by the belt and by the question of being under the
+/// jail, whatever the mark. This installation's mark swept clean is
+/// forgotten; one without a marker only once every process it left is gone
+/// (see the loop). One that fails again is kept and waits longer for its
+/// next sweep (`backoff`), past `KEPT_TRIES` failures told in the log as
+/// one that keeps failing; the person is told. Never given up: no new
+/// jailed spawn is refused for it either (the person cannot see the
+/// process). Another installation's marks are left as they are.
 #[cfg(target_os = "macos")]
-fn sweep_kept_marks_at(path: &std::path::Path, now: u64) {
+fn sweep_kept_marks_at(path: &std::path::Path, now: u64, all: bool) {
     let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let Some(kept) = read_kept(path) else {
         return;
@@ -422,30 +451,65 @@ fn sweep_kept_marks_at(path: &std::path::Path, now: u64) {
     let marker = super::sandbox_profile::jail_marker_service();
     let mut still = Vec::new();
     for mut entry in kept {
-        if !due(&entry, &marker, now) {
+        if !due(&entry, &marker, now, all) {
             still.push(entry);
             continue;
         }
         let floor = mark_floor(&entry.mark);
+        if entry.marker.is_none() {
+            // Kept before the marker was recorded: possibly another
+            // installation's, whose survivors this one's sweep cannot see.
+            // Forgotten only once every process it left is gone (read
+            // only); those still there are swept with this marker; while
+            // any lives the mark is kept, and takes this marker only if one
+            // of them runs under this jail.
+            let alive = |left: &[(u32, StartTime)]| -> Vec<(u32, StartTime)> {
+                left.iter()
+                    .copied()
+                    .filter(|(pid, started)| same_process(*pid, *started))
+                    .collect()
+            };
+            let before = alive(&entry.left);
+            if before.is_empty() {
+                continue;
+            }
+            let _ = sweep(before.clone(), Some(&entry.mark), true, floor);
+            let after = alive(&before);
+            if after.is_empty() {
+                continue;
+            }
+            if after.iter().any(|(pid, _)| runs_under_the_jail(*pid)) {
+                entry.marker = Some(marker.clone());
+            }
+            entry.left = after;
+            still.push(kept_failing(entry, now));
+            continue;
+        }
         if let Err(left) = sweep(entry.left.clone(), Some(&entry.mark), true, floor) {
             entry.left = left
                 .iter()
                 .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))
                 .collect();
-            entry.fails += 1;
-            entry.next = now + KEPT_BACKOFF_SECS * (1u64 << (entry.fails - 1).min(16));
-            if entry.fails >= KEPT_TRIES {
-                entry.set_aside = true;
-                eprintln!(
-                    "hermes runtime: the jail's mark {} failed {} sweeps again and is set aside",
-                    entry.mark, entry.fails
-                );
-            }
-            crate::hermes_jail_notice::raise();
-            still.push(entry);
+            still.push(kept_failing(entry, now));
         }
     }
     write_kept(path, &still);
+}
+
+/// A kept mark whose sweep again failed: one failure more, its next sweep
+/// later (`backoff`), the log told past `KEPT_TRIES`, the person told.
+#[cfg(target_os = "macos")]
+fn kept_failing(mut entry: KeptMark, now: u64) -> KeptMark {
+    entry.fails += 1;
+    entry.next = now + backoff(entry.fails);
+    if entry.fails >= KEPT_TRIES {
+        eprintln!(
+            "hermes runtime: the jail's mark {} failed {} sweeps again; it is swept again every {} s at most",
+            entry.mark, entry.fails, KEPT_BACKOFF_CAP_SECS
+        );
+    }
+    crate::hermes_jail_notice::raise();
+    entry
 }
 
 /// How long a sweep may chase processes that keep starting others.

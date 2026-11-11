@@ -1303,9 +1303,8 @@ anything older, so a survivor was never aimed at again. Now:
   sweep runs on a thread of its own, one at a time, and a jailed spawn
   waits for it 500 ms at most (it goes on past that): measured, a spawn
   that swept a kept mark clean waited under that bound. A mark that fails
-  again waits 60 s before its next sweep, then twice as long each time;
-  past five failures it is set aside (told in the log, the person told)
-  and no longer swept before each spawn.
+  again waits 60 s before its next sweep, then twice as long each time
+  (the eighth pass below caps that wait and gives no mark up).
 - A kept marks' file that cannot be parsed is told in the log, set apart
   (`.corrupt-<time>`) and the person told; a new file starts. It used to
   stop every kept mark, silently.
@@ -1316,9 +1315,37 @@ anything older, so a survivor was never aimed at again. Now:
   barrier holds back, then lets go. A real bounded hydra was not built in
   the test bench: whether one can outlive three rounds there was not
   measured. One that keeps outliving its sweeps is swept again at growing
-  intervals, then set aside after five failures: past that, no sweep aims
-  at it on its own, its mark stays in the file, and the person has been
-  told.
+  intervals, at most thirty minutes apart, and at each start of the app.
+
+**No kept mark given up (eighth pass, 2026-11-11).** A security review of
+the seventh pass found two ways a kept mark was dropped in silence.
+- Past five failures a mark was set aside and never swept again. Now the
+  wait between two sweeps again doubles from a minute up to thirty and
+  stays there; past five failures the log says the mark keeps failing,
+  and it is still swept. The first jailed spawn of each run of the app
+  sweeps every kept mark of its installation, due or not. The person keeps
+  the notice that a process could not be stopped. No jailed spawn is
+  refused because of a kept mark: refusing would stop the person's work
+  for a process they cannot see, and each spawn's sweep again is what has
+  a chance to end it.
+- A mark kept before the marker was recorded had none and was skipped by
+  every installation, forever. It may be another installation's, whose
+  survivors this one cannot see: sweeping it with this marker and
+  forgetting it on a clean result would drop it while its process lives
+  (a first version did, and a security review caught it). Now it is
+  forgotten only once every process it left (pid and start time) is gone,
+  read from the process table without a signal. Those still there are
+  swept with this installation's marker, under the same belt and the same
+  question of being under this jail, so the sweep can aim at nothing else;
+  while any of them lives, the mark is kept, waits the capped time and
+  keeps the notice, and it takes this marker only if one of them runs
+  under this jail.
+- Proved: the wait's cap (a pure function, tested); a mark not due left
+  by an ordinary sweep and swept by the run's first; a mark failing past
+  five failures kept, with the capped wait; a mark without a marker whose
+  processes are all gone forgotten, one whose process runs outside this
+  jail kept without a marker (the process left alone), and one whose
+  process runs under this jail kept with this installation's marker.
 
 **What stays open.** A loop whose every member leaves its group at each
 fork is caught only by the per-process stop; for `setpgid` it was

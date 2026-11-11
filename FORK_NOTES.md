@@ -4974,7 +4974,12 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   builds de dev) et une autre installation la laisse telle quelle ; le
   rebalayage tourne sur un fil à lui, un seul à la fois, et un lancement
   ne l'attend que 500 ms au plus ; une marque qui échoue encore attend
-  60 s puis deux fois plus à chaque échec, et est mise de côté après cinq ;
+  60 s puis deux fois plus à chaque échec, 30 min au plus (passe 8 : plus
+  aucune marque abandonnée ; le premier lancement emprisonné de chaque
+  exécution les rebalaie toutes ; une marque sans marqueur, format d'avant,
+  n'est oubliée que quand chacun de ses processus a disparu, lu sans
+  signal ; ceux encore là sont balayés avec le marqueur courant, et elle
+  ne le prend que si l'un d'eux tourne sous cette prison) ;
   un fichier illisible est journalisé, mis à part (`.corrupt-<date>`) et
   un nouveau repart ;
 - un membre disparu pendant la question : le groupe répond par un membre
