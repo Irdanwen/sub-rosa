@@ -398,6 +398,9 @@ fn a_key_is_never_made_under_prints_it_did_not_make() {
     assert!(key_file.exists(), "a new key, over no prints");
     assert_eq!(carried_in(&body("Zq81-second-value-002")), Ok(true));
     assert_eq!(carried_in(&body("Zq81-first-value-0001")), Ok(false));
+    // Forgetting with a key in place removes it with the prints.
+    forget_all();
+    assert!(!key_file.exists(), "\"Forget them\" removes the key too");
     TEST_FILE_KEY.store(false, std::sync::atomic::Ordering::SeqCst);
     *KEY.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
