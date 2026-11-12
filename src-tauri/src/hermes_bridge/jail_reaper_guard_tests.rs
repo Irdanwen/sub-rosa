@@ -23,7 +23,7 @@ fn a_jailed_sleeper(in_ours: bool) -> (std::process::Child, Seen) {
         super::super::super::sandbox_profile::own_session(&mut sleeper);
     }
     let sleeper = sleeper.spawn().unwrap();
-    for _ in 0..100 {
+    for () in until_the_event() {
         if runs_under_the_jail(sleeper.id()) {
             break;
         }
@@ -47,7 +47,7 @@ fn an_outside_sleeper() -> (std::process::Child, Seen) {
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut outside);
     let outside = outside.spawn().unwrap();
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(outside.id()).is_some() {
             break;
         }
@@ -199,7 +199,7 @@ fn a_group_is_frozen_only_through_a_witness_that_passes_every_check() {
     let mut guard = LoopGuard::new(leader.id(), &new_mark());
     let _ = leader.wait();
     let mut old = 0u32;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(pid) = std::fs::read_to_string(pid_file.path())
             .unwrap_or_default()
             .trim()
@@ -286,7 +286,7 @@ fn a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group() {
     super::super::super::sandbox_profile::own_session(&mut other);
     let mut other = other.spawn().unwrap();
     let mut guard = LoopGuard::new(other.id(), &its_mark);
-    for _ in 0..100 {
+    for () in until_the_event() {
         if std::fs::read_to_string(pid_file.path()).is_ok_and(|text| text == "ok") {
             break;
         }
@@ -309,7 +309,7 @@ fn a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group() {
     let _ = reap_jailed_orphans(&sweeping);
     // The orphan dies by its own pid (reaped by launchd a moment later).
     let mut orphan_gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(orphan).is_none_or(|found| found.status == SZOMB) {
             orphan_gone = true;
             break;
@@ -351,7 +351,7 @@ fn a_zombie_leaves_one_pass_unsure() {
         .unwrap();
     let pid = child.id();
     let started = seen(pid).unwrap().started;
-    for _ in 0..200 {
+    for () in until_the_event() {
         if read_seen(pid).is_err() {
             break;
         }
@@ -565,7 +565,7 @@ fn a_loop_that_starts_a_session_at_each_fork_dies_with_the_runtime() {
             *ended.lock().unwrap() = "end of the reports".into();
         });
     }
-    for _ in 0..100 {
+    for () in until_the_event() {
         if reported.lock().unwrap().len() >= 40 {
             break;
         }
@@ -619,7 +619,7 @@ fn a_loop_that_starts_a_session_at_each_fork_dies_with_the_runtime() {
             .collect()
     };
     let mut left = running();
-    for _ in 0..40 {
+    for () in until_the_event() {
         if left.is_empty() {
             break;
         }
@@ -686,7 +686,7 @@ fn an_unregistered_orphan() -> (std::process::Child, u32, u32) {
     super::super::super::sandbox_profile::own_session(&mut runtime);
     let runtime = runtime.spawn().unwrap();
     let (mut orphan, mut sid) = (0u32, 0u32);
-    for _ in 0..100 {
+    for () in until_the_event() {
         let text = std::fs::read_to_string(pid_file.path()).unwrap_or_default();
         let mut parts = text.split_whitespace().map(str::parse::<u32>);
         if let (Some(Ok(pid)), Some(Ok(session))) = (parts.next(), parts.next()) {
@@ -696,7 +696,7 @@ fn an_unregistered_orphan() -> (std::process::Child, u32, u32) {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     assert!(orphan > 0, "the orphan never started");
-    for _ in 0..40 {
+    for () in until_the_event() {
         if parent_of(orphan) == Some(1) {
             break;
         }
@@ -810,7 +810,7 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
     eprintln!("a jailed spawn waited {spawn_waited:?} for the kept marks");
     let mut gone = false;
     let mut kept_now = kept_then.clone();
-    for _ in 0..100 {
+    for () in until_the_event() {
         gone = seen(orphan).is_none_or(|found| found.status == SZOMB);
         kept_now = read_kept(&file).unwrap_or_default();
         if gone && kept_now.is_empty() {
@@ -830,7 +830,7 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
                 == Some(super::super::super::sandbox_profile::jail_marker_service().as_str())),
         "the failed sweep's mark was not kept with this installation's marker: {kept_then:?}"
     );
-    for _ in 0..100 {
+    for () in until_the_event() {
         if !RESCANNING.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
@@ -987,7 +987,7 @@ fn what_a_kill_leaves_running_dies_in_the_next_round() {
         reap_jailed_orphans(&sweeping)
     };
     let gone = |pid: u32| {
-        (0..40).any(|_| {
+        until_the_event().any(|_| {
             let dead = seen(pid).is_none_or(|found| found.status == SZOMB);
             if !dead {
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1261,7 +1261,7 @@ fn a_corrupt_kept_marks_file_is_set_apart_and_a_new_one_starts() {
 
 /// Waits for the sweep again's thread to end (5 s at most).
 fn the_sweep_again_ends() {
-    for _ in 0..100 {
+    for () in until_the_event() {
         if !RESCANNING.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
@@ -1422,7 +1422,7 @@ fn a_lock_held_elsewhere_never_keeps_a_survivor_alive() {
     let held = kept_lock(&file).expect("the lock");
     sweep_kept_marks_at(&file, now_secs(), false);
     let mut gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(orphan).is_none_or(|found| found.status == SZOMB) {
             gone = true;
             break;

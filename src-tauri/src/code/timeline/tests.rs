@@ -57,6 +57,73 @@ fn names(changes: &std::collections::BTreeMap<String, ChangeKind>) -> Vec<(&str,
     changes.iter().map(|(n, k)| (n.as_str(), *k)).collect()
 }
 
+/// ADR-0140 (fourteenth pass): the store never starts a maintenance of its
+/// own, even if a porcelain write ever came to it. A `git commit` in the
+/// store, traced, starts no `git maintenance` (with `gc.auto=0` alone it
+/// would start one, detached, measured with git 2.50.1); the same commit
+/// with maintenance switched back on shows the probe sees one (run in the
+/// foreground there, so nothing is left running).
+#[test]
+fn the_store_never_starts_a_maintenance() {
+    let bench = bench();
+    write(&bench.folder, "a.txt", b"one\n");
+    let store = Store::open(&bench.root, &bench.folder).unwrap();
+    store.snapshot().unwrap();
+    let id = super::shadow::sha_hex(bench.folder.to_string_lossy().as_bytes());
+    let git_dir = bench.root.join(&id[..32]).join("git");
+    let config = |key: &str| {
+        let output = Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_dir)
+            .args(["config", "--get", key])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    assert_eq!(config("gc.auto"), "0");
+    assert_eq!(config("maintenance.auto"), "false");
+    let work = tempfile::tempdir().unwrap();
+    let commit = |extra: &[&str], name: &str| {
+        let trace = work.path().join(format!("{name}.json"));
+        let status = Command::new("git")
+            .arg("--git-dir")
+            .arg(&git_dir)
+            .arg("--work-tree")
+            .arg(work.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            .args(extra)
+            .args(["commit", "-q", "--allow-empty", "-m", name])
+            .env("GIT_INDEX_FILE", work.path().join(format!("{name}.index")))
+            .env("GIT_TRACE2_EVENT", &trace)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the commit {name} failed");
+        std::fs::read_to_string(&trace).unwrap_or_default()
+    };
+    let as_set = commit(&[], "as-set");
+    assert!(
+        !as_set.contains("\"maintenance\""),
+        "a commit in the store started a maintenance"
+    );
+    let switched_on = commit(
+        &[
+            "-c",
+            "maintenance.auto=true",
+            "-c",
+            "maintenance.autoDetach=false",
+        ],
+        "switched-on",
+    );
+    assert!(
+        switched_on.contains("\"maintenance\""),
+        "the probe does not see a maintenance it should"
+    );
+}
+
 #[test]
 fn a_folder_without_git_is_followed_and_put_back() {
     let bench = bench();

@@ -5028,6 +5028,12 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   run aussitôt, en échec fermé ; `jailed_git` passe `-c gc.auto=0 -c
   maintenance.auto=false` ; le test des programmes plantés du conseil ne
   compte plus que l'appel portant le chemin propre à son dépôt ;
+- passe 14 : la lecture de la date d'un meneur zombie dans `remember` est
+  retirée (sans effet observable) ; les 53 attentes des tests du reaper
+  attendent un événement (`until_the_event`, plafond d'une minute), une
+  absence garde une fenêtre nommée (`WATCHED`) ; le test des appels
+  plantés fait attendre ensemble un étranger et l'appel planté ; le
+  magasin de la timeline pose `maintenance.auto=false` (testé par trace) ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

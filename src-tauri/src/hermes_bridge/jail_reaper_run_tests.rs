@@ -92,7 +92,7 @@ fn a_run_by(
     let runtime = spawn(&mut runtime);
     let mut found = None;
     if orphan.is_some() {
-        for _ in 0..100 {
+        for () in until_the_event() {
             let text = std::fs::read_to_string(pid_file.path()).unwrap_or_default();
             let mut parts = text.split_whitespace().map(str::parse::<u32>);
             if let (Some(Ok(pid)), Some(Ok(session))) = (parts.next(), parts.next()) {
@@ -102,7 +102,7 @@ fn a_run_by(
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         let (pid, _) = found.expect("the orphan never started");
-        for _ in 0..80 {
+        for () in until_the_event() {
             if parent_of(pid) == Some(1) && runs_under_the_jail(pid) {
                 break;
             }
@@ -116,7 +116,7 @@ fn a_run_by(
             "the orphan's profile does not name its run as launched"
         );
     } else {
-        for _ in 0..80 {
+        for () in until_the_event() {
             if runs_under_the_jail(runtime.id()) {
                 break;
             }
@@ -156,9 +156,9 @@ fn aimed_at(before: usize, pid: u32, group: u32) -> Vec<String> {
         .collect()
 }
 
-/// Whether `pid` ended (or waits as a zombie) within two seconds.
+/// Whether `pid` ended (or waits as a zombie): the event, awaited.
 fn ends(pid: u32) -> bool {
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(pid).is_none_or(|found| found.status == SZOMB) {
             return true;
         }
@@ -220,7 +220,7 @@ fn an_outside_orphan() -> u32 {
         .trim()
         .parse()
         .expect("the outside orphan never started");
-    for _ in 0..40 {
+    for () in until_the_event() {
         if parent_of(pid) == Some(1) {
             break;
         }
@@ -270,7 +270,7 @@ fn a_live_runs_orphan_and_another_stop(orphan: &Orphan) -> (Vec<String>, bool) {
             .map(|(_, why)| why.to_string()),
     );
     aimed.extend(strays(before, &[]));
-    let survived = !ends(orphan.0);
+    let survived = !super::ends_while_watched(orphan.0);
     end(&mut run_a, Some(orphan));
     drop(live_a);
     (aimed, survived)
@@ -424,7 +424,7 @@ fn an_orphan_copying_a_live_runs_mark_dies_with_its_own_run() {
     let (run_b, found, _profile_b) = a_run(&mark_b, true, Some(&Orphan::Carrying(mark_a.clone())));
     let (pid, session) = found.unwrap();
     // Its last exec (the copied environment) may come after it reported.
-    let copied = (0..80).any(|_| {
+    let copied = until_the_event().any(|_| {
         let done = environment_carries(pid, &mark_needle(&mark_a));
         if !done {
             std::thread::sleep(std::time::Duration::from_millis(25));
@@ -493,7 +493,7 @@ fn a_run_entered_during_another_runs_sweep_is_spared() {
     let (mut run_a, found, _profile_a) = a_run(&mark_a, true, Some(&Orphan::Sleep));
     let (pid, session) = found.unwrap();
     let (aimed, stray) = sweep.join().unwrap();
-    let survived = !ends(pid);
+    let survived = !super::ends_while_watched(pid);
     end(&mut run_a, Some((pid, session)));
     drop(live_a);
     end(&mut run_b, None);
@@ -540,7 +540,7 @@ fn a_runtime_stopped_while_another_starts_spares_the_new_one() {
     };
     let (pid, session) = found.unwrap();
     let (aimed, stray) = stop.join().unwrap();
-    let survived = !ends(pid);
+    let survived = !super::ends_while_watched(pid);
     end(&mut run_a, Some((pid, session)));
     drop(live_a);
     assert!(
@@ -614,7 +614,7 @@ fn a_leader_gone_before_it_is_led_ends_its_run() {
         } else {
             // Ended, not reaped: a zombie, whose start only the kernel's
             // entry still gives.
-            for _ in 0..80 {
+            for () in until_the_event() {
                 if zombie_started(pid).is_some() {
                     break;
                 }
@@ -771,7 +771,7 @@ fn another_test_binarys_jail_is_not_ours() {
     let (mut theirs, _theirs_file) = sleeper(super::jail_like_of(&other));
     let (mut ours, _ours_file) = sleeper(super::jail_like());
     let mut recognized = (false, false);
-    for _ in 0..40 {
+    for () in until_the_event() {
         recognized = (
             runs_under_the_jail(theirs.id()),
             runs_under_the_jail(ours.id()),

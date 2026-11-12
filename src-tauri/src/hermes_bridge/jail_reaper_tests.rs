@@ -8,6 +8,32 @@ use super::*;
 /// two tests that make one take turns.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The turns of a wait for an event the test expects (a process started,
+/// made an orphan, ended): as many as fit in a minute, a ceiling that only
+/// keeps a broken test from waiting for ever, never a window a loaded
+/// machine can miss (ADR-0140, fourteenth pass). The loop's body breaks at
+/// the event and sleeps between turns.
+fn until_the_event() -> impl Iterator<Item = ()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    std::iter::from_fn(move || (std::time::Instant::now() < deadline).then_some(()))
+}
+
+/// How long a test watches for an end it expects NOT to happen (an orphan
+/// spared): a fixed window, the only kind such a check can have.
+const WATCHED: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether `pid` ended (or waits as a zombie) while watched for `WATCHED`.
+fn ends_while_watched(pid: u32) -> bool {
+    let until = std::time::Instant::now() + WATCHED;
+    while std::time::Instant::now() < until {
+        if seen(pid).is_none_or(|found| found.status == SZOMB) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 /// ADR-0140 (D5): a grandchild that left the runtime's session with
 /// `setsid()` dies with the runtime all the same.
 #[test]
@@ -32,7 +58,7 @@ fn a_process_that_left_the_session_dies_with_the_runtime() {
     let mut runtime = runtime.spawn().unwrap();
     let mut guard = LoopGuard::new(runtime.id(), &mark);
     let mut grandchild = 0u32;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             if let Ok(pid) = text.trim().parse() {
                 grandchild = pid;
@@ -51,7 +77,7 @@ fn a_process_that_left_the_session_dies_with_the_runtime() {
     // SAFETY: kill(2) with signal 0 only asks whether the pid exists.
     let alive = |pid: u32| unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
     let mut gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if !alive(grandchild) {
             gone = true;
             break;
@@ -144,7 +170,7 @@ fn runtime_with_an_orphan_by(
     let mut guard = LoopGuard::new(runtime.id(), &mark);
     let mut orphan = 0u32;
     let mut session = None;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             // The orphan's pid, then its session's when it gives one.
             let mut parts = text.split_whitespace().map(|part| part.parse::<u32>());
@@ -161,7 +187,7 @@ fn runtime_with_an_orphan_by(
     // A spawn with `POSIX_SPAWN_SETSID` leads its own session; a double
     // fork's session is its vanished middle process's.
     guard.session(session.unwrap_or(orphan));
-    for _ in 0..40 {
+    for () in until_the_event() {
         if parent_of(orphan) == Some(1) {
             break;
         }
@@ -171,6 +197,20 @@ fn runtime_with_an_orphan_by(
     (runtime, orphan, mark, guard)
 }
 
+/// Stops the runtime as the app does, the orphan to be spared: whether it
+/// died while watched (it should not).
+fn stop_and_watch(mut runtime: std::process::Child, orphan: u32, mark: String) -> bool {
+    remember(runtime.id(), mark);
+    super::super::kill_process_group(runtime.id());
+    let _ = runtime.wait();
+    let died = ends_while_watched(orphan);
+    if !died {
+        // SAFETY: cleanup of the test's own process.
+        unsafe { libc::kill(orphan as libc::pid_t, libc::SIGKILL) };
+    }
+    died
+}
+
 /// Stops the runtime as the app does; whether `orphan` died with it.
 fn stop_and_check(mut runtime: std::process::Child, orphan: u32, mark: String) -> bool {
     remember(runtime.id(), mark);
@@ -178,7 +218,7 @@ fn stop_and_check(mut runtime: std::process::Child, orphan: u32, mark: String) -
     let _ = runtime.wait();
     // SAFETY: kill(2) with signal 0 only asks whether the pid exists.
     let alive = |pid: u32| unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if !alive(orphan) {
             return true;
         }
@@ -253,7 +293,7 @@ fn an_orphan_under_an_allow_everything_profile_is_spared() {
     let (runtime, orphan, mark, _guard) =
         runtime_with_an_orphan("(version 1)\n(allow default)\n", "/bin/sleep");
     assert!(
-        !stop_and_check(runtime, orphan, mark),
+        !stop_and_watch(runtime, orphan, mark),
         "an allow-everything orphan was killed"
     );
 }
@@ -316,7 +356,7 @@ fn a_group_answers_for_a_member_gone_while_asked() {
     let mut guard = LoopGuard::new(parent.id(), &mark);
     let _ = parent.wait();
     let mut children: Vec<u32> = Vec::new();
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             children = text
                 .split_whitespace()
@@ -347,7 +387,7 @@ fn a_group_answers_for_a_member_gone_while_asked() {
         let _ = reap_jailed_orphans(&mark);
     }
     let mut gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if children
             .iter()
             .all(|child| seen(*child).is_none_or(|seen| seen.status == SZOMB))
@@ -407,7 +447,7 @@ fn a_recycled_group_number_is_never_signalled() {
     super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = outside.spawn().unwrap();
     let group = outside.id();
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(group).is_some() {
             break;
         }
@@ -473,7 +513,7 @@ fn a_chase_ends_on_a_group_that_does_not_change() {
     super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = outside.spawn().unwrap();
     let group = outside.id();
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(group).is_some() {
             break;
         }
@@ -562,7 +602,7 @@ fn a_jailed_program_dies(marked: bool, loop_script: &str) {
     // Whatever happens next, the loop dies with the test.
     let mut guard = LoopGuard::new(runtime.id(), &mark);
     let mut sid = 0i32;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(sid_file.path()) {
             if let Ok(value) = text.trim().parse() {
                 sid = value;
@@ -622,7 +662,7 @@ fn a_jailed_program_dies(marked: bool, loop_script: &str) {
             .collect()
     };
     let mut left = running_in_session();
-    for _ in 0..40 {
+    for () in until_the_event() {
         if left.is_empty() {
             break;
         }
@@ -657,7 +697,7 @@ fn a_live_runtimes_processes_are_spared() {
     let mut runtime = runtime.spawn().unwrap();
     let _guard = LoopGuard::new(runtime.id(), &mark);
     let mut child = 0u32;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             if let Ok(value) = text.trim().parse() {
                 child = value;
@@ -779,7 +819,7 @@ fn the_child_of_an_orphan_of_the_jail_is_one() {
     let mut runtime = runtime.spawn().unwrap();
     let _guard = LoopGuard::new(runtime.id(), &mark);
     let mut pids = (0u32, 0u32);
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             let parts: Vec<u32> = text.split(' ').filter_map(|p| p.parse().ok()).collect();
             if let [orphan, child] = parts[..] {
@@ -792,7 +832,7 @@ fn the_child_of_an_orphan_of_the_jail_is_one() {
     let (orphan, child) = pids;
     assert!(orphan > 0 && child > 0, "the orphan never started");
     let _ = runtime.wait();
-    for _ in 0..40 {
+    for () in until_the_event() {
         if parent_of(orphan) == Some(1) {
             break;
         }
@@ -829,7 +869,7 @@ fn a_member_taken_in_place_of_the_one_found_is_under_the_jail() {
     let mut outside = outside.spawn().unwrap();
     let group = outside.id();
     let mut started = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(group).is_some() {
             started = true;
             break;
@@ -878,7 +918,7 @@ fn a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone() {
     let found_pid = found.id();
     let _guard = LoopGuard::new(found_pid, &mark);
     let mut child = 0u32;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             if let Ok(pid) = text.trim().parse() {
                 child = pid;
@@ -889,7 +929,7 @@ fn a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone() {
     }
     assert!(child > 0, "the child never started");
     let needle = mark_needle(&mark);
-    for _ in 0..40 {
+    for () in until_the_event() {
         if !environment_carries(child, &needle) {
             break;
         }
@@ -921,7 +961,7 @@ fn a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone() {
         "the sweep never found the marked member"
     );
     let mut gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(child).is_none_or(|seen| seen.status == SZOMB) {
             gone = true;
             break;
@@ -958,7 +998,7 @@ fn a_child_that_dropped_the_mark_dies_with_its_frozen_parent() {
     let mut reader = reader.spawn().unwrap();
     let mut guard = LoopGuard::new(reader.id(), &mark);
     let mut child = 0u32;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             if let Ok(pid) = text.trim().parse() {
                 child = pid;
@@ -971,7 +1011,7 @@ fn a_child_that_dropped_the_mark_dies_with_its_frozen_parent() {
     guard.session(child);
     // Until the child runs `sleep`, without the mark.
     let needle = mark_needle(&mark);
-    for _ in 0..40 {
+    for () in until_the_event() {
         if !environment_carries(child, &needle) {
             break;
         }
@@ -991,7 +1031,7 @@ fn a_child_that_dropped_the_mark_dies_with_its_frozen_parent() {
     }
     let _ = reader.wait();
     let mut gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(child).is_none_or(|seen| seen.status == SZOMB) {
             gone = true;
             break;
@@ -1023,7 +1063,7 @@ fn an_unmarked_member_of_a_found_group_dies_with_it() {
     let mut reader = reader.spawn().unwrap();
     let _guard = LoopGuard::new(reader.id(), &mark);
     let mut member = 0u32;
-    for _ in 0..100 {
+    for () in until_the_event() {
         if let Ok(text) = std::fs::read_to_string(pid_file.path()) {
             if let Ok(pid) = text.trim().parse() {
                 member = pid;
@@ -1034,7 +1074,7 @@ fn an_unmarked_member_of_a_found_group_dies_with_it() {
     }
     assert!(member > 0, "the member never started");
     let needle = mark_needle(&mark);
-    for _ in 0..40 {
+    for () in until_the_event() {
         if parent_of(member) == Some(1) && !environment_carries(member, &needle) {
             break;
         }
@@ -1049,7 +1089,7 @@ fn an_unmarked_member_of_a_found_group_dies_with_it() {
     let _ = reap_mark(&mark);
     let _ = reader.wait();
     let mut gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(member).is_none_or(|seen| seen.status == SZOMB) {
             gone = true;
             break;
@@ -1161,7 +1201,7 @@ fn a_marked_process_older_than_its_mark_is_spared() {
     // has become the interpreter, whose environment shows the mark.
     let needle = mark_needle(&mark);
     for id in [older.id(), newer.id()] {
-        for _ in 0..60 {
+        for () in until_the_event() {
             if environment_carries(id, &needle) {
                 break;
             }
@@ -1173,7 +1213,7 @@ fn a_marked_process_older_than_its_mark_is_spared() {
     assert!(seen(newer.id()).unwrap().started >= mark_floor(&mark).unwrap());
     let _ = reap_mark(&mark);
     let mut newer_gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if newer.try_wait().unwrap().is_some() {
             newer_gone = true;
             break;
@@ -1210,7 +1250,7 @@ fn a_sweep_that_takes_every_process_for_the_jails_touches_nothing_older() {
     let attempts = super::super::jail_reaper_gate::attempts();
     let old_alive = seen(old).is_some_and(|seen| seen.status != SZOMB);
     let mut new_gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if seen(new).is_none_or(|seen| seen.status == SZOMB) {
             new_gone = true;
             break;
@@ -1352,7 +1392,7 @@ fn a_process_outside_the_jail_is_never_taken_for_the_marks() {
     let outside = [in_pwd.id(), as_argument.id(), unjailed.id()];
     // Until each interpreter runs (the shim's environment is hidden).
     let needle = mark_needle(&mark);
-    for _ in 0..60 {
+    for () in until_the_event() {
         if environment_carries(unjailed.id(), &needle) && environment_carries(jailed.id(), &needle)
         {
             break;
@@ -1508,7 +1548,7 @@ fn a_slow_pass_past_the_deadline_still_freezes_what_it_found() {
     let mut carrier = carrier.spawn().unwrap();
     let _guard = LoopGuard::new(carrier.id(), &mark);
     let needle = mark_needle(&mark);
-    for _ in 0..60 {
+    for () in until_the_event() {
         if environment_carries(carrier.id(), &needle) && runs_under_the_jail(carrier.id()) {
             break;
         }
@@ -1522,7 +1562,7 @@ fn a_slow_pass_past_the_deadline_still_freezes_what_it_found() {
         let _ = reap_mark(&mark);
     }
     let mut gone = false;
-    for _ in 0..40 {
+    for () in until_the_event() {
         if carrier.try_wait().unwrap().is_some() {
             gone = true;
             break;
@@ -1637,7 +1677,7 @@ fn an_orphan_under_another_profile_is_spared() {
     let other = "(version 1)\n(allow default)\n(deny mach-lookup)\n(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n";
     let (runtime, orphan, mark, _guard) = runtime_with_an_orphan(other, "/bin/sleep");
     assert!(
-        !stop_and_check(runtime, orphan, mark),
+        !stop_and_watch(runtime, orphan, mark),
         "an orphan of another profile was killed"
     );
 }

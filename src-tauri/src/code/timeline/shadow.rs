@@ -638,6 +638,11 @@ impl Store {
             ("core.logAllRefUpdates", "false"),
             ("index.version", "4"),
             ("gc.auto", "0"),
+            // `gc.auto=0` alone still lets a porcelain write (`commit`) start
+            // `git maintenance run --auto --detach`, measured with git 2.50.1;
+            // the store writes by plumbing today, and never maintains on its
+            // own (ADR-0140, fourteenth pass).
+            ("maintenance.auto", "false"),
         ];
         for (key, value) in config {
             let output =

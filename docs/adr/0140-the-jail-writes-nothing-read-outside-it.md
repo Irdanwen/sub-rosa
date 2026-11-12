@@ -1672,3 +1672,53 @@ On the code plan, the same pass:
   have to be traced back through `curl`, the planted script and git to the
   test's own processes. `only_the_planted_call_is_counted` holds both
   sides: a stranger's connection is not counted, the planted script's is.
+
+## Addendum 2026-11-12: waits on events, and a zombie read that proved nothing (fourteenth pass)
+
+Audit 10 left four low points.
+
+**D10-1, the zombie's start in `remember`.** The thirteenth pass read a
+zombie leader's start from the kernel's entry. It changed nothing anyone
+could see: a run whose leader is a zombie is dead for every decision
+(`same_process` refuses a zombie, so `live_runs_but` leaves it out),
+exactly as a run ended at once. Audit 10's mutant that removed the read
+survived, and no test could tell the two apart. It is removed: a leader
+whose start `seen` cannot read (gone, or a zombie) ends its run at once.
+`a_leader_gone_before_it_is_led_ends_its_run` stays green for both, the
+leader reaped and the leader left a zombie.
+
+**D10-3, fixed windows.** `gate-load13` failed twice on a machine at a
+load of about 60: one test gave its orphan 5 s to start, another its fork
+loop 2 s to report. A relaunch went green with nothing changed, which a
+real regression could hide behind. Every wait of the reaper's tests for
+something expected (a process started, made an orphan, jailed, ended, a
+file written, a sweep again finished) now waits for that event
+(`until_the_event`), with a one-minute ceiling that only keeps a broken
+test from hanging: 53 such waits, in `jail_reaper_tests.rs`,
+`jail_reaper_guard_tests.rs` and `jail_reaper_run_tests.rs`. A wait for
+something that must NOT happen (an orphan spared) cannot wait for an
+event; it keeps a fixed window, named `WATCHED` (2 s), and says so
+(`ends_while_watched`, `stop_and_watch`). The reaper's own bounds (the
+sweep's deadlines, the chase, `RESCAN_WAIT`) are the product's, not
+waits of a test, and are unchanged. Measured: the reaper's suite passed
+three times in a row from a copied test binary while another crate
+(`june-api`) was built again and again with `cargo build -j2`.
+
+**D10-2, every connection waiting.** `only_the_planted_call_is_counted`
+now also lets a stranger's connection and the planted call wait together,
+the stranger first, before a single `Planted::called`: one look must read
+every connection waiting, not only the first. Audit 10's mutant (`if let`
+in place of `while let`) survived without outside load; it is now caught
+without any.
+
+**D10-4, the timeline's store and git's maintenance.** The thirteenth pass
+wrote that the store "takes `hash-object -w`, `update-index` and commits,
+so it keeps git's maintenance". The store writes by plumbing, which never
+starts git's automatic maintenance, and set `gc.auto=0`; but `gc.auto=0`
+alone still lets a porcelain write (`git commit`) start `git maintenance
+run --auto --detach` (measured by audit 10 with git 2.50.1). The store's
+configuration now also sets `maintenance.auto=false`, and
+`the_store_never_starts_a_maintenance` proves it: a `git commit` in the
+store, traced (`GIT_TRACE2_EVENT`), starts no maintenance, while the same
+commit with maintenance switched back on (in the foreground) shows the
+trace sees one.

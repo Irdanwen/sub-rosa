@@ -837,6 +837,25 @@ pub(crate) mod planted {
             planted.called(),
             "the planted script's call was not counted"
         );
+        // Both waiting at once, the stranger first: one look reads every
+        // connection waiting, not only the first (ADR-0140, fourteenth
+        // pass).
+        let mut stranger = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stranger
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        drop(stranger);
+        let status = Command::new("/bin/sh")
+            .arg(&planted.script)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            planted.called(),
+            "the planted call waiting behind a stranger's was not counted"
+        );
     }
 
     /// A repository with a committed file changed since and an untracked
