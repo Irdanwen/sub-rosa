@@ -1038,10 +1038,25 @@ fn generated_values(count: usize) -> Vec<String> {
                     ),
                     _ => format!("{}:{}@", word(next()), word(next())),
                 };
-                let segment = |next: &mut dyn FnMut() -> u64| match next() % 3 {
+                let segment = |next: &mut dyn FnMut() -> u64| match next() % 4 {
                     0 => word(next()).to_string(),
                     1 => (0..8).map(|_| pick(next(), BASE62)).collect(),
-                    _ => (0..24).map(|_| pick(next(), LETTERS)).collect(),
+                    2 => (0..24).map(|_| pick(next(), LETTERS)).collect(),
+                    // A short prefixed token of letters only (`AKIA` and
+                    // eight capitals): a secret's shape with no digit,
+                    // under sixteen characters.
+                    _ => {
+                        let prefix = ["AKIA", "ASIA", "ATATT", "dapi"][(next() % 4) as usize];
+                        let tail: String = (0..8)
+                            .map(|_| {
+                                pick(
+                                    next(),
+                                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+                                )
+                            })
+                            .collect();
+                        format!("{prefix}{tail}")
+                    }
                 };
                 let a = segment(&mut next);
                 let b = segment(&mut next);
