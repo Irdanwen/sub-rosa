@@ -88,6 +88,8 @@ mod semantics_tests;
 mod tests;
 #[cfg(test)]
 mod trust_audit6_tests;
+#[cfg(test)]
+mod trust_audit7_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

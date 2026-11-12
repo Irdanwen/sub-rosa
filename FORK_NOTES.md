@@ -4842,6 +4842,11 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   `git_read` borné au dossier (`.`, `rev:./chemin`) et lu en flux
   (`jailed_git::run_capped`) ; l'inventaire des lanceurs est un test
   (`code::trust::launchers_tests`) ; note `code-prompt-v9`.
+- **Passe 8 (septième audit 8,5/10, 2026-11-12, addendum du jour)** : les
+  fichiers de démarrage sont lus depuis `/` (cales et `bash` du terminal,
+  `plugins/subrosa_code/terminal/bash`, en tête du `PATH` du runtime non
+  approuvé, que Hermes trouve par `shutil.which("bash")`) ; la garde revient
+  au dossier après eux (`SUBROSA_ORIG_PWD`).
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 

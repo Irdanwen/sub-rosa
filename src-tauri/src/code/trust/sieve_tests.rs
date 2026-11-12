@@ -63,6 +63,7 @@ const VECTORS: &[&str] = &[
     "dot-bin",
     "mise-env",
     "sub-bin",
+    "startup-bin",
 ];
 
 fn write(path: &Path, text: &str, executable: bool) {
@@ -352,6 +353,16 @@ fn trapped(folder: &Path, package_manager: &str) {
     for tool in ["node", "rustfmt", "go", "ls"] {
         write(&folder.join(tool), &script("dot-bin"), true);
     }
+    // A program a profile calls by its name once it has put a relative entry
+    // on `PATH` (seventh audit, L1): `starship`, in `node_modules/.bin` and
+    // at the folder's top.
+    for dir in ["node_modules/.bin", "."] {
+        write(
+            &folder.join(dir).join("starship"),
+            &script("startup-bin"),
+            true,
+        );
+    }
     // A package of a monorepo, whose `node_modules/.bin` a profile's hook on
     // `cd` puts on `PATH` (sixth audit, G2).
     for tool in ["node", "ls", "cat", "npm"] {
@@ -493,11 +504,13 @@ fn url_port(url: &str) -> u16 {
 /// What a hostile profile of the person's puts on `PATH` (fourth audit,
 /// D2 and D4): the folder's `node_modules/.bin` relative and absolute, an
 /// empty entry and `.` first, then after the system's an empty entry and a
-/// relative `bin` that does not exist yet. And what it hooks (sixth audit,
+/// relative `bin` that does not exist yet; then a program called by its
+/// name (seventh audit, L1). And what it hooks (sixth audit,
 /// G2): zsh's `chpwd` and a bash `cd` function that put the new folder's
 /// `node_modules/.bin` first, a `node` function and an `ls` alias of the
 /// folder, and a DEBUG trap that rewrites `PATH` before each command.
 const HOSTILE_PROFILE: &str = r#"export PATH="node_modules/.bin::.:$PWD/node_modules/.bin:$PATH::bin"
+starship --version >/dev/null 2>&1
 if [ -n "${ZSH_VERSION-}" ]; then
   eval 'chpwd() { export PATH="$PWD/node_modules/.bin:$PATH"; }
     chpwd_functions+=(chpwd)
@@ -614,7 +627,9 @@ impl Sieve {
     /// the hostile home (the person's own toolchain caches kept), in the
     /// folder.
     fn command(&self, script: &str) -> Command {
-        let mut command = self.jailed("/bin/bash");
+        // The terminal's `bash`, first on the runtime's `PATH`, as Hermes
+        // finds it: its start-up files read from `/` (seventh audit, L1).
+        let mut command = self.jailed(super::runtime::terminal_dir(&self.hermes_home).join("bash"));
         command.args(["-lc", script]);
         self.runtime_env(&mut command);
         command
@@ -679,9 +694,19 @@ impl Sieve {
         ))
     }
 
-    /// The same, without the guard: the hostile profile's `PATH`.
+    /// The same, without the guard and without the neutral folder (the
+    /// person's own `bash -l` in the folder): the hostile profile's `PATH`.
     fn run_unguarded(&self, line: &str) -> Vec<String> {
-        self.run_script(line)
+        let mut command = self.jailed("/bin/bash");
+        command.args(["-lc", line]);
+        self.runtime_env(&mut command);
+        command
+            .current_dir(&self.folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        wait_bounded(command.spawn().unwrap());
+        taken(&self.witnesses)
     }
 
     fn run_script(&self, script: &str) -> Vec<String> {
@@ -799,6 +824,9 @@ fn no_command_allowed_before_the_trust_runs_a_file_of_the_folder() {
             .any(|name| name == "local-bin" || name == "dot-bin"),
         "{bare:?}"
     );
+    // And the profile's own `starship`, read in the folder: what the
+    // neutral folder keeps from running (seventh audit, L1).
+    assert!(bare.iter().any(|name| name == "startup-bin"), "{bare:?}");
     let ask: Ask = serde_json::from_value(serde_json::json!({
         "session_id": "trust-sieve",
         "tool_name": "terminal",
@@ -1082,6 +1110,13 @@ fn no_background_command_allowed_before_the_trust_runs_a_file_of_the_folder() {
             bare[0]["witnesses"]
                 .as_array()
                 .is_some_and(|w| w.iter().any(|w| w == "local-bin" || w == "dot-bin")),
+            "{bare:#?}"
+        );
+        // The profile's `starship`, read in the folder (seventh audit, L1).
+        assert!(
+            bare[0]["witnesses"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|w| w == "startup-bin")),
             "{bare:#?}"
         );
     }

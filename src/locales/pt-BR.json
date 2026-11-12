@@ -6310,7 +6310,7 @@
   "Unsupported HTTP method.": "Método HTTP não compatível.",
   "Unsupported microphone sample format.": "Formato de amostra do microfone não compatível.",
   "Until": "Até",
-  "Until you trust it, git does not work in it, its builds, tests and scripts ask before they run, and the terminal's PATH stays fixed: your shell's hooks do not run, and nvm use, a virtual environment's activate or export PATH fail. Trusting it lets them run in the sandbox without asking, and git run the repository's hooks.": "Até você confiar nela, o git não funciona nela, seus builds, testes e scripts perguntam antes de rodar, e o PATH do terminal fica fixo: os hooks do seu shell não rodam, e nvm use, o activate de um ambiente virtual ou export PATH falham. Confiar nela permite que rodem no sandbox sem perguntar, e que o git rode os hooks do repositório.",
+  "Until you trust it, git does not work in it, its builds, tests and scripts ask before they run, and the terminal's PATH stays fixed: your shell's start-up files are read outside the folder, its hooks do not run, and nvm use, a virtual environment's activate or export PATH fail. Trusting it lets them run in the sandbox without asking, and git run the repository's hooks.": "Até você confiar nela, o git não funciona nela, seus builds, testes e scripts perguntam antes de rodar, e o PATH do terminal fica fixo: os arquivos de inicialização do seu shell são lidos fora da pasta, os hooks dele não rodam, e nvm use, o activate de um ambiente virtual ou export PATH falham. Confiar nela permite que rodem no sandbox sem perguntar, e que o git rode os hooks do repositório.",
   "Untitled": "Sem título",
   "Untitled chat": "Chat sem título",
   "Untitled event": "Evento sem título",

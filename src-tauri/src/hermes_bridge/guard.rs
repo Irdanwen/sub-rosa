@@ -79,7 +79,10 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
         .map(|(name, contents)| (*name, contents.as_str()))
         .collect();
     own_plugin_dir(&shims, &borrowed)?;
-    crate::code::plugin::make_shims_executable(&shims)
+    crate::code::plugin::make_shims_executable(&shims)?;
+    let terminal = code.join(crate::code::trust::runtime::TERMINAL_DIR);
+    own_plugin_dir(&terminal, &crate::code::plugin::terminal_files())?;
+    crate::code::plugin::make_terminal_executable(&terminal)
 }
 
 /// One of the app's plugin folders, made exactly `files`: a link or a file
@@ -253,6 +256,7 @@ mod tests {
                 "guards.py",
                 "plugin.yaml",
                 "shims",
+                "terminal",
                 "untrusted_path.sh",
             ]
         );

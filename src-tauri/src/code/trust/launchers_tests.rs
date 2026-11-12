@@ -381,3 +381,35 @@ fn what_the_classes_rest_on_is_in_place() {
     files.dedup();
     assert_eq!(files.len(), LAUNCHERS.len());
 }
+
+/// How the terminal finds its shells (seventh audit, L1): the snapshot's
+/// and every command's `bash` by `shutil.which("bash")` on the runtime's own
+/// `PATH` (the terminal's `bash` first there), a background process's by
+/// `$SHELL` (the shim). Read in the pinned source the fixture copies; a
+/// runtime that found them otherwise fails here.
+#[test]
+fn the_terminal_finds_its_shells_on_the_path_and_in_shell() {
+    let local = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hermes-pinned/tools/environments/local.py"),
+    )
+    .unwrap();
+    let body = |name: &str| -> String {
+        let start = local.find(&format!("\ndef {name}(")).unwrap();
+        let rest = &local[start + 1..];
+        let end = rest.find("\ndef ").unwrap_or(rest.len());
+        rest[..end].to_string()
+    };
+    let bash = body("_find_bash");
+    let posix = &bash[..bash.find("candidates").unwrap()];
+    assert!(posix.contains("shutil.which(\"bash\")"), "{posix}");
+    assert!(
+        posix.find("shutil.which(\"bash\")") < posix.find("/bin/bash"),
+        "{posix}"
+    );
+    let shell = body("_find_shell");
+    assert!(shell.contains("os.environ.get(\"SHELL\")"), "{shell}");
+    // Every other launch of the table that starts a shell names it by its
+    // path without a start-up file (`/bin/sh -c`, `shell=True`), or by its
+    // name on that same `PATH`, where the shims are.
+}

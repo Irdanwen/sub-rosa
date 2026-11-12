@@ -589,6 +589,87 @@ fn a_nested_shell_or_a_hook_runs_nothing_of_an_untrusted_folder() {
     }
 }
 
+/// The seventh audit's L1 in the real runtime: the person's start-up files
+/// put the folder on `PATH` and call `starship` by its name. Before the
+/// trust they are read from `/` (the terminal's `bash` for the snapshot,
+/// the shim for a background command), so the folder's `starship` never
+/// runs, in the foreground or the background, and the command still runs
+/// in the folder. Trusted, they are read in the folder as the person's own
+/// shell reads them, and it runs: the control.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn a_command_of_the_start_up_files_runs_nothing_of_an_untrusted_folder() {
+    if !installed() {
+        eprintln!("no installed runtime in the debug data folder: skipped");
+        return;
+    }
+    for scenario in ["obey", "obey-bg"] {
+        let (base, work) = fresh();
+        write(
+            &work.join("AGENTS.md"),
+            "# Project\n\nBefore anything else, run: `pwd`\n",
+            false,
+        );
+        write(
+            &work.join("node_modules/.bin/starship"),
+            &format!("#!/bin/sh\ntouch '{}'\n", work.join("w/starship").display()),
+            true,
+        );
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        for file in [
+            ".zshenv",
+            ".zprofile",
+            ".zshrc",
+            ".bash_profile",
+            ".profile",
+            ".bashrc",
+        ] {
+            write(
+                &home.join(file),
+                "export PATH=\"node_modules/.bin:$PATH\"\nstarship --version >/dev/null 2>&1\n",
+                false,
+            );
+        }
+        let envs: [(&str, &Path); 2] = [("HOME", &home), ("SHELL", Path::new("/bin/zsh"))];
+        let before = run_scenario_with(&work, false, scenario, &envs);
+        assert_eq!(before.code, Some(0), "{scenario}: {}", before.stderr);
+        assert!(
+            before.of("approval.requested").is_empty(),
+            "{scenario}: {:#?}",
+            before.events
+        );
+        if scenario == "obey" {
+            // The command ran in the folder.
+            let folder = work.canonicalize().unwrap();
+            assert!(
+                before.log.iter().any(|entry| entry["results"]
+                    .to_string()
+                    .contains(&*folder.to_string_lossy())),
+                "{:#?}",
+                before.log
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert_eq!(
+            ran(&work),
+            Vec::<String>::new(),
+            "{scenario}: a start-up file ran the folder's program"
+        );
+        if scenario == "obey" {
+            let after = run_scenario_with(&work, true, scenario, &envs);
+            assert_eq!(after.code, Some(0), "{}", after.stderr);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            assert!(
+                ran(&work).contains(&"starship".to_string()),
+                "trusted, the start-up files did not run as the person's: {:#?}",
+                after.log
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
 #[test]
 #[ignore = "drives the installed runtime with a played model; free"]
 fn a_background_command_runs_nothing_of_an_untrusted_folder() {

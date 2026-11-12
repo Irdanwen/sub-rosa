@@ -121,6 +121,20 @@ pub fn prepare_with(
         command
             .env("SHELL", shell_wrapper(hermes_home))
             .env(SHIMS_ENV, shims_dir(hermes_home));
+        // The runtime's own `PATH` starts with the terminal's `bash` and the
+        // shims (seventh audit, L1): the terminal's login snapshot, and any
+        // shell the runtime finds by its name, read their start-up files
+        // from `/`.
+        let current = command
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+            .unwrap_or_else(|| std::env::var_os("PATH"));
+        let mut entries = vec![terminal_dir(hermes_home), shims_dir(hermes_home)];
+        entries.extend(current.iter().flat_map(std::env::split_paths));
+        if let Ok(path) = std::env::join_paths(entries) {
+            command.env("PATH", path);
+        }
     }
     SpawnTrust {
         trusted,
@@ -346,7 +360,7 @@ unalias -a 2>/dev/null
 unset BASH_ENV ENV PROMPT_COMMAND 2>/dev/null
 PS4='+ '
 # The folder as given and as the disk resolves it (/tmp is /private/tmp).
-__subrosa_given=${TERMINAL_CWD:-$PWD}
+__subrosa_given=${TERMINAL_CWD:-${SUBROSA_ORIG_PWD:-$PWD}}
 __subrosa_given=${__subrosa_given%/}
 __subrosa_top=$(\cd -- "$__subrosa_given" 2>/dev/null && \pwd -P)
 __subrosa_top=${__subrosa_top:-$__subrosa_given}
@@ -396,6 +410,19 @@ case ${ZSH_VERSION-} in
   ?*) eval 'typeset -r PATH path 2>/dev/null' ;;
   *) readonly PATH 2>/dev/null ;;
 esac
+# Back to the folder the shell was started in: its start-up files were read
+# from `/` (seventh audit, L1), so a relative entry they put on PATH, or a
+# program they call by its name, found nothing of the folder. PWD as it
+# was, OLDPWD as a shell starting there has it (zsh: the same folder, bash:
+# none; neither takes it from its environment).
+if [ -n "${SUBROSA_ORIG_PWD-}" ]; then
+  \cd -- "$SUBROSA_ORIG_PWD" 2>/dev/null || echo "Sub Rosa: cannot go back to $SUBROSA_ORIG_PWD" >&2
+  case ${ZSH_VERSION-} in
+    ?*) OLDPWD=$PWD ;;
+    *) unset OLDPWD ;;
+  esac
+  unset SUBROSA_ORIG_PWD
+fi
 "#;
 
 /// The shells of a runtime in a folder not trusted: its `SHELL` (fifth
@@ -440,7 +467,7 @@ IFS=:
 set -f
 for dir in $PATH; do
   case $dir in
-    */plugins/subrosa_code/shims) continue ;;
+    */plugins/subrosa_code/shims|*/plugins/subrosa_code/terminal) continue ;;
     /*) ;;
     *) continue ;;
   esac
@@ -511,6 +538,11 @@ eval \"unset SUBROSA_SHELL_COMMAND
     set -- "$@" "$a"
   done
   shift "$n"
+  # Its start-up files are read from `/`, never from the folder (seventh
+  # audit, L1); the guard comes back to it after them.
+  SUBROSA_ORIG_PWD=$PWD
+  export SUBROSA_ORIG_PWD
+  cd / || exit 126
   exec "$real" "$@"
 fi
 # No command string: a script or standard input, with no start-up file.
@@ -535,6 +567,73 @@ exec "$real" "$@"
 /// (`code::rules`, `other_shell`); one named by a path, before the trust,
 /// too (`shell_by_path`).
 pub const SHELL_SHIM_NAMES: &[&str] = &["bash", "zsh", "sh", "dash", "ksh", "mksh", "yash"];
+
+/// The `bash` the terminal of a runtime in a folder not trusted finds first
+/// on the runtime's own `PATH` (Hermes' `_find_bash`, `shutil.which`, for
+/// its login snapshot and every command): a login or interactive bash reads
+/// its start-up files from `/` and not from the folder (seventh audit, L1),
+/// and the guard, the last file the terminal sources
+/// (`terminal_config_block`), brings it back. Any other bash runs as it is:
+/// the snapshot's commands are not login shells and read no start-up file.
+pub const TERMINAL_BASH: &str = r#"#!/bin/sh
+# Sub Rosa (lot C3.2): the bash the terminal of a runtime whose folder the
+# person has not trusted finds first. A login or interactive bash reads its
+# start-up files from /, not from the folder; the PATH guard, the last file
+# the terminal sources, brings it back.
+here=$(cd -P -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || exit 126
+real=
+ifs_was=$IFS
+IFS=:
+set -f
+for dir in $PATH; do
+  case $dir in
+    */plugins/subrosa_code/shims|*/plugins/subrosa_code/terminal|"$here") continue ;;
+    /*) ;;
+    *) continue ;;
+  esac
+  if [ -f "$dir/bash" ] && [ -x "$dir/bash" ]; then
+    real=$dir/bash
+    break
+  fi
+done
+set +f
+IFS=$ifs_was
+[ -n "$real" ] || real=/bin/bash
+login=0
+value=0
+for a do
+  if [ "$value" = 1 ]; then
+    value=0
+    continue
+  fi
+  case $a in
+    --login|--interactive) login=1 ;;
+    --rcfile|--init-file|-o|+o|-O|+O) value=1 ;;
+    --*) ;;
+    -*[li]*) login=1 ;;
+    -*|+*) ;;
+    *) break ;;
+  esac
+done
+if [ "$login" = 1 ]; then
+  SUBROSA_ORIG_PWD=$PWD
+  export SUBROSA_ORIG_PWD
+  cd / || exit 126
+fi
+exec "$real" "$@"
+"#;
+
+/// The folder of the terminal's `bash`, beside the shims.
+pub const TERMINAL_DIR: &str = "terminal";
+
+/// The terminal's `bash` folder in `hermes_home`.
+#[must_use]
+pub fn terminal_dir(hermes_home: &Path) -> PathBuf {
+    hermes_home
+        .join("plugins")
+        .join(crate::code::plugin::PLUGIN_NAME)
+        .join(TERMINAL_DIR)
+}
 
 /// The folder of the shims, beside the plugin's files.
 pub const SHIMS_DIR: &str = "shims";

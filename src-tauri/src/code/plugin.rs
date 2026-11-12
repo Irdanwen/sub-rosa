@@ -62,6 +62,14 @@ pub fn shims() -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// The terminal's `bash` of such a runtime
+/// (`code::trust::runtime::TERMINAL_BASH`), in the plugin's `terminal/`
+/// folder, first on the runtime's own `PATH`.
+#[must_use]
+pub fn terminal_files() -> [(&'static str, &'static str); 1] {
+    [("bash", crate::code::trust::runtime::TERMINAL_BASH)]
+}
+
 /// Makes the shims executable (written `0600` like the rest, then `0700`).
 pub fn make_shims_executable(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -87,7 +95,25 @@ pub fn install(hermes_home: &Path) -> std::io::Result<()> {
     for (name, contents) in shims() {
         std::fs::write(folder.join(name), contents)?;
     }
-    make_shims_executable(&folder)
+    make_shims_executable(&folder)?;
+    let terminal = dir.join(crate::code::trust::runtime::TERMINAL_DIR);
+    std::fs::create_dir_all(&terminal)?;
+    for (name, contents) in terminal_files() {
+        std::fs::write(terminal.join(name), contents)?;
+    }
+    make_terminal_executable(&terminal)
+}
+
+/// Makes the terminal's `bash` executable (`0700`).
+pub fn make_terminal_executable(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    for (name, _) in terminal_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 #[cfg(test)]

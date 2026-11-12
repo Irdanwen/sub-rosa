@@ -227,7 +227,7 @@ function TrustCard({
         ) : null}
         <p className="code-trust-note">
           {t(
-            "Until you trust it, git does not work in it, its builds, tests and scripts ask before they run, and the terminal's PATH stays fixed: your shell's hooks do not run, and nvm use, a virtual environment's activate or export PATH fail. Trusting it lets them run in the sandbox without asking, and git run the repository's hooks.",
+            "Until you trust it, git does not work in it, its builds, tests and scripts ask before they run, and the terminal's PATH stays fixed: your shell's start-up files are read outside the folder, its hooks do not run, and nvm use, a virtual environment's activate or export PATH fail. Trusting it lets them run in the sandbox without asking, and git run the repository's hooks.",
           )}
         </p>
         <ul className="code-trust-list">

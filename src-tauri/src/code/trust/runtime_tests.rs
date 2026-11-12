@@ -460,11 +460,22 @@ fn the_terminal_of_an_untrusted_runtime_keeps_no_relative_path_entry() {
 /// Runs `program args` in `folder` with `home` as `HOME`, stopped after
 /// twenty seconds (the test's own child only): its exit code and output.
 fn run_bounded(program: &Path, args: &[&str], home: &Path, folder: &Path) -> (Option<i32>, String) {
+    run_bounded_on(program, args, home, folder, "/usr/bin:/bin:/usr/sbin:/sbin")
+}
+
+/// [`run_bounded`] with `path` as `PATH`.
+fn run_bounded_on(
+    program: &Path,
+    args: &[&str],
+    home: &Path,
+    folder: &Path,
+    path: &str,
+) -> (Option<i32>, String) {
     let mut child = Command::new(program)
         .args(args)
         .env("HOME", home)
         .env("ZDOTDIR", home)
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("PATH", path)
         .env("TERMINAL_CWD", folder)
         .current_dir(folder)
         .stdin(std::process::Stdio::null())
@@ -689,6 +700,15 @@ fn the_shims_guard_a_nested_shell_and_the_hooks_of_the_start_up_files() {
         "export PATH=\"node_modules/.bin:$PATH\"; node --version",
         "PATH=\"node_modules/.bin:$PATH\" node --version",
         "unset PATH; node --version",
+        // The seventh audit's other essays, which ran nothing then.
+        "path=(node_modules/.bin $path); node --version",
+        "typeset +r PATH; PATH=node_modules/.bin:$PATH; node --version",
+        "( PATH=node_modules/.bin; node --version )",
+        "f(){ PATH=node_modules/.bin:$PATH; node --version; }; f",
+        "command -p node --version",
+        "zsh -o globalrcs -c 'node --version'",
+        "timeout 5 zsh -lic 'node --version'",
+        "nice zsh -lic 'node --version'",
     ];
     for shell in ["zsh", "bash"] {
         if !Path::new("/bin").join(shell).exists() {
@@ -783,6 +803,217 @@ fn the_shims_guard_a_nested_shell_and_the_hooks_of_the_start_up_files() {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
     }
+}
+
+/// The seventh audit's L1 at its cause: the start-up files were read with
+/// the folder as the current directory, so a profile that puts a relative
+/// entry on `PATH` and then calls a program by its name (`starship`,
+/// `zoxide`, `pyenv init`) ran the folder's, before any guard. The shims and
+/// the terminal's `bash` now read them from `/`, and the guard brings the
+/// shell back: the program of the folder never runs, the command runs in
+/// the folder (`PWD` as it was, `OLDPWD` as a shell starting there has it),
+/// nested shells too. The control: the person's zsh alone runs it.
+#[test]
+fn the_start_up_files_are_read_from_a_neutral_folder() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witness = base.join("ran");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    for dir in [folder.join("node_modules/.bin"), folder.clone()] {
+        std::fs::create_dir_all(&dir).unwrap();
+        write(
+            &dir.join("starship"),
+            &format!("#!/bin/sh\ntouch '{}'\n", witness.display()),
+            true,
+        );
+    }
+    let profile = "export PATH=\"node_modules/.bin:.:$PATH\"\nstarship --version >/dev/null 2>&1\npwd > \"$HOME/profile-pwd\"\n";
+    for file in [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".zlogin",
+        ".bash_profile",
+        ".profile",
+        ".bashrc",
+    ] {
+        std::fs::write(home.join(file), profile).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let guard = super::runtime::path_guard(&hermes_home);
+    let pwd_of = |out: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix("__PWD__"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let read_from = || std::fs::read_to_string(home.join("profile-pwd")).unwrap_or_default();
+    let print = "set +m; printf '\\n__PWD__%s|%s\\n' \"$PWD\" \"${OLDPWD-unset}\"";
+    for shell in ["zsh", "bash"] {
+        if !Path::new("/bin").join(shell).exists() {
+            continue;
+        }
+        let (code, out) = run_bounded(&shims.join(shell), &["-lic", print], &home, &folder);
+        assert_eq!(code, Some(0), "{shell}: {out}");
+        let (pwd, old) = pwd_of(&out)
+            .split_once('|')
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .unwrap_or_default();
+        assert_eq!(pwd, folder.to_string_lossy(), "{shell}: {out}");
+        assert_eq!(
+            old,
+            if shell == "zsh" {
+                pwd.clone()
+            } else {
+                "unset".to_string()
+            },
+            "{shell}"
+        );
+        assert_eq!(
+            read_from().trim(),
+            "/",
+            "{shell}: the start-up files were read elsewhere"
+        );
+        assert!(
+            !witness.exists(),
+            "{shell}: the folder's program ran from a start-up file"
+        );
+        // Nested shells, and a command that changed folder first.
+        let _ = run_bounded(
+            &shims.join(shell),
+            &[
+                "-lic",
+                "set +m; zsh -lic true; bash -lc true; cd sub && sh -lc true",
+            ],
+            &home,
+            &folder,
+        );
+        assert!(
+            !witness.exists(),
+            "{shell}: a nested shell ran the folder's program"
+        );
+    }
+    // The terminal's login snapshot: the terminal's `bash`, the files Hermes
+    // sources (`terminal.shell_init_files`), the guard last.
+    let mut prelude = String::from("set +e\n");
+    for file in [".profile", ".bash_profile", ".bashrc"] {
+        prelude.push_str(&format!(
+            "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+            home.join(file).display()
+        ));
+    }
+    prelude.push_str(&format!(
+        "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+        guard.display()
+    ));
+    let terminal = super::runtime::terminal_dir(&hermes_home).join("bash");
+    let (code, out) = run_bounded(
+        &terminal,
+        &["-l", "-c", &format!("{prelude}{print}")],
+        &home,
+        &folder,
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        pwd_of(&out).starts_with(&format!("{}|", folder.display())),
+        "{out}"
+    );
+    assert_eq!(read_from().trim(), "/");
+    assert!(
+        !witness.exists(),
+        "the snapshot's start-up files ran the folder's program"
+    );
+    // On the runtime's own PATH (the terminal's bash, then the shims), a
+    // nested login bash still runs in the folder: a shim never takes the
+    // terminal's bash for the real one.
+    let runtime_path = format!(
+        "{}:{}:/usr/bin:/bin",
+        super::runtime::terminal_dir(&hermes_home).display(),
+        shims.display()
+    );
+    let (_, out) = run_bounded_on(
+        &shims.join("zsh"),
+        &["-lic", &format!("set +m; bash -lc {}", shell_quote(print))],
+        &home,
+        &folder,
+        &runtime_path,
+    );
+    assert!(
+        pwd_of(&out).starts_with(&format!("{}|", folder.display())),
+        "{out}"
+    );
+    assert!(!witness.exists());
+    // A bash that is not a login shell is left as it is.
+    let (_, out) = run_bounded(&terminal, &["-c", print], &home, &folder);
+    assert!(
+        pwd_of(&out).starts_with(&format!("{}|", folder.display())),
+        "{out}"
+    );
+    // The control: the person's zsh alone runs it.
+    let _ = run_bounded(Path::new("/bin/zsh"), &["-lic", "true"], &home, &folder);
+    assert!(
+        witness.exists(),
+        "the control did not run the folder's program"
+    );
+}
+
+/// What reading the start-up files from `/` changes for a common profile
+/// (seventh audit, L1, the cost), measured with stand-ins (`direnv`, `mise`,
+/// `asdf`, `nvm` are not installed on the machine this was written on):
+/// a `cd` in the profile no longer moves the command (the guard comes back
+/// to the folder); a profile that reads the folder's `.nvmrc`, or an
+/// activation that loads the folder's `.mise.toml` while the profile loads,
+/// no longer sees them before the trust; that is the point. The control:
+/// the person's own zsh, in the folder, sees both.
+#[test]
+fn what_a_common_profile_loses_from_the_neutral_folder() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    std::fs::create_dir_all(home.join("elsewhere")).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".nvmrc"), "18\n").unwrap();
+    std::fs::write(folder.join(".mise.toml"), "[env]\nFROM_MISE = \"1\"\n").unwrap();
+    // `nvm use` when an `.nvmrc` is there; `mise activate`, which loads the
+    // current folder's `.mise.toml` at once; a `cd` at the end.
+    let profile = r#"[ -f .nvmrc ] && export NVM_WANTED="$(cat .nvmrc)"
+[ -f .mise.toml ] && grep -q FROM_MISE .mise.toml && export FROM_MISE=1
+cd "$HOME/elsewhere"
+"#;
+    for file in [".zshenv", ".zprofile", ".bash_profile", ".profile"] {
+        std::fs::write(home.join(file), profile).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let print =
+        "set +m; printf '\\n__SEEN__%s|%s|%s\\n' \"$PWD\" \"${NVM_WANTED-}\" \"${FROM_MISE-}\"";
+    let seen = |out: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix("__SEEN__"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    for shell in ["zsh", "bash"] {
+        let shim = super::runtime::shims_dir(&hermes_home).join(shell);
+        let (_, out) = run_bounded(&shim, &["-lc", print], &home, &folder);
+        assert_eq!(
+            seen(&out),
+            format!("{}||", folder.display()),
+            "{shell}: {out}"
+        );
+    }
+    let (_, out) = run_bounded(Path::new("/bin/zsh"), &["-lc", print], &home, &folder);
+    assert_eq!(
+        seen(&out),
+        format!("{}|18|1", home.join("elsewhere").display()),
+        "{out}"
+    );
 }
 
 /// The guard resolves the folder in every shell it is sourced by (`sh`,
@@ -880,6 +1111,23 @@ fn an_untrusted_runtime_is_given_the_shell_wrapper() {
     );
     assert!(["bash", "zsh"].iter().any(|name| shell.ends_with(name)));
     assert!(shell.starts_with(super::runtime::shims_dir(&repo.home)));
+    // The runtime's own PATH starts with the terminal's bash and the shims
+    // (seventh audit, L1): Hermes finds its bash there.
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .and_then(|(_, value)| value)
+        .map(|value| std::env::split_paths(value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    assert_eq!(
+        path.get(..2),
+        Some(
+            &[
+                super::runtime::terminal_dir(&repo.home),
+                super::runtime::shims_dir(&repo.home)
+            ][..]
+        )
+    );
     // The guard puts the shims first on the terminal's PATH.
     assert_eq!(
         command
@@ -1074,4 +1322,9 @@ fn a_submodules_configuration_is_listed_and_never_runs_before_the_trust() {
     assert!(listed.contains(".git/modules/sub/config"), "{listed}");
     repo.session_start();
     assert_eq!(repo.ran(), Vec::<String>::new());
+}
+
+/// `text` quoted for a POSIX shell.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }

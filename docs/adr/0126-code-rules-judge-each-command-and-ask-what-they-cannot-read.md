@@ -2089,3 +2089,85 @@ cd`, which `ksh` and `dash` lack) had no test in those shells, and git
 stopped at the cap had none that a closed pipe would not stop anyway. Two
 tests now hold them (`the_guard_resolves_the_folder_in_every_shell`, a
 process that ignores `SIGPIPE` past the cap), and both mutants fail them.
+
+## Addendum 2026-11-12: the start-up files read from a neutral folder
+
+A seventh independent audit (8.5/10) found G1, G2, F1, I and J closed, and
+checked the cost by running it: the 192 benign commands run under a
+read-only `PATH` in bash and zsh, none breaks. One defect remained (L1):
+the person's start-up files were still read with the folder as the current
+directory. A profile that puts `node_modules/.bin` or `.` on `PATH` and then
+calls a program by its name (`starship`, `zoxide`, `pyenv init`) ran the
+folder's program before the guard, in every shell the shims started, and
+in the terminal's login snapshot. The previous addendum called this
+irreducible ("what a start-up file runs, it runs before the guard"); the
+audit's prototype showed it is not. Its essays are tests now
+(`code::rules::trust_audit7_tests`, and its execution essays among the
+lines of `the_shims_guard_a_nested_shell_and_the_hooks_of_the_start_up_files`).
+
+**The start-up files are read from `/`.** A shim given a command string
+saves the folder it was started in (`SUBROSA_ORIG_PWD`) and changes to `/`
+before it starts the real shell; the real shell reads its start-up files
+there, so a relative entry they put on `PATH`, or a `$PWD/node_modules/.bin`,
+names nothing of the folder, and the guard, once it has done its work,
+changes back (`PWD` as it was, `OLDPWD` as a shell starting there has it:
+zsh's own folder, none for bash, neither of which takes it from its
+environment). The folder the guard protects is `TERMINAL_CWD`, else that
+saved folder. The terminal's login snapshot does not use the shims: Hermes
+finds its `bash` with `shutil.which("bash")` on its own `PATH`
+(`tools/environments/local.py`, `_find_bash`). So the runtime's own `PATH`,
+in a folder not trusted, now starts with the terminal's `bash`
+(`plugins/subrosa_code/terminal/bash`, `TERMINAL_BASH`) and the shims. The
+terminal's `bash` does no guarding of its own: for a login or interactive
+bash it saves the folder and changes to `/`, then runs the real bash; the
+files Hermes sources there (`terminal.shell_init_files`) are read from `/`
+too, and the guard, last of them, brings it back. A bash that is not a
+login shell (each command, which sources the snapshot) is left as it is.
+It is not the shims because the snapshot's script sources the person's
+files after the shim's own guard would have made `PATH` read-only, and an
+assignment to a read-only variable ends a non-interactive bash.
+`code::trust::launchers_tests` now also pins how the pinned runtime finds
+its shells (`shutil.which("bash")` before `/bin/bash`, a background
+process's from `$SHELL`); every other launch of the inventory that starts
+a shell names `/bin/sh` without a start-up file or finds it on the same
+`PATH`.
+
+*Measured.* The sieve's hostile profile now also calls `starship` by its
+name, and the folder holds one in `node_modules/.bin` and at its top
+(`startup-bin`). The 123 commands in the foreground (through the terminal's
+`bash`, as Hermes runs them) and in the background, the 104 nested and
+hooked lines, and the writes Hermes lints: none runs a file of the folder.
+The controls: the person's own `bash -l` in the folder runs the profile's
+`starship`, and so does a background command whose `SHELL` is the
+person's zsh. Unit tests: through the shims of zsh and bash and the
+terminal's `bash`, the profile is read from `/`, the folder's `starship`
+never runs, nested shells and a command that changed folder first
+included, and the command runs in the folder with `PWD` and `OLDPWD` right;
+the person's zsh alone runs it. End to end, the real runtime with that
+profile runs `pwd` in the folder, in the foreground and the background,
+and the folder's `starship` does not run; trusted, it runs.
+
+*The cost.* Measured with stand-ins (`direnv`, `mise`, `asdf`, `nvm` are
+not installed on this machine), from a profile read from `/`: a `cd` in the
+profile no longer moves the command (the guard comes back); a profile that
+reads the folder's `.nvmrc`, or an activation that loads the folder's
+`.mise.toml` while the profile loads, does not see them before the trust,
+which is the point (both are files of the folder); a prompt that reads the
+repository does not run in a command shell, and git finds no repository
+before the trust anyway. `direnv` and `mise` hooks were already cleared.
+The card says so ("your shell's start-up files are read outside the
+folder").
+
+**The limit, now.** What a start-up file does, it does from `/`, before the
+guard: it reaches the folder only by naming it by an absolute path (a
+profile that runs `~/work/project/node_modules/.bin/x`), which is the
+person's own setting naming that folder. A `DEBUG` trap of the start-up
+files still fires before the guard's first line, from `/`. A program the
+agent runs that itself starts a login shell by its absolute path reads the
+profile in its own current folder; a session that runs elsewhere (a `tmux`
+server already running, a Terminal window) reads it there; the rules ask
+for the commands that reach them. `dash`, `ksh`, `mksh` and `yash` start
+only without their start-up files.
+
+**Mutations.** On the final head, in a copy, each run bounded in time
+(`_pilot/trust/mutations10.log`): see the lot's report.
