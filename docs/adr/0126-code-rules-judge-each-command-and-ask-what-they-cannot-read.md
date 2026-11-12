@@ -2774,3 +2774,175 @@ threshold; public settings (0 of 3,562); the cost on five repositories
   run's lib suite on the copied binary, and alone 5 times out of 5.
 - Rerun on the same head: 0 (vitest 554 files, 6,844 tests; the Rust lib
   2,810 passed).
+
+## Addendum 2026-11-12: secret files, twelfth pass (a secret's name never protects less)
+
+The eleventh audit (8.6/10, gate P3 passed) found the recurring defect
+once more: an exemption that fails open. The exemption was "made of
+words", given during the eleventh pass for an address's pieces under a
+secret's name. Under such a name it left out a 24-letter Slack secret,
+`sk_live_` followed by letters, a base64 of letters and `+`, a key in the
+user's position, a `?state=` and a passphrase, all of which a neutral name
+kept. A secret's name protected less than a neutral one. Its probes
+(`essais11/`) are tests now (`the_eleventh_audits_cases`,
+`a_glued_token_without_a_prefix_is_rescued`), and its field cases and
+glued databases were replayed through the real extractor
+(`measures12/fields.log`, `glued.log`).
+
+**The invariant of monotony, tested as a property.** What a neutral name
+keeps, a secret's name keeps. What a published name keeps, a neutral name
+keeps. A locating name reads exactly as a neutral one. The test
+`a_secret_name_never_keeps_less_than_a_neutral_one` checks the three
+relations on the 1,235 values of every audit's probes (audits 3 to 11,
+`testdata/secret_audit_values.txt`) and on 10,000 values from a
+deterministic generator. The generator produces tokens, letters only,
+numbers, base64, hex and EVM forms, prefixed tokens, words joined five
+ways, phrases, addresses with and without users and passwords, JWTs of
+four payloads, emails, connection strings, numbers inside a phrase,
+quoted PEMs and a bare `Password=`: 11,235 values, 0 broken. The rules
+now hold the invariant by construction:
+- `named_value` keeps whatever `unnamed_value` keeps;
+- the pieces of a secret's value keep whatever a neutral one's keep;
+- `url_piece` begins with the neutral rule;
+- a published name's markers are kept only where a neutral name keeps
+  them too: its JWT must have a token's shape, its PEM is read as a
+  neutral value, and `password=` and `pwd=` are read under every name;
+- `secret_shaped` looks for a known prefix before refusing a word in
+  lower case (`dapi` and lower case letters is a token).
+An exemption that breaks the invariant fails the property; the campaign
+holds the mutants.
+
+**D11-1, an address under a secret's name.** `made_of_words` is removed.
+- The password of `user:pass@` is kept under any name from four
+  characters.
+- Under a secret's name, the path, query and fragment whole form one
+  kept value when they are not empty nor `/`.
+- Each piece (the user, a segment, a parameter's value, the fragment) is
+  kept when it has a secret's shape (the neutral rule, hence the
+  invariant), when it is a named value holding a digit or a symbol, or
+  when it is sixteen characters or more.
+- A short word of letters (`hook`, `realms`, `callback`) is not kept
+  alone, but the whole path holds it.
+- Under a neutral name, every piece, the user included, needs a secret's
+  shape.
+
+A value shorter than eight bytes cannot be looked for at all (the
+prints' anchor), so a whole path like `/app` is kept but refuses
+nothing.
+
+**The locating name.** A name whose last word is one of a closed list,
+`URL`, `URI`, `ISSUER`, `ENDPOINT`, `HOST`, `DOMAIN`, `CALLBACK`,
+`ORIGIN` (`REDIRECT_URI` and `BASE_URL` end in one), is judged as a
+neutral name even when it holds `AUTH` or `TOKEN` (`NEXTAUTH_URL`,
+`CARPE_OAUTH_ISSUER`, `AUTH_CALLBACK`, `TOKEN_ENDPOINT`). It stays a
+secret's name when it holds a strong word, from a closed list too:
+`SECRET`, `PASSWORD`, `PASSWD`, `PWD`, `PRIVATE`, `CREDENTIAL` (as in
+`SECRET_URL`). Under the neutral rule, the Slack webhook under
+`SLACK_WEBHOOK_URL` stays kept, its 24-character segment having a
+secret's shape, letters only included.
+
+What this leaves: a passphrase of words in a path under a locating name
+(`INVITE_TOKEN_URL=https://.../join/correct-horse-battery-staple`, the
+audit's A4) is a neutral name's value, and words are not a secret's shape
+there. Under `INVITE_TOKEN` it is kept, whole and as its piece.
+
+**D11-2, the rescue of a database read in part or refused.** In the
+database's printable strings, a token is also cut:
+- past each `@` and the domain that follows it (`me@example.com` then the
+  token);
+- past four header bytes;
+both within its first 256 bytes. Each suffix is kept when it has a
+secret's shape, with or without a known prefix. A suffix of the token is
+enough, since the request is searched for a part of it. The token behind
+an account's email (with a cap reached, with a corrupt page, in a
+refused base), the token alone behind its record's header and the
+gcloud refresh token `1//0g...` behind an email are kept.
+
+**D11-3, the split of an address.** A segment of the path is never cut as
+a `k=v`, so a base64 with its `=` stays whole. Its `;` parameters, the
+query and the fragment are cut. The authority ends at the first
+`/ ? # ;`, and its userinfo at the last `@` within it. Without one there,
+a later `@` ends the userinfo when its user (before the first `:`) holds
+none of `/ ? # ;`, a `:` precedes it and a host follows it. That is a
+password written unencoded with a `/` or a `#`
+(`postgres://app:pa/ss9Word@db/app`, `redis://:p#ssW0rd99@cache`). Two
+such `@` are a doubt, and the address is then kept whole, failing
+closed. An address in a parameter's value (`?next=https%3A...token%3D...`)
+has its elements read too.
+
+**D11-4, a JWT under a published name.** It is public only when its
+payload decodes to an object whose `role` is exactly `anon`: a closed,
+exact exemption that fails closed. A JWT without a role (an API key's,
+`NEXT_PUBLIC_PINATA_JWT`), with another role, or whose payload does not
+decode is kept, as long as it has a token's shape. `role: anon` beside an
+admin claim in `app_metadata` stays public: the rule reads the `role`
+the issuer signs, and no more.
+
+**D11-5, corrected.** The eleventh addendum said that under a neutral name
+a piece is kept "with a secret's shape (a known prefix, or twenty
+characters at the measured entropy and not made of words)". The neutral
+rule is `secret_shaped`: a known prefix, or twenty characters at the
+entropy, not made of word segments as D8-1 reads them, and not a single
+word in lower case. A run of letters in mixed case is kept there, and
+that difference made D11-1. It also said "a secret made of words under
+any name" was left. That was too narrow: any run of letters was left
+under a secret's name, and so were prefixed tokens whose segments are
+letters. It also explained three of the four files refused outside git.
+The fourth was this pass's own test module, which held the fake
+`SMTP_PASS` of the measure's `.env` inside a fake GitHub token. That
+fake, and the fake Sentry DSN of the measure (whose key and, since this
+pass, whose path are kept under `SENTRY_DSN`), now have values of their
+own.
+
+**Measured** (`measures12`, then `verify14`):
+- the cost test on five repositories, each under 1 %: CarpeDiem 0.41 %,
+  Carpe MCP 0 %, Carpe Reporter 0 %, budget-engine 0 %, this worktree
+  0.19 %;
+- outside git, 0 of 3,562 files (4 at the eleventh pass);
+- public settings 0 of 3,563;
+- third-party false positives 2 of 27,829 files;
+- the BIP39 view at most 13.8 ms on 1 MiB in release.
+Of the audit's 30 field cases, the only one that keeps nothing it kept
+before is A4, the passphrase under a locating name, as written above.
+Under a secret's name, a whole path short enough to be useless
+(`/app`) is kept and refuses nothing.
+
+**Mutations, on a copy of the final head.** 45 mutants (`mutate18.py`)
+ran on a copy of `cf6de33a0`, with the reaper's barrier compared byte for
+byte before each launch and never mutated, and each mutant running its
+one test only. 42 of 45 were caught. Three lived:
+- `A3` mutated the branch of a query's pieces without `=`, since the
+  path's segments now have a loop of their own. It was retargeted to that
+  loop, and `A3b` was added for the query branch.
+- `J2` (a JWT of role `anon` kept) ran a test that holds no `anon`
+  JWT, and was retargeted to the markers' test.
+- `M1` (the pieces of a secret's address losing the neutral rule) broke
+  the invariant only for a short prefixed token of letters (`AKIA` and
+  eight capitals) in a path, which the generator never made. The
+  generator makes one now (`4c8f8e5d1`).
+On a copy of that final head, the mutants the change could reach were
+replayed (`M1` to `M4`, `M6`, `M7`, `K1`, `A3`, `A3b`, `J2`): 10 of 10
+caught (`mutations19.log`). In all, 46 mutants are caught:
+- the earlier passes' guards, still valid;
+- the invariant (`M1` to `M8`, `K1`);
+- the address (`U1` to `U5`);
+- the split (`S1` to `S4`);
+- the rescue (`G1` to `G3`);
+- the JWT (`J1`, `J2`, `B5`).
+
+**Verification, exit codes** (`verify14.sh`, final head `4c8f8e5d1`,
+`TMPDIR=/tmp/srx/c35-p12`; the lib's test binary copied, sha256
+unchanged across the series). Every step gave 0:
+- clippy;
+- the lib suite (2,815 passed), the integration tests, the doc tests;
+- the invariant (11,235 values, 0 broken);
+- the oracle, the real jail;
+- real Hermes turns (`secret_turn_tests`, 3 passed, 84 s);
+- the CLI end to end, the real worktree, the third-party false
+  positives;
+- per project, outside git, the 403 corpus, glued roots, documented
+  commands;
+- the threshold, public settings, the cost on five repositories, the
+  hostile databases;
+- latency, iOS and its simulator, i18n, the ratchet, duplicates;
+- `make verify`: 0 on its first run (vitest 554 files, 6,844 tests).
