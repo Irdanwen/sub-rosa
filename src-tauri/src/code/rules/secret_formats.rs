@@ -1807,5 +1807,8 @@ fn pem(text: &str, out: &mut Kept) {
 }
 
 #[cfg(test)]
+#[path = "secret_formats_form_tests.rs"]
+mod form_tests;
+#[cfg(test)]
 #[path = "secret_formats_tests.rs"]
 mod tests;
