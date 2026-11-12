@@ -107,9 +107,19 @@ fn nested_addresses_are_bounded() {
     }
     // Sixteen times the size: well under sixteen times sixteen the time.
     assert!(times[2] < times[0].max(0.001) * 64.0, "{times:?}");
-    // An inline map nested in itself, 256 KiB deep: bounded too.
-    let maps = "{a=".repeat(256 * 1024 / 3);
-    let text = format!("SOME_SECRET={maps}\n");
+    // An inline map nested in itself: past eight readings the value is kept
+    // whole (it holds the token), never read on to the token alone.
+    let nested = |depth: usize| format!("{}{token}{}", "{a=".repeat(depth), "}".repeat(depth));
+    let found = kept(".env", &format!("SOME_SETTING={}\n", nested(20)));
+    assert!(
+        found
+            .iter()
+            .any(|v| v.starts_with("{a=") && v.contains(token)),
+        "{found:?}"
+    );
+    assert!(!found.contains(token), "{found:?}");
+    // 256 KiB deep, on a 2 MiB stack: bounded too.
+    let text = format!("SOME_SECRET={}\n", nested(256 * 1024 / 4));
     std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(move || extract(Path::new(".env"), &text).values.len())
