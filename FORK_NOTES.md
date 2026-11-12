@@ -4995,6 +4995,18 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   fil à lui, non attendu) ; une marque sans marqueur est toujours balayée
   et n'est oubliée que si le balayage réussit et qu'aucun de ses
   processus ne vit ;
+- passe 10 : un balayage n'épargne que l'orphelin portant la marque
+  d'un AUTRE run vivant (prouvé sous la barrière : l'arrêt d'un run gelait
+  les orphelins détachés d'un autre run vivant, serveur de dev compris) ;
+  l'identité est la marque `SUBROSA_JAIL_MARK` lue par `KERN_PROCARGS2` ;
+  la vie d'un run se lit dans l'état de l'app seulement (`RUNS`, terminé
+  sans condition par l'arrêt, `reap_mark` et `reap_jailed_orphans`) ; tout
+  autre orphelin (sans marque, illisible comme un programme Apple, marque
+  inconnue ou d'un run mort) est tué : échec fermé ; une marque forgée
+  d'un run vivant n'épargne que jusqu'à l'arrêt de ce run ; en test, la
+  prison n'autorise que le marqueur du binaire, propre au processus, et
+  chaque prise est notée avec sa raison (`taken`, `SUBROSA_REAPER_WHY`) ;
+  tests `tests::runs` ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

@@ -1413,3 +1413,81 @@ was refused: the code under test would then fill the barrier's list, and
 a mutant of its reading could register, then signal, a process of the
 person's. Past the deadline, a loop never stopped survives, and the sweep
 says so. A survivor keeps the jail and none of the app's grants.
+
+## Addendum 2026-11-12: two runs of one installation (tenth pass)
+
+**What failed.** A full suite on a loaded machine (`gate-load9`) failed
+twice in the fork-loop tests: the barrier refused to freeze "pid 29783,
+comm Python", then "pid 31377, comm sleep", neither made by the test.
+Nothing was sent. Five runs of the reaper's module and a second full suite
+were clean.
+
+**What it was, proved.** `gather` and the sweep's question took every
+orphan of the jail, whichever run had left it; the belt's floor spared only
+what started before the swept spawn. A deterministic test, under the
+barrier, ran two runs of one installation: A, still running, with two
+detached orphans (one carrying A's mark, one with no environment), and B,
+stopped as the app stops it. On the code before this addendum, B's stop
+aimed `SIGSTOP` at both of A's orphans, each "gathered: an orphan of the
+jail" then "asked: an orphan of the jail" (the reasons the tests now
+record for every process a sweep takes, `taken`). The barrier refused
+them; in the app they would have been frozen, then killed. **This was a
+defect of the app, not only of the tests:** stopping one runtime, or the
+end of a one-off reader (`reap_jailed_orphans`), killed what another live
+run had left in the background after it, a development server for one. The
+rule that spares a live runtime (`live_runtime`: a group whose leader is a
+live runtime is never frozen whole; the start sweep spares what a live
+runtime's jailed processes started while their parent links lead to the
+app) never covered such an orphan: its parent is launchd.
+
+Between lots, the same hole was wide open in the tests: their profile
+(`jail_like`) allowed every service name but the canary, so a process under
+any lot's test jail answered as every test binary's jail, whatever its
+marker; and two lots building into one target folder run one executable
+path, so one marker. The processes refused in `gate-load9` were most likely
+another lot's (its `make verify` ran from 22:31 to past 22:46, the gate's
+suite from 22:37 to 22:46); they are gone, so that last step is not proved.
+
+**The identity of a run.** It is the mark (`SUBROSA_JAIL_MARK`), already
+set at each jailed spawn and inherited by every descendant that keeps its
+environment, read by `KERN_PROCARGS2` (allowed for a process of the same
+user); a second variable would say the same thing. Which runs are alive is
+read in the app's state only (`RUNS`: a runtime or a one-off reader from
+its mark's making until its end; the runtime's stop, `reap_mark` and
+`reap_jailed_orphans` end it, unconditionally), never in what jailed
+processes carry. A sweep fails closed (`Runs`): an orphan carrying the
+swept mark is its own; one carrying the mark of another live run is
+spared; every other one (no mark, an unreadable one, one of no run, one of
+a run that ended) is the stop's that finds it, as before this addendum.
+`reap_mark` still takes no orphan, and `reap_jailed_orphans` takes no
+process that is not an orphan (a live runtime's own processes, see above).
+
+A first version of this pass spared an orphan without identity while
+another run born before it was running, and held a run alive while
+something under the jail carried its mark. A security review refused both:
+the variable is the jailed process's own, so erasing it, or keeping a dead
+run's mark, would have spared it. Both are gone.
+
+**The bounded limit.** The identity is a value the process controls. All
+it can do with it is pass for another live run: forging a live run's mark
+spares it from the other runs' stops until that run stops, and the last
+live run's stop takes it in any case. Erasing the variable, or carrying a
+mark of no live run, only makes it any stop's. Measured: an Apple
+program's environment cannot be read from another process (`/bin/sleep`
+reads as having none), so such an orphan has no identity and is the stop's
+that finds it; a live run's detached Apple program (`sleep`, `sh`) is not
+protected by this addendum, a server it starts through Python or Node is.
+The filter only narrows what a sweep takes: no value makes a sweep aim at
+another process.
+
+**Tests.** The tests' jail allows this binary's marker only (every other
+`xyz.carpediem.subrosa.jail.*` refused), and in tests the marker is the
+process's own (the executable's path and the pid), so two lots testing at
+once never see each other's processes. Inside one binary, each test's runs
+have their own marks, and the identity rule keeps them apart; a per-test
+marker would need a thread-local that the sweep again's own threads do not
+see. New tests (`tests::runs`): a live run's own orphan is spared by
+another run's stop; the stopped run's own orphan dies while another run
+lives; an orphan without a mark is killed; one carrying a dead run's mark,
+or a made-up one, is killed; one forging a live run's mark is spared, then
+dies with that run's stop; another lot's test jail is not this binary's.

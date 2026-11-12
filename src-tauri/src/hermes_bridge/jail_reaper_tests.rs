@@ -69,8 +69,15 @@ fn a_process_that_left_the_session_dies_with_the_runtime() {
 /// A profile like the jail's as the reaper sees it: the marker allowed,
 /// the canary refused.
 fn jail_like() -> String {
+    jail_like_of(&super::super::sandbox_profile::jail_marker_service())
+}
+
+/// The tests' jail as a test binary whose marker is `marker` writes it:
+/// every other installation's marker refused (ADR-0140, tenth pass), so a
+/// process of another lot's tests never answers as this one's jail.
+fn jail_like_of(marker: &str) -> String {
     format!(
-        "(version 1)\n(allow default)\n(deny mach-lookup (global-name \"{}\"))\n",
+        "(version 1)\n(allow default)\n(deny mach-lookup (global-name \"{}\"))\n(deny mach-lookup (global-name-prefix \"xyz.carpediem.subrosa.jail.\"))\n(allow mach-lookup (global-name \"{marker}\"))\n",
         super::super::sandbox_profile::JAIL_CANARY_SERVICE
     )
 }
@@ -1637,3 +1644,7 @@ fn an_orphan_under_another_profile_is_spared() {
 /// What may be signalled, and when a pass proves nothing.
 #[path = "jail_reaper_guard_tests.rs"]
 mod guards;
+
+/// Two runs of one installation: the stop of one, the other still running.
+#[path = "jail_reaper_run_tests.rs"]
+mod runs;

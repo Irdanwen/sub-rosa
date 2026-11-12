@@ -759,7 +759,13 @@ pub(super) fn jail_marker_service() -> String {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let exe = std::env::current_exe().unwrap_or_default();
-        marker_for(&std::fs::canonicalize(&exe).unwrap_or(exe))
+        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        // A test binary's runs share its path with every other run of it
+        // (two lots testing at once from one target folder): in tests the
+        // marker is this process's alone (ADR-0140, tenth pass).
+        #[cfg(test)]
+        let exe = exe.join(format!("test-run-{}", std::process::id()));
+        marker_for(&exe)
     })
     .clone()
 }

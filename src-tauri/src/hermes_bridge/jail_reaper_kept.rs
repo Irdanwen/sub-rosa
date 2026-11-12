@@ -416,7 +416,7 @@ pub(super) fn sweep_kept_marks_at(path: &std::path::Path, now: u64, all: bool) {
                     .collect()
             };
             let before = alive(&entry.left);
-            let swept = sweep(before.clone(), Some(&entry.mark), true, floor);
+            let swept = sweep(before.clone(), Some(&entry.mark), Some(&entry.mark), floor);
             let mut left = alive(&before);
             if let Err(survivors) = &swept {
                 for one in survivors
@@ -438,7 +438,12 @@ pub(super) fn sweep_kept_marks_at(path: &std::path::Path, now: u64, all: bool) {
             still.push(kept_failing(entry, now));
             continue;
         }
-        if let Err(left) = sweep(entry.left.clone(), Some(&entry.mark), true, floor) {
+        if let Err(left) = sweep(
+            entry.left.clone(),
+            Some(&entry.mark),
+            Some(&entry.mark),
+            floor,
+        ) {
             entry.left = left
                 .iter()
                 .filter_map(|pid| seen(*pid).map(|found| (*pid, found.started)))

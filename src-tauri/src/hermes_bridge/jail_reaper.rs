@@ -58,6 +58,25 @@ pub(super) const JAIL_MARK_ENV: &str = "SUBROSA_JAIL_MARK";
 /// The mark of each live jailed runtime, by its leader's pid.
 static MARKS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
 
+/// The live runs of this app (ADR-0140, tenth pass), by their marks: a
+/// jailed runtime or a one-off reader from its mark's making (`new_mark`)
+/// until its end (`run_ended`: the runtime's stop, the reader's sweeps).
+/// What a run is alive is read here only, in the app's own state, never
+/// in what a jailed process carries. Past `RUNS_KEPT` the oldest go (a run
+/// forgotten is a dead one: its orphans may be taken).
+static RUNS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The most runs `RUNS` keeps.
+const RUNS_KEPT: usize = 1024;
+
+/// The run `mark` has ended: whatever carries its mark from now on is any
+/// stop's to take.
+fn run_ended(mark: &str) {
+    RUNS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|run| run != mark);
+}
+
 /// A new mark for one jailed spawn. It carries its birth (seconds and
 /// microseconds since the epoch): nothing that carries it, nor anything a
 /// sweep for it may touch, started before (the belt, see `Belt`), and a
@@ -71,12 +90,18 @@ pub(super) fn new_mark() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    format!(
+    let mark = format!(
         "jail-{}-{:06}-{}",
         now.as_secs(),
         now.subsec_micros(),
         super::random_token()
-    )
+    );
+    let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    if runs.len() >= RUNS_KEPT {
+        runs.remove(0);
+    }
+    runs.push(mark.clone());
+    mark
 }
 
 /// The floor of a sweep for `mark`: its birth, less a second for a clock
@@ -155,7 +180,8 @@ impl Doomed {
             return Ok(0);
         };
         let floor = mark_floor(&mark);
-        kept_if_failed(&mark, sweep(self.pids, Some(&mark), true, floor))
+        run_ended(&mark);
+        kept_if_failed(&mark, sweep(self.pids, Some(&mark), Some(&mark), floor))
     }
 }
 
@@ -163,7 +189,8 @@ impl Doomed {
 /// (a one-off reader's or a sign-in's leftovers), frozen first so none can
 /// start another while the sweep runs.
 pub(super) fn reap_mark(mark: &str) -> Swept {
-    kept_if_failed(mark, sweep(Vec::new(), Some(mark), false, mark_floor(mark)))
+    run_ended(mark);
+    kept_if_failed(mark, sweep(Vec::new(), Some(mark), None, mark_floor(mark)))
 }
 
 /// Kills every orphan under this installation's jail started since the
@@ -171,7 +198,10 @@ pub(super) fn reap_mark(mark: &str) -> Swept {
 /// runtime is up to own them, and at the app's start for each runtime an
 /// earlier run left a record of.
 pub(super) fn reap_jailed_orphans(mark: &str) -> Swept {
-    kept_if_failed(mark, sweep(Vec::new(), None, true, mark_floor(mark)))
+    // Not another live run's orphans (ADR-0140, tenth pass), as at a
+    // runtime's stop.
+    run_ended(mark);
+    kept_if_failed(mark, sweep(Vec::new(), None, Some(mark), mark_floor(mark)))
 }
 
 /// What a jailed runtime of an earlier run left behind, from its record:
@@ -662,14 +692,19 @@ fn read_pass(
         // still the process gathered (its start time) and under the jail,
         // and a child counts while its parent is still the process frozen
         // (its start time) and if it is under the jail itself.
-        let wanted = (linked.initial.contains(&key) && runs_under_the_jail(pid))
+        let wanted = (linked.initial.contains(&key)
+            && runs_under_the_jail(pid)
+            && noted(pid, "linked: gathered, still under the jail"))
             || (linked
                 .frozen_pids
                 .get(&seen.parent)
                 .is_some_and(|&started| same_process(seen.parent, started))
-                && runs_under_the_jail(pid))
+                && runs_under_the_jail(pid)
+                && noted(pid, "linked: a child of a frozen process"))
             // Nor for a member of a frozen group.
-            || (linked.frozen_groups.contains(&seen.group) && runs_under_the_jail(pid))
+            || (linked.frozen_groups.contains(&seen.group)
+                && runs_under_the_jail(pid)
+                && noted(pid, "linked: a member of a frozen group"))
             // A process can become the jail's just after it starts
             // (`sandbox-exec` applies the profile, a shim execs into its
             // program, under the same pid and start time): a no about a
@@ -701,6 +736,13 @@ fn read_pass(
     pass
 }
 
+/// `why`, then true: for a chain of conditions.
+#[cfg(target_os = "macos")]
+fn noted(pid: u32, reason: &'static str) -> bool {
+    why(pid, reason);
+    true
+}
+
 /// The sweep's question about one process: an orphan of the jail (when the
 /// sweep looks for orphans), or a carrier of `needle` under the jail. A
 /// carrier of the mark counts only under the jail: the mark is a value the
@@ -709,13 +751,96 @@ fn read_pass(
 fn the_jails(
     pid: u32,
     seen: Seen,
-    orphans: bool,
     needle: Option<&[u8]>,
+    runs: Option<&Runs>,
     jailed: &mut std::collections::HashMap<(u32, StartTime), bool>,
 ) -> bool {
-    (orphans && orphan_of_the_jail(pid, seen, jailed))
-        || (needle.is_some_and(|needle| environment_carries(pid, needle))
-            && runs_under_the_jail(pid))
+    // An orphan is taken only by the sweep of its own run (`runs`, none for
+    // a sweep that takes no orphans): another run, still running, may have
+    // left it (a server started in the background).
+    if runs.is_some_and(|runs| orphan_of_the_jail(pid, seen, jailed) && runs.owns(pid)) {
+        why(pid, "asked: an orphan of the jail, of this run");
+        return true;
+    }
+    let carrier =
+        needle.is_some_and(|needle| environment_carries(pid, needle)) && runs_under_the_jail(pid);
+    if carrier {
+        why(pid, "asked: carries the mark, under the jail");
+    }
+    carrier
+}
+
+/// The runs of this installation as one sweep sees them (ADR-0140, tenth
+/// pass): the run it is for, and the other runs the app holds alive
+/// (`RUNS`). It fails closed: an orphan is spared only when it carries the
+/// mark of another live run; one with no mark, an unreadable one (an Apple
+/// program's environment cannot be read), one of no run or of a run that
+/// ended is the stop's that finds it. The identity is the process's own
+/// variable: a forged mark of a live run spares it only until that run, or
+/// the last live one, stops.
+#[cfg(target_os = "macos")]
+struct Runs {
+    run: String,
+    /// The other live runs, by their marks.
+    others: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl Runs {
+    fn now(run: &str) -> Self {
+        let others = RUNS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|other| *other != run)
+            .cloned()
+            .collect();
+        Self {
+            run: run.to_string(),
+            others,
+        }
+    }
+
+    /// Whether the orphan `pid` is this stop's to take.
+    fn owns(&self, pid: u32) -> bool {
+        match environment_mark(pid) {
+            Some(Some(mark)) if mark == self.run => true,
+            Some(Some(mark)) if self.others.contains(&mark) => false,
+            _ => true,
+        }
+    }
+}
+
+/// Why a sweep took a process (ADR-0140, tenth pass): in tests, kept on
+/// the sweeping thread's list (`taken`) and told on stderr when
+/// `SUBROSA_REAPER_WHY` is set; nothing otherwise.
+#[cfg(target_os = "macos")]
+fn why(pid: u32, reason: &'static str) {
+    #[cfg(test)]
+    taken::note(pid, reason);
+    #[cfg(not(test))]
+    let _ = (pid, reason);
+}
+
+/// The tests' list of what the sweeps took, and why.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) mod taken {
+    thread_local! {
+        static TAKEN: std::cell::RefCell<Vec<(u32, &'static str)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(in super::super) fn note(pid: u32, reason: &'static str) {
+        if std::env::var_os("SUBROSA_REAPER_WHY").is_some() {
+            eprintln!("reaper took pid {pid}: {reason}");
+        }
+        TAKEN.with(|taken| taken.borrow_mut().push((pid, reason)));
+    }
+
+    /// What this thread's sweeps took since the last call, and why.
+    pub(in super::super) fn drain() -> Vec<(u32, &'static str)> {
+        TAKEN.with(|taken| std::mem::take(&mut *taken.borrow_mut()))
+    }
 }
 
 /// Freeze (`SIGSTOP`) everything found, look again, until several passes
@@ -738,7 +863,7 @@ fn the_jails(
 fn sweep(
     initial: Vec<(u32, StartTime)>,
     mark: Option<&str>,
-    orphans: bool,
+    orphans: Option<&str>,
     floor: Option<StartTime>,
 ) -> Swept {
     use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -749,6 +874,8 @@ fn sweep(
     let own_group = unsafe { libc::getpgrp() } as u32;
     let own_session = unsafe { libc::getsid(0) };
     let needle = mark.map(mark_needle);
+    // The orphans it takes are `orphans`' run's only (ADR-0140, tenth pass).
+    let runs = orphans.map(Runs::now);
     // Whether a process carries the mark or is an orphan under the jail:
     // asked once per process, so a pass stays fast.
     let mut answers: HashMap<(u32, StartTime), bool> = HashMap::new();
@@ -810,7 +937,7 @@ fn sweep(
                 &mut answers,
                 &mut |pid, found| {
                     let answer = !hooks::seems_gone()
-                        && the_jails(pid, found, orphans, needle.as_deref(), &mut jailed);
+                        && the_jails(pid, found, needle.as_deref(), runs.as_ref(), &mut jailed);
                     let still = !hooks::seems_gone() && same_process(pid, found.started);
                     if answer || still {
                         return (answer, still);
@@ -831,8 +958,8 @@ fn sweep(
                         the_jails(
                             member,
                             member_found,
-                            orphans,
                             needle.as_deref(),
+                            runs.as_ref(),
                             &mut jailed,
                         )
                     });
@@ -1033,7 +1160,7 @@ fn kill_the_frozen(
 fn sweep(
     _initial: Vec<(u32, (u64, u64))>,
     _mark: Option<&str>,
-    _orphans: bool,
+    _orphans: Option<&str>,
     _floor: Option<(u64, u64)>,
 ) -> Swept {
     Ok(0)
@@ -1064,6 +1191,7 @@ fn kill_if_same(pid: u32, started: StartTime) -> bool {
 fn gather(leader: u32, mark: &str) -> Vec<(u32, StartTime)> {
     let own = std::process::id();
     let needle = mark_needle(mark);
+    let runs = Runs::now(mark);
     let table: Vec<(u32, u32)> = all_pids()
         .into_iter()
         .filter_map(|pid| parent_of(pid).map(|parent| (pid, parent)))
@@ -1073,9 +1201,16 @@ fn gather(leader: u32, mark: &str) -> Vec<(u32, StartTime)> {
         .filter(|(pid, parent)| {
             // SAFETY: getsid(2) on a pid read from the process table.
             let session = unsafe { libc::getsid(*pid as libc::pid_t) };
-            session == leader as libc::pid_t
-                || (environment_carries(*pid, &needle) && runs_under_the_jail(*pid))
-                || (*parent == 1 && runs_under_the_jail(*pid))
+            let reason = if session == leader as libc::pid_t {
+                Some("gathered: in the runtime's session")
+            } else if environment_carries(*pid, &needle) && runs_under_the_jail(*pid) {
+                Some("gathered: carries the mark, under the jail")
+            } else if *parent == 1 && runs_under_the_jail(*pid) && runs.owns(*pid) {
+                Some("gathered: an orphan of the jail, of this run")
+            } else {
+                None
+            };
+            reason.inspect(|reason| why(*pid, reason)).is_some()
         })
         .map(|(pid, _)| *pid)
         .collect();
@@ -1084,6 +1219,7 @@ fn gather(leader: u32, mark: &str) -> Vec<(u32, StartTime)> {
     while let Some(parent) = frontier.pop() {
         for (pid, _) in table.iter().filter(|(_, of)| *of == parent) {
             if !doomed.contains(pid) {
+                why(*pid, "gathered: a descendant by parent link");
                 doomed.push(*pid);
                 frontier.push(*pid);
             }
@@ -1398,6 +1534,30 @@ fn all_pids() -> Vec<u32> {
 /// entry (a `PWD` naming a folder called after the mark).
 #[cfg(target_os = "macos")]
 fn environment_carries(pid: u32, entry: &[u8]) -> bool {
+    with_environment(pid, |area| environment_entries_hold(area, entry)).unwrap_or(false)
+}
+
+/// The run `pid` carries (ADR-0140, tenth pass): `Some(Some(mark))`,
+/// `Some(None)` when it carries none, `None` when its environment cannot be
+/// read (gone, another user's).
+#[cfg(target_os = "macos")]
+fn environment_mark(pid: u32) -> Option<Option<String>> {
+    let prefix = format!("{JAIL_MARK_ENV}=");
+    with_environment(pid, |area| {
+        environment_entries(area).map(|entries| {
+            entries
+                .into_iter()
+                .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
+                .map(|mark| String::from_utf8_lossy(mark).into_owned())
+        })
+    })
+    .flatten()
+}
+
+/// `read` over `pid`'s `KERN_PROCARGS2` area; `None` when it cannot be
+/// read.
+#[cfg(target_os = "macos")]
+fn with_environment<T>(pid: u32, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
     // One buffer per thread, reused: a sweep asks about every process
     // several times a second.
     thread_local! {
@@ -1409,7 +1569,7 @@ fn environment_carries(pid: u32, entry: &[u8]) -> bool {
         // The size query answers short; the area is at most `KERN_ARGMAX`.
         let mut size: libc::size_t = buffer.len();
         // SAFETY: the buffer holds `size` bytes.
-        let read = unsafe {
+        let status = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
                 3,
@@ -1419,7 +1579,7 @@ fn environment_carries(pid: u32, entry: &[u8]) -> bool {
                 0,
             )
         };
-        read == 0 && environment_entries_hold(&buffer[..size.min(buffer.len())], entry)
+        (status == 0).then(|| read(&buffer[..size.min(buffer.len())]))
     })
 }
 
@@ -1428,17 +1588,18 @@ fn environment_carries(pid: u32, entry: &[u8]) -> bool {
 /// one environment entry is exactly `entry`.
 #[cfg(target_os = "macos")]
 fn environment_entries_hold(area: &[u8], entry: &[u8]) -> bool {
-    let Some(argc) = area.get(..4).and_then(|bytes| bytes.try_into().ok()) else {
-        return false;
-    };
-    let Ok(argc) = usize::try_from(i32::from_ne_bytes(argc)) else {
-        return false;
-    };
+    environment_entries(area).is_some_and(|entries| entries.contains(&entry))
+}
+
+/// The environment's entries in a `KERN_PROCARGS2` area; `None` when the
+/// area does not read as one.
+#[cfg(target_os = "macos")]
+fn environment_entries(area: &[u8]) -> Option<Vec<&[u8]>> {
+    let argc = area.get(..4).and_then(|bytes| bytes.try_into().ok())?;
+    let argc = usize::try_from(i32::from_ne_bytes(argc)).ok()?;
     let rest = &area[4..];
     // The executable's path, then the padding after it.
-    let Some(path_end) = rest.iter().position(|byte| *byte == 0) else {
-        return false;
-    };
+    let path_end = rest.iter().position(|byte| *byte == 0)?;
     let rest = &rest[path_end..];
     let start = rest
         .iter()
@@ -1446,13 +1607,9 @@ fn environment_entries_hold(area: &[u8], entry: &[u8]) -> bool {
         .unwrap_or(rest.len());
     let mut strings = rest[start..].split(|byte| *byte == 0);
     for _ in 0..argc {
-        if strings.next().is_none() {
-            return false;
-        }
+        strings.next()?;
     }
-    strings
-        .take_while(|string| !string.is_empty())
-        .any(|string| string == entry)
+    Some(strings.take_while(|string| !string.is_empty()).collect())
 }
 
 #[cfg(test)]
