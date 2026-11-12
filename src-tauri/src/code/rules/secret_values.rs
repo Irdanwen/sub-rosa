@@ -588,6 +588,12 @@ pub fn carried_in(body: &[u8]) -> Result<bool, Unreadable> {
             body.to_vec()
         }
     };
+    // A recovery phrase however the request writes it: its runs of BIP39
+    // words in canonical form, as the phrase is kept (D9-4).
+    let phrases = super::secret_formats::bip39_runs(&decoded);
+    if !phrases.is_empty() && found_in(&prints, &phrases) {
+        return Ok(true);
+    }
     let squeezed: Vec<u8> = decoded
         .iter()
         .copied()

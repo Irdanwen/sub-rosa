@@ -1264,10 +1264,21 @@ fn the_unnamed_threshold_is_measured() {
         }
     }
     eprintln!(
-        "public templates: {} files; {long} values of {UNNAMED_MIN_CHARS} characters or more under fields not named; {above} at or above {UNNAMED_MIN_BITS} bits; {} would be kept: {kept:?}",
+        "public templates: {} files; {long} values of {UNNAMED_MIN_CHARS} characters or more under fields not named; {above} at or above {UNNAMED_MIN_BITS} bits; {} with a secret's shape: {kept:?}",
         templates.len(),
         kept.len()
     );
+    // What the whole rule keeps of them since the tenth pass: a published
+    // name (D9-1) and a public form (D9-2) left out.
+    let still: Vec<&String> = kept
+        .iter()
+        .filter(|line| !extract(Path::new(".env"), line).values.is_empty())
+        .collect();
+    eprintln!(
+        "of those, kept by the whole rule (published names and public forms left out): {}: {still:?}",
+        still.len()
+    );
+    assert!(still.is_empty(), "{still:?}");
 }
 
 /// The eighth audit's cases (`essais8/audit8_tests.rs`), each with what the
@@ -1439,12 +1450,32 @@ fn the_hostile_databases_measured() {
         usage.ru_maxrss as u64
     };
     let before = peak();
-    for name in ["gen100m.db", "zeroblob.db", "rows.db", "view.db", "fts.db"] {
+    // The eighth audit's databases, and the ninth's (`essais9`).
+    for name in [
+        "gen100m.db",
+        "zeroblob.db",
+        "rows.db",
+        "view.db",
+        "fts.db",
+        "gen_comment.db",
+        "stored_big.db",
+        "without_rowid.db",
+        "trigger_index.db",
+        "corrupt.db",
+    ] {
         let Ok(bytes) = std::fs::read(Path::new(&dir).join(name)) else {
             continue;
         };
         let started = std::time::Instant::now();
         let read = super::super::secret_sqlite::cells(&bytes);
+        if matches!(
+            name,
+            "gen100m.db" | "zeroblob.db" | "fts.db" | "gen_comment.db"
+        ) {
+            // A generated column (with a comment too, D9-6) or a virtual
+            // table: refused.
+            assert!(read.is_none(), "{name}");
+        }
         let found = extract_bytes(Path::new(".config/gcloud/credentials.db"), &bytes);
         let largest = found.values.iter().map(String::len).max().unwrap_or(0);
         eprintln!(
@@ -1465,4 +1496,342 @@ fn the_hostile_databases_measured() {
         after < before + 64 * 1024 * 1024,
         "the peak grew by more than 64 MiB"
     );
+}
+
+/// The ninth audit's extractor cases (`essais9/audit9_tests.rs`,
+/// `audit9_unnamed_extractor`), each with what the tenth pass keeps (D9-1,
+/// D9-2, D9-3).
+#[test]
+fn the_ninth_audits_cases() {
+    // D9-1: a framework's public keys, under a name it publishes.
+    // D9-2: public identifiers of a token's shape, under a neutral name.
+    // D9-3: what the threshold lets through under a neutral name.
+    for text in [
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.FAKEsig",
+        "NEXT_PUBLIC_FIREBASE_API_KEY=AIzaSyFAKE-0123456789abcdefghijklmnop",
+        "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_live_FAKE0123456789abcdef",
+        "NEXT_PUBLIC_MAPBOX_TOKEN=pk.eyJ1IjoiZmFrZSIsImEiOiJjazAxMjM0In0.FAKE",
+        "NEXT_PUBLIC_POSTHOG_KEY=phc_FAKE0123456789abcdefghijklmnopqrstuv",
+        "NEXT_PUBLIC_ALGOLIA_SEARCH_KEY=0123456789abcdef0123456789abcdef",
+        "ESCROW_ADDRESS=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+        "BASE_IMAGE=node@sha256:4c2bd8e9f9a6c2a3b1d0e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4",
+        "FIREBASE_APP_ID=1:123456789012:web:abcdef123456789a",
+        "LOGO_CID=bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+        "LOGO_V0=QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG",
+        "SERVICE_PHRASE=correct-horse-battery-staple-99",
+        "PARTNER=Amber-Falcon-River-Moon-42",
+        "SIGNED=AbCdEfGhIj.KlMnOpQrSt.UvWxYzAbCd",
+        "WEBHOOK_ID=a3f9c2e1b7d4f608",
+        "INVITE=Kq8zP2mX9vL3nR7tW4",
+    ] {
+        assert!(
+            kept(".env", text).is_empty(),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+    // Kept: a Paseto token, a UUID, a bare commit-length hex (old GitHub
+    // tokens had that form), under any name.
+    for (text, value) in [
+        (
+            "SESSION_BLOB=v2.local.QAxIpVe-ECVNI1z4xQbm_qQYomyT3h8FtV8bxkz8pBJWkT8f7HtlOpbroPDEZUKop",
+            "v2.local.QAxIpVe-ECVNI1z4xQbm_qQYomyT3h8FtV8bxkz8pBJWkT8f7HtlOpbroPDEZUKop",
+        ),
+        (
+            "ENROLL=3f2b1c4d-5e6f-7a8b-9c0d-e1f2a3b4c5d6",
+            "3f2b1c4d-5e6f-7a8b-9c0d-e1f2a3b4c5d6",
+        ),
+        (
+            "PROJECT_ID=550e8400-e29b-41d4-a716-446655440000",
+            "550e8400-e29b-41d4-a716-446655440000",
+        ),
+        (
+            "RELEASE_COMMIT=8f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e",
+            "8f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e",
+        ),
+    ] {
+        assert!(
+            kept(".env", text).contains(&value.to_string()),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+    // D9-3: what passes under a neutral name is kept under a name that
+    // says a secret, and so is a public form (the named rule is unchanged).
+    for (text, value) in [
+        (
+            "SERVICE_SECRET=correct-horse-battery-staple-99",
+            "correct-horse-battery-staple-99",
+        ),
+        ("WEBHOOK_TOKEN=a3f9c2e1b7d4f608", "a3f9c2e1b7d4f608"),
+        ("INVITE_KEY=Kq8zP2mX9vL3nR7tW4", "Kq8zP2mX9vL3nR7tW4"),
+        (
+            "SIGNING_KEY=AbCdEfGhIj.KlMnOpQrSt.UvWxYzAbCd",
+            "AbCdEfGhIj.KlMnOpQrSt.UvWxYzAbCd",
+        ),
+        (
+            "PRIVATE_KEY=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+            "0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+        ),
+        // The audit's own name: `TOKEN` is a secret's word, so the name
+        // says a secret and the address stays kept (D9-2 is for neutral
+        // names only).
+        (
+            "TOKEN_CONTRACT=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+            "0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+        ),
+    ] {
+        assert!(
+            kept(".env", text).contains(&value.to_string()),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+}
+
+/// D9-1: under every published name, a secret's token put there by mistake
+/// is kept, and a publishable one is not; a recovery phrase and the
+/// password of an address stay kept; a Sentry DSN (a public key as its
+/// user) does not.
+#[test]
+fn a_published_name_keeps_only_a_secret_put_there_by_mistake() {
+    for prefix in PUBLISHED_NAME_PREFIXES {
+        for (value, secret) in [
+            ("sk_live_FAKE0123456789abcdefgh", true),
+            ("sk-proj-FAKE0123456789abcdefgh", true),
+            ("ghp_FAKE0123456789abcdefghijkl", true),
+            ("github_pat_FAKE0123456789abcdef", true),
+            ("AKIAFAKE0123456789AB", true),
+            (
+                "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.FAKEsig",
+                false,
+            ),
+            ("AIzaSyFAKE-0123456789abcdefghijklmnop", false),
+            ("pk_live_FAKE0123456789abcdef", false),
+            ("pk_test_FAKE0123456789abcdef", false),
+            ("0123456789abcdef0123456789abcdef", false),
+        ] {
+            let text = format!("{prefix}SOME_KEY={value}\n");
+            assert_eq!(
+                kept(".env", &text).contains(&value.to_string()),
+                secret,
+                "{text}"
+            );
+        }
+    }
+    let phrase =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    assert!(kept(".env", &format!("VITE_WALLET=\"{phrase}\"\n")).contains(&phrase.to_string()));
+    let found = kept(
+        ".env",
+        "NEXT_PUBLIC_DATABASE_URL=postgres://app:Fake-Pa55-q9@db.example.test/app\n",
+    );
+    assert!(found.contains(&"Fake-Pa55-q9".to_string()), "{found:?}");
+    assert!(kept(
+        ".env",
+        "NEXT_PUBLIC_SENTRY_DSN=https://abcdef0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567\n"
+    )
+    .is_empty());
+    // The same values under a name not published: kept as before.
+    assert!(!kept(
+        ".env",
+        "SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.FAKEsig\n"
+    )
+    .is_empty());
+    assert!(!kept(
+        ".env",
+        "STRIPE_PUBLISHABLE_KEY=pk_live_FAKE0123456789abcdef\n"
+    )
+    .is_empty());
+}
+
+/// D9-1: the published names are a closed list, matched whole, at the
+/// start of the name, in its case.
+#[test]
+fn the_published_names_are_a_closed_list() {
+    assert_eq!(
+        PUBLISHED_NAME_PREFIXES,
+        [
+            "NEXT_PUBLIC_",
+            "VITE_",
+            "REACT_APP_",
+            "EXPO_PUBLIC_",
+            "NUXT_PUBLIC_",
+            "PUBLIC_",
+            "GATSBY_"
+        ]
+    );
+    assert_eq!(PUBLISHABLE_TOKEN_PREFIXES, ["eyJ", "AIza"]);
+    for name in [
+        "NEXT_PUBLIC_X",
+        "VITE_API_KEY",
+        "PUBLIC_SUPABASE_ANON_KEY",
+        "GATSBY_TOKEN",
+    ] {
+        assert!(published_name(name), "{name}");
+    }
+    for name in [
+        "NEXT_PUBLIC_",
+        "next_public_x",
+        "MY_VITE_KEY",
+        "PUBLICKEY",
+        "NEXTPUBLIC_X",
+        "SECRET_VITE_",
+    ] {
+        assert!(!published_name(name), "{name}");
+    }
+    // Every publishable prefix is one of the token prefixes.
+    for prefix in PUBLISHABLE_TOKEN_PREFIXES {
+        assert!(TOKEN_PREFIXES.contains(prefix), "{prefix}");
+    }
+}
+
+/// D9-2: the public forms are exact, anchored at both ends; a near miss
+/// stays kept under a neutral name.
+#[test]
+fn the_public_forms_are_exact() {
+    let hex40 = "B5C8698CFb49f1435b7Ffdd63a450E5454764357";
+    let hex64 = "4c2bd8e9f9a6c2a3b1d0e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4";
+    for value in [
+        format!("0x{hex40}"),
+        format!("sha256:{hex64}"),
+        format!("node@sha256:{hex64}"),
+        format!("ghcr.io/acme/web:1.2@sha256:{hex64}"),
+        "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG".to_string(),
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi".to_string(),
+        "1:123456789012:web:abcdef123456789a".to_string(),
+        "1:123456789012:ios:abcdef123456789a".to_string(),
+        "1:123456789012:android:abcdef123456789a".to_string(),
+    ] {
+        assert!(public_form(&value), "{value}");
+        assert!(
+            kept(".env", &format!("SOME_ID={value}\n")).is_empty(),
+            "{value}"
+        );
+    }
+    for value in [
+        // A private key: 64 hex after `0x`.
+        format!("0x{hex64}"),
+        format!("0x{hex40}0"),
+        format!("0x{}", &hex40[1..]),
+        format!("0X{hex40}"),
+        format!("x0x{hex40}"),
+        format!("0x{hex40}-tail"),
+        format!("sha256:{}", &hex64[1..]),
+        format!("sha256:{}", hex64.to_uppercase()),
+        format!("sha512:{hex64}"),
+        format!("Node@sha256:{hex64}"),
+        format!("node@sha256:{hex64}x"),
+        "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdGx".to_string(),
+        "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPb0G".to_string(),
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzd".to_string(),
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzd9".to_string(),
+        "2:123456789012:web:abcdef123456789a".to_string(),
+        "1:123456789012:mac:abcdef123456789a".to_string(),
+        "1:123456789012:web:abcdef123456789z".to_string(),
+        "1:12345678901a:web:abcdef123456789a".to_string(),
+        // A bare commit-length hex and a UUID: never public forms.
+        "8f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e".to_string(),
+        "550e8400-e29b-41d4-a716-446655440000".to_string(),
+    ] {
+        assert!(!public_form(&value), "{value}");
+    }
+}
+
+/// D9-6: the schema is asked of SQLite, never read as text: a generated
+/// column written with a comment, mixed case or line breaks is refused,
+/// and a plain table whose words look like one (a column named
+/// `generated`, a default holding ` as (`) is read.
+#[test]
+fn the_schema_is_asked_of_sqlite_not_read_as_text() {
+    use super::super::secret_sqlite::cells;
+    for schema in [
+        "CREATE TABLE t(a TEXT, b TEXT AS/**/(printf('%.*c', 100000000, 'x'))); INSERT INTO t(a) VALUES ('row1');",
+        "CREATE TABLE t(a TEXT, b TEXT aS (printf('%.*c', 100000000, 'x'))); INSERT INTO t(a) VALUES ('row1');",
+        "CREATE TABLE t(a TEXT, b TEXT\nAS\n(printf('%.*c', 100000000, 'x'))); INSERT INTO t(a) VALUES ('row1');",
+        "CREATE TABLE t(a TEXT, b TEXT GeNeRaTeD/* x */AlWaYs AS(upper(a)) StOrEd); INSERT INTO t(a) VALUES ('row1');",
+        "CREATE TABLE \"we'ird\"(a TEXT, b TEXT AS (a || 'x')); INSERT INTO \"we'ird\"(a) VALUES ('row1');",
+    ] {
+        let bytes = maybe_database(schema).unwrap();
+        assert!(cells(&bytes).is_none(), "{schema}");
+    }
+    if let Some(bytes) = maybe_database(
+        "CREATE/**/VIRTUAL TABLE f USING fts5(x); INSERT INTO f VALUES ('ya29.FAKE-token-0123456789abcdef');",
+    ) {
+        assert!(cells(&bytes).is_none(), "a virtual table");
+    }
+    let plain = maybe_database(
+        "CREATE TABLE t(\"generated\" TEXT DEFAULT ' as (x)', access_token TEXT); INSERT INTO t(access_token) VALUES ('ya29.FAKE-plain-0123456789abcdef');",
+    )
+    .unwrap();
+    let read = cells(&plain).expect("a plain table is read");
+    assert!(read.contains(&(
+        "access_token".to_string(),
+        "ya29.FAKE-plain-0123456789abcdef".to_string()
+    )));
+}
+
+/// D9-6: `SQLITE_LIMIT_LENGTH` holds by itself, whatever the schema's
+/// detection says: a stored cell over 64 KiB is never read, whole or in
+/// part, and nothing read exceeds 64 KiB.
+#[test]
+fn no_cell_over_64_kib_is_ever_read() {
+    use super::super::secret_sqlite::cells;
+    for size in [64 * 1024 + 1, 100 * 1024, 1024 * 1024] {
+        let bytes = maybe_database(&format!(
+            "CREATE TABLE t(a TEXT); INSERT INTO t VALUES (printf('%.*c', {size}, 'z'));"
+        ))
+        .unwrap();
+        let read = cells(&bytes).unwrap_or_default();
+        assert!(
+            read.iter().all(|(_, value)| !value.starts_with("zzzz")),
+            "a cell of {size} bytes was read: {:?}",
+            read.iter().map(|(_, v)| v.len()).collect::<Vec<_>>()
+        );
+    }
+    // At the limit, a cell is read.
+    let at = maybe_database(&format!(
+        "CREATE TABLE t(a TEXT); INSERT INTO t VALUES (printf('%.*c', {}, 'y'));",
+        64 * 1024
+    ))
+    .unwrap();
+    let read = cells(&at).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].1.len(), 64 * 1024);
+}
+
+/// D9-4: the request's runs of BIP39 words, in canonical form, however
+/// written; a run shorter than twelve words, or broken, writes nothing.
+#[test]
+fn the_requests_bip39_runs_are_canonical() {
+    let words: Vec<&str> =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident"
+            .split(' ')
+            .collect();
+    let canonical = words.join(" ");
+    let numbered: String = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| format!("{}. {w}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for text in [
+        canonical.clone(),
+        words.join(", "),
+        words.join("\n"),
+        words.join(" - "),
+        numbered,
+        canonical.to_uppercase(),
+        format!("my words: {}; keep them", words.join(",")),
+    ] {
+        let runs = String::from_utf8(bip39_runs(text.as_bytes())).unwrap();
+        assert!(runs.contains(&canonical), "{text}: {runs:?}");
+    }
+    assert!(bip39_runs(words[..11].join(" ").as_bytes()).is_empty());
+    // A word not in the list, or a mark no phrase is written with, breaks
+    // the run.
+    let broken = format!("{} zebrax {}", words[..6].join(" "), words[6..].join(" "));
+    assert!(bip39_runs(broken.as_bytes()).is_empty());
+    let quoted = format!("{}\"{}", words[..6].join(" "), words[6..].join(" "));
+    assert!(bip39_runs(quoted.as_bytes()).is_empty());
 }

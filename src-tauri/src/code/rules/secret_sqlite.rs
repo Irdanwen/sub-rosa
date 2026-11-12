@@ -8,7 +8,10 @@
 //! - a schema that declares a generated column or a virtual table is
 //!   refused before any row is read (`None`: the caller falls back to the
 //!   printable strings, bounded): a generated column runs its expression on
-//!   every read, and a virtual table runs its module's code;
+//!   every read, and a virtual table runs its module's code. Both are asked
+//!   of SQLite itself, as it parsed the schema, never read from the
+//!   schema's text, which a comment or a line break may disguise
+//!   (`AS/**/(`, D9-6): see [`computes`];
 //! - `trusted_schema` is off: SQLite then refuses to run, from the schema
 //!   (views, triggers, defaults, `CHECK` constraints, indexes on
 //!   expressions), any function not marked innocuous and any virtual
@@ -49,10 +52,9 @@ pub fn cells(bytes: &[u8]) -> Option<Vec<Cell>> {
         return None;
     }
     let db = Database::open(bytes)?;
-    // A generated column or a virtual table: refused (see the module).
-    let schema =
-        db.strings("SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")?;
-    if schema.iter().any(|sql| computes(sql)) {
+    // A generated column or a virtual table, or a schema SQLite cannot
+    // answer about: refused (see the module).
+    if computes(&db) != Some(false) {
         return None;
     }
     let tables = db.strings("SELECT name FROM sqlite_master WHERE type = 'table'")?;
@@ -71,21 +73,35 @@ pub fn cells(bytes: &[u8]) -> Option<Vec<Cell>> {
     Some(out)
 }
 
+/// A virtual table, as SQLite knows it: a table whose kind is not a
+/// table's nor a view's (`virtual`, or the `shadow` tables a virtual one
+/// keeps), a table without a page of its own (a virtual table's `rootpage`
+/// is 0), or SQL that SQLite wrote as `CREATE VIRTUAL`.
+const VIRTUAL_TABLES: &str = "SELECT \
+     (SELECT count(*) FROM pragma_table_list WHERE type NOT IN ('table', 'view')) \
+     + (SELECT count(*) FROM sqlite_schema WHERE type = 'table' \
+        AND (rootpage IS NULL OR rootpage < 1 OR sql LIKE 'CREATE VIRTUAL%'))";
+
+/// A generated column, as SQLite knows it: `pragma_table_xinfo` says
+/// `hidden` 2 (computed on every read) or 3 (computed when written).
+const GENERATED_COLUMNS: &str = "SELECT count(*) FROM sqlite_schema AS s \
+     JOIN pragma_table_xinfo(s.name) AS c \
+     WHERE s.type = 'table' AND c.hidden IN (2, 3)";
+
+/// Whether the schema computes what a read returns: a virtual table or a
+/// generated column, asked of SQLite itself (D9-6: the text of the schema
+/// is never read, so `AS/**/(`, a mixed case or a line break changes
+/// nothing); `None` when SQLite could not answer, which the caller refuses
+/// too. The virtual tables are asked first: `pragma_table_xinfo` would
+/// open one.
+fn computes(db: &Database) -> Option<bool> {
+    let any = |sql: &str| -> Option<bool> { Some(db.strings(sql)?.first()?.trim() != "0") };
+    Some(any(VIRTUAL_TABLES)? || any(GENERATED_COLUMNS)?)
+}
+
 /// A handle, and the step count its progress handler keeps (boxed, so its
 /// address holds; freed after the handle is closed, fields drop after
 /// `drop`).
-/// Whether a table's SQL computes what a read returns: a generated column
-/// (`GENERATED ALWAYS AS (...)`, or its short form `AS (...)`) or a virtual
-/// table.
-fn computes(sql: &str) -> bool {
-    let lower = sql.to_ascii_lowercase();
-    let squeezed: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
-    squeezed.starts_with("create virtual table")
-        || squeezed.contains("generated")
-        || squeezed.contains(" as (")
-        || squeezed.contains(" as(")
-}
-
 struct Database {
     db: *mut ffi::sqlite3,
     _steps: Box<u32>,

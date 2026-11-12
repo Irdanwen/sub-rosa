@@ -400,15 +400,8 @@ impl Kept {
         // The authority ends at the path, the query, the fragment, or the
         // `;` parameters of a JDBC address (`db:1433;password=...`).
         let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
-        let (authority, tail) = rest.split_at(end);
-        if let Some((userinfo, _)) = authority.rsplit_once('@') {
-            if let Some((_, password)) = userinfo.split_once(':') {
-                let key = self.key_now.clone();
-                secret |= self.under(true, key.as_deref(), |out| {
-                    out.add(password, |v| v.chars().count() >= NAMED_MIN_CHARS)
-                });
-            }
-        }
+        let (_, tail) = rest.split_at(end);
+        secret |= self.password_of(value);
         let min = self.min;
         // The path (segments, and their `;` parameters), the query and the
         // fragment (`&` and `;` pairs), cut apart first so that a `k=v`
@@ -482,13 +475,93 @@ impl Kept {
         out
     }
 
+    /// The password of an address's `user:pass@`, kept from four
+    /// characters as a secret's position; whether it was.
+    fn password_of(&mut self, address: &str) -> bool {
+        let Some((_, rest)) = address.split_once("://") else {
+            return false;
+        };
+        let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
+        let Some((_, password)) = rest[..end]
+            .rsplit_once('@')
+            .and_then(|(userinfo, _)| userinfo.split_once(':'))
+        else {
+            return false;
+        };
+        let key = self.key_now.clone();
+        self.under(true, key.as_deref(), |out| {
+            out.add(password, |v| v.chars().count() >= NAMED_MIN_CHARS)
+        })
+    }
+
     /// A field named `key` holding `value`. An address gives its password
-    /// whatever its field's name (`DATABASE_URL`).
+    /// whatever its field's name (`DATABASE_URL`). A name a framework
+    /// publishes ([`published_name`]) holds a public value
+    /// ([`Kept::published`]).
     fn field(&mut self, key: &str, value: &str) {
+        if published_name(key) {
+            return self.under(false, Some(key), |out| out.published(value));
+        }
         let named = sensitive_key(key);
         self.under(named, Some(key), |out| out.value(value, named));
     }
+
+    /// A value under a name a framework publishes (D9-1, ADR-0126 addendum
+    /// of 2026-11-12, pass 10): the framework writes it into the code it
+    /// sends to every browser, so it is public by construction, whatever
+    /// its form (a Supabase anonymous key, a Firebase web key, `pk_live_`).
+    /// Kept only what is a secret put there by mistake, the same secret
+    /// whatever its name:
+    /// - a token whose prefix is a secret's ([`secret_token`]): never a
+    ///   JWT (`eyJ`) nor a Google browser key (`AIza`), which these names
+    ///   publish by design;
+    /// - a recovery phrase (BIP39);
+    /// - the password of an address's `user:pass@` (and the address whole).
+    fn published(&mut self, value: &str) {
+        let value = unquoted(value.trim());
+        if bip39_phrase(value).is_some() {
+            return self.keep(value, false);
+        }
+        let min = self.min;
+        for piece in std::iter::once(value).chain(value.split_whitespace()) {
+            if address(piece) {
+                if self.password_of(piece) {
+                    self.add(piece, |v| !v.is_empty());
+                }
+            } else {
+                self.add(piece, |v| secret_token(v, min));
+            }
+        }
+    }
 }
+
+/// The prefixes of the names a framework writes into the code it sends to
+/// the browser (D9-1): Next.js, Vite, Create React App, Expo, Nuxt,
+/// SvelteKit and Astro (`PUBLIC_`), Gatsby. A closed list, tested; case
+/// counts, as the frameworks compare it.
+pub(crate) const PUBLISHED_NAME_PREFIXES: &[&str] = &[
+    "NEXT_PUBLIC_",
+    "VITE_",
+    "REACT_APP_",
+    "EXPO_PUBLIC_",
+    "NUXT_PUBLIC_",
+    "PUBLIC_",
+    "GATSBY_",
+];
+
+/// Whether `key` is a name a framework publishes: one of
+/// [`PUBLISHED_NAME_PREFIXES`] followed by at least one character.
+fn published_name(key: &str) -> bool {
+    PUBLISHED_NAME_PREFIXES
+        .iter()
+        .any(|prefix| key.len() > prefix.len() && key.starts_with(prefix))
+}
+
+/// The token prefixes a published name holds by design (D9-1): a JWT (the
+/// Supabase anonymous key is one; a `service_role` key under such a name is
+/// already in the browser's code, so keeping it would protect nothing) and
+/// a Google browser key (`AIza`, Firebase's web key).
+pub(crate) const PUBLISHABLE_TOKEN_PREFIXES: &[&str] = &["eyJ", "AIza"];
 
 /// Percent escapes decoded (`%40` to `@`); the text as written when they do
 /// not decode.
@@ -668,10 +741,11 @@ pub fn sensitive_key(key: &str) -> bool {
     })
 }
 
-/// Default credentials, well known and protecting nothing: never kept,
-/// even under a field named as a secret, compared on the whole value
-/// without case (D7-2). Keeping them would refuse every text that holds
-/// them (`postgres`, `admin`, `changeme`). A closed list, cited whole in
+/// Default or very common passwords, the ones an attacker tries first:
+/// never kept, even under a field named as a secret, compared on the whole
+/// value without case (D7-2). They are not protected because they appear
+/// everywhere: keeping them would refuse every text that holds them
+/// (`postgres`, `admin`, `changeme`) (D9-5). A closed list, cited whole in
 /// the ADR-0126 addendum of 2026-11-12.
 const DEFAULT_CREDENTIALS: &[&str] = &[
     "password",
@@ -747,13 +821,80 @@ fn bip39_phrase(value: &str) -> Option<String> {
     if !matches!(words.len(), 12 | 15 | 18 | 21 | 24) {
         return None;
     }
-    static LIST: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
-        std::sync::OnceLock::new();
-    let list = LIST.get_or_init(|| BIP39_ENGLISH.lines().collect());
+    let list = bip39_list();
     words
         .iter()
         .all(|word| list.contains(word.as_str()))
         .then(|| words.join(" "))
+}
+
+/// The BIP39 English words, as a set.
+fn bip39_list() -> &'static std::collections::HashSet<&'static str> {
+    static LIST: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    LIST.get_or_init(|| BIP39_ENGLISH.lines().collect())
+}
+
+/// The fewest words of a recovery phrase.
+const BIP39_MIN_WORDS: usize = 12;
+
+/// The request's side of [`bip39_phrase`] (D9-4): every run of
+/// [`BIP39_MIN_WORDS`] BIP39 words or more in `text`, written in the
+/// canonical form a phrase is kept in (lower case, single spaces), each run
+/// followed by a NUL. A run is broken by any word not in the list and by
+/// anything but the separators a phrase may be written with (blanks,
+/// numbers, `, . ; : - ) ( /`), as [`bip39_phrase`] reads them; a kept
+/// phrase of 12, 15, 18, 21 or 24 words is then found as a part of a run,
+/// which is every window of those lengths at once. One pass over the text,
+/// no word longer than eight letters looked up (the longest in the list):
+/// the cost is linear, and only consecutive BIP39 words are ever written.
+#[must_use]
+pub(crate) fn bip39_runs(text: &[u8]) -> Vec<u8> {
+    let list = bip39_list();
+    let mut out = Vec::new();
+    let mut run: Vec<&'static str> = Vec::new();
+    let flush = |run: &mut Vec<&'static str>, out: &mut Vec<u8>| {
+        if run.len() >= BIP39_MIN_WORDS {
+            out.extend_from_slice(run.join(" ").as_bytes());
+            out.push(0);
+        }
+        run.clear();
+    };
+    let mut at = 0;
+    while at < text.len() {
+        let byte = text[at];
+        if byte.is_ascii_alphabetic() {
+            let end = text[at..]
+                .iter()
+                .position(|b| !b.is_ascii_alphabetic())
+                .map_or(text.len(), |n| at + n);
+            let word = &text[at..end];
+            let mut lower = [0u8; 8];
+            let found = (word.len() <= lower.len())
+                .then(|| {
+                    for (to, from) in lower.iter_mut().zip(word) {
+                        *to = from.to_ascii_lowercase();
+                    }
+                    std::str::from_utf8(&lower[..word.len()])
+                        .ok()
+                        .and_then(|word| list.get(word).copied())
+                })
+                .flatten();
+            match found {
+                Some(word) => run.push(word),
+                None => flush(&mut run, &mut out),
+            }
+            at = end;
+        } else {
+            if !(byte.is_ascii_whitespace() || byte.is_ascii_digit() || b",.;:-)(/".contains(&byte))
+            {
+                flush(&mut run, &mut out);
+            }
+            at += 1;
+        }
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 /// Shannon's bits per character.
@@ -872,7 +1013,60 @@ fn named_value(value: &str, min: usize) -> bool {
 /// (`Sub Rosa`), a name, a word is never kept here (ADR-0126 addendum of
 /// 2026-11-11, D6-1).
 fn unnamed_value(value: &str, min: usize) -> bool {
-    secret_shaped(value, min)
+    secret_shaped(value, min) && !public_form(value)
+}
+
+/// The public identifiers that have a token's shape, recognized under a
+/// field not named only (D9-2, ADR-0126 addendum of 2026-11-12, pass 10):
+/// a closed list of exact forms, anchored at both ends, tested:
+/// - an EVM address: `0x` and exactly 40 hex (a private key has 64: it
+///   stays kept);
+/// - an image digest: `sha256:` and 64 lower case hex, after an image's
+///   name and `@` or alone;
+/// - an IPFS CID: `Qm` and 44 base58 (v0), or `bafy` and 55 base32 in lower
+///   case (v1, the 59 characters of a SHA-256 CID);
+/// - a Firebase app identifier: `1:<digits>:(web|ios|android):<hex>`.
+///
+/// A bare 40 hex (a commit, and the old GitHub tokens) and a UUID (a
+/// Heroku API key is one) are not here: they stay kept.
+fn public_form(value: &str) -> bool {
+    let hex =
+        |text: &str, len: usize| text.len() == len && text.chars().all(|c| c.is_ascii_hexdigit());
+    let lower_hex =
+        |text: &str, len: usize| hex(text, len) && !text.chars().any(|c| c.is_ascii_uppercase());
+    let evm = value.strip_prefix("0x").is_some_and(|rest| hex(rest, 40));
+    let digest = {
+        let (image, digest) = value.rsplit_once('@').unwrap_or(("", value));
+        let image_ok = image
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._/:-".contains(c));
+        image_ok
+            && digest
+                .strip_prefix("sha256:")
+                .is_some_and(|rest| lower_hex(rest, 64))
+    };
+    let cid_v0 = value.strip_prefix("Qm").is_some_and(|rest| {
+        rest.len() == 44
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() && !"0OIl".contains(c))
+    });
+    let cid_v1 = value.strip_prefix("bafy").is_some_and(|rest| {
+        rest.len() == 55
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))
+    });
+    let firebase = {
+        let parts: Vec<&str> = value.split(':').collect();
+        matches!(parts.as_slice(), ["1", number, platform, id]
+            if !number.is_empty()
+                && number.chars().all(|c| c.is_ascii_digit())
+                && matches!(*platform, "web" | "ios" | "android")
+                && !id.is_empty()
+                && lower_hex(id, id.len()))
+    };
+    evm || digest || cid_v0 || cid_v1 || firebase
 }
 
 /// The shape of a secret under a field not named (D8-1, ADR-0126 addendum
@@ -990,13 +1184,28 @@ pub(crate) const TOKEN_PREFIXES: &[&str] = &[
 /// Whether `value` starts with a known token's prefix followed by at least
 /// `min` characters of a token (letters, digits, `_ - . / + =`).
 fn known_token(value: &str, min: usize) -> bool {
-    TOKEN_PREFIXES.iter().any(|prefix| {
-        value.strip_prefix(prefix).is_some_and(|rest| {
-            rest.chars().count() >= min
-                && rest
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_-./+=".contains(c))
-        })
+    TOKEN_PREFIXES
+        .iter()
+        .any(|prefix| token_after(value, prefix, min))
+}
+
+/// [`known_token`], a publishable prefix left out
+/// ([`PUBLISHABLE_TOKEN_PREFIXES`]): a secret's token (D9-1).
+fn secret_token(value: &str, min: usize) -> bool {
+    TOKEN_PREFIXES
+        .iter()
+        .filter(|prefix| !PUBLISHABLE_TOKEN_PREFIXES.contains(prefix))
+        .any(|prefix| token_after(value, prefix, min))
+}
+
+/// Whether `value` is `prefix` followed by at least `min` characters of a
+/// token (letters, digits, `_ - . / + =`).
+fn token_after(value: &str, prefix: &str, min: usize) -> bool {
+    value.strip_prefix(prefix).is_some_and(|rest| {
+        rest.chars().count() >= min
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-./+=".contains(c))
     })
 }
 

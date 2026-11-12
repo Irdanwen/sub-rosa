@@ -908,3 +908,332 @@ fn public_settings_are_not_kept_in_git_or_outside() {
         );
     }
 }
+
+/// The ninth audit's proxy cases (`essais9/audit9_tests.rs`,
+/// `audit9_body_fields`): searched where the model reads, left out only as
+/// a scalar routing field at the root.
+#[test]
+fn the_ninth_audits_body_fields() {
+    let (_held, _marks) = held();
+    let served = tempfile::tempdir().unwrap();
+    let value = format!("sk_live_{}", uuid::Uuid::new_v4().simple());
+    remember(
+        &served.path().canonicalize().unwrap().join(".env"),
+        &format!("STRIPE_KEY={value}\n"),
+    );
+    let v = value.as_str();
+    let msg = serde_json::json!([{ "role": "user", "content": "hi" }]);
+    for (label, body, found) in [
+        (
+            "in a message",
+            serde_json::json!({"model":"m","messages":[{"role":"user","content":v}]}),
+            true,
+        ),
+        (
+            "root user",
+            serde_json::json!({"model":"m","user":v,"messages":msg}),
+            false,
+        ),
+        (
+            "root provider",
+            serde_json::json!({"model":"m","provider":v,"messages":msg}),
+            false,
+        ),
+        (
+            "root model",
+            serde_json::json!({"model":v,"messages":msg}),
+            false,
+        ),
+        (
+            "model as object",
+            serde_json::json!({"model":{"id":v},"messages":msg}),
+            true,
+        ),
+        (
+            "tool_choice as string",
+            serde_json::json!({"model":"m","tool_choice":v,"messages":msg}),
+            false,
+        ),
+        (
+            "tool_choice as object",
+            serde_json::json!({"model":"m","tool_choice":{"type":"function","function":{"name":v}},"messages":msg}),
+            true,
+        ),
+        (
+            "stop as string",
+            serde_json::json!({"model":"m","stop":v,"messages":msg}),
+            true,
+        ),
+        (
+            "stop as list",
+            serde_json::json!({"model":"m","stop":[v],"messages":msg}),
+            true,
+        ),
+        (
+            "metadata",
+            serde_json::json!({"model":"m","metadata":{"note":v},"messages":msg}),
+            true,
+        ),
+        (
+            "tool name",
+            serde_json::json!({"model":"m","tools":[{"type":"function","function":{"name":v,"parameters":{}}}],"messages":msg}),
+            true,
+        ),
+        (
+            "tool description",
+            serde_json::json!({"model":"m","tools":[{"type":"function","function":{"name":"x","description":v}}],"messages":msg}),
+            true,
+        ),
+        (
+            "json schema",
+            serde_json::json!({"model":"m","response_format":{"type":"json_schema","json_schema":{"name":"s","schema":{"description":v}}},"messages":msg}),
+            true,
+        ),
+        (
+            "extra_body",
+            serde_json::json!({"model":"m","extra_body":{"x":v},"messages":msg}),
+            true,
+        ),
+        (
+            "a field's name",
+            serde_json::json!({"model":"m",v:1,"messages":msg}),
+            true,
+        ),
+        (
+            "user in a message",
+            serde_json::json!({"model":"m","messages":[{"role":"user","content":"hi","user":v}]}),
+            true,
+        ),
+        (
+            "root seed",
+            serde_json::json!({"model":"m","seed":v,"messages":msg}),
+            false,
+        ),
+        (
+            "root reasoning_effort",
+            serde_json::json!({"model":"m","reasoning_effort":v,"messages":msg}),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            carried_in(&serde_json::to_vec(&body).unwrap()),
+            Ok(found),
+            "{label}"
+        );
+    }
+}
+
+/// D9-4 (the ninth audit's `audit9_bip39`): a phrase served one way is
+/// refused however a request writes it again (spaces, commas, numbered,
+/// line breaks, capitals); half of it is not, by construction (twelve
+/// unknown words of twenty-four still leave 132 bits).
+#[test]
+fn a_recovery_phrase_is_found_however_the_request_writes_it() {
+    let words: Vec<&str> = "abandon ability able about above absent absorb abstract absurd abuse access accident acid acoustic acquire across act action actor actress actual adapt add addict"
+        .split(' ')
+        .collect();
+    let numbered = |separator: &str| {
+        words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| format!("{}. {w}", i + 1))
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    for served in [words.join(" "), words.join(", "), numbered("\n")] {
+        let (_held, _marks) = held();
+        let folder = tempfile::tempdir().unwrap();
+        remember(
+            &folder.path().canonicalize().unwrap().join(".env"),
+            &format!("MNEMONIC=\"{served}\"\n"),
+        );
+        for (label, echo, found) in [
+            ("spaces", words.join(" "), true),
+            ("upper case", words.join(" ").to_uppercase(), true),
+            ("line breaks", words.join("\n"), true),
+            ("commas", words.join(", "), true),
+            ("commas, no blank", words.join(","), true),
+            ("numbered", numbered(" "), true),
+            ("numbered, one a line", numbered("\n"), true),
+            (
+                "within a sentence",
+                format!("Here: {}. Keep it.", words.join(", ")),
+                true,
+            ),
+            ("first 12 of 24", words[..12].join(" "), false),
+            ("last 12 of 24", words[12..].join(" "), false),
+        ] {
+            assert_eq!(
+                carried_in(&body(&echo)),
+                Ok(found),
+                "served {served:?}, echoed with {label}"
+            );
+        }
+    }
+}
+
+/// D9-4, the cost: the time the canonical view of BIP39 runs adds to a
+/// request of 1 MiB, of ordinary text and, the worst case, of BIP39 words
+/// only (every word a lookup, every run written).
+#[test]
+fn the_cost_of_the_bip39_view_is_measured() {
+    let (_held, _marks) = held();
+    remember(
+        Path::new(".env"),
+        &format!(
+            "MNEMONIC=\"{}\"\nAPI_KEY=sk_live_{}\n",
+            "abandon ability able about above absent absorb abstract absurd abuse access accident",
+            uuid::Uuid::new_v4().simple()
+        ),
+    );
+    let ordinary = "The person asked for a refactor of the parser; the agent read the module, \
+        wrote the tests, and ran them twice before the change was kept. ";
+    let words = "zoo wrong vote toward title term swap sun sort skill ship scout ";
+    for (label, unit) in [("ordinary text", ordinary), ("BIP39 words only", words)] {
+        let text = unit.repeat(1024 * 1024 / unit.len() + 1);
+        let started = std::time::Instant::now();
+        let runs = super::super::secret_formats::bip39_runs(text.as_bytes());
+        let view = started.elapsed();
+        let body = serde_json::to_vec(&serde_json::json!({
+            "model": "m",
+            "messages": [{ "role": "user", "content": text }],
+        }))
+        .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(carried_in(&body), Ok(false), "{label}");
+        let whole = started.elapsed();
+        eprintln!(
+            "bip39 view, {label}: {} KiB request, {} KiB of runs; the view {view:?}, the whole search {whole:?}",
+            body.len() / 1024,
+            runs.len() / 1024
+        );
+        assert!(
+            whole < std::time::Duration::from_millis(2500),
+            "{label}: {whole:?}"
+        );
+    }
+}
+
+/// The tracked files of a repository (`git ls-files`, read only), its
+/// secret files left out, each read whole up to 1 MiB when it is text.
+#[cfg(unix)]
+fn tracked_files(root: &Path) -> Vec<(String, String)> {
+    let listed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    listed
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| {
+            let relative = String::from_utf8(name.to_vec()).ok()?;
+            if super::super::secret_names::is_secret_path(Path::new(&relative)) {
+                return None;
+            }
+            let path = root.join(&relative);
+            if std::fs::metadata(&path).ok()?.len() > 1024 * 1024 {
+                return None;
+            }
+            Some((relative, std::fs::read_to_string(&path).ok()?))
+        })
+        .collect()
+}
+
+/// The EVM addresses (`0x` and 40 hex, whole) of a text.
+#[cfg(unix)]
+fn evm_addresses(text: &str) -> std::collections::HashSet<String> {
+    let bytes = text.as_bytes();
+    let mut out = std::collections::HashSet::new();
+    let mut at = 0;
+    while let Some(found) = text[at..].find("0x") {
+        let start = at + found;
+        let end = start + 42;
+        let before = start
+            .checked_sub(1)
+            .is_some_and(|b| bytes[b].is_ascii_alphanumeric());
+        if end <= bytes.len()
+            && !before
+            && bytes[start + 2..end].iter().all(u8::is_ascii_hexdigit)
+            && bytes.get(end).is_none_or(|b| !b.is_ascii_alphanumeric())
+        {
+            out.insert(text[start..end].to_string());
+        }
+        at = start + 2;
+    }
+    out
+}
+
+/// D9-2, measured on a real repository (`SUBROSA_COST_ROOT`, read only:
+/// its tracked files and its `.env.example` files): a `.env` holding its
+/// five most cited EVM addresses under neutral names, and the lines of its
+/// `.env.example` files, served OUTSIDE it (an empty folder, so "already
+/// readable" leaves nothing out); its tracked files sent as requests are
+/// refused under one in a hundred (the ninth audit: 6.4 %), a secret made
+/// now always.
+#[test]
+#[cfg(unix)]
+#[ignore = "reads the tracked files of a repository on this disk"]
+fn public_identifiers_served_outside_their_repository_cost_under_one_percent() {
+    let Some(root) = std::env::var_os("SUBROSA_COST_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root).canonicalize().unwrap();
+    let files = tracked_files(&root);
+    let mut cited: HashMap<String, usize> = HashMap::new();
+    for (_, text) in &files {
+        for address in evm_addresses(text) {
+            *cited.entry(address).or_default() += 1;
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = cited.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let top: Vec<(String, usize)> = ranked.into_iter().take(5).collect();
+    let with_any = files
+        .iter()
+        .filter(|(_, text)| top.iter().any(|(a, _)| text.contains(a.as_str())))
+        .count();
+    let mut env = String::new();
+    for (at, (address, _)) in top.iter().enumerate() {
+        env.push_str(&format!("CONTRACT_{at}={address}\n"));
+    }
+    let examples: Vec<&(String, String)> = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".env.example"))
+        .collect();
+    for (_, text) in &examples {
+        env.push_str(text);
+        env.push('\n');
+    }
+    let secret = format!("cdm_{}", uuid::Uuid::new_v4().simple());
+    env.push_str(&format!("API_KEY={secret}\n"));
+    let (_held, _marks) = held();
+    let outside = tempfile::tempdir().unwrap();
+    remember(&outside.path().canonicalize().unwrap().join(".env"), &env);
+    let refused: Vec<&String> = files
+        .iter()
+        .filter(|(_, text)| carried_in(&request(text)) != Ok(false))
+        .map(|(name, _)| name)
+        .collect();
+    eprintln!(
+        "{}: {} tracked files read; the five most cited EVM addresses {:?} are in {with_any} ({:.2} %); {} .env.example files served with them outside the repository; {} of {} files refused ({:.2} %): {:?}",
+        root.display(),
+        files.len(),
+        top.iter().map(|(a, n)| format!("{}…{} in {n}", &a[..6], &a[38..])).collect::<Vec<_>>(),
+        100.0 * with_any as f64 / files.len().max(1) as f64,
+        examples.len(),
+        refused.len(),
+        files.len(),
+        100.0 * refused.len() as f64 / files.len().max(1) as f64,
+        refused.iter().take(20).collect::<Vec<_>>()
+    );
+    assert!(
+        refused.len() * 100 < files.len(),
+        "{} refused",
+        refused.len()
+    );
+    assert_eq!(carried_in(&request(&secret)), Ok(true), "the secret");
+}
