@@ -930,7 +930,9 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
     );
     // On the runtime's own PATH (the terminal's bash, then the shims), a
     // nested login bash still runs in the folder: a shim never takes the
-    // terminal's bash for the real one.
+    // terminal's bash for the real one. The outer shell is not a login one:
+    // a login one's `path_helper` (macOS's `/etc/zprofile`) puts the
+    // system's folders first and would hide the difference.
     let runtime_path = format!(
         "{}:{}:/usr/bin:/bin",
         super::runtime::terminal_dir(&hermes_home).display(),
@@ -938,7 +940,7 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
     );
     let (_, out) = run_bounded_on(
         &shims.join("zsh"),
-        &["-lic", &format!("set +m; bash -lc {}", shell_quote(print))],
+        &["-c", &format!("bash -lc {}", shell_quote(print))],
         &home,
         &folder,
         &runtime_path,

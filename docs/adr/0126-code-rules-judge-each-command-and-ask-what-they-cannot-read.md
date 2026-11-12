@@ -2169,5 +2169,19 @@ server already running, a Terminal window) reads it there; the rules ask
 for the commands that reach them. `dash`, `ksh`, `mksh` and `yash` start
 only without their start-up files.
 
-**Mutations.** On the final head, in a copy, each run bounded in time
-(`_pilot/trust/mutations10.log`): see the lot's report.
+**Mutations.** On the head (`8b2fbfbfe`), in a copy, each run bounded in
+time (`_pilot/trust/mutations10.log`): the 55 mutants of the previous
+passes whose guard or test this pass touched (the guard, the shims, the
+plugin's files, every sieve and end-to-end one) and 12 new ones (the
+profile read in the folder by a shim or by the terminal's `bash`, the
+runtime's `PATH` without them, the guard not coming back, a shim taking the
+terminal's `bash` for the real one, the terminal's `bash` missing). 64 of
+67 proven at the first run. Two, as in the previous pass, are end-to-end
+runs that cannot tell the mutant apart, shown so in the log: the real
+runtime asks for the nested shells itself, and a zsh hook left in place
+fails on the read-only `PATH` (both guards are proven by their unit and
+sieve mutants). One was a hole in the test: it ran the outer shim as a
+login zsh, whose `path_helper` put the system's folders first and hid a
+shim that took the terminal's `bash` for the real one; the test runs it
+without `-l` now, and the mutant fails it. The other 86 mutants guard code
+and tests this pass did not touch: the previous campaign holds for them.
