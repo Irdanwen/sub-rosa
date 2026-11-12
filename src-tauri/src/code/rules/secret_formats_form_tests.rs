@@ -923,9 +923,9 @@ fn the_eleventh_audits_cases() {
     .contains(&"correct-horse-battery-staple".to_string()));
 }
 
-/// D11-1: the invariant of monotony as a property moved to
-/// `split_tests::the_invariant_holds_over_every_class_and_format` at the
-/// thirteenth pass (every class's names, every format, the corpus by id).
+// D11-1: the invariant of monotony as a property moved to
+// `split_tests::the_invariant_holds_over_every_class_and_format` at the
+// thirteenth pass (every class's names, every format, the corpus by id).
 
 /// Values for the invariant: a small deterministic generator (xorshift),
 /// so a failure names a value that comes back.
