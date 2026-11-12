@@ -1231,17 +1231,18 @@ async fn start_hermes_bridge_inner(
     }
     let port_string = port.to_string();
     let hermes_args = dashboard_args(&port_string);
-
-    let mut cmd = match &sandbox_profile {
-        Some(profile_path) => {
+    let jail_mark = sandboxed.then(jail_reaper::new_mark);
+    let mut cmd = match (&sandbox_profile, &jail_mark) {
+        (Some(profile_path), Some(mark)) => {
             let mut cmd = Command::new(SANDBOX_EXEC_PATH);
-            cmd.arg("-f")
+            cmd.args(jail_reaper::run_args(mark))
+                .arg("-f")
                 .arg(profile_path)
                 .arg(&command)
                 .args(hermes_args);
             cmd
         }
-        None => {
+        _ => {
             let mut cmd = Command::new(&command);
             cmd.args(hermes_args);
             cmd
@@ -1279,9 +1280,7 @@ async fn start_hermes_bridge_inner(
     // Its own session, so teardown reaps the whole tree (JUN-338, see
     // `shutdown_hermes_process`) and the jail cannot join the app's group.
     sandbox_profile::own_session(&mut cmd);
-    // Everything a jailed runtime starts carries its mark (D5), inherits no
-    // way to the person's agents and has its own temp folder (M1).
-    let jail_mark = sandboxed.then(jail_reaper::new_mark);
+    // Its mark (D5), its run named in its profile, its own temp folder (M1).
     if let Some(mark) = &jail_mark {
         cmd.env(jail_reaper::JAIL_MARK_ENV, mark);
         sandbox_profile::apply_jail_env(&mut cmd, sandbox_profile::jail_tmp_for_env().as_deref());
@@ -3765,6 +3764,7 @@ pub async fn hermes_mcp_oauth_login(
     // Run the short-lived CLI off the async runtime with a bounded wait. We read
     // its piped output to find the authorization URL; we never persist it.
     let join = tauri::async_runtime::spawn_blocking(move || {
+        let _live = mark.as_deref().map(jail_reaper::live_run);
         let child = cmd.spawn().map_err(|error| {
             AppError::new(
                 "hermes_mcp_oauth_login_failed",

@@ -77,8 +77,9 @@ fn jail_like() -> String {
 /// process of another lot's tests never answers as this one's jail.
 fn jail_like_of(marker: &str) -> String {
     format!(
-        "(version 1)\n(allow default)\n(deny mach-lookup (global-name \"{}\"))\n(deny mach-lookup (global-name-prefix \"xyz.carpediem.subrosa.jail.\"))\n(allow mach-lookup (global-name \"{marker}\"))\n",
-        super::super::sandbox_profile::JAIL_CANARY_SERVICE
+        "(version 1)\n(allow default)\n(deny mach-lookup (global-name \"{}\"))\n(deny mach-lookup (global-name-prefix \"xyz.carpediem.subrosa.jail.\"))\n(allow mach-lookup (global-name \"{marker}\"))\n(if (param \"{param}\") (allow mach-lookup (global-name (param \"{param}\"))))\n",
+        super::super::sandbox_profile::JAIL_CANARY_SERVICE,
+        param = JAIL_RUN_PARAM
     )
 }
 

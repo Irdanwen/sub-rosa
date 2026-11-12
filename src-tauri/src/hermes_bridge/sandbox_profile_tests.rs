@@ -1548,3 +1548,67 @@ fn the_jail_neither_reads_nor_locks_the_kept_marks() {
     );
     assert_eq!(said.matches("refused").count(), 3, "{said}");
 }
+
+/// ADR-0140 (eleventh pass): the jail's profile names the run it was
+/// launched for, and only that one, for a detached `/bin/sleep` (an Apple
+/// program, a double fork away, in a session of its own) as for the shell
+/// that started it; a launch that names no run has none. The kernel's
+/// answer, which the process cannot change.
+#[test]
+fn the_jails_profile_names_the_run_it_was_launched_for() {
+    use crate::hermes_bridge::jail_reaper::{may_look_up, run_args, run_marker};
+    let Some(jail) = KernelJail::new(false, None) else {
+        return;
+    };
+    let script = "import os,sys\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        print(os.getpid(), flush=True)\n        os.execve('/bin/sleep', ['/bin/sleep', '30'], {})\n    os._exit(0)\nimport time\ntime.sleep(30)\n";
+    let launch = |named: bool| {
+        let mut command = Command::new(SANDBOX_EXEC_PATH);
+        if named {
+            command.args(run_args("jail-1-000001-ours"));
+        }
+        let mut child = command
+            .arg("-f")
+            .arg(&jail.profile_path)
+            .args(["/usr/bin/python3", "-I", "-c", script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut line,
+        );
+        (child, line.trim().parse::<u32>().unwrap_or(0))
+    };
+    let ours = run_marker("jail-1-000001-ours");
+    let theirs = run_marker("jail-1-000002-theirs");
+    let mut answers = Vec::new();
+    for named in [true, false] {
+        let (mut parent, orphan) = launch(named);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        answers.push((
+            named,
+            orphan > 0,
+            may_look_up(parent.id(), &ours),
+            may_look_up(orphan, &ours),
+            may_look_up(orphan, &theirs),
+        ));
+        if orphan > 0 {
+            // SAFETY: kill(2) on the orphan this test started, by the pid it
+            // printed.
+            unsafe { libc::kill(orphan as libc::pid_t, libc::SIGKILL) };
+        }
+        let _ = parent.kill();
+        let _ = parent.wait();
+    }
+    assert_eq!(
+        answers,
+        vec![
+            (true, true, true, true, false),
+            (false, true, false, false, false)
+        ],
+        "(named, started, launch ours, orphan ours, orphan theirs)"
+    );
+}

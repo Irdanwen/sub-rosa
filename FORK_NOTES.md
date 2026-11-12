@@ -5007,6 +5007,13 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   prison n'autorise que le marqueur du binaire, propre au processus, et
   chaque prise est notée avec sa raison (`taken`, `SUBROSA_REAPER_WHY`) ;
   tests `tests::runs` ;
+- passe 11 : fabriquer une marque n'inscrit plus de run ; un run n'est
+  inscrit que là où sa fin est sûre (runtime et runtime de la CLI :
+  `remember`, vivant tant que son meneur l'est ; lecteur ponctuel et
+  connexion : garde `live_run`) ; la session de terminal (B2) n'est pas
+  un run ; l'identité d'un processus est le nom de service que son profil
+  autorise (`sandbox-exec -D SUBROSA_JAIL_RUN=…`, `may_look_up`), jamais
+  son environnement ; `process-info*` mesuré et refusé (ps, top cassent) ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

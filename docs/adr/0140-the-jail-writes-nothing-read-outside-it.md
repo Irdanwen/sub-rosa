@@ -1491,3 +1491,74 @@ another run's stop; the stopped run's own orphan dies while another run
 lives; an orphan without a mark is killed; one carrying a dead run's mark,
 or a made-up one, is killed; one forging a live run's mark is spared, then
 dies with that run's stop; another lot's test jail is not this binary's.
+
+## Addendum 2026-11-12: a run is what its profile names (eleventh pass)
+
+A security review of the tenth pass found two defects; both were checked
+in the code.
+
+**D11-1, a run with no end.** `new_mark` both made a mark and entered a
+live run. The developer's terminal session (B2, `jail_env_shell`) made one
+that nothing ever ended: its orphans would have been spared by every stop
+until the app quit. Making a mark now enters nothing. A run is entered only
+where its end is certain:
+
+| Where | Entered by | Ended by |
+|---|---|---|
+| a runtime's spawn (`hermes_bridge`) | `remember`, after the spawn | its stop (`doomed_with`, `run_ended`), or its leader's end (pid and start time) |
+| a one-off reader (`admin_once`) | `live_run`, a guard for the call | the guard's drop, whatever path leaves the call; its sweeps too |
+| the code CLI's runtime (`headless`) | `remember`, after the spawn | its shutdown (`kill_process_group`), or its leader's end |
+| a sandboxed sign-in | `live_run` in its blocking closure | the guard's drop |
+| the terminal session (B2) | nothing | (no run) |
+
+Nobody can end B2's run: the terminal is the person's, and the app does
+not see it close. So it is not a run: it is launched naming none, and its
+orphans are the stop's that finds them, as a dead run's. What it costs the
+developer: a process left in the background from that terminal (a server
+started with `&`, then detached) dies at the next stop of any jailed run
+(a runtime's stop, the end of a one-off reader). A test compares every
+place that enters a run with this table (`every_entered_run_has_an_end`).
+
+**D11-2, an identity the process wrote.** The tenth pass read a process's
+run in its environment, which the process controls: an orphan could copy a
+live neighbour's mark and outlive its own run's stop. The run is now in the
+profile. Each jailed launch passes `sandbox-exec -D
+SUBROSA_JAIL_RUN=<installation marker>.run.<mark>`, and the profile allows
+the look-up of that one service name, which nothing holds
+(`(if (param "SUBROSA_JAIL_RUN") (allow mach-lookup (global-name (param
+"SUBROSA_JAIL_RUN"))))`). A process's run is the kernel's answer for each
+live run's name (`may_look_up`, the question `runs_under_the_jail` already
+asks). A stop takes an orphan when its profile names the stopped run;
+spares it when it names another live run; takes it otherwise. The variable
+stays as a hint in the log and decides nothing.
+
+Measured on macOS 26, with real profiles:
+1. The answer is right for the run's name on `/bin/sleep`, `sh`, `python`,
+   and a `/bin/sleep` two forks away in a session of its own; and with the
+   jail's own profile (`the_jails_profile_names_the_run_it_was_launched_for`).
+2. A process of one run is refused another run's name.
+3. An unsandboxed process, and a profile that allows everything, answer
+   yes to any name, the canary included: `runs_under_the_jail` already sets
+   both apart (the sandbox check, the canary), so neither is ever an
+   orphan of the jail.
+4. Cost: 1.2 to 1.6 microseconds a call; one call per orphan for the
+   stopped run, then one per other live run.
+5. The profile is not built per launch (the runtime's at each runtime
+   start, the reader's shared by every one-off), and need not be: the run
+   is a parameter of the launch, so nothing is built or written per run.
+   A profile without the parameter (the terminal session) names no run;
+   one that requires it would refuse to start ("invalid data type of
+   global-name filter"), measured.
+6. A jailed process cannot take another profile: `sandbox-exec` from
+   inside a sandbox fails (`sandbox_apply: Operation not permitted`).
+
+**The forgery limit is gone.** A process can neither add nor remove a rule
+of its profile, so it cannot pass for another run. What remains: a run's
+own processes are spared by other stops while it lives, and its leader's
+end or its stop ends that.
+
+**Refused as defence in depth: denying `process-info*` on other
+processes.** Measured with `(deny process-info* (target others))`: `ps`
+and `top` cannot even start ("Operation not permitted"), `pgrep` and
+`lsof` find nothing. The agent's ordinary tools would break; the profile
+does not take it.

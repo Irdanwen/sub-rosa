@@ -367,13 +367,19 @@ pub(crate) async fn start_runtime(
     let token = super::random_token();
     let port_string = port.to_string();
     let hermes_args = super::dashboard_args(&port_string);
-    let mut cmd = match &sandbox_profile {
-        Some(profile) => {
+    // Its profile names its run (ADR-0140, eleventh pass).
+    let jail_mark = sandboxed.then(super::jail_reaper::new_mark);
+    let mut cmd = match (&sandbox_profile, &jail_mark) {
+        (Some(profile), Some(mark)) => {
             let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
-            cmd.arg("-f").arg(profile).arg(&command).args(hermes_args);
+            cmd.args(super::jail_reaper::run_args(mark))
+                .arg("-f")
+                .arg(profile)
+                .arg(&command)
+                .args(hermes_args);
             cmd
         }
-        None => {
+        _ => {
             let mut cmd = Command::new(&command);
             cmd.args(hermes_args);
             cmd
@@ -404,7 +410,6 @@ pub(crate) async fn start_runtime(
     super::sandbox_profile::own_session(&mut cmd);
     // What the jail starts carries its mark, inherits no way to the
     // person's agents and has its own temp folder (ADR-0140, D5 and M1).
-    let jail_mark = sandboxed.then(super::jail_reaper::new_mark);
     if let Some(mark) = &jail_mark {
         cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
         super::sandbox_profile::apply_jail_env(

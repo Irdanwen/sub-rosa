@@ -364,6 +364,13 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
         sbpl_quote(&jail_marker_service())
     ));
     out.push_str(")\n");
+    // ADR-0140 (eleventh pass): the run's own marker, named at the launch
+    // (`sandbox-exec -D`); no service holds it. A launch without one has
+    // no run.
+    out.push_str(&format!(
+        "(if (param \"{param}\") (allow mach-lookup (global-name (param \"{param}\"))))\n",
+        param = super::jail_reaper::JAIL_RUN_PARAM
+    ));
     push_unix_socket_rules(&mut out, grants);
     // ADR-0140 (M2): launchd answers `kickstart`, `kill`, `bootout` and
     // `disable` from a sandboxed process (they go over the bootstrap port,

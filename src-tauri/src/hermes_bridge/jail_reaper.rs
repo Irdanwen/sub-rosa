@@ -58,23 +58,86 @@ pub(super) const JAIL_MARK_ENV: &str = "SUBROSA_JAIL_MARK";
 /// The mark of each live jailed runtime, by its leader's pid.
 static MARKS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
 
-/// The live runs of this app (ADR-0140, tenth pass), by their marks: a
-/// jailed runtime or a one-off reader from its mark's making (`new_mark`)
-/// until its end (`run_ended`: the runtime's stop, the reader's sweeps).
-/// What a run is alive is read here only, in the app's own state, never
-/// in what a jailed process carries. Past `RUNS_KEPT` the oldest go (a run
-/// forgotten is a dead one: its orphans may be taken).
-static RUNS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The live runs of this app (ADR-0140, tenth and eleventh passes), read
+/// in the app's own state only, never in what a jailed process carries.
+/// A run is entered only where its end is certain: a runtime from its
+/// spawn (`remember`) while its leader still runs, until its stop; a
+/// one-off launch while the guard its caller holds lives (`live_run`).
+/// Making a mark enters nothing (`new_mark`). Past `RUNS_KEPT` the oldest
+/// go (a run forgotten is a dead one: its orphans may be taken).
+static RUNS: Mutex<Vec<LiveEntry>> = Mutex::new(Vec::new());
+
+/// One live run: its mark, and the leader whose life bounds it (a
+/// runtime's, by pid and start time), or none for a guarded launch.
+struct LiveEntry {
+    mark: String,
+    leader: Option<(u32, (u64, u64))>,
+}
 
 /// The most runs `RUNS` keeps.
 const RUNS_KEPT: usize = 1024;
 
-/// The run `mark` has ended: whatever carries its mark from now on is any
-/// stop's to take.
+/// Enters the run `mark` in `RUNS`.
+fn run_started(mark: &str, leader: Option<(u32, (u64, u64))>) {
+    let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    runs.retain(|run| run.mark != mark);
+    if runs.len() >= RUNS_KEPT {
+        runs.remove(0);
+    }
+    runs.push(LiveEntry {
+        mark: mark.to_string(),
+        leader,
+    });
+}
+
+/// The run `mark` has ended: whatever is of it from now on is any stop's
+/// to take.
 fn run_ended(mark: &str) {
     RUNS.lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|run| run != mark);
+        .retain(|run| run.mark != mark);
+}
+
+/// A one-off jailed launch (a reader of the sandboxed home, a sign-in),
+/// alive while this guard lives: its end is the guard's drop, whatever
+/// path the caller leaves by.
+pub(super) struct LiveRun(String);
+
+/// Enters the one-off run `mark` until the returned guard drops.
+pub(super) fn live_run(mark: &str) -> LiveRun {
+    run_started(mark, None);
+    LiveRun(mark.to_string())
+}
+
+impl Drop for LiveRun {
+    fn drop(&mut self) {
+        run_ended(&self.0);
+    }
+}
+
+/// The parameter of the jail's profile that names the run (ADR-0140,
+/// eleventh pass): `sandbox-exec -D` sets it at the launch, and the
+/// profile allows the lookup of that one service name. A process cannot
+/// change its profile, so the kernel's answer for that name is the run a
+/// process belongs to, whatever it does to its environment.
+pub(super) const JAIL_RUN_PARAM: &str = "SUBROSA_JAIL_RUN";
+
+/// The service name a run's processes alone may look up: this
+/// installation's marker, then the run's mark.
+pub(super) fn run_marker(mark: &str) -> String {
+    format!(
+        "{}.run.{mark}",
+        super::sandbox_profile::jail_marker_service()
+    )
+}
+
+/// The arguments that give a `sandbox-exec` launch the run `mark`, before
+/// its `-f`.
+pub(super) fn run_args(mark: &str) -> [String; 2] {
+    [
+        "-D".to_string(),
+        format!("{JAIL_RUN_PARAM}={}", run_marker(mark)),
+    ]
 }
 
 /// A new mark for one jailed spawn. It carries its birth (seconds and
@@ -90,18 +153,12 @@ pub(super) fn new_mark() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let mark = format!(
+    format!(
         "jail-{}-{:06}-{}",
         now.as_secs(),
         now.subsec_micros(),
         super::random_token()
-    );
-    let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
-    if runs.len() >= RUNS_KEPT {
-        runs.remove(0);
-    }
-    runs.push(mark.clone());
-    mark
+    )
 }
 
 /// The floor of a sweep for `mark`: its birth, less a second for a clock
@@ -115,8 +172,14 @@ fn mark_floor(mark: &str) -> Option<(u64, u64)> {
     (micros < 1_000_000).then_some((seconds.checked_sub(1)?, micros))
 }
 
-/// Remembers the mark of the runtime whose leader is `pid`.
+/// Remembers the mark of the runtime whose leader is `pid`, and enters its
+/// run, alive while that leader runs and until its stop takes the mark
+/// (`doomed_with`).
 pub(super) fn remember(pid: u32, mark: String) {
+    #[cfg(target_os = "macos")]
+    run_started(&mark, seen(pid).map(|found| (pid, found.started)));
+    #[cfg(not(target_os = "macos"))]
+    run_started(&mark, None);
     let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
     marks.get_or_insert_with(HashMap::new).insert(pid, mark);
 }
@@ -771,17 +834,17 @@ fn the_jails(
 }
 
 /// The runs of this installation as one sweep sees them (ADR-0140, tenth
-/// pass): the run it is for, and the other runs the app holds alive
-/// (`RUNS`). It fails closed: an orphan is spared only when it carries the
-/// mark of another live run; one with no mark, an unreadable one (an Apple
-/// program's environment cannot be read), one of no run or of a run that
-/// ended is the stop's that finds it. The identity is the process's own
-/// variable: a forged mark of a live run spares it only until that run, or
-/// the last live one, stops.
+/// and eleventh passes): the run it is for, and the other live runs
+/// (`RUNS`, a runtime's only while its leader still runs). A process's run
+/// is the kernel's answer for each run's marker (`run_marker`), which its
+/// profile allows or not and which it cannot change: never its
+/// environment. It fails closed: an orphan is spared only when its profile
+/// is another live run's; one of no run (launched without one, or not by
+/// this app), or of a run that ended, is the stop's that finds it.
 #[cfg(target_os = "macos")]
 struct Runs {
     run: String,
-    /// The other live runs, by their marks.
+    /// The other live runs' markers.
     others: Vec<String>,
 }
 
@@ -792,22 +855,28 @@ impl Runs {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|other| *other != run)
-            .cloned()
+            .filter(|other| other.mark != run)
+            // A runtime's run lives while its leader does.
+            .filter(|other| {
+                other
+                    .leader
+                    .is_none_or(|(pid, started)| same_process(pid, started))
+            })
+            .map(|other| run_marker(&other.mark))
             .collect();
         Self {
-            run: run.to_string(),
+            run: run_marker(run),
             others,
         }
     }
 
-    /// Whether the orphan `pid` is this stop's to take.
+    /// Whether the orphan `pid` is this stop's to take: one look-up for its
+    /// own run's marker, then one per other live run.
     fn owns(&self, pid: u32) -> bool {
-        match environment_mark(pid) {
-            Some(Some(mark)) if mark == self.run => true,
-            Some(Some(mark)) if self.others.contains(&mark) => false,
-            _ => true,
+        if may_look_up(pid, &self.run) {
+            return true;
         }
+        !self.others.iter().any(|other| may_look_up(pid, other))
     }
 }
 
@@ -1260,28 +1329,33 @@ pub(super) fn runs_under_the_jail(pid: u32) -> bool {
     if FAKE_UNDER.with(|fake| fake.get()) {
         return true;
     }
-    const SANDBOX_FILTER_GLOBAL_NAME: libc::c_int = 2;
-    const SANDBOX_CHECK_NO_REPORT: libc::c_int = 0x4000_0000;
-    let allowed = |name: &str| {
-        let Ok(name) = std::ffi::CString::new(name) else {
-            return false;
-        };
-        // SAFETY: the operation and the name are NUL-terminated and outlive
-        // the call; the check reads the kernel's answer for that process.
-        unsafe {
-            sandbox_check(
-                pid as libc::pid_t,
-                c"mach-lookup".as_ptr(),
-                SANDBOX_FILTER_GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT,
-                name.as_ptr(),
-            ) == 0
-        }
-    };
     // SAFETY: no operation: only whether a profile applies.
     let sandboxed = unsafe { sandbox_check(pid as libc::pid_t, std::ptr::null(), 0) } > 0;
     sandboxed
-        && allowed(&super::sandbox_profile::jail_marker_service())
-        && !allowed(super::sandbox_profile::JAIL_CANARY_SERVICE)
+        && may_look_up(pid, &super::sandbox_profile::jail_marker_service())
+        && !may_look_up(pid, super::sandbox_profile::JAIL_CANARY_SERVICE)
+}
+
+/// The kernel's answer: whether `pid`'s profile lets it look up the
+/// service `name` (about 1.2 to 1.6 microseconds a call, measured). An
+/// unsandboxed process may look up anything.
+#[cfg(target_os = "macos")]
+pub(super) fn may_look_up(pid: u32, name: &str) -> bool {
+    const SANDBOX_FILTER_GLOBAL_NAME: libc::c_int = 2;
+    const SANDBOX_CHECK_NO_REPORT: libc::c_int = 0x4000_0000;
+    let Ok(name) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    // SAFETY: the operation and the name are NUL-terminated and outlive the
+    // call; the check reads the kernel's answer for that process.
+    unsafe {
+        sandbox_check(
+            pid as libc::pid_t,
+            c"mach-lookup".as_ptr(),
+            SANDBOX_FILTER_GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT,
+            name.as_ptr(),
+        ) == 0
+    }
 }
 
 /// Whether `pid` runs under this installation's jail with no live process
@@ -1535,23 +1609,6 @@ fn all_pids() -> Vec<u32> {
 #[cfg(target_os = "macos")]
 fn environment_carries(pid: u32, entry: &[u8]) -> bool {
     with_environment(pid, |area| environment_entries_hold(area, entry)).unwrap_or(false)
-}
-
-/// The run `pid` carries (ADR-0140, tenth pass): `Some(Some(mark))`,
-/// `Some(None)` when it carries none, `None` when its environment cannot be
-/// read (gone, another user's).
-#[cfg(target_os = "macos")]
-fn environment_mark(pid: u32) -> Option<Option<String>> {
-    let prefix = format!("{JAIL_MARK_ENV}=");
-    with_environment(pid, |area| {
-        environment_entries(area).map(|entries| {
-            entries
-                .into_iter()
-                .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
-                .map(|mark| String::from_utf8_lossy(mark).into_owned())
-        })
-    })
-    .flatten()
 }
 
 /// `read` over `pid`'s `KERN_PROCARGS2` area; `None` when it cannot be
