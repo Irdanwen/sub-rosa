@@ -222,12 +222,19 @@ pub fn extract_as(format: Format, text: &str, min: usize) -> Extraction {
 /// short in a credentials store; bounded, the search stays linear.
 const GLUED_SPAN: usize = 256;
 
+/// The most header bytes a record may glue in front of a cell's text
+/// (D11-2): the suffix of a database's token past them is kept too.
+const GLUED_HEADER: usize = 4;
+
 /// The tokens of high entropy of a text (a format not known, a database's
 /// printable strings), each kept as a secret. In a database's strings
-/// (`glued`), a cell's text touches what comes before it in its record (a
-/// type byte, the cell before): a known token found inside a token, in
-/// its first [`GLUED_SPAN`] bytes, is kept from its prefix on too, so an
-/// echo of the token alone is found (D7-5, D10-3).
+/// (`glued`), a cell's text touches what comes before it in its record (its
+/// header's bytes, the cell before, an account's email): within a token's
+/// first [`GLUED_SPAN`] bytes, the token is also kept from a known
+/// prefix, from past each `@` and the domain that follows it, and from
+/// past [`GLUED_HEADER`] bytes, each suffix when it has a secret's shape
+/// on its own (D7-5, D10-3, D11-2). The request matches a part of an echo,
+/// so a suffix of the token is enough to find the token alone.
 fn high_entropy_tokens(text: &str, glued: bool, out: &mut Kept) {
     let separator = |c: char| {
         c.is_whitespace() || c.is_control() || c == '\u{fffd}' || "=:,;\"'()[]{}<>`".contains(c)
@@ -246,8 +253,34 @@ fn high_entropy_tokens(text: &str, glued: bool, out: &mut Kept) {
             {
                 out.secret(&token[at..]);
             }
+            for at in glued_cuts(token) {
+                out.add(&token[at..], |v| unnamed_value(v, min));
+            }
         }
     }
+}
+
+/// Where a database's token may start inside a glued string (D11-2): past
+/// each `@` and the domain that follows it (`me@example.com` then the
+/// token), and past [`GLUED_HEADER`] bytes; within [`GLUED_SPAN`].
+fn glued_cuts(token: &str) -> Vec<usize> {
+    let mut cuts = Vec::new();
+    for (at, _) in token
+        .char_indices()
+        .take_while(|(at, _)| *at < GLUED_SPAN)
+        .filter(|(_, c)| *c == '@')
+    {
+        let domain = token[at + 1..]
+            .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'))
+            .map_or(token.len(), |n| at + 1 + n);
+        if domain < token.len() {
+            cuts.push(domain);
+        }
+    }
+    if let Some((at, _)) = token.char_indices().nth(GLUED_HEADER) {
+        cuts.push(at);
+    }
+    cuts
 }
 
 /// The format a file whose name says none reads as: INI when a line is a
@@ -390,6 +423,9 @@ impl Kept {
                 self.field(key, field);
             }
         }
+        // A `password=` or `pwd=` anywhere is a secret's position, under
+        // any name (D10-1, and the invariant of D11-1).
+        self.password_params(value);
         let min = self.min;
         if named {
             self.add(value, |v| named_value(v, min));
@@ -402,7 +438,8 @@ impl Kept {
                     self.address(piece, named);
                 } else if named {
                     self.add(piece, |v| {
-                        v.chars().count() >= min && !trivial_form(v) && !public_form(v)
+                        unnamed_value(v, min)
+                            || (v.chars().count() >= min && !trivial_form(v) && !public_form(v))
                     });
                 } else {
                     self.add(piece, |v| unnamed_value(v, min));
@@ -411,37 +448,48 @@ impl Kept {
         }
     }
 
-    /// An address, under any name, is never kept whole: only its elements
-    /// that are secrets ([`Kept::address_parts`], D10-4, ADR-0126 addenda
-    /// of 2026-11-12, pass 11). Its scheme, host and port never are, so a
-    /// public address (`NEXTAUTH_URL=http://localhost:3000`, an OAuth
-    /// issuer) is never kept, whatever its name says; `named` sets how its
-    /// other pieces are judged ([`url_piece`]).
+    /// An address, under any name, is never kept whole as written: only
+    /// its elements that are secrets ([`Kept::address_parts`], D10-4,
+    /// D11-1, ADR-0126 addenda of 2026-11-12). Its scheme, host and port
+    /// never are, so a public address (`NEXTAUTH_URL=http://localhost:3000`,
+    /// an OAuth issuer) is never kept under a neutral or locating name;
+    /// `named` sets how its other pieces are judged ([`url_piece`]). When
+    /// its authority cannot be read without doubt ([`authority`]), the
+    /// address whole is kept: the reading fails closed (D11-3).
     fn address(&mut self, value: &str, named: bool) {
-        self.address_parts(value, named);
+        if authority(value).is_some() {
+            self.address_parts(value, named);
+        } else {
+            self.add(value, |v| !v.is_empty());
+            self.password_params(value);
+        }
     }
 
-    /// The elements of an address that are secrets, kept; whether any was.
-    /// The scheme, the host and the port never; the password of
-    /// `user:pass@` from four characters under any name; the value of a
-    /// parameter whose name says a secret ([`secret_param`]) by the rule of
-    /// a named field; every other piece (the user, a segment of the path, a
-    /// parameter's value, the fragment) by [`url_piece`], with the
-    /// sensitivity of the field's name (`named`).
+    /// The elements of an address that are secrets, kept; whether any was:
+    /// - never the scheme, the host nor the port;
+    /// - the password of `user:pass@`, from four characters, under any name
+    ///   ([`Kept::password_of`]);
+    /// - under a name that says a secret (`named`), the path, query and
+    ///   fragment whole, as one value, when they are not empty nor `/`
+    ///   (specific enough to refuse nothing else, and it covers a word that
+    ///   is not kept alone, D11-1);
+    /// - the value of a parameter whose name says a secret
+    ///   ([`secret_param`]) by the rule of a named field;
+    /// - every other piece (the user, a segment of the path, a parameter's
+    ///   value, the fragment) by [`url_piece`], with the sensitivity of the
+    ///   field's name.
     fn address_parts(&mut self, value: &str, named: bool) -> bool {
         let mut secret = false;
-        let Some((_, rest)) = value.split_once("://") else {
+        let Some((user, tail)) = authority(value) else {
             return false;
         };
-        // The authority ends at the path, the query, the fragment, or the
-        // `;` parameters of a JDBC address (`db:1433;password=...`).
-        let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
-        let (authority, tail) = rest.split_at(end);
         secret |= self.password_of(value);
         let min = self.min;
-        if let Some((userinfo, _)) = authority.rsplit_once('@') {
-            let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
+        if let Some(user) = user {
             secret |= self.add(user, |v| url_piece(v, named, min));
+        }
+        if named && !tail.is_empty() && tail != "/" {
+            secret |= self.add(tail, |v| !v.is_empty());
         }
         // The path (segments, and their `;` parameters), the query and the
         // fragment (`&` and `;` pairs), cut apart first so that a `k=v`
@@ -450,14 +498,34 @@ impl Kept {
         let (path, query) = before_fragment
             .split_once('?')
             .unwrap_or((before_fragment, ""));
-        let pieces = path
-            .split(['/', ';'])
+        // A segment of the path is never cut as a `k=v` (a base64 with its
+        // `=` stays whole, D11-3); its `;` parameters, the query and the
+        // fragment are.
+        let mut segments = Vec::new();
+        let mut parameters = Vec::new();
+        for segment in path.split('/') {
+            let mut parts = segment.split(';');
+            segments.extend(parts.next());
+            parameters.extend(parts);
+        }
+        for segment in segments {
+            secret |= self.add(segment, |v| url_piece(v, named, min));
+        }
+        let pieces = parameters
+            .into_iter()
             .chain(query.split(['&', ';']))
             .chain(fragment.split(['&', ';']));
         for piece in pieces {
             secret |= match piece.split_once('=') {
                 Some((key, field)) => {
                     let key = percent_decoded(key);
+                    // An address in a parameter (`?next=https%3A...`): its
+                    // own elements too, with the same sensitivity (it is a
+                    // strict part, so this ends).
+                    let inner = percent_decoded(field);
+                    if address(&inner) {
+                        secret |= self.address_parts(&inner, named);
+                    }
                     if secret_param(&key) {
                         self.under(true, Some(&key), |out| {
                             out.add(field, |v| named_value(v, min))
@@ -518,13 +586,9 @@ impl Kept {
     /// The password of an address's `user:pass@`, kept from four
     /// characters as a secret's position; whether it was.
     fn password_of(&mut self, address: &str) -> bool {
-        let Some((_, rest)) = address.split_once("://") else {
-            return false;
-        };
-        let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
-        let Some((_, password)) = rest[..end]
-            .rsplit_once('@')
-            .and_then(|(userinfo, _)| userinfo.split_once(':'))
+        let Some((_, password)) = split_address(address)
+            .and_then(|(info, _)| info)
+            .and_then(|info| info.split_once(':'))
         else {
             return false;
         };
@@ -542,7 +606,7 @@ impl Kept {
         if published_name(key) {
             return self.under(false, Some(key), |out| out.published(value));
         }
-        let named = sensitive_key(key);
+        let named = sensitive_key(key) && (!locating_name(key) || strong_name(key));
         self.under(named, Some(key), |out| out.value(value, named));
     }
 
@@ -569,8 +633,7 @@ impl Kept {
             return self.keep(value, false);
         }
         if private_key_pem(value) {
-            let key = self.key_now.clone();
-            return self.under(true, key.as_deref(), |out| out.keep(value, true));
+            return self.keep(value, false);
         }
         self.password_params(value);
         let min = self.min;
@@ -611,18 +674,22 @@ pub(crate) const PASSWORD_PARAMS: &[&str] = &["password", "pwd"];
 pub(crate) const PUBLISHABLE_MARKERS: &[&str] = &["pk_live_", "pk_test_", "pk.", "AIza", "phc_"];
 
 /// Whether `value`, under a published name, is a token that marks a
-/// secret: a secret's prefix, or a JWT [`jwt_kept`] keeps; never one of
-/// the [`PUBLISHABLE_MARKERS`].
+/// secret: a secret's prefix, or a JWT that [`jwt_kept`] keeps; never one
+/// of the [`PUBLISHABLE_MARKERS`]. Always a token a neutral name would keep
+/// ([`known_token`]: the invariant of D11-1).
 fn published_secret(value: &str, min: usize) -> bool {
     !PUBLISHABLE_MARKERS
         .iter()
         .any(|marker| value.starts_with(marker))
-        && (secret_token(value, min) || (value.starts_with("eyJ") && jwt_kept(value)))
+        && (secret_token(value, min)
+            || (value.starts_with("eyJ") && known_token(value, min) && jwt_kept(value)))
 }
 
-/// A JWT kept under a published name: its payload names a role other than
-/// `anon`, or does not decode to an object (fails closed). A payload that
-/// names no role is a public token's (D10-1).
+/// A JWT kept under a published name: every JWT but one whose payload
+/// decodes to an object whose `role` is exactly `anon` (Supabase's
+/// anonymous key). A closed, exact exemption that fails closed: no role
+/// (`NEXT_PUBLIC_PINATA_JWT`, an API key), another role, a payload that
+/// does not decode are kept (D11-4).
 fn jwt_kept(value: &str) -> bool {
     let payload = value
         .split('.')
@@ -633,14 +700,12 @@ fn jwt_kept(value: &str) -> bool {
                 .ok()
         })
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    match payload {
-        Some(serde_json::Value::Object(fields)) => match fields.get("role") {
-            None => false,
-            Some(serde_json::Value::String(role)) => role != "anon",
-            Some(_) => true,
-        },
-        _ => true,
-    }
+    let anon = payload
+        .as_ref()
+        .and_then(|payload| payload.get("role"))
+        .and_then(serde_json::Value::as_str)
+        == Some("anon");
+    !anon
 }
 
 /// A PEM private key: a `-----BEGIN ... PRIVATE KEY-----` line.
@@ -1200,9 +1265,14 @@ fn cloud_region(lower: &str) -> bool {
 
 /// A value of a field named as a secret: kept from four characters
 /// (`min` when lower), unless it is a trivial form or a public form
-/// ([`public_form`]: public under any name, D10-4).
+/// ([`public_form`]: public under any name, D10-4); and always when a
+/// neutral name would keep it ([`unnamed_value`]: a secret's name never
+/// protects less, D11-1).
 fn named_value(value: &str, min: usize) -> bool {
-    value.chars().count() >= min.min(NAMED_MIN_CHARS) && !trivial_form(value) && !public_form(value)
+    unnamed_value(value, min)
+        || (value.chars().count() >= min.min(NAMED_MIN_CHARS)
+            && !trivial_form(value)
+            && !public_form(value))
 }
 
 /// A value of a field not named as a secret: kept only when it has a
@@ -1282,11 +1352,14 @@ fn public_form(value: &str) -> bool {
 ///
 /// A blank, or a single word in lower case, never is (D1b).
 fn secret_shaped(value: &str, min: usize) -> bool {
-    if value.contains(char::is_whitespace) || value.chars().all(|c| c.is_ascii_lowercase()) {
+    if value.contains(char::is_whitespace) {
         return false;
     }
     if known_token(value, min) {
         return true;
+    }
+    if value.chars().all(|c| c.is_ascii_lowercase()) {
+        return false;
     }
     value.chars().count() >= UNNAMED_MIN_CHARS
         && bits(value) >= UNNAMED_MIN_BITS
@@ -1411,41 +1484,113 @@ fn token_after(value: &str, prefix: &str, min: usize) -> bool {
 }
 
 /// A piece of an address other than its scheme, host, port and password
-/// (D10-4 corrected, ADR-0126 addenda of 2026-11-12, pass 11): under a field
-/// whose name says a secret (`named`), kept by the rule of a named field
-/// ([`named_value`]: four characters, not trivial, not a public form)
-/// unless it is made of words ([`made_of_words`]: `realms`, `oauth2`,
-/// `callback`, `x-access-token`); so `ab12cd34`, which mixes letters and
-/// digits, is kept. Under a neutral name, kept only with a secret's shape
-/// ([`unnamed_value`]).
+/// (D11-1, ADR-0126 addendum of 2026-11-12, pass 12). Under a neutral name,
+/// kept with a secret's shape ([`unnamed_value`]). Under a name that says a
+/// secret (`named`), kept with a secret's shape too, so that a secret's
+/// name never protects less than a neutral one (the invariant), or when it
+/// is a named value ([`named_value`]) that holds a digit or a symbol
+/// (`ab12cd34`), or when it is sixteen characters or more. A short word of
+/// letters only (`hook`, `realms`, `callback`) is not kept alone; the path
+/// whole, which holds it, is ([`Kept::address_parts`]).
 fn url_piece(piece: &str, named: bool, min: usize) -> bool {
-    if named {
-        named_value(piece, min) && !made_of_words(piece)
-    } else {
-        unnamed_value(piece, min)
-    }
+    unnamed_value(piece, min)
+        || (named
+            && !public_form(piece)
+            && !trivial_form(piece)
+            && piece.chars().count() >= NAMED_MIN_CHARS
+            && (piece.chars().any(|c| !c.is_ascii_alphabetic())
+                || piece.chars().count() >= ENTROPY_MIN_CHARS))
 }
 
-/// A piece made of words, read decoded from percent escapes and cut on
-/// blanks and `+` (`openid%20email`, `openid+email`), each part one of:
-/// letters only (`realms`, `callback`), one known word that mixes letters
-/// and digits ([`KNOWN_SEGMENTS`]: `oauth2`), or segments that read as
-/// words or versions joined by `- . : @ / _ ~` ([`segmented_identifier`],
-/// the notion D8-1 uses for a public setting: `x-access-token`, `api.v2`).
-/// A piece that mixes letters and digits in a segment of four characters
-/// or more (`ab12cd34`) is not.
-fn made_of_words(piece: &str) -> bool {
-    let decoded = percent_decoded(piece);
-    let mut parts = decoded
-        .split(|c: char| c.is_whitespace() || c == '+')
-        .filter(|part| !part.is_empty())
-        .peekable();
-    parts.peek().is_some()
-        && parts.all(|part| {
-            part.chars().all(|c| c.is_ascii_alphabetic())
-                || KNOWN_SEGMENTS.contains(&part.to_ascii_lowercase().as_str())
-                || segmented_identifier(part)
-        })
+/// The `user:pass` and what follows the authority's host and port (the
+/// path, the query, the fragment) of an address (D11-3); `None` when it
+/// cannot be read without doubt, and the address is then kept whole. The
+/// authority ends at the first `/ ? # ;`, its userinfo at its last `@`;
+/// without one there, a later `@` ends the userinfo when its user (before
+/// its first `:`) holds none of `/ ? # ;`, a `:` precedes it and a host
+/// follows it: a password written unencoded with a `/` or a `#`
+/// (`postgres://app:pa/ss@db/app`). Two such `@` are a doubt.
+fn split_address(value: &str) -> Option<(Option<&str>, &str)> {
+    let (_, rest) = value.split_once("://")?;
+    let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
+    let (userinfo, after) = match rest[..end].rfind('@') {
+        Some(at) => (Some(&rest[..at]), &rest[at + 1..]),
+        None => {
+            let candidates: Vec<usize> = rest
+                .char_indices()
+                .filter(|(at, c)| *c == '@' && *at > end)
+                .map(|(at, _)| at)
+                .filter(|at| {
+                    let info = &rest[..*at];
+                    let user = info.split(':').next().unwrap_or_default();
+                    let host_end = rest[at + 1..]
+                        .find(['/', '?', '#', ';'])
+                        .map_or(rest.len(), |n| at + 1 + n);
+                    let host = &rest[at + 1..host_end];
+                    info.contains(':')
+                        && !user.contains(['/', '?', '#', ';'])
+                        && !host.is_empty()
+                        && host
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || ".-:[]_%".contains(c))
+                })
+                .collect();
+            match candidates.as_slice() {
+                [] => (None, rest),
+                [at] => (Some(&rest[..*at]), &rest[at + 1..]),
+                _ => return None,
+            }
+        }
+    };
+    let tail = after
+        .find(['/', '?', '#', ';'])
+        .map_or("", |at| &after[at..]);
+    Some((userinfo, tail))
+}
+
+/// The user (before the userinfo's first `:`, when not empty) and the tail
+/// of an address, read as [`split_address`] reads it.
+fn authority(value: &str) -> Option<(Option<&str>, &str)> {
+    let (userinfo, tail) = split_address(value)?;
+    let user = userinfo
+        .map(|info| info.split(':').next().unwrap_or_default())
+        .filter(|user| !user.is_empty());
+    Some((user, tail))
+}
+
+/// The last words of a name that say it locates something rather than
+/// holds it (D11-1, pass 12): a closed list, tested. `REDIRECT_URI` and
+/// `BASE_URL` end in one of them.
+pub(crate) const LOCATING_WORDS: &[&str] = &[
+    "url", "uri", "issuer", "endpoint", "host", "domain", "callback", "origin",
+];
+
+/// The words that keep a locating name a secret's name (`SECRET_URL`): a
+/// closed list, tested.
+pub(crate) const STRONG_WORDS: &[&str] = &[
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "private",
+    "credential",
+];
+
+/// Whether `key`'s last word locates ([`LOCATING_WORDS`]): such a name is
+/// judged as a neutral one (`NEXTAUTH_URL`, `CARPE_OAUTH_ISSUER`,
+/// `AUTH_CALLBACK`, `TOKEN_ENDPOINT`), unless it holds a strong word
+/// ([`strong_name`]).
+fn locating_name(key: &str) -> bool {
+    key_words(key)
+        .last()
+        .is_some_and(|word| LOCATING_WORDS.contains(&word.as_str()))
+}
+
+/// Whether one of `key`'s words holds a strong word ([`STRONG_WORDS`]).
+fn strong_name(key: &str) -> bool {
+    key_words(key)
+        .iter()
+        .any(|word| STRONG_WORDS.iter().any(|strong| word.contains(strong)))
 }
 
 /// A value made of segments that read as words or versions, joined by

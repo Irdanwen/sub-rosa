@@ -478,9 +478,11 @@ fn a_published_name_keeps_only_a_secrets_explicit_marker() {
         (jwt(r#"{"role":"authenticated","sub":"x"}"#), true),
         (jwt(r#"{"role":7}"#), true),
         (jwt(r#"["not","an","object"]"#), true),
-        ("eyJnot-base64!.eyJ%%%.sig".to_string(), true),
+        ("eyJnotbase64.eyJxyz.sig".to_string(), true),
+        ("eyJnot-base64!.eyJ%%%.sig".to_string(), false),
         (jwt(r#"{"role":"anon"}"#), false),
-        (jwt(r#"{"iss":"supabase","ref":"x"}"#), false),
+        // No role: kept since the twelfth pass (D11-4, an API key's JWT).
+        (jwt(r#"{"iss":"supabase","ref":"x"}"#), true),
         (
             "pk.eyJ1IjoiZmFrZSIsImEiOiJjazAxMjM0In0.FAKE".to_string(),
             false,
@@ -529,11 +531,12 @@ fn a_published_name_keeps_only_a_secrets_explicit_marker() {
     assert_eq!(PASSWORD_PARAMS, ["password", "pwd"]);
 }
 
-/// D10-4, as corrected: an address is never kept whole, under any name.
-/// Its scheme, host and port never are; its password always is from four
-/// characters; under a name that says a secret, every other piece is
-/// judged as a named field's value unless it is made of words; under a
-/// neutral name, by a secret's shape.
+/// D11-1 (pass 12): an address is never kept whole as written. Its
+/// scheme, host and port never are; its password always is from four
+/// characters; under a name that says a secret, its path, query and
+/// fragment whole are, and each piece with a secret's shape, or a digit or
+/// a symbol, or sixteen characters; under a neutral or locating name, each
+/// piece with a secret's shape.
 #[test]
 fn an_address_is_judged_by_its_elements_under_any_name() {
     for text in [
@@ -544,29 +547,36 @@ fn an_address_is_judged_by_its_elements_under_any_name() {
         "KEYCLOAK_AUTH_SERVER_URL=https://sso.example.org/auth",
         "TOKEN_ENDPOINT=https://oauth2.googleapis.com/token",
         "GOOGLE_AUTH_URI=https://accounts.google.com/o/oauth2/auth",
-        "SECRET_URL=https://h.example.test/x",
-        "AUTH_REPO=https://x-access-token@github.com/o/r.git",
-        "AUTH_DOCS=https://docs.example.test/api.v2/getting-started",
+        "AUTH_REDIRECT_URI=https://app.example.test/oauth/callback",
+        "AUTH_HOST=auth.example.test",
     ] {
         let found = kept(".env", &format!("{text}\n"));
         assert!(found.is_empty(), "{text}: {found:?}");
     }
     for (text, value) in [
-        // Under a name that says a secret: a piece that mixes letters and
-        // digits, and an unprefixed token as the user.
+        // Under a name that says a secret: a piece with a digit, an
+        // unprefixed token as the user, the path whole.
         ("WEBHOOK_SECRET=https://x.example.test/hook/ab12cd34", "ab12cd34"),
+        ("WEBHOOK_SECRET=https://x.example.test/hook/ab12cd34", "/hook/ab12cd34"),
         (
-            "GIT_TOKEN=https://3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2fc1@github.com/o/r.git",
-            "3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2fc1",
+            "GIT_TOKEN=https://9e1d4c7b2a5f8e3d6c9b2a5f8e1d4c7b0a3f6e91@github.com/o/r.git",
+            "9e1d4c7b2a5f8e3d6c9b2a5f8e1d4c7b0a3f6e91",
+        ),
+        ("SECRET_URL=https://h.example.test/x", "/x"),
+        // Letters only, in lower case (no secret's shape), sixteen or more.
+        (
+            "WEBHOOK_SECRET=https://x.example.test/h/qwertyuiopasdfghjk",
+            "qwertyuiopasdfghjk",
+        ),
+        (
+            "INVITE_TOKEN=https://app.example.test/join/correct-horse-battery-staple",
+            "correct-horse-battery-staple",
         ),
         (
             "SENTRY_DSN=https://c0ffee0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567",
             "c0ffee0123456789abcdef0123456789",
         ),
-        (
-            "AUTH_HOOK=https://h.example.test/cb?ref=ab12cd34",
-            "ab12cd34",
-        ),
+        ("AUTH_HOOK=https://h.example.test/cb?ref=ab12cd34", "ab12cd34"),
         // The password, under any name.
         (
             "REPO=https://x-access-token:ghs_FAKE0123456789abcdefghij@github.com/o/r.git",
@@ -576,77 +586,528 @@ fn an_address_is_judged_by_its_elements_under_any_name() {
             "MIRROR=https://x-access-token:Qz8plainFAKE@github.com/o/r.git",
             "Qz8plainFAKE",
         ),
-        // Under a neutral name: a secret's shape, the user's too (a Sentry
-        // DSN's key, 32 hex, has one).
+        // Under a neutral or locating name: a secret's shape, the user's
+        // too.
         (
             "ERROR_REPORTING=https://c0ffee0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567",
             "c0ffee0123456789abcdef0123456789",
         ),
         (
-            "SLACK_WEBHOOK=https://hooks.slack.com/services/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",
+            "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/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",
             "Zq81xK7pQ2mZ9vL4nR8tW3yB",
         ),
         (
             "DISCORD_WEBHOOK=https://discord.com/api/webhooks/123456789012345678/Zq81xK7pQ2mZ9vL4nR8tW3yB-aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5z",
             "Zq81xK7pQ2mZ9vL4nR8tW3yB-aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5z",
         ),
-        ("API=https://api.example.test/v1?token=abc123def", "abc123def"),
-        ("BLOB=https://acct.blob.example.test/c/f?sv=2024&sig=Zq8sigFAKE%3D", "Zq8sigFAKE%3D"),
+        ("API_URL=https://api.example.test/v1?token=abc123def", "abc123def"),
+        ("BLOB_URL=https://acct.blob.example.test/c/f?sv=2024&sig=Zq8sigFAKE%3D", "Zq8sigFAKE%3D"),
         ("CALLBACK=https://app.example.test/cb?code=4FAKEcodeQ", "4FAKEcodeQ"),
         ("REPO=https://ghp_FAKE0123456789abcdefghijklmnop@github.com/o/r.git", "ghp_FAKE0123456789abcdefghijklmnop"),
         ("DATABASE_URL=postgres://app:Pa55-w0rd-q@db.internal:5432/app", "Pa55-w0rd-q"),
+        (
+            "MIRROR=https://Zq81xK7pQ2mZ9vL4nR8tW3yB@git.example.test/r.git",
+            "Zq81xK7pQ2mZ9vL4nR8tW3yB",
+        ),
+        // A token in a nested address, as a parameter's value.
+        (
+            "CALLBACK_URL=https://app.example.test/login?next=https%3A%2F%2Fapi.example.test%2Fx%3Ftoken%3Dab12cd34ef",
+            "ab12cd34ef",
+        ),
     ] {
         let found = kept(".env", &format!("{text}\n"));
-        assert!(found.contains(&value.to_string()), "{text}: {found:?}");
-        assert!(!found.iter().any(|v| v.contains("://")), "{text}: {found:?}");
-        // Never the host, the scheme, the port, or a piece made of words.
+        assert!(found.contains(&value.to_string()), "{text}: {value} in {found:?}");
+        let address = text.split_once('=').unwrap().1;
+        assert!(!found.contains(&address.to_string()), "{text}: {found:?}");
+        // Never the host, the scheme, the port.
         for never in [
             "x.example.test",
             "github.com",
             "hooks.slack.com",
             "https",
             "5432",
-            "hook",
-            "services",
-            "x-access-token",
             "o123456.ingest.sentry.io",
         ] {
             assert!(!found.contains(&never.to_string()), "{text}: {never} in {found:?}");
         }
     }
-    // Under a neutral name, the user is judged as any other piece: an
-    // unprefixed token with a secret's shape is kept.
-    assert_eq!(
-        kept(
-            ".env",
-            "MIRROR=https://Zq81xK7pQ2mZ9vL4nR8tW3yB@git.example.test/r.git\n"
-        ),
-        ["Zq81xK7pQ2mZ9vL4nR8tW3yB"]
+    // Under a secret's name, a short word of letters is not kept alone; the
+    // path whole holds it.
+    let found = kept(
+        ".env",
+        "WEBHOOK_SECRET=https://x.example.test/hook/ab12cd34\n",
     );
-    // What "made of words" is, written once.
-    for piece in [
-        "realms",
-        "carpe",
-        "oauth2",
-        "x-access-token",
-        "callback",
-        "api.v2",
-        "getting-started",
-        "openid%20email",
-        "openid+email",
+    assert!(!found.contains(&"hook".to_string()), "{found:?}");
+}
+
+/// D11-1 (pass 12): the names that locate are a closed list, and so are the
+/// strong words that keep one a secret's name.
+#[test]
+fn a_locating_name_is_neutral_unless_strong() {
+    assert_eq!(
+        LOCATING_WORDS,
+        ["url", "uri", "issuer", "endpoint", "host", "domain", "callback", "origin"]
+    );
+    assert_eq!(
+        STRONG_WORDS,
+        [
+            "secret",
+            "password",
+            "passwd",
+            "pwd",
+            "private",
+            "credential"
+        ]
+    );
+    for name in [
+        "NEXTAUTH_URL",
+        "CARPE_OAUTH_ISSUER",
+        "AUTH_CALLBACK",
+        "TOKEN_ENDPOINT",
+        "AUTH_REDIRECT_URI",
+        "AUTH_BASE_URL",
+        "TOKEN_HOST",
+        "AUTH_DOMAIN",
+        "oauthRedirectUri",
+        "AUTH_ORIGIN",
     ] {
-        assert!(made_of_words(piece), "{piece}");
+        assert!(locating_name(name) && !strong_name(name), "{name}");
     }
-    for piece in [
-        "ab12cd34",
-        "3f9a8b7c",
-        "Zq81-long",
-        "",
-        " ",
-        "openid ab12cd34",
+    for name in [
+        "SECRET_URL",
+        "DB_PASSWORD_URL",
+        "PRIVATE_KEY_URI",
+        "CREDENTIALS_ENDPOINT",
+        "PWD_HOST",
     ] {
-        assert!(!made_of_words(piece), "{piece}");
+        assert!(locating_name(name) && strong_name(name), "{name}");
     }
+    for name in ["AUTH_TOKEN", "URL_TOKEN", "API_KEY", "HOST_KEY"] {
+        assert!(!locating_name(name), "{name}");
+    }
+    // The same value, under a locating name and a neutral one: the same
+    // reading.
+    for value in [
+        "https://user:Qz8pass99@db.example.test/x?token=abc123def&ref=ab12cd34",
+        "Zq81xK7pQ2mZ9vL4nR8tW3yB",
+        "short",
+    ] {
+        assert_eq!(
+            kept(".env", &format!("TOKEN_URL={value}\n")),
+            kept(".env", &format!("SOME_SETTING={value}\n")),
+            "{value}"
+        );
+    }
+}
+
+/// D11-3: a segment of the path is never cut as a `k=v`; a password written
+/// with a `/` or a `#` before the `@` is read as the password; two
+/// readings keep the address whole.
+#[test]
+fn an_address_is_split_as_written() {
+    for (text, value) in [
+        (
+            "WEBHOOK_URL=https://x.example.test/h/q83vEi2Fh0aX9Lm4Pz7RtYwK1bN6cJdS8uGeHvTo5A0=",
+            "q83vEi2Fh0aX9Lm4Pz7RtYwK1bN6cJdS8uGeHvTo5A0=",
+        ),
+        (
+            "DATABASE_URL=postgres://app:pa/ss9Word@db:5432/app",
+            "pa/ss9Word",
+        ),
+        ("REDIS_URL=redis://:p#ssW0rd99@cache:6379", "p#ssW0rd99"),
+        ("DATABASE_URL=postgres://u:p@ss@w0rd!@db/app", "p@ss@w0rd!"),
+        (
+            "DB_URL=jdbc:sqlserver://db:1433;user=sa;password=Hunt3r2024;",
+            "Hunt3r2024",
+        ),
+    ] {
+        let found = kept(".env", &format!("{text}\n"));
+        assert!(found.contains(&value.to_string()), "{text}: {found:?}");
+    }
+    // Two `@` that could each end the userinfo: the address whole.
+    let doubt = "LINK=https://a:b/c@d.example.test/e:f/g@h.example.test/i";
+    let found = kept(".env", &format!("{doubt}\n"));
+    assert!(
+        found.contains(&doubt.split_once('=').unwrap().1.to_string()),
+        "{found:?}"
+    );
+    // An `@` in the query is not a userinfo.
+    assert!(kept(
+        ".env",
+        "LINK=https://app.example.test/x?email=me@example.test\n"
+    )
+    .is_empty());
+}
+
+/// D11-2: in a database read in part or not at all, a token with no known
+/// prefix glued behind an account's email, or behind its record's header,
+/// is kept from where it starts (or a part of it, which an echo of the
+/// token alone holds).
+#[test]
+fn a_glued_token_without_a_prefix_is_rescued() {
+    use super::super::secret_sqlite::{read, Reading};
+    let path = Path::new(".config/gcloud/credentials.db");
+    let token = "Qz8vR2kLm9Xa7TbN4cPw6YdE1fHj3Gs5Uo0iK";
+    let mut statements = String::from("CREATE TABLE pad(a,b,c,d,e);");
+    statements.push_str("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001) INSERT INTO pad SELECT 'x','x','x','x','x' FROM n;");
+    statements.push_str(&format!(
+        "CREATE TABLE access_tokens(account_id TEXT, access_token TEXT); INSERT INTO access_tokens VALUES ('me@example.com','{token}');"
+    ));
+    statements.push_str(&format!(
+        "CREATE TABLE tokens(token TEXT); INSERT INTO tokens VALUES ('{token}Z');"
+    ));
+    statements.push_str("CREATE TABLE refresh(account_id TEXT, refresh_token TEXT); INSERT INTO refresh VALUES ('me@example.com','1//0gFAKEgluedRefresh0123456789');");
+    let bytes = maybe_database(&statements).unwrap();
+    assert!(matches!(read(&bytes), Reading::Partial(_)));
+    let found = extract_bytes(path, &bytes).values;
+    // Each echo of the token alone holds a kept value.
+    for echo in [
+        token.to_string(),
+        format!("{token}Z"),
+        "1//0gFAKEgluedRefresh0123456789".to_string(),
+    ] {
+        assert!(
+            found
+                .iter()
+                .any(|value| value.len() >= 20 && echo.contains(value.as_str())),
+            "{echo}: {found:?}"
+        );
+    }
+    // The cuts: past the email's domain, and past the header's bytes.
+    assert_eq!(glued_cuts(&format!("me@example.com{token}")), [14, 4]);
+    assert_eq!(glued_cuts(&format!("WK{token}")), [4]);
+}
+
+/// The eleventh audit's cases (`essais11/make_field_dbs.py`), with what the
+/// twelfth pass keeps.
+#[test]
+fn the_eleventh_audits_cases() {
+    let l24 = "XoAbCdEfGhIjKlMnOpQrStUv";
+    let jwt = |header: &str, payload: &str| {
+        let encode = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        format!(
+            "{}.{}.FAKEsignatureFAKEsignature0123",
+            encode(header),
+            encode(payload)
+        )
+    };
+    for (text, value) in [
+        (
+            format!(
+                "SLACK_WEBHOOK_TOKEN=https://hooks.slack.com/services/T0ABC123D/B0ABC123E/{l24}"
+            ),
+            l24.to_string(),
+        ),
+        (
+            format!("SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T0ABC123D/B0ABC123E/{l24}"),
+            l24.to_string(),
+        ),
+        (format!("SLACK_WEBHOOK_TOKEN={l24}"), l24.to_string()),
+        (
+            "INVITE_TOKEN=correct-horse-battery-staple".to_string(),
+            "correct-horse-battery-staple".to_string(),
+        ),
+        (
+            "API_TOKEN_URL=https://api.example.com/v1/keys/sk_live_AbCdEfGhIjKlMnOpQrStUvWx"
+                .to_string(),
+            "sk_live_AbCdEfGhIjKlMnOpQrStUvWx".to_string(),
+        ),
+        (
+            "API_URL=https://api.example.com/v1/keys/sk_live_AbCdEfGhIjKlMnOpQrStUvWx".to_string(),
+            "sk_live_AbCdEfGhIjKlMnOpQrStUvWx".to_string(),
+        ),
+        (
+            "WEBHOOK_SECRET=https://x.example.com/h/AbCdEfGh+IjKlMnOp+QrStUvWx".to_string(),
+            "AbCdEfGh+IjKlMnOp+QrStUvWx".to_string(),
+        ),
+        (
+            "WEBHOOK_URL=https://x.example.com/h/AbCdEfGh+IjKlMnOp+QrStUvWx".to_string(),
+            "AbCdEfGh+IjKlMnOp+QrStUvWx".to_string(),
+        ),
+        (
+            "WEBHOOK_SECRET=https://x.example.com/h/q83vEi2Fh0aX9Lm4Pz7RtYwK1bN6cJdS8uGeHvTo5A0="
+                .to_string(),
+            "q83vEi2Fh0aX9Lm4Pz7RtYwK1bN6cJdS8uGeHvTo5A0=".to_string(),
+        ),
+        (
+            format!("API_KEY_URL=https://{l24}@api.example.com/v1"),
+            l24.to_string(),
+        ),
+        (
+            "TOKEN_URL=https://x.example.com/t/%58oAbCdEfGhIjKlMnOpQrStUv".to_string(),
+            l24.to_string(),
+        ),
+        (
+            format!("AUTH_CALLBACK=https://app.example.com/cb?state={l24}"),
+            l24.to_string(),
+        ),
+        (
+            "DB_PASSWORD_URL=postgres://app:pa/ss9Word@db:5432/app".to_string(),
+            "pa/ss9Word".to_string(),
+        ),
+        (
+            "CONNECTION=Server=db;User Id=sa;Password=Hunter2024!;".to_string(),
+            "Hunter2024!".to_string(),
+        ),
+        (
+            "AUTH_URL=https://x.example.com/cb?token=abc123def".to_string(),
+            "abc123def".to_string(),
+        ),
+        (
+            format!(
+                "NEXT_PUBLIC_PINATA_JWT={}",
+                jwt(
+                    r#"{"alg":"HS256","typ":"JWT"}"#,
+                    r#"{"userInformation":{"id":"u1"},"authenticationType":"scopedKey"}"#
+                )
+            ),
+            jwt(
+                r#"{"alg":"HS256","typ":"JWT"}"#,
+                r#"{"userInformation":{"id":"u1"},"authenticationType":"scopedKey"}"#,
+            ),
+        ),
+        (
+            format!(
+                "NEXT_PUBLIC_SUPABASE_KEY={}",
+                jwt(
+                    r#"{"alg":"HS256"}"#,
+                    r#"{"role":"service_role","iss":"supabase"}"#
+                )
+            ),
+            jwt(
+                r#"{"alg":"HS256"}"#,
+                r#"{"role":"service_role","iss":"supabase"}"#,
+            ),
+        ),
+    ] {
+        let found = kept(".env", &format!("{text}\n"));
+        assert!(found.contains(&value), "{text}: {found:?}");
+    }
+    // Public: the issuer under a locating name; a JWT whose role is anon,
+    // exactly, under a published name.
+    for text in [
+        "OAUTH_ISSUER=https://xn--bcher-kva.example/realms/main".to_string(),
+        format!(
+            "NEXT_PUBLIC_SUPABASE_ANON_KEY={}",
+            jwt(r#"{"alg":"none"}"#, r#"{"role":"anon","iss":"supabase"}"#)
+        ),
+        format!(
+            "NEXT_PUBLIC_SUPABASE_KEY={}",
+            jwt(
+                r#"{"alg":"HS256"}"#,
+                r#"{"role":"anon","app_metadata":{"role":"admin"}}"#
+            )
+        ),
+    ] {
+        assert!(kept(".env", &format!("{text}\n")).is_empty(), "{text}");
+    }
+    // Under a locating name, the passphrase in a path is a neutral name's
+    // (D11-1, rule 2): words are not a secret's shape.
+    assert!(kept(
+        ".env",
+        "INVITE_TOKEN_URL=https://app.example.com/join/correct-horse-battery-staple\n"
+    )
+    .is_empty());
+}
+
+/// D11-1 (pass 12), the invariant of monotony, as a property: what a
+/// neutral name keeps, a secret's name keeps; what a published name keeps,
+/// a neutral name keeps; a locating name reads as a neutral one. Over the
+/// values of every audit's probes (audits 3 to 11) and 10,000 generated
+/// values (tokens, addresses, words, numbers, base64, phrases, JWTs).
+#[test]
+fn a_secret_name_never_keeps_less_than_a_neutral_one() {
+    let read = |name: &str, value: &str| -> std::collections::BTreeSet<String> {
+        kept(".env", &format!("{name}={value}\n"))
+            .into_iter()
+            .collect()
+    };
+    let mut values: Vec<String> = include_str!("testdata/secret_audit_values.txt")
+        .lines()
+        .filter(|line| !line.starts_with("# ") && !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let audits = values.len();
+    values.extend(generated_values(10_000));
+    let mut broken = Vec::new();
+    for value in &values {
+        let neutral = read("SOME_SETTING", value);
+        let secret = read("SOME_SECRET", value);
+        let published = read("VITE_SOME_SETTING", value);
+        let locating = read("SOME_TOKEN_URL", value);
+        if !neutral.is_subset(&secret) {
+            broken.push(format!(
+                "secret < neutral: {value:?}: {:?}",
+                neutral.difference(&secret).collect::<Vec<_>>()
+            ));
+        }
+        if !published.is_subset(&neutral) {
+            broken.push(format!(
+                "published > neutral: {value:?}: {:?}",
+                published.difference(&neutral).collect::<Vec<_>>()
+            ));
+        }
+        if locating != neutral {
+            broken.push(format!(
+                "locating != neutral: {value:?}: {locating:?} {neutral:?}"
+            ));
+        }
+    }
+    eprintln!(
+        "monotony: {} values ({audits} from the audits), {} broken",
+        values.len(),
+        broken.len()
+    );
+    assert!(
+        broken.is_empty(),
+        "{}: {:?}",
+        broken.len(),
+        &broken[..broken.len().min(10)]
+    );
+}
+
+/// Values for the invariant: a small deterministic generator (xorshift),
+/// so a failure names a value that comes back.
+fn generated_values(count: usize) -> Vec<String> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let words: Vec<&str> = BIP39_ENGLISH.lines().collect();
+    let pick = |n: u64, from: &str| -> String {
+        from.chars()
+            .nth((n % from.chars().count() as u64) as usize)
+            .unwrap()
+            .to_string()
+    };
+    const BASE62: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const B64: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
+    const HEX: &str = "0123456789abcdef";
+    let mut out = Vec::with_capacity(count);
+    let string = |next: &mut dyn FnMut() -> u64, alphabet: &str, len: usize| -> String {
+        (0..len).map(|_| pick(next(), alphabet)).collect()
+    };
+    while out.len() < count {
+        let kind = next() % 15;
+        let len = 4 + (next() % 45) as usize;
+        let word = |n: u64| words[(n % words.len() as u64) as usize];
+        let value = match kind {
+            0 => string(&mut next, BASE62, len),
+            1 => string(&mut next, LETTERS, len),
+            2 => string(&mut next, "0123456789", 1 + len % 30),
+            3 => {
+                let mut v = string(&mut next, B64, len);
+                v.push_str(&"=".repeat((next() % 3) as usize));
+                v
+            }
+            4 => {
+                let hex_len = [40, 64, len][(next() % 3) as usize];
+                format!("0x{}", string(&mut next, HEX, hex_len))
+            }
+            5 => {
+                let prefix = TOKEN_PREFIXES[(next() % TOKEN_PREFIXES.len() as u64) as usize];
+                format!("{prefix}{}", {
+                    let alphabet = if next() % 2 == 0 {
+                        BASE62
+                    } else {
+                        "abcdefghijklmnopqrstuvwxyz"
+                    };
+                    string(&mut next, alphabet, len)
+                })
+            }
+            6 => {
+                let joint = ["-", "_", " ", ".", "/"][(next() % 5) as usize];
+                (0..1 + next() % 4)
+                    .map(|_| word(next()))
+                    .collect::<Vec<_>>()
+                    .join(joint)
+            }
+            7 => (0..12).map(|_| word(next())).collect::<Vec<_>>().join(" "),
+            8 => {
+                let user = match next() % 4 {
+                    0 => String::new(),
+                    1 => format!("{}@", string(&mut next, BASE62, len)),
+                    2 => format!(
+                        "{}:{}@",
+                        word(next()),
+                        string(&mut next, BASE62, 4 + len % 12)
+                    ),
+                    _ => format!("{}:{}@", word(next()), word(next())),
+                };
+                let segment = |next: &mut dyn FnMut() -> u64| match next() % 3 {
+                    0 => word(next()).to_string(),
+                    1 => (0..8).map(|_| pick(next(), BASE62)).collect(),
+                    _ => (0..24).map(|_| pick(next(), LETTERS)).collect(),
+                };
+                let a = segment(&mut next);
+                let b = segment(&mut next);
+                let query = match next() % 3 {
+                    0 => String::new(),
+                    1 => format!("?{}={}", word(next()), segment(&mut next)),
+                    _ => format!("?token={}&ref={}", segment(&mut next), word(next())),
+                };
+                format!(
+                    "https://{user}{}.example.test:8443/{a}/{b}{query}",
+                    word(next())
+                )
+            }
+            9 => {
+                let encode =
+                    |text: String| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+                let payload = match next() % 4 {
+                    0 => r#"{"role":"anon"}"#.to_string(),
+                    1 => r#"{"role":"service_role"}"#.to_string(),
+                    2 => format!(r#"{{"sub":"{}"}}"#, word(next())),
+                    _ => r#"["x"]"#.to_string(),
+                };
+                format!(
+                    "{}.{}.{}",
+                    encode(r#"{"alg":"HS256"}"#.to_string()),
+                    encode(payload),
+                    string(&mut next, BASE62, 16)
+                )
+            }
+            10 => format!("{}@{}.example.test", word(next()), word(next())),
+            11 => format!(
+                "Server=db;User Id={};Password={};",
+                word(next()),
+                string(&mut next, BASE62, 4 + len % 16)
+            ),
+            12 => {
+                let digits = 20 + (next() % 10) as usize;
+                format!(
+                    "{} {}",
+                    word(next()),
+                    string(&mut next, "0123456789", digits)
+                )
+            }
+            13 => {
+                let lines: Vec<String> = (0..1 + next() % 3)
+                    .map(|_| {
+                        let line = 4 + (next() % 60) as usize;
+                        string(&mut next, B64, line)
+                    })
+                    .collect();
+                format!(
+                    "\"-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\"",
+                    lines.join("\n")
+                )
+            }
+            _ => format!("Password={}", string(&mut next, BASE62, 4 + len % 16)),
+        };
+        let quoted = value.starts_with('"') && value.ends_with('"') && value.len() > 1;
+        if !value.trim().is_empty()
+            && (quoted || !value.starts_with(['"', '\'', '#']))
+            && !value.contains(" #")
+        {
+            out.push(value);
+        }
+    }
+    out
 }
 
 /// D10-3: a reading that ended early is not a whole reading, and the

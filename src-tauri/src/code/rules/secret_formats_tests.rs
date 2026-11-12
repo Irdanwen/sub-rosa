@@ -450,8 +450,9 @@ fn the_rule_after_the_second_measure() {
     );
     assert_eq!(with, vec![token.to_string()]);
     // Under a field named as a secret too, an address is judged by its
-    // elements (D10-4): a public one keeps nothing.
-    assert!(kept(".env", "SECRET_URL=https://h/x\n").is_empty());
+    // elements (D10-4), never kept whole nor its host; since the twelfth
+    // pass, its path whole is one of them (D11-1).
+    assert_eq!(kept(".env", "SECRET_URL=https://h/x\n"), ["/x"]);
     // Words with blanks: left out under a field not named only.
     assert!(kept(".env", "SCOPE=openid email\n").is_empty());
     assert_eq!(
