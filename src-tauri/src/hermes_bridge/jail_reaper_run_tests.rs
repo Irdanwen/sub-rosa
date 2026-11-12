@@ -655,7 +655,8 @@ const ENTERED_RUNS: &[(&str, usize)] = &[
     ("hermes_bridge/admin_once.rs", 1),
     // The guard, the leader, the entering: only `live_run` and `remember`
     // enter one, `spawn_in_run` through `live_run`.
-    ("hermes_bridge/jail_reaper.rs", 4),
+    ("hermes_bridge/jail_reaper.rs", 2),
+    ("hermes_bridge/jail_reaper_runs.rs", 2),
 ];
 
 #[test]

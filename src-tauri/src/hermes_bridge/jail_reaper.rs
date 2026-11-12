@@ -58,96 +58,12 @@ pub(super) const JAIL_MARK_ENV: &str = "SUBROSA_JAIL_MARK";
 /// The mark of each live jailed runtime, by its leader's pid.
 static MARKS: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
 
-/// The live runs of this app (ADR-0140, tenth and eleventh passes), read
-/// in the app's own state only, never in what a jailed process carries.
-/// A run is entered only where its end is certain: a runtime from its
-/// spawn (`remember`) while its leader still runs, until its stop; a
-/// one-off launch while the guard its caller holds lives (`live_run`).
-/// Making a mark enters nothing (`new_mark`). Past `RUNS_KEPT` the oldest
-/// go (a run forgotten is a dead one: its orphans may be taken).
-static RUNS: Mutex<Vec<LiveEntry>> = Mutex::new(Vec::new());
-
-/// One live run: its mark, and the leader whose life bounds it (a
-/// runtime's, by pid and start time), or none for a guarded launch.
-struct LiveEntry {
-    mark: String,
-    leader: Option<(u32, (u64, u64))>,
-}
-
-/// The most runs `RUNS` keeps.
-const RUNS_KEPT: usize = 1024;
-
-/// Enters the run `mark` in `RUNS`.
-fn run_started(mark: &str, leader: Option<(u32, (u64, u64))>) {
-    let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
-    runs.retain(|run| run.mark != mark);
-    if runs.len() >= RUNS_KEPT {
-        runs.remove(0);
-    }
-    runs.push(LiveEntry {
-        mark: mark.to_string(),
-        leader,
-    });
-}
-
-/// The run `mark` has ended: whatever is of it from now on is any stop's
-/// to take.
-fn run_ended(mark: &str) {
-    RUNS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|run| run.mark != mark);
-}
-
-/// A run entered before its launch (ADR-0140, twelfth pass), alive while
-/// this guard lives: a one-off launch keeps it for its call; a runtime
-/// gives it its leader once spawned (`led_by`), and lives on with that
-/// leader. Dropped before that, on any path (a failed spawn, a panic), it
-/// ends the run.
-pub(super) struct LiveRun {
-    mark: String,
-    armed: bool,
-}
-
-/// Enters the run `mark` until the returned guard drops, or is led.
-pub(super) fn live_run(mark: &str) -> LiveRun {
-    run_started(mark, None);
-    LiveRun {
-        mark: mark.to_string(),
-        armed: true,
-    }
-}
-
-impl LiveRun {
-    /// The run's leader is spawned: the run lives while it does, and until
-    /// its stop (`remember`, `doomed_with`).
-    pub(super) fn led_by(mut self, pid: u32) {
-        self.armed = false;
-        remember(pid, std::mem::take(&mut self.mark));
-    }
-}
-
-impl Drop for LiveRun {
-    fn drop(&mut self) {
-        if self.armed {
-            run_ended(&self.mark);
-        }
-    }
-}
-
-/// Spawns a jailed launch of the run `mark`, entered before the spawn so
-/// no process of it ever exists outside a live run (ADR-0140, twelfth
-/// pass); the guard comes back with the child. Without a mark, the spawn
-/// alone.
-pub(super) fn spawn_in_run(
-    mark: Option<&str>,
-    spawn: impl FnOnce() -> std::io::Result<std::process::Child>,
-) -> std::io::Result<(std::process::Child, Option<LiveRun>)> {
-    let run = mark.map(live_run);
-    let child = spawn()?;
-    #[cfg(target_os = "macos")]
-    hooks::after_the_spawn();
-    Ok((child, run))
-}
+/// The runs of this app (ADR-0140, tenth to twelfth passes), in a module
+/// of their own.
+#[path = "jail_reaper_runs.rs"]
+mod runs;
+use runs::*;
+pub(super) use runs::{live_run, spawn_in_run};
 
 /// The parameter of the jail's profile that names the run (ADR-0140,
 /// eleventh pass): `sandbox-exec -D` sets it at the launch, and the
@@ -907,24 +823,6 @@ impl Runs {
             .iter()
             .any(|other| may_look_up(pid, other))
     }
-}
-
-/// The markers of the live runs other than `mark`, read under the lock:
-/// a runtime's while its leader runs, a guarded launch's while its guard
-/// lives.
-#[cfg(target_os = "macos")]
-fn live_runs_but(mark: &str) -> Vec<String> {
-    RUNS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|other| other.mark != mark)
-        .filter(|other| {
-            other
-                .leader
-                .is_none_or(|(pid, started)| same_process(pid, started))
-        })
-        .map(|other| run_marker(&other.mark))
-        .collect()
 }
 
 /// Why a sweep took a process (ADR-0140, tenth pass): in tests, kept on
