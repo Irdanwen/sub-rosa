@@ -1322,3 +1322,80 @@ fn the_tenth_audits_bip39_echoes() {
         assert_eq!(carried_in(&body(&echo)), Ok(found), "{label}");
     }
 }
+
+/// D12-4, measured: a served `.env` with `GIT_CREDENTIALS` (a login of
+/// lower case words, `x-access-token`, and a token): the tracked files of
+/// each repository (`SUBROSA_COST_ROOTS`) that cite the login, sent as
+/// requests, are not refused; the token is.
+#[test]
+#[cfg(unix)]
+#[ignore = "reads the tracked files of repositories on this disk"]
+fn a_login_of_words_refuses_no_file() {
+    let Some(roots) = std::env::var_os("SUBROSA_COST_ROOTS") else {
+        return;
+    };
+    let (_held, _marks) = held();
+    let token = format!("ghs_{}", uuid::Uuid::new_v4().simple());
+    let outside = tempfile::tempdir().unwrap();
+    remember(
+        &outside.path().canonicalize().unwrap().join(".env"),
+        &format!("GIT_CREDENTIALS=https://x-access-token:{token}@github.com\n"),
+    );
+    for root in std::env::split_paths(&roots) {
+        let files: Vec<(String, String)> = tracked_files(&root.canonicalize().unwrap())
+            .into_iter()
+            .filter(|(_, text)| text.contains("x-access-token"))
+            .collect();
+        let refused: Vec<&String> = files
+            .iter()
+            .filter(|(_, text)| carried_in(&request(text)) != Ok(false))
+            .map(|(name, _)| name)
+            .collect();
+        eprintln!(
+            "{}: {} tracked files cite x-access-token; {} refused: {refused:?}",
+            root.display(),
+            files.len(),
+            refused.len()
+        );
+        assert!(refused.is_empty(), "{}", root.display());
+    }
+    assert_eq!(carried_in(&request(&token)), Ok(true));
+}
+
+/// A4 (V3), measured: the twelfth audit's thirteen public addresses under
+/// locating names (several holding a weak secret's word), served outside
+/// the repositories (`SUBROSA_COST_ROOTS`); their tracked files sent as
+/// requests are refused under one in a hundred, each.
+#[test]
+#[cfg(unix)]
+#[ignore = "reads the tracked files of repositories on this disk"]
+fn public_addresses_under_locating_names_cost_under_one_percent() {
+    let Some(roots) = std::env::var_os("SUBROSA_COST_ROOTS") else {
+        return;
+    };
+    let env = "NEXTAUTH_URL=http://localhost:3000\nAUTH_URL=http://localhost:3000/api/auth\nTOKEN_ENDPOINT=https://oauth2.googleapis.com/token\nGOOGLE_AUTH_URI=https://accounts.google.com/o/oauth2/auth\nGOOGLE_TOKEN_URI=https://oauth2.googleapis.com/token\nKEYCLOAK_AUTH_SERVER_URL=https://sso.example.org/auth\nAUTH0_ISSUER_BASE_URL=https://dev-abc123.us.auth0.com\nOAUTH_CALLBACK=http://localhost:3000/api/auth/callback/github\nAUTH_REDIRECT_URI=http://localhost:3000/api/auth/callback/google\nCARPE_OAUTH_ISSUER=https://compte.carpe-diem.xyz/realms/carpe\nOIDC_TOKEN_ENDPOINT=https://compte.carpe-diem.xyz/realms/carpe/protocol/openid-connect/token\nAUTH_JWKS_URI=https://compte.carpe-diem.xyz/realms/carpe/protocol/openid-connect/certs\nTOKEN_URL=https://github.com/login/oauth/access_token\n";
+    let (_held, _marks) = held();
+    let outside = tempfile::tempdir().unwrap();
+    remember(&outside.path().canonicalize().unwrap().join(".env"), env);
+    let kept_values = values_of(Path::new(".env"), env);
+    eprintln!("kept: {kept_values:?}");
+    let mut over = Vec::new();
+    for root in std::env::split_paths(&roots) {
+        let root = root.canonicalize().unwrap();
+        let files = tracked_files(&root);
+        let refused = files
+            .iter()
+            .filter(|(_, text)| carried_in(&request(text)) != Ok(false))
+            .count();
+        eprintln!(
+            "{}: {refused} of {} files refused ({:.2} %)",
+            root.display(),
+            files.len(),
+            100.0 * refused as f64 / files.len().max(1) as f64
+        );
+        if refused * 100 >= files.len() {
+            over.push(root.display().to_string());
+        }
+    }
+    assert!(over.is_empty(), "{over:?}");
+}

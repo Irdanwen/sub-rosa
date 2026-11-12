@@ -685,19 +685,31 @@ fn a_locating_name_is_neutral_unless_strong() {
     for name in ["AUTH_TOKEN", "URL_TOKEN", "API_KEY", "HOST_KEY"] {
         assert!(!locating_name(name), "{name}");
     }
-    // The same value, under a locating name and a neutral one: the same
-    // reading.
+    // The same value, under a plain locating name and a neutral one: the
+    // same reading; under a locating name with a weak secret's word, more
+    // (V3, pass 13: a piece with a digit, `ab12cd34`), never less.
     for value in [
         "https://user:Qz8pass99@db.example.test/x?token=abc123def&ref=ab12cd34",
         "Zq81xK7pQ2mZ9vL4nR8tW3yB",
         "short",
     ] {
+        let neutral = kept(".env", &format!("SOME_SETTING={value}\n"));
         assert_eq!(
-            kept(".env", &format!("TOKEN_URL={value}\n")),
-            kept(".env", &format!("SOME_SETTING={value}\n")),
+            kept(".env", &format!("API_URL={value}\n")),
+            neutral,
             "{value}"
         );
+        let weak = kept(".env", &format!("TOKEN_URL={value}\n"));
+        assert!(
+            neutral.iter().all(|v| weak.contains(v)),
+            "{value}: {weak:?}"
+        );
     }
+    assert!(kept(
+        ".env",
+        "TOKEN_URL=https://user:Qz8pass99@db.example.test/x?token=abc123def&ref=ab12cd34\n"
+    )
+    .contains(&"ab12cd34".to_string()));
 }
 
 /// D11-3: a segment of the path is never cut as a `k=v`; a password written
@@ -891,84 +903,33 @@ fn the_eleventh_audits_cases() {
             "NEXT_PUBLIC_SUPABASE_ANON_KEY={}",
             jwt(r#"{"alg":"none"}"#, r#"{"role":"anon","iss":"supabase"}"#)
         ),
-        format!(
-            "NEXT_PUBLIC_SUPABASE_KEY={}",
-            jwt(
-                r#"{"alg":"HS256"}"#,
-                r#"{"role":"anon","app_metadata":{"role":"admin"}}"#
-            )
-        ),
     ] {
         assert!(kept(".env", &format!("{text}\n")).is_empty(), "{text}");
     }
-    // Under a locating name, the passphrase in a path is a neutral name's
-    // (D11-1, rule 2): words are not a secret's shape.
+    // C4, `role: anon` beside a nested `role`: two `role` keys, kept since
+    // the thirteenth pass (the exemption holds for one `role` only, D12-2).
+    let c4 = jwt(
+        r#"{"alg":"HS256"}"#,
+        r#"{"role":"anon","app_metadata":{"role":"admin"}}"#,
+    );
+    assert!(kept(".env", &format!("NEXT_PUBLIC_SUPABASE_KEY={c4}\n")).contains(&c4));
+    // Under a locating name with a weak secret's word, the passphrase in a
+    // path is kept since the thirteenth pass (V3: sixteen characters or
+    // more, A4).
     assert!(kept(
         ".env",
         "INVITE_TOKEN_URL=https://app.example.com/join/correct-horse-battery-staple\n"
     )
-    .is_empty());
+    .contains(&"correct-horse-battery-staple".to_string()));
 }
 
-/// D11-1 (pass 12), the invariant of monotony, as a property: what a
-/// neutral name keeps, a secret's name keeps; what a published name keeps,
-/// a neutral name keeps; a locating name reads as a neutral one. Over the
-/// values of every audit's probes (audits 3 to 11) and 10,000 generated
-/// values (tokens, addresses, words, numbers, base64, phrases, JWTs).
-#[test]
-fn a_secret_name_never_keeps_less_than_a_neutral_one() {
-    let read = |name: &str, value: &str| -> std::collections::BTreeSet<String> {
-        kept(".env", &format!("{name}={value}\n"))
-            .into_iter()
-            .collect()
-    };
-    let mut values: Vec<String> = include_str!("testdata/secret_audit_values.txt")
-        .lines()
-        .filter(|line| !line.starts_with("# ") && !line.is_empty())
-        .map(str::to_string)
-        .collect();
-    let audits = values.len();
-    values.extend(generated_values(10_000));
-    let mut broken = Vec::new();
-    for value in &values {
-        let neutral = read("SOME_SETTING", value);
-        let secret = read("SOME_SECRET", value);
-        let published = read("VITE_SOME_SETTING", value);
-        let locating = read("SOME_TOKEN_URL", value);
-        if !neutral.is_subset(&secret) {
-            broken.push(format!(
-                "secret < neutral: {value:?}: {:?}",
-                neutral.difference(&secret).collect::<Vec<_>>()
-            ));
-        }
-        if !published.is_subset(&neutral) {
-            broken.push(format!(
-                "published > neutral: {value:?}: {:?}",
-                published.difference(&neutral).collect::<Vec<_>>()
-            ));
-        }
-        if locating != neutral {
-            broken.push(format!(
-                "locating != neutral: {value:?}: {locating:?} {neutral:?}"
-            ));
-        }
-    }
-    eprintln!(
-        "monotony: {} values ({audits} from the audits), {} broken",
-        values.len(),
-        broken.len()
-    );
-    assert!(
-        broken.is_empty(),
-        "{}: {:?}",
-        broken.len(),
-        &broken[..broken.len().min(10)]
-    );
-}
+/// D11-1: the invariant of monotony as a property moved to
+/// `split_tests::the_invariant_holds_over_every_class_and_format` at the
+/// thirteenth pass (every class's names, every format, the corpus by id).
 
 /// Values for the invariant: a small deterministic generator (xorshift),
 /// so a failure names a value that comes back.
-fn generated_values(count: usize) -> Vec<String> {
+pub(super) fn generated_values(count: usize) -> Vec<String> {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = move || {
         state ^= state << 13;
@@ -992,7 +953,7 @@ fn generated_values(count: usize) -> Vec<String> {
         (0..len).map(|_| pick(next(), alphabet)).collect()
     };
     while out.len() < count {
-        let kind = next() % 15;
+        let kind = next() % 20;
         let len = 4 + (next() % 45) as usize;
         let word = |n: u64| words[(n % words.len() as u64) as usize];
         let value = match kind {
@@ -1112,7 +1073,55 @@ fn generated_values(count: usize) -> Vec<String> {
                     lines.join("\n")
                 )
             }
-            _ => format!("Password={}", string(&mut next, BASE62, 4 + len % 16)),
+            14 => format!("Password={}", string(&mut next, BASE62, 4 + len % 16)),
+            // The thirteenth pass's families (D12-2): a token as the user,
+            // a path's `;password=`, a password with `/ # @`, an `@` in the
+            // path after a port, addresses nested one to three deep.
+            15 => {
+                let prefix = TOKEN_PREFIXES[(next() % TOKEN_PREFIXES.len() as u64) as usize];
+                let tail = string(&mut next, LETTERS, 8 + len % 24);
+                format!(
+                    "https://{prefix}{tail}@api.example.test/v1/{}",
+                    word(next())
+                )
+            }
+            16 => {
+                let password = string(&mut next, "abcdefghijKLMNOP0123456789/#", 4 + len % 16);
+                format!(
+                    "jdbc:sqlserver://db:1433;user={};password={password};",
+                    word(next())
+                )
+            }
+            17 => {
+                let separator = ["/", "#", "@"][(next() % 3) as usize];
+                let a = string(&mut next, BASE62, 2 + len % 8);
+                let b = string(&mut next, BASE62, 2 + len % 8);
+                format!(
+                    "postgres://{}:{a}{separator}{b}@db.example.test:5432/{}",
+                    word(next()),
+                    word(next())
+                )
+            }
+            18 => {
+                let token = string(&mut next, BASE62, 8 + len % 24);
+                format!(
+                    "https://{}.example.test:8443/@{}/{token}",
+                    word(next()),
+                    word(next())
+                )
+            }
+            _ => {
+                let token = string(&mut next, BASE62, 8 + len % 24);
+                let mut address = format!("https://c.example.test/z?token={token}");
+                for _ in 0..1 + next() % 3 {
+                    address = format!(
+                        "https://{}.example.test/x?next={}",
+                        word(next()),
+                        urlencoding::encode(&address)
+                    );
+                }
+                address
+            }
         };
         let quoted = value.starts_with('"') && value.ends_with('"') && value.len() > 1;
         if !value.trim().is_empty()
