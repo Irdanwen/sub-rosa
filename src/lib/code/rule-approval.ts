@@ -364,7 +364,7 @@ export function ruleApprovalDescription(description: unknown): string | null {
     // (D8-4): the closed list of default passwords (ADR-0126).
     sentences.push(
       t(
-        "A few default passwords, such as password, changeme or admin, are not protected: they protect nothing ({link}).",
+        "A few passwords, such as password, changeme or admin, are not protected here because they appear everywhere: they are default or very common passwords, which an attacker tries first ({link}).",
         { link: DEFAULT_PASSWORDS_ADR },
       ),
     );

@@ -6842,5 +6842,5 @@
   "Zoom": "Zoom",
   "Zoom in": "Zoom in",
   "Zoom out": "Zoom out",
-  "A few default passwords, such as password, changeme or admin, are not protected: they protect nothing ({link}).": "A few default passwords, such as password, changeme or admin, are not protected: they protect nothing ({link})."
+  "A few passwords, such as password, changeme or admin, are not protected here because they appear everywhere: they are default or very common passwords, which an attacker tries first ({link}).": "A few passwords, such as password, changeme or admin, are not protected here because they appear everywhere: they are default or very common passwords, which an attacker tries first ({link})."
 }
