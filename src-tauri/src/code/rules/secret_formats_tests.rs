@@ -296,23 +296,20 @@ fn every_field_of_a_secret_file_is_kept_whatever_its_name() {
     for value in ["a b://c-d-e-f", "x_y://zq-81-plain"] {
         assert!(odd.contains(&value.to_string()), "{value}: {odd:?}");
     }
-    // A token in an address's path, in plain words: kept.
+    // A token in an address's path, with a secret's shape: kept (since the
+    // eleventh pass, twenty characters at the entropy, D10-4).
     assert!(kept(
         ".env",
-        "HOOK=https://hooks.example.test/services/Zq81-long-hook-word\n"
+        "HOOK=https://hooks.example.test/services/Zq81-long-hook-word-Kq8z\n"
     )
-    .contains(&"Zq81-long-hook-word".to_string()));
-    // An address gives its password whatever its field.
+    .contains(&"Zq81-long-hook-word-Kq8z".to_string()));
+    // An address gives its password whatever its field, and never itself
+    // whole (D10-4).
     let url = kept(
         ".env",
         "DATABASE_URL=postgres://app:Pa55-w0rd-q@db.internal:5432/app\n",
     );
-    for value in [
-        "postgres://app:Pa55-w0rd-q@db.internal:5432/app",
-        "Pa55-w0rd-q",
-    ] {
-        assert!(url.contains(&value.to_string()), "{value}: {url:?}");
-    }
+    assert_eq!(url, ["Pa55-w0rd-q"]);
     for value in ["postgres", "5432", "app", "db.internal"] {
         assert!(!url.contains(&value.to_string()), "{value}: {url:?}");
     }
@@ -328,17 +325,11 @@ fn an_address_is_kept_whole_and_in_pieces() {
     let cases: &[(&str, &[&str])] = &[
         (
             "CALLBACK=https://h.example.test/cb#access_token=Zq81plainfragtoken\n",
-            &[
-                "Zq81plainfragtoken",
-                "https://h.example.test/cb#access_token=Zq81plainfragtoken",
-            ],
+            &["Zq81plainfragtoken"],
         ),
         (
-            "HOOK=https://h.example.test/x?Zq81plainquerytoken\n",
-            &[
-                "Zq81plainquerytoken",
-                "https://h.example.test/x?Zq81plainquerytoken",
-            ],
+            "HOOK=https://h.example.test/x?Zq81plainquerytokenXY\n",
+            &["Zq81plainquerytokenXY"],
         ),
         (
             "DATABASE_URL=postgres://app:eu%2Dwest%2D1@db.internal:5432/app\n",
@@ -349,13 +340,8 @@ fn an_address_is_kept_whole_and_in_pieces() {
             &["p@ss/w0rd-x", "p%40ss%2Fw0rd-x"],
         ),
         (
-            "SLACK=https://hooks.slack.com/services/T0123ABCD/B0456EFGH/XXXXabcdXXXXabcdXXXXabcd\n",
-            &[
-                "T0123ABCD",
-                "B0456EFGH",
-                "XXXXabcdXXXXabcdXXXXabcd",
-                "https://hooks.slack.com/services/T0123ABCD/B0456EFGH/XXXXabcdXXXXabcdXXXXabcd",
-            ],
+            "SLACK=https://hooks.slack.com/services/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\n",
+            &["Zq81xK7pQ2mZ9vL4nR8tW3yB"],
         ),
         (
             "HOOK=https://h.example.test/a/Zq81%2Dplain%2Dpath%2Dtoken\n",
@@ -366,14 +352,11 @@ fn an_address_is_kept_whole_and_in_pieces() {
             &["Zq81xK7pQ2mZ9vL4nR8tW3yB"],
         ),
         // Under a field not named, an address alone with one `k=v` and no
-        // `;` or `&`: only the query's reading keeps the value, and with
-        // it the address whole (the pairs' reading does not apply).
+        // `;` or `&`: only the query's reading keeps the value (the pairs'
+        // reading does not apply).
         (
             "HOOK=https://h.example.test/x?ref=Zq81xK7pQ2mZ9vL4nR8tW3yB\n",
-            &[
-                "Zq81xK7pQ2mZ9vL4nR8tW3yB",
-                "https://h.example.test/x?ref=Zq81xK7pQ2mZ9vL4nR8tW3yB",
-            ],
+            &["Zq81xK7pQ2mZ9vL4nR8tW3yB"],
         ),
     ];
     for (text, values) in cases {
@@ -384,6 +367,17 @@ fn an_address_is_kept_whole_and_in_pieces() {
                 "{text}: {value} not kept: {found:?}"
             );
         }
+        // An address is never kept whole (D10-4), nor its host alone (a
+        // named phrase that holds one, `Bearer https://...`, is kept as
+        // the phrase it is).
+        assert!(
+            !found
+                .iter()
+                .any(|value| (value.contains("://") && !value.contains(' '))
+                    || ["h.example.test", "hooks.slack.com", "db.internal"]
+                        .contains(&value.as_str())),
+            "{text}: {found:?}"
+        );
     }
     // Under a field not named, an address with no element kept is public:
     // nothing of it is kept.
@@ -406,20 +400,21 @@ fn an_address_is_kept_whole_and_in_pieces() {
     for value in ["cd34", "production"] {
         assert!(!named.contains(&value.to_string()), "{value}: {named:?}");
     }
-    // A piece that is not a `k=v` is kept only when it reads as a token.
+    // A piece that is not a `k=v` is kept only when it has a secret's
+    // shape (D10-4: twenty characters at the entropy, or a known prefix).
     let pieces = kept(
         ".env",
-        "URL=https://h.example.test/services/callback/v2/Ab12cd34\n",
+        "URL=https://h.example.test/services/callback/v2/Ab12cd34/Ab12cd34Ef56gh78Ij90kL\n",
     );
-    assert!(pieces.contains(&"Ab12cd34".to_string()), "{pieces:?}");
+    assert_eq!(pieces, ["Ab12cd34Ef56gh78Ij90kL"], "{pieces:?}");
     for value in ["services", "callback"] {
         assert!(!pieces.contains(&value.to_string()), "{value}: {pieces:?}");
     }
 }
 
 /// The rule after the second measure (ADR-0126 addendum): `session` and
-/// `signature` no longer name a field; an address under a field not named
-/// is kept whole only when one of its elements is; words separated by
+/// `signature` no longer name a field; an address is never kept whole
+/// (since the eleventh pass, D10-4), only its secret elements; words separated by
 /// blanks are not kept under a field not named (since the seventh pass, by
 /// D6-1b: a value with a blank is never a secret's shape there).
 #[test]
@@ -446,23 +441,17 @@ fn the_rule_after_the_second_measure() {
     }
     // A public address, under a field not named: nothing kept.
     assert!(kept(".env", "API=https://api.example.test/v1/items\n").is_empty());
-    // The same address with a token in its query: kept whole, and the token.
+    // The same address with a token in its query: the token only, never
+    // the address whole (D10-4).
     let token = "Zq81plainquerytokenX";
     let with = kept(
         ".env",
         &format!("API=https://api.example.test/v1/items?token={token}\n"),
     );
-    for value in [
-        format!("https://api.example.test/v1/items?token={token}"),
-        token.to_string(),
-    ] {
-        assert!(with.contains(&value), "{value}: {with:?}");
-    }
-    // Under a field named as a secret, the address whole is kept always.
-    assert_eq!(
-        kept(".env", "SECRET_URL=https://h/x\n"),
-        vec!["https://h/x".to_string()]
-    );
+    assert_eq!(with, vec![token.to_string()]);
+    // Under a field named as a secret too, an address is judged by its
+    // elements (D10-4): a public one keeps nothing.
+    assert!(kept(".env", "SECRET_URL=https://h/x\n").is_empty());
     // Words with blanks: left out under a field not named only.
     assert!(kept(".env", "SCOPE=openid email\n").is_empty());
     assert_eq!(
@@ -1450,7 +1439,8 @@ fn the_hostile_databases_measured() {
         usage.ru_maxrss as u64
     };
     let before = peak();
-    // The eighth audit's databases, and the ninth's (`essais9`).
+    // The eighth audit's databases, the ninth's (`essais9`) and the
+    // tenth's (`essais10`).
     for name in [
         "gen100m.db",
         "zeroblob.db",
@@ -1462,6 +1452,10 @@ fn the_hostile_databases_measured() {
         "without_rowid.db",
         "trigger_index.db",
         "corrupt.db",
+        "stored_gen.db",
+        "autoinc.db",
+        "view_on_vtab.db",
+        "unknown_module.db",
     ] {
         let Ok(bytes) = std::fs::read(Path::new(&dir).join(name)) else {
             continue;
@@ -1470,7 +1464,13 @@ fn the_hostile_databases_measured() {
         let read = super::super::secret_sqlite::cells(&bytes);
         if matches!(
             name,
-            "gen100m.db" | "zeroblob.db" | "fts.db" | "gen_comment.db"
+            "gen100m.db"
+                | "zeroblob.db"
+                | "fts.db"
+                | "gen_comment.db"
+                | "stored_gen.db"
+                | "view_on_vtab.db"
+                | "unknown_module.db"
         ) {
             // A generated column (with a comment too, D9-6) or a virtual
             // table: refused.
@@ -1479,10 +1479,15 @@ fn the_hostile_databases_measured() {
         let found = extract_bytes(Path::new(".config/gcloud/credentials.db"), &bytes);
         let largest = found.values.iter().map(String::len).max().unwrap_or(0);
         eprintln!(
-            "{name}: {} bytes; cells {:?}; largest value kept {largest} bytes; {:?}",
+            "{name}: {} bytes; cells {:?}; largest value kept {largest} bytes; {:?}; kept {:?}",
             bytes.len(),
             read.as_ref().map(Vec::len),
-            started.elapsed()
+            started.elapsed(),
+            found
+                .values
+                .iter()
+                .map(|v| v.chars().take(40).collect::<String>())
+                .collect::<Vec<_>>()
         );
         assert!(largest <= 64 * 1024, "{name}");
     }
@@ -1514,6 +1519,13 @@ fn the_ninth_audits_cases() {
         "NEXT_PUBLIC_POSTHOG_KEY=phc_FAKE0123456789abcdefghijklmnopqrstuv",
         "NEXT_PUBLIC_ALGOLIA_SEARCH_KEY=0123456789abcdef0123456789abcdef",
         "ESCROW_ADDRESS=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+        // D10-4: a public form is public under any name, one that says a
+        // secret included (`TOKEN`, an ERC-20 in web3; no key is `0x` and
+        // forty hex, a private key has sixty-four).
+        "TOKEN_CONTRACT=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+        "PRIVATE_KEY=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+        "CARPE_TOKEN_ADDRESS=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
+        "IMAGE_TOKEN=node@sha256:4c2bd8e9f9a6c2a3b1d0e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4",
         "BASE_IMAGE=node@sha256:4c2bd8e9f9a6c2a3b1d0e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4",
         "FIREBASE_APP_ID=1:123456789012:web:abcdef123456789a",
         "LOGO_CID=bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
@@ -1569,17 +1581,6 @@ fn the_ninth_audits_cases() {
             "SIGNING_KEY=AbCdEfGhIj.KlMnOpQrSt.UvWxYzAbCd",
             "AbCdEfGhIj.KlMnOpQrSt.UvWxYzAbCd",
         ),
-        (
-            "PRIVATE_KEY=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
-            "0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
-        ),
-        // The audit's own name: `TOKEN` is a secret's word, so the name
-        // says a secret and the address stays kept (D9-2 is for neutral
-        // names only).
-        (
-            "TOKEN_CONTRACT=0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
-            "0xB5C8698CFb49f1435b7Ffdd63a450E5454764357",
-        ),
     ] {
         assert!(
             kept(".env", text).contains(&value.to_string()),
@@ -1604,8 +1605,9 @@ fn a_published_name_keeps_only_a_secret_put_there_by_mistake() {
             ("AKIAFAKE0123456789AB", true),
             (
                 "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.FAKEsig",
-                false,
+                true,
             ),
+            ("eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.FAKEsig", false),
             ("AIzaSyFAKE-0123456789abcdefghijklmnop", false),
             ("pk_live_FAKE0123456789abcdef", false),
             ("pk_test_FAKE0123456789abcdef", false),
@@ -1828,10 +1830,353 @@ fn the_requests_bip39_runs_are_canonical() {
         assert!(runs.contains(&canonical), "{text}: {runs:?}");
     }
     assert!(bip39_runs(words[..11].join(" ").as_bytes()).is_empty());
-    // A word not in the list, or a mark no phrase is written with, breaks
-    // the run.
+    // A word not in the list, or a gap of more than sixteen bytes, breaks
+    // the run (D10-2).
     let broken = format!("{} zebrax {}", words[..6].join(" "), words[6..].join(" "));
     assert!(bip39_runs(broken.as_bytes()).is_empty());
-    let quoted = format!("{}\"{}", words[..6].join(" "), words[6..].join(" "));
-    assert!(bip39_runs(quoted.as_bytes()).is_empty());
+    let far = format!(
+        "{}{}{}",
+        words[..6].join(" "),
+        " ".repeat(BIP39_MAX_GAP + 1),
+        words[6..].join(" ")
+    );
+    assert!(bip39_runs(far.as_bytes()).is_empty());
+}
+
+/// The tenth audit's published names and public forms
+/// (`essais10/audit10_tests.rs`, `audit10_published_names`), each with what
+/// the eleventh pass keeps (D10-1, D10-4).
+#[test]
+fn the_tenth_audits_cases() {
+    // D10-1: a secret's explicit marker under a published name: kept.
+    for (text, value) in [
+        (
+            "NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.FAKEsignatureFAKE\n",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.FAKEsignatureFAKE",
+        ),
+        (
+            "NEXT_PUBLIC_FIREBASE_PRIVATE_KEY=\"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKE\nAbCdEfGhIjKlMnOpQrStUvWxYz0123456789FAKE\n-----END PRIVATE KEY-----\"\n",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKE",
+        ),
+        (
+            "NEXT_PUBLIC_DB=Server=db;User Id=sa;Password=Hunter2024!;\n",
+            "Hunter2024!",
+        ),
+        (
+            "VITE_MONGO=mongodb://db:27017/app?authSource=admin&password=Qz8-mongoFAKE\n",
+            "Qz8-mongoFAKE",
+        ),
+        (
+            "VITE_REDIS=redis://:Qz8redisFAKE@cache:6379\n",
+            "Qz8redisFAKE",
+        ),
+        (
+            "NEXT_PUBLIC_STRIPE_SECRET=sk_live_FAKEa1b2c3d4e5f6g7h8\n",
+            "sk_live_FAKEa1b2c3d4e5f6g7h8",
+        ),
+        // Not a published name: the ordinary rule, which keeps them.
+        (
+            "next_public_service_secret=9f86d081884c7d659a2feaa0c55ad015\n",
+            "9f86d081884c7d659a2feaa0c55ad015",
+        ),
+        (
+            "MY_NEXT_PUBLIC_SECRET=9f86d081884c7d659a2feaa0c55ad015\n",
+            "9f86d081884c7d659a2feaa0c55ad015",
+        ),
+    ] {
+        let found = kept(".env", text);
+        assert!(found.contains(&value.to_string()), "{text}: {found:?}");
+        // Never an address whole.
+        assert!(!found.iter().any(|v| v.contains("://")), "{text}: {found:?}");
+    }
+    // D10-1: without a marker, a published name holds what the person
+    // declared public, whatever its entropy.
+    for text in [
+        "NEXT_PUBLIC_SERVICE_SECRET=9f86d081884c7d659a2feaa0c55ad015\n",
+        "VITE_ADMIN_KEY=q83vEi2Fh0aX9Lm4Pz7RtYwK1bN6cJdS8uGeHvTo5A0=\n",
+        "PUBLIC_API_TOKEN=9f86d081884c7d659a2feaa0c55ad015\n",
+        "GATSBY_CMS_TOKEN=q83vEi2Fh0aX9Lm4Pz7RtYwK1bN6cJdS\n",
+        "VITE_ALGOLIA_SEARCH_KEY=0123456789abcdef0123456789abcdef\n",
+    ] {
+        assert!(
+            kept(".env", text).is_empty(),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+    // D10-4: the public forms, under any name.
+    let usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+    for text in [
+        format!("USDC_ADDRESS={usdc}"),
+        format!("TOKEN_CONTRACT={usdc}"),
+        format!("USDC_TOKEN_ADDRESS={usdc}"),
+        // A private key cut to forty hex reads as an address: 96 bits
+        // unknown remain (the tenth audit).
+        "DEPLOYER=0x4c0883a69102937d6231471b5dbb6204fe512961".to_string(),
+    ] {
+        assert!(kept(".env", &text).is_empty(), "{text}");
+    }
+    // A format not known keeps its tokens of high entropy: a public form
+    // is not one of them (D10-4, under no name at all).
+    assert_eq!(
+        extract_as(
+            Format::Unknown,
+            &format!("{usdc} Zq81xK7pQ2mZ9vL4nR8tW3yB"),
+            MIN_VALUE_CHARS
+        )
+        .values,
+        ["Zq81xK7pQ2mZ9vL4nR8tW3yB"]
+    );
+    // The publishable forms are never a secret's token, should the list
+    // of prefixes grow.
+    for marker in PUBLISHABLE_MARKERS {
+        assert!(
+            !published_secret(&format!("{marker}FAKE0123456789abcdefgh"), MIN_VALUE_CHARS),
+            "{marker}"
+        );
+    }
+    for (text, value) in [
+        (format!("USDC_ADDRESS=0X{}", &usdc[2..]), format!("0X{}", &usdc[2..])),
+        (format!("USDC_ADDRESS={usdc}#base"), format!("{usdc}#base")),
+        (
+            "DEPLOYER=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318".to_string(),
+            "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318".to_string(),
+        ),
+        (
+            "BASE_IMAGE=node@sha256:4C2BD8E9F9A6C2A3B1D0E5F4A3B2C1D0E9F8A7B6C5D4E3F2A1B0C9D8E7F6A5B4".to_string(),
+            "node@sha256:4C2BD8E9F9A6C2A3B1D0E5F4A3B2C1D0E9F8A7B6C5D4E3F2A1B0C9D8E7F6A5B4".to_string(),
+        ),
+    ] {
+        assert!(kept(".env", &text).contains(&value), "{text}");
+    }
+}
+
+/// D10-1: the markers under a published name, each alone; the
+/// publishable forms never.
+#[test]
+fn a_published_name_keeps_only_a_secrets_explicit_marker() {
+    let jwt = |payload: &str| {
+        format!(
+            "eyJhbGciOiJIUzI1NiJ9.{}.FAKEsig",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+        )
+    };
+    for (value, secret) in [
+        (jwt(r#"{"role":"service_role"}"#), true),
+        (jwt(r#"{"role":"authenticated","sub":"x"}"#), true),
+        (jwt(r#"{"role":7}"#), true),
+        (jwt(r#"["not","an","object"]"#), true),
+        ("eyJnot-base64!.eyJ%%%.sig".to_string(), true),
+        (jwt(r#"{"role":"anon"}"#), false),
+        (jwt(r#"{"iss":"supabase","ref":"x"}"#), false),
+        (
+            "pk.eyJ1IjoiZmFrZSIsImEiOiJjazAxMjM0In0.FAKE".to_string(),
+            false,
+        ),
+        (
+            "phc_FAKE0123456789abcdefghijklmnopqrstuv".to_string(),
+            false,
+        ),
+        ("pk_live_FAKE0123456789abcdef".to_string(), false),
+        ("AIzaSyFAKE-0123456789abcdefghijklmnop".to_string(), false),
+    ] {
+        let text = format!("VITE_SOME_KEY={value}\n");
+        assert_eq!(kept(".env", &text).contains(&value), secret, "{text}");
+    }
+    // A password parameter, in any case, of an address or a connection
+    // string; other parameters are not markers.
+    for (text, value) in [
+        ("VITE_DB=Server=db;PWD=Zq8-pwdFAKE;", Some("Zq8-pwdFAKE")),
+        (
+            "VITE_DB=https://db.example.test/x?PassWord=Zq8-pwFAKE",
+            Some("Zq8-pwFAKE"),
+        ),
+        (
+            "VITE_DB=https://db.example.test/x?apiKey=Zq81xK7pQ2mZ9vL4nR8tW3yB",
+            None,
+        ),
+        ("VITE_DB=Server=db;User Id=sa;", None),
+    ] {
+        let found = kept(".env", &format!("{text}\n"));
+        match value {
+            Some(value) => assert_eq!(found, vec![value.to_string()], "{text}"),
+            None => assert!(found.is_empty(), "{text}: {found:?}"),
+        }
+    }
+    // A PEM's marker is its private key header; a public key is not one.
+    let public = "VITE_PUBLIC_KEY=\"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAFAKE\n-----END PUBLIC KEY-----\"\n";
+    assert!(
+        kept(".env", public).is_empty(),
+        "{:?}",
+        kept(".env", public)
+    );
+    assert_eq!(
+        PUBLISHABLE_MARKERS,
+        ["pk_live_", "pk_test_", "pk.", "AIza", "phc_"]
+    );
+    assert_eq!(PASSWORD_PARAMS, ["password", "pwd"]);
+}
+
+/// D10-4: an address is never kept whole, under any name; only its
+/// elements that are secrets.
+#[test]
+fn an_address_is_judged_by_its_elements_under_any_name() {
+    for text in [
+        "NEXTAUTH_URL=http://localhost:3000",
+        "AUTH_URL=http://localhost:3000/api/auth",
+        "CARPE_OAUTH_ISSUER=https://compte.carpe-diem.xyz/realms/carpe",
+        "KEYCLOAK_AUTH_SERVER_URL=https://sso.example.org/auth",
+        "TOKEN_ENDPOINT=https://oauth2.googleapis.com/token",
+        "GOOGLE_AUTH_URI=https://accounts.google.com/o/oauth2/auth",
+        "SECRET_URL=https://h.example.test/x",
+        // A Sentry DSN's user is its public key.
+        "SENTRY_DSN=https://abcdef0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567",
+    ] {
+        assert!(
+            kept(".env", &format!("{text}\n")).is_empty(),
+            "{text}: {:?}",
+            kept(".env", &format!("{text}\n"))
+        );
+    }
+    for (text, value) in [
+        (
+            "SLACK_WEBHOOK=https://hooks.slack.com/services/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",
+            "Zq81xK7pQ2mZ9vL4nR8tW3yB",
+        ),
+        (
+            "DISCORD_WEBHOOK=https://discord.com/api/webhooks/123456789012345678/Zq81xK7pQ2mZ9vL4nR8tW3yB-aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5z",
+            "Zq81xK7pQ2mZ9vL4nR8tW3yB-aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5z",
+        ),
+        ("API=https://api.example.test/v1?token=abc123def", "abc123def"),
+        ("BLOB=https://acct.blob.example.test/c/f?sv=2024&sig=Zq8sigFAKE%3D", "Zq8sigFAKE%3D"),
+        ("CALLBACK=https://app.example.test/cb?code=4FAKEcodeQ", "4FAKEcodeQ"),
+        ("REPO=https://ghp_FAKE0123456789abcdefghijklmnop@github.com/o/r.git", "ghp_FAKE0123456789abcdefghijklmnop"),
+        ("DATABASE_URL=postgres://app:Pa55-w0rd-q@db.internal:5432/app", "Pa55-w0rd-q"),
+    ] {
+        let found = kept(".env", &format!("{text}\n"));
+        assert!(found.contains(&value.to_string()), "{text}: {found:?}");
+        assert!(!found.iter().any(|v| v.contains("://")), "{text}: {found:?}");
+    }
+}
+
+/// D10-3: a reading that ended early is not a whole reading, and the
+/// printable strings are read as well: the token after 50,000 cells, the
+/// token after a corrupt page; a whole reading reads no strings.
+#[test]
+fn a_partial_database_reading_reads_its_strings_too() {
+    use super::super::secret_sqlite::{read, Reading};
+    let path = Path::new(".config/gcloud/credentials.db");
+    let mut statements = String::from("CREATE TABLE pad(a,b,c,d,e);");
+    statements.push_str("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001) INSERT INTO pad SELECT 'x','x','x','x','x' FROM n;");
+    statements.push_str("CREATE TABLE access_tokens(account_id TEXT, access_token TEXT);");
+    statements.push_str("INSERT INTO access_tokens VALUES ('me@example.com','ya29.FAKE-after-the-cap-0123456789abcdef');");
+    let cap = maybe_database(&statements).unwrap();
+    assert!(matches!(read(&cap), Reading::Partial(_)), "the cap");
+    let found = extract_bytes(path, &cap);
+    assert!(
+        found
+            .values
+            .contains(&"ya29.FAKE-after-the-cap-0123456789abcdef".to_string()),
+        "{:?}",
+        found.values
+    );
+    let mut corrupt = maybe_database(
+        "CREATE TABLE t(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID; INSERT INTO t VALUES ('refresh_token', '1//0gFAKEwithoutrowid0123456789');",
+    )
+    .unwrap();
+    assert!(corrupt.len() > 4096 + 512);
+    for byte in &mut corrupt[4096..4096 + 512] {
+        *byte = 0xFF;
+    }
+    assert!(
+        !matches!(read(&corrupt), Reading::Complete(_)),
+        "the corrupt page"
+    );
+    let found = extract_bytes(path, &corrupt);
+    assert!(
+        found
+            .values
+            .contains(&"1//0gFAKEwithoutrowid0123456789".to_string()),
+        "{:?}",
+        found.values
+    );
+    // A whole reading: the cells only.
+    let whole = maybe_database(
+        "CREATE TABLE access_tokens(account_id TEXT, access_token TEXT); INSERT INTO access_tokens VALUES ('me@example.com','ya29.FAKE-whole-0123456789abcdef');",
+    )
+    .unwrap();
+    assert!(matches!(read(&whole), Reading::Complete(_)));
+    assert_eq!(
+        extract_bytes(path, &whole).values,
+        ["ya29.FAKE-whole-0123456789abcdef"]
+    );
+}
+
+/// D10-2: a phrase is read through any gap of sixteen bytes or less that
+/// holds no letter (JSON, Markdown, HTML, Unicode blanks, numbers), on the
+/// value's side as on the request's.
+#[test]
+fn a_phrase_is_read_through_any_short_gap() {
+    let words: Vec<&str> =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident"
+            .split(' ')
+            .collect();
+    let canonical = words.join(" ");
+    let quoted = |open: &str, close: &str, joint: &str| {
+        words
+            .iter()
+            .map(|w| format!("{open}{w}{close}"))
+            .collect::<Vec<_>>()
+            .join(joint)
+    };
+    for text in [
+        format!("[{}]", quoted("\"", "\"", ",\n")),
+        format!("[{}]", quoted("'", "'", ", ")),
+        quoted("**", "**", " "),
+        quoted("* ", "", "\n"),
+        quoted("`", "`", " "),
+        format!("<ol>{}</ol>", quoted("<li>", "</li>", "")),
+        words.join("&nbsp;"),
+        words.join("\u{a0}"),
+        words.join("\u{200b} "),
+        words.join("\\n"),
+        words.join("\\u00a0"),
+        format!("| {} |", words.join(" | ")),
+        words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| format!("{}. {w}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        let runs = String::from_utf8(bip39_runs(text.as_bytes())).unwrap();
+        assert!(runs.contains(&canonical), "{text}: {runs:?}");
+        assert_eq!(
+            bip39_phrase(&text).as_deref(),
+            Some(canonical.as_str()),
+            "{text}"
+        );
+    }
+    // Seventeen bytes between two words break the phrase.
+    let far = format!(
+        "{}{}{}",
+        words[..6].join(" "),
+        "-".repeat(17),
+        words[6..].join(" ")
+    );
+    assert!(bip39_runs(far.as_bytes()).is_empty());
+    assert_eq!(bip39_phrase(&far), None);
+    let near = format!(
+        "{}{}{}",
+        words[..6].join(" "),
+        "-".repeat(16),
+        words[6..].join(" ")
+    );
+    assert_eq!(bip39_phrase(&near).as_deref(), Some(canonical.as_str()));
+    // A phrase served as a JSON array is kept, and its canonical form.
+    let found = kept(
+        ".env",
+        &format!("WALLET='[{}]'\n", quoted("\"", "\"", ", ")),
+    );
+    assert!(found.contains(&canonical), "{found:?}");
 }

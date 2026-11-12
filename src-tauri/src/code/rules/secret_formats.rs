@@ -105,29 +105,41 @@ pub fn extract(path: &Path, text: &str) -> Extraction {
 /// The secret values of the file named `path`, from its bytes: a database
 /// (`Format::Strings`) is read as its cells, each a field named by its
 /// column ([`super::secret_sqlite`]); a cell that is JSON is read as JSON.
-/// Its printable strings are read only when it does not open as one. Any
-/// other format is read as text.
+/// Its printable strings are read too when the reading was not complete,
+/// and instead when it failed (D10-3). Any other format is read as text.
 #[must_use]
 pub fn extract_bytes(path: &Path, bytes: &[u8]) -> Extraction {
     if format_of(path) == Format::Strings {
-        if let Some(cells) = super::secret_sqlite::cells(bytes) {
-            let mut out = Kept::new(MIN_VALUE_CHARS);
-            for (column, text) in cells {
-                match serde_json::from_str::<serde_json::Value>(&text) {
-                    Ok(value @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) => {
-                        tree(&value, None, &mut out);
-                    }
-                    _ => out.field(&column, &text),
+        use super::secret_sqlite::Reading;
+        let (cells, complete) = match super::secret_sqlite::read(bytes) {
+            Reading::Complete(cells) => (cells, true),
+            Reading::Partial(cells) => (cells, false),
+            Reading::Failed => return extract(path, &String::from_utf8_lossy(bytes)),
+        };
+        let mut out = Kept::new(MIN_VALUE_CHARS);
+        for (column, text) in cells {
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(value @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) => {
+                    tree(&value, None, &mut out);
                 }
+                _ => out.field(&column, &text),
             }
-            return Extraction {
-                values: out.values,
-                origins: out.origins,
-                recognized: true,
-            };
         }
+        // A reading that ended early (the cap, an error, a corrupt
+        // page, the step budget) is not a reading of the whole file:
+        // its printable strings are read too, bounded (D10-3).
+        if !complete {
+            tracing::info!("code rules: a secret database was read in part; its printable strings are read too");
+            high_entropy_tokens(&String::from_utf8_lossy(bytes), true, &mut out);
+        }
+        Extraction {
+            values: out.values,
+            origins: out.origins,
+            recognized: true,
+        }
+    } else {
+        extract(path, &String::from_utf8_lossy(bytes))
     }
-    extract(path, &String::from_utf8_lossy(bytes))
 }
 
 /// [`extract`] with a format given and another shortest value (for the
@@ -189,14 +201,14 @@ pub fn extract_as(format: Format, text: &str, min: usize) -> Extraction {
         },
         // A database: its printable strings, tokens of high entropy only.
         Format::Strings => {
-            high_entropy_tokens(text, &mut out);
+            high_entropy_tokens(text, true, &mut out);
             true
         }
         Format::Unknown => false,
     };
     if !recognized {
         tracing::info!("code rules: a secret file's format was not recognized; its tokens of high entropy are kept");
-        high_entropy_tokens(text, &mut out);
+        high_entropy_tokens(text, false, &mut out);
     }
     Extraction {
         values: out.values,
@@ -205,15 +217,35 @@ pub fn extract_as(format: Format, text: &str, min: usize) -> Extraction {
     }
 }
 
+/// How far into a database's token a glued token is looked for: what
+/// precedes a cell in its record is a type byte and the cells before it,
+/// short in a credentials store; bounded, the search stays linear.
+const GLUED_SPAN: usize = 256;
+
 /// The tokens of high entropy of a text (a format not known, a database's
-/// printable strings), each kept as a secret.
-fn high_entropy_tokens(text: &str, out: &mut Kept) {
+/// printable strings), each kept as a secret. In a database's strings
+/// (`glued`), a cell's text touches what comes before it in its record (a
+/// type byte, the cell before): a known token found inside a token, in
+/// its first [`GLUED_SPAN`] bytes, is kept from its prefix on too, so an
+/// echo of the token alone is found (D7-5, D10-3).
+fn high_entropy_tokens(text: &str, glued: bool, out: &mut Kept) {
     let separator = |c: char| {
         c.is_whitespace() || c.is_control() || c == '\u{fffd}' || "=:,;\"'()[]{}<>`".contains(c)
     };
+    let min = out.min;
     for token in text.split(separator) {
         if high_entropy(token) {
             out.secret(token);
+        }
+        if glued {
+            if let Some((at, _)) = token
+                .char_indices()
+                .skip(1)
+                .take_while(|(at, _)| *at < GLUED_SPAN)
+                .find(|(at, _)| known_token(&token[*at..], min))
+            {
+                out.secret(&token[at..]);
+            }
         }
     }
 }
@@ -335,7 +367,7 @@ impl Kept {
             return;
         }
         if address(value) {
-            self.address(value, named);
+            self.address(value);
             return;
         }
         // `k=v` pairs joined by `;` or `&` (an ADO.NET connection string,
@@ -367,9 +399,11 @@ impl Kept {
         if value.contains(char::is_whitespace) {
             for piece in value.split_whitespace() {
                 if address(piece) {
-                    self.address(piece, named);
+                    self.address(piece);
                 } else if named {
-                    self.add(piece, |v| v.chars().count() >= min && !trivial_form(v));
+                    self.add(piece, |v| {
+                        v.chars().count() >= min && !trivial_form(v) && !public_form(v)
+                    });
                 } else {
                     self.add(piece, |v| unnamed_value(v, min));
                 }
@@ -377,21 +411,27 @@ impl Kept {
         }
     }
 
-    /// An address: the password of `user:pass@` from four characters; the
-    /// value of each `k=v` (query, fragment, `;` parameters) whole, as a
-    /// field named `k`; any other piece (a segment of the path, a piece
-    /// without `=`) only when it reads as a token ([`token_like`]); the host
-    /// is not a piece. The address whole is kept in a field named as a
-    /// secret, and in any other field when one of its elements is kept:
-    /// without one, it is a public address.
-    fn address(&mut self, value: &str, named: bool) {
-        let secret = self.address_parts(value);
-        if named || secret {
-            self.add(value, |v| !v.is_empty());
-        }
+    /// An address, under any name, is never kept whole: only its elements
+    /// that are secrets ([`Kept::address_parts`], D10-4, ADR-0126 addendum
+    /// of 2026-11-12, pass 11). Its scheme, host, port and the segments of
+    /// its path made of words never are, so a public address
+    /// (`NEXTAUTH_URL=http://localhost:3000`, an OAuth issuer) is never
+    /// kept, whatever its name says.
+    fn address(&mut self, value: &str) {
+        self.address_parts(value);
     }
 
-    /// The elements of an address, kept; whether any was.
+    /// The elements of an address that are secrets, kept; whether any was:
+    /// - the password of `user:pass@`, from four characters;
+    /// - the user of `user@` only when it is a known token (`ghp_...@`; a
+    ///   Sentry DSN's public key is not);
+    /// - the value of each `k=v` (query, fragment, `;` parameters) whole,
+    ///   as a field named `k` ([`secret_param`]: by the rule of a named
+    ///   field when `k` says a secret, else by a secret's shape);
+    /// - any other piece (a segment of the path, a piece without `=`) only
+    ///   when it has a secret's shape ([`unnamed_value`]: a known token's
+    ///   prefix, or twenty characters at the measured entropy and not made
+    ///   of words), as the secret segment of a Slack or Discord webhook.
     fn address_parts(&mut self, value: &str) -> bool {
         let mut secret = false;
         let Some((_, rest)) = value.split_once("://") else {
@@ -400,9 +440,13 @@ impl Kept {
         // The authority ends at the path, the query, the fragment, or the
         // `;` parameters of a JDBC address (`db:1433;password=...`).
         let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
-        let (_, tail) = rest.split_at(end);
+        let (authority, tail) = rest.split_at(end);
         secret |= self.password_of(value);
         let min = self.min;
+        if let Some((userinfo, _)) = authority.rsplit_once('@') {
+            let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
+            secret |= self.add(user, |v| known_token(v, min));
+        }
         // The path (segments, and their `;` parameters), the query and the
         // fragment (`&` and `;` pairs), cut apart first so that a `k=v`
         // value stays whole whatever it holds (`code=ab/cd:ef@gh`).
@@ -418,7 +462,7 @@ impl Kept {
             secret |= match piece.split_once('=') {
                 Some((key, field)) => {
                     let key = percent_decoded(key);
-                    if sensitive_key(&key) {
+                    if secret_param(&key) {
                         self.under(true, Some(&key), |out| {
                             out.add(field, |v| named_value(v, min))
                         })
@@ -428,7 +472,7 @@ impl Kept {
                         })
                     }
                 }
-                None => self.add(piece, |v| token_like(v, min)),
+                None => self.add(piece, |v| unnamed_value(v, min)),
             };
         }
         secret
@@ -506,39 +550,131 @@ impl Kept {
         self.under(named, Some(key), |out| out.value(value, named));
     }
 
-    /// A value under a name a framework publishes (D9-1, ADR-0126 addendum
-    /// of 2026-11-12, pass 10): the framework writes it into the code it
-    /// sends to every browser, so it is public by construction, whatever
-    /// its form (a Supabase anonymous key, a Firebase web key, `pk_live_`).
-    /// Kept only what is a secret put there by mistake, the same secret
-    /// whatever its name:
-    /// - a token whose prefix is a secret's ([`secret_token`]): never a
-    ///   JWT (`eyJ`) nor a Google browser key (`AIza`), which these names
-    ///   publish by design;
+    /// A value under a name a framework publishes (D9-1, D10-1, ADR-0126
+    /// addenda of 2026-11-12): the framework's convention declares public
+    /// every variable under such a prefix, and the framework writes into
+    /// the client's code those that this code reads. Kept if and only if it
+    /// carries an explicit marker of a secret, from a closed list:
+    /// - a token whose prefix is a secret's ([`secret_token`]);
+    /// - a PEM private key (`-----BEGIN ... PRIVATE KEY-----`);
+    /// - the password of an address's `user:pass@`;
+    /// - a `password=` or `pwd=` parameter, in any case, of an address or a
+    ///   connection string ([`PASSWORD_PARAMS`]);
     /// - a recovery phrase (BIP39);
-    /// - the password of an address's `user:pass@` (and the address whole).
+    /// - a JWT whose payload names a role other than `anon` (Supabase's
+    ///   `service_role`), or whose payload does not decode.
+    ///
+    /// The publishable forms are exempt ([`PUBLISHABLE_MARKERS`], a JWT of
+    /// role `anon`), and the rule of entropy alone never applies here: by
+    /// naming the value so, the person declared it public.
     fn published(&mut self, value: &str) {
         let value = unquoted(value.trim());
         if bip39_phrase(value).is_some() {
             return self.keep(value, false);
         }
+        if private_key_pem(value) {
+            let key = self.key_now.clone();
+            return self.under(true, key.as_deref(), |out| out.keep(value, true));
+        }
+        self.password_params(value);
         let min = self.min;
         for piece in std::iter::once(value).chain(value.split_whitespace()) {
             if address(piece) {
-                if self.password_of(piece) {
-                    self.add(piece, |v| !v.is_empty());
-                }
+                self.password_of(piece);
             } else {
-                self.add(piece, |v| secret_token(v, min));
+                self.add(piece, |v| published_secret(v, min));
+            }
+        }
+    }
+
+    /// The values of the `password=` and `pwd=` parameters of `text` (an
+    /// address's query, a connection string), kept as a named field's.
+    fn password_params(&mut self, text: &str) {
+        let min = self.min;
+        for part in text.split(['?', '&', ';', '#']) {
+            let Some((key, field)) = part.split_once('=') else {
+                continue;
+            };
+            let key = percent_decoded(key.trim());
+            if PASSWORD_PARAMS.contains(&key.to_ascii_lowercase().as_str()) {
+                self.under(true, Some(&key), |out| {
+                    out.add(field.trim(), |v| named_value(v, min))
+                });
             }
         }
     }
 }
 
-/// The prefixes of the names a framework writes into the code it sends to
-/// the browser (D9-1): Next.js, Vite, Create React App, Expo, Nuxt,
-/// SvelteKit and Astro (`PUBLIC_`), Gatsby. A closed list, tested; case
-/// counts, as the frameworks compare it.
+/// The parameters that hold a password, compared without case (D10-1).
+pub(crate) const PASSWORD_PARAMS: &[&str] = &["password", "pwd"];
+
+/// The publishable forms, never a secret's marker under a published name
+/// (D10-1): Stripe's publishable keys, a Mapbox public token (`pk.`), a
+/// Google browser key, a PostHog project key. A JWT of role `anon` is the
+/// other ([`jwt_kept`]). A closed list, tested.
+pub(crate) const PUBLISHABLE_MARKERS: &[&str] = &["pk_live_", "pk_test_", "pk.", "AIza", "phc_"];
+
+/// Whether `value`, under a published name, is a token that marks a
+/// secret: a secret's prefix, or a JWT [`jwt_kept`] keeps; never one of
+/// the [`PUBLISHABLE_MARKERS`].
+fn published_secret(value: &str, min: usize) -> bool {
+    !PUBLISHABLE_MARKERS
+        .iter()
+        .any(|marker| value.starts_with(marker))
+        && (secret_token(value, min) || (value.starts_with("eyJ") && jwt_kept(value)))
+}
+
+/// A JWT kept under a published name: its payload names a role other than
+/// `anon`, or does not decode to an object (fails closed). A payload that
+/// names no role is a public token's (D10-1).
+fn jwt_kept(value: &str) -> bool {
+    let payload = value
+        .split('.')
+        .nth(1)
+        .and_then(|part| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(part.trim_end_matches('='))
+                .ok()
+        })
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    match payload {
+        Some(serde_json::Value::Object(fields)) => match fields.get("role") {
+            None => false,
+            Some(serde_json::Value::String(role)) => role != "anon",
+            Some(_) => true,
+        },
+        _ => true,
+    }
+}
+
+/// A PEM private key: a `-----BEGIN ... PRIVATE KEY-----` line.
+fn private_key_pem(value: &str) -> bool {
+    value.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----")
+    })
+}
+
+/// Words that say a secret in an address's parameter only (D10-4): `sig`
+/// (a shared access signature), `signature` (a signed URL), `code` (an
+/// OAuth code). Too common in a variable's name (`ZIP_CODE`) to name a
+/// field.
+const PARAM_SECRET_WORDS: &[&str] = &["sig", "signature", "code"];
+
+/// Whether an address's parameter named `key` holds a secret: its name
+/// says one ([`sensitive_key`], [`PARAM_SECRET_WORDS`]).
+fn secret_param(key: &str) -> bool {
+    sensitive_key(key)
+        || key_words(key)
+            .iter()
+            .any(|word| PARAM_SECRET_WORDS.contains(&word.as_str()))
+}
+
+/// The prefixes of the names a framework declares public (D9-1, D10-5): by
+/// its convention every variable under such a prefix is public, and it
+/// writes into the client's code those that this code reads. Next.js, Vite,
+/// Create React App, Expo, Nuxt, SvelteKit and Astro (`PUBLIC_`), Gatsby. A
+/// closed list, tested; case counts, as the frameworks compare it.
 pub(crate) const PUBLISHED_NAME_PREFIXES: &[&str] = &[
     "NEXT_PUBLIC_",
     "VITE_",
@@ -557,10 +693,9 @@ fn published_name(key: &str) -> bool {
         .any(|prefix| key.len() > prefix.len() && key.starts_with(prefix))
 }
 
-/// The token prefixes a published name holds by design (D9-1): a JWT (the
-/// Supabase anonymous key is one; a `service_role` key under such a name is
-/// already in the browser's code, so keeping it would protect nothing) and
-/// a Google browser key (`AIza`, Firebase's web key).
+/// The token prefixes left out of [`secret_token`] (D9-1, D10-1): a JWT,
+/// which a published name keeps only by its payload ([`jwt_kept`]), and a
+/// Google browser key (`AIza`, Firebase's web key), publishable.
 pub(crate) const PUBLISHABLE_TOKEN_PREFIXES: &[&str] = &["eyJ", "AIza"];
 
 /// Percent escapes decoded (`%40` to `@`); the text as written when they do
@@ -802,30 +937,20 @@ fn default_credential(value: &str) -> bool {
 pub(crate) const BIP39_ENGLISH: &str = include_str!("bip39_english.txt");
 
 /// A recovery phrase: 12, 15, 18, 21 or 24 words of the BIP39 English list,
-/// however written (numbered, with commas, hyphens or line breaks between
-/// them, in any case), and its canonical form: the words in lower case,
-/// numbers left out, separated by single spaces (D8-3).
+/// however written (numbered, with commas, hyphens, line breaks, quotes,
+/// markup or any blank between them, in any case: [`Bip39Words`]), and its
+/// canonical form: the words in lower case, separated by single spaces
+/// (D8-3, D10-2).
 fn bip39_phrase(value: &str) -> Option<String> {
-    // Only words, numbers and separators: nothing else may sit between.
-    if !value
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c.is_whitespace() || ",.;:-)(/".contains(c))
-    {
-        return None;
-    }
-    let words: Vec<String> = value
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    if !matches!(words.len(), 12 | 15 | 18 | 21 | 24) {
-        return None;
-    }
     let list = bip39_list();
-    words
-        .iter()
-        .all(|word| list.contains(word.as_str()))
-        .then(|| words.join(" "))
+    let mut words = Vec::new();
+    for (word, joined) in Bip39Words::new(value.as_bytes()) {
+        if !joined && !words.is_empty() {
+            return None;
+        }
+        words.push(bip39_word(list, word)?);
+    }
+    matches!(words.len(), 12 | 15 | 18 | 21 | 24).then(|| words.join(" "))
 }
 
 /// The BIP39 English words, as a set.
@@ -835,65 +960,142 @@ fn bip39_list() -> &'static std::collections::HashSet<&'static str> {
     LIST.get_or_init(|| BIP39_ENGLISH.lines().collect())
 }
 
+/// `word` (ASCII letters) as a word of the list, in lower case; `None` when
+/// it is not one (no word of the list is longer than eight letters).
+fn bip39_word(list: &std::collections::HashSet<&'static str>, word: &[u8]) -> Option<&'static str> {
+    let mut lower = [0u8; 8];
+    if word.len() > lower.len() {
+        return None;
+    }
+    for (to, from) in lower.iter_mut().zip(word) {
+        *to = from.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&lower[..word.len()])
+        .ok()
+        .and_then(|word| list.get(word).copied())
+}
+
 /// The fewest words of a recovery phrase.
 const BIP39_MIN_WORDS: usize = 12;
 
-/// The request's side of [`bip39_phrase`] (D9-4): every run of
-/// [`BIP39_MIN_WORDS`] BIP39 words or more in `text`, written in the
-/// canonical form a phrase is kept in (lower case, single spaces), each run
-/// followed by a NUL. A run is broken by any word not in the list and by
-/// anything but the separators a phrase may be written with (blanks,
-/// numbers, `, . ; : - ) ( /`), as [`bip39_phrase`] reads them; a kept
-/// phrase of 12, 15, 18, 21 or 24 words is then found as a part of a run,
-/// which is every window of those lengths at once. One pass over the text,
-/// no word longer than eight letters looked up (the longest in the list):
-/// the cost is linear, and only consecutive BIP39 words are ever written.
+/// The most bytes between two words of one phrase (D10-2).
+pub(crate) const BIP39_MAX_GAP: usize = 16;
+
+/// The words of a text as a phrase reads them (D10-2), in one pass over its
+/// bytes: each run of ASCII letters is a word, and what lies between two
+/// words is a gap, any bytes that are not ASCII letters (a blank of any
+/// kind, Unicode's included, numbers, punctuation, quotes, JSON, Markdown),
+/// where an HTML tag or entity (`<li>`, `&nbsp;`) and a JSON escape (`\n`,
+/// `\u00a0`) count as gap too. Each word comes with whether it is joined to
+/// the one before: false for the first, and after a gap of more than
+/// [`BIP39_MAX_GAP`] bytes.
+pub(crate) struct Bip39Words<'a> {
+    text: &'a [u8],
+    at: usize,
+    first: bool,
+}
+
+impl<'a> Bip39Words<'a> {
+    pub(crate) fn new(text: &'a [u8]) -> Self {
+        Bip39Words {
+            text,
+            at: 0,
+            first: true,
+        }
+    }
+
+    /// The length of the gap's piece at `at`: a tag, an entity, an escape,
+    /// or one byte.
+    fn piece(&self, at: usize) -> usize {
+        let text = self.text;
+        let within = |close: u8, allowed: fn(u8) -> bool| {
+            let end = (at + BIP39_MAX_GAP).min(text.len());
+            text[at + 1..end]
+                .iter()
+                .position(|b| *b == close)
+                .filter(|n| text[at + 1..at + 1 + n].iter().all(|b| allowed(*b)))
+                .map(|n| n + 2)
+        };
+        match text[at] {
+            b'<' => within(b'>', |b| b != b'<').unwrap_or(1),
+            b'&' => within(b';', |b| b.is_ascii_alphanumeric() || b == b'#').unwrap_or(1),
+            b'\\' => match text.get(at + 1) {
+                Some(b'u')
+                    if text
+                        .get(at + 2..at + 6)
+                        .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit)) =>
+                {
+                    6
+                }
+                Some(b'n' | b'r' | b't' | b'b' | b'f') => 2,
+                _ => 1,
+            },
+            _ => 1,
+        }
+    }
+}
+
+impl<'a> Iterator for Bip39Words<'a> {
+    type Item = (&'a [u8], bool);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut gap = 0usize;
+        while self.at < self.text.len() && !self.text[self.at].is_ascii_alphabetic() {
+            let piece = self.piece(self.at);
+            gap += piece;
+            self.at += piece;
+        }
+        if self.at >= self.text.len() {
+            return None;
+        }
+        let start = self.at;
+        while self.at < self.text.len() && self.text[self.at].is_ascii_alphabetic() {
+            self.at += 1;
+        }
+        let joined = !self.first && gap <= BIP39_MAX_GAP;
+        self.first = false;
+        Some((&self.text[start..self.at], joined))
+    }
+}
+
+/// The request's side of [`bip39_phrase`] (D9-4, D10-2): every run of
+/// [`BIP39_MIN_WORDS`] BIP39 words or more in `text`, read as a phrase reads
+/// them ([`Bip39Words`]), written in the canonical form a phrase is kept in
+/// (lower case, single spaces), each run followed by a NUL. A run is
+/// broken by a word not in the list and by a gap of more than
+/// [`BIP39_MAX_GAP`] bytes; a kept phrase of 12, 15, 18, 21 or 24 words is
+/// then found as a part of a run, which is every window of those lengths
+/// at once. One pass over the bytes, the words written as they come and
+/// taken back when their run ends short: the cost is linear.
 #[must_use]
 pub(crate) fn bip39_runs(text: &[u8]) -> Vec<u8> {
     let list = bip39_list();
     let mut out = Vec::new();
-    let mut run: Vec<&'static str> = Vec::new();
-    let flush = |run: &mut Vec<&'static str>, out: &mut Vec<u8>| {
-        if run.len() >= BIP39_MIN_WORDS {
-            out.extend_from_slice(run.join(" ").as_bytes());
+    let mut start = 0usize;
+    let mut count = 0usize;
+    let end = |out: &mut Vec<u8>, start: &mut usize, count: &mut usize| {
+        if *count >= BIP39_MIN_WORDS {
             out.push(0);
-        }
-        run.clear();
-    };
-    let mut at = 0;
-    while at < text.len() {
-        let byte = text[at];
-        if byte.is_ascii_alphabetic() {
-            let end = text[at..]
-                .iter()
-                .position(|b| !b.is_ascii_alphabetic())
-                .map_or(text.len(), |n| at + n);
-            let word = &text[at..end];
-            let mut lower = [0u8; 8];
-            let found = (word.len() <= lower.len())
-                .then(|| {
-                    for (to, from) in lower.iter_mut().zip(word) {
-                        *to = from.to_ascii_lowercase();
-                    }
-                    std::str::from_utf8(&lower[..word.len()])
-                        .ok()
-                        .and_then(|word| list.get(word).copied())
-                })
-                .flatten();
-            match found {
-                Some(word) => run.push(word),
-                None => flush(&mut run, &mut out),
-            }
-            at = end;
         } else {
-            if !(byte.is_ascii_whitespace() || byte.is_ascii_digit() || b",.;:-)(/".contains(&byte))
-            {
-                flush(&mut run, &mut out);
+            out.truncate(*start);
+        }
+        *start = out.len();
+        *count = 0;
+    };
+    for (word, joined) in Bip39Words::new(text) {
+        let found = bip39_word(list, word);
+        if !joined || found.is_none() {
+            end(&mut out, &mut start, &mut count);
+        }
+        if let Some(word) = found {
+            if count > 0 {
+                out.push(b' ');
             }
-            at += 1;
+            out.extend_from_slice(word.as_bytes());
+            count += 1;
         }
     }
-    flush(&mut run, &mut out);
+    end(&mut out, &mut start, &mut count);
     out
 }
 
@@ -945,6 +1147,7 @@ fn public_value(value: &str) -> bool {
     region
         || host
         || email
+        || public_form(value)
         || lower.ends_with(".apps.googleusercontent.com")
         || (lower.starts_with("arn:") && !lower.contains('/'))
         || lower.starts_with('/')
@@ -1001,9 +1204,10 @@ fn cloud_region(lower: &str) -> bool {
 }
 
 /// A value of a field named as a secret: kept from four characters
-/// (`min` when lower), unless it is a trivial form.
+/// (`min` when lower), unless it is a trivial form or a public form
+/// ([`public_form`]: public under any name, D10-4).
 fn named_value(value: &str, min: usize) -> bool {
-    value.chars().count() >= min.min(NAMED_MIN_CHARS) && !trivial_form(value)
+    value.chars().count() >= min.min(NAMED_MIN_CHARS) && !trivial_form(value) && !public_form(value)
 }
 
 /// A value of a field not named as a secret: kept only when it has a
@@ -1016,9 +1220,11 @@ fn unnamed_value(value: &str, min: usize) -> bool {
     secret_shaped(value, min) && !public_form(value)
 }
 
-/// The public identifiers that have a token's shape, recognized under a
-/// field not named only (D9-2, ADR-0126 addendum of 2026-11-12, pass 10):
-/// a closed list of exact forms, anchored at both ends, tested:
+/// The public identifiers that have a token's shape, public under any
+/// name (D9-2 under a neutral name, D10-4 under every name, ADR-0126
+/// addenda of 2026-11-12): a closed list of exact forms, anchored at both
+/// ends, tested. No known token is written as one of them, and a key
+/// whose name says a secret is not made secret by its name alone:
 /// - an EVM address: `0x` and exactly 40 hex (a private key has 64: it
 ///   stays kept);
 /// - an image digest: `sha256:` and 64 lower case hex, after an image's
@@ -1243,16 +1449,6 @@ const KNOWN_SEGMENTS: &[&str] = &[
     "h265", "oauth2", "http2", "http3", "ipv4", "ipv6", "node18", "node20", "node22", "py311",
     "py312", "py313", "ubuntu22", "ubuntu24", "debian11", "debian12", "alpine3",
 ];
-
-/// A piece of an address that is not a `k=v`: kept when it reads as a
-/// token, sixteen characters or more, or `min` or more mixing letters and
-/// digits (`T0123ABCD`, the parts of a webhook's path).
-fn token_like(piece: &str, min: usize) -> bool {
-    let chars = piece.chars().count();
-    let letters = piece.chars().any(|c| c.is_ascii_alphabetic());
-    let digits = piece.chars().any(|c| c.is_ascii_digit());
-    chars >= ENTROPY_MIN_CHARS || (chars >= min && letters && digits)
-}
 
 /// The trivial forms, which leave out even a value named as a secret: a
 /// boolean or `null`, a decimal number, a scheme alone. So a PIN or a short

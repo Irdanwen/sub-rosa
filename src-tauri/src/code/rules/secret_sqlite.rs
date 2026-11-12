@@ -44,33 +44,85 @@ const MAX_STEPS_THOUSANDS: u32 = 50_000;
 /// One cell: its column's name, its text.
 pub type Cell = (String, String);
 
-/// The cells of the database in `bytes`; `None` when it does not open as
-/// one.
+/// What a reading of a database gave (D10-3): a reading that ended early
+/// is never taken for a whole one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Every row of every table read, each query to its end
+    /// (`SQLITE_DONE`).
+    Complete(Vec<Cell>),
+    /// The cells read before the reading ended early: the cap of cells or
+    /// of text, an error (a corrupt page, a value over the limit), the
+    /// step budget.
+    Partial(Vec<Cell>),
+    /// Not read: not a database, a schema that computes, a schema SQLite
+    /// cannot answer about.
+    Failed,
+}
+
+/// How one query ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// `SQLITE_DONE`: every row.
+    Done,
+    /// The caller asked to stop (a cap).
+    Stopped,
+    /// It could not run, or a step failed (an error, an interruption).
+    Failed,
+}
+
+/// The reading of the database in `bytes` ([`Reading`]).
 #[must_use]
-pub fn cells(bytes: &[u8]) -> Option<Vec<Cell>> {
+pub fn read(bytes: &[u8]) -> Reading {
     if bytes.len() < 100 || !bytes.starts_with(b"SQLite format 3\0") {
-        return None;
+        return Reading::Failed;
     }
-    let db = Database::open(bytes)?;
+    let Some(db) = Database::open(bytes) else {
+        return Reading::Failed;
+    };
     // A generated column or a virtual table, or a schema SQLite cannot
     // answer about: refused (see the module).
     if computes(&db) != Some(false) {
-        return None;
+        return Reading::Failed;
     }
-    let tables = db.strings("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+    let Some(tables) = db.strings("SELECT name FROM sqlite_master WHERE type = 'table'") else {
+        return Reading::Failed;
+    };
     let mut out = Vec::new();
     let mut text = 0usize;
+    let mut whole = true;
     for table in tables {
         let query = format!("SELECT * FROM \"{}\"", table.replace('"', "\"\""));
-        if !db.each_cell(&query, |column, value| {
+        match db.each_cell(&query, |column, value| {
             text += value.len();
             out.push((column.to_string(), value.to_string()));
             out.len() < MAX_CELLS && text < MAX_TEXT
         }) {
-            break;
+            Ended::Done => {}
+            Ended::Stopped => {
+                whole = false;
+                break;
+            }
+            // The next table may still read (a corrupt page is one
+            // table's).
+            Ended::Failed => whole = false,
         }
     }
-    Some(out)
+    if whole {
+        Reading::Complete(out)
+    } else {
+        Reading::Partial(out)
+    }
+}
+
+/// The cells of the database in `bytes`, read whole or in part ([`read`]);
+/// `None` when it was not read.
+#[must_use]
+pub fn cells(bytes: &[u8]) -> Option<Vec<Cell>> {
+    match read(bytes) {
+        Reading::Complete(cells) | Reading::Partial(cells) => Some(cells),
+        Reading::Failed => None,
+    }
 }
 
 /// A virtual table, as SQLite knows it: a table whose kind is not a
@@ -173,20 +225,21 @@ impl Database {
         let _ = self.each_cell(sql, |_, _| true);
     }
 
+    /// The text of every cell `sql` gives; `None` unless it ran to its end.
     fn strings(&self, sql: &str) -> Option<Vec<String>> {
         let mut out = Vec::new();
-        let finished = self.each_cell(sql, |_, value| {
+        let ended = self.each_cell(sql, |_, value| {
             out.push(value.to_string());
             true
         });
-        finished.then_some(out)
+        (ended == Ended::Done).then_some(out)
     }
 
-    /// Runs `sql`, giving `each` every cell as text; `false` when it could
-    /// not run or `each` asked to stop.
-    fn each_cell(&self, sql: &str, mut each: impl FnMut(&str, &str) -> bool) -> bool {
+    /// Runs `sql`, giving `each` every cell as text, and says how it ended
+    /// ([`Ended`]): only `SQLITE_DONE` is a reading to the end (D10-3).
+    fn each_cell(&self, sql: &str, mut each: impl FnMut(&str, &str) -> bool) -> Ended {
         let Ok(sql) = CString::new(sql) else {
-            return false;
+            return Ended::Failed;
         };
         let mut statement: *mut ffi::sqlite3_stmt = std::ptr::null_mut();
         // SAFETY: the statement is prepared on this handle and finalized
@@ -201,11 +254,16 @@ impl Database {
             ) != ffi::SQLITE_OK
             {
                 ffi::sqlite3_finalize(statement);
-                return false;
+                return Ended::Failed;
             }
             let columns = ffi::sqlite3_column_count(statement);
-            let mut going = true;
-            while going && ffi::sqlite3_step(statement) == ffi::SQLITE_ROW {
+            let ended = loop {
+                match ffi::sqlite3_step(statement) {
+                    ffi::SQLITE_ROW => {}
+                    ffi::SQLITE_DONE => break Ended::Done,
+                    _ => break Ended::Failed,
+                }
+                let mut going = true;
                 for column in 0..columns {
                     let name = text(ffi::sqlite3_column_name(statement, column));
                     let value = ffi::sqlite3_column_text(statement, column);
@@ -220,9 +278,12 @@ impl Database {
                         break;
                     }
                 }
-            }
+                if !going {
+                    break Ended::Stopped;
+                }
+            };
             ffi::sqlite3_finalize(statement);
-            going
+            ended
         }
     }
 }

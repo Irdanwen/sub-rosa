@@ -1072,9 +1072,11 @@ fn a_recovery_phrase_is_found_however_the_request_writes_it() {
     }
 }
 
-/// D9-4, the cost: the time the canonical view of BIP39 runs adds to a
-/// request of 1 MiB, of ordinary text and, the worst case, of BIP39 words
-/// only (every word a lookup, every run written).
+/// D9-4 and D10-2, the cost: the time the canonical view of BIP39 runs
+/// adds to a request of 1 MiB, of ordinary text and, the worst cases, of
+/// BIP39 words only (every word a lookup, every run written), and the
+/// tenth audit's hostile text. Debug build; the release figure is the
+/// bench's (`bench11`).
 #[test]
 fn the_cost_of_the_bip39_view_is_measured() {
     let (_held, _marks) = held();
@@ -1089,8 +1091,29 @@ fn the_cost_of_the_bip39_view_is_measured() {
     let ordinary = "The person asked for a refactor of the parser; the agent read the module, \
         wrote the tests, and ran them twice before the change was kept. ";
     let words = "zoo wrong vote toward title term swap sun sort skill ship scout ";
-    for (label, unit) in [("ordinary text", ordinary), ("BIP39 words only", words)] {
-        let text = unit.repeat(1024 * 1024 / unit.len() + 1);
+    // The tenth audit's hostile text: BIP39 words, a `!` every twelve.
+    let list: Vec<&str> = super::super::secret_formats::BIP39_ENGLISH
+        .lines()
+        .collect();
+    let mut hostile = String::new();
+    let mut i = 0usize;
+    while hostile.len() < 1024 * 1024 {
+        hostile.push_str(list[(i * 7919) % list.len()]);
+        hostile.push(if i % 12 == 11 { '!' } else { ' ' });
+        i += 1;
+    }
+    let texts = [
+        (
+            "ordinary text",
+            ordinary.repeat(1024 * 1024 / ordinary.len() + 1),
+        ),
+        (
+            "BIP39 words only",
+            words.repeat(1024 * 1024 / words.len() + 1),
+        ),
+        ("the tenth audit's hostile text", hostile),
+    ];
+    for (label, text) in texts {
         let started = std::time::Instant::now();
         let runs = super::super::secret_formats::bip39_runs(text.as_bytes());
         let view = started.elapsed();
@@ -1167,73 +1190,135 @@ fn evm_addresses(text: &str) -> std::collections::HashSet<String> {
     out
 }
 
-/// D9-2, measured on a real repository (`SUBROSA_COST_ROOT`, read only:
-/// its tracked files and its `.env.example` files): a `.env` holding its
-/// five most cited EVM addresses under neutral names, and the lines of its
-/// `.env.example` files, served OUTSIDE it (an empty folder, so "already
-/// readable" leaves nothing out); its tracked files sent as requests are
-/// refused under one in a hundred (the ninth audit: 6.4 %), a secret made
-/// now always.
+/// D9-2 and D10-4, measured on real repositories (`SUBROSA_COST_ROOTS`,
+/// read only: their tracked files and their `.env.example` files): for
+/// each, a `.env` holding its five most cited EVM addresses under the
+/// names its scripts use (`*_TOKEN_ADDRESS`, a secret's word) and the lines
+/// of its `.env.example` files, served OUTSIDE it (an empty folder, so
+/// "already readable" leaves nothing out); its tracked files sent as
+/// requests are refused under one in a hundred, in EACH repository (the
+/// tenth audit: 7.94 % on one), a secret made now always.
 #[test]
 #[cfg(unix)]
-#[ignore = "reads the tracked files of a repository on this disk"]
+#[ignore = "reads the tracked files of repositories on this disk"]
 fn public_identifiers_served_outside_their_repository_cost_under_one_percent() {
-    let Some(root) = std::env::var_os("SUBROSA_COST_ROOT") else {
+    let Some(roots) = std::env::var_os("SUBROSA_COST_ROOTS") else {
         return;
     };
-    let root = Path::new(&root).canonicalize().unwrap();
-    let files = tracked_files(&root);
-    let mut cited: HashMap<String, usize> = HashMap::new();
-    for (_, text) in &files {
-        for address in evm_addresses(text) {
-            *cited.entry(address).or_default() += 1;
+    let mut over = Vec::new();
+    for root in std::env::split_paths(&roots) {
+        let root = root.canonicalize().unwrap();
+        let files = tracked_files(&root);
+        let mut cited: HashMap<String, usize> = HashMap::new();
+        for (_, text) in &files {
+            for address in evm_addresses(text) {
+                *cited.entry(address).or_default() += 1;
+            }
         }
+        let mut ranked: Vec<(String, usize)> = cited.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let top: Vec<(String, usize)> = ranked.into_iter().take(5).collect();
+        let with_any = files
+            .iter()
+            .filter(|(_, text)| top.iter().any(|(a, _)| text.contains(a.as_str())))
+            .count();
+        let mut env = String::new();
+        for (at, (address, _)) in top.iter().enumerate() {
+            env.push_str(&format!("CONTRACT_{at}_TOKEN_ADDRESS={address}\n"));
+        }
+        let examples: Vec<&(String, String)> = files
+            .iter()
+            .filter(|(name, _)| name.ends_with(".env.example"))
+            .collect();
+        for (_, text) in &examples {
+            env.push_str(text);
+            env.push('\n');
+        }
+        let secret = format!("cdm_{}", uuid::Uuid::new_v4().simple());
+        env.push_str(&format!("API_KEY={secret}\n"));
+        let (_held, _marks) = held();
+        let outside = tempfile::tempdir().unwrap();
+        remember(&outside.path().canonicalize().unwrap().join(".env"), &env);
+        let refused: Vec<&String> = files
+            .iter()
+            .filter(|(_, text)| carried_in(&request(text)) != Ok(false))
+            .map(|(name, _)| name)
+            .collect();
+        eprintln!(
+            "{}: {} tracked files read; the five most cited EVM addresses {:?} are in {with_any} ({:.2} %); {} .env.example files served with them outside the repository; {} of {} files refused ({:.2} %): {:?}",
+            root.display(),
+            files.len(),
+            top.iter().map(|(a, n)| format!("{}…{} in {n}", &a[..6], &a[38..])).collect::<Vec<_>>(),
+            100.0 * with_any as f64 / files.len().max(1) as f64,
+            examples.len(),
+            refused.len(),
+            files.len(),
+            100.0 * refused.len() as f64 / files.len().max(1) as f64,
+            refused.iter().take(20).collect::<Vec<_>>()
+        );
+        if refused.len() * 100 >= files.len() {
+            over.push(format!(
+                "{}: {} of {}",
+                root.display(),
+                refused.len(),
+                files.len()
+            ));
+        }
+        assert_eq!(carried_in(&request(&secret)), Ok(true), "the secret");
     }
-    let mut ranked: Vec<(String, usize)> = cited.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let top: Vec<(String, usize)> = ranked.into_iter().take(5).collect();
-    let with_any = files
-        .iter()
-        .filter(|(_, text)| top.iter().any(|(a, _)| text.contains(a.as_str())))
-        .count();
-    let mut env = String::new();
-    for (at, (address, _)) in top.iter().enumerate() {
-        env.push_str(&format!("CONTRACT_{at}={address}\n"));
-    }
-    let examples: Vec<&(String, String)> = files
-        .iter()
-        .filter(|(name, _)| name.ends_with(".env.example"))
-        .collect();
-    for (_, text) in &examples {
-        env.push_str(text);
-        env.push('\n');
-    }
-    let secret = format!("cdm_{}", uuid::Uuid::new_v4().simple());
-    env.push_str(&format!("API_KEY={secret}\n"));
+    assert!(over.is_empty(), "{over:?}");
+}
+
+/// The tenth audit's echoes (`essais10/audit10_tests.rs`,
+/// `audit10_bip39_requests`): a phrase served with spaces is refused
+/// however a request writes it again, quotes, markup and Unicode blanks
+/// included (D10-2); half of it is not.
+#[test]
+fn the_tenth_audits_bip39_echoes() {
     let (_held, _marks) = held();
-    let outside = tempfile::tempdir().unwrap();
-    remember(&outside.path().canonicalize().unwrap().join(".env"), &env);
-    let refused: Vec<&String> = files
-        .iter()
-        .filter(|(_, text)| carried_in(&request(text)) != Ok(false))
-        .map(|(name, _)| name)
-        .collect();
-    eprintln!(
-        "{}: {} tracked files read; the five most cited EVM addresses {:?} are in {with_any} ({:.2} %); {} .env.example files served with them outside the repository; {} of {} files refused ({:.2} %): {:?}",
-        root.display(),
-        files.len(),
-        top.iter().map(|(a, n)| format!("{}…{} in {n}", &a[..6], &a[38..])).collect::<Vec<_>>(),
-        100.0 * with_any as f64 / files.len().max(1) as f64,
-        examples.len(),
-        refused.len(),
-        files.len(),
-        100.0 * refused.len() as f64 / files.len().max(1) as f64,
-        refused.iter().take(20).collect::<Vec<_>>()
+    let served = tempfile::tempdir().unwrap();
+    let words =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    remember(
+        &served.path().canonicalize().unwrap().join(".env"),
+        &format!("MNEMONIC=\"{words}\"\n"),
     );
-    assert!(
-        refused.len() * 100 < files.len(),
-        "{} refused",
-        refused.len()
-    );
-    assert_eq!(carried_in(&request(&secret)), Ok(true), "the secret");
+    let w: Vec<&str> = words.split(' ').collect();
+    let each = |open: &str, close: &str, joint: &str| {
+        w.iter()
+            .map(|x| format!("{open}{x}{close}"))
+            .collect::<Vec<_>>()
+            .join(joint)
+    };
+    for (label, echo, found) in [
+        ("control", words.to_string(), true),
+        ("JSON array", format!("[{}]", each("\"", "\"", ",\n")), true),
+        (
+            "Python's print of split()",
+            format!("[{}]", each("'", "'", ", ")),
+            true,
+        ),
+        ("markdown bold", each("**", "**", " "), true),
+        ("markdown dashes", each("- ", "", "\n"), true),
+        ("markdown stars", each("* ", "", "\n"), true),
+        ("backticks", each("`", "`", " "), true),
+        (
+            "HTML list",
+            format!("<ol>{}</ol>", each("<li>", "</li>", "")),
+            true,
+        ),
+        ("NBSP", w.join("\u{a0}"), true),
+        ("zero-width space", w.join("\u{200b} "), true),
+        ("tabs", w.join("\t"), true),
+        ("pipes", format!("| {} |", w.join(" | ")), true),
+        (
+            // Dashes, not blanks: the view without blanks would join them.
+            "a long gap",
+            format!("{}{}{}", w[..6].join(" "), "-".repeat(17), w[6..].join(" ")),
+            false,
+        ),
+        ("eleven words", w[..11].join(" "), false),
+    ] {
+        assert_eq!(carried_in(&body(&echo)), Ok(found), "{label}");
+    }
 }
