@@ -2406,3 +2406,175 @@ they pass (22 of 22, exit 0), and `make verify` then gave 0 (vitest 554
 files, 6,844 tests; the Rust lib 2,794 passed). The batches of the
 campaign ran longer than 45 minutes by the wall clock while the machine
 slept on battery: the bound counts the time awake.
+
+## Addendum 2026-11-12: secret files, tenth pass (what a framework publishes, what a public identifier looks like)
+
+The ninth audit (8.5/10, gate P3 passed with a reserve) found two classes
+of public values still kept as secrets: a framework's public keys under
+the names it publishes (D9-1), and public identifiers that have a
+token's shape under a neutral name (D9-2, the reserve: five contract
+addresses served outside the repository that cites them refused 6.4 % of
+its files). It also asked for the threshold to be written (D9-3), for a
+recovery phrase to be read canonically on the request's side too (D9-4),
+for the card's sentence on default passwords to be exact (D9-5), and for
+the schema of a database to be asked of SQLite rather than read as text
+(D9-6). Its probes (`essais9/`) are tests now
+(`the_ninth_audits_cases`, `the_ninth_audits_body_fields`,
+`a_recovery_phrase_is_found_however_the_request_writes_it`, the ninth
+audit's databases in `the_hostile_databases_measured`).
+
+**D9-1, a name a framework publishes.** A variable whose name starts with
+a publication prefix is written by its framework into the code every
+browser downloads: its value is public by construction. A closed list,
+tested, compared in its case at the start of the name: `NEXT_PUBLIC_`,
+`VITE_`, `REACT_APP_`, `EXPO_PUBLIC_`, `NUXT_PUBLIC_`, `PUBLIC_`
+(SvelteKit, Astro), `GATSBY_`. Under such a name a value is kept only
+when it is a secret put there by mistake: a token whose prefix is a
+secret's (the closed list of the ninth pass, `sk_live_`, `sk-`, `ghp_`,
+`github_pat_`, `AKIA` and the rest; `pk_live_` and `pk_test_` were never
+in it), a recovery phrase, or the password of an address's `user:pass@`.
+Two prefixes of that list are left out under these names: a JWT (`eyJ`)
+and a Google browser key (`AIza`). The Supabase anonymous key is a JWT
+and a Firebase web key starts with `AIza`, and both are meant to be
+published. A `service_role` key put under `NEXT_PUBLIC_` would be a JWT
+too, and it would not be kept. That is deliberate: once a key is under
+such a name it is already in the bundle every visitor downloads, so
+keeping it here would protect nothing, and refusing every request that
+names the anonymous key would cost a great deal. The six keys of the
+audit (Supabase anonymous, Firebase web, `pk_live_`, Mapbox `pk.eyJ`,
+PostHog `phc_`, Algolia search) are no longer kept;
+`NEXT_PUBLIC_X=sk_live_...` is, under each of the seven prefixes
+(`a_published_name_keeps_only_a_secret_put_there_by_mistake`). A Sentry
+DSN under a published name (its public key as the address's user, no
+password) is not kept.
+
+**D9-2, public forms, under a neutral name only.** A closed list of exact
+forms, anchored at both ends, tested with their near misses
+(`the_public_forms_are_exact`): an EVM address, `0x` and exactly forty
+hex (a private key has sixty-four and stays kept); an image digest,
+`sha256:` and sixty-four lower case hex, alone or after an image's name
+and `@`; an IPFS CID, `Qm` and forty-four base58 (v0) or `bafy` and
+fifty-five lower case base32 (v1 with SHA-256, fifty-nine characters); a
+Firebase app identifier, `1:<digits>:(web|ios|android):<hex>`. Under a
+name that says a secret nothing changes: `PRIVATE_KEY=0x` and forty hex
+stays kept, and so does the audit's own `TOKEN_CONTRACT=0x...`, `TOKEN`
+being a secret's word. Two shapes are deliberately not public forms: a
+bare forty hex, because it is also the shape of a commit and of the old
+GitHub tokens, and a UUID, because some API keys are UUIDs (Heroku's).
+Both stay kept under any name.
+
+Measured on CarpeDiem (`public_identifiers_served_outside_their_repository_cost_under_one_percent`,
+read only: its tracked files and its two `.env.example`). A `.env` holding
+its five most cited EVM addresses under neutral names and the lines of
+its two `.env.example`, served from an empty folder outside the
+repository, so that "already readable" leaves nothing out. 1,223 tracked
+text files were read (of 1,275 tracked). The five addresses are in 89 of
+them (7.28 %), and 5 files are refused (0.41 %, under the target of 1 %):
+the two `.env.example` themselves, a README, `operator/src/config.ts`
+and a mailer test. They hold the templates' placeholders under names
+that say a secret (`JWT_SECRET=change-this-...`,
+`OPERATOR_PRIVATE_KEY=0x_your_...`), which the named rule keeps on
+purpose. The secret made at run time is refused. The 52 public templates
+of the threshold's measure: 144 values with a secret's shape under
+neutral names, all EVM addresses, of which the whole rule now keeps 0
+(the measure asserts it).
+
+**D9-3, what the threshold lets through under a neutral name.** Under a
+name that does not say a secret, a value without a known prefix is kept
+only from twenty characters, at 3.0 bits per character, and when it is
+not made of words or versions. So these pass: a hex of fewer than twenty
+characters (`a3f9c2e1b7d4f608`), a short base62 (`Kq8zP2mX9vL3nR7tW4`,
+eighteen characters), a key made of words and dashes however long
+(`correct-horse-battery-staple-99`, `Amber-Falcon-River-Moon-42`), and a
+dotted token of letters only. Each of them is kept as soon as it sits
+under a name that says a secret (`WEBHOOK_TOKEN`, `SERVICE_SECRET`,
+`INVITE_KEY`, `SIGNING_KEY`), and the tests hold both sides
+(`the_ninth_audits_cases`).
+
+**D9-4, a recovery phrase on the request's side.** The text of a request
+(the strings of its JSON body, or the body as sent) is read once more in
+the form a phrase is kept in. Every run of twelve BIP39 words or more,
+broken only by blanks, numbers and `, . ; : - ) ( /` (the separators
+`bip39_phrase` reads), is written in lower case with single spaces, and
+the kept phrases are looked for in those runs. A phrase of 12, 15, 18,
+21 or 24 words is found as part of a run, which covers every window of
+those lengths at once. Only consecutive BIP39 words are written, in one
+linear pass, and no word longer than eight letters is looked up. A phrase
+served with spaces is now refused when it is echoed with commas,
+numbered, one word a line or in capitals, and so is a phrase served
+numbered or with commas. Half of a 24-word phrase is not refused, by
+construction: twelve unknown words of twenty-four still leave 132 bits.
+A phrase split across two messages is not found either, as before.
+Measured on 1 MiB (`bench10`, release): the BIP39 view adds 3.3 ms to an
+ordinary request (9.8 ms for the three earlier views) and 9.5 ms in the
+worst case, a request made of BIP39 words only. Both figures include
+decoding the body again, which the app does not repeat. In the debug test
+(`the_cost_of_the_bip39_view_is_measured`), the whole search takes
+149 ms and 192 ms.
+
+**D9-5, the card's sentence.** "They protect nothing" was too strong for
+`welcome` or `p@ssw0rd`, which are weak but sometimes real. The card now
+says: "A few passwords, such as password, changeme or admin, are not
+protected here because they appear everywhere: they are default or very
+common passwords, which an attacker tries first", in the six languages
+of the catalog.
+
+**D9-6, the schema asked of SQLite.** Generated columns and virtual tables
+are no longer found by reading the schema's text, which a comment could
+disguise (`AS/**/(`). SQLite is asked instead, as it parsed the schema. A
+virtual table is any table that `pragma_table_list` does not call a
+table or a view (`virtual`, and the `shadow` tables a virtual one keeps),
+a table of `sqlite_schema` without a page of its own (`rootpage` 0 or
+less, or null), or SQL that SQLite wrote as `CREATE VIRTUAL`. A generated
+column is one that `pragma_table_xinfo` reports with `hidden` 2 or 3. The
+virtual tables are asked first, because `pragma_table_xinfo` would open
+one. When SQLite cannot answer, the database is refused too
+(`the_schema_is_asked_of_sqlite_not_read_as_text`: a comment, a mixed
+case, line breaks and a quoted table name are refused, and a plain table
+whose column is named `generated` and whose default holds ` as (` is
+read, which the text rule refused). `SQLITE_LIMIT_LENGTH` now has a test
+of its own (`no_cell_over_64_kib_is_ever_read`): a stored cell of
+64 KiB + 1, 100 KiB or 1 MiB is never read, whole or in part, and one of
+exactly 64 KiB is. The ninth audit's databases: `gen_comment.db` is
+refused like the others, and no value kept exceeds 64 KiB. Peak resident
+memory went from 19 to 51 MiB over the ten databases (`stored_big.db` is
+5 MB and is read whole by this measure, whereas the app reads 256 KiB).
+
+**Mutations, on a copy of the head.** 27 mutants (`mutate14.py`), in two
+batches bounded to 45 minutes, ran on a `git archive` copy of `c44c7c239`.
+The reaper's barrier in the copy was compared byte for byte with the
+committed one before each launch and never mutated, and each mutant ran
+its one test only. All 27 were caught. P1 to P7 cover the published
+names: the list ignored, a prefix dropped, the publishable tokens kept,
+the secret tokens not kept, the phrase and the password under such a
+name, a case-blind match. F1 to F7 cover the public forms: ignored, an
+EVM address of any length, a digest of any case, the base58 alphabet, the
+CID's length, the Firebase platform, the image's name. B1 to B5 cover the
+BIP39 view: off, punctuation, numbers, thirteen words, a run unbroken by
+an unknown word. S1 to S5 cover SQLite: the length limit removed or
+raised, the schema not asked, either kind of generated column, the
+virtual tables. C1 puts the old sentence back on the card. The next
+commit (`028285296`) changes only a fake DSN in a test (see below). The
+six mutants P1b to P6, which run that test or its neighbours, were
+replayed on a copy of it: 6 of 6 caught.
+
+**Verification, exit codes** (`verify12.sh`, head `c44c7c239`, the lib's
+test binary copied and its sha256 unchanged across the series): clippy
+0; doc tests 0; the oracle 0; the real jail 0; real Hermes turns 0
+(`secret_turn_tests`, 25 s); the CLI end to end 0; the real worktree 0;
+third-party false positives 0 (1 file of 24,779); per project 0; outside
+git 0; the 403 corpus 0 (0 of 19); glued roots 0; documented commands 0;
+the threshold 0; public settings 0 (0 of 3,562, 0 of 14, in git and
+outside); the cost on CarpeDiem 0 (0.41 %); the hostile databases 0;
+latency 0; iOS 0 and its simulator 0; i18n 0; the ratchet 0; duplicates
+0. Three steps gave 101, 101 and 2 on the first run: the lib suite (4 of
+2,804), the integration tests and `make verify`. In each, the failures
+were path confinement tests, because the run's `TMPDIR` was
+`/tmp/srx/secrets`, a folder that the path confinement refuses by name
+(as it should). Rerun with `TMPDIR=/tmp/srx/secrets-p10` (`verify12b.sh`):
+the lib suite 0 (2,804 passed), the integration tests 0, `make verify` 0
+(vitest 554 files, 6,844 tests). Outside git, one file of 3,561 was
+refused: this pass's own D9-1 test, which reused the fake Sentry DSN of
+the measure's `.env`. That test now has a DSN of its own (`028285296`),
+and outside git, rerun on a fresh copy of the binary, refuses 0 of 3,561;
+the secret suite 0, public settings 0.
