@@ -5023,6 +5023,11 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   inscriptions lit toute la crate ; seul le profil de la prison autorise
   le marqueur : `jailed_git`, `repo_git_jail` et `git_env` ne sont jamais
   ceux du reaper (table dans l'ADR) ;
+- passe 13 : la gestion des runs dans `jail_reaper_runs.rs` (déplacement
+  pur) ; un meneur illisible à `led_by` (disparu ou zombie) termine son
+  run aussitôt, en échec fermé ; `jailed_git` passe `-c gc.auto=0 -c
+  maintenance.auto=false` ; le test des programmes plantés du conseil ne
+  compte plus que l'appel portant le chemin propre à son dépôt ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

@@ -126,8 +126,22 @@ fn mark_floor(mark: &str) -> Option<(u64, u64)> {
 /// run, alive while that leader runs and until its stop takes the mark
 /// (`doomed_with`).
 pub(super) fn remember(pid: u32, mark: String) {
+    // A leader whose start cannot be read at all (gone, or reaped from a
+    // zombie) leaves no run that could live on: it ends now, so its
+    // processes are any stop's, never spared (R9-1).
     #[cfg(target_os = "macos")]
-    run_started(&mark, seen(pid).map(|found| (pid, found.started)));
+    match seen(pid)
+        .map(|found| found.started)
+        .or_else(|| zombie_started(pid))
+    {
+        Some(started) => run_started(&mark, Some((pid, started))),
+        None => {
+            eprintln!(
+                "hermes runtime: the jailed run's leader {pid} could not be read; its run ends"
+            );
+            run_ended(&mark);
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     run_started(&mark, None);
     let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());

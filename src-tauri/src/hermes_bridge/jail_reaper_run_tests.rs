@@ -590,6 +590,52 @@ fn a_run_is_entered_only_where_its_end_is_certain() {
     run_ended(&mark);
 }
 
+/// A leader that ended before it is led (gone, or a zombie not yet reaped)
+/// leaves no run alive: its run ends at once, failing closed (R9-1).
+#[test]
+fn a_leader_gone_before_it_is_led_ends_its_run() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let alive = |mark: &str| live_runs_but("none").contains(&run_marker(mark));
+    for reaped in [true, false] {
+        let mark = new_mark();
+        let (mut child, run) = spawn_in_run(Some(&mark), || {
+            std::process::Command::new("/usr/bin/true")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        })
+        .unwrap();
+        let pid = child.id();
+        if reaped {
+            let _ = child.wait();
+        } else {
+            // Ended, not reaped: a zombie, whose start only the kernel's
+            // entry still gives.
+            for _ in 0..80 {
+                if zombie_started(pid).is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert!(
+                zombie_started(pid).is_some(),
+                "the leader never became a zombie"
+            );
+        }
+        assert!(alive(&mark), "the run was not entered before its spawn");
+        run.unwrap().led_by(pid);
+        assert!(
+            !alive(&mark),
+            "a leader gone before it was led left its run alive (reaped: {reaped})"
+        );
+        let _ = child.wait();
+        let _ = doomed_with(pid);
+    }
+}
+
 /// What enters a run, file by file, in every source of the crate but the
 /// tests': calls of `jail_reaper::remember`, `live_run`, `spawn_in_run`
 /// and `led_by`, and in `jail_reaper.rs` the entering itself

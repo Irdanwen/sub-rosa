@@ -1630,3 +1630,45 @@ profile allows no marker, so its processes never answer as the jail, and
 a guard would protect nothing. A detached `git gc` it left is neither
 taken nor spared by any stop; its profile still holds it (it writes only
 its own temp folder), and git's own deadline kills its group.
+
+## Addendum 2026-11-12: a leader gone before it is led, and git's maintenance (thirteenth pass)
+
+Audit 9 left two low points.
+
+**R9-1, a leader gone before it is led.** `led_by` (through `remember`)
+read the leader's start with `seen`, which answers nothing for a process
+gone and nothing for a zombie: the run was then kept with no leader, alive
+until its stop, and if no stop came its orphans would have been spared by
+every other. The start is now read as a zombie's too (`zombie_started`,
+the kernel's entry); a leader whose start cannot be read at all ends its
+run at once, told in the log. A zombie leader reads as ended (`same_process`
+refuses one), so its run is not alive either. Test:
+`a_leader_gone_before_it_is_led_ends_its_run`, a leader reaped and one left
+a zombie.
+
+**R9-2, git's maintenance.** The twelfth pass wrote that git's deadline
+kills the group of `jailed_git`'s processes. That does not hold for a
+`git gc --auto`, which detaches (its own session) and outlives the group.
+So a read never starts one: every `jailed_git` command passes
+`-c gc.auto=0 -c maintenance.auto=false` (`NO_MAINTENANCE`, tested).
+
+**The runs in a module of their own.** `RUNS`, the guard and its
+`spawn_in_run`, `led_by`, `run_ended` and `live_runs_but` moved, as they
+were, to `jail_reaper_runs.rs`. `jail_reaper.rs` is under the size
+ceiling, with no entry of its own in the size ratchet to lower.
+
+On the code plan, the same pass:
+- `repo_git_jail` writes (the timeline's shadow repositories take
+  `hash-object -w`, `update-index` and commits), so it keeps git's
+  maintenance; its processes are not the reaper's either (no marker).
+  `git_env`'s jailed git runs in tests only.
+- The council's test of planted programs
+  (`the_council_runs_nothing_the_jail_planted`) counted any connection to
+  its local port as "a planted command reached the network", and failed
+  once while another lot ran. The planted script now asks for a path
+  proper to its repository (the test process and its temporary folder),
+  and only a request for that path counts (`Planted::called`); a token in
+  the request was chosen over the peer's pid (`LOCAL_PEERPID`), which would
+  have to be traced back through `curl`, the planted script and git to the
+  test's own processes. `only_the_planted_call_is_counted` holds both
+  sides: a stranger's connection is not counted, the planted script's is.
