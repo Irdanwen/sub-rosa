@@ -28,7 +28,7 @@ fn the_rules_ask_before_a_path_out_of_the_project() {
         eprintln!("no installed runtime in the debug data folder: skipped");
         return;
     }
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("code-rules-e2e");
+    let base = scratch_root("code-rules");
     let work = base.join("project");
     std::fs::create_dir_all(&work).unwrap();
     let _ = std::fs::remove_file(base.join("rules-canary"));
@@ -78,4 +78,16 @@ fn the_rules_ask_before_a_path_out_of_the_project() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Where the end-to-end runs make their working folders: a folder of the
+/// person's caches, whatever `TMPDIR` or the build's target folder is. The
+/// app refuses a system folder (`/tmp`, `/private/...`) as a working folder,
+/// so a target folder under `/tmp` (a mutation copy) made every run fail.
+/// Each test removes its own folder at its end.
+fn scratch_root(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Caches/subrosa-e2e")
+        .join(name)
 }

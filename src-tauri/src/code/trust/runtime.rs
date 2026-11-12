@@ -410,19 +410,10 @@ case ${ZSH_VERSION-} in
   ?*) eval 'typeset -r PATH path 2>/dev/null' ;;
   *) readonly PATH 2>/dev/null ;;
 esac
-# Back to the folder the shell was started in: its start-up files were read
-# from `/` (seventh audit, L1), so a relative entry they put on PATH, or a
-# program they call by its name, found nothing of the folder. PWD as it
-# was, OLDPWD as a shell starting there has it (zsh: the same folder, bash:
-# none; neither takes it from its environment).
-if [ -n "${SUBROSA_ORIG_PWD-}" ]; then
-  \cd -- "$SUBROSA_ORIG_PWD" 2>/dev/null || echo "Sub Rosa: cannot go back to $SUBROSA_ORIG_PWD" >&2
-  case ${ZSH_VERSION-} in
-    ?*) OLDPWD=$PWD ;;
-    *) unset OLDPWD ;;
-  esac
-  unset SUBROSA_ORIG_PWD
-fi
+# The guard never changes folder: whoever sent the shell to `/` brings it
+# back, once the traps are gone at the top level (eighth audit, D8: bash
+# puts a DEBUG trap back when a sourced file ends, so a return made here
+# would let it fire from the folder).
 "#;
 
 /// The shells of a runtime in a folder not trusted: its `SHELL` (fifth
@@ -530,16 +521,22 @@ if [ "$c" = 1 ] && [ "$at" -gt 0 ]; then
     if [ "$i" = "$at" ]; then
       SUBROSA_SHELL_COMMAND=$a
       export SUBROSA_SHELL_COMMAND
-      a=". '$guard'
-case \${ZSH_VERSION-} in ?*) trap - DEBUG ZERR EXIT ;; *) case \${BASH_VERSION-} in ?*) trap - DEBUG RETURN ERR EXIT ;; esac ;; esac
-eval \"unset SUBROSA_SHELL_COMMAND
+      a="\\. '$guard'
+case \${ZSH_VERSION-} in ?*) \\trap - DEBUG ZERR EXIT ;; *) case \${BASH_VERSION-} in ?*) \\trap - DEBUG RETURN ERR EXIT ;; *) \\trap - EXIT ;; esac ;; esac
+\\cd -- \"\$SUBROSA_ORIG_PWD\" || \\exit 126
+case \${ZSH_VERSION-} in ?*) OLDPWD=\$PWD ;; *) \\unset OLDPWD ;; esac
+\\unset SUBROSA_ORIG_PWD
+\\eval \"\\\\unset SUBROSA_SHELL_COMMAND
 \$SUBROSA_SHELL_COMMAND\""
     fi
     set -- "$@" "$a"
   done
   shift "$n"
   # Its start-up files are read from `/`, never from the folder (seventh
-  # audit, L1); the guard comes back to it after them.
+  # audit, L1); the command string comes back to it once the guard has run
+  # and every trap is gone (eighth audit, D8). Its control words are quoted:
+  # zsh reads the whole string, aliases of the start-up files and all,
+  # before it runs a line of it.
   SUBROSA_ORIG_PWD=$PWD
   export SUBROSA_ORIG_PWD
   cd / || exit 126
@@ -571,10 +568,13 @@ pub const SHELL_SHIM_NAMES: &[&str] = &["bash", "zsh", "sh", "dash", "ksh", "mks
 /// The `bash` the terminal of a runtime in a folder not trusted finds first
 /// on the runtime's own `PATH` (Hermes' `_find_bash`, `shutil.which`, for
 /// its login snapshot and every command): a login or interactive bash reads
-/// its start-up files from `/` and not from the folder (seventh audit, L1),
-/// and the guard, the last file the terminal sources
-/// (`terminal_config_block`), brings it back. Any other bash runs as it is:
-/// the snapshot's commands are not login shells and read no start-up file.
+/// its start-up files from `/` and not from the folder (seventh audit, L1).
+/// Right after the guard, the last file the terminal sources
+/// (`terminal_config_block`), it clears the traps at the top level and only
+/// then comes back to the folder (eighth audit, D8); a login bash whose
+/// command does not source the guard is refused. Any other bash runs as it
+/// is: the snapshot's commands are not login shells and read no start-up
+/// file.
 pub const TERMINAL_BASH: &str = r#"#!/bin/sh
 # Sub Rosa (lot C3.2): the bash the terminal of a runtime whose folder the
 # person has not trusted finds first. A login or interactive bash reads its
@@ -599,23 +599,65 @@ done
 set +f
 IFS=$ifs_was
 [ -n "$real" ] || real=/bin/bash
+# The options as bash reads them: -c anywhere among them makes the first
+# word that is not an option the command string.
+n=$#
+state=opts
 login=0
-value=0
+c=0
+at=0
+i=0
 for a do
-  if [ "$value" = 1 ]; then
-    value=0
-    continue
-  fi
-  case $a in
-    --login|--interactive) login=1 ;;
-    --rcfile|--init-file|-o|+o|-O|+O) value=1 ;;
-    --*) ;;
-    -*[li]*) login=1 ;;
-    -*|+*) ;;
-    *) break ;;
+  i=$((i + 1))
+  case $state in
+    value) state=opts ;;
+    end) at=$i; state=done ;;
+    opts)
+      case $a in
+        --login|--interactive) login=1 ;;
+        --rcfile|--init-file|-o|+o|-O|+O) state=value ;;
+        --) state=end ;;
+        --*) ;;
+        -*|+*)
+          case $a in -*c*) c=1 ;; esac
+          case $a in -*[li]*) login=1 ;; esac
+          ;;
+        *) at=$i; state=done ;;
+      esac
+      ;;
   esac
 done
 if [ "$login" = 1 ]; then
+  # Hermes' login snapshot: the files it sources (`shell_init_files`), the
+  # PATH guard last, then its own script. Right after the guard, at the top
+  # level, its traps go (bash puts a DEBUG trap back when a sourced file
+  # ends) and only then the shell comes back to the folder (eighth audit,
+  # D8). A login bash given anything else is refused.
+  mark="/untrusted_path.sh' 2>/dev/null || true
+"
+  back='\trap - DEBUG RETURN ERR EXIT
+\cd -- "$SUBROSA_ORIG_PWD" || \exit 126
+\unset OLDPWD SUBROSA_ORIG_PWD
+'
+  found=0
+  i=0
+  for a do
+    i=$((i + 1))
+    if [ "$c" = 1 ] && [ "$i" = "$at" ]; then
+      case $a in
+        *"$mark"*)
+          a="${a%%"$mark"*}$mark$back${a#*"$mark"}"
+          found=1
+          ;;
+      esac
+    fi
+    set -- "$@" "$a"
+  done
+  shift "$n"
+  if [ "$found" = 0 ]; then
+    echo "Sub Rosa: in a folder you have not trusted, a login bash runs only the terminal's snapshot" >&2
+    exit 126
+  fi
   SUBROSA_ORIG_PWD=$PWD
   export SUBROSA_ORIG_PWD
   cd / || exit 126

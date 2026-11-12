@@ -4847,6 +4847,12 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   `plugins/subrosa_code/terminal/bash`, en tête du `PATH` du runtime non
   approuvé, que Hermes trouve par `shutil.which("bash")`) ; la garde revient
   au dossier après eux (`SUBROSA_ORIG_PWD`).
+- **Passe 9 (huitième audit 9,5/10, 2026-11-12, addendum du soir)** : la
+  garde ne change plus de dossier ; la cale (dans sa chaîne de commande) et
+  le `bash` du terminal (juste après la ligne de la garde dans la photo de
+  Hermes) vident les pièges au niveau le plus haut puis reviennent au
+  dossier ; mots de contrôle de la cale protégés des alias ; les e2e
+  prennent leurs dossiers sous `~/Library/Caches/subrosa-e2e/`.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 

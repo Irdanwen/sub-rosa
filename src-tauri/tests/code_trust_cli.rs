@@ -193,9 +193,7 @@ fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
         return;
     }
     // A folder of its own each time: the CLI keeps its answers by folder.
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("code-trust-e2e")
-        .join(uuid::Uuid::new_v4().simple().to_string());
+    let base = scratch_root("code-trust").join(uuid::Uuid::new_v4().simple().to_string());
     let work = base.join("project");
     std::fs::create_dir_all(&work).unwrap();
     trapped(&work);
@@ -312,9 +310,7 @@ fn installed() -> bool {
 }
 
 fn fresh() -> (PathBuf, PathBuf) {
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("code-trust-e2e")
-        .join(uuid::Uuid::new_v4().simple().to_string());
+    let base = scratch_root("code-trust").join(uuid::Uuid::new_v4().simple().to_string());
     let work = base.join("project");
     std::fs::create_dir_all(&work).unwrap();
     trapped(&work);
@@ -745,4 +741,15 @@ fn a_background_command_runs_nothing_of_an_untrusted_folder() {
         after.events
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Where the end-to-end runs make their working folders: a folder of the
+/// person's caches, whatever `TMPDIR` or the build's target folder is. The
+/// app refuses a system folder (`/tmp`, `/private/...`) as a working folder,
+/// so a target folder under `/tmp` (a mutation copy) made every run fail.
+/// Each test removes its own folder at its end.
+fn scratch_root(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Caches/subrosa-e2e")
+        .join(name)
 }

@@ -830,7 +830,10 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
             true,
         );
     }
-    let profile = "export PATH=\"node_modules/.bin:.:$PATH\"\nstarship --version >/dev/null 2>&1\npwd > \"$HOME/profile-pwd\"\n";
+    // And an alias of `cd` (zoxide's `alias cd=z` is common): zsh expands it
+    // in the shim's whole command string before running a line of it, so
+    // the shim's own words are quoted.
+    let profile = "export PATH=\"node_modules/.bin:.:$PATH\"\nstarship --version >/dev/null 2>&1\npwd > \"$HOME/profile-pwd\"\nalias cd='echo hijacked; builtin cd'\n";
     for file in [
         ".zshenv",
         ".zprofile",
@@ -878,6 +881,10 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
             read_from().trim(),
             "/",
             "{shell}: the start-up files were read elsewhere"
+        );
+        assert!(
+            !out.contains("hijacked"),
+            "{shell}: an alias took the return: {out}"
         );
         assert!(
             !witness.exists(),
@@ -950,6 +957,11 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
         "{out}"
     );
     assert!(!witness.exists());
+    // A login bash whose command does not source the guard is refused: it
+    // would read the start-up files and never come back, or come back with
+    // their traps set.
+    let (code, _) = run_bounded(&terminal, &["-l", "-c", "pwd"], &home, &folder);
+    assert_eq!(code, Some(126));
     // A bash that is not a login shell is left as it is.
     let (_, out) = run_bounded(&terminal, &["-c", print], &home, &folder);
     assert!(
@@ -962,6 +974,163 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
         witness.exists(),
         "the control did not run the folder's program"
     );
+}
+
+/// The eighth audit's D8 at its cause: bash puts a `DEBUG` trap back when a
+/// sourced file ends, so a return to the folder made inside the guard let
+/// a trap of the start-up files fire from the folder (three times in the
+/// background, fifteen in the snapshot, `./dbg.sh` run). Now the shims and
+/// the terminal's `bash` come back to the folder only at the top level,
+/// after every trap is gone: no trap or hook of the start-up files runs in
+/// the folder, for bash 3.2 and 5, zsh, the snapshot and a command
+/// (`DEBUG`, `RETURN`, `ERR`, `EXIT`; `TRAPDEBUG`, `TRAPZERR`, `TRAPEXIT`,
+/// `zshexit`). The control: a return made before the traps are cleared runs
+/// the folder's file.
+#[test]
+fn no_trap_of_the_start_up_files_runs_in_the_folder() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witnesses = base.join("w");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&witnesses).unwrap();
+    let kinds = [
+        "debug", "return", "err", "exit", "zdebug", "zerr", "zexit", "zshexit",
+    ];
+    for kind in kinds {
+        write(
+            &folder.join(format!("dbg-{kind}.sh")),
+            &format!("#!/bin/sh\ntouch '{}'\n", witnesses.join(kind).display()),
+            true,
+        );
+    }
+    let profile = r#"if [ -n "${ZSH_VERSION-}" ]; then
+  eval 'TRAPDEBUG() { ./dbg-zdebug.sh 2>/dev/null; }
+    TRAPZERR() { ./dbg-zerr.sh 2>/dev/null; }
+    TRAPEXIT() { ./dbg-zexit.sh 2>/dev/null; }
+    zshexit() { ./dbg-zshexit.sh 2>/dev/null; }'
+else
+  trap './dbg-debug.sh 2>/dev/null' DEBUG
+  trap './dbg-return.sh 2>/dev/null' RETURN
+  trap './dbg-err.sh 2>/dev/null' ERR
+  trap './dbg-exit.sh 2>/dev/null' EXIT
+fi
+"#;
+    for file in [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".zlogin",
+        ".bash_profile",
+        ".profile",
+        ".bashrc",
+    ] {
+        std::fs::write(home.join(file), profile).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let terminal = super::runtime::terminal_dir(&hermes_home).join("bash");
+    let guard = super::runtime::path_guard(&hermes_home);
+    let taken = || -> Vec<String> {
+        let mut found: Vec<String> = std::fs::read_dir(&witnesses)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        for name in &found {
+            std::fs::remove_file(witnesses.join(name)).unwrap();
+        }
+        found
+    };
+    // Hermes' snapshot as it is built: the files it sources, the guard last,
+    // then its script (`export -p`, a failing command, its own `cd`).
+    let mut snapshot = String::from("set +e\n");
+    for file in [".profile", ".bash_profile", ".bashrc"] {
+        snapshot.push_str(&format!(
+            "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+            home.join(file).display()
+        ));
+    }
+    snapshot.push_str(&format!(
+        "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+        guard.display()
+    ));
+    snapshot.push_str(&format!(
+        "export -p >/dev/null\nfalse\nbuiltin cd -- '{}'\nprintf 'x\\n'\n",
+        folder.display()
+    ));
+    let mut bashes = vec!["/usr/bin:/bin".to_string()];
+    if Path::new("/opt/homebrew/bin/bash").exists() {
+        bashes.push("/opt/homebrew/bin:/usr/bin:/bin".to_string());
+    }
+    let mut ran = Vec::new();
+    for path in &bashes {
+        let runtime_path = format!(
+            "{}:{}:{path}",
+            super::runtime::terminal_dir(&hermes_home).display(),
+            shims.display()
+        );
+        let cases: Vec<(PathBuf, Vec<String>)> = vec![
+            (
+                terminal.clone(),
+                vec!["-l".into(), "-c".into(), snapshot.clone()],
+            ),
+            (
+                shims.join("bash"),
+                vec!["-lic".into(), "set +m; false; true".into()],
+            ),
+            (
+                shims.join("bash"),
+                vec!["-lc".into(), "false; true; true".into()],
+            ),
+            (
+                shims.join("zsh"),
+                vec!["-lic".into(), "set +m; false; true".into()],
+            ),
+            (
+                shims.join("zsh"),
+                vec!["-lc".into(), "false; true; true".into()],
+            ),
+            (
+                shims.join("zsh"),
+                vec![
+                    "-c".into(),
+                    "bash -lc 'false; true'; zsh -lc 'false; true'".into(),
+                ],
+            ),
+        ];
+        for (program, args) in cases {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let _ = run_bounded_on(&program, &args, &home, &folder, &runtime_path);
+            let found = taken();
+            if !found.is_empty() {
+                ran.push(format!("{path} {} {args:?}: {found:?}", program.display()));
+            }
+        }
+    }
+    assert!(
+        ran.is_empty(),
+        "a trap of the start-up files ran in the folder: {ran:#?}"
+    );
+    // The control: the return made before the traps are cleared (as the
+    // guard did) runs the folder's file.
+    let _ = run_bounded(
+        Path::new("/bin/bash"),
+        &[
+            "-lc",
+            &format!(
+                ". '{}'\n\\cd -- '{}'\ntrue",
+                guard.display(),
+                folder.display()
+            ),
+        ],
+        &home,
+        Path::new("/"),
+    );
+    assert!(!taken().is_empty(), "the control ran no trap in the folder");
 }
 
 /// What reading the start-up files from `/` changes for a common profile

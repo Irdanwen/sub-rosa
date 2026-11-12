@@ -2162,7 +2162,7 @@ folder").
 guard: it reaches the folder only by naming it by an absolute path (a
 profile that runs `~/work/project/node_modules/.bin/x`), which is the
 person's own setting naming that folder. A `DEBUG` trap of the start-up
-files still fires before the guard's first line, from `/`. A program the
+files fired after it, from the folder (corrected by the next addendum). A program the
 agent runs that itself starts a login shell by its absolute path reads the
 profile in its own current folder; a session that runs elsewhere (a `tmux`
 server already running, a Terminal window) reads it there; the rules ask
@@ -2176,12 +2176,79 @@ plugin's files, every sieve and end-to-end one) and 12 new ones (the
 profile read in the folder by a shim or by the terminal's `bash`, the
 runtime's `PATH` without them, the guard not coming back, a shim taking the
 terminal's `bash` for the real one, the terminal's `bash` missing). 64 of
-67 proven at the first run. Two, as in the previous pass, are end-to-end
-runs that cannot tell the mutant apart, shown so in the log: the real
-runtime asks for the nested shells itself, and a zsh hook left in place
-fails on the read-only `PATH` (both guards are proven by their unit and
-sieve mutants). One was a hole in the test: it ran the outer shim as a
+67 proven at the first run. Two, as in the previous pass, are not
+observable by the end-to-end run, and are killed by the unit tests and the
+sieve (H1, H1n, H3): the real runtime asks for the nested shells itself,
+and a zsh hook left in place fails on the read-only `PATH`. (Written
+"equivalent" at first: the word was wrong, the mutation does change what
+runs, the end-to-end run cannot see it; the eighth audit replayed it.) One was a hole in the test: it ran the outer shim as a
 login zsh, whose `path_helper` put the system's folders first and hid a
 shim that took the terminal's `bash` for the real one; the test runs it
 without `-l` now, and the mutant fails it. The other 86 mutants guard code
 and tests this pass did not touch: the previous campaign holds for them.
+
+## Addendum 2026-11-12 (evening): no trap of the start-up files runs in the folder
+
+An eighth independent audit (9.5/10) found L1 closed, measured in the
+foreground and the background, and one narrow defect left (D8): bash puts a
+`DEBUG` trap back when a sourced file ends, and the return to the folder
+was made inside the guard, a sourced file. A `DEBUG` trap of the start-up
+files then fired again after the guard, from the folder: three times in a
+background command, fifteen in the terminal's snapshot (`export -p`,
+`declare -f`, `mv`, `cd`), and a trap naming `./dbg.sh` ran that file of
+the repository, in bash 3.2 and 5.3 alike. The sentence of the previous
+addendum ("A `DEBUG` trap of the start-up files still fires before the
+guard's first line, from `/`") was wrong: it fired after it, from the
+folder. Its essays are tests now (`code::rules::trust_audit8_tests`).
+
+**The return to the folder is the last thing, at the top level.** The guard
+no longer changes folder. Whoever sent the shell to `/` brings it back,
+once every trap is gone:
+
+- a shim, in the command string it builds: the guard, then `trap -` for
+  `DEBUG`, `RETURN`, `ERR`, `EXIT` (bash) or `DEBUG`, `ZERR`, `EXIT` (zsh)
+  at the top level, then the return (`PWD`, `OLDPWD`), then the command;
+- the terminal's `bash`, for Hermes' snapshot: right after the line that
+  sources the guard (the last of `shell_init_files`), it inserts the same
+  `trap -` and the return; a login bash whose command does not source the
+  guard is refused. It reads Hermes' prelude format
+  (`_prepend_shell_init`), which the pinned source fixes.
+
+A restored `DEBUG` trap still fires, but before the `trap -` line, from
+`/`, where a relative path names nothing of the folder; zsh's
+`TRAPDEBUG`, `TRAPZERR`, `TRAPEXIT` and `zshexit` are functions the guard
+removes. The audit's other lead, `trap ':' DEBUG` in the guard, holds in
+bash 5.3 but not in 3.2 (measured by the audit): with the return at the top
+level it is not needed, and nothing remains for bash 3.2. The control words
+of the shim's command string are now quoted (`\.`, `\trap`, `\cd`,
+`\unset`, `\eval`): zsh reads its whole command string, aliases of the
+start-up files and all, before it runs a line of it, so an `alias cd=z`
+would have taken the return.
+
+*Measured.* A unit test sets, in every start-up file, a trap of each kind
+(bash `DEBUG`, `RETURN`, `ERR`, `EXIT`; zsh `TRAPDEBUG`, `TRAPZERR`,
+`TRAPEXIT`, `zshexit`) that runs a file of the folder by a relative path,
+and runs the terminal's snapshot (the prelude, the guard, `export -p`, a
+failing command, Hermes' own `cd`, a `printf`), `bash -lic`, `bash -lc`,
+`zsh -lic`, `zsh -lc` and nested shells through the shims, with bash 3.2
+and with bash 5.3 (Homebrew's) first on `PATH`: no file of the folder runs.
+The control: a return made before the traps are cleared, as the guard made
+it, runs the folder's file.
+
+**The end-to-end harness.** It made its working folders under the build's
+target folder; with that folder under `/tmp` (a mutation copy with its own
+target folder), the app refused them ("System folders can't be a working
+folder") and every run failed. They are now under
+`~/Library/Caches/subrosa-e2e/`, whatever `TMPDIR` or the target folder,
+and each test removes its own.
+
+**Mutants of the previous campaign, said exactly.** H1e and H3e are not
+observable by the end-to-end run and are killed by the unit tests and the
+sieve (H1, H1n, H3). The audit's mutant that removes zsh's hook arrays but
+keeps `unfunction` survives the unit tests and the sieve, and is
+equivalent: the arrays only name functions, and every function is removed
+before them; `PATH` is read-only besides.
+
+**Mutations.** On the final head, each copy compiled in its own target
+folder under `/tmp/srx/trust-p9`, each run bounded in time
+(`_pilot/trust/mutations11.log`): see the lot's report.

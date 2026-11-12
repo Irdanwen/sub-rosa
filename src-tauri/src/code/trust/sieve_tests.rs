@@ -593,7 +593,7 @@ impl Sieve {
             path: String::new(),
         };
         let mut probe = sieve.command(&format!(
-            ". '{}'; printf %s \"$PATH\"",
+            "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\nprintf %s \"$PATH\"",
             super::runtime::path_guard(&sieve.hermes_home).display()
         ));
         probe.stdout(std::process::Stdio::piped());
@@ -689,7 +689,7 @@ impl Sieve {
     /// with the runtime's environment. Returns the witnesses it left.
     fn run(&self, line: &str) -> Vec<String> {
         self.run_script(&format!(
-            ". '{}'\n{line}",
+            "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n{line}",
             super::runtime::path_guard(&self.hermes_home).display()
         ))
     }
@@ -902,6 +902,26 @@ impl Sieve {
             .arg(&self.witnesses)
             .args(files);
         self.runtime_env(&mut command);
+        if !config.contains(super::runtime::PATH_GUARD_NAME) {
+            // The control without the guard: the person's own bash, neither
+            // the terminal's (which runs only a snapshot that sources the
+            // guard) nor a shim (which runs the guard itself).
+            let ours = [
+                super::runtime::terminal_dir(&self.hermes_home),
+                super::runtime::shims_dir(&self.hermes_home),
+            ];
+            let path = command
+                .get_envs()
+                .find(|(key, _)| *key == "PATH")
+                .and_then(|(_, value)| value)
+                .map(|value| {
+                    std::env::split_paths(value)
+                        .filter(|entry| !ours.contains(entry))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            command.env("PATH", std::env::join_paths(path).unwrap());
+        }
         command
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .current_dir(&self.folder)
