@@ -2578,3 +2578,199 @@ refused: this pass's own D9-1 test, which reused the fake Sentry DSN of
 the measure's `.env`. That test now has a DSN of its own (`028285296`),
 and outside git, rerun on a fresh copy of the binary, refuses 0 of 3,561;
 the secret suite 0, public settings 0.
+
+## Addendum 2026-11-12: secret files, eleventh pass (the value's form decides, its name sets the threshold)
+
+The tenth audit (8.5/10, gate P3 passed with two reserves) found one
+cause behind its defects: a field's name decided too much, both ways.
+Under a name that says a secret (`auth`, `token`), any value of four
+characters or more was kept whole, a public address included: the
+author's own cost test failed at 7.94 % on Carpe MCP, which keeps its
+OAuth issuer under `CARPE_OAUTH_ISSUER`, and an EVM address under
+`*_TOKEN_ADDRESS`, the naming of CarpeDiem's own scripts, cost 2.70 %.
+Under a published name, almost nothing was kept, with exceptions added
+one by one: a PEM private key, a `service_role` JWT and a `Password=` all
+went. The rule now runs the other way: the value's form decides first,
+and the name only sets how sensitive the reading is. The audit's probes
+(`essais10/`) are tests (`the_tenth_audits_cases`,
+`the_tenth_audits_bip39_echoes`, its databases in
+`the_hostile_databases_measured`).
+
+**D10-4, under any name.** (a) The exact public forms of the tenth pass
+(`0x` and forty hex, `sha256:` and sixty-four hex, an IPFS CID, a
+Firebase app identifier) are public under every name, a name that says
+a secret included, and in a file whose format is not known. An EVM
+private key has sixty-four hex characters, not forty, and no known token
+is written `0x` and forty hex: `TOKEN` in a name means an ERC-20 there,
+and the name cannot make an address secret. A private key cut to forty
+hex reads as an address: 96 unknown bits remain, as the audit said.
+(b) An address is never kept whole, under any name. It is cut, and only
+its elements that are secrets are kept, the name setting the threshold
+as it does elsewhere:
+- the scheme, the host and the port are never kept, under any name;
+- the password of `user:pass@` is kept under any name from four
+  characters, as before;
+- the value of a parameter whose name says a secret (`token`, `key`,
+  `secret`, `password`, `auth`, and, for a parameter only, `sig`,
+  `signature` and `code`, too common in a variable's name, `ZIP_CODE`, to
+  name a field) is kept by the rule of a named field;
+- under a name that says a secret, every other piece (the user, a
+  segment of the path, a parameter's value, the fragment) is kept by the
+  rule of a named field (four characters, not trivial, not a public form)
+  unless it is made of words; a piece that mixes letters and digits
+  outside a public form is kept (`WEBHOOK_SECRET=https://x.io/hook/ab12cd34`
+  keeps `ab12cd34`, an unprefixed token as the user of `GIT_TOKEN` is
+  kept);
+- under a neutral name, every other piece, the user included, is kept
+  only with a secret's shape (a known prefix, or twenty characters at the
+  measured entropy and not made of words).
+
+"Made of words" is written once (`made_of_words`): letters only
+(`realms`, `callback`), one known word that mixes letters and digits
+(`oauth2`, from the closed list of D8-1), or segments that read as words
+or versions joined by `- . : @ / _ ~` (the `segmented_identifier` of
+D8-1: `x-access-token`, `api.v2`). `NEXTAUTH_URL=http://localhost:3000`,
+the issuer under `CARPE_OAUTH_ISSUER` (`/realms/carpe`),
+`AUTH_CALLBACK=https://app.x/api/auth/callback`, a `TOKEN_ENDPOINT` and a
+Keycloak URL keep nothing; the secret segment of a Slack or a Discord
+webhook, `?token=abc123def`, `?sig=`, `?code=` and the token of
+`https://x-access-token:<token>@github.com` are kept
+(`an_address_is_judged_by_its_elements_under_any_name`). A first build
+judged the pieces under a secret's name by a secret's shape and the user
+by a known prefix only; the review found that it let a short secret
+segment and an unprefixed token as the user go, and the rule above
+replaced it before the pass ended. What this rule leaves: under a
+neutral name, a short secret in an address's path (fewer than twenty
+characters, no known prefix) is not kept, nor is a secret made of words
+under any name.
+
+Measured on five repositories with the cost test
+(`public_identifiers_served_outside_their_repository_cost_under_one_percent`,
+now asserted on each). For each one, a `.env` holds its five most cited
+EVM addresses under `*_TOKEN_ADDRESS` names and the lines of its
+`.env.example` files, served from an empty folder outside it. The
+refused share of each one's tracked files: CarpeDiem 5 of 1,223
+(0.41 %, its two templates and three files that repeat their
+placeholders under names that say a secret), Carpe MCP 0 of 63 (was
+7.94 %), Carpe Reporter 0 of 100, budget-engine 0 of 27, this worktree 7
+of 3,708 (0.19 %, its `.env.example` and the documentation that quotes
+it). The same figures after the correction of the address rule. Third
+party false positives: 0 files of 24,780 (one before). Outside git, this
+worktree's files after the ordinary development `.env`: 4 of 3,561
+(0.11 %, 0 before). Under `SENTRY_DSN`, a name that says a secret, the
+DSN's key (32 hex) is now kept, and the measure's fake key is the same
+string as a fake trace identifier in three frontend tests.
+
+**D10-1, under a published name: one closed rule.** A value under a
+published name is kept if and only if it bears an explicit marker of a
+secret, from a closed list: a token with a secret's prefix; a PEM
+private key (`-----BEGIN ... PRIVATE KEY-----`); the password of
+`user:pass@`; a `password=` or `pwd=` parameter, in any case, of an
+address or a connection string; a recovery phrase; a JWT whose decoded
+payload names a role other than `anon` (Supabase's `service_role`), or
+any JWT whose payload does not decode to an object. The publishable
+forms are exempt, as a closed list too: `pk_live_`, `pk_test_`, Mapbox
+`pk.`, `AIza`, `phc_`, and a JWT of role `anon` or of no role. The rule of
+entropy alone never applies under a published name: a key of 32 hex
+under `VITE_ALGOLIA_SEARCH_KEY`, or under `NEXT_PUBLIC_SERVICE_SECRET`,
+passes, because by naming the value so the person declared it public. A
+secret without a marker put under such a name is therefore not kept;
+that is the boundary, written. The four leaks of the audit (a PEM private
+key, a `service_role` JWT, an ADO `Password=`, a Mongo `?password=`) are
+kept, and the six public keys of the ninth audit still pass
+(`a_published_name_keeps_only_a_secrets_explicit_marker`). A lower case
+prefix or a prefix inside the name is not a published name, and the
+ordinary rule keeps the value.
+
+**D10-5, said exactly.** The tenth pass justified leaving a
+`service_role` key under `NEXT_PUBLIC_` with "already in the bundle every
+visitor downloads". That was too strong: a framework writes into the
+client's code only the variables that code reads, and a local `.env` is
+not always deployed. What is exact is this: the framework's convention
+declares public every variable under such a prefix, and the framework
+writes into the client's code those that this code reads. The question
+no longer decides anything: D10-1 keeps a `service_role` JWT.
+
+**D10-3, a SQLite reading in three states.** `each_cell` now says how
+each query ended: done (`SQLITE_DONE`), stopped by the caller (the cap of
+50,000 cells or 8 MiB of text), or failed (it did not prepare, or a step
+returned anything but a row: a corrupt page, a value over the limit, the
+step budget). A reading is complete only when every query ran to its
+end; otherwise it is partial, or failed when nothing could be read (not
+a database, a schema that computes). Partial and failed readings read
+the printable strings as well, bounded as before, and both sets of
+values are kept. In those strings a cell's text touches what precedes it
+in its record (a type byte, the cell before it): a known token found
+within the first 256 bytes of a token is kept from its prefix on too, so
+an echo of the token alone is found (the D7-5 defect, on this path).
+The token after 50,000 cells and the token after a corrupt page are kept
+(`a_partial_database_reading_reads_its_strings_too`); a complete
+reading reads no strings. On the audit's databases, `rows.db` of the cap
+keeps `ya29.FAKE-after-the-cap-...` and `corrupt.db` keeps
+`1//0gFAKEwithoutrowid...`. The databases refused by their schema
+(`unknown_module.db`, `view_on_vtab.db`, `stored_gen.db`, `fts.db`) now
+also keep the token without its type byte.
+
+**D10-2, the BIP39 view.** One automaton reads a phrase for the value
+and for the request alike, in one pass over the bytes. Each run of ASCII
+letters is a word. Between two words, anything that is not a letter is a
+gap, as long as it is 16 bytes or less: blanks of any kind, Unicode's
+included (a no-break space, a zero width space), numbers, punctuation,
+quotes, JSON, Markdown, an HTML tag or entity (`<li>`, `&nbsp;`) and a
+JSON escape (`\n`, ` `). A longer gap breaks the run. A phrase
+written as a JSON array (Python's `print(phrase.split())`), a numbered
+Markdown list, `<li>` items, bold, backticks, pipes or no-break spaces is
+found, and a phrase served as a JSON array is kept. Cost on 1 MiB, in
+release (`bench11`, with the code of the module itself): at most 11.3 ms,
+on a request made only of BIP39 words, and 10.8 ms on the audit's
+hostile text, against a target of 30 ms (the debug test,
+`the_cost_of_the_bip39_view_is_measured`: 198 ms for the whole search,
+as the audit measured).
+
+**Mutations, on a copy of the final head.** The campaign ran three
+times, each on a `git archive` copy, with the reaper's barrier compared
+byte for byte before each launch and never mutated, and each mutant
+running its one test only.
+- On `045984778`, the first build: 24 of 25 caught. The one that lived,
+  `A6`, removed the public forms from `public_value`; that check was
+  redundant, because `secret()` already leaves public forms out through
+  `named_value`, so the mutant was equivalent, and the check was removed.
+- The review then corrected the address rule (`15e25d21e`). Its mutants
+  were added: the user judged by a known prefix only, the pieces under a
+  secret's name judged by a secret's shape, the words exception removed,
+  `made_of_words` without its known words, without its segments, and
+  neither decoded nor cut on blanks. On that head: 30 of 30 caught.
+- The tests of this pass then moved, unchanged, to a module of their own
+  (`2fb7f1acd`, the file-size ratchet). On that final head: 30 of 30
+  caught (`mutations17.log`).
+In all: A1 to A5 for the address and the public forms, E1 to E6 for the
+corrected address rule, B1 to B6 for the published markers, C1 to C6 for
+the SQLite states and the glued token, D1 to D7 for the BIP39 automaton.
+The exemption of the publishable forms under a published name has no
+mutant: no secret prefix starts like one of them, so removing it changes
+nothing today. A test keeps it true should the list of prefixes grow.
+
+**Verification, exit codes** (`verify13.sh`, final head `2fb7f1acd`,
+`TMPDIR=/tmp/srx/c35-p11`). The lib's test binary was copied, and its
+sha256 did not change across the series. Every step gave 0: clippy; the
+lib suite (2,810 passed); the integration tests; the doc tests; the
+oracle; the real jail; real Hermes turns (`secret_turn_tests`, 3 passed,
+75 s); the CLI end to end; the real worktree; third-party false
+positives (0 files of 24,780); per project; outside git (4 of 3,562,
+0.11 %); the 403 corpus; glued roots; documented commands; the
+threshold; public settings (0 of 3,562); the cost on five repositories
+(the highest 0.41 %); the hostile databases; latency (BIP39 view at most
+10.4 ms); iOS and its simulator; i18n; the ratchet; duplicates.
+
+`make verify` failed twice before passing:
+- On `15e25d21e` it gave 2: the file-size ratchet, because
+  `secret_formats_tests.rs` had reached 2,261 lines. Hence the move to its
+  own module.
+- On `2fb7f1acd` it gave 2: one test out of this lot,
+  `council::evidence::planted_tests::the_council_runs_nothing_the_jail_planted`,
+  failed with "a planted command reached the network". That test counts
+  any connection to its own loopback port as a call, and another lot's
+  tests were running on the machine at the time. It passed in the same
+  run's lib suite on the copied binary, and alone 5 times out of 5.
+- Rerun on the same head: 0 (vitest 554 files, 6,844 tests; the Rust lib
+  2,810 passed).
