@@ -1629,7 +1629,7 @@ fn a_published_name_keeps_only_a_secret_put_there_by_mistake() {
     assert!(found.contains(&"Fake-Pa55-q9".to_string()), "{found:?}");
     assert!(kept(
         ".env",
-        "NEXT_PUBLIC_SENTRY_DSN=https://abcdef0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567\n"
+        "NEXT_PUBLIC_SENTRY_DSN=https://f00dfeed0123456789abcdef98765432@o654321.ingest.sentry.io/7654321\n"
     )
     .is_empty());
     // The same values under a name not published: kept as before.
