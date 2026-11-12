@@ -2249,6 +2249,13 @@ keeps `unfunction` survives the unit tests and the sieve, and is
 equivalent: the arrays only name functions, and every function is removed
 before them; `PATH` is read-only besides.
 
-**Mutations.** On the final head, each copy compiled in its own target
-folder under `/tmp/srx/trust-p9`, each run bounded in time
-(`_pilot/trust/mutations11.log`): see the lot's report.
+**Mutations.** On the head (`d78437838`), in a copy compiled in its own
+target folder under `/tmp/srx/trust-p9`, each run bounded in time
+(`_pilot/trust/mutations11.log`): the 66 mutants of the guard, the shims,
+the terminal's `bash`, the plugin's files and every sieve and end-to-end
+one, and 4 new ones (the shim or the terminal's `bash` coming back before
+the traps go, a login bash taken without the guard, the shim's return word
+unquoted). 68 of 70 proven at the first run; the other two are H1e and
+H3e, not observable by the end-to-end run and killed in the same campaign
+by H1, H1n and H3. Those two runs, green with the target folder under
+`/tmp`, also show the end-to-end harness no longer depends on it.
