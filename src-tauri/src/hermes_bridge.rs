@@ -1276,7 +1276,6 @@ async fn start_hermes_bridge_inner(
         custom_working_dir.as_deref(),
     );
     cmd.current_dir(&cwd);
-
     // Its own session, so teardown reaps the whole tree (JUN-338, see
     // `shutdown_hermes_process`) and the jail cannot join the app's group.
     sandbox_profile::own_session(&mut cmd);
@@ -1285,16 +1284,17 @@ async fn start_hermes_bridge_inner(
         cmd.env(jail_reaper::JAIL_MARK_ENV, mark);
         sandbox_profile::apply_jail_env(&mut cmd, sandbox_profile::jail_tmp_for_env().as_deref());
     }
-
     // ADR-0125: the code service learns its process; its language servers.
-    let mut child = crate::code::service::spawn(&mut cmd).map_err(|error| {
-        AppError::new(
-            "hermes_bridge_start_failed",
-            format!("Could not start the built-in agent runtime. {error}"),
-        )
-    })?;
-    if let Some(mark) = jail_mark {
-        jail_reaper::remember(child.id(), mark);
+    let spawn = || crate::code::service::spawn(&mut cmd);
+    let (mut child, run) =
+        jail_reaper::spawn_in_run(jail_mark.as_deref(), spawn).map_err(|error| {
+            AppError::new(
+                "hermes_bridge_start_failed",
+                format!("Could not start the built-in agent runtime. {error}"),
+            )
+        })?;
+    if let Some(run) = run {
+        run.led_by(child.id());
     }
     crate::code::toolchain::start_preinstall(
         &hermes_home,

@@ -52,6 +52,20 @@ fn a_run(
     Option<(u32, u32)>,
     tempfile::NamedTempFile,
 ) {
+    a_run_by(mark, named, orphan, |command| command.spawn().unwrap())
+}
+
+/// `a_run`, its command spawned by `spawn`.
+fn a_run_by(
+    mark: &str,
+    named: bool,
+    orphan: Option<&Orphan>,
+    spawn: impl FnOnce(&mut std::process::Command) -> std::process::Child,
+) -> (
+    std::process::Child,
+    Option<(u32, u32)>,
+    tempfile::NamedTempFile,
+) {
     let pid_file = tempfile::NamedTempFile::new().unwrap();
     let profile_file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(profile_file.path(), super::jail_like()).unwrap();
@@ -75,7 +89,7 @@ fn a_run(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut runtime);
-    let runtime = runtime.spawn().unwrap();
+    let runtime = spawn(&mut runtime);
     let mut found = None;
     if orphan.is_some() {
         for _ in 0..100 {
@@ -153,6 +167,82 @@ fn ends(pid: u32) -> bool {
     false
 }
 
+/// The signals the barrier refused on this thread since `before` (R8-3)
+/// whose target is neither in `expected` (what the test means its stop to
+/// reach) nor a process the test proves is under this binary's jail (the
+/// same process as when aimed at, answering to the jail): a test that
+/// sweeps with the barrier noting fails on each of them.
+fn strays(before: usize, expected: &[u32]) -> Vec<String> {
+    super::super::super::jail_reaper_gate::attempts()
+        .into_iter()
+        .skip(before)
+        .filter(|attempt| !attempt.sent)
+        .filter_map(|attempt| {
+            let pid = match attempt.target {
+                super::super::super::jail_reaper_gate::Target::Process(pid)
+                | super::super::super::jail_reaper_gate::Target::Group(pid) => pid,
+            };
+            let jailed = attempt
+                .started
+                .is_some_and(|started| seen(pid).is_some_and(|found| found.started == started))
+                && runs_under_the_jail(pid);
+            (!expected.contains(&pid) && !jailed).then(|| {
+                format!(
+                    "{:?} signal {} started {:?}",
+                    attempt.target, attempt.signal, attempt.started
+                )
+            })
+        })
+        .collect()
+}
+
+/// An orphan outside the jail, started now (past any floor): a stop must
+/// never aim at it. Its pid; the harness ends it by that pid.
+fn an_outside_orphan() -> u32 {
+    let mut child = std::process::Command::new("/usr/bin/python3")
+        .args([
+            "-I",
+            "-c",
+            "import os\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        print(os.getpid(), flush=True)\n        os.execve('/bin/sleep', ['/bin/sleep', '30'], {})\n    os._exit(0)\nos._exit(0)\n",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let _ = std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+        &mut line,
+    );
+    let _ = child.wait();
+    let pid: u32 = line
+        .trim()
+        .parse()
+        .expect("the outside orphan never started");
+    for _ in 0..40 {
+        if parent_of(pid) == Some(1) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(!runs_under_the_jail(pid), "the outside orphan is jailed");
+    pid
+}
+
+/// Ends the outside orphan by its pid, still that process.
+fn end_outside(pid: u32, started: Option<StartTime>) {
+    if let Some(started) = started {
+        if same_process(pid, started) {
+            // SAFETY: kill(2) on the orphan this test started, the same
+            // process (start time) as when it started.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 /// The stop of run B while run A, alive, left `orphan` detached: whether
 /// B's stop aimed at it, and what the sweep took of it, and why.
 fn a_live_runs_orphan_and_another_stop(orphan: &Orphan) -> (Vec<String>, bool) {
@@ -179,6 +269,7 @@ fn a_live_runs_orphan_and_another_stop(orphan: &Orphan) -> (Vec<String>, bool) {
             .filter(|(pid, _)| *pid == orphan.0)
             .map(|(_, why)| why.to_string()),
     );
+    aimed.extend(strays(before, &[]));
     let survived = !ends(orphan.0);
     end(&mut run_a, Some(orphan));
     drop(live_a);
@@ -209,12 +300,43 @@ fn a_live_runs_detached_sleep_is_spared_by_another_runs_stop() {
     assert!(survived, "the live run's sleep died");
 }
 
+/// Run B stops as the app stops it, the barrier noting: whether `pid` (the
+/// orphan its stop must take, registered) ended, and the strays; an orphan
+/// outside the jail, started now, is never aimed at.
+fn b_stops(
+    mut run_b: std::process::Child,
+    mark_b: String,
+    pid: u32,
+    session: u32,
+) -> (bool, Vec<String>) {
+    let outside = an_outside_orphan();
+    let outside_started = seen(outside).map(|found| found.started);
+    // Another test's jailed orphan is any stop's too (it fails closed):
+    // the barrier notes such a signal and sends none, and each one is
+    // proved to be under this binary's jail (`strays`).
+    super::super::super::jail_reaper_gate::note_only_here(true);
+    let before = super::super::super::jail_reaper_gate::attempts().len();
+    remember(run_b.id(), mark_b);
+    super::super::super::kill_process_group(run_b.id());
+    let _ = run_b.wait();
+    super::super::super::jail_reaper_gate::note_only_here(false);
+    let stray = strays(before, &[pid, session]);
+    let ended = ends(pid);
+    let outside_alive = outside_started.is_some_and(|started| same_process(outside, started));
+    end_outside(outside, outside_started);
+    let mut stray = stray;
+    if !outside_alive {
+        stray.push(format!("the outside orphan {outside} died"));
+    }
+    (ended, stray)
+}
+
 /// Run A (`mark_a`, alive when `a_alive`, its launch naming its run when
 /// `a_named`) left `orphan` detached; run B, launched after, stops.
 /// The orphan is registered, so B's stop may kill it. Whether it ended.
 fn another_stop_takes(mark_a: &str, a_named: bool, a_alive: bool, orphan: &Orphan) -> bool {
     let mark_b = new_mark();
-    let (mut run_b, _, _profile_b) = a_run(&mark_b, true, None);
+    let (run_b, _, _profile_b) = a_run(&mark_b, true, None);
     let mut guard = super::LoopGuard::new(run_b.id(), &mark_b);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let live_a = a_alive.then(|| live_run(mark_a));
@@ -222,17 +344,11 @@ fn another_stop_takes(mark_a: &str, a_named: bool, a_alive: bool, orphan: &Orpha
     let (pid, session) = found.unwrap();
     guard.session(session);
     guard.process(pid);
-    // Another test's jailed orphan is any stop's too (it fails closed):
-    // the barrier notes such a signal and sends none.
-    super::super::super::jail_reaper_gate::note_only_here(true);
-    remember(run_b.id(), mark_b);
-    super::super::super::kill_process_group(run_b.id());
-    let _ = run_b.wait();
-    super::super::super::jail_reaper_gate::note_only_here(false);
-    let ended = ends(pid);
+    let (ended, stray) = b_stops(run_b, mark_b, pid, session);
     end(&mut run_a, Some((pid, session)));
     drop(live_a);
     drop(guard);
+    assert!(stray.is_empty(), "the stop aimed astray: {stray:?}");
     ended
 }
 
@@ -248,21 +364,15 @@ fn the_stopped_runs_own_orphan_dies_while_another_run_lives() {
     let (mut run_a, _, _profile_a) = a_run(&mark_a, true, None);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let mark_b = new_mark();
-    let (mut run_b, found, _profile_b) = a_run(&mark_b, true, Some(&Orphan::Sleep));
+    let (run_b, found, _profile_b) = a_run(&mark_b, true, Some(&Orphan::Sleep));
     let (pid, session) = found.unwrap();
     let mut guard = super::LoopGuard::new(run_b.id(), &mark_b);
     guard.session(session);
     guard.process(pid);
-    // Another test's jailed orphan is any stop's too (it fails closed):
-    // the barrier notes such a signal and sends none.
-    super::super::super::jail_reaper_gate::note_only_here(true);
-    remember(run_b.id(), mark_b);
-    super::super::super::kill_process_group(run_b.id());
-    let _ = run_b.wait();
-    super::super::super::jail_reaper_gate::note_only_here(false);
-    let ended = ends(pid);
+    let (ended, stray) = b_stops(run_b, mark_b, pid, session);
     end(&mut run_a, None);
     drop(guard);
+    assert!(stray.is_empty(), "the stop aimed astray: {stray:?}");
     assert!(ended, "the stopped run's orphan outlived it");
 }
 
@@ -311,8 +421,7 @@ fn an_orphan_copying_a_live_runs_mark_dies_with_its_own_run() {
     let (mut run_a, _, _profile_a) = a_run(&mark_a, true, None);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let mark_b = new_mark();
-    let (mut run_b, found, _profile_b) =
-        a_run(&mark_b, true, Some(&Orphan::Carrying(mark_a.clone())));
+    let (run_b, found, _profile_b) = a_run(&mark_b, true, Some(&Orphan::Carrying(mark_a.clone())));
     let (pid, session) = found.unwrap();
     // Its last exec (the copied environment) may come after it reported.
     let copied = (0..80).any(|_| {
@@ -326,30 +435,130 @@ fn an_orphan_copying_a_live_runs_mark_dies_with_its_own_run() {
     let mut guard = super::LoopGuard::new(run_b.id(), &mark_b);
     guard.session(session);
     guard.process(pid);
-    // Another test's jailed orphan is any stop's too (it fails closed):
-    // the barrier notes such a signal and sends none.
-    super::super::super::jail_reaper_gate::note_only_here(true);
-    remember(run_b.id(), mark_b);
-    super::super::super::kill_process_group(run_b.id());
-    let _ = run_b.wait();
-    super::super::super::jail_reaper_gate::note_only_here(false);
-    let ended = ends(pid);
+    let (ended, stray) = b_stops(run_b, mark_b, pid, session);
     end(&mut run_a, Some((pid, session)));
     drop(guard);
+    assert!(stray.is_empty(), "the stop aimed astray: {stray:?}");
     assert!(
         ended,
         "a copied mark kept the orphan alive past its own run's stop"
     );
 }
 
-/// Making a mark enters no run; a runtime's run lives while its leader
-/// does and ends with its stop; a one-off's while its guard lives.
+/// What a stop running on its own thread aimed at, refused (the barrier
+/// noting), and its strays: `stop` runs there, each pass slowed by 400 ms.
+fn a_slow_stop(
+    stop: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<(Vec<u32>, Vec<String>)> {
+    std::thread::spawn(move || {
+        let _hooks = hooks::with_hooks(|hooks| {
+            hooks.slow_pass = std::time::Duration::from_millis(400);
+        });
+        super::super::super::jail_reaper_gate::note_only_here(true);
+        let before = super::super::super::jail_reaper_gate::attempts().len();
+        stop();
+        super::super::super::jail_reaper_gate::note_only_here(false);
+        let aimed = super::super::super::jail_reaper_gate::attempts()
+            .into_iter()
+            .skip(before)
+            .filter(|attempt| !attempt.sent)
+            .map(|attempt| match attempt.target {
+                super::super::super::jail_reaper_gate::Target::Process(pid)
+                | super::super::super::jail_reaper_gate::Target::Group(pid) => pid,
+            })
+            .collect();
+        (aimed, strays(before, &[]))
+    })
+}
+
+/// R8-1, audit 8's trial: run B's sweep starts, and 100 ms in run A is
+/// entered and leaves a `/bin/sleep` detached. Its orphan is never aimed
+/// at: which runs live is read at each decision, never once for the sweep.
+#[test]
+fn a_run_entered_during_another_runs_sweep_is_spared() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mark_b = new_mark();
+    let (mut run_b, _, _profile_b) = a_run(&mark_b, true, None);
+    let _guard_b = super::LoopGuard::new(run_b.id(), &mark_b);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let sweeping = mark_b.clone();
+    let sweep = a_slow_stop(move || {
+        let _ = reap_jailed_orphans(&sweeping);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mark_a = new_mark();
+    let live_a = live_run(&mark_a);
+    let (mut run_a, found, _profile_a) = a_run(&mark_a, true, Some(&Orphan::Sleep));
+    let (pid, session) = found.unwrap();
+    let (aimed, stray) = sweep.join().unwrap();
+    let survived = !ends(pid);
+    end(&mut run_a, Some((pid, session)));
+    drop(live_a);
+    end(&mut run_b, None);
+    assert!(
+        !aimed.contains(&pid) && !aimed.contains(&session),
+        "the sweep aimed at a run entered during it: {aimed:?}"
+    );
+    assert!(stray.is_empty(), "the sweep aimed astray: {stray:?}");
+    assert!(survived, "the live run's orphan died");
+}
+
+/// R8-1: a runtime stops while another starts, slowly (1.5 s between its
+/// spawn and the rest of its start). The starting run is entered before its
+/// spawn (`spawn_in_run`), so its orphan, already running, is never aimed
+/// at by the stop.
+#[test]
+fn a_runtime_stopped_while_another_starts_spares_the_new_one() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mark_b = new_mark();
+    let (run_b, _, _profile_b) = a_run(&mark_b, true, None);
+    let _guard_b = super::LoopGuard::new(run_b.id(), &mark_b);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let stopping = mark_b.clone();
+    let stop = a_slow_stop(move || {
+        let mut run_b = run_b;
+        remember(run_b.id(), stopping);
+        super::super::super::kill_process_group(run_b.id());
+        let _ = run_b.wait();
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mark_a = new_mark();
+    let mut live_a = None;
+    let (mut run_a, found, _profile_a) = {
+        let _slow = hooks::with_hooks(|hooks| {
+            hooks.after_the_spawn = std::time::Duration::from_millis(1500);
+        });
+        a_run_by(&mark_a, true, Some(&Orphan::Sleep), |command| {
+            let (child, run) = spawn_in_run(Some(&mark_a), || command.spawn()).unwrap();
+            live_a = run;
+            child
+        })
+    };
+    let (pid, session) = found.unwrap();
+    let (aimed, stray) = stop.join().unwrap();
+    let survived = !ends(pid);
+    end(&mut run_a, Some((pid, session)));
+    drop(live_a);
+    assert!(
+        !aimed.contains(&pid) && !aimed.contains(&session),
+        "the stop aimed at the starting run's orphan: {aimed:?}"
+    );
+    assert!(stray.is_empty(), "the stop aimed astray: {stray:?}");
+    assert!(survived, "the starting run's orphan died");
+}
+
+/// Making a mark enters no run; a run entered before its launch lives
+/// while its guard does, then while its leader does, until its stop.
 #[test]
 fn a_run_is_entered_only_where_its_end_is_certain() {
     let _turn = super::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let alive = |mark: &str| Runs::now("none").others.contains(&run_marker(mark));
+    let alive = |mark: &str| live_runs_but("none").contains(&run_marker(mark));
     let made = new_mark();
     assert!(!alive(&made), "making a mark entered a run");
     let one_off = new_mark();
@@ -357,11 +566,23 @@ fn a_run_is_entered_only_where_its_end_is_certain() {
     assert!(alive(&one_off));
     drop(guard);
     assert!(!alive(&one_off), "the one-off outlived its guard");
+    let failed = new_mark();
+    let spawned = spawn_in_run(Some(&failed), || {
+        Err(std::io::Error::other("the spawn failed"))
+    });
+    assert!(spawned.is_err());
+    assert!(!alive(&failed), "a failed spawn left its run alive");
     let mark = new_mark();
-    let (mut runtime, _, _profile) = a_run(&mark, true, None);
+    let mut run = None;
+    let (mut runtime, _, _profile) = a_run_by(&mark, true, None, |command| {
+        let (child, entered) = spawn_in_run(Some(&mark), || command.spawn()).unwrap();
+        run = entered;
+        child
+    });
     let _guard = super::LoopGuard::new(runtime.id(), &mark);
-    remember(runtime.id(), mark.clone());
-    assert!(alive(&mark), "a remembered runtime is not a live run");
+    assert!(alive(&mark), "a run entered before its spawn is not alive");
+    run.unwrap().led_by(runtime.id());
+    assert!(alive(&mark), "a led run is not alive");
     let _ = runtime.kill();
     let _ = runtime.wait();
     assert!(!alive(&mark), "a runtime's run outlived its leader");
@@ -369,88 +590,114 @@ fn a_run_is_entered_only_where_its_end_is_certain() {
     run_ended(&mark);
 }
 
-/// Every place that enters a run, against the table of what ends it: a
-/// new one fails here until it is written down with its end.
+/// What enters a run, file by file, in every source of the crate but the
+/// tests': calls of `jail_reaper::remember`, `live_run`, `spawn_in_run`
+/// and `led_by`, and in `jail_reaper.rs` the entering itself
+/// (`run_started`).
+fn entered_runs(
+    sources: impl IntoIterator<Item = (String, String)>,
+) -> std::collections::BTreeMap<String, usize> {
+    const CALLS: [&str; 5] = [
+        "jail_reaper::remember(",
+        "jail_reaper::live_run",
+        "jail_reaper::spawn_in_run",
+        ".led_by(",
+        "run_started(",
+    ];
+    let mut found = std::collections::BTreeMap::new();
+    for (path, text) in sources {
+        let count: usize = CALLS.iter().map(|call| text.matches(call).count()).sum();
+        if count > 0 {
+            found.insert(path, count);
+        }
+    }
+    found
+}
+
+/// Every source of the crate (`src/`), its tests' files left out.
+fn crate_sources() -> Vec<(String, String)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = Vec::new();
+    let mut folders = vec![root.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            out.push((relative, text));
+        }
+    }
+    out
+}
+
+/// Every place that enters a run, against the table of what ends it (the
+/// ADR's): a new one, in any file, fails here until it is written down.
+const ENTERED_RUNS: &[(&str, usize)] = &[
+    // The runtime: entered before its spawn (`spawn_in_run`), led by its
+    // leader, ended by its stop (`doomed_with`) or with that leader.
+    ("hermes_bridge.rs", 3),
+    // The code CLI's runtime: the same, ended by its shutdown
+    // (`kill_process_group`) or with its leader.
+    ("hermes_bridge/headless.rs", 2),
+    // A one-off reader: a guard for the call.
+    ("hermes_bridge/admin_once.rs", 1),
+    // The guard, the leader, the entering: only `live_run` and `remember`
+    // enter one, `spawn_in_run` through `live_run`.
+    ("hermes_bridge/jail_reaper.rs", 4),
+];
+
 #[test]
 fn every_entered_run_has_an_end() {
-    let sources = [
-        // The runtime: entered at its spawn, ended by its stop
-        // (`kill_process_group`, `doomed_with`) or with its leader.
-        (
-            "hermes_bridge.rs",
-            include_str!("../hermes_bridge.rs"),
-            "jail_reaper::remember(",
-            1,
-        ),
-        // The code CLI's runtime: entered at its spawn, ended by its
-        // shutdown (`kill_process_group`) or with its leader.
-        (
-            "headless.rs",
-            include_str!("headless.rs"),
-            "jail_reaper::remember(",
-            1,
-        ),
-        (
-            "headless.rs",
-            include_str!("headless.rs"),
-            "jail_reaper::live_run",
-            0,
-        ),
-        // A sandboxed sign-in: a guard in its blocking closure.
-        (
-            "hermes_bridge.rs",
-            include_str!("../hermes_bridge.rs"),
-            "jail_reaper::live_run",
-            1,
-        ),
-        // A one-off reader: a guard for the call.
-        (
-            "admin_once.rs",
-            include_str!("admin_once.rs"),
-            "jail_reaper::live_run",
-            1,
-        ),
-        (
-            "mcp_login.rs",
-            include_str!("mcp_login.rs"),
-            "jail_reaper::live_run",
-            0,
-        ),
-        (
-            "mcp_login.rs",
-            include_str!("mcp_login.rs"),
-            "jail_reaper::remember(",
-            0,
-        ),
-        (
-            "admin_once.rs",
-            include_str!("admin_once.rs"),
-            "jail_reaper::remember(",
-            0,
-        ),
-        (
-            "sandbox_profile.rs",
-            include_str!("sandbox_profile.rs"),
-            "jail_reaper::live_run",
-            0,
-        ),
-        (
-            "sandbox_profile.rs",
-            include_str!("sandbox_profile.rs"),
-            "jail_reaper::remember(",
-            0,
-        ),
-        // Only `remember` and `live_run` enter one.
-        (
-            "jail_reaper.rs",
-            include_str!("jail_reaper.rs"),
-            "run_started(",
-            4,
-        ),
-    ];
-    for (file, text, needle, expected) in sources {
-        assert_eq!(text.matches(needle).count(), expected, "{file}: {needle}");
-    }
+    let table: std::collections::BTreeMap<String, usize> = ENTERED_RUNS
+        .iter()
+        .map(|(path, count)| (path.to_string(), *count))
+        .collect();
+    assert_eq!(entered_runs(crate_sources()), table);
+    // A call added in a new file fails it.
+    let mut sources = crate_sources();
+    sources.push((
+        "a_new_file.rs".to_string(),
+        "let _run = super::jail_reaper::live_run(&mark);".to_string(),
+    ));
+    assert_ne!(entered_runs(sources), table);
+}
+
+/// Which profiles answer as the jail: only one that allows this
+/// installation's marker, and only the jail's own profile does
+/// (`build_sandbox_profile`; the reaper and the kept marks read it). Git's
+/// profiles (`jailed_git`) and every other `sandbox-exec` of the crate
+/// allow no such name: their processes are never the reaper's, neither
+/// taken nor spared (ADR-0140, twelfth pass, the table of launches).
+#[test]
+fn only_the_jails_profile_names_its_marker() {
+    let found: std::collections::BTreeMap<String, usize> = crate_sources()
+        .into_iter()
+        .filter_map(|(path, text)| {
+            let count = text.matches("jail_marker_service()").count();
+            (count > 0).then_some((path, count))
+        })
+        .collect();
+    let expected: std::collections::BTreeMap<String, usize> = [
+        ("hermes_bridge/sandbox_profile.rs", 2),
+        ("hermes_bridge/jail_reaper.rs", 2),
+        ("hermes_bridge/jail_reaper_kept.rs", 2),
+    ]
+    .iter()
+    .map(|(path, count)| (path.to_string(), *count))
+    .collect();
+    assert_eq!(found, expected);
 }
 
 /// Another lot's test binary writes its jail with its own marker: its

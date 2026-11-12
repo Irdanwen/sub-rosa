@@ -98,21 +98,55 @@ fn run_ended(mark: &str) {
         .retain(|run| run.mark != mark);
 }
 
-/// A one-off jailed launch (a reader of the sandboxed home, a sign-in),
-/// alive while this guard lives: its end is the guard's drop, whatever
-/// path the caller leaves by.
-pub(super) struct LiveRun(String);
+/// A run entered before its launch (ADR-0140, twelfth pass), alive while
+/// this guard lives: a one-off launch keeps it for its call; a runtime
+/// gives it its leader once spawned (`led_by`), and lives on with that
+/// leader. Dropped before that, on any path (a failed spawn, a panic), it
+/// ends the run.
+pub(super) struct LiveRun {
+    mark: String,
+    armed: bool,
+}
 
-/// Enters the one-off run `mark` until the returned guard drops.
+/// Enters the run `mark` until the returned guard drops, or is led.
 pub(super) fn live_run(mark: &str) -> LiveRun {
     run_started(mark, None);
-    LiveRun(mark.to_string())
+    LiveRun {
+        mark: mark.to_string(),
+        armed: true,
+    }
+}
+
+impl LiveRun {
+    /// The run's leader is spawned: the run lives while it does, and until
+    /// its stop (`remember`, `doomed_with`).
+    pub(super) fn led_by(mut self, pid: u32) {
+        self.armed = false;
+        remember(pid, std::mem::take(&mut self.mark));
+    }
 }
 
 impl Drop for LiveRun {
     fn drop(&mut self) {
-        run_ended(&self.0);
+        if self.armed {
+            run_ended(&self.mark);
+        }
     }
+}
+
+/// Spawns a jailed launch of the run `mark`, entered before the spawn so
+/// no process of it ever exists outside a live run (ADR-0140, twelfth
+/// pass); the guard comes back with the child. Without a mark, the spawn
+/// alone.
+pub(super) fn spawn_in_run(
+    mark: Option<&str>,
+    spawn: impl FnOnce() -> std::io::Result<std::process::Child>,
+) -> std::io::Result<(std::process::Child, Option<LiveRun>)> {
+    let run = mark.map(live_run);
+    let child = spawn()?;
+    #[cfg(target_os = "macos")]
+    hooks::after_the_spawn();
+    Ok((child, run))
 }
 
 /// The parameter of the jail's profile that names the run (ADR-0140,
@@ -393,6 +427,7 @@ mod hooks {
         pub(in super::super) fn mop_up_deadline() -> Option<std::time::Duration> {
             None
         }
+        pub(in super::super) fn after_the_spawn() {}
     }
 
     #[cfg(test)]
@@ -427,6 +462,8 @@ mod hooks {
             pub kept_dir: Option<std::path::PathBuf>,
             /// A shorter deadline for the rounds after the first.
             pub mop_up_deadline: Option<std::time::Duration>,
+            /// A pause right after a jailed launch's spawn (a slow start).
+            pub after_the_spawn: std::time::Duration,
         }
 
         thread_local! {
@@ -498,6 +535,9 @@ mod hooks {
         }
         pub(in super::super) fn mop_up_deadline() -> Option<std::time::Duration> {
             HOOKS.with(|hooks| hooks.borrow().mop_up_deadline)
+        }
+        pub(in super::super) fn after_the_spawn() {
+            std::thread::sleep(HOOKS.with(|hooks| hooks.borrow().after_the_spawn));
         }
     }
 }
@@ -833,51 +873,58 @@ fn the_jails(
     carrier
 }
 
-/// The runs of this installation as one sweep sees them (ADR-0140, tenth
-/// and eleventh passes): the run it is for, and the other live runs
-/// (`RUNS`, a runtime's only while its leader still runs). A process's run
-/// is the kernel's answer for each run's marker (`run_marker`), which its
-/// profile allows or not and which it cannot change: never its
-/// environment. It fails closed: an orphan is spared only when its profile
-/// is another live run's; one of no run (launched without one, or not by
-/// this app), or of a run that ended, is the stop's that finds it.
+/// The run a sweep is for (ADR-0140, tenth to twelfth passes). A
+/// process's run is the kernel's answer for each run's marker
+/// (`run_marker`), which its profile allows or not and which it cannot
+/// change: never its environment. Which other runs are alive is read in
+/// `RUNS` at each decision, never once for the sweep: a run entered while a
+/// sweep goes on (before its launch) is seen by the next question. It fails
+/// closed: an orphan is spared only when its profile is another live run's;
+/// one of no run (launched without one, or not by this app), or of a run
+/// that ended, is the stop's that finds it.
 #[cfg(target_os = "macos")]
 struct Runs {
+    mark: String,
     run: String,
-    /// The other live runs' markers.
-    others: Vec<String>,
 }
 
 #[cfg(target_os = "macos")]
 impl Runs {
     fn now(run: &str) -> Self {
-        let others = RUNS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|other| other.mark != run)
-            // A runtime's run lives while its leader does.
-            .filter(|other| {
-                other
-                    .leader
-                    .is_none_or(|(pid, started)| same_process(pid, started))
-            })
-            .map(|other| run_marker(&other.mark))
-            .collect();
         Self {
+            mark: run.to_string(),
             run: run_marker(run),
-            others,
         }
     }
 
     /// Whether the orphan `pid` is this stop's to take: one look-up for its
-    /// own run's marker, then one per other live run.
+    /// own run's marker, then one per other live run, as `RUNS` stands now.
     fn owns(&self, pid: u32) -> bool {
         if may_look_up(pid, &self.run) {
             return true;
         }
-        !self.others.iter().any(|other| may_look_up(pid, other))
+        !live_runs_but(&self.mark)
+            .iter()
+            .any(|other| may_look_up(pid, other))
     }
+}
+
+/// The markers of the live runs other than `mark`, read under the lock:
+/// a runtime's while its leader runs, a guarded launch's while its guard
+/// lives.
+#[cfg(target_os = "macos")]
+fn live_runs_but(mark: &str) -> Vec<String> {
+    RUNS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|other| other.mark != mark)
+        .filter(|other| {
+            other
+                .leader
+                .is_none_or(|(pid, started)| same_process(pid, started))
+        })
+        .map(|other| run_marker(&other.mark))
+        .collect()
 }
 
 /// Why a sweep took a process (ADR-0140, tenth pass): in tests, kept on

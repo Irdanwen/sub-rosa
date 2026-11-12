@@ -1562,3 +1562,71 @@ processes.** Measured with `(deny process-info* (target others))`: `ps`
 and `top` cannot even start ("Operation not permitted"), `pgrep` and
 `lsof` find nothing. The agent's ordinary tools would break; the profile
 does not take it.
+
+## Addendum 2026-11-12: which runs live, read at each decision (twelfth pass)
+
+Audit 8 proved a race, five times out of five: run B's sweep starts, run
+A is entered 100 ms later and leaves a `/bin/sleep` detached, and B's sweep
+aims at it. Two faults added up.
+
+**R8-1.** Which runs lived was read once, when a sweep began (`Runs::now`
+kept the list), and a runtime's run was entered only after its spawn
+(`remember`), while `new_mark` starts the sweep again of the kept marks
+before it. Both are corrected.
+- A run is entered before its launch: `spawn_in_run` enters it, then
+  spawns; the guard it gives back (`LiveRun`) ends the run if dropped on
+  any path (a failed spawn, an early return, a panic). A runtime gives the
+  guard its leader once spawned (`led_by`): the run then lives while that
+  leader does, until its stop. A one-off launch keeps the guard for its
+  call. This also closes R8-2, the window between `spawn` and `remember`:
+  there is none, the run is entered first.
+- `owns` reads `RUNS` under its lock at each decision (`live_runs_but`):
+  a lock, a filter over a handful of entries, one start-time read per
+  runtime's leader, then 1.2 to 1.6 microseconds per other live run's
+  look-up (measured in the eleventh pass). A copy per pass would not do: the
+  trial enters A during a pass.
+- What remains between a decision and its signal: nothing for a live run.
+  A run is entered before any process of it exists, so a process found
+  belongs to a run that was already entered when it was asked about; a run
+  that ends meanwhile only makes its processes the stop's, as decided. The
+  freeze precedes the kill, a frozen process starts nothing, and every
+  signal checks the pid's start time first.
+
+Tests: audit 8's trial (`a_run_entered_during_another_runs_sweep_is_spared`)
+and a runtime stopped while another starts slowly, 1.5 s between its spawn
+and the rest of its start
+(`a_runtime_stopped_while_another_starts_spares_the_new_one`).
+
+**R8-3.** The run tests sweep with the barrier noting, since another test's
+jailed orphan is any stop's. Each noted signal must now aim at what the
+test expects, or at a process the test proves is under its binary's jail
+(the same process as when aimed at, answering to the jail's marker);
+anything else fails the test (`strays`). Each stop also has an orphan
+outside the jail, started after its floor, that it must never aim at.
+
+**R8-4.** The inventory of what enters a run reads every source of the
+crate (`src/`, the tests' files left out), not a list of files; a call
+added in a new file fails it (`every_entered_run_has_an_end`).
+
+**R8-5, every jailed launch.** A process is the reaper's only if its
+profile allows this installation's marker, and only the jail's own profile
+does (`only_the_jails_profile_names_its_marker`).
+
+| Launch | Profile | Run | Its orphans |
+|---|---|---|---|
+| the runtime (`hermes_bridge`) | the jail's | entered before its spawn, led by its leader | spared by other stops while it lives |
+| the code CLI's runtime (`headless`, code plan only) | the jail's | the same | the same |
+| a one-off reader (`admin_once`) | the jail's (the reader's) | a guard for the call | the same while the call lasts, then any stop's |
+| a sandboxed sign-in (`mcp_login`) | the jail's (the reader's) | a guard in its closure | the same |
+| the terminal session (B2) | the jail's | none | any stop's |
+| git on a folder the jail writes (`jailed_git`) | its own, no marker | none | never the reaper's |
+| the code plan's git (`repo_git_jail`, `git_env`) | their own, no marker | none | never the reaper's |
+
+The code plan's toolchain installs nothing under the jail (`start_preinstall`
+runs its steps unjailed); its jailed harness runs in tests only.
+
+`jailed_git` was to take a guard like a one-off reader. It does not: its
+profile allows no marker, so its processes never answer as the jail, and
+a guard would protect nothing. A detached `git gc` it left is neither
+taken nor spared by any stop; its profile still holds it (it writes only
+its own temp folder), and git's own deadline kills its group.

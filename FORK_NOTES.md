@@ -5014,6 +5014,15 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   un run ; l'identité d'un processus est le nom de service que son profil
   autorise (`sandbox-exec -D SUBROSA_JAIL_RUN=…`, `may_look_up`), jamais
   son environnement ; `process-info*` mesuré et refusé (ps, top cassent) ;
+- passe 12 : un run est inscrit AVANT son lancement (`spawn_in_run`,
+  garde `LiveRun` qui le termine sur tout chemin, `led_by` rattache le
+  meneur), et `owns()` relit `RUNS` sous verrou à chaque décision (l'essai
+  de l'audit 8, un run inscrit pendant un balayage, est devenu un test) ;
+  les tests de runs en mode « noter seulement » échouent sur toute cible
+  égarée (`strays`, orphelin hors prison témoin) ; l'inventaire des
+  inscriptions lit toute la crate ; seul le profil de la prison autorise
+  le marqueur : `jailed_git`, `repo_git_jail` et `git_env` ne sont jamais
+  ceux du reaper (table dans l'ADR) ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

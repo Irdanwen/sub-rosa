@@ -420,16 +420,20 @@ pub(crate) async fn start_runtime(
             .as_deref(),
         );
     }
-    // The code service learns this runtime's process (ADR-0125 addendum).
-    let child = crate::code::service::spawn(&mut cmd).map_err(|error| {
+    // The code service learns this runtime's process (ADR-0125 addendum);
+    // its run is entered before the spawn (ADR-0140, twelfth pass).
+    let (child, run) = super::jail_reaper::spawn_in_run(jail_mark.as_deref(), || {
+        crate::code::service::spawn(&mut cmd)
+    })
+    .map_err(|error| {
         AppError::new(
             "hermes_bridge_start_failed",
             format!("Could not start the agent runtime. {error}"),
         )
     })?;
     // `shutdown` reaps what carries the mark with the group.
-    if let Some(mark) = &jail_mark {
-        super::jail_reaper::remember(child.id(), mark.clone());
+    if let Some(run) = run {
+        run.led_by(child.id());
     }
     crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
     let mut runtime = HeadlessRuntime {
