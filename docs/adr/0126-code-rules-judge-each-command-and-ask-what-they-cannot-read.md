@@ -2946,3 +2946,173 @@ unchanged across the series). Every step gave 0:
   hostile databases;
 - latency, iOS and its simulator, i18n, the ratchet, duplicates;
 - `make verify`: 0 on its first run (vitest 554 files, 6,844 tests).
+
+## Addendum 2026-11-13: secret files, thirteenth pass (one cut of a value, the name only picks)
+
+The twelfth audit (8.4/10, gate P3 passed with two reserves) found that the
+invariant of monotony was tested, not structural. Two splitters,
+`password_params` and `address_parts`, cut the same value at different
+places depending on the path taken, so on the name: a JDBC password
+holding a `/` was kept under a published name and lost under
+`SPRING_DATASOURCE_URL`. The property looked at four names and the `.env`
+format only, its corpus missed eight of audit 11's thirty values, and two
+of the auditor's mutants (X1, X3) lived. A nested address of 16 KiB also
+overflowed a 2 MiB stack and took the app down (D12-1). Its probes
+(`essais12/`) are tests now (`the_twelfth_audits_probes` and the tests
+named below).
+
+**What is structural, D12-3.** A value is cut once, by its form alone,
+under every name:
+- an address by `url_pieces`: user, password, the path, query and
+  fragment whole, the path's segments, its `;k=v` parameters (read
+  before the cut at `/`, so `;password=Hunt3r/2024` gives `Hunt3r/2024`),
+  the query and fragment's pieces, and the addresses nested in a
+  parameter;
+- any other value by `pairs` (a connection string, one `k=v` alone
+  included);
+- an inline map by its pairs.
+
+`password_params`, the second splitter, is gone. The published reading
+uses the same cut, so the passwords it keeps are pieces of that cut.
+A name's class (neutral, weak locating, secret, published) only chooses
+which pieces are kept: a published name the markers, a neutral one the
+pieces with a secret's shape, a weak locating one those and V3's, a
+secret's one those and the named rule's, the path whole included. Each
+class's rule begins with the neutral rule, and the published markers
+are a part of it, so a class keeps everything the classes before it
+keep: that ordering is in `url_piece`, `named_value` and
+`published_secret`, and the cut, being one function of the value, cannot
+differ between them. The JDBC password with a `/` is kept under
+`SPRING_DATASOURCE_URL`, `DB_CONN`, a neutral name and a published name
+alike (`one_cut_gives_the_same_pieces_under_every_name`).
+
+**What is only tested, D12-2.** The property
+`the_invariant_holds_over_every_class_and_format` checks the ordering on
+real reading, not on the rule's text:
+- every class with several names: six neutral or plainly locating, six
+  weak locating, ten secret (weak and strong words, strong locating),
+  and a published name per prefix;
+- five formats: `.env`, its `export` line, JSON, YAML and TOML;
+- within a class every name keeps the same; published ⊆ neutral ⊆ weak
+  locating ⊆ secret.
+
+It runs on two sets of values:
+- the corpus (`testdata/secret_audit_values.txt`), every name and every
+  format. It is built by running audit 11's script for its thirty cases
+  and by reading audit 12's 52 values from its probe (its JWTs
+  recomputed). Both are kept by id, and a test checks every id is there.
+  It also holds the 1,235 literals of audits 3 to 10;
+- 10,000 generated values, a name of each class and a format in turn. The
+  generator now also makes a token as the user, a path's `;password=`,
+  a password with `/ # @`, an `@` in the path after a port and addresses
+  nested one to three deep.
+
+239,696 comparisons, 0 broken. The audit's own probe, with its names and
+its four formats (`.aws/credentials` for INI), is asserted too.
+
+**D12-1, nesting bounded.**
+- Addresses nested in a parameter are read two levels deep. A third keeps
+  the value whole, failing closed.
+- Nested readings (a pair whose value is an inline map whose value
+  is...) stop at eight levels, and past that the value is kept whole.
+- Each level is read once, so the cost is linear: 4.7, 18.9 and 76.6 ms
+  for 16, 64 and 256 KiB, on a 2 MiB thread (debug).
+- 256 KiB of nested inline maps no longer overflows either
+  (`nested_addresses_are_bounded`).
+- The other loops of the extractor are bounded by the value's length or
+  by the parsers' own limits (`serde_json`'s depth of 128).
+
+**D11-4 exact.** Under a published name a JWT is public only when its
+payload has one `role` key, as written, whose value is exactly `anon`.
+`"anon "`, `" anon"`, `"ANON"`, a key `ROLE`, two `role` keys in either
+order, a nested `role` beside a top `anon` (the eleventh audit's C4,
+public until now) and a role that is not a string are all kept
+(`only_an_exact_anon_role_is_public`).
+
+**A4, V3.** Under a locating name holding a weak secret's word
+(`INVITE_TOKEN_URL`), a piece is kept when it has a digit or is sixteen
+characters or more. The piece must be eight characters or more, since a
+shorter value is never looked for, and it must not be public by its
+shape (a host, a public OAuth client). There is no symbol branch and no
+whole path, and the neutral rule still applies first. A4's passphrase,
+`Ab12Cd34Ef` and the Slack segment are kept. Measured on five
+repositories (`public_addresses_under_locating_names_cost_under_one_percent`),
+the audit's thirteen public addresses under such names, served outside
+them, refuse 0 files in each.
+
+**D12-4.** Under a secret's name, the symbol branch no longer keeps
+words in lower case joined by `-` or `_` (`x-access-token`), and only that
+branch changed: `GIT_CREDENTIALS` keeps the token, not the login. Of the
+tracked files that cite `x-access-token` (6 in this worktree, 2 in Carpe
+Reporter), none is refused (`a_login_of_words_refuses_no_file`).
+
+**D12-5.** An `@` after the authority's first `/ ? # ;`, with a `:` in the
+authority, is a doubt. A password written with a `/` or a `#` and an `@`
+in the path after a port look the same. The address is then kept whole;
+each such reading's password is a piece; the path is read as if there
+were no user, so a token in it stands alone; and the host is never a
+piece (`an_at_in_the_path_after_a_port_is_a_doubt`).
+
+**X5, equivalent.** The auditor's X5 leaves a blank-cut piece holding an
+`@` out of the neutral branch under a secret's name. A piece a neutral
+name keeps has a secret's shape, so it has at least eight characters.
+It is not a public form, and a piece with an `@` is never a trivial form
+(a boolean, a number, a scheme). The named rule's other branch (eight
+characters, not trivial, not public) therefore keeps it already, and the
+mutant changes nothing. The implication is checked over 2,351 such
+pieces of the corpus and the generated values
+(`a_piece_with_an_at_kept_by_a_neutral_name_is_kept_by_the_named_rule`).
+
+**D12-6, corrected.** The twelfth addendum said the corpus held every
+probe of audits 3 to 11 and that the invariant held "by construction".
+Eight of audit 11's values were missing, and two splitters broke the
+construction. Both are corrected above. It also said a nested address
+"has its elements read too" without a bound; the bound is two levels.
+`secret_formats.rs` passed the file-size ceiling with this pass: the BIP39
+automaton moved, unchanged, to `secret_bip39.rs`.
+
+**Mutations, on a copy of the head.** 48 mutants (`mutate20.py`, two
+build jobs) ran in five batches on a copy of `33c59fb39`. Before each
+batch the disk was checked (15 GiB at least, never below 15.3), the
+reaper's barrier was compared byte for byte before each launch and never
+mutated, and each mutant ran its one test only. They are:
+- the auditor's X1, X3 and X5;
+- the bound (`N1`, `N2`) and the cut (`C1`, `C2`);
+- V3 (`V1` to `V3`), the login (`L1`), the doubt (`W1`, `W2`) and the
+  exact JWT (`J1`, `J2`);
+- the invariant (`M1` to `M8`, `K1`);
+- the earlier passes' guards still valid (the published markers, SQLite,
+  the BIP39 automaton, the rescue).
+
+45 of 48 were caught; three lived:
+- `M2` ran the twelfth pass's property, which this pass replaced; it was
+  retargeted to the new one.
+- `N2` (the bound on nested readings lifted) showed that the test's
+  inline maps never closed, so they were never read as maps. The test now
+  closes them and checks that past eight readings the value is kept whole
+  and the token is never reached alone (`3d911b242`).
+- `X5` is equivalent, as shown above.
+
+On a copy of the final head `3d911b242`, `M2`, `N1` and `N2` were caught
+and `X5` lived again (`mutations21.log`). X1 and X3 are caught. In all,
+47 of 48 are caught, and the 48th is equivalent.
+
+**Verification, exit codes** (`verify15.sh`, final head `3d911b242`,
+`TMPDIR=/tmp/srx/c35-p13`, two build jobs; the lib's test binary copied,
+sha256 unchanged across the series). Every step gave 0:
+- clippy;
+- the lib suite (2,824 passed), the integration tests, the doc tests;
+- the invariant (239,696 comparisons, 0 broken);
+- the oracle, the real jail;
+- real Hermes turns (`secret_turn_tests`, 3 passed, 72 s);
+- the CLI end to end, the real worktree;
+- third-party false positives (2 of 27,829 files);
+- per project, outside git (0 of 3,564), the 403 corpus, glued roots,
+  documented commands, the threshold, public settings;
+- the cost on five repositories (the highest 0.41 %) and V3's cost (0 in
+  each);
+- the login (0 of 9 files that cite it), the hostile databases;
+- latency (BIP39 view at most 10.2 ms on 1 MiB);
+- iOS and its simulator, i18n, the ratchet, duplicates;
+- `make verify`: 0 on its first run (vitest 554 files, 6,844 tests; the
+  Rust lib 2,824).
