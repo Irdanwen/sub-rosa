@@ -367,7 +367,7 @@ impl Kept {
             return;
         }
         if address(value) {
-            self.address(value);
+            self.address(value, named);
             return;
         }
         // `k=v` pairs joined by `;` or `&` (an ADO.NET connection string,
@@ -399,7 +399,7 @@ impl Kept {
         if value.contains(char::is_whitespace) {
             for piece in value.split_whitespace() {
                 if address(piece) {
-                    self.address(piece);
+                    self.address(piece, named);
                 } else if named {
                     self.add(piece, |v| {
                         v.chars().count() >= min && !trivial_form(v) && !public_form(v)
@@ -412,27 +412,23 @@ impl Kept {
     }
 
     /// An address, under any name, is never kept whole: only its elements
-    /// that are secrets ([`Kept::address_parts`], D10-4, ADR-0126 addendum
-    /// of 2026-11-12, pass 11). Its scheme, host, port and the segments of
-    /// its path made of words never are, so a public address
-    /// (`NEXTAUTH_URL=http://localhost:3000`, an OAuth issuer) is never
-    /// kept, whatever its name says.
-    fn address(&mut self, value: &str) {
-        self.address_parts(value);
+    /// that are secrets ([`Kept::address_parts`], D10-4, ADR-0126 addenda
+    /// of 2026-11-12, pass 11). Its scheme, host and port never are, so a
+    /// public address (`NEXTAUTH_URL=http://localhost:3000`, an OAuth
+    /// issuer) is never kept, whatever its name says; `named` sets how its
+    /// other pieces are judged ([`url_piece`]).
+    fn address(&mut self, value: &str, named: bool) {
+        self.address_parts(value, named);
     }
 
-    /// The elements of an address that are secrets, kept; whether any was:
-    /// - the password of `user:pass@`, from four characters;
-    /// - the user of `user@` only when it is a known token (`ghp_...@`; a
-    ///   Sentry DSN's public key is not);
-    /// - the value of each `k=v` (query, fragment, `;` parameters) whole,
-    ///   as a field named `k` ([`secret_param`]: by the rule of a named
-    ///   field when `k` says a secret, else by a secret's shape);
-    /// - any other piece (a segment of the path, a piece without `=`) only
-    ///   when it has a secret's shape ([`unnamed_value`]: a known token's
-    ///   prefix, or twenty characters at the measured entropy and not made
-    ///   of words), as the secret segment of a Slack or Discord webhook.
-    fn address_parts(&mut self, value: &str) -> bool {
+    /// The elements of an address that are secrets, kept; whether any was.
+    /// The scheme, the host and the port never; the password of
+    /// `user:pass@` from four characters under any name; the value of a
+    /// parameter whose name says a secret ([`secret_param`]) by the rule of
+    /// a named field; every other piece (the user, a segment of the path, a
+    /// parameter's value, the fragment) by [`url_piece`], with the
+    /// sensitivity of the field's name (`named`).
+    fn address_parts(&mut self, value: &str, named: bool) -> bool {
         let mut secret = false;
         let Some((_, rest)) = value.split_once("://") else {
             return false;
@@ -445,7 +441,7 @@ impl Kept {
         let min = self.min;
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
             let user = userinfo.split_once(':').map_or(userinfo, |(user, _)| user);
-            secret |= self.add(user, |v| known_token(v, min));
+            secret |= self.add(user, |v| url_piece(v, named, min));
         }
         // The path (segments, and their `;` parameters), the query and the
         // fragment (`&` and `;` pairs), cut apart first so that a `k=v`
@@ -467,12 +463,12 @@ impl Kept {
                             out.add(field, |v| named_value(v, min))
                         })
                     } else {
-                        self.under(false, Some(&key), |out| {
-                            out.add(field, |v| unnamed_value(v, min))
+                        self.under(named, Some(&key), |out| {
+                            out.add(field, |v| url_piece(v, named, min))
                         })
                     }
                 }
-                None => self.add(piece, |v| unnamed_value(v, min)),
+                None => self.add(piece, |v| url_piece(v, named, min)),
             };
         }
         secret
@@ -1147,7 +1143,6 @@ fn public_value(value: &str) -> bool {
     region
         || host
         || email
-        || public_form(value)
         || lower.ends_with(".apps.googleusercontent.com")
         || (lower.starts_with("arn:") && !lower.contains('/'))
         || lower.starts_with('/')
@@ -1413,6 +1408,44 @@ fn token_after(value: &str, prefix: &str, min: usize) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "_-./+=".contains(c))
     })
+}
+
+/// A piece of an address other than its scheme, host, port and password
+/// (D10-4 corrected, ADR-0126 addenda of 2026-11-12, pass 11): under a field
+/// whose name says a secret (`named`), kept by the rule of a named field
+/// ([`named_value`]: four characters, not trivial, not a public form)
+/// unless it is made of words ([`made_of_words`]: `realms`, `oauth2`,
+/// `callback`, `x-access-token`); so `ab12cd34`, which mixes letters and
+/// digits, is kept. Under a neutral name, kept only with a secret's shape
+/// ([`unnamed_value`]).
+fn url_piece(piece: &str, named: bool, min: usize) -> bool {
+    if named {
+        named_value(piece, min) && !made_of_words(piece)
+    } else {
+        unnamed_value(piece, min)
+    }
+}
+
+/// A piece made of words, read decoded from percent escapes and cut on
+/// blanks and `+` (`openid%20email`, `openid+email`), each part one of:
+/// letters only (`realms`, `callback`), one known word that mixes letters
+/// and digits ([`KNOWN_SEGMENTS`]: `oauth2`), or segments that read as
+/// words or versions joined by `- . : @ / _ ~` ([`segmented_identifier`],
+/// the notion D8-1 uses for a public setting: `x-access-token`, `api.v2`).
+/// A piece that mixes letters and digits in a segment of four characters
+/// or more (`ab12cd34`) is not.
+fn made_of_words(piece: &str) -> bool {
+    let decoded = percent_decoded(piece);
+    let mut parts = decoded
+        .split(|c: char| c.is_whitespace() || c == '+')
+        .filter(|part| !part.is_empty())
+        .peekable();
+    parts.peek().is_some()
+        && parts.all(|part| {
+            part.chars().all(|c| c.is_ascii_alphabetic())
+                || KNOWN_SEGMENTS.contains(&part.to_ascii_lowercase().as_str())
+                || segmented_identifier(part)
+        })
 }
 
 /// A value made of segments that read as words or versions, joined by

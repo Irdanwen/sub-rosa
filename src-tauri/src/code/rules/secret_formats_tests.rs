@@ -2017,28 +2017,59 @@ fn a_published_name_keeps_only_a_secrets_explicit_marker() {
     assert_eq!(PASSWORD_PARAMS, ["password", "pwd"]);
 }
 
-/// D10-4: an address is never kept whole, under any name; only its
-/// elements that are secrets.
+/// D10-4, as corrected: an address is never kept whole, under any name.
+/// Its scheme, host and port never are; its password always is from four
+/// characters; under a name that says a secret, every other piece is
+/// judged as a named field's value unless it is made of words; under a
+/// neutral name, by a secret's shape.
 #[test]
 fn an_address_is_judged_by_its_elements_under_any_name() {
     for text in [
         "NEXTAUTH_URL=http://localhost:3000",
         "AUTH_URL=http://localhost:3000/api/auth",
+        "AUTH_CALLBACK=https://app.example.test/api/auth/callback",
         "CARPE_OAUTH_ISSUER=https://compte.carpe-diem.xyz/realms/carpe",
         "KEYCLOAK_AUTH_SERVER_URL=https://sso.example.org/auth",
         "TOKEN_ENDPOINT=https://oauth2.googleapis.com/token",
         "GOOGLE_AUTH_URI=https://accounts.google.com/o/oauth2/auth",
         "SECRET_URL=https://h.example.test/x",
-        // A Sentry DSN's user is its public key.
-        "SENTRY_DSN=https://abcdef0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567",
+        "AUTH_REPO=https://x-access-token@github.com/o/r.git",
+        "AUTH_DOCS=https://docs.example.test/api.v2/getting-started",
     ] {
-        assert!(
-            kept(".env", &format!("{text}\n")).is_empty(),
-            "{text}: {:?}",
-            kept(".env", &format!("{text}\n"))
-        );
+        let found = kept(".env", &format!("{text}\n"));
+        assert!(found.is_empty(), "{text}: {found:?}");
     }
     for (text, value) in [
+        // Under a name that says a secret: a piece that mixes letters and
+        // digits, and an unprefixed token as the user.
+        ("WEBHOOK_SECRET=https://x.example.test/hook/ab12cd34", "ab12cd34"),
+        (
+            "GIT_TOKEN=https://3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2fc1@github.com/o/r.git",
+            "3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2fc1",
+        ),
+        (
+            "SENTRY_DSN=https://c0ffee0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567",
+            "c0ffee0123456789abcdef0123456789",
+        ),
+        (
+            "AUTH_HOOK=https://h.example.test/cb?ref=ab12cd34",
+            "ab12cd34",
+        ),
+        // The password, under any name.
+        (
+            "REPO=https://x-access-token:ghs_FAKE0123456789abcdefghij@github.com/o/r.git",
+            "ghs_FAKE0123456789abcdefghij",
+        ),
+        (
+            "MIRROR=https://x-access-token:Qz8plainFAKE@github.com/o/r.git",
+            "Qz8plainFAKE",
+        ),
+        // Under a neutral name: a secret's shape, the user's too (a Sentry
+        // DSN's key, 32 hex, has one).
+        (
+            "ERROR_REPORTING=https://c0ffee0123456789abcdef0123456789@o123456.ingest.sentry.io/1234567",
+            "c0ffee0123456789abcdef0123456789",
+        ),
         (
             "SLACK_WEBHOOK=https://hooks.slack.com/services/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",
             "Zq81xK7pQ2mZ9vL4nR8tW3yB",
@@ -2056,6 +2087,53 @@ fn an_address_is_judged_by_its_elements_under_any_name() {
         let found = kept(".env", &format!("{text}\n"));
         assert!(found.contains(&value.to_string()), "{text}: {found:?}");
         assert!(!found.iter().any(|v| v.contains("://")), "{text}: {found:?}");
+        // Never the host, the scheme, the port, or a piece made of words.
+        for never in [
+            "x.example.test",
+            "github.com",
+            "hooks.slack.com",
+            "https",
+            "5432",
+            "hook",
+            "services",
+            "x-access-token",
+            "o123456.ingest.sentry.io",
+        ] {
+            assert!(!found.contains(&never.to_string()), "{text}: {never} in {found:?}");
+        }
+    }
+    // Under a neutral name, the user is judged as any other piece: an
+    // unprefixed token with a secret's shape is kept.
+    assert_eq!(
+        kept(
+            ".env",
+            "MIRROR=https://Zq81xK7pQ2mZ9vL4nR8tW3yB@git.example.test/r.git\n"
+        ),
+        ["Zq81xK7pQ2mZ9vL4nR8tW3yB"]
+    );
+    // What "made of words" is, written once.
+    for piece in [
+        "realms",
+        "carpe",
+        "oauth2",
+        "x-access-token",
+        "callback",
+        "api.v2",
+        "getting-started",
+        "openid%20email",
+        "openid+email",
+    ] {
+        assert!(made_of_words(piece), "{piece}");
+    }
+    for piece in [
+        "ab12cd34",
+        "3f9a8b7c",
+        "Zq81-long",
+        "",
+        " ",
+        "openid ab12cd34",
+    ] {
+        assert!(!made_of_words(piece), "{piece}");
     }
 }
 
