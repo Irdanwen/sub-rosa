@@ -446,6 +446,7 @@ fn a_recycled_group_number_is_never_signalled() {
         .stderr(std::process::Stdio::null());
     super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = outside.spawn().unwrap();
+    let _watch = watched(outside.id());
     let group = outside.id();
     for () in until_the_event() {
         if seen(group).is_some() {
@@ -513,6 +514,7 @@ fn a_chase_ends_on_a_group_that_does_not_change() {
         .stderr(std::process::Stdio::null());
     super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = outside.spawn().unwrap();
+    let _watch = watched(outside.id());
     let group = outside.id();
     for () in until_the_event() {
         if seen(group).is_some() {
@@ -871,6 +873,7 @@ fn a_member_taken_in_place_of_the_one_found_is_under_the_jail() {
         .stderr(std::process::Stdio::null());
     super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = outside.spawn().unwrap();
+    let _watch = watched(outside.id());
     let group = outside.id();
     let mut started = false;
     for () in until_the_event() {
@@ -1360,13 +1363,18 @@ fn a_process_outside_the_jail_is_never_taken_for_the_marks() {
     let sleeping = "import time\ntime.sleep(120)\n";
     // /usr/bin/python3 hands over to an interpreter whose environment
     // the system shows (an Apple program's it hides).
-    let spawn = |mut command: std::process::Command| {
+    // Each ended when the test ends, failed or not: in a session of its
+    // own, watched as such.
+    let mut watch = LoopGuard::watching();
+    let mut spawn = |mut command: std::process::Command| {
         command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         super::super::sandbox_profile::own_session(&mut command);
-        command.spawn().unwrap()
+        let child = command.spawn().unwrap();
+        watch.watch_session(child.id());
+        child
     };
     let mut in_pwd = std::process::Command::new("/usr/bin/python3");
     in_pwd
@@ -1522,6 +1530,7 @@ fn a_no_is_asked_again() {
     let mut sleeper = std::process::Command::new("/bin/sleep");
     sleeper.arg("5");
     let mut sleeper = sleeper.spawn().unwrap();
+    let _watch = watched(sleeper.id());
     let mut jailed = HashMap::new();
     let found = seen(sleeper.id()).unwrap();
     assert!(!orphan_of_the_jail(sleeper.id(), found, &mut jailed));
@@ -1583,22 +1592,37 @@ fn a_slow_pass_past_the_deadline_still_freezes_what_it_found() {
 /// carries its mark are frozen and killed until, several passes in a
 /// row, none of them is left running.
 /// It also registers with the test barrier (`jail_reaper_gate`) what the
-/// test created, and forgets it at the end (a pid may be reused).
+/// test created, and forgets it at the end (a pid may be reused). What it
+/// only watches (`watching`) it ends the same way, never registered: a
+/// signal of the reaper's to it stays refused (ADR-0140, sixteenth pass).
 struct LoopGuard {
     sessions: Vec<i32>,
-    pids: Vec<u32>,
+    /// Each process by its pid and its start, read when it was handed in:
+    /// ended only while still that process.
+    pids: Vec<(u32, Option<StartTime>)>,
     needle: Vec<u8>,
+    watched_sessions: Vec<i32>,
+    watched_pids: Vec<(u32, Option<StartTime>)>,
 }
 
 impl LoopGuard {
     fn new(session: u32, mark: &str) -> Self {
-        let mut guard = Self {
-            sessions: Vec::new(),
-            pids: Vec::new(),
-            needle: mark_needle(mark),
-        };
+        let mut guard = Self::watching();
+        guard.needle = mark_needle(mark);
         guard.session(session);
         guard
+    }
+
+    /// A guard that only ends what it is handed when it drops, whatever
+    /// failed, registering nothing with the barrier.
+    fn watching() -> Self {
+        Self {
+            sessions: Vec::new(),
+            pids: Vec::new(),
+            needle: Vec::new(),
+            watched_sessions: Vec::new(),
+            watched_pids: Vec::new(),
+        }
     }
 
     /// A session (and its leader's group) the test started.
@@ -1610,18 +1634,47 @@ impl LoopGuard {
     /// A process the test started.
     fn process(&mut self, pid: u32) {
         super::super::jail_reaper_gate::created_process(pid);
-        self.pids.push(pid);
+        self.pids.push((pid, seen(pid).map(|found| found.started)));
     }
+
+    /// A session the test started, of its own (never the harness's), ended
+    /// at the drop and not registered.
+    fn watch_session(&mut self, session: u32) {
+        self.watched_sessions.push(session as i32);
+    }
+
+    /// A process the test started, ended at the drop and not registered.
+    fn watch_process(&mut self, pid: u32) {
+        self.watched_pids
+            .push((pid, seen(pid).map(|found| found.started)));
+    }
+}
+
+/// A guard that ends the process `pid`, which the test just started, when
+/// it drops, whatever failed (registered with nothing).
+fn watched(pid: u32) -> LoopGuard {
+    let mut guard = LoopGuard::watching();
+    guard.watch_process(pid);
+    guard
 }
 
 impl Drop for LoopGuard {
     fn drop(&mut self) {
-        for pid in &self.pids {
-            // SAFETY: kill(2) on a process the test started.
-            unsafe {
-                libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+        for (pid, started) in self.pids.iter().chain(&self.watched_pids) {
+            if started.is_some_and(|started| same_process(*pid, started)) {
+                // SAFETY: kill(2) on a process the test started, still that
+                // process (its start time).
+                unsafe {
+                    libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+                }
             }
         }
+        let sessions: Vec<i32> = self
+            .sessions
+            .iter()
+            .chain(&self.watched_sessions)
+            .copied()
+            .collect();
         let own = std::process::id();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut quiet = 0;
@@ -1637,10 +1690,11 @@ impl Drop for LoopGuard {
                 // SAFETY: getsid(2) on a pid read from the process table.
                 let session = unsafe { libc::getsid(pid as libc::pid_t) };
                 if seen.status != SZOMB
-                    && (self.sessions.contains(&session) || environment_carries(pid, &self.needle))
+                    && (sessions.contains(&session)
+                        || (!self.needle.is_empty() && environment_carries(pid, &self.needle)))
                 {
                     running = true;
-                    if self.sessions.contains(&session) {
+                    if sessions.contains(&session) {
                         // SAFETY: killpg(2) on a session of the test's
                         // loop, seen running right now: its leader's
                         // group, never the harness's.
@@ -1666,7 +1720,7 @@ impl Drop for LoopGuard {
         for session in &self.sessions {
             super::super::jail_reaper_gate::forget_session(*session as u32);
         }
-        for pid in &self.pids {
+        for (pid, _) in &self.pids {
             super::super::jail_reaper_gate::forget_process(*pid);
         }
     }

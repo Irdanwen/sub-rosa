@@ -5039,6 +5039,10 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   (`a_leader_dying_after_it_is_led_ends_its_run`) ; chaque attente est
   suivie de sa vérification ; le processus épargné est surveillé pendant
   `WATCHED` ;
+- passe 16 (tests seulement) : tout processus lancé par les tests du
+  reaper est pris par une garde (inscrit, ou seulement surveillé :
+  `LoopGuard::watching`, `watched`) avant toute ligne qui peut échouer ;
+  la règle est tenue par `every_process_the_tests_start_is_watched_at_once` ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

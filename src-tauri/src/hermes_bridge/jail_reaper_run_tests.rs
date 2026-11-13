@@ -40,18 +40,16 @@ fn double_fork(orphan: &Orphan) -> String {
 /// environment carrying `mark`, its profile naming the run `mark` when
 /// `named` (as the app launches a runtime or a one-off) or no run (as the
 /// developer's terminal session, B2); with a detached orphan (`orphan`) or
-/// only sleeping. Returns the launch, and the orphan's pid and session once
-/// it is an orphan of launchd. Nothing is registered with the barrier or
-/// as a live run here.
+/// only sleeping. Returns the launch, the orphan's pid and session once it
+/// is an orphan of launchd, and what must live as long as the test (`Held`:
+/// its profile, and the harness's watch, which ends whatever the launch
+/// started when the test ends, failed or not). Nothing is registered with
+/// the barrier or as a live run here.
 fn a_run(
     mark: &str,
     named: bool,
     orphan: Option<&Orphan>,
-) -> (
-    std::process::Child,
-    Option<(u32, u32)>,
-    tempfile::NamedTempFile,
-) {
+) -> (std::process::Child, Option<(u32, u32)>, Held) {
     a_run_by(mark, named, orphan, |command| command.spawn().unwrap())
 }
 
@@ -61,11 +59,7 @@ fn a_run_by(
     named: bool,
     orphan: Option<&Orphan>,
     spawn: impl FnOnce(&mut std::process::Command) -> std::process::Child,
-) -> (
-    std::process::Child,
-    Option<(u32, u32)>,
-    tempfile::NamedTempFile,
-) {
+) -> (std::process::Child, Option<(u32, u32)>, Held) {
     let pid_file = tempfile::NamedTempFile::new().unwrap();
     let profile_file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(profile_file.path(), super::jail_like()).unwrap();
@@ -90,6 +84,9 @@ fn a_run_by(
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut runtime);
     let runtime = spawn(&mut runtime);
+    // Watched at once, before anything here can fail (audit 12, R12-1).
+    let mut watch = super::LoopGuard::watching();
+    watch.watch_session(runtime.id());
     let mut found = None;
     if orphan.is_some() {
         for () in until_the_event() {
@@ -100,6 +97,10 @@ fn a_run_by(
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if let Some((pid, session)) = found {
+            watch.watch_session(session);
+            watch.watch_process(pid);
         }
         let (pid, _) = found.expect("the orphan never started");
         for () in until_the_event() {
@@ -124,7 +125,21 @@ fn a_run_by(
         }
         assert!(runs_under_the_jail(runtime.id()), "the run is not jailed");
     }
-    (runtime, found, profile_file)
+    (
+        runtime,
+        found,
+        Held {
+            _profile: profile_file,
+            _watch: watch,
+        },
+    )
+}
+
+/// What a launch needs kept until the test ends: the profile it runs
+/// under, and the watch that ends what it started.
+struct Held {
+    _profile: tempfile::NamedTempFile,
+    _watch: super::LoopGuard,
 }
 
 /// The harness ends what it started, by exact pid, still that process.
@@ -198,8 +213,10 @@ fn strays(before: usize, expected: &[u32]) -> Vec<String> {
 }
 
 /// An orphan outside the jail, started now (past any floor): a stop must
-/// never aim at it. Its pid; the harness ends it by that pid.
-fn an_outside_orphan() -> u32 {
+/// never aim at it. Its pid, and the watch that ends it whatever fails.
+fn an_outside_orphan() -> (u32, super::LoopGuard) {
+    // Ends by itself at once (it forks and exits); its orphan is watched as
+    // soon as its pid is known.
     let mut child = std::process::Command::new("/usr/bin/python3")
         .args([
             "-I",
@@ -221,6 +238,7 @@ fn an_outside_orphan() -> u32 {
         .trim()
         .parse()
         .expect("the outside orphan never started");
+    let watch = super::watched(pid);
     for () in until_the_event() {
         if parent_of(pid) == Some(1) {
             break;
@@ -233,7 +251,7 @@ fn an_outside_orphan() -> u32 {
         "the outside process is not an orphan"
     );
     assert!(!runs_under_the_jail(pid), "the outside orphan is jailed");
-    pid
+    (pid, watch)
 }
 
 /// Ends the outside orphan by its pid, still that process.
@@ -315,7 +333,7 @@ fn b_stops(
     pid: u32,
     session: u32,
 ) -> (bool, Vec<String>) {
-    let outside = an_outside_orphan();
+    let (outside, _outside_watch) = an_outside_orphan();
     let outside_started = seen(outside).map(|found| found.started);
     // Another test's jailed orphan is any stop's too (it fails closed):
     // the barrier notes such a signal and sends none, and each one is
@@ -606,6 +624,7 @@ fn a_leader_gone_before_it_is_led_ends_its_run() {
     let alive = |mark: &str| live_runs_but("none").contains(&run_marker(mark));
     for reaped in [true, false] {
         let mark = new_mark();
+        // Ends by itself at once: nothing to watch.
         let (mut child, run) = spawn_in_run(Some(&mark), || {
             std::process::Command::new("/usr/bin/true")
                 .stdin(std::process::Stdio::null())
@@ -698,6 +717,81 @@ fn a_leader_dying_after_it_is_led_ends_its_run() {
         entries, 1,
         "the mark entered again holds more than one entry"
     );
+}
+
+/// Whether every process the reaper's tests start is watched or registered
+/// before anything that can fail (audit 12, R12-1): each `.spawn()` of
+/// `text` is followed, within three lines, by a guard taking it
+/// (`LoopGuard::new`, `LoopGuard::watching`, `watched`, `watch_session`,
+/// `watch_process`); or is a launch's spawn handed to `a_run_by`, which
+/// watches it on the next line; or follows, within twelve lines, a comment
+/// saying it ends by itself. The spawns that break the rule, by line.
+fn unwatched_spawns(text: &str) -> Vec<usize> {
+    const TAKEN: [&str; 5] = [
+        "LoopGuard::new(",
+        "LoopGuard::watching()",
+        "watched(",
+        ".watch_session(",
+        ".watch_process(",
+    ];
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let code = line.trim_start();
+        if code.starts_with("//") || !line.contains(".spawn()") || line.contains("thread::spawn") {
+            continue;
+        }
+        if line.contains("|| command.spawn()") || line.contains("|command| command.spawn()") {
+            continue;
+        }
+        let after = &lines[index + 1..lines.len().min(index + 4)];
+        let before = &lines[index.saturating_sub(12)..index];
+        let taken = after
+            .iter()
+            .any(|next| TAKEN.iter().any(|token| next.contains(token)));
+        let ends_by_itself = before
+            .iter()
+            .any(|previous| previous.contains("Ends by itself"));
+        if !taken && !ends_by_itself {
+            out.push(index + 1);
+        }
+    }
+    out
+}
+
+#[test]
+fn every_process_the_tests_start_is_watched_at_once() {
+    for (file, text) in [
+        ("jail_reaper_tests.rs", include_str!("jail_reaper_tests.rs")),
+        (
+            "jail_reaper_guard_tests.rs",
+            include_str!("jail_reaper_guard_tests.rs"),
+        ),
+        (
+            "jail_reaper_run_tests.rs",
+            include_str!("jail_reaper_run_tests.rs"),
+        ),
+    ] {
+        assert_eq!(unwatched_spawns(text), Vec::<usize>::new(), "{file}");
+    }
+    // `a_run_by` watches its launch on the line after the spawn.
+    let run_tests = include_str!("jail_reaper_run_tests.rs");
+    let spawned = run_tests
+        .find("let runtime = spawn(&mut runtime);")
+        .expect("a_run_by's spawn");
+    assert!(
+        run_tests[spawned..]
+            .lines()
+            .take(4)
+            .any(|line| line.contains("LoopGuard::watching()")),
+        "a_run_by does not watch its launch at once"
+    );
+    // And the rule sees a spawn left unwatched.
+    let unwatched = format!(
+        "let child = command.{}().unwrap();\nlet pid = child.id();\nassert!(pid > 0);\nlet _ = child;\n",
+        "spawn"
+    );
+    assert_eq!(unwatched_spawns(&unwatched), vec![1]);
 }
 
 /// What enters a run, file by file, in every source of the crate but the
@@ -827,13 +921,14 @@ fn another_test_binarys_jail_is_not_ours() {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        (child, file)
+        let watch = super::watched(child.id());
+        (child, file, watch)
     };
     let other = super::super::super::sandbox_profile::marker_for(std::path::Path::new(
         "/elsewhere/target/debug/deps/os_june_lib-0000000000000000",
     ));
-    let (mut theirs, _theirs_file) = sleeper(super::jail_like_of(&other));
-    let (mut ours, _ours_file) = sleeper(super::jail_like());
+    let (mut theirs, _theirs_file, _theirs_watch) = sleeper(super::jail_like_of(&other));
+    let (mut ours, _ours_file, _ours_watch) = sleeper(super::jail_like());
     let mut recognized = (false, false);
     for () in until_the_event() {
         recognized = (
