@@ -348,6 +348,9 @@ const MAX_KEEP_DEPTH: usize = 8;
 struct Kept {
     values: Vec<String>,
     origins: Vec<Origin>,
+    /// Where each kept value is in `values`: the deduplication is linear
+    /// (D13-6).
+    index: std::collections::HashMap<String, usize>,
     min: usize,
     /// The value being read is a named field's (or a secret's position).
     named_now: bool,
@@ -362,6 +365,7 @@ impl Kept {
         Kept {
             values: Vec::new(),
             origins: Vec::new(),
+            index: std::collections::HashMap::new(),
             min,
             named_now: false,
             key_now: None,
@@ -388,6 +392,7 @@ impl Kept {
     fn keep(&mut self, value: &str, class: Class) {
         if self.depth >= MAX_KEEP_DEPTH {
             self.add(value.trim(), |v| !v.is_empty());
+            self.flat_tokens(value, |v, min| unnamed_value(v, min));
             return;
         }
         self.depth += 1;
@@ -489,8 +494,10 @@ impl Kept {
     /// are kept (D12-3).
     fn address(&mut self, value: &str, class: Class) {
         let Some(pieces) = url_pieces(value) else {
-            // Nested too deep: the value whole (D12-1).
+            // Nested too deep: the value whole (D12-1), and its tokens alone
+            // (D13-3).
             self.add(value, |v| !v.is_empty());
+            self.flat_tokens(value, |v, min| unnamed_value(v, min));
             return;
         };
         let min = self.min;
@@ -528,22 +535,46 @@ impl Kept {
         }
     }
 
+    /// At a bound, the tokens of `value` alone (D13-3): one flat, linear
+    /// scan without recursion. The value is decoded from percent escapes
+    /// (at most [`MAX_NESTED_ADDRESSES`] + 2 times, a nested address being
+    /// encoded once a level), cut on whatever is not a token's character,
+    /// and each piece kept when `keep` says so (the neutral rule, or the
+    /// published markers under a published name).
+    fn flat_tokens(&mut self, value: &str, keep: fn(&str, usize) -> bool) {
+        let mut decoded = value.to_string();
+        for _ in 0..MAX_NESTED_ADDRESSES + 2 {
+            let next = percent_decoded(&decoded);
+            if next == decoded {
+                break;
+            }
+            decoded = next;
+        }
+        let min = self.min;
+        for piece in decoded.split(|c: char| !(c.is_ascii_alphanumeric() || "_-.+~".contains(c))) {
+            self.add(piece, |v| keep(v, min));
+        }
+    }
+
     /// An element as written and decoded from percent escapes, each kept
     /// when `keep` says so; whether either was.
     fn add(&mut self, value: &str, keep: impl Fn(&str) -> bool) -> bool {
         let value = unquoted(value);
         let decoded = percent_decoded(value);
         let mut any = false;
-        for element in [value, decoded.as_str()] {
+        let decoded = (decoded != value).then_some(decoded.as_str());
+        for element in std::iter::once(value).chain(decoded) {
             if element.contains('\n') || default_credential(element) || !keep(element) {
                 continue;
             }
             any = true;
-            let at = match self.values.iter().position(|kept| kept == element) {
-                Some(at) => at,
+            let at = match self.index.get(element) {
+                Some(&at) => at,
                 None => {
                     self.values.push(element.to_string());
                     self.origins.push(Origin::default());
+                    self.index
+                        .insert(element.to_string(), self.values.len() - 1);
                     self.values.len() - 1
                 }
             };
@@ -630,6 +661,7 @@ impl Kept {
     fn published_address(&mut self, value: &str) {
         let Some(pieces) = url_pieces(value) else {
             self.add(value, |v| !v.is_empty());
+            self.flat_tokens(value, published_secret);
             return;
         };
         let min = self.min;
@@ -689,32 +721,68 @@ fn published_secret(value: &str, min: usize) -> bool {
 /// (`NEXT_PUBLIC_PINATA_JWT`, an API key), another role, a payload that
 /// does not decode are kept (D11-4).
 fn jwt_kept(value: &str) -> bool {
-    let payload = value
-        .split('.')
-        .nth(1)
-        .and_then(|part| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(part.trim_end_matches('='))
-                .ok()
-        })
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    let anon = payload
-        .as_ref()
-        .and_then(|payload| payload.get("role"))
-        .and_then(serde_json::Value::as_str)
-        == Some("anon");
-    // One `role` key only, as written: a parser that keeps the last of two
-    // must not decide the exemption (D12-2).
-    let once = value
-        .split('.')
-        .nth(1)
-        .and_then(|part| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(part.trim_end_matches('='))
-                .ok()
-        })
-        .is_some_and(|bytes| String::from_utf8_lossy(&bytes).matches("\"role\"").count() == 1);
-    !(anon && once)
+    let Some(bytes) = value.split('.').nth(1).and_then(|part| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(part.trim_end_matches('='))
+            .ok()
+    }) else {
+        return true;
+    };
+    !anon_role(&bytes)
+}
+
+/// Whether a JWT's payload is an object whose `role` is exactly `anon`,
+/// read after its escapes are decoded (`"\u0072ole"` is `role`) by a
+/// reader that refuses two `role` keys at its top, and with no `role` key
+/// in any object nested in it (D13-4, ADR-0126 addendum of 2026-11-13).
+fn anon_role(payload: &[u8]) -> bool {
+    use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
+    struct TopRole;
+    impl<'de> Visitor<'de> for TopRole {
+        type Value = Option<serde_json::Value>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("an object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut role = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "role" {
+                    if role.is_some() {
+                        return Err(A::Error::custom("two role keys"));
+                    }
+                    role = Some(map.next_value::<serde_json::Value>()?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(role)
+        }
+    }
+    let mut reader = serde_json::Deserializer::from_slice(payload);
+    let Ok(Some(serde_json::Value::String(role))) =
+        serde::Deserializer::deserialize_map(&mut reader, TopRole)
+    else {
+        return false;
+    };
+    if role != "anon" || reader.end().is_err() {
+        return false;
+    }
+    // No `role` deeper: the issuer's one role is the top one.
+    let Ok(serde_json::Value::Object(fields)) =
+        serde_json::from_slice::<serde_json::Value>(payload)
+    else {
+        return false;
+    };
+    fn nested_role(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.contains_key("role") || fields.values().any(nested_role)
+            }
+            serde_json::Value::Array(items) => items.iter().any(nested_role),
+            _ => false,
+        }
+    }
+    !fields.values().any(nested_role)
 }
 
 /// A PEM private key: a `-----BEGIN ... PRIVATE KEY-----` line.
@@ -940,7 +1008,12 @@ fn key_words(key: &str) -> Vec<String> {
 /// value out.
 #[must_use]
 pub fn sensitive_key(key: &str) -> bool {
-    key_words(key).iter().any(|word| {
+    sensitive_words(&key_words(key))
+}
+
+/// [`sensitive_key`], on a name's words already cut.
+fn sensitive_words(words: &[String]) -> bool {
+    words.iter().any(|word| {
         SECRET_WORDS.contains(&word.as_str())
             || SECRET_ROOTS.iter().any(|root| word.contains(root))
             || GLUED_ROOTS
@@ -1005,18 +1078,24 @@ fn default_credential(value: &str) -> bool {
 
 /// Shannon's bits per character.
 fn bits(value: &str) -> f64 {
+    let len = value.chars().count() as f64;
+    let entropy = |n: usize| {
+        let p = n as f64 / len;
+        -p * p.log2()
+    };
+    if value.is_ascii() {
+        // Counted in an array: the common case, without a map (D13-6).
+        let mut counts = [0usize; 128];
+        for b in value.bytes() {
+            counts[usize::from(b)] += 1;
+        }
+        return counts.iter().filter(|&&n| n > 0).map(|&n| entropy(n)).sum();
+    }
     let mut counts = std::collections::HashMap::new();
     for c in value.chars() {
         *counts.entry(c).or_insert(0usize) += 1;
     }
-    let len = value.chars().count() as f64;
-    counts
-        .values()
-        .map(|&n| {
-            let p = n as f64 / len;
-            -p * p.log2()
-        })
-        .sum()
+    counts.values().map(|&n| entropy(n)).sum()
 }
 
 /// A token as a machine makes it: long, varied, with a digit or both cases.
@@ -1333,8 +1412,10 @@ fn token_after(value: &str, prefix: &str, min: usize) -> bool {
 /// more, never less (the invariant of monotony):
 /// - a locating name with a weak secret's word (`INVITE_TOKEN_URL`): a
 ///   named value of eight characters or more (a shorter one is never
-///   looked for), not public by its shape ([`public_value`]: a host, a
-///   public client), that holds a digit or is sixteen characters or more;
+///   looked for), not one of the closed list of exact public forms
+///   ([`named_value`] leaves out [`public_form`]; a Google OAuth client,
+///   [`google_client`]), that holds a digit or is sixteen characters or
+///   more (D13-5: a host's or an email's generic shape is no exemption);
 /// - a secret's name: a named value that holds a digit or a symbol, unless
 ///   it is words in lower case joined by `-` or `_` (`x-access-token`), or
 ///   that is sixteen characters or more.
@@ -1344,12 +1425,28 @@ fn url_piece(piece: &str, class: Class, min: usize) -> bool {
         || (class >= Class::LocatingWeak
             && named_value(piece, min)
             && piece.chars().count() >= min
-            && !public_value(piece)
+            && !google_client(piece)
             && (long || piece.chars().any(|c| c.is_ascii_digit())))
         || (class == Class::Secret
             && named_value(piece, min)
             && piece.chars().any(|c| !c.is_ascii_alphabetic())
             && !lower_case_words(piece))
+}
+
+/// A Google OAuth client's public identifier: `<digits>-<lower case
+/// letters and digits>.apps.googleusercontent.com`, exactly (D13-5).
+fn google_client(piece: &str) -> bool {
+    piece
+        .strip_suffix(".apps.googleusercontent.com")
+        .and_then(|id| id.split_once('-'))
+        .is_some_and(|(number, rest)| {
+            !number.is_empty()
+                && number.chars().all(|c| c.is_ascii_digit())
+                && !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
 }
 
 /// Words in lower case joined by `-` or `_` (`x-access-token`,
@@ -1395,8 +1492,11 @@ enum UrlPiece {
 ///   port) is a doubt (D11-3, D12-5): the address whole is a piece, each
 ///   such reading's password is one, and the path is read as if there were
 ///   no user, so that a token in it stands alone.
-/// - The path's `;` parameters are read before its `/`: a
-///   `;password=Hunt3r/2024` gives `Hunt3r/2024` (D12-3).
+/// - The path's `;` parameters are read both ways, their union: up to
+///   the next `/` (a URI's) and up to the next `;` (a JDBC string's), and
+///   each segment of the path stands alone too: `;password=Hunt3r/2024`
+///   gives `Hunt3r` and `Hunt3r/2024`, `/api;v=2/tokens/<token>` the token
+///   alone (D12-3, D13-1).
 /// - A segment of the path is never a `k=v` (a base64 with its `=` stays
 ///   whole); the query and the fragment are cut on `&` and `;`.
 /// - An address in a parameter's value (decoded) is read too, one level.
@@ -1453,12 +1553,24 @@ fn url_pieces_into(value: &str, level: usize, pieces: &mut Vec<UrlPiece>) -> boo
     let (path, query) = before_fragment
         .split_once('?')
         .unwrap_or((before_fragment, ""));
-    let (segments, parameters) = path.split_once(';').unwrap_or((path, ""));
-    for segment in segments.split('/').filter(|segment| !segment.is_empty()) {
-        pieces.push(UrlPiece::Part(segment.to_string()));
+    // The path's `;` parameters are ambiguous: a URI's parameter ends at the
+    // next `/` (`/api;jsessionid=X/hooks/<token>`), a JDBC string's at the
+    // next `;` (`;password=Hunt3r/2024`). Both readings are kept, their
+    // union (D13-1): each segment cut at `/`, its part before `;` a piece
+    // and its `;k=v` parameters up to the `/`; and everything after the
+    // path's first `;`, cut at `;` only.
+    let mut uri_parameters = Vec::new();
+    for segment in path.split('/') {
+        let mut parts = segment.split(';');
+        if let Some(head) = parts.next().filter(|head| !head.is_empty()) {
+            pieces.push(UrlPiece::Part(head.to_string()));
+        }
+        uri_parameters.extend(parts);
     }
-    let parts = parameters
-        .split(';')
+    let jdbc_parameters = path.split_once(';').map_or("", |(_, rest)| rest);
+    let parts = uri_parameters
+        .into_iter()
+        .chain(jdbc_parameters.split(';'))
         .chain(query.split(['&', ';']))
         .chain(fragment.split(['&', ';']))
         .filter(|part| !part.is_empty());
@@ -1486,9 +1598,12 @@ fn url_pieces_into(value: &str, level: usize, pieces: &mut Vec<UrlPiece>) -> boo
 /// secret, unless its last word locates and it holds no strong word; then
 /// a weak locating name; a neutral name otherwise.
 fn class_of(key: &str) -> Class {
-    if !sensitive_key(key) {
+    // The name cut into words once (D13-6: the reading stays linear and
+    // cheap per field).
+    let words = key_words(key);
+    if !sensitive_words(&words) {
         Class::Neutral
-    } else if locating_name(key) && !strong_name(key) {
+    } else if locating_words(&words) && !strong_words(&words) {
         Class::LocatingWeak
     } else {
         Class::Secret
@@ -1518,14 +1633,24 @@ pub(crate) const STRONG_WORDS: &[&str] = &[
 /// `AUTH_CALLBACK`, `TOKEN_ENDPOINT`), unless it holds a strong word
 /// ([`strong_name`]).
 fn locating_name(key: &str) -> bool {
-    key_words(key)
+    locating_words(&key_words(key))
+}
+
+/// [`locating_name`], on a name's words already cut.
+fn locating_words(words: &[String]) -> bool {
+    words
         .last()
         .is_some_and(|word| LOCATING_WORDS.contains(&word.as_str()))
 }
 
 /// Whether one of `key`'s words holds a strong word ([`STRONG_WORDS`]).
 fn strong_name(key: &str) -> bool {
-    key_words(key)
+    strong_words(&key_words(key))
+}
+
+/// [`strong_name`], on a name's words already cut.
+fn strong_words(words: &[String]) -> bool {
+    words
         .iter()
         .any(|word| STRONG_WORDS.iter().any(|strong| word.contains(strong)))
 }

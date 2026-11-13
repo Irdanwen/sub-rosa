@@ -56,8 +56,13 @@ fn one_cut_gives_the_same_pieces_under_every_name() {
     // The cut is a function of the value alone.
     assert_eq!(
         url_pieces(jdbc),
+        // Both readings of the path's parameters (D13-1): up to the `/`
+        // (a URI's) and up to the `;` (a JDBC string's), and its segment.
         Some(vec![
             UrlPiece::Tail(";user=sa;password=Hunt3r/2024;".to_string()),
+            UrlPiece::Part("2024".to_string()),
+            UrlPiece::Param("user".to_string(), "sa".to_string()),
+            UrlPiece::Param("password".to_string(), "Hunt3r".to_string()),
             UrlPiece::Param("user".to_string(), "sa".to_string()),
             UrlPiece::Param("password".to_string(), "Hunt3r/2024".to_string()),
         ])
@@ -86,7 +91,15 @@ fn nested_addresses_are_bounded() {
         urlencoding::encode(&three_middle)
     );
     assert_eq!(url_pieces(&three), None);
-    assert!(kept(".env", &format!("SOME_SETTING={three}\n")).contains(&three));
+    // The value whole, and the token alone by a flat scan (D13-3), under
+    // every class.
+    for name in ["SOME_SETTING", "SOME_SECRET", "TOKEN_URL"] {
+        let found = kept(".env", &format!("{name}={three}\n"));
+        assert!(
+            found.contains(&three) && found.contains(token),
+            "{name}: {found:?}"
+        );
+    }
     let unit = "a://b?c=";
     let mut times = Vec::new();
     for kib in [16usize, 64, 256] {
@@ -107,17 +120,17 @@ fn nested_addresses_are_bounded() {
     }
     // Sixteen times the size: well under sixteen times sixteen the time.
     assert!(times[2] < times[0].max(0.001) * 64.0, "{times:?}");
-    // An inline map nested in itself: past eight readings the value is kept
-    // whole (it holds the token), never read on to the token alone.
+    // An inline map nested in itself: the eighth reading keeps its value
+    // whole (Y4) and its tokens alone by a flat scan (D13-3); deeper
+    // values are never read (the bound).
     let nested = |depth: usize| format!("{}{token}{}", "{a=".repeat(depth), "}".repeat(depth));
     let found = kept(".env", &format!("SOME_SETTING={}\n", nested(20)));
     assert!(
-        found
-            .iter()
-            .any(|v| v.starts_with("{a=") && v.contains(token)),
-        "{found:?}"
+        found.contains(&nested(12)),
+        "the value at the bound: {found:?}"
     );
-    assert!(!found.contains(token), "{found:?}");
+    assert!(found.contains(token), "the token alone: {found:?}");
+    assert!(!found.contains(&nested(11)), "past the bound: {found:?}");
     // 256 KiB deep, on a 2 MiB stack: bounded too.
     let text = format!("SOME_SECRET={}\n", nested(256 * 1024 / 4));
     std::thread::Builder::new()
@@ -554,4 +567,134 @@ fn the_twelfth_audits_probes() {
         let found = kept(path, text);
         assert!(found.contains(value), "{text}: {found:?}");
     }
+}
+
+/// D13-1: a path's `;` parameters are read both ways, up to the next `/` and
+/// up to the end, and each segment stands alone: the token after a
+/// parameter is kept alone under every name.
+#[test]
+fn a_paths_parameters_are_read_both_ways() {
+    let token = "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk";
+    for value in [
+        format!("https://x.example.test/api;jsessionid=AbC123/hooks/{token}"),
+        format!("https://x.example.test/api;v=2/tokens/{token}"),
+        format!("https://x.example.test/a;b/{token}"),
+    ] {
+        for name in [
+            "SOME_SETTING",
+            "SOME_SECRET",
+            "TOKEN_URL",
+            "NEXT_PUBLIC_X",
+            "API_URL",
+        ] {
+            let found = kept(".env", &format!("{name}={value}\n"));
+            if name.starts_with("NEXT_PUBLIC") {
+                // A published name keeps markers only: a bare token is none.
+                continue;
+            }
+            assert!(found.contains(token), "{name}={value}: {found:?}");
+        }
+    }
+    for name in ["SOME_SETTING", "SOME_SECRET", "NEXT_PUBLIC_X"] {
+        let found = kept(
+            ".env",
+            &format!("{name}=https://x.example.test/a;password=Hunt3r2024/b\n"),
+        );
+        assert!(
+            found.contains("Hunt3r2024") && found.contains("Hunt3r2024/b"),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+/// D13-4: `role` read after its escapes, by a reader that refuses two of
+/// them; a nested `role` keeps the token too; the word in a value does not.
+#[test]
+fn the_role_is_read_after_its_escapes() {
+    for (payload, public) in [
+        (r#"{"role":"anon"}"#, true),
+        (r#"{"role":"anon","note":"\"role\""}"#, true),
+        (
+            r#"{"iss":"supabase","ref":"abcdefghijklmnop","role":"anon","iat":1700000000,"exp":2000000000}"#,
+            true,
+        ),
+        (r#"{"role":"\u0061non"}"#, true),
+        (r#"{"\u0072ole":"service_role","role":"anon"}"#, false),
+        (r#"{"role":"anon","\u0072ole":"anon"}"#, false),
+        (r#"{"role":"service_role","role":"anon"}"#, false),
+        (r#"{"role":"anon","app_metadata":{"role":"admin"}}"#, false),
+        (r#"{"role":"anon","list":[{"role":"x"}]}"#, false),
+        (r#"{"role":"anon"} trailing"#, false),
+    ] {
+        let token = jwt(payload);
+        let found = kept(".env", &format!("NEXT_PUBLIC_KEY={token}\n"));
+        assert_eq!(found.is_empty(), public, "{payload}");
+    }
+}
+
+/// D13-5: under a weak locating name, V3's exemption is the closed list of
+/// exact public forms only: a short token with an extension or an `@` is
+/// kept; a Google OAuth client is not.
+#[test]
+fn v3_exempts_only_the_exact_public_forms() {
+    for (value, piece) in [
+        (
+            "https://hooks.example.test/t/k3j9x2m1q8.json",
+            "k3j9x2m1q8.json",
+        ),
+        (
+            "https://hooks.example.test/t/a1b2c3d4@e5f6.io",
+            "a1b2c3d4@e5f6.io",
+        ),
+    ] {
+        assert!(
+            kept(".env", &format!("INVITE_TOKEN_URL={value}\n")).contains(piece),
+            "{value}"
+        );
+    }
+    let client = "https://h.example.test/cb?client_id=123456-abc.apps.googleusercontent.com";
+    assert!(kept(".env", &format!("AUTH_CALLBACK={client}\n")).is_empty());
+    assert!(google_client(
+        "123456789012-ab12cd34ef56gh78.apps.googleusercontent.com"
+    ));
+    for not in [
+        "x.apps.googleusercontent.com",
+        "-ab.apps.googleusercontent.com",
+        "12-AB.apps.googleusercontent.com",
+        "12-ab.apps.googleusercontent.com.evil",
+    ] {
+        assert!(!google_client(not), "{not}");
+    }
+}
+
+/// D13-6: the values kept are deduplicated in linear time: 256 KiB of
+/// distinct pairs.
+#[test]
+fn the_deduplication_is_linear() {
+    let mut times = Vec::new();
+    for kib in [64usize, 256] {
+        let value = (0..kib * 1024 / 32)
+            .map(|i| format!("password{i}=Tok{i:08}AbCdEfGh"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let started = std::time::Instant::now();
+        let found = kept(".env", &format!("SOME_SETTING={value}\n"));
+        times.push(started.elapsed());
+        assert!(found.len() >= kib * 1024 / 32, "{}", found.len());
+    }
+    eprintln!("dedup: 64 KiB {:?}, 256 KiB {:?}", times[0], times[1]);
+    // A value kept twice (both readings of a path's parameters) is listed
+    // once.
+    let values = extract(
+        Path::new(".env"),
+        "DB_URL=jdbc:sqlserver://db:1433;user=sa;password=Hunt3r/2024;\n",
+    )
+    .values;
+    let distinct: BTreeSet<&String> = values.iter().collect();
+    assert_eq!(values.len(), distinct.len(), "{values:?}");
+    // Four times the size: well under sixteen times the time.
+    assert!(
+        times[1] < times[0].max(std::time::Duration::from_millis(1)) * 10,
+        "{times:?}"
+    );
 }

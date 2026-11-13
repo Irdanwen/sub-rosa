@@ -953,7 +953,7 @@ pub(super) fn generated_values(count: usize) -> Vec<String> {
         (0..len).map(|_| pick(next(), alphabet)).collect()
     };
     while out.len() < count {
-        let kind = next() % 20;
+        let kind = next() % 25;
         let len = 4 + (next() % 45) as usize;
         let word = |n: u64| words[(n % words.len() as u64) as usize];
         let value = match kind {
@@ -1106,6 +1106,89 @@ pub(super) fn generated_values(count: usize) -> Vec<String> {
                 let token = string(&mut next, BASE62, 8 + len % 24);
                 format!(
                     "https://{}.example.test:8443/@{}/{token}",
+                    word(next()),
+                    word(next())
+                )
+            }
+            // The fourteenth pass's families (D13-2): the names of a
+            // query's, a path's `;` and a fragment's parameters, a map's
+            // keys, and the user, drawn from secret words, OAuth's and the
+            // web's public names, any word and BIP39 words, each holding a
+            // token, a word or a nested address.
+            20..=23 => {
+                const NAMES: &[&str] = &[
+                    "token",
+                    "key",
+                    "secret",
+                    "sig",
+                    "password",
+                    "code",
+                    "auth",
+                    "access_token",
+                    "scope",
+                    "nonce",
+                    "state",
+                    "redirect_uri",
+                    "redirect",
+                    "client_id",
+                    "response_type",
+                    "code_challenge",
+                    "utm_source",
+                    "utm_campaign",
+                    "page",
+                    "lang",
+                    "prompt",
+                    "audience",
+                    "item",
+                    "ref",
+                    "next",
+                    "view",
+                ];
+                let name = |next: &mut dyn FnMut() -> u64| -> String {
+                    match next() % 3 {
+                        0 => word(next()).to_string(),
+                        _ => NAMES[(next() % NAMES.len() as u64) as usize].to_string(),
+                    }
+                };
+                let held = |next: &mut dyn FnMut() -> u64| -> String {
+                    match next() % 4 {
+                        0 => (0..20).map(|_| pick(next(), BASE62)).collect(),
+                        1 => word(next()).to_string(),
+                        2 => {
+                            let token: String = (0..20).map(|_| pick(next(), BASE62)).collect();
+                            urlencoding::encode(&format!("https://n.example.test/x?sig={token}"))
+                                .into_owned()
+                        }
+                        _ => (0..10).map(|_| pick(next(), BASE62)).collect(),
+                    }
+                };
+                let (a, b) = (name(&mut next), name(&mut next));
+                let (va, vb) = (held(&mut next), held(&mut next));
+                match kind {
+                    20 => format!("https://h.example.test/p?{a}={va}&{b}={vb}"),
+                    21 => format!("https://h.example.test/p;{a}={va}/q;{b}={vb}"),
+                    22 => format!("https://h.example.test/p#{a}={va}&{b}={vb}"),
+                    _ => format!("{{ {a} = \"{va}\", {b} = \"{vb}\" }}"),
+                }
+            }
+            24 => {
+                let user = match next() % 3 {
+                    0 => word(next()).to_string(),
+                    1 => ["x-access-token", "oauth2", "gitlab-ci-token", "client"]
+                        [(next() % 4) as usize]
+                        .to_string(),
+                    _ => string(&mut next, LETTERS, 8 + len % 16),
+                };
+                let segment = match next() % 3 {
+                    0 => word(next()).to_string(),
+                    1 => string(&mut next, BASE62, 12 + len % 12),
+                    _ => format!(
+                        "{}.json",
+                        string(&mut next, "abcdefghijklmnopqrstuvwxyz0123456789", 10)
+                    ),
+                };
+                format!(
+                    "https://{user}@h.example.test/{}/{segment}#{}",
                     word(next()),
                     word(next())
                 )
