@@ -392,7 +392,7 @@ impl Kept {
     fn keep(&mut self, value: &str, class: Class) {
         if self.depth >= MAX_KEEP_DEPTH {
             self.add(value.trim(), |v| !v.is_empty());
-            self.flat_tokens(value, |v, min| unnamed_value(v, min));
+            self.flat_tokens(value, unnamed_value);
             return;
         }
         self.depth += 1;
@@ -497,7 +497,7 @@ impl Kept {
             // Nested too deep: the value whole (D12-1), and its tokens alone
             // (D13-3).
             self.add(value, |v| !v.is_empty());
-            self.flat_tokens(value, |v, min| unnamed_value(v, min));
+            self.flat_tokens(value, unnamed_value);
             return;
         };
         let min = self.min;
@@ -713,76 +713,6 @@ fn published_secret(value: &str, min: usize) -> bool {
         .any(|marker| value.starts_with(marker))
         && (secret_token(value, min)
             || (value.starts_with("eyJ") && known_token(value, min) && jwt_kept(value)))
-}
-
-/// A JWT kept under a published name: every JWT but one whose payload
-/// decodes to an object whose `role` is exactly `anon` (Supabase's
-/// anonymous key). A closed, exact exemption that fails closed: no role
-/// (`NEXT_PUBLIC_PINATA_JWT`, an API key), another role, a payload that
-/// does not decode are kept (D11-4).
-fn jwt_kept(value: &str) -> bool {
-    let Some(bytes) = value.split('.').nth(1).and_then(|part| {
-        base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(part.trim_end_matches('='))
-            .ok()
-    }) else {
-        return true;
-    };
-    !anon_role(&bytes)
-}
-
-/// Whether a JWT's payload is an object whose `role` is exactly `anon`,
-/// read after its escapes are decoded (`"\u0072ole"` is `role`) by a
-/// reader that refuses two `role` keys at its top, and with no `role` key
-/// in any object nested in it (D13-4, ADR-0126 addendum of 2026-11-13).
-fn anon_role(payload: &[u8]) -> bool {
-    use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
-    struct TopRole;
-    impl<'de> Visitor<'de> for TopRole {
-        type Value = Option<serde_json::Value>;
-        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-            formatter.write_str("an object")
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut role = None;
-            while let Some(key) = map.next_key::<String>()? {
-                if key == "role" {
-                    if role.is_some() {
-                        return Err(A::Error::custom("two role keys"));
-                    }
-                    role = Some(map.next_value::<serde_json::Value>()?);
-                } else {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-            Ok(role)
-        }
-    }
-    let mut reader = serde_json::Deserializer::from_slice(payload);
-    let Ok(Some(serde_json::Value::String(role))) =
-        serde::Deserializer::deserialize_map(&mut reader, TopRole)
-    else {
-        return false;
-    };
-    if role != "anon" || reader.end().is_err() {
-        return false;
-    }
-    // No `role` deeper: the issuer's one role is the top one.
-    let Ok(serde_json::Value::Object(fields)) =
-        serde_json::from_slice::<serde_json::Value>(payload)
-    else {
-        return false;
-    };
-    fn nested_role(value: &serde_json::Value) -> bool {
-        match value {
-            serde_json::Value::Object(fields) => {
-                fields.contains_key("role") || fields.values().any(nested_role)
-            }
-            serde_json::Value::Array(items) => items.iter().any(nested_role),
-            _ => false,
-        }
-    }
-    !fields.values().any(nested_role)
 }
 
 /// A PEM private key: a `-----BEGIN ... PRIVATE KEY-----` line.
@@ -1632,6 +1562,7 @@ pub(crate) const STRONG_WORDS: &[&str] = &[
 /// judged as a neutral one (`NEXTAUTH_URL`, `CARPE_OAUTH_ISSUER`,
 /// `AUTH_CALLBACK`, `TOKEN_ENDPOINT`), unless it holds a strong word
 /// ([`strong_name`]).
+#[cfg(test)]
 fn locating_name(key: &str) -> bool {
     locating_words(&key_words(key))
 }
@@ -1644,6 +1575,7 @@ fn locating_words(words: &[String]) -> bool {
 }
 
 /// Whether one of `key`'s words holds a strong word ([`STRONG_WORDS`]).
+#[cfg(test)]
 fn strong_name(key: &str) -> bool {
     strong_words(&key_words(key))
 }
@@ -2015,6 +1947,9 @@ fn pem(text: &str, out: &mut Kept) {
 
 #[path = "secret_bip39.rs"]
 mod bip39;
+#[path = "secret_jwt.rs"]
+mod jwt;
+use jwt::jwt_kept;
 #[cfg(test)]
 #[path = "secret_formats_form_tests.rs"]
 mod form_tests;
