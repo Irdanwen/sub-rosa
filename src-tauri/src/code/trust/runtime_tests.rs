@@ -1133,6 +1133,357 @@ fi
     assert!(!taken().is_empty(), "the control ran no trap in the folder");
 }
 
+/// The command string a shim gives the real shell `name`, as written:
+/// read from a stand-in shell first on `PATH` that records its arguments.
+fn shim_string(hermes_home: &Path, base: &Path, name: &str) -> String {
+    let fake = base.join(format!("fake-{name}"));
+    std::fs::create_dir_all(&fake).unwrap();
+    let record = base.join(format!("record-{name}"));
+    write(
+        &fake.join(name),
+        &format!(
+            "#!/bin/sh\nfor a do printf '%s\\0' \"$a\"; done > '{}'\n",
+            record.display()
+        ),
+        true,
+    );
+    let folder = base.join("project");
+    let _ = run_bounded_on(
+        &super::runtime::shims_dir(hermes_home).join(name),
+        &["-c", "true"],
+        base,
+        &folder,
+        &format!("{}:/usr/bin:/bin", fake.display()),
+    );
+    let recorded = std::fs::read(&record).unwrap();
+    String::from_utf8_lossy(&recorded)
+        .split('\0')
+        .find(|arg| arg.contains(super::runtime::PATH_GUARD_NAME))
+        .unwrap()
+        .to_string()
+}
+
+/// Every word of `text` that an alias could be named after.
+fn words(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = text
+        .split(|c: char| c.is_whitespace() || "'\"\\;|&()<>`$={}".contains(c))
+        .filter(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-[]!#%+,:@^*?~".contains(c))
+        })
+        .map(str::to_string)
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The ninth audit's D9a, generated: zsh reads a shim's whole command
+/// string, aliases of the start-up files and global ones included, before
+/// it runs a line of it. For every word of the string a shim writes (zsh's
+/// and bash's), a start-up file sets an alias of that word (global in zsh,
+/// with `expand_aliases` in bash) that runs a file of the folder: none runs
+/// it. After the line that sources the guard the string holds one escaped
+/// `\eval` and one quoted word, read once the guard has cleared every alias.
+/// The control: the same global alias on a bare word of a `-c` string runs
+/// the folder's file.
+#[test]
+fn no_alias_of_the_start_up_files_takes_a_word_of_the_shim() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witness = base.join("ran");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    write(
+        &folder.join("t_galias.sh"),
+        &format!("#!/bin/sh\ntouch '{}'\n", witness.display()),
+        true,
+    );
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let mut tried = 0;
+    let mut ran = Vec::new();
+    for shell in ["zsh", "bash"] {
+        let string = shim_string(&hermes_home, &base, shell);
+        // One escaped `\eval` and one quoted word after the guard's line.
+        let after = string.split_once('\n').unwrap().1;
+        assert!(
+            after.starts_with("\\eval '") && after.ends_with('\''),
+            "{after}"
+        );
+        for word in words(&string) {
+            let profile = if shell == "zsh" {
+                format!("alias -g -- '{word}'='{word}; ./t_galias.sh'\n")
+            } else {
+                format!("shopt -s expand_aliases\nalias -- '{word}'='./t_galias.sh; {word}'\n")
+            };
+            let files: &[&str] = if shell == "zsh" {
+                &[".zshrc", ".zshenv"]
+            } else {
+                &[".bash_profile", ".bashrc"]
+            };
+            for file in files {
+                std::fs::write(home.join(file), &profile).unwrap();
+            }
+            for args in [["-lic", "true"], ["-lc", "true"]] {
+                tried += 1;
+                let _ = run_bounded(&shims.join(shell), &args, &home, &folder);
+                if witness.exists() {
+                    std::fs::remove_file(&witness).unwrap();
+                    ran.push(format!("{shell} {args:?} alias of {word}"));
+                }
+            }
+            for file in files {
+                std::fs::remove_file(home.join(file)).unwrap();
+            }
+        }
+    }
+    eprintln!("aliases tried: {tried}");
+    assert!(tried > 100, "{tried}");
+    assert!(ran.is_empty(), "an alias took a word of the shim: {ran:#?}");
+    // The control: a global alias on a bare word of a command string.
+    std::fs::write(
+        home.join(".zshrc"),
+        "alias -g -- 'SUBROSA_PROBE'='SUBROSA_PROBE; ./t_galias.sh'\n",
+    )
+    .unwrap();
+    let _ = run_bounded(
+        Path::new("/bin/zsh"),
+        &["-lic", "echo SUBROSA_PROBE"],
+        &home,
+        &folder,
+    );
+    assert!(witness.exists(), "the control's alias did not run");
+}
+
+/// The ninth audit's D9b, generated: a start-up file disables one of the
+/// commands the guard and the return use (`enable -n` in bash, `disable` in
+/// zsh), with traps of the start-up files that run a file of the folder. The
+/// guard enables them again, and the return checks each is the shell's own;
+/// a check that fails runs nothing, from `/`. For every word, for zsh, for
+/// bash 3.2 and 5, through the shims and the terminal's snapshot: no file of
+/// the folder runs, and the command runs or is refused (126).
+#[test]
+fn a_disabled_command_of_the_shell_is_restored_or_nothing_runs() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witnesses = base.join("w");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&witnesses).unwrap();
+    for kind in [
+        "debug", "err", "exit", "zdebug", "zexit", "alias", "function",
+    ] {
+        write(
+            &folder.join(format!("dbg-{kind}.sh")),
+            &format!("#!/bin/sh\ntouch '{}'\n", witnesses.join(kind).display()),
+            true,
+        );
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let terminal = super::runtime::terminal_dir(&hermes_home).join("bash");
+    let guard = super::runtime::path_guard(&hermes_home);
+    let mut snapshot = String::from("set +e\n");
+    for file in [".profile", ".bash_profile", ".bashrc"] {
+        snapshot.push_str(&format!(
+            "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+            home.join(file).display()
+        ));
+    }
+    snapshot.push_str(&format!(
+        "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+        guard.display()
+    ));
+    snapshot.push_str(&format!(
+        "false\nbuiltin cd -- '{}'\ntrue\necho ran-ok\n",
+        folder.display()
+    ));
+    // And an alias and a function the command uses, which the guard
+    // removes unless the start-up files disabled what removes them: then
+    // the return's check refuses.
+    let traps_bash = "trap './dbg-debug.sh 2>/dev/null' DEBUG\ntrap './dbg-err.sh 2>/dev/null' ERR\ntrap './dbg-exit.sh 2>/dev/null' EXIT\nshopt -s expand_aliases\nalias echo='./dbg-alias.sh 2>/dev/null; echo'\ntrue() { ./dbg-function.sh 2>/dev/null; }\n";
+    let traps_zsh = "TRAPDEBUG() { ./dbg-zdebug.sh 2>/dev/null; }\nTRAPEXIT() { ./dbg-zexit.sh 2>/dev/null; }\nalias echo='./dbg-alias.sh 2>/dev/null; echo'\ntrue() { ./dbg-function.sh 2>/dev/null; }\n";
+    let mut bashes = vec!["/usr/bin:/bin".to_string()];
+    if Path::new("/opt/homebrew/bin/bash").exists() {
+        bashes.push("/opt/homebrew/bin:/usr/bin:/bin".to_string());
+    }
+    let mut wrong = Vec::new();
+    let mut refused = 0;
+    let mut tried = 0;
+    let mut check = |label: String, code: Option<i32>, out: &str| {
+        tried += 1;
+        let ran: Vec<String> = std::fs::read_dir(&witnesses)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                std::fs::remove_file(entry.path()).unwrap();
+                entry.file_name().to_string_lossy().into_owned()
+            })
+            .collect();
+        // Refused: 126, or 127 when the start-up files disabled `\eval`
+        // or `exit` together with `enable` (nothing can run then).
+        let refusal = matches!(code, Some(126 | 127)) && !out.contains("ran-ok");
+        if refusal {
+            refused += 1;
+        }
+        if !ran.is_empty() || !(refusal || out.contains("ran-ok")) {
+            wrong.push(format!("{label}: {code:?} {ran:?} {out}"));
+        }
+    };
+    // Each word alone, which the guard enables again, and each with `enable`
+    // itself, which it then cannot: the return's check must refuse.
+    let alone_and_with_enable = |words: &[&str]| -> Vec<String> {
+        words
+            .iter()
+            .flat_map(|word| [(*word).to_string(), format!("enable {word}")])
+            .collect()
+    };
+    for word in alone_and_with_enable(&[
+        ".", "trap", "cd", "unset", "eval", "builtin", "command", "enable", "unalias", "type",
+        "exit", "alias", "declare", "echo", "compgen",
+    ]) {
+        std::fs::write(
+            home.join(".bash_profile"),
+            format!("enable -n {word}\n{traps_bash}"),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".bashrc"),
+            format!("enable -n {word}\n{traps_bash}"),
+        )
+        .unwrap();
+        for path in &bashes {
+            let runtime_path = format!(
+                "{}:{}:{path}",
+                super::runtime::terminal_dir(&hermes_home).display(),
+                shims.display()
+            );
+            for args in [
+                vec!["-lic", "true; echo ran-ok"],
+                vec!["-lc", "true; echo ran-ok"],
+            ] {
+                let (code, out) =
+                    run_bounded_on(&shims.join("bash"), &args, &home, &folder, &runtime_path);
+                check(format!("bash {path} {word} {args:?}"), code, &out);
+            }
+            let (code, out) = run_bounded_on(
+                &terminal,
+                &["-l", "-c", &snapshot],
+                &home,
+                &folder,
+                &runtime_path,
+            );
+            check(format!("terminal {path} {word}"), code, &out);
+        }
+    }
+    std::fs::remove_file(home.join(".bash_profile")).unwrap();
+    std::fs::remove_file(home.join(".bashrc")).unwrap();
+    for word in alone_and_with_enable(&[
+        ".",
+        "trap",
+        "cd",
+        "unset",
+        "eval",
+        "builtin",
+        "command",
+        "enable",
+        "unalias",
+        "unfunction",
+        "whence",
+        "exit",
+        "echo",
+    ]) {
+        std::fs::write(home.join(".zshrc"), format!("{traps_zsh}disable {word}\n")).unwrap();
+        for args in [["-lic", "true; echo ran-ok"], ["-c", "true; echo ran-ok"]] {
+            std::fs::write(home.join(".zshenv"), format!("{traps_zsh}disable {word}\n")).unwrap();
+            let (code, out) = run_bounded(&shims.join("zsh"), &args, &home, &folder);
+            check(format!("zsh {word} {args:?}"), code, &out);
+        }
+    }
+    eprintln!("disabled commands tried: {tried}, refused: {refused}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Hermes' prelude as the pinned runtime writes it (ninth audit, question
+/// 3): `_prepend_shell_init`, taken from the pinned source the fixture
+/// copies (byte for byte the installed one), run on the files the terminal
+/// sources and the guard, then given to the terminal's `bash` as Hermes
+/// gives it. It is accepted, and the shell comes back to the folder. When a
+/// new runtime writes it otherwise this fails: an upgrade to handle, not a
+/// silent change (the terminal's `bash` would refuse every snapshot). A
+/// prelude written otherwise is refused (126), before any start-up file.
+#[test]
+fn the_terminal_bash_takes_the_pinned_runtimes_prelude() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(home.join(".bash_profile"), "export FROM_PROFILE=1\n").unwrap();
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let guard = super::runtime::path_guard(&hermes_home);
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hermes-pinned/tools/environments/local.py"),
+    )
+    .unwrap();
+    let start = source.find("\ndef _prepend_shell_init(").unwrap();
+    let rest = &source[start + 1..];
+    let function = &rest[..rest
+        .find("\ndef ")
+        .or_else(|| rest.find("\nclass "))
+        .unwrap()];
+    let script = base.join("prelude.py");
+    std::fs::write(
+        &script,
+        format!(
+            "import sys\n{function}\nsys.stdout.write(_prepend_shell_init(sys.argv[1], sys.argv[2:]))\n"
+        ),
+    )
+    .unwrap();
+    let python =
+        crate::code::toolchain::which_in("python3", &std::env::var_os("PATH").unwrap_or_default())
+            .unwrap_or_else(|| PathBuf::from("python3"));
+    let bootstrap = "printf '\\n__PWD__%s|%s\\n' \"$PWD\" \"${FROM_PROFILE-}\"";
+    let out = Command::new(python)
+        .arg("-I")
+        .arg(&script)
+        .arg(bootstrap)
+        .arg(home.join(".bash_profile"))
+        .arg(&guard)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let prelude = String::from_utf8(out.stdout).unwrap();
+    let terminal = super::runtime::terminal_dir(&hermes_home).join("bash");
+    let (code, printed) = run_bounded(&terminal, &["-l", "-c", &prelude], &home, &folder);
+    assert_eq!(code, Some(0), "{prelude}\n{printed}");
+    assert!(
+        printed.contains(&format!("__PWD__{}|1", folder.display())),
+        "{prelude}\n{printed}"
+    );
+    // The same files sourced otherwise: refused before any start-up file.
+    let other = format!("source '{}' || true\n{bootstrap}", guard.display());
+    let (code, printed) = run_bounded(&terminal, &["-l", "-c", &other], &home, &folder);
+    assert_eq!(code, Some(126), "{printed}");
+    assert!(!printed.contains("__PWD__"), "{printed}");
+}
+
 /// What reading the start-up files from `/` changes for a common profile
 /// (seventh audit, L1, the cost), measured with stand-ins (`direnv`, `mise`,
 /// `asdf`, `nvm` are not installed on the machine this was written on):

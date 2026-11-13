@@ -66,8 +66,8 @@ pub fn shims() -> Vec<(&'static str, String)> {
 /// (`code::trust::runtime::TERMINAL_BASH`), in the plugin's `terminal/`
 /// folder, first on the runtime's own `PATH`.
 #[must_use]
-pub fn terminal_files() -> [(&'static str, &'static str); 1] {
-    [("bash", crate::code::trust::runtime::TERMINAL_BASH)]
+pub fn terminal_files() -> [(&'static str, String); 1] {
+    [("bash", crate::code::trust::runtime::terminal_bash())]
 }
 
 /// Makes the shims executable (written `0600` like the rest, then `0700`).

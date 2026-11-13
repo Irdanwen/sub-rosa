@@ -29,6 +29,14 @@ fn the_rules_ask_before_a_path_out_of_the_project() {
         return;
     }
     let base = scratch_root("code-rules");
+    // Removed even when an assertion fails (ninth audit).
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _remove = Remove(base.clone());
     let work = base.join("project");
     std::fs::create_dir_all(&work).unwrap();
     let _ = std::fs::remove_file(base.join("rules-canary"));

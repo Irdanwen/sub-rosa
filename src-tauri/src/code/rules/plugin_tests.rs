@@ -438,6 +438,36 @@ fn an_unreadable_terminal_environment_fails_closed() {
     assert_eq!(answers[0], Value::Null, "{answers:?}");
 }
 
+/// Before the trust, a terminal that took no login snapshot (the terminal's
+/// `bash` refused Hermes' prelude, ninth audit) is said: a line in the
+/// runtime's log, and every command asks (`env_unknown`).
+#[test]
+fn a_terminal_without_its_snapshot_is_said_and_asks() {
+    let Some(toy) = Toy::new("rules-plugin-no-snapshot") else {
+        return;
+    };
+    let log = toy.home.join("no-snapshot.log");
+    let prelude = format!(
+        "{FAKE_TERMINAL}\
+        import logging, os\n\
+        os.environ['GIT_DIR'] = '/dev/null'\n\
+        handler = logging.FileHandler({log:?})\n\
+        plugin.logger.addHandler(handler)\n\
+        plugin.logger.setLevel(logging.WARNING)\n\
+        env = BaseEnvironment({snap:?}, '')\n\
+        TERMINALS['t'] = env",
+        log = log.to_string_lossy(),
+        snap = toy.home.join("never.sh").to_string_lossy()
+    );
+    let answers = toy.decide(&prelude, &[terminal("ls src")], None);
+    assert_eq!(answers[0]["action"], "approve", "{answers:?}");
+    assert!(card(&answers[0])["subcommands"]
+        .to_string()
+        .contains("env_unknown"));
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(logged.contains("took no login snapshot"), "{logged}");
+}
+
 /// A baseline is never evicted while its terminal's snapshot exists.
 #[test]
 fn a_live_terminal_keeps_its_baseline() {

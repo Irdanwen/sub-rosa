@@ -2259,3 +2259,79 @@ unquoted). 68 of 70 proven at the first run; the other two are H1e and
 H3e, not observable by the end-to-end run and killed in the same campaign
 by H1, H1n and H3. Those two runs, green with the target folder under
 `/tmp`, also show the end-to-end harness no longer depends on it.
+
+## Addendum 2026-11-13: the return trusts no word and no command of the start-up files
+
+A ninth independent audit (9.5/10) found D8 closed, measured, and two
+narrow defects with one cause: the shim's command string trusted the
+*words* it wrote and the *commands* it called, while the start-up files
+can redefine both. D9a: zsh reads a `-c` string whole before it runs a line
+of it, aliases of the start-up files included, and a *global* alias
+(`alias -g`) applies to any unquoted word, not only to a command's name:
+`alias -g SUBROSA_ORIG_PWD='SUBROSA_ORIG_PWD; ./x'` ran a file of the
+folder, from the folder, in every zsh a shim started. D9b: `enable -n trap`
+(bash) or `disable trap` (zsh) made `\trap` a program that clears nothing,
+so the traps fired after the return. Its essays are tests now
+(`code::rules::trust_audit8_tests` kept, the new ones below).
+
+**By construction, failing closed.**
+
+- *One quoted word.* After the line that sources the guard (escaped and
+  quoted words only: `\. '<guard>'`), a shim's command string holds one
+  escaped `\eval` and one word between single quotes. That word is read
+  only when `\eval` runs, after the guard has removed every alias (regular,
+  global, suffix). The terminal's `bash` inserts the same `\eval '…'` after
+  the guard's line of Hermes' prelude, then one line that ends the snapshot
+  unless the return was made (`: "${__subrosa_back:?…}"`, which needs no
+  command of the shell: a `\eval` or an `exit` disabled for good cannot let
+  Hermes' script go on to its own `cd` with the traps set).
+- *The shell's own commands, back and checked.* The guard first enables the
+  commands it and the return use (`enable` in bash and zsh, `enable -r` for
+  zsh's reserved words). The quoted word then checks that each is the
+  shell's own (`type -t` in bash, `whence -w` in zsh) for a closed list:
+  `.`, `trap`, `cd`, `unset`, `eval`, `builtin`, `command`, `enable`,
+  `unalias`, `type` or `unfunction` and `whence`, `exit`, `alias`,
+  `declare`, `echo`; and that no alias and no function is left (`alias`
+  and `declare -F` empty in bash; `aliases`, `galiases`, `saliases`,
+  `functions` empty in zsh). Only then does it clear the traps, come back
+  to the folder and run the command. A check that fails runs nothing, from
+  `/`, and exits 126 (127 when the start-up files disabled `eval` or `exit`
+  together with `enable`, which leaves nothing that could run).
+- *Measured on bash 5.3:* a trap cleared inside a command of a `||` list
+  is put back after it, so nothing follows the `\eval` (no `|| exit`).
+
+*Generated tests.* For every word of the command string a shim writes
+(zsh's and bash's), a start-up file sets an alias of that word (global in
+zsh, with `expand_aliases` in bash) that runs a file of the folder: 242
+runs, none runs it; the control (the same global alias on a bare word of a
+`-c` string) does. For every command of the list, alone and together with
+`enable` (which the guard then cannot use), a start-up file disables it,
+with traps, an alias and a function of the start-up files that run a file
+of the folder, through the shims of bash 3.2, bash 5.3 and zsh and the
+terminal's snapshot: 232 runs, none runs a file of the folder, each either
+runs the command or is refused (126 of them). The guard's own words are parsed with the start-up files' aliases
+still set, but from `/`, where a relative path names nothing of the folder,
+and the return's check refuses when one of them stopped the guard.
+
+**Hermes' prelude, pinned.** A test runs `_prepend_shell_init` from the
+pinned source (the fixture, byte for byte the installed runtime) on the
+terminal's files and the guard, and gives the result to the terminal's
+`bash`: accepted, back in the folder. A runtime that writes it otherwise
+fails that test: an upgrade to handle. If it reached a person, the
+terminal's `bash` would refuse the snapshot (126) before any start-up file,
+Hermes would go on without a login snapshot, and that is no longer silent:
+the code plugin logs it, and every command asks (`env_unknown` on its
+card).
+
+**The end-to-end harness** removes each run's folder when it goes out of
+scope (a `Drop` guard), a failed assertion included; a test fails one on
+purpose and finds nothing left.
+
+**The `ERR` and `EXIT` clears of the shim and of the terminal's `bash`**
+repeat the guard's, which bash does not put back when the guard's file
+ends (only `DEBUG`): they are kept for depth, against a bash that would,
+and no test can observe them (the audit's N1 and N2 survive, equivalent,
+measured by running).
+
+**Mutations.** On the final head, in a copy compiled in its own target
+folder (`_pilot/trust/mutations12.log`): see the lot's report.

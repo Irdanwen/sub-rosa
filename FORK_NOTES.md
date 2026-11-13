@@ -4853,6 +4853,12 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   Hermes) vident les pièges au niveau le plus haut puis reviennent au
   dossier ; mots de contrôle de la cale protégés des alias ; les e2e
   prennent leurs dossiers sous `~/Library/Caches/subrosa-e2e/`.
+- **Passe 10 (neuvième audit 9,5/10, 2026-11-13)** : après la ligne de la
+  garde, la chaîne de la cale ne contient qu'un `\eval` et un mot entre
+  apostrophes ; la garde réactive les commandes du shell et le mot vérifie
+  qu'elles sont les siennes (sinon rien ne s'exécute) ; le `bash` du
+  terminal arrête la photo si le retour n'a pas eu lieu ; prélude de Hermes
+  épinglé par un test ; garde `Drop` des dossiers e2e.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 

@@ -338,8 +338,13 @@ pub const PATH_GUARD: &str = r#"# Sub Rosa (lot C3.2): sourced last when the ter
 # (a cd function), a command-not-found handler, the files a later shell
 # sources (BASH_ENV, ENV), a trace prompt that runs code. All gone: from
 # here a name is found only on the guarded PATH.
+# The shell's own commands first, which a start-up file may have disabled
+# (ninth audit, D9b): what follows, and the shim's return, use them; a
+# shim checks they are back before it returns to the folder.
 case ${ZSH_VERSION-} in
   ?*)
+    enable . trap cd unset eval builtin command enable unalias unfunction whence exit echo typeset hash 2>/dev/null
+    enable -r if then else elif fi for do done case esac while until select function time repeat 2>/dev/null
     eval 'trap - EXIT ZERR DEBUG 2>/dev/null
       unfunction -m "*" 2>/dev/null
       chpwd_functions=() precmd_functions=() preexec_functions=() periodic_functions=() zshexit_functions=() zshaddhistory_functions=()
@@ -349,6 +354,7 @@ case ${ZSH_VERSION-} in
   *)
     case ${BASH_VERSION-} in
       ?*)
+        enable . trap cd unset eval builtin command enable unalias type exit alias declare echo compgen readonly hash 2>/dev/null
         eval 'trap - DEBUG RETURN ERR EXIT
           for __subrosa_f in $(compgen -A function); do unset -f "$__subrosa_f"; done
           unset __subrosa_f'
@@ -416,6 +422,61 @@ esac
 # would let it fire from the folder).
 "#;
 
+/// What a shim and the terminal's `bash` run after the guard, each as one
+/// quoted word given to `\eval` (ninth audit, D9a and D9b), as `sh`
+/// variables: the check that the shell's own commands are its own
+/// (`CHECK_BASH`, `CHECK_ZSH`, which set `__subrosa_ok` or leave it empty),
+/// then the return to the folder (`BACK_*`), run only when the check holds.
+/// No single quote in them: they are put between single quotes.
+pub const SHELL_CHECKS: &str = r#"# The commands the return uses, and that must be the shell's own (a start-up
+# file may have disabled one: `trap` would then be a program, clearing
+# nothing), and no alias or function left.
+CHECK_BASH='__subrosa_ok=1
+for __subrosa_w in . trap cd unset eval builtin command enable unalias type exit alias declare echo; do
+  [ "$(\type -t "$__subrosa_w" 2>/dev/null)" = builtin ] || __subrosa_ok=
+done
+[ -z "$(\alias 2>/dev/null)$(\declare -F 2>/dev/null)" ] || __subrosa_ok=
+'
+CHECK_ZSH='__subrosa_ok=1
+for __subrosa_w in . trap cd unset eval builtin command enable unalias unfunction whence exit echo; do
+  [ "$(\whence -w "$__subrosa_w" 2>/dev/null)" = "$__subrosa_w: builtin" ] || __subrosa_ok=
+done
+[ "${#aliases}${#galiases}${#saliases}${#functions}" = 0000 ] || __subrosa_ok=
+'
+REFUSE='else
+  echo "Sub Rosa: the start-up files changed a command of the shell itself; in a folder you have not trusted, nothing runs" >&2
+  \exit 126
+fi
+'
+BACK_BASH='if [ -n "$__subrosa_ok" ]; then
+  \trap - DEBUG RETURN ERR EXIT
+  \cd -- "$SUBROSA_ORIG_PWD" || \exit 126
+  \unset OLDPWD SUBROSA_ORIG_PWD __subrosa_ok __subrosa_w
+  \eval "\\unset SUBROSA_SHELL_COMMAND
+$SUBROSA_SHELL_COMMAND"
+'$REFUSE
+BACK_ZSH='if [ -n "$__subrosa_ok" ]; then
+  \trap - DEBUG ZERR EXIT
+  \cd -- "$SUBROSA_ORIG_PWD" || \exit 126
+  OLDPWD=$PWD
+  \unset SUBROSA_ORIG_PWD __subrosa_ok __subrosa_w
+  \eval "\\unset SUBROSA_SHELL_COMMAND
+$SUBROSA_SHELL_COMMAND"
+'$REFUSE
+BACK_OTHER='\trap - EXIT
+\cd -- "$SUBROSA_ORIG_PWD" || \exit 126
+\unset OLDPWD SUBROSA_ORIG_PWD
+\eval "\\unset SUBROSA_SHELL_COMMAND
+$SUBROSA_SHELL_COMMAND"
+'
+BACK_TERMINAL='if [ -n "$__subrosa_ok" ]; then
+  \trap - DEBUG RETURN ERR EXIT
+  \cd -- "$SUBROSA_ORIG_PWD" || \exit 126
+  \unset OLDPWD SUBROSA_ORIG_PWD __subrosa_ok __subrosa_w
+  __subrosa_back=1
+'$REFUSE
+"#;
+
 /// The shells of a runtime in a folder not trusted: its `SHELL` (fifth
 /// audit, E1) and the first folder of its guarded `PATH` (sixth audit, G1),
 /// one shim per name, the name written in it (never read from `$0`, which
@@ -452,6 +513,7 @@ esac
 SUBROSA_UNTRUSTED_SHIMS=$here
 export SUBROSA_UNTRUSTED_SHIMS
 . "$guard"
+@CHECKS@
 real=
 ifs_was=$IFS
 IFS=:
@@ -512,9 +574,26 @@ case $name in
     ;;
 esac
 if [ "$c" = 1 ] && [ "$at" -gt 0 ]; then
-  # The command is read only once the guard has run (zsh expands an alias
-  # of the start-up files as it reads its whole command string), and bash
-  # puts back after a sourced file a DEBUG trap it removed: taken off here.
+  # What runs after the guard is one quoted word read by `\eval` (ninth
+  # audit, D9a): zsh reads its whole command string, aliases of the
+  # start-up files and global ones too, before it runs a line of it, so
+  # every other word waits until the guard has cleared them. It checks that
+  # the shell's own commands are the shell's (D9b: a start-up file may have
+  # disabled one, and `trap` would then be a program that clears nothing),
+  # clears the traps at the top level (bash puts a DEBUG trap back when a
+  # sourced file ends, D8), and only then comes back to the folder and runs
+  # the command. A check that fails runs nothing, from `/`. Nothing follows
+  # the `\eval` (no `|| exit`): bash 5.3 puts an ERR trap cleared inside a
+  # command of a `||` list back after it (measured).
+  kind=$name
+  if [ "$name" = sh ]; then
+    kind=$("$real" -c 'if [ -n "${ZSH_VERSION-}" ]; then echo zsh; elif [ -n "${BASH_VERSION-}" ]; then echo bash; fi' </dev/null 2>/dev/null)
+  fi
+  case $kind in
+    bash) rest=$CHECK_BASH$BACK_BASH ;;
+    zsh) rest=$CHECK_ZSH$BACK_ZSH ;;
+    *) rest=$BACK_OTHER ;;
+  esac
   i=0
   for a do
     i=$((i + 1))
@@ -522,12 +601,7 @@ if [ "$c" = 1 ] && [ "$at" -gt 0 ]; then
       SUBROSA_SHELL_COMMAND=$a
       export SUBROSA_SHELL_COMMAND
       a="\\. '$guard'
-case \${ZSH_VERSION-} in ?*) \\trap - DEBUG ZERR EXIT ;; *) case \${BASH_VERSION-} in ?*) \\trap - DEBUG RETURN ERR EXIT ;; *) \\trap - EXIT ;; esac ;; esac
-\\cd -- \"\$SUBROSA_ORIG_PWD\" || \\exit 126
-case \${ZSH_VERSION-} in ?*) OLDPWD=\$PWD ;; *) \\unset OLDPWD ;; esac
-\\unset SUBROSA_ORIG_PWD
-\\eval \"\\\\unset SUBROSA_SHELL_COMMAND
-\$SUBROSA_SHELL_COMMAND\""
+\\eval '$rest'"
     fi
     set -- "$@" "$a"
   done
@@ -581,6 +655,7 @@ pub const TERMINAL_BASH: &str = r#"#!/bin/sh
 # start-up files from /, not from the folder; the PATH guard, the last file
 # the terminal sources, brings it back.
 here=$(cd -P -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || exit 126
+@CHECKS@
 real=
 ifs_was=$IFS
 IFS=:
@@ -635,10 +710,13 @@ if [ "$login" = 1 ]; then
   # D8). A login bash given anything else is refused.
   mark="/untrusted_path.sh' 2>/dev/null || true
 "
-  back='\trap - DEBUG RETURN ERR EXIT
-\cd -- "$SUBROSA_ORIG_PWD" || \exit 126
-\unset OLDPWD SUBROSA_ORIG_PWD
-'
+  # The snapshot stops there unless the return was made: a `\eval` or an
+  # `exit` the start-up files disabled for good must not let Hermes' script
+  # go on to its own `cd` with their traps set. An unset variable read with
+  # `:?` ends a non-interactive bash without any command of its own.
+  back="\\eval '$CHECK_BASH$BACK_TERMINAL'
+: \"\${__subrosa_back:?Sub Rosa: the snapshot did not come back to the folder}\"
+"
   found=0
   i=0
   for a do
@@ -686,7 +764,15 @@ pub const SHIMS_ENV: &str = "SUBROSA_UNTRUSTED_SHIMS";
 /// The shim for the shell `name`.
 #[must_use]
 pub fn shell_shim(name: &str) -> String {
-    SHELL_SHIM.replace("@NAME@", name)
+    SHELL_SHIM
+        .replace("@NAME@", name)
+        .replace("@CHECKS@\n", SHELL_CHECKS)
+}
+
+/// The terminal's `bash` (`TERMINAL_BASH`), with the checks it runs.
+#[must_use]
+pub fn terminal_bash() -> String {
+    TERMINAL_BASH.replace("@CHECKS@\n", SHELL_CHECKS)
 }
 
 /// The shims' folder in `hermes_home`.

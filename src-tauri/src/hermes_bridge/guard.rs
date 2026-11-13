@@ -81,7 +81,12 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<()> {
     own_plugin_dir(&shims, &borrowed)?;
     crate::code::plugin::make_shims_executable(&shims)?;
     let terminal = code.join(crate::code::trust::runtime::TERMINAL_DIR);
-    own_plugin_dir(&terminal, &crate::code::plugin::terminal_files())?;
+    let terminal_files = crate::code::plugin::terminal_files();
+    let borrowed: Vec<(&str, &str)> = terminal_files
+        .iter()
+        .map(|(name, contents)| (*name, contents.as_str()))
+        .collect();
+    own_plugin_dir(&terminal, &borrowed)?;
     crate::code::plugin::make_terminal_executable(&terminal)
 }
 

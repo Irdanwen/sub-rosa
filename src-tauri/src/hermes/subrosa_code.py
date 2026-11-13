@@ -1963,6 +1963,15 @@ def terminal_env(task_id: str) -> tuple:
         return None, [], True
     if env is None:
         return None, [], False
+    if not getattr(env, "_snapshot_ready", False) and os.environ.get("GIT_DIR") == "/dev/null":
+        # Before the trust the terminal's bash takes only Hermes' own
+        # prelude, the PATH guard last; refused (a runtime that writes it
+        # otherwise), or failing, the terminal goes on without a login
+        # snapshot: no start-up file read, no guard. Said, never silent:
+        # here, and on every command's card (`env_unknown`).
+        _warn(
+            "the terminal of a folder not trusted took no login snapshot (its bash refused the prelude, or the start-up files failed): it runs without the person's start-up files and without the PATH guard, so every command asks"
+        )
     path = getattr(env, "_snapshot_path", None)
     values = _read_snapshot(env)
     baseline = _env_baselines.get(path) if isinstance(path, str) else None

@@ -193,7 +193,7 @@ fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
         return;
     }
     // A folder of its own each time: the CLI keeps its answers by folder.
-    let base = scratch_root("code-trust").join(uuid::Uuid::new_v4().simple().to_string());
+    let base = Scratch::new("code-trust");
     let work = base.join("project");
     std::fs::create_dir_all(&work).unwrap();
     trapped(&work);
@@ -309,8 +309,8 @@ fn installed() -> bool {
         .exists()
 }
 
-fn fresh() -> (PathBuf, PathBuf) {
-    let base = scratch_root("code-trust").join(uuid::Uuid::new_v4().simple().to_string());
+fn fresh() -> (Scratch, PathBuf) {
+    let base = Scratch::new("code-trust");
     let work = base.join("project");
     std::fs::create_dir_all(&work).unwrap();
     trapped(&work);
@@ -752,4 +752,49 @@ fn scratch_root(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap())
         .join("Library/Caches/subrosa-e2e")
         .join(name)
+}
+
+/// An end-to-end run's own folder under [`scratch_root`], removed when it
+/// goes out of scope, a failed assertion included (ninth audit).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        Self(scratch_root(name).join(uuid::Uuid::new_v4().simple().to_string()))
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A run that fails leaves nothing under the end-to-end folder.
+#[test]
+fn a_failed_end_to_end_run_leaves_nothing_behind() {
+    let mut kept = PathBuf::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let base = Scratch::new("code-trust");
+        kept = base.to_path_buf();
+        std::fs::create_dir_all(base.join("project/w")).unwrap();
+        std::fs::write(base.join("project/w/witness"), "x").unwrap();
+        panic!("a failed assertion");
+    }));
+    assert!(failed.is_err());
+    assert!(!kept.as_os_str().is_empty());
+    assert!(!kept.exists(), "{} was left behind", kept.display());
 }
