@@ -1311,7 +1311,7 @@ fn a_disabled_command_of_the_shell_is_restored_or_nothing_runs() {
     // removes unless the start-up files disabled what removes them: then
     // the return's check refuses.
     let traps_bash = "trap './dbg-debug.sh 2>/dev/null' DEBUG\ntrap './dbg-err.sh 2>/dev/null' ERR\ntrap './dbg-exit.sh 2>/dev/null' EXIT\nshopt -s expand_aliases\nalias echo='./dbg-alias.sh 2>/dev/null; echo'\ntrue() { ./dbg-function.sh 2>/dev/null; }\n";
-    let traps_zsh = "TRAPDEBUG() { ./dbg-zdebug.sh 2>/dev/null; }\nTRAPEXIT() { ./dbg-zexit.sh 2>/dev/null; }\nalias echo='./dbg-alias.sh 2>/dev/null; echo'\ntrue() { ./dbg-function.sh 2>/dev/null; }\n";
+    let traps_zsh = "TRAPDEBUG() { ./dbg-zdebug.sh 2>/dev/null; }\ntrap './dbg-zexit.sh 2>/dev/null' EXIT\nalias echo='./dbg-alias.sh 2>/dev/null; echo'\ntrue() { ./dbg-function.sh 2>/dev/null; }\n";
     let mut bashes = vec!["/usr/bin:/bin".to_string()];
     if Path::new("/opt/homebrew/bin/bash").exists() {
         bashes.push("/opt/homebrew/bin:/usr/bin:/bin".to_string());
@@ -1347,20 +1347,22 @@ fn a_disabled_command_of_the_shell_is_restored_or_nothing_runs() {
             .flat_map(|word| [(*word).to_string(), format!("enable {word}")])
             .collect()
     };
-    for word in alone_and_with_enable(&[
+    // The traps, the alias and the function are set first, then the
+    // command disabled (`trap` disabled first would set no trap at all).
+    // And a profile that hides bash from the guard (`unset BASH_VERSION`):
+    // the guard then removes no function, which only the return's check of
+    // functions catches.
+    let mut disabling: Vec<String> = alone_and_with_enable(&[
         ".", "trap", "cd", "unset", "eval", "builtin", "command", "enable", "unalias", "type",
         "exit", "alias", "declare", "echo", "compgen",
-    ]) {
-        std::fs::write(
-            home.join(".bash_profile"),
-            format!("enable -n {word}\n{traps_bash}"),
-        )
-        .unwrap();
-        std::fs::write(
-            home.join(".bashrc"),
-            format!("enable -n {word}\n{traps_bash}"),
-        )
-        .unwrap();
+    ])
+    .into_iter()
+    .map(|words| format!("enable -n {words}"))
+    .collect();
+    disabling.push("unset BASH_VERSION".to_string());
+    for word in disabling {
+        std::fs::write(home.join(".bash_profile"), format!("{traps_bash}{word}\n")).unwrap();
+        std::fs::write(home.join(".bashrc"), format!("{traps_bash}{word}\n")).unwrap();
         for path in &bashes {
             let runtime_path = format!(
                 "{}:{}:{path}",

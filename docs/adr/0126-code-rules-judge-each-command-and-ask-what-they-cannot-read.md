@@ -2306,10 +2306,12 @@ zsh, with `expand_aliases` in bash) that runs a file of the folder: 242
 runs, none runs it; the control (the same global alias on a bare word of a
 `-c` string) does. For every command of the list, alone and together with
 `enable` (which the guard then cannot use), a start-up file disables it,
-with traps, an alias and a function of the start-up files that run a file
-of the folder, through the shims of bash 3.2, bash 5.3 and zsh and the
-terminal's snapshot: 232 runs, none runs a file of the folder, each either
-runs the command or is refused (126 of them). The guard's own words are parsed with the start-up files' aliases
+after setting traps, an alias and a function that run a file of the
+folder, and one more profile hides bash from the guard (`unset
+BASH_VERSION`, so no function is removed and only the return's check of
+functions stands); through the shims of bash 3.2, bash 5.3 and zsh and the
+terminal's snapshot: 238 runs, none runs a file of the folder, each either
+runs the command or is refused (132 of them). The guard's own words are parsed with the start-up files' aliases
 still set, but from `/`, where a relative path names nothing of the folder,
 and the return's check refuses when one of them stopped the guard.
 
@@ -2333,5 +2335,17 @@ ends (only `DEBUG`): they are kept for depth, against a bash that would,
 and no test can observe them (the audit's N1 and N2 survive, equivalent,
 measured by running).
 
-**Mutations.** On the final head, in a copy compiled in its own target
-folder (`_pilot/trust/mutations12.log`): see the lot's report.
+**Mutations.** On the head (`88f45da2b`), in a copy compiled in its own
+target folder (`_pilot/trust/mutations12.log`): 80 mutants (the guard, the
+shims, the terminal's `bash`, the plugin's files and code, every sieve,
+end-to-end and harness one, and 7 new ones: a word left out of the
+`\eval`, the type check removed, the alias and function check removed, the
+snapshot going on without the return, the prelude's mark changed, the log
+of a terminal without its snapshot removed, the `Drop` guard emptied). 76
+proven at the first run. H1e and H3e, as before, are not observable by the
+end-to-end run and are killed by H1, H1n and H3. The two checks survived
+for want of a scenario, not of a guard: the test set its traps after
+disabling `trap` (so none was set), and no profile left a function while
+every listed command stayed the shell's own. The test now sets the traps
+first and adds a profile that hides bash from the guard; both mutants fail
+it on the next head.
