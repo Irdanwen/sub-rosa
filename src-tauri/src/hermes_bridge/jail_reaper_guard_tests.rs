@@ -9,7 +9,7 @@ use super::*;
 /// A jailed Python that only sleeps, in a session of its own unless
 /// `in_ours`, then in a group of its own in this test's session. Returns
 /// once it runs under the jail (the profile applies after the exec).
-fn a_jailed_sleeper(in_ours: bool) -> (std::process::Child, Seen, super::LoopGuard) {
+fn a_jailed_sleeper(in_ours: bool) -> (super::Watched, Seen) {
     let mut sleeper = jailed_python();
     sleeper
         .args(["-I", "-c", "import time\ntime.sleep(30)\n"])
@@ -22,12 +22,10 @@ fn a_jailed_sleeper(in_ours: bool) -> (std::process::Child, Seen, super::LoopGua
     } else {
         super::super::super::sandbox_profile::own_session(&mut sleeper);
     }
-    let sleeper = sleeper.spawn().unwrap();
-    // Ended when the test ends, failed or not; its own session only when
-    // it has one (never the harness's).
-    let mut watch = super::watched(sleeper.id());
+    let mut sleeper = super::spawn_watched(&mut sleeper);
+    // Its own session watched too when it has one (never the harness's).
     if !in_ours {
-        watch.watch_session(sleeper.id());
+        sleeper.session();
     }
     for () in until_the_event() {
         if runs_under_the_jail(sleeper.id()) {
@@ -40,11 +38,11 @@ fn a_jailed_sleeper(in_ours: bool) -> (std::process::Child, Seen, super::LoopGua
         "the sleeper is not jailed"
     );
     let found = seen(sleeper.id()).unwrap();
-    (sleeper, found, watch)
+    (sleeper, found)
 }
 
 /// A process outside the jail that only sleeps, in a session of its own.
-fn an_outside_sleeper() -> (std::process::Child, Seen, super::LoopGuard) {
+fn an_outside_sleeper() -> (super::Watched, Seen) {
     let mut outside = std::process::Command::new("/bin/sleep");
     outside
         .arg("30")
@@ -52,9 +50,8 @@ fn an_outside_sleeper() -> (std::process::Child, Seen, super::LoopGuard) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut outside);
-    let outside = outside.spawn().unwrap();
-    let mut watch = super::watched(outside.id());
-    watch.watch_session(outside.id());
+    let mut outside = super::spawn_watched(&mut outside);
+    outside.session();
     for () in until_the_event() {
         if seen(outside.id()).is_some() {
             break;
@@ -62,7 +59,7 @@ fn an_outside_sleeper() -> (std::process::Child, Seen, super::LoopGuard) {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     let found = seen(outside.id()).unwrap();
-    (outside, found, watch)
+    (outside, found)
 }
 
 /// A number is not a witness (ADR-0140, addendum 2026-11-09): a child is
@@ -73,8 +70,8 @@ fn an_outside_sleeper() -> (std::process::Child, Seen, super::LoopGuard) {
 /// processes; nothing is signalled (`stop_now` does nothing here).
 #[test]
 fn a_link_by_number_alone_takes_nothing() {
-    let (mut jailed, jailed_seen, _jailed_watch) = a_jailed_sleeper(false);
-    let (mut outside, outside_seen, _outside_watch) = an_outside_sleeper();
+    let (mut jailed, jailed_seen) = a_jailed_sleeper(false);
+    let (mut outside, outside_seen) = an_outside_sleeper();
     let me = std::process::id();
     let my_start = seen(me).unwrap().started;
     let belt = Belt::for_this_app(Some((0, 0)));
@@ -184,10 +181,10 @@ fn a_group_is_frozen_only_through_a_witness_that_passes_every_check() {
     let young = Belt::for_this_app(Some((0, 0)));
     // In another group: a jailed witness offered for a group outside the
     // jail, whose own members could never witness.
-    let (mut jailed, jailed_seen, _jailed_watch) = a_jailed_sleeper(false);
-    let (mut outside, _, _outside_watch) = an_outside_sleeper();
+    let (mut jailed, jailed_seen) = a_jailed_sleeper(false);
+    let (mut outside, _) = an_outside_sleeper();
     // In the app's session.
-    let (mut ours, ours_seen, _ours_watch) = a_jailed_sleeper(true);
+    let (mut ours, ours_seen) = a_jailed_sleeper(true);
     // Older than the belt's floor, in a group whose leader is gone.
     let pid_file = tempfile::NamedTempFile::new().unwrap();
     let mut leader = jailed_python();
@@ -203,7 +200,7 @@ fn a_group_is_frozen_only_through_a_witness_that_passes_every_check() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut leader);
-    let mut leader = leader.spawn().unwrap();
+    let mut leader = super::spawn_watched(&mut leader);
     let mut guard = LoopGuard::new(leader.id(), &new_mark());
     let _ = leader.wait();
     let mut old = 0u32;
@@ -292,7 +289,7 @@ fn a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut other);
-    let mut other = other.spawn().unwrap();
+    let mut other = super::spawn_watched(&mut other);
     let mut guard = LoopGuard::new(other.id(), &its_mark);
     for () in until_the_event() {
         if std::fs::read_to_string(pid_file.path()).is_ok_and(|text| text == "ok") {
@@ -350,14 +347,13 @@ fn a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group() {
 /// process (launchd here) is left out.
 #[test]
 fn a_zombie_leaves_one_pass_unsure() {
-    // Ends by itself at once: nothing to watch.
-    let mut child = std::process::Command::new("/bin/sleep")
-        .arg("0.3")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = super::spawn_watched(
+        std::process::Command::new("/bin/sleep")
+            .arg("0.3")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
     let pid = child.id();
     let started = seen(pid).unwrap().started;
     for () in until_the_event() {
@@ -528,7 +524,7 @@ fn a_loop_that_starts_a_session_at_each_fork_dies_with_the_runtime() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut runtime);
-    let mut runtime = runtime.spawn().unwrap();
+    let mut runtime = super::spawn_watched(&mut runtime);
     let mut guard = super::LoopGuard::new(runtime.id(), &mark);
     // The harness: registers each member's pid, then its session, and
     // answers after each.
@@ -681,7 +677,7 @@ fn a_kernel_entry_is_read_where_it_was_measured() {
 /// An orphan of the jail this test starts and does not register with the
 /// barrier: each signal to it is noted, none sent. Returns its runtime, its
 /// pid and its session.
-fn an_unregistered_orphan() -> (std::process::Child, u32, u32, super::LoopGuard) {
+fn an_unregistered_orphan() -> (super::Watched, u32, u32) {
     let pid_file = tempfile::NamedTempFile::new().unwrap();
     let mut runtime = super::jailed_python();
     runtime
@@ -693,11 +689,10 @@ fn an_unregistered_orphan() -> (std::process::Child, u32, u32, super::LoopGuard)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     super::super::super::sandbox_profile::own_session(&mut runtime);
-    let runtime = runtime.spawn().unwrap();
+    let mut runtime = super::spawn_watched(&mut runtime);
     // Watched, never registered: the barrier still refuses a signal to it,
     // and the harness ends it whatever fails (audit 12, R12-1).
-    let mut watch = super::LoopGuard::watching();
-    watch.watch_session(runtime.id());
+    runtime.session();
     let (mut orphan, mut sid) = (0u32, 0u32);
     for () in until_the_event() {
         let text = std::fs::read_to_string(pid_file.path()).unwrap_or_default();
@@ -709,8 +704,8 @@ fn an_unregistered_orphan() -> (std::process::Child, u32, u32, super::LoopGuard)
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     if orphan > 0 {
-        watch.watch_session(sid);
-        watch.watch_process(orphan);
+        runtime.guard().watch_session(sid);
+        runtime.guard().watch_process(orphan);
     }
     assert!(orphan > 0, "the orphan never started");
     for () in until_the_event() {
@@ -723,7 +718,7 @@ fn an_unregistered_orphan() -> (std::process::Child, u32, u32, super::LoopGuard)
     // parent still holds, and a "the orphan dies" could pass by the
     // descendants' way (audit 11, R11-2).
     assert_eq!(parent_of(orphan), Some(1), "not an orphan");
-    (runtime, orphan, sid, watch)
+    (runtime, orphan, sid)
 }
 
 /// The harness reaps the orphan it started, by its own pid, still that
@@ -753,7 +748,7 @@ fn what_the_rounds_leave_running_is_a_failure_of_the_sweep() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let mark = new_mark();
-    let (mut runtime, orphan, sid, _watch) = an_unregistered_orphan();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
     let before = super::super::super::jail_reaper_gate::attempts().len();
     let swept = {
         let _deadline = hooks::with_hooks(|hooks| {
@@ -799,7 +794,7 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
     let kept = tempfile::tempdir().unwrap();
     let file = kept.path().join(KEPT_MARKS_FILE);
     let mark = new_mark();
-    let (mut runtime, orphan, sid, _watch) = an_unregistered_orphan();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
     crate::hermes_jail_notice::dismiss_hermes_jail_survivor_notice();
     let swept = {
         let _hooks = hooks::with_hooks(|hooks| {
@@ -934,14 +929,13 @@ fn a_symmetric_pair_dies_on_a_loaded_machine() {
 /// (`stop_now` only records).
 #[test]
 fn a_frozen_process_found_running_is_stopped_again() {
-    let mut sleeper = std::process::Command::new("/bin/sleep")
-        .arg("30")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let _watch = super::watched(sleeper.id());
+    let mut sleeper = super::spawn_watched(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
     let pid = sleeper.id();
     let running = seen(pid).unwrap();
     let stopped = Seen {
@@ -1108,24 +1102,19 @@ fn a_kept_mark_without_a_marker_is_forgotten_only_once_its_processes_are_gone() 
     let kept = tempfile::tempdir().unwrap();
     let file = kept.path().join(KEPT_MARKS_FILE);
     let gone = {
-        // Ends by itself at once: nothing to watch.
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("0")
-            .spawn()
-            .unwrap();
+        let mut child = super::spawn_watched(std::process::Command::new("/bin/sleep").arg("0"));
         let pid = child.id();
         let started = seen(pid).map(|found| found.started).unwrap_or((1, 1));
         let _ = child.wait();
         (pid, started)
     };
-    let mut outside = std::process::Command::new("/bin/sleep")
-        .arg("30")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let _watch = super::watched(outside.id());
+    let mut outside = super::spawn_watched(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
     let running = (outside.id(), seen(outside.id()).unwrap().started);
     let mut all_gone = kept_entry(new_mark(), None, 0, 0);
     all_gone.left = vec![gone];
@@ -1181,7 +1170,7 @@ fn a_kept_mark_that_keeps_failing_is_never_given_up() {
     let file = kept.path().join(KEPT_MARKS_FILE);
     let marker = super::super::super::sandbox_profile::jail_marker_service();
     let failing_mark = new_mark();
-    let (mut runtime, orphan, _, _watch) = an_unregistered_orphan();
+    let (mut runtime, orphan, _) = an_unregistered_orphan();
     let orphan_started = seen(orphan).unwrap().started;
     // A mark born over a second after the orphan: its floor (birth less a
     // second) leaves the orphan out of its sweeps, which then end clean.
@@ -1373,14 +1362,10 @@ fn a_kept_mark_without_a_marker_is_swept_for_what_its_gone_processes_left() {
     let kept = tempfile::tempdir().unwrap();
     let file = kept.path().join(KEPT_MARKS_FILE);
     let mark = new_mark();
-    let (mut runtime, orphan, sid, _watch) = an_unregistered_orphan();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
     let orphan_started = seen(orphan).unwrap().started;
     let gone = {
-        // Ends by itself at once: nothing to watch.
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("0")
-            .spawn()
-            .unwrap();
+        let mut child = super::spawn_watched(std::process::Command::new("/bin/sleep").arg("0"));
         let pid = child.id();
         let _ = child.wait();
         (pid, (1, 1))
@@ -1442,7 +1427,7 @@ fn a_lock_held_elsewhere_never_keeps_a_survivor_alive() {
     let kept = tempfile::tempdir().unwrap();
     let file = kept.path().join(KEPT_MARKS_FILE);
     let mark = new_mark();
-    let (mut runtime, orphan, sid, _watch) = an_unregistered_orphan();
+    let (mut runtime, orphan, sid) = an_unregistered_orphan();
     let mut guard = super::LoopGuard::new(sid, &mark);
     guard.process(orphan);
     let marker = super::super::super::sandbox_profile::jail_marker_service();
@@ -1473,4 +1458,81 @@ fn a_lock_held_elsewhere_never_keeps_a_survivor_alive() {
         after.is_empty(),
         "the mark swept clean was not forgotten: {after:?}"
     );
+}
+
+/// The harness's guard ends a pid only while it is the process handed in,
+/// by its start (audit 13, R13-1): a live pid handed in with a start that
+/// is not its own (as a pid given to another process since) is spared;
+/// with its own, ended.
+#[test]
+fn the_guard_spares_a_reused_pid_and_ends_the_same() {
+    let sleeper = super::spawn_watched(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    let pid = sleeper.id();
+    let started = seen(pid).unwrap().started;
+    let another = (started.0.saturating_sub(10), started.1);
+    let mut guard = super::LoopGuard::watching();
+    guard.watch_process_started(pid, Some(another));
+    drop(guard);
+    let spared = !super::ends_while_watched(pid);
+    let mut guard = super::LoopGuard::watching();
+    guard.watch_process_started(pid, Some(started));
+    drop(guard);
+    let ended = until_the_event().any(|()| {
+        let gone = seen(pid).is_none_or(|found| found.status == SZOMB);
+        if !gone {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        gone
+    });
+    drop(sleeper);
+    assert!(
+        spared,
+        "the guard ended a pid that was not the process handed in"
+    );
+    assert!(ended, "the guard left the process handed in running");
+}
+
+/// A session is ended only while its number still leads the session
+/// handed in (audit 13, R13-2): a number that now leads another process
+/// (as simulated by a leader's start that is not its own) is left alone;
+/// with its leader's own start, the session is ended.
+#[test]
+fn the_guard_leaves_a_session_led_by_another_alone() {
+    let mut sleep = std::process::Command::new("/bin/sleep");
+    sleep
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    super::super::super::sandbox_profile::own_session(&mut sleep);
+    let leader = super::spawn_watched(&mut sleep);
+    let pid = leader.id();
+    let started = seen(pid).unwrap().started;
+    let another = (started.0.saturating_sub(10), started.1);
+    let mut guard = super::LoopGuard::watching();
+    guard.watch_session_led(pid, Some(another));
+    drop(guard);
+    let spared = !super::ends_while_watched(pid);
+    let mut guard = super::LoopGuard::watching();
+    guard.watch_session_led(pid, Some(started));
+    drop(guard);
+    let ended = until_the_event().any(|()| {
+        let gone = seen(pid).is_none_or(|found| found.status == SZOMB);
+        if !gone {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        gone
+    });
+    drop(leader);
+    assert!(
+        spared,
+        "the guard ended a session its number no longer leads"
+    );
+    assert!(ended, "the guard left the session handed in running");
 }

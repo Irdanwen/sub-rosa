@@ -5043,6 +5043,12 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   reaper est pris par une garde (inscrit, ou seulement surveillé :
   `LoopGuard::watching`, `watched`) avant toute ligne qui peut échouer ;
   la règle est tenue par `every_process_the_tests_start_is_watched_at_once` ;
+- passe 17 (tests seulement) : un seul point de lancement dans les tests
+  du reaper, `spawn_watched` (et `spawn_watched_in_run`), qui rend le
+  processus avec sa garde liée à son pid et à sa date ; l'inventaire
+  `every_launch_of_the_tests_is_spawn_watched` n'a plus aucune exemption ;
+  la garde n'achève un pid que s'il a la date confiée, et une session que
+  si son numéro mène encore la session confiée (testés) ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par
