@@ -1000,3 +1000,40 @@ fn the_reading_cost_measured() {
         }
     }
 }
+
+/// Under a published name, an inner field is read as a published name's
+/// too: of a connection string, the password only (a marker), not a token
+/// under a secret's key (pass 15: the driver, not the cut, sets the class).
+#[test]
+fn a_published_names_inner_fields_keep_markers_only() {
+    let found = kept(
+        ".env",
+        "NEXT_PUBLIC_DB=Server=db;Token=Zq81xK7pQ2mZ9vL4nR8tW3yB;Password=Hunter2024!\n",
+    );
+    assert!(found.contains("Hunter2024!"), "{found:?}");
+    assert!(!found.contains("Zq81xK7pQ2mZ9vL4nR8tW3yB"), "{found:?}");
+    let found = kept(
+        ".env",
+        "SOME_SETTING=Server=db;Token=Zq81xK7pQ2mZ9vL4nR8tW3yB;Password=Hunter2024!\n",
+    );
+    assert!(
+        found.contains("Hunter2024!") && found.contains("Zq81xK7pQ2mZ9vL4nR8tW3yB"),
+        "{found:?}"
+    );
+}
+
+/// D14-5: a value repeated under many keys lists at most sixteen of them,
+/// so reading it stays linear.
+#[test]
+fn the_origin_keys_are_capped() {
+    let text: String = (0..40)
+        .map(|i| format!("PASSWORD_{i}=Tok00000001AbCdEfGh\n"))
+        .collect();
+    let extraction = extract(Path::new(".env"), &text);
+    let at = extraction
+        .values
+        .iter()
+        .position(|v| v == "Tok00000001AbCdEfGh")
+        .expect("kept");
+    assert_eq!(extraction.origins[at].keys.len(), MAX_ORIGIN_KEYS);
+}
