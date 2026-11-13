@@ -2349,3 +2349,76 @@ disabling `trap` (so none was set), and no profile left a function while
 every listed command stayed the shell's own. The test now sets the traps
 first and adds a profile that hides bash from the guard; both mutants fail
 it on the next head.
+
+## Addendum 2026-11-13 (evening): a second shell instead of a check
+
+A tenth independent audit (9.5/10) found D9a closed and D9b half closed
+(D10): the return's check that the shell's own commands were its own was
+made with commands the start-up files can replace. `\type -t` falls back to
+macOS' `/usr/bin/type` (a script whose `/bin/sh` answers "builtin" for any
+builtin of its own) when `type` and `enable` are disabled; `enable` can be
+a function; a program can sit first on `PATH` or in the hash table. With
+`enable -n trap type enable` the check passed, `\trap -` failed, and the
+start-up files' traps fired in the folder. And the guard called `enable`
+before it removed functions (D10b). A proof made with a witness the
+adversary can replace is not one.
+
+**No witness at all: two shells.** A shim given a command, for a shell that
+reads start-up files (zsh, or a login or interactive bash), and the
+terminal's `bash` for Hermes' snapshot now start two shells:
+
+1. *The first* reads the start-up files (and, for the snapshot, the files
+   Hermes sources), from `/`, and runs nothing but one pipeline of
+   programs named by their path (`/usr/bin/printf`, `/usr/bin/env -0`,
+   `/usr/bin/base64`), all words quoted: a path is never a function, an
+   alias, a builtin or a hash entry. It prints its exported environment
+   between two marks on its output (a login interactive bash closes any
+   other descriptor it is given, measured). Whatever the start-up files
+   did to that shell (traps, functions, aliases, disabled builtins, hash
+   entries, options) dies with it.
+2. *The second* is started without any start-up file (`--noprofile
+   --norc`, `zsh -f`): its commands are its own. It takes that environment
+   back, never the variables that would run code or change the shell
+   (`BASH_FUNC_*`, `BASH_ENV`, `ENV`, `SHELLOPTS`, `IFS`, `PS4`,
+   `PROMPT_COMMAND`, `CDPATH`, `ZDOTDIR`...) nor the runtime's own for a
+   folder not trusted (`GIT_DIR`, the toolchains', `untrusted_env`), then
+   sources the guard, comes back to the folder, and runs the command (or
+   Hermes' script). The caller's options that read start-up files (`-l`,
+   `-i`, `--rcfile`...) are not given to it; the others (`-e`, `-u`, `-x`,
+   `-o pipefail`...) are.
+
+The checks of the previous addendum, and the snapshot's stop, are gone with
+what they guarded against: nothing in the second shell was touched by the
+start-up files. The guard still clears what it cleared, now as depth (it
+calls `\builtin enable`). A shell that reads no start-up file (`bash -c`,
+`dash`, `ksh`) needs no first shell. What the person loses before the
+trust, besides what the card says: the start-up files' shell variables,
+functions, aliases and options (only their exported environment reaches
+the command), and their output (the first shell's output is read for the
+marks only).
+
+*Measured.* A generated test sets, for each of 23 commands of bash and 23
+of zsh that the guard and the two shells use or that macOS ships as
+programs (`type`, `cd`, `command`, `hash`, `read`, `alias`, `unalias`), and
+for each pair of them, traps that run a file of the folder, a function of
+the same name, a program of the same name first on `PATH` and in the hash
+table (answering "builtin"), and disables it; through the shims of bash 3.2,
+bash 5.3 and zsh and the terminal's snapshot: 2,208 runs, no file of the
+folder runs, and every one runs the command, in the folder. The audit's
+profiles (`enable -n trap type enable`; `enable -n trap; enable() { :; }`)
+are in the earlier generated test too. The tests of the previous passes
+(traps of every kind, aliases of every word, the neutral folder, the
+prelude) all pass unchanged.
+
+**Mutants of the previous campaign.** The checks are gone, so are the
+audit's M6 (`trap` out of the bash list) and the previous D9b, D9b2, D9c
+mutants: they have no object. The audit's equivalence judgments: N1b and
+N2b (`ERR` kept by the shim, `EXIT` by the terminal's `bash`) were
+equivalent because the guard's clear held; now the second shell has no
+start-up file's trap at all. N4b (`cd` unescaped in the quoted word) was
+equivalent because aliases and functions were removed before the `\eval`;
+the second shell has none. M8 (`galiases` not checked) was equivalent
+because `unalias` was in the list the check refused on; the check is gone.
+
+**Mutations.** On the final head, in a copy compiled in its own target
+folder (`_pilot/trust/mutations13.log`): see the lot's report.

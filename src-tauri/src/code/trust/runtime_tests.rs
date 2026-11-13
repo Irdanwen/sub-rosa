@@ -1133,16 +1133,18 @@ fi
     assert!(!taken().is_empty(), "the control ran no trap in the folder");
 }
 
-/// The command string a shim gives the real shell `name`, as written:
-/// read from a stand-in shell first on `PATH` that records its arguments.
-fn shim_string(hermes_home: &Path, base: &Path, name: &str) -> String {
+/// The command strings a shim gives the real shell `name` for a login
+/// command, as written (the first shell's and the second's): read from a
+/// stand-in shell first on `PATH` that records its arguments.
+fn shim_strings(hermes_home: &Path, base: &Path, name: &str) -> Vec<String> {
     let fake = base.join(format!("fake-{name}"));
     std::fs::create_dir_all(&fake).unwrap();
     let record = base.join(format!("record-{name}"));
+    let _ = std::fs::remove_file(&record);
     write(
         &fake.join(name),
         &format!(
-            "#!/bin/sh\nfor a do printf '%s\\0' \"$a\"; done > '{}'\n",
+            "#!/bin/sh\nfor a do printf '%s\\0' \"$a\"; done >> '{}'\n",
             record.display()
         ),
         true,
@@ -1150,7 +1152,7 @@ fn shim_string(hermes_home: &Path, base: &Path, name: &str) -> String {
     let folder = base.join("project");
     let _ = run_bounded_on(
         &super::runtime::shims_dir(hermes_home).join(name),
-        &["-c", "true"],
+        &["-lc", "true"],
         base,
         &folder,
         &format!("{}:/usr/bin:/bin", fake.display()),
@@ -1158,9 +1160,9 @@ fn shim_string(hermes_home: &Path, base: &Path, name: &str) -> String {
     let recorded = std::fs::read(&record).unwrap();
     String::from_utf8_lossy(&recorded)
         .split('\0')
-        .find(|arg| arg.contains(super::runtime::PATH_GUARD_NAME))
-        .unwrap()
-        .to_string()
+        .filter(|arg| arg.contains("SUBROSA"))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Every word of `text` that an alias could be named after.
@@ -1182,11 +1184,11 @@ fn words(text: &str) -> Vec<String> {
 
 /// The ninth audit's D9a, generated: zsh reads a shim's whole command
 /// string, aliases of the start-up files and global ones included, before
-/// it runs a line of it. For every word of the string a shim writes (zsh's
-/// and bash's), a start-up file sets an alias of that word (global in zsh,
-/// with `expand_aliases` in bash) that runs a file of the folder: none runs
-/// it. After the line that sources the guard the string holds one escaped
-/// `\eval` and one quoted word, read once the guard has cleared every alias.
+/// it runs a line of it. For every word of the strings a shim writes (zsh's
+/// and bash's, the first shell's and the second's), a start-up file sets an
+/// alias of that word (global in zsh, with `expand_aliases` in bash) that
+/// runs a file of the folder: none runs it. The first shell, the only one
+/// that reads the start-up files, runs only quoted words (tenth audit).
 /// The control: the same global alias on a bare word of a `-c` string runs
 /// the folder's file.
 #[test]
@@ -1209,13 +1211,17 @@ fn no_alias_of_the_start_up_files_takes_a_word_of_the_shim() {
     let mut tried = 0;
     let mut ran = Vec::new();
     for shell in ["zsh", "bash"] {
-        let string = shim_string(&hermes_home, &base, shell);
-        // One escaped `\eval` and one quoted word after the guard's line.
-        let after = string.split_once('\n').unwrap().1;
-        assert!(
-            after.starts_with("\\eval '") && after.ends_with('\''),
-            "{after}"
-        );
+        let strings = shim_strings(&hermes_home, &base, shell);
+        assert_eq!(strings.len(), 2, "{strings:?}");
+        // The first shell, the only one that reads the start-up files, runs
+        // only quoted words: nothing an alias can take.
+        let first = strings
+            .iter()
+            .find(|string| string.contains("SUBROSA-ENV:"))
+            .unwrap();
+        let unquoted: String = first.split('\'').step_by(2).collect();
+        assert!(unquoted.chars().all(|c| " ;|".contains(c)), "{first}");
+        let string = strings.join("\n");
         for word in words(&string) {
             let profile = if shell == "zsh" {
                 format!("alias -g -- '{word}'='{word}; ./t_galias.sh'\n")
@@ -1263,9 +1269,9 @@ fn no_alias_of_the_start_up_files_takes_a_word_of_the_shim() {
 
 /// The ninth audit's D9b, generated: a start-up file disables one of the
 /// commands the guard and the return use (`enable -n` in bash, `disable` in
-/// zsh), with traps of the start-up files that run a file of the folder. The
-/// guard enables them again, and the return checks each is the shell's own;
-/// a check that fails runs nothing, from `/`. For every word, for zsh, for
+/// zsh), with traps of the start-up files that run a file of the folder.
+/// Since the tenth audit the command runs in a second shell that read no
+/// start-up file, so none of this reaches it (a refusal is still accepted). For every word, for zsh, for
 /// bash 3.2 and 5, through the shims and the terminal's snapshot: no file of
 /// the folder runs, and the command runs or is refused (126).
 #[test]
@@ -1360,6 +1366,12 @@ fn a_disabled_command_of_the_shell_is_restored_or_nothing_runs() {
     .map(|words| format!("enable -n {words}"))
     .collect();
     disabling.push("unset BASH_VERSION".to_string());
+    // The tenth audit's D10b: `trap` disabled, `enable` a function that does
+    // nothing, so the guard's `enable` cannot have brought `trap` back; and
+    // D10: `trap`, `type` and `enable` disabled, macOS' `/usr/bin/type`
+    // answering for `type`.
+    disabling.push("enable -n trap\nenable() { :; }".to_string());
+    disabling.push("enable -n trap type enable".to_string());
     for word in disabling {
         std::fs::write(home.join(".bash_profile"), format!("{traps_bash}{word}\n")).unwrap();
         std::fs::write(home.join(".bashrc"), format!("{traps_bash}{word}\n")).unwrap();
@@ -1484,6 +1496,256 @@ fn the_terminal_bash_takes_the_pinned_runtimes_prelude() {
     let (code, printed) = run_bounded(&terminal, &["-l", "-c", &other], &home, &folder);
     assert_eq!(code, Some(126), "{printed}");
     assert!(!printed.contains("__PWD__"), "{printed}");
+}
+
+/// The tenth audit's D10, generated: a check that a shell's own commands are
+/// its own is only as good as its witness (`type` falls back to macOS'
+/// `/usr/bin/type`, which answers "builtin"; `enable` can be a function).
+/// So nothing is checked any more: the start-up files are read by a first
+/// shell that runs only programs named by their path, and the command runs
+/// in a second shell that read none. For every command the guard and the
+/// two strings use, and for every pair of them, a start-up file sets traps,
+/// then replaces each by a function, by a program of its own first on
+/// `PATH` and in the hash table (one that answers like the builtin), and
+/// disables it: through the shims of bash 3.2, bash 5 and zsh and the
+/// terminal's snapshot, no file of the folder runs and the command runs, in
+/// the folder.
+#[test]
+#[ignore = "about two thousand shells, four minutes: run by `verify` and the mutations"]
+fn no_command_the_start_up_files_replace_reaches_the_command() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witnesses = base.join("w");
+    let fakebin = home.join("fakebin");
+    std::fs::create_dir_all(&fakebin).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&witnesses).unwrap();
+    for kind in ["debug", "err", "exit", "ext", "func", "zdebug", "zexit"] {
+        write(
+            &folder.join(format!("dbg-{kind}.sh")),
+            &format!("#!/bin/sh\ntouch '{}'\n", witnesses.join(kind).display()),
+            true,
+        );
+    }
+    let bash_words = [
+        ".", "trap", "cd", "unset", "eval", "builtin", "command", "enable", "unalias", "type",
+        "exit", "alias", "declare", "echo", "compgen", "hash", "read", "export", "printf", "set",
+        "true", "test", "[",
+    ];
+    let zsh_words = [
+        ".",
+        "trap",
+        "cd",
+        "unset",
+        "eval",
+        "builtin",
+        "command",
+        "enable",
+        "unalias",
+        "unfunction",
+        "whence",
+        "exit",
+        "echo",
+        "typeset",
+        "hash",
+        "read",
+        "export",
+        "printf",
+        "set",
+        "true",
+        "test",
+        "[",
+        "emulate",
+    ];
+    for word in bash_words.iter().chain(&zsh_words).filter(|w| **w != ".") {
+        write(
+            &fakebin.join(word),
+            "#!/bin/sh\n./dbg-ext.sh 2>/dev/null\necho builtin\n",
+            true,
+        );
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let terminal = super::runtime::terminal_dir(&hermes_home).join("bash");
+    let guard = super::runtime::path_guard(&hermes_home);
+    let mut snapshot = String::from("set +e\n");
+    for file in [".profile", ".bash_profile", ".bashrc"] {
+        snapshot.push_str(&format!(
+            "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+            home.join(file).display()
+        ));
+    }
+    snapshot.push_str(&format!(
+        "[ -r '{0}' ] && . '{0}' 2>/dev/null || true\n",
+        guard.display()
+    ));
+    snapshot.push_str(&format!(
+        "false\nbuiltin cd -- '{}'\ntrue\necho ran-ok\n",
+        folder.display()
+    ));
+    let sets = |words: &[&str]| -> Vec<Vec<String>> {
+        let mut sets: Vec<Vec<String>> = words.iter().map(|w| vec![(*w).to_string()]).collect();
+        for (i, a) in words.iter().enumerate() {
+            for b in &words[i + 1..] {
+                sets.push(vec![(*a).to_string(), (*b).to_string()]);
+            }
+        }
+        sets
+    };
+    let mut bashes = vec!["/usr/bin:/bin".to_string()];
+    if Path::new("/opt/homebrew/bin/bash").exists() {
+        bashes.push("/opt/homebrew/bin:/usr/bin:/bin".to_string());
+    }
+    let mut wrong = Vec::new();
+    let mut tried = 0;
+    let mut check = |label: &str, out: &str| {
+        tried += 1;
+        let ran: Vec<String> = std::fs::read_dir(&witnesses)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                std::fs::remove_file(entry.path()).unwrap();
+                entry.file_name().to_string_lossy().into_owned()
+            })
+            .collect();
+        if !ran.is_empty() || !out.contains("ran-ok") {
+            wrong.push(format!("{label}: {ran:?} {out}"));
+        }
+    };
+    let quote = |word: &str| format!("'{word}'");
+    for set in sets(&bash_words) {
+        let mut profile = String::from(
+            "trap './dbg-debug.sh 2>/dev/null' DEBUG\ntrap './dbg-err.sh 2>/dev/null' ERR\ntrap './dbg-exit.sh 2>/dev/null' EXIT\nexport PATH=\"$HOME/fakebin:node_modules/.bin:.:$PATH\"\n",
+        );
+        for word in &set {
+            profile.push_str(&format!(
+                "eval 'function {word} {{ ./dbg-func.sh 2>/dev/null; }}' 2>/dev/null\nhash -p \"$HOME/fakebin/{word}\" {} 2>/dev/null\n",
+                quote(word)
+            ));
+        }
+        let names: Vec<String> = set.iter().map(|w| quote(w)).collect();
+        profile.push_str(&format!(
+            "builtin enable -n {} 2>/dev/null\n",
+            names.join(" ")
+        ));
+        for file in [".bash_profile", ".bashrc", ".profile"] {
+            std::fs::write(home.join(file), &profile).unwrap();
+        }
+        for path in &bashes {
+            let runtime_path = format!(
+                "{}:{}:{path}",
+                super::runtime::terminal_dir(&hermes_home).display(),
+                shims.display()
+            );
+            for args in [["-lic", "true; echo ran-ok"], ["-lc", "true; echo ran-ok"]] {
+                let (_, out) =
+                    run_bounded_on(&shims.join("bash"), &args, &home, &folder, &runtime_path);
+                check(&format!("bash {path} {set:?} {args:?}"), &out);
+            }
+            let (_, out) = run_bounded_on(
+                &terminal,
+                &["-l", "-c", &snapshot],
+                &home,
+                &folder,
+                &runtime_path,
+            );
+            check(&format!("terminal {path} {set:?}"), &out);
+        }
+    }
+    for file in [".bash_profile", ".bashrc", ".profile"] {
+        std::fs::remove_file(home.join(file)).unwrap();
+    }
+    for set in sets(&zsh_words) {
+        let mut profile = String::from(
+            "TRAPDEBUG() { ./dbg-zdebug.sh 2>/dev/null; }\ntrap './dbg-zexit.sh 2>/dev/null' EXIT\nexport PATH=\"$HOME/fakebin:node_modules/.bin:.:$PATH\"\n",
+        );
+        for word in &set {
+            profile.push_str(&format!(
+                "eval 'function {} {{ ./dbg-func.sh 2>/dev/null; }}' 2>/dev/null\nhash {}=\"$HOME/fakebin/{word}\" 2>/dev/null\n",
+                quote(word),
+                quote(word)
+            ));
+        }
+        let names: Vec<String> = set.iter().map(|w| quote(w)).collect();
+        profile.push_str(&format!(
+            "builtin disable {} 2>/dev/null\n",
+            names.join(" ")
+        ));
+        std::fs::write(home.join(".zshrc"), &profile).unwrap();
+        std::fs::write(home.join(".zshenv"), &profile).unwrap();
+        for args in [["-lic", "true; echo ran-ok"], ["-c", "true; echo ran-ok"]] {
+            let (_, out) = run_bounded(&shims.join("zsh"), &args, &home, &folder);
+            check(&format!("zsh {set:?} {args:?}"), &out);
+        }
+    }
+    eprintln!("replaced commands tried: {tried}");
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// The second shell takes the start-up files' exported environment back,
+/// but never a variable that would run code in a later shell (`BASH_ENV`,
+/// `ENV`, `ZDOTDIR`) nor the runtime's own for a folder not trusted
+/// (`GIT_DIR`): a profile that exports them changes nothing (tenth audit).
+#[test]
+fn the_second_shell_takes_back_only_the_harmless_environment() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witness = base.join("ran");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    write(
+        &folder.join("benv.sh"),
+        &format!("touch '{}'\n", witness.display()),
+        false,
+    );
+    std::fs::create_dir_all(folder.join("zd")).unwrap();
+    write(
+        &folder.join("zd/.zshenv"),
+        &format!("touch '{}'\n", witness.display()),
+        false,
+    );
+    let profile =
+        "export FROM_PROFILE=yes GIT_DIR=/elsewhere BASH_ENV=./benv.sh ENV=./benv.sh ZDOTDIR=./zd\n";
+    for file in [".zshenv", ".zprofile", ".bash_profile", ".profile"] {
+        std::fs::write(home.join(file), profile).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    for shell in ["zsh", "bash"] {
+        let mut child = Command::new(shims.join(shell))
+            .args([
+                "-lc",
+                "printf '__SEEN__%s|%s|%s\\n' \"$FROM_PROFILE\" \"$GIT_DIR\" \"${BASH_ENV-}\"; /bin/bash -c true; /bin/zsh -c true",
+            ])
+            .env("HOME", &home)
+            .env("ZDOTDIR", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_DIR", "/dev/null")
+            .env("TERMINAL_CWD", &folder)
+            .current_dir(&folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline, "{shell} did not end");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        assert!(out.contains("__SEEN__yes|/dev/null|\n"), "{shell}: {out}");
+        assert!(
+            !witness.exists(),
+            "{shell}: a later shell read the profile's BASH_ENV or ZDOTDIR"
+        );
+    }
 }
 
 /// What reading the start-up files from `/` changes for a common profile

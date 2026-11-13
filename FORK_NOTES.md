@@ -4859,6 +4859,12 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
   qu'elles sont les siennes (sinon rien ne s'exécute) ; le `bash` du
   terminal arrête la photo si le retour n'a pas eu lieu ; prélude de Hermes
   épinglé par un test ; garde `Drop` des dossiers e2e.
+- **Passe 11 (dixième audit 9,5/10, 2026-11-13)** : deux shells au lieu
+  d'une vérification : le premier lit les fichiers de démarrage depuis `/`
+  et ne lance que des programmes nommés par leur chemin
+  (`/usr/bin/env -0 | /usr/bin/base64`), le second, sans fichier de
+  démarrage, reprend l'environnement exporté, la garde, le dossier et la
+  commande ; les vérifications de builtins sont retirées.
 - Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
   patch Hermes.
 
