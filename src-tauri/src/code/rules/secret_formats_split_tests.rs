@@ -683,15 +683,16 @@ fn the_deduplication_is_linear() {
         assert!(found.len() >= kib * 1024 / 32, "{}", found.len());
     }
     eprintln!("dedup: 64 KiB {:?}, 256 KiB {:?}", times[0], times[1]);
-    // A value kept twice (both readings of a path's parameters) is listed
-    // once.
+    // A value both readings of a path's parameters give (no `/` in it) is
+    // added twice and listed once.
     let values = extract(
         Path::new(".env"),
-        "DB_URL=jdbc:sqlserver://db:1433;user=sa;password=Hunt3r/2024;\n",
+        "DB_URL=jdbc:sqlserver://db:1433;user=sa;password=Hunt3r2024;\n",
     )
     .values;
     let distinct: BTreeSet<&String> = values.iter().collect();
     assert_eq!(values.len(), distinct.len(), "{values:?}");
+    assert!(distinct.contains(&"Hunt3r2024".to_string()), "{values:?}");
     // Four times the size: well under sixteen times the time.
     assert!(
         times[1] < times[0].max(std::time::Duration::from_millis(1)) * 10,
