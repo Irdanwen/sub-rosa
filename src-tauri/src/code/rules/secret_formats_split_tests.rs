@@ -53,20 +53,27 @@ fn one_cut_gives_the_same_pieces_under_every_name() {
         "{passwords:?}"
     );
     assert!(passwords[0].contains("Hunt3r2024/b"), "{passwords:?}");
-    // The cut is a function of the value alone.
-    assert_eq!(
-        url_pieces(jdbc),
-        // Both readings of the path's parameters (D13-1): up to the `/`
-        // (a URI's) and up to the `;` (a JDBC string's), and its segment.
-        Some(vec![
-            UrlPiece::Tail(";user=sa;password=Hunt3r/2024;".to_string()),
-            UrlPiece::Part("2024".to_string()),
-            UrlPiece::Param("user".to_string(), "sa".to_string()),
-            UrlPiece::Param("password".to_string(), "Hunt3r".to_string()),
-            UrlPiece::Param("user".to_string(), "sa".to_string()),
-            UrlPiece::Param("password".to_string(), "Hunt3r/2024".to_string()),
-        ])
-    );
+    // The cut is a function of the value alone, and labels each piece with
+    // its position (pass 15).
+    let pieces: Vec<(PieceKind, String, Option<String>)> = value_pieces(jdbc)
+        .into_iter()
+        .map(|piece| (piece.kind, piece.text, piece.key))
+        .collect();
+    for expected in [
+        (PieceKind::Host, "db:1433", None),
+        (PieceKind::Tail, ";user=sa;password=Hunt3r/2024;", None),
+        (PieceKind::PathSegment, "2024", None),
+        (PieceKind::PathParam, "Hunt3r", Some("password")),
+        (PieceKind::PathParam, "Hunt3r/2024", Some("password")),
+        (PieceKind::ParamKey, "password", None),
+    ] {
+        let expected = (
+            expected.0,
+            expected.1.to_string(),
+            expected.2.map(str::to_string),
+        );
+        assert!(pieces.contains(&expected), "{expected:?} in {pieces:?}");
+    }
 }
 
 /// D12-1: addresses nested in a parameter are read two levels deep;
@@ -90,7 +97,9 @@ fn nested_addresses_are_bounded() {
         "https://a.example.test/x?next={}",
         urlencoding::encode(&three_middle)
     );
-    assert_eq!(url_pieces(&three), None);
+    assert!(value_pieces(&three)
+        .iter()
+        .any(|piece| piece.kind == PieceKind::BoundWhole && piece.text == three));
     // The value whole, and the token alone by a flat scan (D13-3), under
     // every class.
     for name in ["SOME_SETTING", "SOME_SECRET", "TOKEN_URL"] {
@@ -394,7 +403,13 @@ fn the_invariant_holds_over_every_class_and_format() {
             &[0, 1, 2, 3, 4],
         );
     }
-    let generated = super::form_tests::generated_values(10_000);
+    let mut generated = super::form_tests::generated_values(10_000);
+    // Every position, by construction (pass 15): 200 values a position.
+    for n in 0..200u64 {
+        for &kind in PieceKind::ALL {
+            generated.push(at_position(kind, n));
+        }
+    }
     for (at, value) in generated.iter().enumerate() {
         let pick = |names: &[&'static str]| -> &'static [&'static str] {
             let i = at % names.len();
@@ -698,4 +713,290 @@ fn the_deduplication_is_linear() {
         times[1] < times[0].max(std::time::Duration::from_millis(1)) * 10,
         "{times:?}"
     );
+}
+
+/// A value that puts content at `kind`'s position (pass 15): one arm a
+/// position, without a wildcard, so a position added to [`PieceKind`]
+/// cannot be left out of the property's values (the build fails). `n` picks
+/// the names, keys and the token's shape, varied: secret words, OAuth's and
+/// the web's public names, a connection string's public keys, any word.
+pub(super) fn at_position(kind: PieceKind, n: u64) -> String {
+    const NAMES: &[&str] = &[
+        "token",
+        "password",
+        "secret",
+        "sig",
+        "code",
+        "scope",
+        "state",
+        "redirect_uri",
+        "client_id",
+        "nonce",
+        "utm_source",
+        "page",
+        "lang",
+        "Server",
+        "Host",
+        "Data Source",
+        "Database",
+        "Application Name",
+        "User Id",
+        "private_key_id",
+        "item",
+        "abandon",
+        "zebra",
+    ];
+    let pick =
+        |salt: u64, list: &[&'static str]| list[((n / 7 + salt) % list.len() as u64) as usize];
+    let name = pick(1, NAMES);
+    let other = pick(5, NAMES);
+    let token = match n % 4 {
+        0 => format!("Zq81xK7pQ2mZ9vL4nR8t{n:04}"),
+        1 => format!("AbCdEf+GhIjKl/MnOpQr+StUv{n:03}=="),
+        2 => format!(
+            "XoAbCdEfGhIjKlMnOpQrSt{}",
+            ["Uv", "Wx", "Yz"][(n % 3) as usize]
+        ),
+        _ => format!(
+            "eyJhbGciOiJIUzI1NiJ9.{}.FAKEsig{n:04}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{{\"sub\":\"{n}\"}}"))
+        ),
+    };
+    let word = pick(3, &["alpha", "item", "page", "view", "abandon"]);
+    match kind {
+        PieceKind::Whole => token,
+        PieceKind::Line => format!("\"{word}\n{token}\n{word}\""),
+        PieceKind::Blank => format!("{word} {token} {other}"),
+        PieceKind::Phrase => {
+            let words = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+            let joint = [" ", ", ", "\n", "-"][(n % 4) as usize];
+            words.split(' ').collect::<Vec<_>>().join(joint)
+        }
+        PieceKind::User => format!("https://{token}@h.example.test/{word}"),
+        PieceKind::Password => format!("https://{word}:{token}@h.example.test/{word}"),
+        PieceKind::Host => format!("https://{word}{n}.example.test:8443/{word}"),
+        PieceKind::Tail => format!("https://h.example.test/{word}/{token}?{name}={word}"),
+        PieceKind::PathSegment => format!("https://h.example.test/{word}/{token}/{other}"),
+        PieceKind::PathParam => format!("https://h.example.test/{word};{name}={token}/{other}"),
+        PieceKind::QueryValue => format!("https://h.example.test/p?{name}={token}&{other}={word}"),
+        PieceKind::QueryPart => format!("https://h.example.test/p?{token}"),
+        PieceKind::FragmentValue => {
+            format!("https://h.example.test/p#{name}={token}&{other}={word}")
+        }
+        PieceKind::FragmentPart => format!("https://h.example.test/p#{token}"),
+        PieceKind::ParamKey => {
+            format!("https://h.example.test/p?{}=1", token.trim_end_matches('='))
+        }
+        PieceKind::UrlWhole => format!("postgres://{word}:pa/{token}@db.example.test:5432/{word}"),
+        PieceKind::PairKey => format!(
+            "{}=1;{name}={word}",
+            token.split(['+', '/', '=', '.']).next().unwrap_or("x")
+        ),
+        PieceKind::PairValue => format!("{name}={token};{other}={word}"),
+        PieceKind::MapEntry => format!("{{ {name} = \"{token}\", {other} = \"{word}\" }}"),
+        PieceKind::JsonField => {
+            if n % 2 == 0 {
+                format!("{{\"{name}\":\"{token}\",\"{other}\":1}}")
+            } else {
+                format!("{{\"type\": \"service_account\", \"{name}\": \"{token}\", \"{other}\": \"{word}\"}}")
+            }
+        }
+        PieceKind::BoundWhole => format!("{}{name}={token}{}", "{k=".repeat(9), "}".repeat(9)),
+        PieceKind::BoundToken => {
+            let mut address = format!("https://c.example.test/z?{name}={token}");
+            for _ in 0..3 {
+                address = format!(
+                    "https://{word}.example.test/x?next={}",
+                    urlencoding::encode(&address)
+                );
+            }
+            address
+        }
+    }
+}
+
+/// Every position appears in the pieces the generated values give: the
+/// coverage is measured, not assumed (pass 15).
+#[test]
+fn every_position_is_generated() {
+    let mut missing = Vec::new();
+    for &kind in PieceKind::ALL {
+        let found = (0..24u64).any(|n| {
+            value_pieces(&at_position(kind, n))
+                .iter()
+                .any(|piece| piece.kind == kind)
+        });
+        if !found {
+            missing.push(kind);
+        }
+    }
+    assert!(missing.is_empty(), "positions never generated: {missing:?}");
+}
+
+/// D14-1: a JSON object inside a value is read field by field, under its
+/// own keys, whatever the format and the spacing.
+#[test]
+fn a_json_object_in_a_value_is_read_field_by_field() {
+    let object =
+        r#"{"type":"service_account","password":"Hunt3r2024","private_key_id":"ab12cd34ef56"}"#;
+    let spaced = r#"{"type": "service_account", "password": "Hunt3r2024", "private_key_id": "ab12cd34ef56"}"#;
+    let stringified = serde_json::to_string(object).unwrap();
+    for (path, text) in [
+        (".env", format!("APP_CONFIG={object}\n")),
+        (".env", format!("GOOGLE_CREDENTIALS={object}\n")),
+        (".env", format!("APP_CONFIG='{spaced}'\n")),
+        (".env", format!("GOOGLE_CREDENTIALS='{spaced}'\n")),
+        (".env", format!("INVITE_TOKEN_URL='{spaced}'\n")),
+        ("config.yml", format!("app_config: '{object}'\n")),
+        ("config.toml", format!("app_config = '{object}'\n")),
+        ("config.json", format!("{{\"app_config\": {stringified}}}")),
+        ("config.json", format!("{{\"app_config\": {object}}}")),
+    ] {
+        let found = kept(path, &text);
+        assert!(
+            found.contains("Hunt3r2024") && found.contains("ab12cd34ef56"),
+            "{text}: {found:?}"
+        );
+    }
+    // Under a published name: the password, a marker; the key id is none.
+    let found = kept(".env", &format!("NEXT_PUBLIC_CONFIG={object}\n"));
+    assert!(
+        found.contains("Hunt3r2024") && !found.contains("ab12cd34ef56"),
+        "{found:?}"
+    );
+}
+
+/// D14-2: a query or fragment part with no key, or whose key is the token,
+/// is judged whole and before its `=`: nothing is lost under a neutral name.
+#[test]
+fn a_part_without_a_name_is_judged_whole() {
+    let token = "Ab12Cd34Ef56Gh78Ij90Kl";
+    for (value, expected) in [
+        (
+            "https://x.example.test/cb?QWJjZGVmZ2hpams0NTY3ODkwMTIzNA==".to_string(),
+            "QWJjZGVmZ2hpams0NTY3ODkwMTIzNA==",
+        ),
+        (
+            "https://x.example.test/cb#QWJjZGVmZ2hpams0NTY3ODkwMTIzNA==".to_string(),
+            "QWJjZGVmZ2hpams0NTY3ODkwMTIzNA==",
+        ),
+        (format!("https://x.example.test/cb?{token}=1"), token),
+        (format!("https://x.example.test/cb?{token}"), token),
+    ] {
+        for name in ["SOME_SETTING", "SOME_SECRET", "INVITE_TOKEN_URL"] {
+            let found = kept(".env", &format!("{name}={value}\n"));
+            assert!(found.contains(expected), "{name}={value}: {found:?}");
+        }
+    }
+}
+
+/// D14-4: the flat scan at a bound keeps a standard base64 and a JWT whole,
+/// and their parts; its characters are pinned.
+#[test]
+fn the_flat_scan_keeps_a_base64_and_a_jwt_whole() {
+    let base64 = "AbCdEf+GhIjKl/MnOpQr+StUvWx/Yz0123456789==";
+    let jwt = format!(
+        "{}.{}.FAKEsignatureFAKEsignature0123",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256"}"#),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"sub":"u1"}"#)
+    );
+    for token in [base64.to_string(), jwt] {
+        let mut deep = format!("https://c.example.test/z?q={}", urlencoding::encode(&token));
+        for _ in 0..3 {
+            deep = format!(
+                "https://h.example.test/x?next={}",
+                urlencoding::encode(&deep)
+            );
+        }
+        let maps = format!("{}q={token}{}", "{k=".repeat(9), "}".repeat(9));
+        for value in [deep, maps] {
+            for name in ["SOME_SETTING", "SOME_SECRET"] {
+                let found = kept(".env", &format!("{name}={value}\n"));
+                assert!(
+                    found.contains(&token),
+                    "{name}: {token} not alone in {found:?}"
+                );
+            }
+        }
+    }
+    for c in "+/=._~-"
+        .chars()
+        .chain('a'..='z')
+        .chain('A'..='Z')
+        .chain('0'..='9')
+    {
+        assert!(super::pieces::token_character(c), "{c}");
+    }
+    for c in " \"'{}[]()<>,;:@&?#%!*$^`|\\".chars() {
+        assert!(!super::pieces::token_character(c), "{c}");
+    }
+}
+
+/// The fourteenth audit's connection strings (Z1's position): a token under
+/// a connection string's public key is kept under every class.
+#[test]
+fn a_connection_strings_keys_are_read_under_every_name() {
+    let token = "Ab12Cd34Ef56Gh78Ij90Kl";
+    for value in [
+        format!("Server={token};Database=app"),
+        format!("Host=db;User Id={token};Password=Hunt3r2024"),
+        format!("Data Source=db;Application Name={token}"),
+    ] {
+        for name in ["SOME_SETTING", "SOME_SECRET", "INVITE_TOKEN_URL"] {
+            assert!(
+                kept(".env", &format!("{name}={value}\n")).contains(token),
+                "{name}={value}"
+            );
+        }
+    }
+}
+
+/// D14-5, measured (run from a release build): the fourteenth audit's worst
+/// cases of the reading's cost at 256 KiB and 1 MiB: distinct pairs, one
+/// value repeated under distinct keys, distinct lines.
+#[test]
+#[ignore = "a measure, meant for a release build"]
+fn the_reading_cost_measured() {
+    for size in [256 * 1024usize, 1024 * 1024] {
+        for (label, text) in [
+            (
+                "distinct",
+                format!(
+                    "SOME_SETTING={}\n",
+                    (0..size / 32)
+                        .map(|i| format!("password{i}=Tok{i:08}AbCdEfGh"))
+                        .collect::<Vec<_>>()
+                        .join(";")
+                ),
+            ),
+            (
+                "repeated",
+                format!(
+                    "SOME_SETTING={}\n",
+                    (0..size / 32)
+                        .map(|i| format!("password{i}=Tok00000001AbCdEfGh"))
+                        .collect::<Vec<_>>()
+                        .join(";")
+                ),
+            ),
+            (
+                "lines",
+                (0..size / 32)
+                    .map(|i| format!("PASSWORD_{i}=Tok{i:08}AbCdEfGh\n"))
+                    .collect::<String>(),
+            ),
+        ] {
+            let mut best = std::time::Duration::MAX;
+            let mut count = 0;
+            for _ in 0..3 {
+                let started = std::time::Instant::now();
+                count = extract(Path::new(".env"), &text).values.len();
+                best = best.min(started.elapsed());
+            }
+            eprintln!(
+                "cost\t{label}\t{} KiB\tbest of 3: {best:?}\t{count} values",
+                size / 1024
+            );
+        }
+    }
 }

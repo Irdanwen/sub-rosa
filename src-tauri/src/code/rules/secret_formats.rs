@@ -328,7 +328,10 @@ fn sniffed(text: &str) -> Option<Format> {
 /// 2026-11-12, pass 13). The classes are ordered: what one keeps, every
 /// class after it keeps too (the invariant of monotony, D11-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Class {
+pub(crate) enum Class {
+    /// A name a framework publishes (`NEXT_PUBLIC_*`): the explicit markers
+    /// of a secret only, a part of what a neutral name keeps (D10-1).
+    Published,
     /// A name that says no secret, or a locating name without a secret's
     /// word (`API_URL`).
     Neutral,
@@ -356,8 +359,6 @@ struct Kept {
     named_now: bool,
     /// The key of the field being read.
     key_now: Option<String>,
-    /// How deep the reading is ([`MAX_KEEP_DEPTH`]).
-    depth: usize,
 }
 
 impl Kept {
@@ -369,7 +370,6 @@ impl Kept {
             min,
             named_now: false,
             key_now: None,
-            depth: 0,
         }
     }
 
@@ -386,173 +386,29 @@ impl Kept {
         self.keep(value, if named { Class::Secret } else { Class::Neutral });
     }
 
-    /// One value of a field, read with the class of its name ([`Class`]).
-    /// Past [`MAX_KEEP_DEPTH`] nested readings, the value is kept whole: the
-    /// reading fails closed and its cost stays bounded (D12-1).
+    /// One value of a field, read with the class of its name ([`Class`]):
+    /// cut once by its form alone ([`value_pieces`], which sees no name),
+    /// each piece then kept or not by the one decision ([`keeps`]), with the
+    /// class of the name it sits under (its inner field's, unless the value
+    /// is a published name's: then every piece is read as a published
+    /// name's). Every element as written and decoded from percent escapes.
     fn keep(&mut self, value: &str, class: Class) {
-        if self.depth >= MAX_KEEP_DEPTH {
-            self.add(value.trim(), |v| !v.is_empty());
-            self.flat_tokens(value, unnamed_value);
-            return;
-        }
-        self.depth += 1;
-        self.keep_value(value, class);
-        self.depth -= 1;
-    }
-
-    /// [`Kept::keep`], one level. An address, whatever its field:
-    /// [`Kept::address`]. A field named as a secret: the value whole from
-    /// four characters unless trivial ([`trivial_form`]), its pieces cut on
-    /// blanks from eight; and always what a neutral name keeps. A field not
-    /// named: the value whole and its pieces with a secret's shape
-    /// ([`secret_shaped`]). Every element as written and decoded from
-    /// percent escapes.
-    fn keep_value(&mut self, value: &str, class: Class) {
-        let named = class == Class::Secret;
-        let value = unquoted(value.trim());
-        // A recovery phrase (BIP39) is the worst secret of all: kept under
-        // any field, whatever its blanks (D7-3).
-        if let Some(canonical) = bip39_phrase(value) {
-            // As written, and in its canonical form, which an echo written
-            // with single spaces matches (D8-3).
-            let key = self.key_now.clone();
-            self.under(true, key.as_deref(), |out| {
-                out.add(value, |_| true);
-                out.add(&canonical, |_| true);
+        let min = self.min;
+        for piece in value_pieces(value) {
+            let class = match piece.owner.as_deref() {
+                None => class,
+                Some(_) if class == Class::Published => Class::Published,
+                Some(owner) => class_of_name(owner),
+            };
+            let named = self.named_now || class == Class::Secret || piece.secret_position();
+            let key = piece
+                .key
+                .clone()
+                .or_else(|| piece.owner.clone())
+                .or_else(|| self.key_now.clone());
+            self.under(named, key.as_deref(), |out| {
+                out.add(&piece.text, |text| keeps(class, &piece, text, min))
             });
-            return;
-        }
-        if named && !self.named_now {
-            let key = self.key_now.clone();
-            return self.under(true, key.as_deref(), |out| out.keep_value(value, class));
-        }
-        if value.contains('\n') {
-            for line in value.lines() {
-                let line = line.trim();
-                if !(line.starts_with("-----") && line.ends_with("-----")) {
-                    self.keep(line, class);
-                }
-            }
-            let joined: String = value
-                .lines()
-                .filter(|line| !line.trim().starts_with("-----"))
-                .collect::<String>()
-                .split_whitespace()
-                .collect();
-            self.keep(&joined, class);
-            return;
-        }
-        if address(value) {
-            self.address(value, class);
-            return;
-        }
-        // `k=v` pairs joined by `;` or `&` (an ADO.NET connection string,
-        // `Server=db;User Id=sa;Password=...`), or one alone: each pair a
-        // field of its own, the whole kept as well by the rule of its
-        // field. An inline map (`{ password = "x", user = "y" }`, HCL or
-        // TOML): its pairs read as fields.
-        if let Some(inner) = value
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'))
-        {
-            for pair in inner.split([',', ';', '\n']) {
-                if let Some((key, field)) = pair.split_once('=') {
-                    self.field(unquoted(key.trim()), unquoted(field.trim()));
-                }
-            }
-        }
-        if let Some(pairs) = pairs(value) {
-            for (key, field) in pairs {
-                self.field(key, field);
-            }
-        }
-        let min = self.min;
-        if named {
-            self.add(value, |v| named_value(v, min));
-        } else {
-            self.add(value, |v| unnamed_value(v, min));
-        }
-        if value.contains(char::is_whitespace) {
-            for piece in value.split_whitespace() {
-                if address(piece) {
-                    self.address(piece, class);
-                } else if named {
-                    self.add(piece, |v| {
-                        unnamed_value(v, min)
-                            || (v.chars().count() >= min && !trivial_form(v) && !public_form(v))
-                    });
-                } else {
-                    self.add(piece, |v| unnamed_value(v, min));
-                }
-            }
-        }
-    }
-
-    /// An address, under any name, is never kept whole as written (unless
-    /// its reading is in doubt): it is cut once by [`url_pieces`], the
-    /// same cut under every name, and its class only chooses which pieces
-    /// are kept (D12-3).
-    fn address(&mut self, value: &str, class: Class) {
-        let Some(pieces) = url_pieces(value) else {
-            // Nested too deep: the value whole (D12-1), and its tokens alone
-            // (D13-3).
-            self.add(value, |v| !v.is_empty());
-            self.flat_tokens(value, unnamed_value);
-            return;
-        };
-        let min = self.min;
-        for piece in pieces {
-            match piece {
-                UrlPiece::Whole(text) => {
-                    self.add(&text, |v| !v.is_empty());
-                }
-                UrlPiece::Password(text) => {
-                    let key = self.key_now.clone();
-                    self.under(true, key.as_deref(), |out| {
-                        out.add(&text, |v| v.chars().count() >= NAMED_MIN_CHARS)
-                    });
-                }
-                UrlPiece::Tail(text) => {
-                    if class == Class::Secret {
-                        self.add(&text, |v| !v.is_empty());
-                    }
-                }
-                UrlPiece::Part(text) => {
-                    self.add(&text, |v| url_piece(v, class, min));
-                }
-                UrlPiece::Param(key, text) => {
-                    if secret_param(&key) {
-                        self.under(true, Some(&key), |out| {
-                            out.add(&text, |v| named_value(v, min))
-                        });
-                    } else {
-                        self.under(class == Class::Secret, Some(&key), |out| {
-                            out.add(&text, |v| url_piece(v, class, min))
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    /// At a bound, the tokens of `value` alone (D13-3): one flat, linear
-    /// scan without recursion. The value is decoded from percent escapes
-    /// (at most [`MAX_NESTED_ADDRESSES`] + 2 times, a nested address being
-    /// encoded once a level), cut on whatever is not a token's character,
-    /// and each piece kept when `keep` says so (the neutral rule, or the
-    /// published markers under a published name).
-    fn flat_tokens(&mut self, value: &str, keep: fn(&str, usize) -> bool) {
-        let mut decoded = value.to_string();
-        for _ in 0..MAX_NESTED_ADDRESSES + 2 {
-            let next = percent_decoded(&decoded);
-            if next == decoded {
-                break;
-            }
-            decoded = next;
-        }
-        let min = self.min;
-        for piece in decoded.split(|c: char| !(c.is_ascii_alphanumeric() || "_-.+~".contains(c))) {
-            self.add(piece, |v| keep(v, min));
         }
     }
 
@@ -581,7 +437,9 @@ impl Kept {
             let origin = &mut self.origins[at];
             origin.named |= self.named_now;
             if let Some(key) = &self.key_now {
-                if !origin.keys.contains(key) {
+                // At most [`MAX_ORIGIN_KEYS`] keys a value: a value repeated
+                // under many names stays linear to read (D14-5).
+                if origin.keys.len() < MAX_ORIGIN_KEYS && !origin.keys.contains(key) {
                     origin.keys.push(key.clone());
                 }
             }
@@ -600,99 +458,21 @@ impl Kept {
         out
     }
 
-    /// A field named `key` holding `value`. An address gives its password
-    /// whatever its field's name (`DATABASE_URL`). A name a framework
-    /// publishes ([`published_name`]) holds a public value
-    /// ([`Kept::published`]); the others read with their class
-    /// ([`class_of`]).
+    /// A field named `key` holding `value`, read with its name's class
+    /// ([`class_of_name`]): a published name keeps the markers of a secret
+    /// only (D9-1, D10-1, [`Kept::keep`]).
     fn field(&mut self, key: &str, value: &str) {
-        if published_name(key) {
-            return self.under(false, Some(key), |out| out.published(value));
-        }
-        let class = class_of(key);
+        let class = class_of_name(key);
         self.under(class == Class::Secret, Some(key), |out| {
             out.keep(value, class)
         });
     }
-
-    /// A value under a name a framework publishes (D9-1, D10-1, ADR-0126
-    /// addenda of 2026-11-12): the framework's convention declares public
-    /// every variable under such a prefix, and the framework writes into
-    /// the client's code those that this code reads. Kept if and only if it
-    /// carries an explicit marker of a secret, from a closed list:
-    /// - a token whose prefix is a secret's ([`secret_token`]);
-    /// - a PEM private key (`-----BEGIN ... PRIVATE KEY-----`);
-    /// - the password of an address's `user:pass@`;
-    /// - a `password=` or `pwd=` parameter, in any case, of an address or a
-    ///   connection string ([`PASSWORD_PARAMS`]);
-    /// - a recovery phrase (BIP39);
-    /// - a JWT whose payload's `role` is not exactly `anon` ([`jwt_kept`]).
-    ///
-    /// The value is cut exactly as under any other name ([`url_pieces`],
-    /// [`pairs`]); only the choice of the pieces differs. The rule of
-    /// entropy alone never applies here: by naming the value so, the
-    /// person declared it public.
-    fn published(&mut self, value: &str) {
-        let value = unquoted(value.trim());
-        if bip39_phrase(value).is_some() || private_key_pem(value) {
-            return self.keep(value, Class::Neutral);
-        }
-        let min = self.min;
-        if !address(value) {
-            for (key, field) in pairs(value).unwrap_or_default() {
-                if PASSWORD_PARAMS.contains(&key.to_ascii_lowercase().as_str()) {
-                    self.under(true, Some(key), |out| {
-                        out.add(field, |v| named_value(v, min))
-                    });
-                }
-            }
-        }
-        for piece in std::iter::once(value).chain(value.split_whitespace()) {
-            if address(piece) {
-                self.published_address(piece);
-            } else {
-                self.add(piece, |v| published_secret(v, min));
-            }
-        }
-    }
-
-    /// An address under a published name: the same cut as under any name
-    /// ([`url_pieces`]), the markers kept.
-    fn published_address(&mut self, value: &str) {
-        let Some(pieces) = url_pieces(value) else {
-            self.add(value, |v| !v.is_empty());
-            self.flat_tokens(value, published_secret);
-            return;
-        };
-        let min = self.min;
-        for piece in pieces {
-            match piece {
-                UrlPiece::Whole(text) => {
-                    self.add(&text, |v| !v.is_empty());
-                }
-                UrlPiece::Password(text) => {
-                    let key = self.key_now.clone();
-                    self.under(true, key.as_deref(), |out| {
-                        out.add(&text, |v| v.chars().count() >= NAMED_MIN_CHARS)
-                    });
-                }
-                UrlPiece::Tail(_) => {}
-                UrlPiece::Part(text) => {
-                    self.add(&text, |v| published_secret(v, min));
-                }
-                UrlPiece::Param(key, text) => {
-                    if PASSWORD_PARAMS.contains(&key.to_ascii_lowercase().as_str()) {
-                        self.under(true, Some(&key), |out| {
-                            out.add(&text, |v| named_value(v, min))
-                        });
-                    } else {
-                        self.add(&text, |v| published_secret(v, min));
-                    }
-                }
-            }
-        }
-    }
 }
+
+/// The most keys an origin lists: past them a value repeated under more
+/// names keeps its first ones, and "already readable" can then leave it out
+/// only beside one of those, which fails closed (D14-5).
+pub(crate) const MAX_ORIGIN_KEYS: usize = 16;
 
 /// The parameters that hold a password, compared without case (D10-1).
 pub(crate) const PASSWORD_PARAMS: &[&str] = &["password", "pwd"];
@@ -1335,28 +1115,25 @@ fn token_after(value: &str, prefix: &str, min: usize) -> bool {
     })
 }
 
-/// A piece of an address other than its scheme, host, port and password,
-/// kept by the class of its field's name (D11-1, D12-4, V3; ADR-0126
-/// addenda of 2026-11-12). Every class keeps first what a neutral name
-/// keeps (a secret's shape, [`unnamed_value`]); the classes after it keep
-/// more, never less (the invariant of monotony):
+/// What a weak locating name or a secret's name keeps more of an
+/// address's piece, past what a neutral name keeps (D11-1, D12-4, V3,
+/// D13-5):
 /// - a locating name with a weak secret's word (`INVITE_TOKEN_URL`): a
 ///   named value of eight characters or more (a shorter one is never
 ///   looked for), not one of the closed list of exact public forms
 ///   ([`named_value`] leaves out [`public_form`]; a Google OAuth client,
 ///   [`google_client`]), that holds a digit or is sixteen characters or
-///   more (D13-5: a host's or an email's generic shape is no exemption);
+///   more;
 /// - a secret's name: a named value that holds a digit or a symbol, unless
 ///   it is words in lower case joined by `-` or `_` (`x-access-token`), or
 ///   that is sixteen characters or more.
-fn url_piece(piece: &str, class: Class, min: usize) -> bool {
+fn url_extra(piece: &str, class: Class, min: usize) -> bool {
     let long = piece.chars().count() >= ENTROPY_MIN_CHARS;
-    unnamed_value(piece, min)
-        || (class >= Class::LocatingWeak
-            && named_value(piece, min)
-            && piece.chars().count() >= min
-            && !google_client(piece)
-            && (long || piece.chars().any(|c| c.is_ascii_digit())))
+    (class >= Class::LocatingWeak
+        && named_value(piece, min)
+        && piece.chars().count() >= min
+        && !google_client(piece)
+        && (long || piece.chars().any(|c| c.is_ascii_digit())))
         || (class == Class::Secret
             && named_value(piece, min)
             && piece.chars().any(|c| !c.is_ascii_alphabetic())
@@ -1392,141 +1169,18 @@ fn lower_case_words(piece: &str) -> bool {
 /// it, the value is kept whole (D12-1).
 pub(crate) const MAX_NESTED_ADDRESSES: usize = 2;
 
-/// A piece of an address, as [`url_pieces`] cuts it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum UrlPiece {
-    /// The address whole: its reading is in doubt (D12-5).
-    Whole(String),
-    /// The password of `user:pass@`, or of each reading in doubt.
-    Password(String),
-    /// The path, `;` parameters, query and fragment whole.
-    Tail(String),
-    /// The user, a segment of the path, a piece of the query or fragment
-    /// without `=`.
-    Part(String),
-    /// A `k=v` of the path's `;` parameters, the query or the fragment: its
-    /// key (decoded) and value.
-    Param(String, String),
-}
-
-/// The one cut of an address into its pieces (D12-3, ADR-0126 addendum of
-/// 2026-11-12, pass 13), the same under every name; `None` when it holds
-/// addresses nested deeper than [`MAX_NESTED_ADDRESSES`] (then kept whole,
-/// D12-1). The scheme, the host and the port are never pieces. The cost is
-/// linear in the value: each level is read once, and at most two are.
-///
-/// - The authority ends at the first `/ ? # ;`; its userinfo ends at its
-///   last `@`, and gives a user and a password.
-/// - Without an `@` there, a later `@` after a `:` of the authority (a
-///   password written with a `/` or a `#`, or an `@` in the path after a
-///   port) is a doubt (D11-3, D12-5): the address whole is a piece, each
-///   such reading's password is one, and the path is read as if there were
-///   no user, so that a token in it stands alone.
-/// - The path's `;` parameters are read both ways, their union: up to
-///   the next `/` (a URI's) and up to the next `;` (a JDBC string's), and
-///   each segment of the path stands alone too: `;password=Hunt3r/2024`
-///   gives `Hunt3r` and `Hunt3r/2024`, `/api;v=2/tokens/<token>` the token
-///   alone (D12-3, D13-1).
-/// - A segment of the path is never a `k=v` (a base64 with its `=` stays
-///   whole); the query and the fragment are cut on `&` and `;`.
-/// - An address in a parameter's value (decoded) is read too, one level.
-fn url_pieces(value: &str) -> Option<Vec<UrlPiece>> {
-    let mut pieces = Vec::new();
-    url_pieces_into(value, 1, &mut pieces).then_some(pieces)
-}
-
-fn url_pieces_into(value: &str, level: usize, pieces: &mut Vec<UrlPiece>) -> bool {
-    let Some((_, rest)) = value.split_once("://") else {
-        return true;
-    };
-    let end = rest.find(['/', '?', '#', ';']).unwrap_or(rest.len());
-    let after = match rest[..end].rfind('@') {
-        Some(at) => {
-            let info = &rest[..at];
-            let (user, password) = match info.split_once(':') {
-                Some((user, password)) => (user, Some(password)),
-                None => (info, None),
-            };
-            if !user.is_empty() {
-                pieces.push(UrlPiece::Part(user.to_string()));
-            }
-            if let Some(password) = password {
-                pieces.push(UrlPiece::Password(password.to_string()));
-            }
-            &rest[at + 1..]
-        }
-        None => {
-            let colon = rest[..end].find(':');
-            let doubts: Vec<&str> = rest
-                .char_indices()
-                .filter(|(at, c)| *c == '@' && *at > end && colon.is_some())
-                .map(|(at, _)| &rest[..at])
-                .collect();
-            if !doubts.is_empty() {
-                pieces.push(UrlPiece::Whole(value.to_string()));
-                for info in doubts {
-                    if let Some((_, password)) = info.split_once(':') {
-                        pieces.push(UrlPiece::Password(password.to_string()));
-                    }
-                }
-            }
-            rest
-        }
-    };
-    let tail = after
-        .find(['/', '?', '#', ';'])
-        .map_or("", |at| &after[at..]);
-    if !tail.is_empty() && tail != "/" {
-        pieces.push(UrlPiece::Tail(tail.to_string()));
-    }
-    let (before_fragment, fragment) = tail.split_once('#').unwrap_or((tail, ""));
-    let (path, query) = before_fragment
-        .split_once('?')
-        .unwrap_or((before_fragment, ""));
-    // The path's `;` parameters are ambiguous: a URI's parameter ends at the
-    // next `/` (`/api;jsessionid=X/hooks/<token>`), a JDBC string's at the
-    // next `;` (`;password=Hunt3r/2024`). Both readings are kept, their
-    // union (D13-1): each segment cut at `/`, its part before `;` a piece
-    // and its `;k=v` parameters up to the `/`; and everything after the
-    // path's first `;`, cut at `;` only.
-    let mut uri_parameters = Vec::new();
-    for segment in path.split('/') {
-        let mut parts = segment.split(';');
-        if let Some(head) = parts.next().filter(|head| !head.is_empty()) {
-            pieces.push(UrlPiece::Part(head.to_string()));
-        }
-        uri_parameters.extend(parts);
-    }
-    let jdbc_parameters = path.split_once(';').map_or("", |(_, rest)| rest);
-    let parts = uri_parameters
-        .into_iter()
-        .chain(jdbc_parameters.split(';'))
-        .chain(query.split(['&', ';']))
-        .chain(fragment.split(['&', ';']))
-        .filter(|part| !part.is_empty());
-    for part in parts {
-        match part.split_once('=') {
-            Some((key, field)) => {
-                let inner = percent_decoded(field);
-                if address(&inner) {
-                    if level >= MAX_NESTED_ADDRESSES {
-                        return false;
-                    }
-                    if !url_pieces_into(&inner, level + 1, pieces) {
-                        return false;
-                    }
-                }
-                pieces.push(UrlPiece::Param(percent_decoded(key), field.to_string()));
-            }
-            None => pieces.push(UrlPiece::Part(part.to_string())),
-        }
-    }
-    true
-}
-
 /// The class of a field's name ([`Class`]): a secret's name when it says a
 /// secret, unless its last word locates and it holds no strong word; then
 /// a weak locating name; a neutral name otherwise.
+/// The class of a field's name, a published one included ([`Class`]).
+fn class_of_name(key: &str) -> Class {
+    if published_name(key) {
+        Class::Published
+    } else {
+        class_of(key)
+    }
+}
+
 fn class_of(key: &str) -> Class {
     // The name cut into words once (D13-6: the reading stays linear and
     // cheap per field).
@@ -1949,7 +1603,12 @@ fn pem(text: &str, out: &mut Kept) {
 mod bip39;
 #[path = "secret_jwt.rs"]
 mod jwt;
+#[path = "secret_pieces.rs"]
+mod pieces;
 use jwt::jwt_kept;
+#[cfg(test)]
+pub(crate) use pieces::PieceKind;
+use pieces::{keeps, value_pieces};
 #[cfg(test)]
 #[path = "secret_formats_form_tests.rs"]
 mod form_tests;
