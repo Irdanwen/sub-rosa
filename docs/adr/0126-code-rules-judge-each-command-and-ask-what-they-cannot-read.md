@@ -3116,3 +3116,147 @@ sha256 unchanged across the series). Every step gave 0:
 - iOS and its simulator, i18n, the ratchet, duplicates;
 - `make verify`: 0 on its first run (vitest 554 files, 6,844 tests; the
   Rust lib 2,824).
+
+## Addendum 2026-11-13: secret files, fourteenth pass (both readings of an ambiguity, tokens at the bounds)
+
+The thirteenth audit (8.9/10, gate P3 passed) found the invariant
+structural, and five narrower defects:
+- a regression of the pass: the path's `;` parameters were read one way
+  only;
+- a property blind to an exemption by a parameter's name;
+- the bounds kept the whole, not the token;
+- a `role` duplicated through an escape;
+- V3's exemption was wider than its list.
+
+Its probes (`essais13/`) are tests now, and its mutants Y1 to Y5 are in
+the campaign.
+
+**D13-1, both readings kept.** A path's `;k=v` is ambiguous. A URI's
+parameter ends at the next `/` (`/api;jsessionid=X/hooks/<token>`); a JDBC
+string's ends at the next `;` (`;password=Hunt3r/2024`). Both readings are
+kept, their union, failing closed:
+- each segment of the path cut at `/` stands alone, its part before `;` a
+  piece and its `;k=v` up to the `/` a parameter;
+- everything after the path's first `;`, cut at `;` only, gives
+  parameters too.
+The token after `;jsessionid=`, `;v=2` or `;b` is kept alone under every
+name but a published one (a bare token is no marker there), and
+`a;password=Hunt3r2024/b` keeps `Hunt3r2024` and `Hunt3r2024/b`
+(`a_paths_parameters_are_read_both_ways`). The cut is still one function
+of the value, so the invariant is untouched (240,302 comparisons,
+0 broken), and the cost is unchanged.
+
+**D13-2, the property sees a parameter's name.** The generator now names
+the parameters of the query, of a path's `;` and of the fragment, and the
+keys of an inline map, from:
+- secret words (`token`, `sig`, `code`, `access_token`);
+- OAuth's and the web's public names (`scope`, `nonce`, `state`,
+  `redirect_uri`, `redirect`, `client_id`, `response_type`,
+  `code_challenge`, `utm_*`, `page`, `lang`, `prompt`, `audience`);
+- any word and BIP39 words.
+
+Each holds a token, a word, a short token or a nested address with a
+`sig`. Users vary too: a word, a login (`x-access-token`, `oauth2`), or
+letters; and so do a path's segments: a word, a token, or a token with an
+extension. The keys of a JSON object nested in a value are not a
+position: a value is a string, and a nested object's keys are read as
+fields of their own, by their own names, which no outer class can exempt.
+The auditor's Y5 (OAuth's parameters public under a secret's name) and
+Y4 (nothing kept past the reading bound) are in the campaign below.
+
+**D13-3, tokens at the bounds.** Past two nested addresses, or eight
+nested readings, the value whole is kept as before. A flat, linear scan
+then keeps its tokens alone:
+- the value is decoded from its percent escapes at most four times;
+- it is cut on whatever is not a token's character;
+- each piece is judged by the neutral rule, or by the published markers
+  under a published name.
+
+A token three addresses deep, or nine inline maps deep, is kept alone
+(`nested_addresses_are_bounded`). Nesting stays linear: 17.5, 70 and
+278 ms for 16, 64 and 256 KiB in debug.
+
+**D13-4, the role read after its escapes.** The payload is read by a
+`serde` visitor that decodes keys (`"role"` is `role`) and fails on a
+second `role` at its top. The token is public only when that reader finds
+exactly one `role`, whose value is exactly `anon`, no trailing content,
+and no object nested in the payload holds a `role` key. The word `role`
+inside a value no longer counts, since it is no key
+(`the_role_is_read_after_its_escapes`).
+
+**D13-5, V3's exemption exact.** Under a weak locating name, the extra
+branch now leaves out only the closed list of exact public forms
+(`named_value` leaves out `public_form`) and a Google OAuth client written
+exactly `<digits>-<lower case letters and digits>.apps.googleusercontent.com`.
+A host's or an email's generic shape placed in a path, a query or a
+fragment is no exemption, so `k3j9x2m1q8.json` and `a1b2c3d4@e5f6.io` are
+kept under `INVITE_TOKEN_URL`. The authority's host is never a piece, as
+before. V3's cost on five repositories is still 0 in each.
+
+**D13-6, said exactly.**
+- The inline map (`{ k = v, ... }`) has a cut of its own: its inner text
+  split on `,`, `;` and line breaks, each `k=v` read as a field by its own
+  name. It is the same under every outer name; a published name does not
+  read it, which keeps less.
+- On the `role` keys, see D13-4: the thirteenth addendum's "two `role`
+  keys in either order" was false through an escape, and is true now.
+- The third-party false positives "2 of 27,829" are two built files under
+  CarpeDiem's `frontend/.next` that hold `/456`. That is the path whole of
+  the measure's fake Sentry DSN, kept under `SENTRY_DSN`, and it is four
+  bytes long, under the eight a print needs, so it refuses nothing.
+- The values kept are deduplicated through a hash index, linearly.
+  256 KiB of distinct pairs is read in 125 ms in debug (33 ms for
+  64 KiB); it took 723 ms with the earlier quadratic search. What remains
+  is each value's judgment, about 15 microseconds per value in debug
+  (decoding, entropy, word segments, public forms), the same for every
+  value. 100 ms was not reached without reshaping those rules, and the
+  file served is capped at 256 KiB.
+- `secret_formats.rs` passed the file-size ceiling again with this pass
+  (2,032 lines); the JWT's role reader moved, unchanged, to
+  `secret_jwt.rs`.
+
+**Mutations, on a copy of the head.** 61 mutants (`mutate22.py`, two
+build jobs) ran in seven batches on a copy of `ff5947064`. Before each
+batch the disk was checked (at least 15 GiB, never under 22.9), the
+reaper's barrier was compared byte for byte before each launch and never
+mutated, and each mutant ran its one test only. They are:
+- the auditor's Y1 to Y5 and X1, X3, X5;
+- this pass's guards: both readings (`R1` to `R3`), tokens at the bounds
+  (`F1` to `F3`), the role reader (`J1` to `J4`), V3's exact exemption
+  (`V2`, `V4`, `V3`), the index (`H1`);
+- the earlier passes' guards still valid.
+
+59 were caught. Two lived:
+- `X5` is equivalent, as the thirteenth addendum shows.
+- `H1` (the index never filled) ran a test whose JDBC password held a
+  `/`, so the two readings gave two values and nothing was added twice.
+  The test's password has no `/` now, and it must be listed once
+  (`e671a8b40`).
+
+On a copy of `e671a8b40`, `H1` was caught. The role reader then moved
+(`20d6dd111`), and on a copy of that final head the mutants it could reach
+(`X3`, `J1` to `J4`, `F1`, `F2`, `Y4`) were caught, 8 of 8, with `X5`
+equivalent again (`mutations24.log`). Y4 and Y5 are caught. In all, 60 of
+61 are caught, and the 61st is equivalent.
+
+**Verification, exit codes** (`verify16.sh`, final head `20d6dd111`,
+`TMPDIR=/tmp/srx/c35-p14`, two build jobs; the lib's test binary copied,
+sha256 unchanged across the series). Every step gave 0:
+- clippy;
+- the lib suite (2,828 passed), the integration tests, the doc tests;
+- the invariant (240,302 comparisons, 0 broken);
+- the oracle, the real jail;
+- real Hermes turns (`secret_turn_tests`, 3 passed, 77 s);
+- the CLI end to end, the real worktree;
+- third-party false positives (2 of 27,829, explained above);
+- per project, outside git (0 of 3,565), the 403 corpus, glued roots,
+  documented commands, the threshold, public settings;
+- the cost on five repositories (the highest 0.41 %) and V3's (0 in
+  each), the login (0 of 9);
+- the hostile databases, latency (BIP39 view at most 10.4 ms on 1 MiB);
+- iOS and its simulator, i18n, the ratchet, duplicates;
+- `make verify` (vitest 554 files, 6,844 tests).
+
+A first run on `e671a8b40` gave 101 for clippy (two helpers only the tests
+use, two redundant closures) and 2 for `make verify` (the file-size
+ratchet). Both are fixed in `20d6dd111`.
