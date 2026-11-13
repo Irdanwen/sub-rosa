@@ -36,6 +36,16 @@ pub(super) fn run_started(mark: &str, leader: Option<(u32, (u64, u64))>) {
     });
 }
 
+/// How many entries `RUNS` holds for `mark` (tests only): one at most.
+#[cfg(test)]
+pub(super) fn entries_of(mark: &str) -> usize {
+    RUNS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|run| run.mark == mark)
+        .count()
+}
+
 /// The run `mark` has ended: whatever is of it from now on is any stop's
 /// to take.
 pub(super) fn run_ended(mark: &str) {

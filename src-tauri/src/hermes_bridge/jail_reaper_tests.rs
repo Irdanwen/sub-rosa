@@ -453,6 +453,7 @@ fn a_recycled_group_number_is_never_signalled() {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+    assert!(seen(group).is_some(), "the outside process never started");
     let before = super::super::jail_reaper_gate::attempts().len();
     super::super::jail_reaper_gate::note_only_here(true);
     {
@@ -519,6 +520,7 @@ fn a_chase_ends_on_a_group_that_does_not_change() {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+    assert!(seen(group).is_some(), "the outside process never started");
     let mut asked = 0;
     let found = living_member(group, &belt, |_, _| {
         asked += 1;
@@ -709,7 +711,9 @@ fn a_live_runtimes_processes_are_spared() {
     assert!(child > 0, "the runtime never started its child");
     assert!(runs_under_the_jail(child), "the child is not jailed");
     let _ = reap_jailed_orphans(&mark);
-    let alive = seen(child).is_some_and(|seen| seen.status != SZOMB);
+    // Alive through the window a kill takes to land, not only at once: a
+    // sweep that came back sooner must not hide one (audit 11, R11-3).
+    let alive = !ends_while_watched(child);
     super::super::kill_process_group(runtime.id());
     let _ = runtime.wait();
     assert!(alive, "the start sweep killed a live runtime's process");

@@ -702,6 +702,10 @@ fn an_unregistered_orphan() -> (std::process::Child, u32, u32) {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+    // An orphan of launchd, or the test would go on with a process its
+    // parent still holds, and a "the orphan dies" could pass by the
+    // descendants' way (audit 11, R11-2).
+    assert_eq!(parent_of(orphan), Some(1), "not an orphan");
     (runtime, orphan, sid)
 }
 
@@ -836,6 +840,10 @@ fn a_failed_sweep_keeps_its_mark_and_the_next_spawn_sweeps_it_again() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    assert!(
+        !RESCANNING.load(std::sync::atomic::Ordering::SeqCst),
+        "the sweep again never ended"
+    );
     let refused: Vec<_> = kept::rescan_seen::ATTEMPTS
         .lock()
         .unwrap()
@@ -1259,7 +1267,7 @@ fn a_corrupt_kept_marks_file_is_set_apart_and_a_new_one_starts() {
     assert!(told, "the person was not told");
 }
 
-/// Waits for the sweep again's thread to end (5 s at most).
+/// Waits for the sweep again's thread to end; it must.
 fn the_sweep_again_ends() {
     for () in until_the_event() {
         if !RESCANNING.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1267,6 +1275,7 @@ fn the_sweep_again_ends() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    panic!("the sweep again never ended");
 }
 
 /// A sweep again whose thread panics lets the next one run: the flag that

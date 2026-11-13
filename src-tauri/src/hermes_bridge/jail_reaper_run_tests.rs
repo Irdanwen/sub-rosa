@@ -122,6 +122,7 @@ fn a_run_by(
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        assert!(runs_under_the_jail(runtime.id()), "the run is not jailed");
     }
     (runtime, found, profile_file)
 }
@@ -226,6 +227,11 @@ fn an_outside_orphan() -> u32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+    assert_eq!(
+        parent_of(pid),
+        Some(1),
+        "the outside process is not an orphan"
+    );
     assert!(!runs_under_the_jail(pid), "the outside orphan is jailed");
     pid
 }
@@ -634,6 +640,64 @@ fn a_leader_gone_before_it_is_led_ends_its_run() {
         let _ = child.wait();
         let _ = doomed_with(pid);
     }
+}
+
+/// A run whose leader dies after it was led is dead (audit 11, R11-1):
+/// left out of every decision, its orphan taken at the next stop, and the
+/// mark entered again holds one entry, not a stale one beside it.
+#[test]
+fn a_leader_dying_after_it_is_led_ends_its_run() {
+    let _turn = super::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let alive = |mark: &str| live_runs_but("none").contains(&run_marker(mark));
+    // Run B first: the stop that will find A's orphan, its floor before it.
+    let mark_b = new_mark();
+    let (run_b, _, _profile_b) = a_run(&mark_b, true, None);
+    let guard = super::LoopGuard::new(run_b.id(), &mark_b);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mark_a = new_mark();
+    let mut entered = None;
+    let (mut leader, found, _profile_a) =
+        a_run_by(&mark_a, true, Some(&Orphan::Sleep), |command| {
+            let (child, run) = spawn_in_run(Some(&mark_a), || command.spawn()).unwrap();
+            entered = run;
+            child
+        });
+    let (pid, session) = found.unwrap();
+    // Registered at once: whatever fails below, the harness ends them; and
+    // the orphan is the next stop's to take.
+    let mut guard_a = super::LoopGuard::new(leader.id(), &mark_a);
+    guard_a.session(session);
+    guard_a.process(pid);
+    entered.unwrap().led_by(leader.id());
+    assert!(alive(&mark_a), "a led run whose leader runs is not alive");
+    assert_eq!(
+        entries_of(&mark_a),
+        1,
+        "the guarded entry outlived the lead"
+    );
+    // The leader dies: the test's own child, by its exact pid.
+    let _ = leader.kill();
+    let _ = leader.wait();
+    assert!(!alive(&mark_a), "a run outlived its leader");
+    let (ended, stray) = b_stops(run_b, mark_b, pid, session);
+    run_started(&mark_a, None);
+    let entries = entries_of(&mark_a);
+    run_ended(&mark_a);
+    let _ = doomed_with(leader.id());
+    end(&mut leader, Some((pid, session)));
+    drop(guard_a);
+    drop(guard);
+    assert!(stray.is_empty(), "the stop aimed astray: {stray:?}");
+    assert!(
+        ended,
+        "the orphan of a run whose leader died outlived the next stop"
+    );
+    assert_eq!(
+        entries, 1,
+        "the mark entered again holds more than one entry"
+    );
 }
 
 /// What enters a run, file by file, in every source of the crate but the

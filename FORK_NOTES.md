@@ -5034,6 +5034,11 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   absence garde une fenêtre nommée (`WATCHED`) ; le test des appels
   plantés fait attendre ensemble un étranger et l'appel planté ; le
   magasin de la timeline pose `maintenance.auto=false` (testé par trace) ;
+- passe 15 (tests seulement) : un meneur qui meurt après `led_by` rend son
+  run mort, ses orphelins pris, une seule entrée pour sa marque
+  (`a_leader_dying_after_it_is_led_ends_its_run`) ; chaque attente est
+  suivie de sa vérification ; le processus épargné est surveillé pendant
+  `WATCHED` ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par
