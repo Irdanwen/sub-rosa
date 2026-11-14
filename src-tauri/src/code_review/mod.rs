@@ -63,6 +63,10 @@ pub struct CodeReviewRequest {
     /// no watcher).
     #[serde(default)]
     pub follow: bool,
+    /// The mode a new run starts in: `build` (the default) or `plan`, for
+    /// a chat started in Plan (audit P2, M-4). Anything else is refused.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -237,12 +241,30 @@ fn revalidate(app: &AppHandle, folder: &std::path::Path) -> Result<(), AppError>
     Ok(())
 }
 
+/// The mode a run starts in, from a closed list: Build when none is named,
+/// Plan when asked. Auto and any other word are refused, never read as
+/// Build.
+pub(crate) fn start_mode(
+    asked: Option<&str>,
+) -> Result<crate::code::surface::modes::Mode, AppError> {
+    use crate::code::surface::modes::Mode;
+    match asked {
+        None | Some("build") => Ok(Mode::Build),
+        Some("plan") => Ok(Mode::Plan),
+        Some(_) => Err(AppError::new(
+            "code_mode_unknown",
+            "A code run starts in Plan or Build.",
+        )),
+    }
+}
+
 #[tauri::command]
 pub async fn code_review_start(
     app: AppHandle,
     request: CodeReviewRequest,
 ) -> Result<CodeReviewStatus, AppError> {
     let store = store(&app, &request.session_id)?;
+    let mode = start_mode(request.mode.as_deref())?;
     let folder = request.folder.unwrap_or_default();
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &folder)?;
     let session_id = request.session_id.trim().to_string();
@@ -261,7 +283,7 @@ pub async fn code_review_start(
         stop_record(&app, &store, &session_id, record).await?;
     }
     let (run, base) =
-        crate::code::commands::start_app_run(&app, &session_id, &validated.path).await?;
+        crate::code::commands::start_app_run(&app, &session_id, &validated.path, mode).await?;
     let timeline = run.store().clone();
     let run_id = run.run_id.clone();
     let review =

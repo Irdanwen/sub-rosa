@@ -133,7 +133,7 @@ export function useCodeModePreparing(chatId?: string | null): boolean {
 export async function startCodeMode(
   sessionId: string,
   folder: string,
-  options: { fromDraft?: boolean } = {},
+  options: { fromDraft?: boolean; mode?: "plan" | "build" } = {},
 ): Promise<CodeReviewStatus> {
   const slow = setTimeout(() => {
     preparing.set(sessionId, { fromDraft: Boolean(options.fromDraft) });
@@ -141,7 +141,7 @@ export async function startCodeMode(
   }, PREPARING_AFTER_MS);
   try {
     const status = await invoke<CodeReviewStatus>("code_review_start", {
-      request: { sessionId, folder },
+      request: { sessionId, folder, mode: options.mode ?? null },
     });
     changed(sessionId);
     return status;
@@ -273,6 +273,9 @@ export async function withCodeContext(
  * ------------------------------------------------------------------ */
 
 let draftFolder: string | null = null;
+/** Whether the chat about to start begins in Plan (audit P2, M-4): its run
+ * is created in Plan, so the first call is already held to reading. */
+let draftPlan = false;
 const draftListeners = new Set<() => void>();
 
 function draftChanged() {
@@ -283,7 +286,26 @@ function draftChanged() {
 export function setCodeModeDraft(folder: string | null): void {
   if (draftFolder === folder) return;
   draftFolder = folder;
+  if (!folder) draftPlan = false;
   draftChanged();
+}
+
+/** Starts the new chat's run in Plan (true) or Build (false). */
+export function setCodeModeDraftPlan(plan: boolean): void {
+  if (draftPlan === plan) return;
+  draftPlan = plan;
+  draftChanged();
+}
+
+/** Whether the new chat starts in Plan, kept current. */
+export function useCodeModeDraftPlan(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      draftListeners.add(listener);
+      return () => draftListeners.delete(listener);
+    },
+    () => draftPlan,
+  );
 }
 
 /** Whether the new chat will start in Code mode on `folder`. */
@@ -308,7 +330,7 @@ export async function withCodeDraftContext(text: string, folder?: string | null)
   if (!folder || !codeModeDraftFor(folder)) return text;
   try {
     const prompt = await codeModeBlock(folder);
-    return withBlock(text, prompt.block);
+    return withBlock(text, draftPlan ? `${prompt.block}\n\n${PLAN_MODE_NOTE}` : prompt.block);
   } catch {
     return text;
   }
@@ -333,10 +355,11 @@ export async function adoptCodeModeDraft(
   folder: string | null | undefined,
 ): Promise<void> {
   const chosen = codeModeDraftFor(folder);
+  const mode = draftPlan ? "plan" : "build";
   setCodeModeDraft(null);
   if (!chosen || !folder) return;
   try {
-    await startCodeMode(sessionId, folder, { fromDraft: true });
+    await startCodeMode(sessionId, folder, { fromDraft: true, mode });
   } catch (cause) {
     draftFailures.set(sessionId, messageFromError(cause));
     changed(sessionId);

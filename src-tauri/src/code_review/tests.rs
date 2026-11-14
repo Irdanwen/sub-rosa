@@ -902,3 +902,18 @@ fn a_secret_file_is_named_without_its_content() {
     assert!(change.sensitive);
     assert_eq!(change.diff, None);
 }
+
+#[test]
+fn a_run_starts_in_build_or_in_plan_and_nothing_else() {
+    use crate::code::surface::modes::Mode;
+    assert_eq!(super::start_mode(None).unwrap(), Mode::Build);
+    assert_eq!(super::start_mode(Some("build")).unwrap(), Mode::Build);
+    assert_eq!(super::start_mode(Some("plan")).unwrap(), Mode::Plan);
+    for asked in ["auto", "Plan", "", "build ", "yolo"] {
+        assert_eq!(
+            super::start_mode(Some(asked)).unwrap_err().code,
+            "code_mode_unknown",
+            "{asked:?}"
+        );
+    }
+}

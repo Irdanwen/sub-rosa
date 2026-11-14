@@ -8,9 +8,11 @@ import { useEffect, useState } from "react";
 import {
   codeModeStartFailure,
   setCodeModeDraft,
+  setCodeModeDraftPlan,
   startCodeMode,
   useCodeMode,
   useCodeModeDraft,
+  useCodeModeDraftPlan,
 } from "../../lib/code-mode";
 import { toggleDock } from "../../lib/code/dock";
 import { setActiveCodeFolder } from "../../lib/code/tool-rows";
@@ -159,23 +161,39 @@ export function CodeModeControls({
  */
 export function NewChatCodeModeToggle({ workingDir }: { workingDir: string }) {
   const draft = useCodeModeDraft();
+  const plan = useCodeModeDraftPlan();
   const on = draft === workingDir;
   return (
-    <button
-      type="button"
-      className="agent-sandbox-trigger code-mode-draft-toggle"
-      aria-pressed={on}
-      title={
-        on
-          ? t(
-              "This chat starts in Code mode: every file the assistant changes is listed for review.",
-            )
-          : t("Start this chat in Code mode on the working folder")
-      }
-      onClick={() => setCodeModeDraft(on ? null : workingDir)}
-    >
-      <IconCode size={14} aria-hidden />
-      {t("Code")}
-    </button>
+    <>
+      <button
+        type="button"
+        className="agent-sandbox-trigger code-mode-draft-toggle"
+        aria-pressed={on}
+        title={
+          on
+            ? t(
+                "This chat starts in Code mode: every file the assistant changes is listed for review.",
+              )
+            : t("Start this chat in Code mode on the working folder")
+        }
+        onClick={() => setCodeModeDraft(on ? null : workingDir)}
+      >
+        <IconCode size={14} aria-hidden />
+        {t("Code")}
+      </button>
+      {on ? (
+        <button
+          type="button"
+          className="agent-sandbox-trigger code-mode-draft-plan"
+          aria-pressed={plan}
+          title={t(
+            "The assistant only reads and writes a plan; nothing changes until you approve it.",
+          )}
+          onClick={() => setCodeModeDraftPlan(!plan)}
+        >
+          {t("Plan first")}
+        </button>
+      ) : null}
+    </>
   );
 }

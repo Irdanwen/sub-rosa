@@ -144,6 +144,22 @@ pub fn is_plan(path: &str, root: &Path) -> bool {
 /// The reads Plan lets the rules judge.
 const READ_TOOLS: &[&str] = &["read_file", "search_files"];
 
+/// The tools Plan lets run that no rule speaks about, a closed and exact
+/// list (audit P2, M-4): none writes the folder or runs a program.
+/// - `clarify`: a question to the person, the tool of a plan;
+/// - `todo`: the run's todo list, kept by the runtime;
+/// - `web_search`: a search, under the egress rules;
+/// - the code MCP's reads: its symbols and structural search (never its
+///   rewrites, which change files).
+pub const PLAN_READ_ONLY_TOOLS: &[&str] = &[
+    "clarify",
+    "todo",
+    "web_search",
+    "mcp__subrosa_code__symbols",
+    "mcp__subrosa_code__find_symbol",
+    "mcp__subrosa_code__structural_search",
+];
+
 /// What a call of Plan asks, as the plugin read it.
 pub struct PlanCall<'a> {
     pub tool: &'a str,
@@ -158,7 +174,10 @@ pub struct PlanCall<'a> {
 /// text in the plan; everything else is refused.
 #[must_use]
 pub fn plan_gate(mode: Mode, call: &PlanCall<'_>, root: Option<&Path>) -> Option<Value> {
-    if mode == Mode::Build || READ_TOOLS.contains(&call.tool) {
+    if mode == Mode::Build
+        || READ_TOOLS.contains(&call.tool)
+        || PLAN_READ_ONLY_TOOLS.contains(&call.tool)
+    {
         return None;
     }
     let on_the_plan = || match (root, call.paths) {
@@ -202,6 +221,134 @@ pub struct RunMode {
     pub mode: Mode,
     /// The plan's path, absolute, when the run has a folder.
     pub plan_path: Option<String>,
+}
+
+/// The plan's text and its print (sha-256), read without following a link,
+/// and only when the plan is the plan by its real path.
+pub fn read_plan(root: &Path) -> Result<Option<(String, String)>, AppError> {
+    let plan = root.join(PLAN_FILE);
+    if !is_plan(&plan.to_string_lossy(), root) {
+        return Err(AppError::new(
+            "code_plan_refused",
+            "The plan is not a plain file of the working folder.",
+        ));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match options.open(&plan) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(AppError::new("code_plan_failed", error.to_string())),
+    };
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 1024 * 1024), &mut bytes)
+        .map_err(|error| AppError::new("code_plan_failed", error.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(Some((print_of(&bytes), text)))
+}
+
+/// The print a plan is approved by.
+#[must_use]
+pub fn print_of(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRead {
+    pub text: Option<String>,
+    pub print: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRequest {
+    pub session_id: String,
+    #[serde(default)]
+    pub print: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanApproved {
+    pub mode: RunMode,
+    /// The plan approved, as it was read: the run's todo.
+    pub text: String,
+}
+
+async fn run_folder(
+    app: &AppHandle,
+    session_id: &str,
+) -> Result<(crate::code::runs::CodeRun, PathBuf), AppError> {
+    let Some(run) = run_of(app, session_id).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    let validated = crate::hermes_working_dir::validate_working_dir(app, &run.folder)?;
+    Ok((run, validated.path))
+}
+
+async fn read_in(folder: PathBuf) -> Result<Option<(String, String)>, AppError> {
+    tokio::task::spawn_blocking(move || read_plan(&folder))
+        .await
+        .map_err(|error| AppError::new("code_plan_failed", error.to_string()))?
+}
+
+/// The run's plan as it is now, with its print.
+#[tauri::command]
+pub async fn code_plan_read(app: AppHandle, request: PlanRequest) -> Result<PlanRead, AppError> {
+    let (_, folder) = run_folder(&app, &request.session_id).await?;
+    Ok(match read_in(folder).await? {
+        Some((print, text)) => PlanRead {
+            text: Some(text),
+            print: Some(print),
+        },
+        None => PlanRead {
+            text: None,
+            print: None,
+        },
+    })
+}
+
+/// Approves the plan the person read (by its print) and switches the run
+/// to Build. Refused when the plan changed since it was shown, so the
+/// person reads the new one first (audit P2, M-4).
+#[tauri::command]
+pub async fn code_plan_approve(
+    app: AppHandle,
+    request: PlanRequest,
+) -> Result<PlanApproved, AppError> {
+    let (run, folder) = run_folder(&app, &request.session_id).await?;
+    let Some((print, text)) = read_in(folder).await? else {
+        return Err(AppError::new(
+            "code_plan_missing",
+            "There is no plan to approve yet.",
+        ));
+    };
+    if request.print.as_deref() != Some(print.as_str()) {
+        return Err(AppError::new(
+            "code_plan_changed",
+            "The plan changed since you read it. Read the new one, then approve it.",
+        ));
+    }
+    let pool = crate::commands::repositories(&app).await?.pool.clone();
+    crate::code::runs::set_mode(&pool, &run.id, Mode::Build.as_str()).await?;
+    remember(&run.id, Mode::Build);
+    Ok(PlanApproved {
+        mode: shown(Some(run), Mode::Build),
+        text,
+    })
 }
 
 async fn run_of(
@@ -342,6 +489,48 @@ mod tests {
             None,
         );
         assert!(none.is_some());
+    }
+
+    #[test]
+    fn plan_lets_its_closed_list_of_read_only_tools_through_and_no_other() {
+        let (_dir, root) = project();
+        for tool in PLAN_READ_ONLY_TOOLS {
+            assert!(gate(tool, &[], None, &root).is_none(), "{tool}");
+        }
+        for tool in [
+            "mcp__subrosa_code__structural_rewrite",
+            "mcp__subrosa_code__structural_rewrite_apply",
+            "web_extract",
+            "memory",
+            "clarify ",
+            "Clarify",
+        ] {
+            assert_eq!(
+                gate(tool, &[], None, &root).unwrap()["action"],
+                "deny",
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_plan_is_read_with_its_print_and_never_through_a_link() {
+        let (_dir, root) = project();
+        assert!(read_plan(&root).unwrap().is_none());
+        std::fs::create_dir_all(root.join(".subrosa")).unwrap();
+        std::fs::write(root.join(PLAN_FILE), "1. read\n").unwrap();
+        let (print, text) = read_plan(&root).unwrap().unwrap();
+        assert_eq!(text, "1. read\n");
+        assert_eq!(print, print_of(b"1. read\n"));
+        std::fs::write(root.join(PLAN_FILE), "1. read\n2. delete\n").unwrap();
+        assert_ne!(read_plan(&root).unwrap().unwrap().0, print);
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(root.join(PLAN_FILE)).unwrap();
+            std::fs::write(root.join("src/secret.txt"), "x").unwrap();
+            std::os::unix::fs::symlink(root.join("src/secret.txt"), root.join(PLAN_FILE)).unwrap();
+            assert!(read_plan(&root).is_err());
+        }
     }
 
     #[test]

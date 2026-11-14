@@ -2,39 +2,58 @@ import { IconArrowRotateClockwise } from "central-icons/IconArrowRotateClockwise
 import { IconCheckmark1Small } from "central-icons/IconCheckmark1Small";
 import { useCallback, useEffect, useState } from "react";
 import { currentChatSeams } from "../../../lib/code/chat-seams";
-import { PLAN_APPROVED_MESSAGE, useRunMode } from "../../../lib/code/modes";
+import {
+  codePlanApprove,
+  codePlanRead,
+  noteRunMode,
+  planApprovedMessage,
+  useRunMode,
+} from "../../../lib/code/modes";
+import { errorCode } from "../../../lib/code/timeline";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
-import { hermesBridgeFileText } from "../../../lib/tauri";
+
+type Shown = { text: string; print: string };
 
 /**
  * The run's plan in the dock (lot C2.5): `.subrosa/plan.md`, as the
- * assistant wrote it in Plan mode, and "Approve and switch to Build", which
- * switches the run and tells the assistant to carry the plan out.
+ * assistant wrote it in Plan mode, and "Approve and switch to Build".
+ * What is approved is the plan shown, by its print (audit P2, M-4): Rust
+ * refuses when the file changed since, and the new plan is shown instead;
+ * the assistant is sent the approved text itself, not the file's name.
  */
 export function PlanPanel({ sessionId }: { sessionId: string }) {
-  const { mode, set } = useRunMode(sessionId, true);
-  const [plan, setPlan] = useState<string | null>(null);
+  const { mode } = useRunMode(sessionId, true);
+  const [plan, setPlan] = useState<Shown | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const path = mode.planPath ?? null;
+  const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => {
-    if (!path) return;
-    setError(null);
-    void hermesBridgeFileText(path)
-      .then((text) => setPlan(text))
-      .catch(() => setPlan(null));
-  }, [path]);
-  useEffect(load, [load]);
-
-  const approve = async () => {
+  const load = useCallback(async (): Promise<void> => {
     setError(null);
     try {
-      await set("build");
+      const read = await codePlanRead(sessionId);
+      setPlan(read.text != null && read.print ? { text: read.text, print: read.print } : null);
+    } catch (cause) {
+      setPlan(null);
+      setError(messageFromError(cause));
+    }
+  }, [sessionId]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const approve = async () => {
+    if (!plan || busy) return;
+    setError(null);
+    setNote(null);
+    setBusy(true);
+    try {
+      const approved = await codePlanApprove(sessionId, plan.print);
+      noteRunMode(sessionId, approved.mode);
       const seams = currentChatSeams();
       if (seams && !seams.isBusy(sessionId)) {
-        await seams.send(sessionId, PLAN_APPROVED_MESSAGE);
+        await seams.send(sessionId, planApprovedMessage(approved.text));
         setNote(
           t("The plan is approved: the run is in Build mode and the assistant carries it out."),
         );
@@ -44,7 +63,16 @@ export function PlanPanel({ sessionId }: { sessionId: string }) {
         );
       }
     } catch (cause) {
-      setError(messageFromError(cause));
+      if (errorCode(cause) === "code_plan_changed") {
+        await load();
+        setNote(
+          t("The plan changed since you read it. This is the new one: read it, then approve it."),
+        );
+      } else {
+        setError(messageFromError(cause));
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -56,7 +84,7 @@ export function PlanPanel({ sessionId }: { sessionId: string }) {
           : t("Build mode: the assistant works under your code rules.")}
       </p>
       {plan ? (
-        <pre className="code-plan-text">{plan}</pre>
+        <pre className="code-plan-text">{plan.text}</pre>
       ) : (
         <p className="code-tool-note">
           {t("No plan yet. In Plan mode, the assistant writes it here.")}
@@ -73,14 +101,14 @@ export function PlanPanel({ sessionId }: { sessionId: string }) {
         </p>
       ) : null}
       <div className="code-plan-actions">
-        <button type="button" className="btn btn-ghost" onClick={load}>
+        <button type="button" className="btn btn-ghost" onClick={() => void load()}>
           <IconArrowRotateClockwise size={14} aria-hidden />
           {t("Refresh")}
         </button>
         <button
           type="button"
           className="btn btn-secondary"
-          disabled={!plan || mode.mode !== "plan"}
+          disabled={!plan || busy || mode.mode !== "plan"}
           onClick={() => void approve()}
         >
           <IconCheckmark1Small size={14} aria-hidden />

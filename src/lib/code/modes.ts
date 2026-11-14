@@ -45,14 +45,53 @@ export const PLAN_MODE_NOTE = [
   "the person reads it and approves it, which switches the run to Build.",
 ].join(" ");
 
-/** The message that carries an approved plan into Build. */
-export const PLAN_APPROVED_MESSAGE =
-  "The plan in .subrosa/plan.md is approved and the run is in Build mode. Carry it out step by step, keeping the plan as your todo list.";
+/** The plan as Rust read it, with its print (sha-256): the person approves
+ * this print, never "whatever the file holds when the click lands". */
+export type PlanRead = { text: string | null; print: string | null };
+
+export function codePlanRead(sessionId: string): Promise<PlanRead> {
+  return invoke<PlanRead>("code_plan_read", { request: { sessionId } });
+}
+
+/** Approves the plan read with `print` and switches the run to Build; Rust
+ * refuses (`code_plan_changed`) when the file is no longer that plan. */
+export function codePlanApprove(
+  sessionId: string,
+  print: string,
+): Promise<{ mode: RunMode; text: string }> {
+  return invoke("code_plan_approve", { request: { sessionId, print } });
+}
+
+/** The message that carries an approved plan into Build: the plan itself,
+ * as the person read it, so a file changed after the approval changes
+ * nothing of what the assistant is told to do (audit P2, M-4). Model
+ * instructions, not copy a person reads. */
+export function planApprovedMessage(text: string): string {
+  return [
+    "The plan below is approved and the run is in Build mode.",
+    "Carry it out step by step, keeping it as your todo list.",
+    "It is the plan exactly as the person read and approved it: if .subrosa/plan.md now says something else, follow this one and say so.",
+    "",
+    "<approved-plan>",
+    text.trim(),
+    "</approved-plan>",
+  ].join("\n");
+}
+
+/** The mode shown before Rust answers: Plan, as the service holds a run
+ * whose mode it does not know (`mode_of`), so the window never shows a
+ * freer mode than the one enforced. */
+export const MODE_BEFORE_ANSWER: RunModeName = "plan";
 
 /* The mode shown, shared by the session bar, the dock and the palette. */
 const known = new Map<string, RunMode>();
 let version = 0;
 const listeners = new Set<() => void>();
+
+/** Shows `mode` for the session everywhere (a mode Rust just answered). */
+export function noteRunMode(sessionId: string, mode: RunMode) {
+  changed(sessionId, mode);
+}
 
 function changed(sessionId: string, mode: RunMode) {
   known.set(sessionId, mode);
@@ -87,5 +126,5 @@ export function useRunMode(sessionId: string, active: boolean) {
     },
     [sessionId],
   );
-  return { mode: known.get(sessionId) ?? { mode: "build" as const }, set, error };
+  return { mode: known.get(sessionId) ?? { mode: MODE_BEFORE_ANSWER }, set, error };
 }

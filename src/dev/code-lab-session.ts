@@ -14,6 +14,16 @@ export type LabSession = {
 };
 
 const FOLDER = "/work/sub-rosa";
+const PLAN = `${FOLDER}/.subrosa/plan.md`;
+
+/** A stand-in for the plan's sha-256: any change of the text changes it. */
+function printOf(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash * 33) ^ text.charCodeAt(index)) >>> 0;
+  }
+  return `${hash.toString(16)}-${text.length}`;
+}
 
 export function createLabSession(files: Record<string, string>): LabSession {
   return {
@@ -82,6 +92,24 @@ export function sessionHandlers(
       }
       state.mode = mode === "plan" ? "plan" : "build";
       return { runId: "run-1", mode: state.mode, planPath: `${FOLDER}/.subrosa/plan.md` };
+    },
+    code_plan_read: () => {
+      const text = state.files[PLAN];
+      return text == null ? { text: null, print: null } : { text, print: printOf(text) };
+    },
+    code_plan_approve: ({ request }) => {
+      const text = state.files[PLAN];
+      if (text == null) {
+        throw { code: "code_plan_missing", message: "There is no plan to approve yet." };
+      }
+      if ((request as { print?: string }).print !== printOf(text)) {
+        throw {
+          code: "code_plan_changed",
+          message: "The plan changed since you read it. Read the new one, then approve it.",
+        };
+      }
+      state.mode = "build";
+      return { mode: { runId: "run-1", mode: "build", planPath: PLAN }, text };
     },
     code_terminal_open: ({ onOutput }) => {
       if (!trusted) {

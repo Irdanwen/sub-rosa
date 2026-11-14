@@ -730,6 +730,8 @@ pub fn run() {
             code::surface::terminal::code_terminal_close,
             code::surface::modes::code_run_mode,
             code::surface::modes::code_run_set_mode,
+            code::surface::modes::code_plan_read,
+            code::surface::modes::code_plan_approve,
             code::surface::files::code_file_save,
             code::surface::files::code_editors,
             code::surface::files::code_open_in_editor,

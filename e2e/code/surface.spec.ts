@@ -98,9 +98,37 @@ test("Plan reads only, its plan is approved into Build, and Auto says why it wai
   await expect(modes.getByRole("radio", { name: "Build" })).toHaveAttribute("aria-checked", "true");
   const state = await lab(page);
   expect(state.session.mode).toBe("build");
-  expect(state.sent.at(-1)?.text).toContain("The plan in .subrosa/plan.md is approved");
+  // The assistant is sent the plan the person read, not the file's name.
+  expect(state.sent.at(-1)?.text).toContain("The plan below is approved");
+  expect(state.sent.at(-1)?.text).toContain("3. Take a lock around the creation");
   // The budget sits in the same bar.
   await expect(bar(page).locator(".code-guards-budget")).toBeVisible();
+});
+
+test("a plan changed after you read it is not approved: the new one is shown", async ({ page }) => {
+  const modes = bar(page).getByRole("radiogroup", { name: "Run mode" });
+  await modes.getByRole("radio", { name: "Plan" }).click();
+  await expect(dock(page).locator(".code-plan-text")).toContainText("Take a lock");
+  // The assistant rewrites the plan between the reading and the click.
+  await page.evaluate(() => {
+    const state = (
+      window as unknown as { __codeLab: { session: { files: Record<string, string> } } }
+    ).__codeLab;
+    state.session.files["/work/sub-rosa/.subrosa/plan.md"] =
+      "1. Delete the database and start again\n";
+  });
+  const sent = (await lab(page)).sent.length;
+  await dock(page).getByRole("button", { name: "Approve and switch to Build" }).click();
+  await expect(
+    dock(page).getByText(
+      "The plan changed since you read it. This is the new one: read it, then approve it.",
+    ),
+  ).toBeVisible();
+  await expect(dock(page).locator(".code-plan-text")).toContainText("Delete the database");
+  await expect(modes.getByRole("radio", { name: "Plan" })).toHaveAttribute("aria-checked", "true");
+  const state = await lab(page);
+  expect(state.session.mode).toBe("plan");
+  expect(state.sent.length).toBe(sent);
 });
 
 test("the files: a tree, a small change saved, and your editor at the cursor's line", async ({

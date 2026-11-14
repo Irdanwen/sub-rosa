@@ -136,6 +136,7 @@ pub(crate) async fn start_app_run(
     app: &AppHandle,
     session_id: &str,
     folder: &Path,
+    mode: crate::code::surface::modes::Mode,
 ) -> Result<(Arc<RunTimeline>, String), AppError> {
     maintain_in_background(app);
     let store = open_store(app, folder).await?;
@@ -153,13 +154,16 @@ pub(crate) async fn start_app_run(
             folder: &folder.to_string_lossy(),
             session_id: Some(session_id),
             engine: "hermes",
-            mode: "build",
+            mode: mode.as_str(),
             model: Some(&model),
             budget_usd: None,
             source: Source::App,
         },
     )
     .await?;
+    // The service knows the mode before the run is followed: a chat started
+    // in Plan is in Plan from its first call.
+    crate::code::surface::modes::remember(&run_id, mode);
     let id = run_id.clone();
     let started = blocking(move || {
         let run = RunTimeline::start(&id, store)?;

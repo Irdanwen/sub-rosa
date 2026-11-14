@@ -11,6 +11,7 @@ import { CodeModeControls, NewChatCodeModeToggle } from "../components/agent/Cod
 import { ComposerModes, withModeContext } from "../components/agent/ComposerModes";
 import { CodeReviewPanel } from "../components/agent/CodeReviewPanel";
 import { forgetSessionWorkingDir } from "../lib/agent-session-working-dir";
+import { PLAN_MODE_NOTE } from "../lib/code/modes";
 import {
   adoptCodeModeDraft,
   type CodeReviewChanges,
@@ -20,6 +21,7 @@ import {
   diffLineKind,
   type FileChange,
   setCodeModeDraft,
+  setCodeModeDraftPlan,
   startCodeMode,
   withCodeContext,
 } from "../lib/code-mode";
@@ -147,7 +149,7 @@ describe("the session bar", () => {
     await waitFor(() =>
       expect(calls).toContainEqual([
         "code_review_start",
-        { request: { sessionId: "s1", folder: FOLDER } },
+        { request: { sessionId: "s1", folder: FOLDER, mode: null } },
       ]),
     );
     expect(await screen.findByRole("button", { name: "Review changes" })).toBeTruthy();
@@ -177,6 +179,28 @@ describe("a new chat", () => {
     expect(calls.some(([command]) => command === "code_review_start")).toBe(false);
   });
 
+  it("starts a new chat in Plan when asked: its run is created in Plan (audit P2, M-4)", async () => {
+    render(<NewChatCodeModeToggle workingDir={FOLDER} />);
+    expect(screen.queryByRole("button", { name: "Plan first" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    const plan = screen.getByRole("button", { name: "Plan first" });
+    expect(plan).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(plan);
+    expect(plan).toHaveAttribute("aria-pressed", "true");
+    const first = await withModeContext("Fix the flaky test", undefined, FOLDER);
+    expect(first).toContain(PLAN_MODE_NOTE);
+    await adoptCodeModeDraft("s9", FOLDER);
+    expect(calls).toContainEqual([
+      "code_review_start",
+      { request: { sessionId: "s9", folder: FOLDER, mode: "plan" } },
+    ]);
+    // Spent with the choice: the next chat starts in Build unless asked.
+    setCodeModeDraft(FOLDER);
+    expect(await withModeContext("Next", undefined, FOLDER)).not.toContain(PLAN_MODE_NOTE);
+    setCodeModeDraftPlan(false);
+    setCodeModeDraft(null);
+  });
+
   it("tells the agent with the first message, then records the start under the new chat", async () => {
     setCodeModeDraft(FOLDER);
     // No chat id yet: the block rides the first message, for that folder only.
@@ -197,7 +221,7 @@ describe("a new chat", () => {
     await adoptCodeModeDraft("s2", FOLDER);
     expect(calls).toContainEqual([
       "code_review_start",
-      { request: { sessionId: "s2", folder: FOLDER } },
+      { request: { sessionId: "s2", folder: FOLDER, mode: "build" } },
     ]);
     expect(codeModeDraftFor(FOLDER)).toBe(false);
     expect(await withModeContext("Next chat", undefined, FOLDER)).toBe("Next chat");
