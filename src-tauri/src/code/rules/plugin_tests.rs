@@ -524,6 +524,17 @@ fn plan_mode_fails_closed_in_the_plugin() {
         Some(&url),
     );
     assert_eq!(answers, vec![Value::Null, Value::Null], "{answers:?}");
+    // That "no run" holds for its turn only: once the turn ends, Code mode
+    // may have started, and a silent service refuses (audit P2,
+    // counter-verification).
+    let answers = toy.decide(
+        "plugin._followed[SESSION] = False\nplugin._turn_ended(session_id=SESSION)",
+        &[write.clone(), browse.clone()],
+        Some(&url),
+    );
+    for answer in &answers {
+        assert_eq!(answer["action"], "block", "{answers:?}");
+    }
     // Answers that are not an explicit allow, in Plan.
     for answer in [
         r#"{"tracked": True, "action": "ask", "mode": "plan", "card": {}, "rule_key": "k"}"#,

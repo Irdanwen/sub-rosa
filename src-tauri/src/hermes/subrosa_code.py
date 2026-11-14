@@ -966,8 +966,14 @@ def _execution(
 
 
 def _turn_ended(session_id: str = "", **_: Any) -> None:
-    """A turn's tool loop is over: none of its calls still runs."""
+    """A turn's tool loop is over: none of its calls still runs. What the
+    service said of a session with no run holds for that turn only: Code
+    mode may start before the next one (a run the app starts between two
+    turns), so the next turn asks again, and a silent service then refuses
+    rather than trust a stale "no run" (audit P2, counter-verification)."""
     session = str(session_id or "")
+    if session and _followed.get(session) is False:
+        _followed.pop(session, None)
     if not session or _coordinates() is None:
         return
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
