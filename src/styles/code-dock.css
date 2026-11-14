@@ -99,3 +99,8 @@
   font-size: var(--fs-sm);
   overflow: hidden;
 }
+
+/* Refused (a project not trusted yet): the reason, not an empty box. */
+.code-person-terminal[data-state="failed"] .code-person-terminal-host {
+  display: none;
+}

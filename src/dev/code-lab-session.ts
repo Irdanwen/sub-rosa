@@ -45,8 +45,10 @@ function entry(path: string, children?: LabEntry[]): LabEntry {
 
 export function sessionHandlers(
   state: LabSession,
-  emit: (event: string, payload: unknown) => void,
+  send: (channel: unknown, message: unknown) => void,
+  trusted: boolean,
 ): Record<string, LabHandler> {
+  const channels = new Map<string, unknown>();
   const encode = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
   return {
     code_review_status: () => ({
@@ -81,17 +83,24 @@ export function sessionHandlers(
       state.mode = mode === "plan" ? "plan" : "build";
       return { runId: "run-1", mode: state.mode, planPath: `${FOLDER}/.subrosa/plan.md` };
     },
-    code_terminal_open: () => {
+    code_terminal_open: ({ onOutput }) => {
+      if (!trusted) {
+        throw {
+          code: "code_terminal_untrusted",
+          message: "The terminal opens once you trust this project.",
+        };
+      }
       state.terminals += 1;
       const id = `term-${state.terminals}`;
-      setTimeout(() => emit("subrosa://code-terminal", { id, data: encode("sub-rosa % ") }), 30);
+      channels.set(id, onOutput);
+      setTimeout(() => send(onOutput, { id, data: encode("sub-rosa % ") }), 30);
       return { id, shell: "/bin/zsh" };
     },
     code_terminal_write: ({ request }) => {
       const { id, data } = request as { id: string; data: string };
       state.typed.push(data);
       const echo = data === "\r" ? "\r\nsub-rosa % " : data;
-      emit("subrosa://code-terminal", { id, data: encode(echo) });
+      send(channels.get(id), { id, data: encode(echo) });
       return null;
     },
     code_terminal_resize: () => null,

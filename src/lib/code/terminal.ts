@@ -4,11 +4,7 @@
  * terminal, a shell Rust runs in a pseudo-terminal (`code::surface::terminal`).
  */
 
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-
-/** The event a terminal's output arrives on (`TERMINAL_EVENT` in Rust). */
-export const CODE_TERMINAL_EVENT = "subrosa://code-terminal";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 /** A colour token as `#rrggbb`, which xterm reads (a token may be written as
  * `color-mix()` or `oklch()`): resolved by the browser, drawn once on a
@@ -101,12 +97,16 @@ export function loadXterm(): Promise<XtermModule> {
 
 export type TerminalOutput = { id: string; data?: string; exited?: number };
 
+/** Opens the person's terminal. Its output comes on `onOutput`, a channel
+ * of this window's own (no other window hears it), from the first byte. */
 export function openPersonTerminal(
   folder: string,
   cols: number,
   rows: number,
+  onOutput: (output: TerminalOutput) => void,
 ): Promise<{ id: string; shell: string }> {
-  return invoke("code_terminal_open", { request: { folder, cols, rows } });
+  const channel = new Channel<TerminalOutput>(onOutput);
+  return invoke("code_terminal_open", { request: { folder, cols, rows }, onOutput: channel });
 }
 
 export function writePersonTerminal(id: string, data: string): Promise<void> {
@@ -119,12 +119,6 @@ export function resizePersonTerminal(id: string, cols: number, rows: number): Pr
 
 export function closePersonTerminal(id: string): Promise<void> {
   return invoke("code_terminal_close", { request: { id } });
-}
-
-export function listenPersonTerminal(
-  onOutput: (output: TerminalOutput) => void,
-): Promise<() => void> {
-  return listen<TerminalOutput>(CODE_TERMINAL_EVENT, (event) => onOutput(event.payload));
 }
 
 /** The bytes of a chunk of output (base64 from Rust: a chunk may cut a

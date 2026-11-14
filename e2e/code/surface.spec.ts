@@ -64,6 +64,15 @@ test("your terminal opens in the folder, is not the assistant's, and follows the
   );
 });
 
+test("your terminal waits for a project you trust, and says so", async ({ page }) => {
+  await page.goto("/code-lab.html?surface=session&trust=0");
+  await bar(page).getByRole("button", { name: "Terminal" }).click();
+  await expect(dock(page).getByRole("alert")).toHaveText(
+    "The terminal opens once you trust this project.",
+  );
+  await expect(dock(page).locator(".code-person-terminal-host")).toBeHidden();
+});
+
 test("Plan reads only, its plan is approved into Build, and Auto says why it waits", async ({
   page,
 }) => {

@@ -3,7 +3,6 @@ import {
   canHostTerminal,
   cellWidth,
   closePersonTerminal,
-  listenPersonTerminal,
   loadXterm,
   openPersonTerminal,
   outputBytes,
@@ -20,7 +19,9 @@ import { t } from "../../../lib/i18n";
  * the run's folder, drawn by xterm.js and run by Rust in a pseudo-terminal
  * (ConPTY on Windows). It is theirs, not the assistant's: it runs as them,
  * outside the assistant's sandbox, and the assistant never reads it. The
- * notice above it says so. Its colours follow the theme.
+ * notice above it says so. It opens only for a project the person trusts
+ * (Rust's one gate), and says so when it does not. Its colours follow the
+ * theme.
  */
 export function PersonTerminal({ folder }: { folder: string }) {
   const host = useRef<HTMLDivElement>(null);
@@ -69,25 +70,10 @@ export function PersonTerminal({ folder }: { folder: string }) {
         };
         const first = size();
         terminal.resize(first.cols, first.rows);
-        let id: string | null = null;
-        // What arrives before the open answers: kept, then sorted by id.
-        const pending: { id: string; data?: string }[] = [];
-        const unlisten = await listenPersonTerminal((output) => {
-          if (id === null) {
-            pending.push(output);
-            return;
-          }
-          if (output.id !== id) return;
+        const opened = await openPersonTerminal(folder, first.cols, first.rows, (output) => {
           if (output.data) terminal.write(outputBytes(output.data));
           if (output.exited !== undefined) setState({ kind: "ended", code: output.exited });
         });
-        cleanups.push(unlisten);
-        if (disposed) return;
-        const opened = await openPersonTerminal(folder, first.cols, first.rows);
-        id = opened.id;
-        for (const early of pending) {
-          if (early.id === opened.id && early.data) terminal.write(outputBytes(early.data));
-        }
         cleanups.push(() => void closePersonTerminal(opened.id).catch(() => undefined));
         if (disposed) {
           for (const cleanup of cleanups.splice(0)) cleanup();

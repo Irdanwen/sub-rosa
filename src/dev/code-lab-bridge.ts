@@ -14,6 +14,8 @@ type LabState = {
   calls: LabCall[];
   handlers: Map<string, LabHandler>;
   emit: (event: string, payload: unknown) => void;
+  /** Sends `message` down a channel the page gave a command. */
+  send: (channel: unknown, message: unknown) => void;
 };
 
 declare global {
@@ -32,8 +34,19 @@ function emit(eventName: string, payload: unknown) {
   }
 }
 
+const channelIndex = new Map<number, number>();
+
+/** A channel's messages, numbered in order as Tauri numbers them. */
+function send(channel: unknown, message: unknown) {
+  const id = (channel as { id?: number } | null)?.id;
+  if (typeof id !== "number") return;
+  const index = channelIndex.get(id) ?? 0;
+  channelIndex.set(id, index + 1);
+  callbacks.get(id)?.({ index, message });
+}
+
 export function installLabBridge(handlers: Record<string, LabHandler>): LabState {
-  const state: LabState = { calls: [], handlers: new Map(Object.entries(handlers)), emit };
+  const state: LabState = { calls: [], handlers: new Map(Object.entries(handlers)), emit, send };
   window.__codeLab = state;
   const internals = {
     transformCallback(cb: (payload: unknown) => void) {

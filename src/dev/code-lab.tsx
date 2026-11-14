@@ -31,9 +31,10 @@ const rail = createLabRail();
 const session = createLabSession(LAB_FILES);
 const approved: string[] = [];
 const sent: { sessionId: string; text: string }[] = [];
-const emit = (event: string, payload: unknown) => window.__codeLab?.emit(event, payload);
+const send = (channel: unknown, message: unknown) => window.__codeLab?.send(channel, message);
 const lab = installLabBridge({
-  ...sessionHandlers(session, emit),
+  // `&trust=0`: a project the person has not trusted (no terminal).
+  ...sessionHandlers(session, send, params.get("trust") !== "0"),
   hermes_bridge_file_text: ({ request }) =>
     session.files[(request as { path: string }).path] ?? null,
   ...reviewHandlers(review, LAB_FOLDER),
