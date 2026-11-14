@@ -400,6 +400,12 @@ impl Kept {
             let class = match piece.owner.as_deref() {
                 None => class,
                 Some(_) if class == Class::Published => Class::Published,
+                // A key that is no name: the stricter of the outer name's
+                // class and its own (its edges' punctuation left out), never
+                // less than a clean key (D15-6).
+                Some(owner) if piece.rough => class.max(class_of_name(
+                    owner.trim_matches(|c: char| !(c.is_alphanumeric() || c == '_')),
+                )),
                 Some(owner) => class_of_name(owner),
             };
             let named = self.named_now || class == Class::Secret || piece.secret_position();
@@ -555,8 +561,9 @@ fn percent_decoded(text: &str) -> String {
 }
 
 /// The `k=v` pairs of a value joined by `;` or `&`, one alone included
-/// (`Password=x`), each with a key of a name's characters and a value;
-/// `None` when it holds none. The one cut of a value that is not an
+/// (`Password=x`), each with a key and a value; `None` when it holds
+/// none. A key that is no name's characters is kept too (`key_name`,
+/// D15-6). The one cut of a value that is not an
 /// address, under every name (D12-3).
 fn pairs(value: &str) -> Option<Vec<(&str, &str)>> {
     if !value.contains('=') {
@@ -567,13 +574,9 @@ fn pairs(value: &str) -> Option<Vec<(&str, &str)>> {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .filter_map(|part| part.split_once('='))
-        .filter(|(key, _)| {
-            let key = key.trim();
-            !key.is_empty()
-                && key
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || " _-.".contains(c))
-        })
+        // Any key, a name's characters or not: one that is no name is
+        // judged under the stricter class, never left out (D15-6).
+        .filter(|(key, _)| !key.trim().is_empty())
         .map(|(key, field)| (key.trim(), field.trim()))
         .filter(|(_, field)| !field.is_empty())
         .collect();

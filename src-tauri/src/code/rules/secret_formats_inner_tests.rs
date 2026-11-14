@@ -24,12 +24,26 @@ type Shape = dyn Fn(&str, &str) -> String;
 /// Inner keys of a published name, as a field of its own would be.
 const PUBLISHED: &[&str] = &["NEXT_PUBLIC_SETTING", "VITE_API_URL", "REACT_APP_TOKEN"];
 
+/// Inner keys that are no name's characters (`/`, `:`, `@`), by the class
+/// of their words: a pair or a map judges them under the stricter of that
+/// class and the outer name's (D15-6).
+const ROUGH: [(Class, &[&str]); 3] = [
+    (Class::Neutral, &["app/setting", "log:level"]),
+    (Class::LocatingWeak, &["auth/callback", "token:endpoint"]),
+    (
+        Class::Secret,
+        &["aws/secret_key", "db:password", "smtp@pass", "api/key"],
+    ),
+];
+
 /// D15-2: the order of classes (published, neutral, weak locating, secret)
 /// holds over an inner field's own key, not only over the outer name. A
 /// pair's, a map entry's and a JSON field's key (nested too) takes a key of
-/// each class; what a key keeps, a key of the next class keeps too. What
-/// holds the key's own text (the value whole) is left out of the
-/// comparison: it differs with the key, not with its class.
+/// each class; what a key keeps, a key of the next class keeps too. The
+/// same holds over keys that are no name (D15-6), and such a key keeps
+/// what a clean key of its class keeps. What holds the key's own text (the
+/// value whole) is left out of the comparison: it differs with the key,
+/// not with its class.
 #[test]
 fn the_order_holds_over_an_inner_fields_key() {
     let classes = [
@@ -41,6 +55,12 @@ fn the_order_holds_over_an_inner_fields_key() {
     for (class, keys) in classes {
         for key in keys {
             assert_eq!(class_of_name(key), class, "{key}");
+        }
+    }
+    for (class, keys) in ROUGH {
+        for key in keys {
+            assert!(!super::pieces::key_name(key), "{key}");
+            assert_eq!(class_of(key), class, "{key}");
         }
     }
     let shapes: [&Shape; 4] = [
@@ -66,16 +86,36 @@ fn the_order_holds_over_an_inner_fields_key() {
                 let read = |key: &str| -> BTreeSet<String> {
                     kept(".env", &format!("{outer}='{}'\n", shape(key, value)))
                         .into_iter()
-                        .filter(|item| !item.contains(key))
+                        .filter(|item| {
+                            // The key as written, or as its words (a BIP39
+                            // phrase's canonical form spells them).
+                            let words: String = key
+                                .to_lowercase()
+                                .split(|c: char| !c.is_alphanumeric())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            !item.contains(key) && !item.to_lowercase().contains(&words)
+                        })
                         .collect()
                 };
                 let sets: Vec<Vec<(&str, BTreeSet<String>)>> = classes
                     .iter()
                     .map(|(_, keys)| keys.iter().map(|key| (*key, read(key))).collect())
                     .collect();
-                for pair in sets.windows(2) {
-                    for (lower, below) in &pair[0] {
-                        for (higher, above) in &pair[1] {
+                let rough: Vec<Vec<(&str, BTreeSet<String>)>> = ROUGH
+                    .iter()
+                    .map(|(_, keys)| keys.iter().map(|key| (*key, read(key))).collect())
+                    .collect();
+                // Clean keys in order, rough keys in order, and a rough key
+                // against the clean keys of its class.
+                let pairs = sets
+                    .windows(2)
+                    .chain(rough.windows(2))
+                    .map(|pair| (&pair[0], &pair[1]))
+                    .chain(sets[1..].iter().zip(&rough));
+                for (lows, highs) in pairs {
+                    for (lower, below) in lows {
+                        for (higher, above) in highs {
                             checked += 1;
                             let lost: Vec<_> = below.difference(above).collect();
                             if !lost.is_empty() {
@@ -268,6 +308,36 @@ fn the_neutral_rule_holds_at_every_position() {
                     pieces.iter().any(|piece| found.contains(&piece.text)),
                     "{kind:?}: {value:?} gave {found:?}"
                 );
+            }
+        }
+    }
+}
+
+/// D15-6: a key that names a secret but is no name's characters (a `/`, a
+/// `:`, an `@`, a blank, a dot) protects as a clean key does, in a pair and
+/// in an inline map, under a neutral name.
+#[test]
+fn a_rough_key_protects_as_a_clean_key() {
+    for name in [
+        "aws/secret_key",
+        "db:password",
+        "smtp@pass",
+        "db password",
+        "db.password",
+    ] {
+        assert_eq!(class_of(name), Class::Secret, "{name}");
+        for shape in [
+            format!("{name}=Hunt3r2024;port=5432"),
+            format!("{{ {name} = Hunt3r2024, port = 5432 }}"),
+        ] {
+            for outer in ["SOME_SETTING", "API_URL"] {
+                let found = kept(".env", &format!("{outer}='{shape}'\n"));
+                assert!(found.contains("Hunt3r2024"), "{outer}={shape}: {found:?}");
+                let piece = value_pieces(&shape)
+                    .into_iter()
+                    .find(|piece| piece.text == "Hunt3r2024")
+                    .unwrap();
+                assert_eq!(piece.key.as_deref(), Some(name), "{shape}");
             }
         }
     }

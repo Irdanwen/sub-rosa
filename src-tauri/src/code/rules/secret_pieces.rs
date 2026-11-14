@@ -97,6 +97,10 @@ pub(crate) struct Piece {
     pub(crate) owner: Option<String>,
     /// Read inside a PEM private key.
     pub(crate) pem: bool,
+    /// Its owner is no name's characters (`aws/secret_key`, `db:password`):
+    /// judged under the stricter of the outer name's class and the owner's
+    /// words', never less than a clean key (D15-6).
+    pub(crate) rough: bool,
 }
 
 /// Where the cut is: how deep, in which inner field, inside a PEM.
@@ -105,6 +109,7 @@ struct Ctx {
     depth: usize,
     owner: Option<String>,
     pem: bool,
+    rough: bool,
 }
 
 impl Ctx {
@@ -120,6 +125,16 @@ impl Ctx {
             depth: self.depth + 1,
             owner: Some(key.to_string()),
             pem: false,
+            rough: false,
+        }
+    }
+
+    /// An inner field of a pair or a map, its key kept whatever its
+    /// characters: a key that is no name is `rough` (D15-6).
+    fn entry(&self, key: &str) -> Ctx {
+        Ctx {
+            rough: !key_name(key),
+            ..self.field(key)
         }
     }
 }
@@ -141,6 +156,7 @@ fn push(out: &mut Vec<Piece>, kind: PieceKind, text: &str, key: Option<&str>, ct
             key: key.map(str::to_string),
             owner: ctx.owner.clone(),
             pem: ctx.pem,
+            rough: ctx.rough,
         });
     }
 }
@@ -190,58 +206,59 @@ fn cut_value(value: &str, ctx: &Ctx, whole: PieceKind, key: Option<&str>, out: &
         cut_address(value, ctx, out);
         return;
     }
-    // An inline map (`{ password = "x", user = "y" }`, HCL or TOML): its
-    // inner text cut on `,`, `;` and line breaks, each `k=v` an entry.
-    if let Some(inner) = value
-        .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-    {
-        for pair in inner.split([',', ';', '\n']) {
-            if let Some((name, field)) = pair.split_once('=') {
-                let name = unquoted(name.trim());
-                // What stands before `=` is a key only when it is a name: a
-                // JSON object read as a map gives a text, whose words are
-                // no inner key's class (D15-2). Its entry is then the
-                // value's own, judged under the outer name.
-                let (inner, key) = if map_key(name) {
-                    (ctx.field(name), Some(name))
-                } else {
-                    (ctx.deeper(), None)
-                };
+    // A JSON object or array inside a value (D14-1): field by field. Its
+    // `"key": "value"` pairs are also read flat, every duplicate kept, past
+    // the bound too; and when it does not parse (truncated, a trailing
+    // comma, escaped twice, deeper than the parser goes), the flat scan
+    // as well: it fails closed (D15-1). A JSON that parses is not read as
+    // a map or as pairs too: its `=` sit inside its strings, and the text
+    // before one is no key (D15-2).
+    let json = json_like(value)
+        .then(|| {
+            (value.ends_with('}') || value.ends_with(']'))
+                .then(|| serde_json::from_str::<serde_json::Value>(value).ok())
+                .flatten()
+        })
+        .flatten();
+    if json.is_none() {
+        // An inline map (`{ password = "x", user = "y" }`, HCL or TOML): its
+        // inner text cut on `,`, `;` and line breaks, each `k=v` an entry.
+        if let Some(inner) = value
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+        {
+            for pair in inner.split([',', ';', '\n']) {
+                if let Some((name, field)) = pair.split_once('=') {
+                    let name = unquoted(name.trim());
+                    cut_value(
+                        unquoted(field.trim()),
+                        &ctx.entry(name),
+                        PieceKind::MapEntry,
+                        Some(name),
+                        out,
+                    );
+                }
+            }
+        } else if let Some(pairs) = pairs(value) {
+            // `k=v` pairs joined by `;` or `&`, one alone included (a
+            // connection string): each key a piece, each value an inner
+            // field's, its key kept whatever its characters (D15-6). Not
+            // inside a map, which the map's reading cuts already: one
+            // reading a level keeps the nesting linear.
+            for (name, field) in pairs {
+                push(out, PieceKind::PairKey, name, None, ctx);
                 cut_value(
-                    unquoted(field.trim()),
-                    &inner,
-                    PieceKind::MapEntry,
-                    key,
+                    field,
+                    &ctx.entry(name),
+                    PieceKind::PairValue,
+                    Some(name),
                     out,
                 );
             }
         }
     }
-    // `k=v` pairs joined by `;` or `&`, one alone included (a connection
-    // string): each key a piece, each value an inner field's.
-    if let Some(pairs) = pairs(value) {
-        for (name, field) in pairs {
-            push(out, PieceKind::PairKey, name, None, ctx);
-            cut_value(
-                field,
-                &ctx.field(name),
-                PieceKind::PairValue,
-                Some(name),
-                out,
-            );
-        }
-    }
-    // A JSON object or array inside a value (D14-1): field by field. Its
-    // `"key": "value"` pairs are also read flat, every duplicate kept, past
-    // the bound too; and when it does not parse (truncated, a trailing
-    // comma, escaped twice, deeper than the parser goes), the flat scan
-    // as well: it fails closed (D15-1).
     if json_like(value) {
-        let parsed = (value.ends_with('}') || value.ends_with(']'))
-            .then(|| serde_json::from_str::<serde_json::Value>(value).ok())
-            .flatten();
-        match parsed {
+        match json {
             Some(json) => cut_json(&json, ctx, out),
             None => flat_tokens(value, ctx, out),
         }
@@ -339,9 +356,9 @@ fn string_content(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-/// An inline map's key: a name's characters, spaces included (`Data
-/// Source`).
-fn map_key(name: &str) -> bool {
+/// A key of a name's characters, spaces included (`Data Source`); any
+/// other key is `rough` (D15-6).
+pub(crate) fn key_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
