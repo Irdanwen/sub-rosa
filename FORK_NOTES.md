@@ -5123,7 +5123,7 @@ le cache local, 1248). Taille du bundle mesurée avant et après dans
 | `src/components/agent/AgentToolRow.tsx` | Une ligne lisible en événements de code (lecture, recherche, modification, commande) montre ses faits sur la ligne et son corps à l'ouverture ; glyphe pris du genre d'appel | Réappliquer |
 | `package.json`, `pnpm-lock.yaml` | `@xterm/xterm`, `@playwright/test`, script `test:e2e` | Réappliquer |
 | `biome.json` | `e2e/**` inclus | Réappliquer |
-| `.gitignore` | `e2e/.results/`, `playwright-report/` | Réappliquer |
+| `.gitignore` | `.playwright-results/`, `playwright-report/` | Réappliquer |
 | `src/test/agent-workspace.test.tsx` | « keeps saying a background task is running » cherche la commande dans l'avis du composer : la ligne d'outil la nomme aussi | Réappliquer |
 
 **C2.2, la revue par hunk.** Au-dessus de `code_review` (ADR-0090), sans
@@ -5153,3 +5153,23 @@ les coutures du chat (`src/lib/code/chat-seams.ts`, remises par
 | `src/components/agent/CodeReviewPanel.tsx` | Un fichier texte se relit par hunk (`FileHunks`), barre « Masquer les changements de forme » et touches, « Demander une correction », pastille « Forme seule » | Réappliquer |
 | `src-tauri/src/code_review/{mod,review,timeline_review,timeline_tests}.rs` | `code_review_hunk`, `is_text` et `changed_now` visibles du module, `set_base_entry` sorti de `keep`, tests sur un vrai magasin | Réappliquer |
 | `src-tauri/src/lib.rs` | `code_review::code_review_hunk` dans la liste desktop | Réappliquer |
+
+**C2.3, le rail et le retour.** Rien de neuf côté Rust : le rail lit
+`code_timeline_list` et revient par `code_timeline_restore` (ADR-0124).
+`src/lib/code/timeline.ts` replie les étapes : les étapes vides de suite (les
+étapes partielles, bruit connu de la timeline, avec `repeats`) font une ligne
+« N appels n'ont rien changé de visible » ; une étape est **annulée** quand
+elle n'est pas sur la chaîne qui mène à la dernière étape (après un retour à
+`m`, le dossier est celui d'après `m`), elle reste repliée et barrée, et la
+rétablir est un retour à la dernière étape de sa série. Le retour de la
+**conversation** passe par le `/undo` du runtime (`rewindConversation`, à côté
+de « Branch here » et « Edit ») : on garde l'échange de l'appel de l'étape
+(`src/lib/code/conversation-rewind.ts`), le premier message retiré revient dans
+le composer. `src/components/code/timeline/StepRail.tsx`, ouvert par le bouton
+« Étapes » du Code mode (`CodeModeControls`), dans un `Dialog`.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/lib/hermes-turn-rewrite-actions.ts` | `rewindConversation` (le `/undo` en place, le message retiré remis au composer) | Réappliquer |
+| `src/components/agent/CodeModeControls.tsx` | Bouton « Étapes » et le rail dans un `Dialog` | Réappliquer |
+| `playwright.config.ts`, `.gitignore` | Sorties de Playwright dans `.playwright-results/`, hors de `e2e/` que Biome lit | Réappliquer |

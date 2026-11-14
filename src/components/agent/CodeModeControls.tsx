@@ -1,6 +1,7 @@
 import "../../styles/code-review.css";
 import { IconCode } from "central-icons/IconCode";
 import { IconFiles } from "central-icons/IconFiles";
+import { IconHistory } from "central-icons/IconHistory";
 import { useEffect, useState } from "react";
 import {
   codeModeStartFailure,
@@ -13,6 +14,8 @@ import { setActiveCodeFolder } from "../../lib/code/tool-rows";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { RunGuards } from "../code/RunGuards";
+import { StepRail } from "../code/timeline/StepRail";
+import { Dialog } from "../ui/Dialog";
 import { CodeReviewPanel } from "./CodeReviewPanel";
 
 /**
@@ -34,6 +37,7 @@ export function CodeModeControls({
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
   // A review of another folder (the chat's folder changed since) restarts.
   const on = status.active && status.folder === workingDir;
   // Chosen for the new chat but refused when its first message started it.
@@ -83,7 +87,31 @@ export function CodeModeControls({
           {t("Review changes")}
         </button>
       ) : null}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("Each step of the run, and a way back to any of them")}
+          onClick={() => setStepsOpen(true)}
+        >
+          <IconHistory size={13} aria-hidden />
+          {t("Steps")}
+        </button>
+      ) : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
+      {stepsOpen ? (
+        <Dialog
+          open
+          onClose={() => setStepsOpen(false)}
+          width="min(760px, calc(100vw - 48px))"
+          title={t("Steps of this run")}
+          description={t(
+            "Go back to a step for the code, the conversation or both. A step you undo stays here and can be restored.",
+          )}
+        >
+          <StepRail sessionId={sessionId} />
+        </Dialog>
+      ) : null}
       {reviewOpen ? (
         <CodeReviewPanel
           sessionId={sessionId}

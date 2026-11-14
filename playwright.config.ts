@@ -7,7 +7,8 @@ const PORT = 1499;
 
 export default defineConfig({
   testDir: "e2e",
-  outputDir: "e2e/.results",
+  // Outside e2e/, which Biome checks: a run's records are not source.
+  outputDir: ".playwright-results",
   fullyParallel: false,
   workers: 1,
   retries: 0,

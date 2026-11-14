@@ -67,5 +67,5 @@ __pycache__/
 connector-clients.conf.json
 
 # Playwright journeys of the Code mode surfaces (e2e/)
-e2e/.results/
+.playwright-results/
 playwright-report/

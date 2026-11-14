@@ -272,6 +272,22 @@ export async function editSentMessage(
   return branchId;
 }
 
+/** (fork) Rewinds the conversation by `turns` user turns in place (lot
+ * C2.3, the timeline rail's "conversation" return): the runtime's `/undo`,
+ * mirrored locally, and the earliest message it removed put back in the
+ * composer, so going back loses no question. */
+export async function rewindConversation(
+  deps: TurnRewriteDeps,
+  sessionId: string,
+  turns: number,
+): Promise<string | undefined> {
+  ensureIdle(deps, sessionId);
+  if (turns <= 0) return undefined;
+  const text = await undoTurns(deps, sessionId, turns);
+  if (text) deps.restoreDraft(sessionId, text);
+  return text;
+}
+
 /** Branch from a message: a fork that ends with that message's exchange. */
 export async function branchFromMessage(
   deps: TurnRewriteDeps,

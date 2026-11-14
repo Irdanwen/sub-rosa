@@ -7,12 +7,14 @@
 import { createRoot } from "react-dom/client";
 import { AgentToolPartRow } from "../components/agent/AgentToolRow";
 import { CodeReviewPanel } from "../components/agent/CodeReviewPanel";
+import { StepRail } from "../components/code/timeline/StepRail";
+import { Dialog } from "../components/ui/Dialog";
 import { rememberChatSeams } from "../lib/code/chat-seams";
 import { setActiveCodeFolder } from "../lib/code/tool-rows";
-import type { TurnRewriteDeps } from "../lib/hermes-turn-rewrite-actions";
 import "../styles/app.css";
 import "../styles/code-review.css";
 import { installLabBridge } from "./code-lab-bridge";
+import { createLabRail, railHandlers, railSeams } from "./code-lab-rail";
 import { createLabReview, reviewHandlers } from "./code-lab-review";
 import { LAB_FILES, LAB_FOLDER, LAB_TOOL_PARTS } from "./code-lab-tools";
 
@@ -21,21 +23,17 @@ const surface = params.get("surface") ?? "tools";
 document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
 
 const review = createLabReview();
+const rail = createLabRail();
 const sent: { sessionId: string; text: string }[] = [];
 const lab = installLabBridge({
   hermes_bridge_file_text: ({ request }) => LAB_FILES[(request as { path: string }).path] ?? null,
   ...reviewHandlers(review, LAB_FOLDER),
+  ...railHandlers(rail),
 });
-Object.assign(lab, { review, sent });
+Object.assign(lab, { review, rail, sent });
 setActiveCodeFolder(LAB_FOLDER);
 // The chat's seams, as the workspace hands them over: a send is recorded.
-rememberChatSeams({
-  isBusy: () => false,
-  send: async (sessionId: string, text: string) => {
-    sent.push({ sessionId, text });
-  },
-  restoreDraft: () => undefined,
-} as unknown as TurnRewriteDeps);
+rememberChatSeams(railSeams(rail, sent));
 
 function ToolsSurface() {
   return (
@@ -55,9 +53,25 @@ function ReviewSurface() {
   );
 }
 
+function RailSurface() {
+  return (
+    <main className="code-lab" data-surface="rail">
+      <Dialog
+        open
+        onClose={() => undefined}
+        width="min(760px, calc(100vw - 48px))"
+        title="Steps of this run"
+      >
+        <StepRail sessionId="lab-session" />
+      </Dialog>
+    </main>
+  );
+}
+
 const SURFACES: Record<string, () => JSX.Element> = {
   tools: ToolsSurface,
   review: ReviewSurface,
+  rail: RailSurface,
 };
 const Surface = SURFACES[surface] ?? ToolsSurface;
 const root = document.getElementById("root");

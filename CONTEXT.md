@@ -1739,6 +1739,22 @@ removes a **foreign `.git`**.
 _Avoid:_ "restore" in copy for the whole folder (the review's "revert" is one
 file).
 
+**Rail** (of a run) — the run's steps in order in the app, each with its
+files and its cost, and a way back to any of them for the code, the
+conversation or both (lot C2.3). Steps in a row that show no file (the
+timeline's partial steps) are one line, "N calls changed nothing visible".
+_Avoid:_ "history", "checkpoints" in copy.
+
+**Undone step** — a step a rewind took away: the folder after a rewind to
+`m` is the folder after `m`, so every step off the chain that leads to the
+last step is undone. The rail keeps it, folded and struck, and restoring it
+is a rewind to the last step of its run.
+
+**Going back in the conversation** — the runtime's `/undo` by whole
+exchanges: returning to a step keeps the exchange its call belongs to and
+removes every later one, the earliest removed message put back in the
+composer. It cannot be restored; the code can.
+
 **Foreign `.git`** — a `.git` that is no repository of the person's: not
 the folder's own, nor a nested one known when the run started, nor one they
 confirmed. Named, the step uncertain; a rewind never removes it, the person
