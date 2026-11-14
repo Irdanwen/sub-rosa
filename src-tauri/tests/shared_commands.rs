@@ -64,6 +64,8 @@ fn platform_specific(name: &str) -> bool {
         // What a working folder brings and the person's trust in it (C3.2):
         // Code mode and its runtime are the desktop's.
         "code::trust::",
+        // A trusted folder's commands and references (C3.3): Code mode's.
+        "code::ext::",
         // A browser extension reaches the desktop app through native
         // messaging; no phone browser loads one that way (ADR-0100).
         "browser_extension::",

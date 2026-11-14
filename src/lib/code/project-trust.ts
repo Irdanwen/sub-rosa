@@ -209,11 +209,11 @@ export function itemEffect(kind: ProjectTrustKind): string {
       );
     case "command":
       return t(
-        "A command you can call from the chat. The commands it runs are run only in a trusted folder, once Sub Rosa supports commands.",
+        "A command you can call from the chat's slash menu, only in a trusted folder. The commands it names run in the sandbox when the turn starts.",
       );
     case "agent":
       return t(
-        "An agent the assistant can hand work to, once Sub Rosa supports them, only in a trusted folder.",
+        "A profile the assistant can hand work to, with its own instructions and tools, only in a trusted folder.",
       );
     case "skill":
       return t(

@@ -16,12 +16,14 @@ import { CategoryIcon } from "./CategoryIcon";
 import type { ReportCategoryDef } from "./reportCategory";
 import type { HermesSkillInfo } from "../../../lib/tauri";
 import type { BuiltinComposerSlashCommandDef } from "../../../lib/agent-composer-slash-commands";
+import type { ProjectCommand } from "../../../lib/code/project-commands";
 
 const SKILL_DETAIL_HOVER_INTENT_MS = 150;
 
 export type ComposerSlashCommandItem =
   | { kind: "category"; category: ReportCategoryDef }
   | { kind: "builtin"; command: BuiltinComposerSlashCommandDef }
+  | { kind: "project"; command: ProjectCommand }
   | { kind: "skill"; skill: HermesSkillInfo };
 
 export type CategorySuggestionListProps = {
@@ -198,6 +200,9 @@ export const CategorySuggestionList = forwardRef<
   const skills = items
     .map((item, index) => ({ item, index }))
     .filter(({ item }) => item.kind === "skill");
+  const project = items
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => item.kind === "project");
 
   return (
     <div
@@ -227,6 +232,12 @@ export const CategorySuggestionList = forwardRef<
             <div className="agent-category-menu-section" role="presentation">
               <div className="agent-category-menu-section-label">{t("Commands")}</div>
               {builtins.map(({ item, index }) => renderCommandRow(item, index))}
+            </div>
+          ) : null}
+          {project.length ? (
+            <div className="agent-category-menu-section" role="presentation">
+              <div className="agent-category-menu-section-label">{t("This folder")}</div>
+              {project.map(({ item, index }) => renderCommandRow(item, index))}
             </div>
           ) : null}
           {categories.map(({ item, index }) => renderCommandRow(item, index))}
@@ -298,6 +309,8 @@ export const CategorySuggestionList = forwardRef<
             <CategoryIcon category={item.category.key} size={16} />
           ) : item.kind === "builtin" ? (
             commandItemIcon(item)
+          ) : item.kind === "project" ? (
+            <IconConsoleSimple size={16} aria-hidden />
           ) : (
             <IconBuildingBlocks size={16} aria-hidden />
           )}
@@ -314,17 +327,20 @@ CategorySuggestionList.displayName = "CategorySuggestionList";
 function commandItemKey(item: ComposerSlashCommandItem) {
   if (item.kind === "category") return `category:${item.category.key}`;
   if (item.kind === "builtin") return `builtin:${item.command.name}`;
+  if (item.kind === "project") return `project:${item.command.name}`;
   return `skill:${item.skill.name}`;
 }
 
 function commandItemLabel(item: ComposerSlashCommandItem) {
   if (item.kind === "category") return item.category.label;
   if (item.kind === "builtin") return item.command.label;
+  if (item.kind === "project") return `/${item.command.name}`;
   return item.skill.name;
 }
 
 function commandHasDetail(item: ComposerSlashCommandItem) {
   if (item.kind === "builtin") return Boolean(item.command.description.trim());
+  if (item.kind === "project") return true;
   if (item.kind === "skill") {
     return Boolean(item.skill.description?.trim() || item.skill.category?.trim());
   }
@@ -332,18 +348,30 @@ function commandHasDetail(item: ComposerSlashCommandItem) {
 }
 
 function commandItemDetailTitle(item: ComposerSlashCommandItem) {
-  if (item.kind === "builtin") return `/${item.command.name}`;
+  if (item.kind === "builtin" || item.kind === "project") return `/${item.command.name}`;
   if (item.kind === "skill") return item.skill.name;
   return item.category.label;
 }
 
 function commandItemDetailMeta(item: ComposerSlashCommandItem) {
   if (item.kind === "skill") return item.skill.category?.trim() ?? "";
+  if (item.kind === "project") {
+    const hint = item.command.argumentHint?.trim();
+    return hint ? `${item.command.source} · ${hint}` : item.command.source;
+  }
   return "";
 }
 
 function commandItemDetailDescription(item: ComposerSlashCommandItem) {
   if (item.kind === "builtin") return item.command.description.trim();
+  if (item.kind === "project") {
+    const runs = item.command.runs.length
+      ? t("Runs in the sandbox when the turn starts: {commands}", {
+          commands: item.command.runs.join(", "),
+        })
+      : "";
+    return [item.command.description.trim(), runs].filter(Boolean).join(" ");
+  }
   if (item.kind === "skill") return item.skill.description?.trim() ?? "";
   return "";
 }

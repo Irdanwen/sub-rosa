@@ -1204,6 +1204,96 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Err(_) => (500, json!({"error": "the hooks were not read"})),
             }
         }
+        ("POST", "/commands/take") => {
+            let Ok(ask) =
+                serde_json::from_slice::<crate::code::ext::commands::TakeAsk>(&request.body)
+            else {
+                return (400, json!({"error": "a turn's commands name its session"}));
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let Some(run) = lookup(&lineage) else {
+                return (200, json!({"commands": []}));
+            };
+            if !may_act(request, own_token, &run, true).await {
+                return (200, json!({"commands": []}));
+            }
+            let (jailed, _) = spawn_facts(request, own_token);
+            let root = run.folder().to_path_buf();
+            let session = ask.session_id.clone();
+            match tokio::task::spawn_blocking(move || {
+                let canonical = root.canonicalize().ok();
+                let granted = canonical.as_deref().and_then(crate::code::trust::granted);
+                let rules = |line: &str| {
+                    let question = crate::code::rules::Ask {
+                        session_id: session.clone(),
+                        lineage: Vec::new(),
+                        tool_name: "terminal".to_string(),
+                        command: Some(line.to_string()),
+                        workdir: None,
+                        cwd: canonical
+                            .as_ref()
+                            .map(|root| root.to_string_lossy().into_owned()),
+                        paths: Vec::new(),
+                        paths_unread: false,
+                        text: None,
+                        path: None,
+                        env_changed: Vec::new(),
+                        env_unknown: false,
+                    };
+                    crate::code::rules::answer(&question, canonical.as_deref(), jailed)
+                        .get("action")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(crate::code::rules::Action::parse)
+                        .unwrap_or(crate::code::rules::Action::Ask)
+                };
+                crate::code::ext::commands::take(
+                    &root,
+                    &ask.user_message,
+                    jailed,
+                    granted.as_ref(),
+                    &rules,
+                )
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the commands were not read"})),
+            }
+        }
+        ("POST", "/agents/profile") => {
+            #[derive(Deserialize)]
+            struct ProfileAsk {
+                session_id: String,
+                #[serde(default)]
+                lineage: Vec<String>,
+                name: String,
+            }
+            let Ok(ask) = serde_json::from_slice::<ProfileAsk>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "a profile's question names its session"}),
+                );
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let folder = match lookup(&lineage) {
+                Some(run) if may_act(request, own_token, &run, true).await => {
+                    Some(run.folder().to_path_buf())
+                }
+                // No run, or another runtime's: the shipped profiles only.
+                _ => None,
+            };
+            match tokio::task::spawn_blocking(move || {
+                let granted = folder
+                    .and_then(|folder| folder.canonicalize().ok())
+                    .and_then(|root| crate::code::trust::granted(&root));
+                crate::code::ext::agents::profile_answer(granted.as_ref(), &ask.name)
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the profile was not read"})),
+            }
+        }
         ("POST", "/hooks/judge") => {
             let Ok(ask) =
                 serde_json::from_slice::<crate::code::ext::hooks::JudgeAsk>(&request.body)

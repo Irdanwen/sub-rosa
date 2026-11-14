@@ -2548,6 +2548,77 @@ calls run `PreToolUse` like any.
 
 **Not done.** The other events of the format (`Notification`,
 `SubagentStop`, `PreCompact`...), its `prompt` hooks, and applying
-`updatedInput` (refused). When the service does not answer the plan, a
+`updatedInput` (refused). `PostToolUse` runs inside the step frame, so
+not for the tools that frame none (`read_file`, `search_files`,
+`delegate_task` and the other readers of `UNFRAMED_TOOLS`): it could only
+add context there, never undo a call. When the service does not answer the plan, a
 call that runs something is asked about, as the rules already do; other
 calls go on (the jail and the veto remain).
+
+## Addendum 2026-11-14: the project's commands, agents and references (lot C3.3)
+
+The second consumer of a trusted folder (`src-tauri/src/code/ext/`:
+`commands.rs`, `agents.rs`, `references.rs`, `tauri_commands.rs`). All
+three read the folder through `granted`, from the bytes the fingerprint
+hashed, and offer nothing from a folder not trusted as it is now.
+
+**Commands.** `commands/*.md` (and `command/`) of `.claude/`, `.agents/`
+and `.opencode/`, looked up by `Item::known_path`; a subfolder makes a
+`:` in the name; two files of one name are listed and refused. The
+composer's slash menu shows them (`src/lib/code/project-commands.ts`,
+`categoryChip.ts`), never in place of a command the composer handles
+itself. The app expands one (`code_project_command_expand`):
+
+- The template is **cut first** into text, `@file` and `` !`cmd` ``, then
+  `$ARGUMENTS`, `$1`..`$9` and the typed parameters (`{{ key }}`,
+  `parameters:` as goose's recipes declare them: `string`, `number`,
+  `select`, `file`, a form in the composer for what is missing) fill
+  the text only. Invariant, tested over hostile arguments and parameters:
+  the commands set aside are exactly the ones the trusted file writes
+  (`no_argument_or_parameter_becomes_a_command`). A type, a requirement
+  or a key Sub Rosa does not know makes the command unusable.
+- `@file` in the folder is included; out of it (after `~`, `..` and
+  links), the code rules decide as for `read_file`: `deny` refuses, `ask`
+  returns the paths to the person, who answers on a card, and only the
+  exact paths answered are included.
+- `` !`cmd` `` **never runs in the app.** It is set aside with the folder,
+  its fingerprint and the expanded prompt; when a turn begins whose message
+  carries that prompt, the plugin asks for it (`POST /commands/take`,
+  behind `may_act`, taken once) and runs what the app says may run, in the
+  jail, under the run's mark, 30 s at most, its output in the turn's
+  context. May run: the folder still trusted with the same fingerprint, a
+  jailed runtime, and the code rules allowing the line without asking;
+  anything else is said as not run. A folder not trusted cannot expand a
+  command at all.
+- `agent` and `subtask` write a delegation into the prompt; `model` is
+  shown, not applied.
+
+**Delegation profiles.** `explore` is shipped: a closed list of tools
+that read the folder and change nothing (`read_file`, `search_files` and
+the structural reading tools), and a brief that asks for speed and a
+summary. A trusted folder's `agents/*.md` add profiles: their body is the
+brief, their `tools` (the format's names, mapped by the hooks' closed
+table, or the runtime's) the only tools; a name Sub Rosa does not know is
+dropped, never widened; one cannot take `explore`'s name. The model asks
+for one by starting a goal with `[profile: NAME]` (the Code mode block
+lists them, `code-prompt-v10`); the plugin's `tool_request` writes the
+brief into the goal, `subagent_start` records the child's tools, and a
+gate of the one `pre_tool_call` refuses every other tool in that child's
+session. A profile the app does not answer for, or does not know, is read
+only. *Limit:* Hermes 0.19 sets one model for every child
+(`delegation.model`), so `explore`'s fast model is declared, not applied
+per child. The activity drawer shows each child's profile and what it
+spent (tokens, and a cost when the price table knows its model).
+
+**References.** `references: { alias: {path} | {repository, branch} }` in
+a trusted folder's `opencode.json(c)`. A `path` is a folder on the disk.
+A `repository` is copied only from an `https` address with no
+credentials (a closed check), by a shallow `git clone` with no system or
+global configuration, hooks to `/dev/null`, no prompt and only that
+protocol, into `code-references/` of the app's data folder, then made
+read-only. Measured under the CLI's jail: the copy reads, and a write to
+it or a file added to it is refused even when its modes are put back.
+`@alias/file` (a mention, or a command's include) is a path out of the
+project: it passes `external_directory` like any other.
+
+**Mutations of both lots.** See the lot's report (`_pilot/p3-ext/`).

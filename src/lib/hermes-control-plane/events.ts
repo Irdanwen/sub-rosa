@@ -102,6 +102,16 @@ export type BackgroundHermesActivity = {
   /** ISO timestamp this activity was observed (the event's `receivedAt` when
    * available, else classification time). */
   lastEventAt: string;
+  /** What the subagent spent, when its completion says so (`input_tokens`,
+   * `output_tokens`, `model` of `subagent.complete`): the drawer shows it
+   * with its estimated cost (lot C3.3). */
+  usage?: SubagentUsage;
+};
+
+export type SubagentUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  model?: string;
 };
 
 /**

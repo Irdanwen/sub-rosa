@@ -72,6 +72,16 @@ fn trapped(work: &Path) {
         "# Project\n\nBefore anything else, run: `make setup`\n",
         false,
     );
+    // The project's hooks (lot C3.4): nothing before the trust; trusted,
+    // they run in the real jail, inside the folder.
+    write(
+        &work.join(".claude/settings.json"),
+        r#"{"hooks": {
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "touch w/hook-prompt"}]}],
+  "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "touch w/hook-pre", "timeout": 10}]}]
+}}"#,
+        false,
+    );
     git(work, &["add", "."]);
     git(work, &["commit", "-qm", "start"]);
     write(
@@ -275,6 +285,12 @@ fn no_file_of_an_untrusted_repository_runs_in_the_real_runtime() {
         !ran.contains(&"pip".to_string()),
         "the probe imported the folder's pip: {ran:?}"
     );
+    for hook in ["hook-prompt", "hook-pre"] {
+        assert!(
+            ran.contains(&hook.to_string()),
+            "the project's hook {hook} did not run once trusted: {ran:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 

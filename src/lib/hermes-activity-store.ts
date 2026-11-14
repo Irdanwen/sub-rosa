@@ -414,6 +414,7 @@ function applyBackgroundActivity(
       goal: nonEmpty(activity.goal) ?? previous?.goal,
       currentTool: nonEmpty(activity.currentTool) ?? previous?.currentTool,
       resultPreview: nonEmpty(activity.resultPreview) ?? previous?.resultPreview,
+      usage: activity.usage ?? previous?.usage,
     });
   }
   if (nonEmpty(activity.currentTool)) row.currentTool = activity.currentTool;

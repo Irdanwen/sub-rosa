@@ -5032,3 +5032,34 @@ refus F2 par nom) n'existe plus.
   long (`subrosa-scratch.noindex`) dépasse la limite des chemins de socket
   (104 octets) : `the_jail_reaches_no_agent_or_engine_socket` et la sonde
   `multiprocessing` de `runtime_lives.py` passent avec le `TMPDIR` du système.
+
+## Hooks, commandes, agents et références du projet (lots C3.4 et C3.3, addenda d'ADR-0126)
+
+- **Module** : `src-tauri/src/code/ext/` (nouveau, desktop) : `hooks.rs`
+  (cinq événements de `.claude/settings.json`, plan et jugement, échec
+  fermé), `commands.rs` (commandes du projet, `!cmd` mis de côté),
+  `agents.rs` (profil `explore` livré, agents du dossier), `references.rs`
+  (copie `https` en lecture seule), `tauri_commands.rs`. Tout passe par
+  `code::trust::granted`. L'inventaire de confiance gagne `known_path`.
+- **Plugin** `src-tauri/src/hermes/subrosa_code.py` (fork) : `run_hook` (prison,
+  groupe à soi, délai), gates du `_pre_tool_call` unique (profil, tour refusé,
+  hooks `PreToolUse` après les règles), `pre_llm_call`, `pre_verify`,
+  `subagent_start`, `tool_request` pour `delegate_task`.
+- **Service** : routes `/hooks/plan`, `/hooks/judge`, `/commands/take`,
+  `/agents/profile` derrière `may_act` (`code/service/mod.rs`).
+- **Fichiers amont touchés** (à re-fusionner) :
+  - `src-tauri/src/lib.rs` : quatre commandes desktop
+    `code::ext::tauri_commands::*` dans la liste desktop seulement
+    (`tests/shared_commands.rs` les déclare desktop).
+  - `src/components/agent/AgentWorkspace.tsx` : appel de
+    `projectCommandSubmission` en tête de `prepareComposerSubmission` ; le
+    type `PreparedComposerSubmission` déplacé dans
+    `src/lib/code/project-commands.ts` (taille inchangée, cliquet).
+  - `src/components/agent/composer/categoryChip.ts` et
+    `CategorySuggestionList.tsx` : section des commandes du dossier.
+  - `src/lib/agent-mentions.ts` : mentions `@alias/`.
+  - `src/components/agent/AgentActivityDrawer.tsx`,
+    `src/lib/hermes-activity-store.ts`,
+    `src/lib/hermes-control-plane/event-classifier.ts` et `events.ts` :
+    profil et dépense des sous-agents (`usage` de `subagent.complete`).
+  - `src/styles/app.css` : styles du menu et de la dépense.

@@ -2421,6 +2421,11 @@ def _turn_began(session_id: str = "", user_message: Any = "", platform: Any = ""
         _started.add(session)
     if carried:
         parts.append(carried)
+    try:
+        parts.extend(_command_outputs(session, str(user_message or "")))
+    except Exception as error:  # noqa: BLE001 - said to the model
+        _warn("the command's programs failed (%s)", error)
+        parts.append("The programs of the command you were given could not run.")
     events = []
     if first:
         events.append(("SessionStart", {"source": "startup"}))
@@ -2478,6 +2483,174 @@ def _stop_at_end(session: str) -> None:
             _carried[session] = HOOK_PREFIX + "at the end of the last turn, " + _hook_reason(judged)
 
 
+
+# The project's commands (lot C3.3): the `!`cmd`` of a command the person
+# used are set aside by the app with the prompt it expanded, and run here,
+# in the jail, when that prompt's turn begins, within their deadline. The
+# app says which may run (a folder still trusted as it was, the jail, the
+# code rules allowing the command without asking).
+MAX_COMMAND_OUTPUT = 16 * 1024
+
+
+def _command_outputs(session: str, message: str) -> list:
+    """The outputs of the commands set aside for `message`, as context."""
+    if not message:
+        return []
+    taken = _ask(
+        "/commands/take",
+        {"session_id": session, "lineage": lineage(session), "user_message": message},
+        HOOKS_TIMEOUT_S,
+        "the command's programs were not looked up (%s)",
+    )
+    if not isinstance(taken, dict):
+        return []
+    commands = taken.get("commands")
+    cwd = taken.get("cwd")
+    if not isinstance(commands, list) or not commands:
+        return []
+    parts = []
+    for entry in commands:
+        entry = entry if isinstance(entry, dict) else {}
+        command = entry.get("command")
+        if not isinstance(command, str):
+            continue
+        if entry.get("runnable") is not True or not isinstance(cwd, str) or not cwd:
+            reason = entry.get("reason") if isinstance(entry.get("reason"), str) else "not allowed"
+            parts.append(f"The output of `{command}`: not run ({reason}).")
+            continue
+        outcome = run_hook(command, cwd, taken.get("timeout_ms", 30000), {}, "command")
+        if outcome.get("timed_out"):
+            parts.append(f"The output of `{command}`: stopped at its deadline.")
+            continue
+        if not outcome.get("ran"):
+            parts.append(f"The output of `{command}`: it could not run.")
+            continue
+        text = (outcome.get("stdout") or "")[:MAX_COMMAND_OUTPUT]
+        code = outcome.get("exit")
+        parts.append(f"The output of `{command}` (exit code {code}):\n```\n{text.rstrip()}\n```")
+    return parts
+
+
+# Delegation profiles (lot C3.3): a goal that starts with `[profile: NAME]`
+# gets the profile's brief, and the child it starts may call only the
+# profile's tools. The app answers what a profile is (`/agents/profile`):
+# `explore`, shipped, read only; a trusted folder's agents. A profile not
+# found, or an app that does not answer, is read only.
+PROFILE_MARK = re.compile(r"^\s*\[profile:\s*([A-Za-z0-9_.-]{1,80})\s*\]")
+EXPLORE_TOOLS = frozenset(
+    {
+        "read_file",
+        "search_files",
+        "mcp__subrosa_code__find_symbol",
+        "mcp__subrosa_code__symbols",
+        "mcp__subrosa_code__structural_search",
+        "mcp__subrosa_code__git_read",
+    }
+)
+# The tools each child session may call, by its stored session id; None:
+# every tool. Set when the child starts.
+_child_tools: dict = {}
+_child_names: dict = {}
+MAX_CHILDREN = 1024
+
+
+def _profile(session: str, name: str) -> dict:
+    answer = _ask(
+        "/agents/profile",
+        {"session_id": session, "lineage": lineage(session), "name": name},
+        HOOKS_TIMEOUT_S,
+        "the delegation profile was not read (%s)",
+    )
+    if not isinstance(answer, dict) or answer.get("name") != name:
+        return {"name": name, "prompt": "", "tools": sorted(EXPLORE_TOOLS)}
+    tools = answer.get("tools")
+    if tools is not None and not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
+        tools = sorted(EXPLORE_TOOLS)
+    prompt = answer.get("prompt") if isinstance(answer.get("prompt"), str) else ""
+    return {"name": name, "prompt": prompt, "tools": tools}
+
+
+def _with_profile(session: str, goal: Any) -> Any:
+    if not isinstance(goal, str):
+        return goal
+    match = PROFILE_MARK.match(goal)
+    if match is None:
+        return goal
+    name = match.group(1)
+    profile = _profile(session, name)
+    rest = goal[match.end():].strip()
+    brief = profile.get("prompt") or ""
+    return f"[profile: {name}]\n{brief}\n\nTask: {rest}" if brief else goal
+
+
+def _delegate_request(args: Any, session: str) -> Optional[dict]:
+    """`tool_request` of `delegate_task`: each goal that names a profile
+    gets its brief."""
+    if not isinstance(args, dict) or _coordinates() is None:
+        return None
+    new_args = dict(args)
+    new_args["goal"] = _with_profile(session, args.get("goal"))
+    tasks = args.get("tasks")
+    if isinstance(tasks, list):
+        new_args["tasks"] = [
+            dict(task, goal=_with_profile(session, task.get("goal"))) if isinstance(task, dict) else task
+            for task in tasks
+        ]
+    return {"args": new_args}
+
+
+def _tool_request(tool_name: str = "", args: Any = None, session_id: str = "", **kwargs: Any):
+    """The plugin's `tool_request` middleware: a delegation's profiles, a
+    check's resolution."""
+    if str(tool_name or "") == "delegate_task":
+        return _delegate_request(args, str(session_id or ""))
+    return _checks_request(tool_name=tool_name, args=args, session_id=session_id, **kwargs)
+
+
+def _child_began(parent_session_id: Any = None, child_session_id: Any = None, child_goal: Any = "", **_: Any) -> None:
+    """`subagent_start`: a child whose goal names a profile may call only
+    the profile's tools, for its whole life."""
+    child = str(child_session_id or "")
+    if not child or not isinstance(child_goal, str):
+        return
+    match = PROFILE_MARK.match(child_goal)
+    if match is None:
+        return
+    name = match.group(1)
+    tools = sorted(EXPLORE_TOOLS)
+    try:
+        tools = _profile(str(parent_session_id or child), name).get("tools")
+    except Exception as error:  # noqa: BLE001 - the strictest stays
+        _warn("the delegation profile failed (%s)", error)
+    with _hooks_lock:
+        _child_tools[child] = None if tools is None else frozenset(tools)
+        _child_names[child] = name
+        while len(_child_tools) > MAX_CHILDREN:
+            oldest = next(iter(_child_tools))
+            _child_tools.pop(oldest, None)
+            _child_names.pop(oldest, None)
+
+
+def _profile_refusal(tool_name: str, session: str) -> Optional[dict]:
+    """A call of a child whose profile does not list the tool: refused."""
+    with _hooks_lock:
+        if not _child_tools:
+            return None
+    for id_ in [session] + lineage(session):
+        with _hooks_lock:
+            if id_ not in _child_tools:
+                continue
+            tools = _child_tools[id_]
+            name = _child_names.get(id_, "")
+        if tools is None or str(tool_name or "") in tools:
+            return None
+        listed = ", ".join(sorted(tools)) or "no tool"
+        return {
+            "action": "block",
+            "message": f"This delegated agent (profile {name}) may call only: {listed}. Do it with those, or say what you could not do.",
+        }
+    return None
+
 # The run's guards (`guards.py`), once `register` loaded them.
 _guards = None
 
@@ -2500,8 +2673,9 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     3. the checks' gate (`run_checks`, and a `terminal` command that reruns
        a refused check), which never lets a run of a check through
        unresolved: a gate that raised blocks the call.
-    4. a turn a project's hook refused (`UserPromptSubmit`, lot C3.4):
-       every call of it is refused.
+    4. a delegated child whose profile does not list the tool (lot C3.3),
+       then a turn a project's hook refused (`UserPromptSubmit`, lot
+       C3.4): refused.
     5. the code rules (lot C3.1): last but one, because their `ask` would
        hide the refusals above (a check the person refused, rerun by hand,
        must stay refused rather than be offered again), and nothing above
@@ -2536,6 +2710,13 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
                 "message": "run_checks could not be verified; call it again.",
             }
         verdict = None
+    if verdict is not None:
+        return verdict
+    try:
+        verdict = _profile_refusal(tool_name, str(kwargs.get("session_id") or ""))
+    except Exception as error:  # noqa: BLE001 - said, and the call refused
+        _warn("the delegation profile could not be checked (%s)", error)
+        verdict = {"action": "block", "message": "Sub Rosa could not check this agent's profile."}
     if verdict is not None:
         return verdict
     try:
@@ -2590,13 +2771,15 @@ def register(ctx) -> None:
     register_middleware("tool_execution", _execution)
     # The checks (C1.5): resolved into the call's arguments before any
     # hook, then confirmed by the person through the runtime's approval.
-    register_middleware("tool_request", _checks_request)
+    register_middleware("tool_request", _tool_request)
     if register_hook is not None:
         register_hook("post_llm_call", _turn_ended)
         register_hook("post_tool_call", _checks_outcome)
         # The project's hooks (lot C3.4): a turn's start, and its end.
         register_hook("pre_llm_call", _turn_began)
         register_hook("pre_verify", _stop_verify)
+        # Delegation profiles (lot C3.3).
+        register_hook("subagent_start", _child_began)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

@@ -458,3 +458,89 @@ fn a_hook_runs_under_the_jail() {
     assert!(toy.folder.join("inside").exists(), "the hook did not run");
     assert!(!outside.exists(), "a hook wrote out of the folder");
 }
+
+/// A command's `` !`cmd` `` (lot C3.3) runs when the turn of the prompt it
+/// was expanded into begins: in a folder still trusted as it was, once;
+/// a folder changed since runs nothing.
+#[test]
+fn a_commands_programs_run_at_its_turn_only_while_trusted() {
+    let Some(toy) = Toy::new("commands-turn", true, |_| serde_json::json!({})) else {
+        return;
+    };
+    toy.trust();
+    let fingerprint = status_with(&toy.folder, Some(&toy.store))
+        .inventory
+        .fingerprint;
+    let prompt = "Summarize [the output of `touch made-by-command` follows]";
+    crate::code::ext::commands::set_aside(
+        &toy.folder,
+        &fingerprint,
+        prompt,
+        vec!["touch made-by-command".to_string()],
+    );
+    let turn = format!(
+        "print(json.dumps(plugin._turn_began(session_id=SESSION, user_message={:?}, platform='tui')))\n",
+        format!("<code mode>\n{prompt}")
+    );
+    let answers = toy.python(&turn, None);
+    assert!(toy.folder.join("made-by-command").exists(), "{answers:?}");
+    assert!(answers[0]["context"]
+        .as_str()
+        .unwrap()
+        .contains("The output of `touch made-by-command` (exit code 0)"));
+    std::fs::remove_file(toy.folder.join("made-by-command")).unwrap();
+    // Once only.
+    toy.python(&turn, None);
+    assert!(!toy.folder.join("made-by-command").exists());
+    // Set aside, then the folder changes: nothing runs, and it is said.
+    crate::code::ext::commands::set_aside(
+        &toy.folder,
+        &fingerprint,
+        prompt,
+        vec!["touch made-by-command".to_string()],
+    );
+    std::fs::create_dir_all(toy.folder.join(".claude/commands")).unwrap();
+    std::fs::write(toy.folder.join(".claude/commands/new.md"), "x").unwrap();
+    let answers = toy.python(&turn, None);
+    assert!(!toy.folder.join("made-by-command").exists());
+    assert!(answers[0]["context"].as_str().unwrap().contains("not run"));
+}
+
+/// A delegated child started under a profile calls only its tools:
+/// `explore` reads and runs nothing; a profile the app does not know is
+/// read only too; the brief is written into the goal.
+#[test]
+fn a_profiled_child_calls_only_its_tools() {
+    let Some(toy) = Toy::new("profiles", true, |_| serde_json::json!({})) else {
+        return;
+    };
+    let answers = toy.python(
+        "req = plugin._tool_request(tool_name='delegate_task', args={'goal': '[profile: explore] find the parser', 'tasks': [{'goal': 'plain'}]}, session_id=SESSION)\n\
+         print(json.dumps(req))\n\
+         plugin._child_began(parent_session_id=SESSION, child_session_id='child-explore', child_goal=req['args']['goal'])\n\
+         plugin._child_began(parent_session_id=SESSION, child_session_id='child-ghost', child_goal='[profile: ghost] x')\n\
+         plugin._child_began(parent_session_id=SESSION, child_session_id='child-plain', child_goal='plain')\n\
+         for child in ('child-explore', 'child-ghost', 'child-plain'):\n    \
+             for tool, args in (('terminal', {'command': 'ls'}), ('write_file', {'path': 'x', 'content': ''}), ('read_file', {'path': 'x'})):\n        \
+                 print(json.dumps(plugin._profile_refusal(tool, child)))\n",
+        None,
+    );
+    let goal = answers[0]["args"]["goal"].as_str().unwrap();
+    assert!(
+        goal.starts_with("[profile: explore]\nYou are explore"),
+        "{goal}"
+    );
+    assert!(goal.ends_with("Task: find the parser"));
+    assert_eq!(answers[0]["args"]["tasks"][0]["goal"], "plain");
+    // explore, then ghost: terminal and write refused, read let through.
+    for child in 0..2 {
+        let base = 1 + child * 3;
+        assert_eq!(answers[base]["action"], "block", "{answers:?}");
+        assert_eq!(answers[base + 1]["action"], "block");
+        assert_eq!(answers[base + 2], Value::Null);
+    }
+    // A child without a profile is not limited here.
+    for answer in &answers[7..10] {
+        assert_eq!(*answer, Value::Null);
+    }
+}

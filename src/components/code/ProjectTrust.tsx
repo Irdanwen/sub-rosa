@@ -17,9 +17,11 @@ import {
   useTrustTarget,
   visible,
 } from "../../lib/code/project-trust";
+import { clearProjectFiles, loadProjectFiles } from "../../lib/code/project-commands";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { Dialog } from "../ui/Dialog";
+import { ProjectCommandDialogs } from "./ProjectCommandForm";
 
 /**
  * Project trust in the chat's session bar while Code mode is on (lot C3.2):
@@ -36,6 +38,14 @@ export function ProjectTrust({ folder, sessionId }: { folder: string; sessionId:
     setTrustTarget({ sessionId, folder });
     return () => setTrustTarget(null);
   }, [sessionId, folder]);
+  // What a trusted folder brings to the composer (lot C3.3): its commands
+  // in the slash menu, its references in the mentions. Read again whenever
+  // the folder's standing or content changes; nothing while not trusted.
+  const trustedAt = status?.state === "trusted" ? status.inventory.fingerprint : null;
+  useEffect(() => {
+    void loadProjectFiles(folder, sessionId, trustedAt !== null);
+  }, [folder, sessionId, trustedAt]);
+  useEffect(() => clearProjectFiles, []);
   const [open, setOpen] = useState(false);
   const asked = useRef<string | null>(null);
   const fingerprint = status?.inventory.fingerprint ?? null;
@@ -54,6 +64,7 @@ export function ProjectTrust({ folder, sessionId }: { folder: string; sessionId:
   const Icon = trusted ? IconShieldCheck : IconShield;
   return (
     <>
+      <ProjectCommandDialogs />
       <button
         type="button"
         className="code-mode-toggle code-trust-chip"

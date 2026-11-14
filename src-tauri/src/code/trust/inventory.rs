@@ -1661,7 +1661,7 @@ fn plugin_details(value: &serde_json::Value) -> Vec<String> {
 
 /// JSON with `//` and `/* */` comments (`.jsonc`, VS Code's files), as
 /// JSON: the comments become spaces, strings are left alone.
-fn strip_json_comments(text: &str) -> String {
+pub(crate) fn strip_json_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;

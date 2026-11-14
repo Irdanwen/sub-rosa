@@ -29,7 +29,14 @@
  *    runtime skips matches inside inline code, so backticks are the documented
  *    way to say "this is a name, not an attachment". They cost nothing: the
  *    agent still reads the path and can still act on it.
+ *
+ * One exception to rule 2, and only by name: a trusted folder's references
+ * (`@alias/`, lot C3.3) are other repositories, read only. A mention of one
+ * is a path out of the folder, so reading it goes through the code rules'
+ * `external_directory` question like any other.
  */
+
+import { referenceMentionItems } from "./code/project-commands";
 
 export type ComposerMentionKind = "file" | "folder" | "note";
 
@@ -211,5 +218,5 @@ export async function composerMentionItems(params: {
       noteId: note.id,
     }));
 
-  return [...fileItems, ...noteItems];
+  return [...referenceMentionItems(query), ...fileItems, ...noteItems];
 }

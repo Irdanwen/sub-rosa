@@ -109,3 +109,56 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* A folder's command (lot C3.3): its typed fields, and the files out of the
+ * folder it would include. */
+
+.code-command-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.code-command-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+}
+
+.code-command-field label {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.code-command-field input,
+.code-command-field select {
+  border: 1px solid var(--input);
+  border-radius: var(--r-sm);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+}
+
+.code-command-field input:focus-visible,
+.code-command-field select:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.code-command-optional {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+.code-command-paths {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm);
+  word-break: break-all;
+}

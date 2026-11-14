@@ -16,6 +16,7 @@ import { matchReportCategories, reportCategoryDef, type ReportCategory } from ".
 import type { HermesSkillInfo } from "../../../lib/tauri";
 import { matchSkillSlashSuggestions } from "../../../lib/skill-slash-commands";
 import { matchBuiltinComposerSlashCommands } from "../../../lib/agent-composer-slash-commands";
+import { matchProjectCommands, subscribeProjectFiles } from "../../../lib/code/project-commands";
 import { createSuggestionPopover } from "./suggestionPopover";
 
 /** Node name for the inline category chip. Distinct from the generic
@@ -29,6 +30,14 @@ const TRIGGER_CHAR = "/";
 const SLASH_MENU_SKILL_LIMIT = Number.MAX_SAFE_INTEGER;
 const CATEGORY_SUGGESTION_PLUGIN_KEY = new PluginKey("agentCategorySuggestion");
 export const CATEGORY_SKILLS_CHANGED_EVENT = "agent-category-skills-changed";
+
+// A trusted folder's commands load after the menu may be open: it rebuilds.
+subscribeProjectFiles(() => {
+  if (typeof document === "undefined") return;
+  for (const host of document.querySelectorAll(".agent-category-menu-host")) {
+    host.dispatchEvent(new CustomEvent(CATEGORY_SKILLS_CHANGED_EVENT));
+  }
+});
 
 /** Reads the active category from a doc by scanning for the chip node. The
  * single-chip invariant (enforced on insert) means the first hit is the
@@ -172,6 +181,10 @@ export function createCategoryChip(options: CategoryChipOptions = {}) {
           insertSlashCommandText(editor, item.command.insertText, range);
           return;
         }
+        if (item.kind === "project") {
+          insertSlashCommandText(editor, `/${item.command.name} `, range);
+          return;
+        }
         insertSlashCommandText(editor, `/${item.skill.name} `, range);
       },
       render: createSuggestionPopover<
@@ -206,8 +219,13 @@ function composerSlashCommandItems(
     kind: "category" as const,
     category,
   }));
+  const project = matchProjectCommands(query).map((command) => ({
+    kind: "project" as const,
+    command,
+  }));
   return [
     ...builtins,
+    ...project,
     ...categories,
     ...matchSkillSlashSuggestions(query, skills, SLASH_MENU_SKILL_LIMIT).map((skill) => ({
       kind: "skill" as const,

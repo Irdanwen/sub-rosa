@@ -2,6 +2,7 @@ import type { HermesGatewayEvent } from "../hermes-gateway";
 import type {
   BackgroundHermesActivity,
   BackgroundHermesPhase,
+  SubagentUsage,
   JuneHermesEvent,
   PendingHermesAction,
 } from "./events";
@@ -224,11 +225,25 @@ function classifyBackgroundActivity(
       stringValue(payload?.tool_preview, true) ??
       stringValue(payload?.text, true),
     lastEventAt: receivedAt,
+    usage: subagentUsage(payload),
   };
   return {
     kind: "background_activity",
     sessionId: sessionId ?? subagentId,
     activity,
+  };
+}
+
+/** The tokens a subagent spent, when its event carries them; never a guess:
+ * a payload with neither count has no usage. */
+export function subagentUsage(payload: RawHermesPayload | undefined): SubagentUsage | undefined {
+  const input = numberValue(payload?.input_tokens);
+  const output = numberValue(payload?.output_tokens);
+  if (input === undefined && output === undefined) return undefined;
+  return {
+    inputTokens: Math.max(0, input ?? 0),
+    outputTokens: Math.max(0, output ?? 0),
+    model: stringValue(payload?.model),
   };
 }
 

@@ -1802,6 +1802,20 @@ allow one the code rules hold back, and a hook that fails refuses.
 _Avoid:_ "plugin" (a plugin is code another tool loads), "git hook" (git's
 own, which Sub Rosa never runs).
 
+**Project command** — a prompt template a trusted folder keeps in
+`commands/*.md` (of `.claude/`, `.agents/`, `.opencode/`), offered in the
+composer's slash menu (lot C3.3). Its `` !`cmd` `` runs in the jail when
+the turn it was sent in begins, never in the app.
+_Avoid:_ "skill" (a skill is the runtime's), "slash command" for it alone
+(the composer's own commands are slash commands too).
+
+**Delegation profile** — who `delegate_task` hands work to: `explore`,
+shipped, read only; or a trusted folder's agent. A child started under one
+calls only its tools.
+
+**Reference** — another repository a trusted folder names in
+`references`, cited `@alias/file`, read-only, out of the project.
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote
