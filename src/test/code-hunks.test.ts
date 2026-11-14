@@ -5,6 +5,7 @@ import {
   hunkSide,
   isShapeOnly,
   LOW_AT_MOST,
+  layoutOf,
   MEDIUM_AT_MOST,
   measureHunk,
   parseHunks,
@@ -81,16 +82,79 @@ describe("a diff cut into hunks (lot C2.2)", () => {
 });
 
 describe("what a hunk does to the code", () => {
-  it("calls a reindentation, a wrapped line or blank lines a shape change", () => {
-    expect(isShapeOnly(single(["  return 1;"], ["    return 1;"]))).toBe(true);
-    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b,", ");"]))).toBe(false);
-    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b", ");"]))).toBe(true);
-    expect(isShapeOnly(single([], ["", ""]))).toBe(true);
-    expect(isShapeOnly(single(["use x::{A,B};"], ["use x::{A, B};"]))).toBe(true);
+  it("calls a reindentation, a wrapped line or blank lines a shape change where lines mean nothing", () => {
+    const rust = "src/lib.rs";
+    expect(isShapeOnly(single(["  return 1;"], ["    return 1;"]), rust)).toBe(true);
+    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b,", ");"]), rust)).toBe(false);
+    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b", ");"]), rust)).toBe(true);
+    expect(isShapeOnly(single([], ["", ""]), rust)).toBe(true);
+    expect(isShapeOnly(single(["use x::{A,B};"], ["use x::{A, B};"]), rust)).toBe(true);
   });
 
   it("never calls a change inside a string a shape change", () => {
-    expect(isShapeOnly(single(['say("a b");'], ['say("a  b");']))).toBe(false);
+    expect(isShapeOnly(single(['say("a b");'], ['say("a  b");']), "src/lib.rs")).toBe(false);
+  });
+
+  it("knows a closed list of languages, each in one of two lists", () => {
+    for (const path of [
+      "a.rs",
+      "a.c",
+      "a.h",
+      "a.cpp",
+      "a.java",
+      "a.cs",
+      "a.css",
+      "a.json",
+      "A.RS",
+    ]) {
+      expect(layoutOf(path)).toBe("free");
+    }
+    for (const path of [
+      "a.py",
+      "a.yaml",
+      "a.yml",
+      "a.js",
+      "a.ts",
+      "a.tsx",
+      "a.go",
+      "Makefile",
+      "x/GNUmakefile",
+      "a.mk",
+    ]) {
+      expect(layoutOf(path)).toBe("lines");
+    }
+    for (const path of [
+      undefined,
+      "",
+      "README",
+      "a.md",
+      "a.sh",
+      "a.rb",
+      "a.hs",
+      ".rs",
+      "a.rs.orig",
+    ]) {
+      expect(layoutOf(path)).toBe("unknown");
+    }
+  });
+
+  it("calls only spaces inside a line shape where lines carry meaning", () => {
+    expect(isShapeOnly(single(["x = f(a,b)"], ["x = f(a, b)"]), "a.py")).toBe(true);
+    expect(isShapeOnly(single(["  return 1;"], ["    return 1;"]), "a.ts")).toBe(false);
+    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b", ");"]), "a.ts")).toBe(
+      false,
+    );
+    expect(isShapeOnly(single([], ["", ""]), "a.yaml")).toBe(false);
+    expect(isShapeOnly(single(["a: [1,2]"], ["a:  [1, 2]"]), "a.yaml")).toBe(true);
+  });
+
+  it("never calls anything shape in a language it does not know", () => {
+    expect(isShapeOnly(single(["x = f(a,b)"], ["x = f(a, b)"]), "a.hs")).toBe(false);
+    expect(isShapeOnly(single(["x = f(a,b)"], ["x = f(a, b)"]))).toBe(false);
+    expect(measureHunk(single(["x = f(a,b)"], ["x = f(a, b)"]), "a.hs")).toMatchObject({
+      risk: "low",
+      codeTokens: 0,
+    });
   });
 
   it("measures the risk by the tokens of code that changed", () => {
@@ -153,7 +217,7 @@ describe("moving through the review", () => {
   });
 
   it("hides shape changes only when asked", () => {
-    const hunks = reviewHunks("src/a.ts", DIFF);
+    const hunks = reviewHunks("src/a.rs", DIFF);
     expect(visibleHunks(hunks, false)).toHaveLength(3);
     expect(visibleHunks(hunks, true).map((hunk) => hunk.index)).toEqual([1, 2]);
   });
@@ -177,4 +241,48 @@ describe("a comment for the assistant", () => {
     expect(message).toContain("- src/a.ts, lines 10 to 12: Use the constant instead.");
     expect(message).toContain("```diff\n@@ -10,2 +10,3 @@\n-const limit = 1;");
   });
+});
+
+describe("shape never hides a change of meaning (audit P2, E8)", () => {
+  const python = [
+    "--- a/app/admin.py",
+    "+++ b/app/admin.py",
+    "@@ -1,3 +1,3 @@",
+    " def purge(user):",
+    "     if user.is_admin:",
+    "-        delete_everything()",
+    "+    delete_everything()",
+    "",
+  ].join("\n");
+  const javascript = [
+    "--- a/src/total.js",
+    "+++ b/src/total.js",
+    "@@ -1,3 +1,4 @@",
+    " function total(order) {",
+    "-  return order.price * order.quantity;",
+    "+  return",
+    "+    order.price * order.quantity;",
+    " }",
+    "",
+  ].join("\n");
+  const makefile = [
+    "--- a/Makefile",
+    "+++ b/Makefile",
+    "@@ -1,2 +1,2 @@",
+    " build:",
+    "-\tcargo build",
+    "+        cargo build",
+    "",
+  ].join("\n");
+  for (const [name, diff, path] of [
+    ["a Python statement moved out of its if", python, "app/admin.py"],
+    ["a JavaScript return followed by a line break", javascript, "src/total.js"],
+    ["a Makefile tab turned into spaces", makefile, "Makefile"],
+  ] as const) {
+    it(name, () => {
+      const hunks = reviewHunks(path, diff);
+      expect(hunks.map((hunk) => hunk.risk)).not.toContain("shape");
+      expect(visibleHunks(hunks, true)).toHaveLength(1);
+    });
+  }
 });

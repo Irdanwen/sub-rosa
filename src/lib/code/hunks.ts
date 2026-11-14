@@ -164,8 +164,95 @@ export const LOW_AT_MOST = 12;
 /** At most this many is a medium risk; more is high. */
 export const MEDIUM_AT_MOST = 60;
 
-/** What a hunk does to the code, measured on tokens. */
-export function measureHunk(hunk: DiffHunk): HunkMeasure {
+/**
+ * Where whitespace is code (audit P2, M-5). A shape change is one that
+ * changes no token; that holds only where the language says so.
+ * - **Line layout free**: languages where indentation at the start of a
+ *   line and line breaks carry no meaning, a closed list with its reason:
+ *   C-family languages and the data and style formats end statements with
+ *   a token (`;`, `}`), never with a line break.
+ * - **Lines carry meaning**: languages where they do. Python and YAML nest
+ *   by indentation; a Makefile's recipe starts with a tab; JavaScript,
+ *   TypeScript and Go end a statement at a line break (automatic
+ *   semicolons: `return` then a new line returns nothing). There, only
+ *   spaces inside a line, its indentation unchanged and its lines the
+ *   same, are shape.
+ * - **Any other language**: never shape, whatever moved.
+ */
+const LINE_LAYOUT_FREE: Record<string, string> = {
+  rs: "Rust: statements end with ; and blocks with }",
+  c: "C",
+  h: "C",
+  cc: "C++",
+  cpp: "C++",
+  cxx: "C++",
+  hpp: "C++",
+  hh: "C++",
+  java: "Java",
+  cs: "C#",
+  kt: "Kotlin: no automatic semicolon across an operator line",
+  css: "CSS",
+  scss: "SCSS",
+  less: "Less",
+  json: "JSON",
+};
+const LINES_CARRY_MEANING: Record<string, string> = {
+  py: "Python: indentation is nesting",
+  pyi: "Python stubs",
+  yaml: "YAML: indentation is nesting",
+  yml: "YAML",
+  js: "JavaScript: automatic semicolons",
+  jsx: "JSX",
+  mjs: "JavaScript",
+  cjs: "JavaScript",
+  ts: "TypeScript: automatic semicolons",
+  tsx: "TSX",
+  mts: "TypeScript",
+  cts: "TypeScript",
+  go: "Go: automatic semicolons",
+  mk: "Makefile: a recipe starts with a tab",
+};
+
+export type LayoutRule = "free" | "lines" | "unknown";
+
+/** How whitespace counts in the file at `path`. */
+export function layoutOf(path: string | undefined): LayoutRule {
+  if (!path) return "unknown";
+  const base = path.split("/").pop() ?? path;
+  if (/^(GNU)?makefile$/i.test(base)) return "lines";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return "unknown";
+  const extension = base.slice(dot + 1).toLowerCase();
+  if (Object.hasOwn(LINE_LAYOUT_FREE, extension)) return "free";
+  if (Object.hasOwn(LINES_CARRY_MEANING, extension)) return "lines";
+  return "unknown";
+}
+
+function leading(line: string): string {
+  return /^[ \t]*/.exec(line)?.[0] ?? "";
+}
+
+/** Whether the change only moved whitespace, as the file's language reads
+ * it. */
+function onlyShape(hunk: DiffHunk, path: string | undefined, sameTokens: boolean): boolean {
+  if (!sameTokens) return false;
+  const layout = layoutOf(path);
+  if (layout === "free") return true;
+  if (layout === "unknown") return false;
+  const removed = hunk.lines.filter((line) => line.kind === "remove").map((line) => line.text);
+  const added = hunk.lines.filter((line) => line.kind === "add").map((line) => line.text);
+  if (removed.length !== added.length || removed.length === 0) return false;
+  return removed.every((line, index) => {
+    const other = added[index] ?? "";
+    const same = (a: Token[], b: Token[]) =>
+      a.length === b.length && a.every((token, at) => token.text === b[at]?.text);
+    return leading(line) === leading(other) && same(tokens(line), tokens(other));
+  });
+}
+
+/** What a hunk does to the code, measured on tokens; whether it is shape
+ * only depends on the language of `path` (see above). */
+export function measureHunk(hunk: DiffHunk, path?: string): HunkMeasure {
   const { removed, added } = changedSides(hunk);
   const before = tokens(removed);
   const after = tokens(added);
@@ -173,18 +260,19 @@ export function measureHunk(hunk: DiffHunk): HunkMeasure {
   const comments = (list: Token[]) => list.filter((token) => token.comment).map((t) => t.text);
   const codeTokens = tokenDistance(code(before), code(after));
   const commentTokens = tokenDistance(comments(before), comments(after));
+  const sameTokens = codeTokens === 0 && commentTokens === 0;
   let risk: HunkRisk;
-  if (codeTokens === 0 && commentTokens === 0) risk = "shape";
+  if (onlyShape(hunk, path, sameTokens)) risk = "shape";
   else if (codeTokens <= LOW_AT_MOST) risk = "low";
   else if (codeTokens <= MEDIUM_AT_MOST) risk = "medium";
   else risk = "high";
   return { risk, codeTokens, commentTokens };
 }
 
-/** Whether a hunk only moved whitespace (its tokens are unchanged). A hunk
- * that adds or removes only blank lines is one too. */
-export function isShapeOnly(hunk: DiffHunk): boolean {
-  return measureHunk(hunk).risk === "shape";
+/** Whether a hunk of the file at `path` only moved whitespace, as its
+ * language reads it. */
+export function isShapeOnly(hunk: DiffHunk, path?: string): boolean {
+  return measureHunk(hunk, path).risk === "shape";
 }
 
 /** A file's hunks with their measures. */
@@ -192,7 +280,7 @@ export type ReviewedHunk = DiffHunk & HunkMeasure & { path: string };
 
 export function reviewHunks(path: string, diff: string | null | undefined, cut = false) {
   return parseHunks(diff, cut).map(
-    (hunk): ReviewedHunk => ({ ...hunk, ...measureHunk(hunk), path }),
+    (hunk): ReviewedHunk => ({ ...hunk, ...measureHunk(hunk, path), path }),
   );
 }
 
