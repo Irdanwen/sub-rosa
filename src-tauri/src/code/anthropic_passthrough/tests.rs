@@ -26,6 +26,8 @@ const KEY: &str = "cdm_SENTINEL_7f3c9e1a_NEVER_SHOWN";
 enum Step {
     /// Bytes sent as one chunk.
     Send(String),
+    /// A pause before the next step.
+    Wait(u64),
     /// The connection is closed with no end of the chunked body.
     Cut,
 }
@@ -219,6 +221,7 @@ async fn play(stream: &mut TcpStream, script: Script) {
                 }
                 let _ = stream.flush().await;
             }
+            Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
             Step::Cut => {
                 let _ = stream.shutdown().await;
                 return;
@@ -654,9 +657,10 @@ async fn a_json_answer_is_counted_from_its_usage() {
 #[tokio::test]
 async fn the_budget_cuts_a_stream_cleanly_and_refuses_the_next_request() {
     let bench = bench().await;
-    // 0.01 dollar: the request's own input is far under it, a long answer
-    // is not (2 000 characters a frame, 500 tokens at $5 per million).
-    let grant = bench.open("run-budget", Some(0.01)).await;
+    // $0.012: the request's ceiling at `max_tokens` 100 fits (about
+    // $0.0111), an answer far longer than it said does not (2 000
+    // characters a frame, 500 tokens at $5 per million).
+    let grant = bench.open("run-budget", Some(0.012)).await;
     let mut steps = vec![Step::Send(message_start(0))];
     for _ in 0..40 {
         steps.push(Step::Send(text_delta(&"x".repeat(2000))));
@@ -670,7 +674,7 @@ async fn the_budget_cuts_a_stream_cleanly_and_refuses_the_next_request() {
         bench.port,
         Some(("authorization", &bearer(&grant))),
         "",
-        &request_body("claude-haiku-5-5", 32000),
+        &request_body("claude-haiku-5-5", 100),
     )
     .await;
     assert_eq!(answer.status, 200);
@@ -681,7 +685,8 @@ async fn the_budget_cuts_a_stream_cleanly_and_refuses_the_next_request() {
     let stats = bench.stats("run-budget");
     assert_eq!(stats.cut_for_budget, 1);
     assert_eq!(stats.ceiling_counted, 1);
-    assert!(stats.spent_usd >= 0.01);
+    // Counted at what it was seen to cost, above its ceiling.
+    assert!(stats.spent_usd >= 0.012, "{}", stats.spent_usd);
 
     // The next request is refused before it reaches the operator.
     let calls = bench.fake.messages().len();
@@ -749,10 +754,10 @@ async fn a_balance_that_cannot_be_read_refuses_before_the_call() {
 async fn the_balance_counts_what_was_spent_since_it_was_read() {
     let bench = bench().await;
     let grant = bench.open("run-spend", Some(50.0)).await;
-    // Read at $0.60; a call cut at its ceiling (well above $0.10) spends the
-    // margin above the $0.50 reserve, so the next call is refused without a
-    // new reading (the reading is fresh).
-    *bench.fake.credits.lock().unwrap() = Some(60.0);
+    // Read at $0.80; a call cut at its ceiling (about $0.17) leaves $0.63,
+    // and the next call's own ceiling, reserved before the check, takes it
+    // under the $0.50 reserve: refused without a new reading.
+    *bench.fake.credits.lock().unwrap() = Some(80.0);
     bench.script(Script {
         headers: vec![("content-type", "text/event-stream".into())],
         ..ok_stream(vec![Step::Send(message_start(0)), Step::Cut])
@@ -768,11 +773,124 @@ async fn the_balance_counts_what_was_spent_since_it_was_read() {
         bench.port,
         Some(("authorization", &bearer(&grant))),
         "",
-        &request_body("claude-haiku-5-5", 64),
+        &request_body("claude-haiku-5-5", 32000),
     )
     .await;
     assert_eq!(answer.status, 402, "{}", answer.body);
     assert_eq!(bench.fake.messages().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_requests_never_overspend_together() {
+    let bench = bench().await;
+    // Each request's ceiling at `max_tokens` 1 000 is about $0.0156: one
+    // fits in $0.02, two do not. The one let through holds its answer a
+    // second, so all eight overlap.
+    let grant = bench.open("run-burst", Some(0.02)).await;
+    for _ in 0..8 {
+        let mut steps = recorded_stream();
+        steps.insert(1, Step::Wait(1000));
+        bench.script(ok_stream(steps));
+    }
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let (port, auth) = (bench.port, bearer(&grant));
+        tasks.push(tokio::spawn(async move {
+            send(
+                port,
+                Some(("authorization", &auth)),
+                "",
+                &request_body("claude-haiku-5-5", 1000),
+            )
+            .await
+            .status
+        }));
+    }
+    let mut statuses = Vec::new();
+    for task in tasks {
+        statuses.push(task.await.unwrap());
+    }
+    statuses.sort_unstable();
+    assert_eq!(statuses, vec![200, 402, 402, 402, 402, 402, 402, 402]);
+    assert_eq!(bench.fake.messages().len(), 1);
+    let stats = bench.stats("run-burst");
+    assert_eq!((stats.requests, stats.refused), (1, 7));
+    assert!(stats.spent_usd <= 0.02);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streaming_answer_keeps_its_reservation_until_it_ends() {
+    let bench = bench().await;
+    // The first answer has begun (its first frame passed, a small running
+    // estimate) and can still grow to its ceiling: a second request that
+    // arrives then must not fit beside it.
+    let grant = bench.open("run-hold", Some(0.02)).await;
+    let mut steps = recorded_stream();
+    steps.insert(1, Step::Wait(1500));
+    bench.script(ok_stream(steps));
+    bench.script(ok_stream(recorded_stream()));
+    let (port, auth) = (bench.port, bearer(&grant));
+    let first = tokio::spawn(async move {
+        send(
+            port,
+            Some(("authorization", &auth)),
+            "",
+            &request_body("claude-haiku-5-5", 1000),
+        )
+        .await
+        .status
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let second = send(
+        bench.port,
+        Some(("authorization", &bearer(&grant))),
+        "",
+        &request_body("claude-haiku-5-5", 1000),
+    )
+    .await;
+    assert_eq!(second.status, 402, "{}", second.body);
+    assert_eq!(first.await.unwrap(), 200);
+    assert_eq!(bench.fake.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn a_request_without_max_tokens_is_refused() {
+    let bench = bench().await;
+    let grant = bench.open("run-nomax", Some(2.0)).await;
+    let body = serde_json::json!({
+        "model": "claude-haiku-5-5",
+        "stream": true,
+        "messages": [{"role": "user", "content": "Say hi."}]
+    })
+    .to_string();
+    let answer = send(
+        bench.port,
+        Some(("authorization", &bearer(&grant))),
+        "",
+        &body,
+    )
+    .await;
+    assert_eq!(answer.status, 400);
+    assert_eq!(error_type(&answer), "invalid_request_error");
+    assert!(bench.fake.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_json_request_whose_ceiling_does_not_fit_is_refused() {
+    let bench = bench().await;
+    // About $0.0156 at `max_tokens` 1 000, over a $0.01 budget: refused
+    // before it is relayed, never cut halfway (a JSON answer cannot be).
+    let grant = bench.open("run-json-over", Some(0.01)).await;
+    let answer = send(
+        bench.port,
+        Some(("authorization", &bearer(&grant))),
+        "",
+        &request_body("claude-haiku-5-5", 1000).replace("\"stream\":true", "\"stream\":false"),
+    )
+    .await;
+    assert_eq!(answer.status, 402);
+    assert_eq!(error_type(&answer), "billing_error");
+    assert!(bench.fake.messages().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -1252,6 +1370,27 @@ fn the_running_estimate_grows_with_what_is_generated() {
     let mut meter = Meter::new(true);
     meter.feed(message_start(77).as_bytes());
     assert_eq!(meter.running(4000).input, 77);
+}
+
+#[test]
+fn a_line_too_long_to_read_still_counts() {
+    // A tool input delta of 200 000 characters on one line, in network
+    // pieces: the splitter drops it, the estimate keeps every byte.
+    let line = format!(
+        "event: content_block_delta\ndata: {}\n\n",
+        serde_json::json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"a".repeat(200_000)}})
+    );
+    let mut meter = Meter::new(true);
+    meter.feed(message_start(0).as_bytes());
+    for piece in line.as_bytes().chunks(4096) {
+        meter.feed(piece);
+    }
+    assert!(meter.running(0).output >= 50_000, "{:?}", meter.running(0));
+    // And while it is still arriving.
+    let mut meter = Meter::new(true);
+    meter.feed(message_start(0).as_bytes());
+    meter.feed(&line.as_bytes()[..150_000]);
+    assert!(meter.running(0).output >= 30_000, "{:?}", meter.running(0));
 }
 
 #[test]

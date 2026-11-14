@@ -171,6 +171,10 @@ pub struct Meter {
     /// A non-streamed answer, kept up to [`MAX_JSON_ANSWER`].
     json: Vec<u8>,
     json_overflow: bool,
+    /// Bytes of the line being read, and how many of them, the line being
+    /// too long to be read, were counted as generated.
+    line_bytes: u64,
+    long_counted: u64,
 }
 
 impl Meter {
@@ -189,6 +193,8 @@ impl Meter {
             start_input: 0,
             json: Vec::new(),
             json_overflow: false,
+            line_bytes: 0,
+            long_counted: 0,
         }
     }
 
@@ -203,11 +209,33 @@ impl Meter {
             }
             return;
         }
-        // A line longer than the splitter keeps (a huge tool input delta)
-        // is dropped whole: its characters are missing from the running
-        // estimate, never from the count, which comes from the usage frame.
+        self.count_long_lines(chunk);
         for line in self.lines.push(chunk) {
             self.scan(&line);
+        }
+    }
+
+    /// A line longer than the splitter keeps (a huge tool input delta) is
+    /// dropped by it unread: its bytes count as generated characters, all
+    /// of them, from the moment it is known to be too long, so the running
+    /// estimate never loses them.
+    fn count_long_lines(&mut self, chunk: &[u8]) {
+        let mut segments = chunk.split(|byte| *byte == b'\n').peekable();
+        while let Some(segment) = segments.next() {
+            self.line_bytes = self
+                .line_bytes
+                .saturating_add(u64::try_from(segment.len()).unwrap_or(u64::MAX));
+            if self.line_bytes > MAX_LINE_BYTES as u64 {
+                self.generated_chars = self
+                    .generated_chars
+                    .saturating_add(self.line_bytes - self.long_counted);
+                self.long_counted = self.line_bytes;
+            }
+            // A newline followed this segment: the next one starts a line.
+            if segments.peek().is_some() {
+                self.line_bytes = 0;
+                self.long_counted = 0;
+            }
         }
     }
 

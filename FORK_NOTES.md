@@ -5166,3 +5166,11 @@ barre est C2.5).
   et lecture illisible ; liste : type texte, id exact, ouverture du run ;
   jeton : comparaison, `Origin`, préfixe `Bearer` ; clé : masquage, préfixe
   `cdm_`), 19 tués.
+- **Réservation du plafond (2026-11-14, addendum d'ADR-0128, après une
+  revue de sécurité)** : le premier commit réservait 0 à l'entrée, donc N
+  appels concurrents passaient ensemble. Désormais chaque requête réserve
+  son plafond sous le verrou du run et contre le solde avant le relais ;
+  la réservation ne descend jamais tant que la réponse peut grandir ;
+  `max_tokens` n'est jamais abaissé (refus si le plafond ne tient pas,
+  JSON compris) ; une ligne SSE trop longue compte ses octets. 6 mutants,
+  6 tués.

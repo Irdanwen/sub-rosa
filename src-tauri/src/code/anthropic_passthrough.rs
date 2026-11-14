@@ -368,17 +368,20 @@ impl PassRun {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// A request may start: what was counted and what is in flight are
-    /// under the budget. Returns its id; it holds a place until settled.
-    fn begin(&self) -> Result<u64, Refusal> {
+    /// A request may start only when the most it can cost (`ceiling_usd`)
+    /// fits under the budget with what was counted and what every answer
+    /// in flight has reserved. It reserves that ceiling, under the same
+    /// lock, until it is settled: concurrent requests can never overspend
+    /// together.
+    fn begin(&self, ceiling_usd: f64) -> Result<u64, Refusal> {
         let mut state = self.lock();
-        if state.committed() >= state.budget_usd {
+        if !ceiling_usd.is_finite() || state.committed() + ceiling_usd > state.budget_usd {
             state.stats.refused += 1;
             return Err(Refusal::budget(state.budget_usd));
         }
         state.next_request += 1;
         let id = state.next_request;
-        state.in_flight.insert(id, 0.0);
+        state.in_flight.insert(id, ceiling_usd);
         Ok(id)
     }
 
@@ -392,12 +395,14 @@ impl PassRun {
         }
     }
 
-    /// The running estimate of request `id`: whether the run is still
-    /// under its budget with it.
-    fn running(&self, id: u64, estimate_usd: f64) -> bool {
+    /// The running estimate of request `id`. Its reservation never falls
+    /// under its ceiling while the answer can still grow, and rises with an
+    /// estimate above it (an answer longer than it said): whether the run
+    /// is still within its budget with it.
+    fn running(&self, id: u64, reserved_usd: f64) -> bool {
         let mut state = self.lock();
-        state.in_flight.insert(id, estimate_usd);
-        state.committed() < state.budget_usd
+        state.in_flight.insert(id, reserved_usd);
+        state.committed() <= state.budget_usd
     }
 
     /// Request `id` ended: what it cost is counted.
@@ -651,8 +656,9 @@ impl Service {
         serde_json::from_slice(&body?).ok()
     }
 
-    /// The balance is above `floor_usd`, after what was counted since the
-    /// last reading and what is in flight; read again past
+    /// The balance stays above `floor_usd` after what was counted since the
+    /// last reading and every reservation in flight, this request's own
+    /// included (it is reserved before the check); read again past
     /// [`BALANCE_FRESH`]. Unreadable: refused.
     async fn check_balance(
         &self,
@@ -690,14 +696,17 @@ impl Service {
         }
         let in_flight: f64 = self.flights().values().sum();
         let reading = self.balance();
-        let left = reading.available_usd - reading.spent_since - in_flight;
+        // The sentence names the balance; the decision also takes away
+        // every reservation in flight, this request's own included.
+        let balance = reading.available_usd - reading.spent_since;
+        let left = balance - in_flight;
         if left <= floor_usd {
             return Err(Refusal::new(
                 402,
                 "billing_error",
                 crate::tr!(
                     "Your Carpe Diem balance is {balance}, at or under the {floor} this run keeps in reserve. Add credits, then try again.",
-                    balance = dollars(left.max(0.0)),
+                    balance = dollars(balance.max(0.0)),
                     floor = dollars(floor_usd)
                 ),
             ));
@@ -1134,9 +1143,14 @@ async fn relay(
     let Some(rates) = catalog.get(&ask.model).copied() else {
         return Err(refused(Refusal::unknown_model(&ask.model)));
     };
-    let id = run.begin()?;
+    let request_bytes = body.len() as u64;
+    // The most this request can cost: every answer, streamed or not, is
+    // relayed only when it fits. `max_tokens` is never lowered to make it
+    // fit (ADR-0128, addendum).
+    let ceiling = rates.ceiling_usd(request_bytes, ask.max_tokens);
+    let id = run.begin(ceiling)?;
     let flight = service.next.fetch_add(1, Ordering::Relaxed);
-    service.flights().insert(flight, 0.0);
+    service.flights().insert(flight, ceiling);
     let land = |service: &Service| {
         service.flights().remove(&flight);
     };
@@ -1148,8 +1162,6 @@ async fn relay(
         run.abandon(id, true);
         return Err(refusal);
     }
-    let request_bytes = body.len() as u64;
-    let ceiling = rates.ceiling_usd(request_bytes, ask.max_tokens);
     let started = Instant::now();
     let url = match &query {
         Some(query) => format!("{root}/v1/messages?{query}"),
@@ -1177,14 +1189,15 @@ async fn relay(
     let mut response = match sent {
         Ok(response) => response,
         Err(error) => {
-            land(service);
             // Never connected: nothing was billed. Anything later may have
-            // been: counted at the ceiling.
+            // been: counted at the ceiling. The reservation goes only once
+            // the cost is counted, so no check sees neither.
             if error.is_connect() {
                 run.abandon(id, false);
             } else {
                 settle_unmetered(service, run, id, &ask.model, ceiling, Unmetered::Cut, false);
             }
+            land(service);
             record_egress(
                 service,
                 &root,
@@ -1256,6 +1269,7 @@ async fn relay(
     let mut client_gone = stream.write_all(head_out.as_bytes()).await.is_err();
     let mut cut_for_budget = false;
     let mut upstream_broke = false;
+    let mut estimate = 0.0_f64;
     while !client_gone {
         let chunk = match response.chunk().await {
             Ok(Some(chunk)) => chunk,
@@ -1266,9 +1280,10 @@ async fn relay(
             }
         };
         meter.feed(&chunk);
-        let estimate = rates.cost_usd(meter.running(request_bytes));
-        service.flights().insert(flight, estimate);
-        if !run.running(id, estimate) {
+        estimate = rates.cost_usd(meter.running(request_bytes));
+        let reserved = ceiling.max(estimate);
+        service.flights().insert(flight, reserved);
+        if !run.running(id, reserved) {
             cut_for_budget = true;
             let frame = format!(
                 "event: error\ndata: {}\n\n",
@@ -1291,7 +1306,6 @@ async fn relay(
     }
     let _ = stream.flush().await;
     drop(response);
-    land(service);
     record_egress(
         service,
         &root,
@@ -1326,9 +1340,14 @@ async fn relay(
             service.log(false, line);
         }
         Outcome::Unmetered(why) => {
-            settle_unmetered(service, run, id, &ask.model, ceiling, why, cut_for_budget);
+            // Never under what the answer was seen to cost: an answer longer
+            // than it said goes past its ceiling.
+            let counted = ceiling.max(estimate);
+            settle_unmetered(service, run, id, &ask.model, counted, why, cut_for_budget);
         }
     }
+    // The reservation goes once the cost is counted.
+    land(service);
     Ok(())
 }
 

@@ -182,3 +182,55 @@ real measure comes with C4.3, on the bench. The procedure:
   beyond their running estimates: the estimate is checked on every chunk,
   never reserved ahead.
 - `count_tokens` is answered 404; Claude Code falls back to its own count.
+
+## Addendum 2026-11-14: a request reserves its ceiling before it is relayed
+
+A security review of the first commit found the budget failing open: a
+request reserved nothing when it began (`0.0`) and was let through while
+what was counted stayed under the budget, so eight concurrent requests all
+passed and overspent together; the balance check had the same hole. The
+decision's point 5 is replaced by this:
+
+1. **The ceiling is reserved first.** Before anything is relayed, a request
+   computes its ceiling (point 4: every request byte at the dearest input
+   price, the operator's allowance, `max_tokens` at the output price) and
+   reserves it under the run's lock: it is let through only when what was
+   counted, plus every reservation in flight, plus its own ceiling stay
+   within the budget. The same ceiling is reserved against the balance
+   before the balance is checked, so the balance minus every reservation,
+   this one included, must stay above the run's reserve.
+2. **The reservation never falls while the answer can grow.** During a
+   stream it is the larger of the ceiling and the running estimate (an
+   answer longer than it said rises above its ceiling, and is cut when the
+   run would pass its budget); it becomes the real cost only once the
+   answer has ended, and is released only after that cost is counted, so
+   no check ever sees neither. An answer whose usage is lost counts the
+   larger of its ceiling and what it was seen to cost. This is stricter
+   than letting the reservation fall toward the running estimate: a
+   reservation lowered mid-stream would let a later request in while the
+   first could still grow to its ceiling.
+3. **`max_tokens` is never lowered; a request that does not fit is
+   refused.** A request without `max_tokens` is refused (Anthropic requires
+   it). One whose ceiling exceeds what the budget has left is refused with
+   the budget sentence, streamed or not; a JSON answer, which cannot be
+   cut halfway, is thus only relayed when its ceiling fits. Bounding
+   `max_tokens` to the budget left was rejected: it rewrites the body
+   (a `thinking.budget_tokens` must stay under `max_tokens`, so a second
+   field would change), and an engine silently held to fewer tokens than
+   it asked for stops on `max_tokens` and asks again, spending more for the
+   same answer. The cost of this choice: the ceiling counts every request
+   byte as a token, so a long context reserves several times what it
+   costs, and a run near its budget refuses earlier than its spending
+   alone would. The person raises the budget.
+4. **A line too long to read still counts.** The SSE splitter drops a line
+   longer than 64 KiB unread; its bytes are counted as generated characters
+   from the moment it is known to be too long, so the running estimate
+   never loses them.
+
+Tests: eight concurrent requests with a budget for one (one passes, seven
+refused, one relayed), a second request arriving while a first answer is
+under way, a request without `max_tokens`, a JSON request whose
+ceiling does not fit, a 200 000-character line. Mutants: the reservation at
+zero, the comparison without the ceiling, the balance reservation at zero,
+the reservation falling to the estimate, the long line uncounted, a lost
+usage counted at the ceiling alone. Six mutants, six killed.
