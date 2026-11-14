@@ -201,8 +201,9 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    // A session last heard in Build (lot C2.5: otherwise silence refuses).
     let answers = toy.decide(
-        "",
+        "plugin._modes[SESSION] = 'build'",
         &[
             terminal("ls"),
             ("execute_code", serde_json::json!({"code": "print(1)"})),
@@ -220,7 +221,7 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     assert_eq!(answers[2], Value::Null);
     // The gate itself raising asks too.
     let answers = toy.decide(
-        "def broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
+        "plugin._modes[SESSION] = 'build'\ndef broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
         &[terminal("ls")],
         None,
     );
@@ -252,7 +253,7 @@ fn without_a_jail_the_file_tools_fail_closed_too() {
     drop(dead);
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
     let answers = toy.decide(
-        "plugin.sys.platform = 'win32'",
+        "plugin._modes[SESSION] = 'build'\nplugin.sys.platform = 'win32'",
         &[("read_file", serde_json::json!({"path": path}))],
         Some(&url),
     );
@@ -460,4 +461,73 @@ fn a_live_terminal_keeps_its_baseline() {
     );
     let answers = toy.decide(&prelude, &[], None);
     assert!(answers.is_empty());
+}
+
+/// Plan fails closed in the plugin (lot C2.5): silence, a session never
+/// heard, an answer that is not an explicit allow, a write it cannot place.
+#[test]
+fn plan_mode_fails_closed_in_the_plugin() {
+    let Some(toy) = Toy::new("rules-plugin-plan") else {
+        return;
+    };
+    let plan = toy
+        .folder
+        .join(".subrosa/plan.md")
+        .to_string_lossy()
+        .into_owned();
+    let write = (
+        "write_file",
+        serde_json::json!({"path": plan, "content": "1. x"}),
+    );
+    let browse = (
+        "browser_navigate",
+        serde_json::json!({"url": "https://example.org"}),
+    );
+    // The service gone: a session last heard in Plan, or never heard.
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
+    drop(dead);
+    for prelude in ["plugin._modes[SESSION] = 'plan'", ""] {
+        let answers = toy.decide(prelude, &[write.clone(), browse.clone()], Some(&url));
+        for answer in &answers {
+            assert_eq!(answer["action"], "block", "{prelude}: {answers:?}");
+        }
+    }
+    // Answers that are not an explicit allow, in Plan.
+    for answer in [
+        r#"{"tracked": True, "action": "ask", "mode": "plan", "card": {}, "rule_key": "k"}"#,
+        r#"{"tracked": True, "action": "maybe", "mode": "plan"}"#,
+        r#"{"tracked": True, "mode": "plan"}"#,
+        r#"{"tracked": True, "action": "allow"}"#,
+    ] {
+        let prelude = format!("plugin._ask = lambda *a, **k: {answer}");
+        let answers = toy.decide(&prelude, &[terminal("ls"), browse.clone()], None);
+        for got in &answers {
+            assert_eq!(got["action"], "block", "{answer}: {answers:?}");
+        }
+    }
+    // The real service, the run in Plan: a patch whose path cannot be read,
+    // a V4A patch, and a command are refused; the plan is written.
+    crate::code::surface::modes::remember(
+        "run_rules-plugin-plan",
+        crate::code::surface::modes::Mode::Plan,
+    );
+    let answers = toy.decide(
+        "",
+        &[
+            ("patch", serde_json::json!({"old_string": "a", "new_string": "b"})),
+            ("patch", serde_json::json!({"mode": "patch", "patch": "*** Begin Patch\n*** Update File: src/x.rs\n"})),
+            terminal("ls"),
+            write,
+        ],
+        None,
+    );
+    assert_eq!(answers[0]["action"], "block", "{answers:?}");
+    assert_eq!(answers[1]["action"], "block", "{answers:?}");
+    assert_eq!(answers[2]["action"], "block", "{answers:?}");
+    assert_eq!(answers[3], Value::Null, "{answers:?}");
+    crate::code::surface::modes::remember(
+        "run_rules-plugin-plan",
+        crate::code::surface::modes::Mode::Build,
+    );
 }

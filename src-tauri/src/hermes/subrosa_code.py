@@ -209,6 +209,11 @@ if _state is None:
     _state.service = {}
     sys.modules[_STATE_MODULE] = _state
 _service: dict = _state.service
+# The run's mode as the service last said it, by session (lot C2.5): kept
+# with the coordinates, so a reload of the plugin does not forget it.
+if not hasattr(_state, "modes"):
+    _state.modes = {}
+_modes: dict = _state.modes
 
 
 def _read_descriptor(number: str) -> Optional[dict]:
@@ -1934,8 +1939,10 @@ def terminal_env(task_id: str) -> tuple:
 
 
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
-    """What `/rules/decide` is asked about this call; None when no rule
-    speaks about it (`process` only when it writes to a process)."""
+    """What `/rules/decide` is asked about this call. A tool no rule speaks
+    about (and `process` when it does not write to a process) is asked for
+    the run's mode alone (`mode_only`, lot C2.5): Plan refuses every tool off
+    its closed list."""
     name = str(tool_name or "")
     args = args if isinstance(args, dict) else {}
     body: dict = {"session_id": session, "lineage": lineage(session), "tool_name": name}
@@ -1960,18 +1967,24 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         body["text"] = str(args.get("code") or "")
     elif name == "process":
         if args.get("action") not in ("write", "submit"):
-            return None
+            body["mode_only"] = True
+            return body
         body["text"] = str(args.get("data") or "")
     elif name in ("read_file", "search_files"):
         path = args.get("path")
         path = path if isinstance(path, str) and path.strip() else "."
         body["paths"] = [str(_resolve(path))]
     elif name in ("write_file", "patch"):
+        # Asked even when no path could be read from the call: the service
+        # decides (Plan refuses a write it cannot place).
         body["paths"] = paths_of(name, args)
-        if not body["paths"]:
-            return None
+        if name == "patch":
+            # `replace` changes text in one file; `patch` is a V4A body that
+            # may name several (Plan allows only the first, on its plan).
+            v4a = args.get("mode") == "patch" or bool(args.get("patch"))
+            body["patch_mode"] = "patch" if v4a else "replace"
     else:
-        return None
+        body["mode_only"] = True
     return body
 
 
@@ -2033,11 +2046,12 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     answer that cannot be read, asks the person for a call that runs
     something."""
     name = str(tool_name or "")
-    if name not in RULES_TOOLS:
-        return None
-    body = rules_question(name, args, str(session_id or ""), str(task_id or ""))
+    session = str(session_id or "")
+    body = rules_question(name, args, session, str(task_id or ""))
     if body is None:
         return None
+    if body.get("mode_only"):
+        return _mode_gate(name, body, session)
     subject = str(body.get("command") or body.get("text") or "\n".join(body.get("paths") or []))
     if _coordinates() is None:
         # A runtime the app meant to follow, whose coordinates could not be
@@ -2046,10 +2060,21 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         return unverified(name, subject) if _fails_closed(name) else None
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
+        # Silent: only a session last heard in Build goes on as before.
+        if not _last_heard_build(session):
+            return _plan_block()
         return unverified(name, subject) if _fails_closed(name) else None
+    _note_mode(session, answer)
     if answer.get("tracked") is False:
         return None
     action = answer.get("action")
+    mode = answer.get("mode")
+    if mode not in ("build", "plan", "auto"):
+        # An answer that does not say the run's mode is not read.
+        return _refusal(answer)
+    if _plan_like(mode) and action != "allow":
+        # Plan accepts an explicit allow and nothing else.
+        return _refusal(answer)
     if action == "allow":
         return None
     if action == "deny":
@@ -2062,6 +2087,59 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     if not isinstance(card, dict) or not isinstance(key, str) or not RULE_KEY.fullmatch(key):
         return unverified(name, subject)
     return _rule_approval(card, key)
+
+
+def _note_mode(session: str, answer: dict) -> None:
+    mode = answer.get("mode")
+    if isinstance(mode, str) and session:
+        _modes[session] = mode
+
+
+def _plan_like(mode: Any) -> bool:
+    """Plan, Auto (refused, held to Plan), or a mode this plugin does not
+    know: anything but Build is held to Plan."""
+    return mode != "build"
+
+
+def _last_heard_build(session: str) -> bool:
+    return _modes.get(session) == "build"
+
+
+def _held_to_plan(session: str) -> bool:
+    return not _last_heard_build(session)
+
+
+def _plan_block() -> dict:
+    return {
+        "action": "block",
+        "message": "Plan mode reads only, and Sub Rosa could not confirm the mode: this call does not run.",
+    }
+
+
+def _refusal(answer: dict) -> dict:
+    message = answer.get("message")
+    if not isinstance(message, str) or not message:
+        message = "Plan mode reads only: this call does not run."
+    return {"action": "block", "message": message}
+
+
+def _mode_gate(name: str, body: dict, session: str) -> Optional[dict]:
+    """A tool no rule speaks about: the run's mode decides (lot C2.5). It
+    runs on an explicit allow while the run is in Build, or when no run
+    follows the session; everything else is refused: a deny, an ask, an
+    unknown answer, and the service's silence unless the session was last
+    heard in Build."""
+    if _coordinates() is None:
+        return None
+    answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code mode did not answer (%s)")
+    if answer is None:
+        return None if _last_heard_build(session) else _plan_block()
+    _note_mode(session, answer)
+    if answer.get("tracked") is False:
+        return None
+    if answer.get("action") == "allow" and answer.get("mode") == "build":
+        return None
+    return _refusal(answer)
 
 
 # The run's guards (`guards.py`), once `register` loaded them.
@@ -2124,6 +2202,8 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     except Exception as error:  # noqa: BLE001 - said, and a command is asked
         _warn("the code rules failed (%s)", error)
         name = str(tool_name or "")
+        if not _last_heard_build(str(kwargs.get("session_id") or "")):
+            return _plan_block()
         if name in RULES_TOOLS and _fails_closed(name):
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
             subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""

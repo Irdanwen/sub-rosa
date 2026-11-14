@@ -10,9 +10,16 @@
 //!
 //! The mode is kept on the run's row (`code_runs.mode`) and in memory for
 //! the code service, which answers the plugin's question before the rules
-//! do (`plan_gate`). A run read back after a restart is in the mode its row
-//! says from the moment the window asks for it (Code mode's controls do as
-//! soon as the chat is shown); until then it is in Build, the rules' mode.
+//! do (`plan_gate`). The memory is filled from the row whenever a run is
+//! created or followed again (`runs::create`, `commands::ensure_live`), so
+//! a run in Plan stays in Plan across a restart. What the memory does not
+//! know, or cannot read, is Plan: the strictest mode, never Build.
+//!
+//! Plan's tools are a closed list: the reads, `write_file` on the plan, and
+//! `patch` replacing text in the plan alone. Every other tool is refused,
+//! whatever the plugin calls it (`mode_only` questions). The plan is the
+//! plan only by its real path: no link in the way, neither the file nor its
+//! folder.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -45,26 +52,36 @@ impl Mode {
         }
     }
 
+    /// A mode as written; anything else is Plan, the strictest.
     #[must_use]
     pub fn parse(value: &str) -> Self {
         match value {
-            "plan" => Self::Plan,
+            "build" => Self::Build,
             "auto" => Self::Auto,
-            _ => Self::Build,
+            _ => Self::Plan,
         }
     }
 }
 
 static MODES: LazyLock<Mutex<HashMap<String, Mode>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The run's mode as the service knows it (Build when it does not).
+/// The run's mode as the service knows it; Plan when it does not, or when
+/// its memory cannot be read.
 #[must_use]
 pub fn mode_of(run_id: &str) -> Mode {
-    MODES
-        .lock()
-        .ok()
-        .and_then(|modes| modes.get(run_id).copied())
-        .unwrap_or(Mode::Build)
+    match MODES.lock() {
+        Ok(modes) => modes.get(run_id).copied().unwrap_or(Mode::Plan),
+        Err(_) => Mode::Plan,
+    }
+}
+
+/// Tests only: a run registered without a row gets `mode` unless a test
+/// set one.
+#[cfg(test)]
+pub fn remember_if_unknown(run_id: &str, mode: Mode) {
+    if let Ok(mut modes) = MODES.lock() {
+        modes.entry(run_id.to_string()).or_insert(mode);
+    }
 }
 
 pub fn remember(run_id: &str, mode: Mode) {
@@ -91,40 +108,74 @@ fn lexical(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Whether `path` (absolute, as the file tools give it) is the run's plan.
+/// Whether `path` (absolute, as the file tools give it) is the run's plan,
+/// by its real path: the folder canonical, `.subrosa` a real folder or not
+/// there yet, `plan.md` a plain file or not there yet, never a link.
 #[must_use]
 pub fn is_plan(path: &str, root: &Path) -> bool {
-    let Some(path) = lexical(Path::new(path)) else {
+    let Ok(root) = root.canonicalize() else {
         return false;
     };
+    let folder = root.join(".subrosa");
     let plan = root.join(PLAN_FILE);
-    if path == plan {
-        return true;
+    match std::fs::symlink_metadata(&folder) {
+        Ok(meta) if !meta.file_type().is_dir() => return false,
+        Ok(_) | Err(_) => {}
     }
-    // The folder may be named through a link (`/tmp` and `/private/tmp`).
-    root.canonicalize()
-        .map(|root| path == root.join(PLAN_FILE))
-        .unwrap_or(false)
+    match std::fs::symlink_metadata(&plan) {
+        Ok(meta) if !meta.file_type().is_file() => return false,
+        Ok(_) | Err(_) => {}
+    }
+    let Some(asked) = lexical(Path::new(path)) else {
+        return false;
+    };
+    // The path as asked, its parent made real when it exists (the folder
+    // may be named through a link of the system, `/tmp`).
+    let real = match (asked.parent(), asked.file_name()) {
+        (Some(parent), Some(name)) => match parent.canonicalize() {
+            Ok(parent) => parent.join(name),
+            Err(_) => asked.clone(),
+        },
+        _ => return false,
+    };
+    real == plan
 }
 
+/// The reads Plan lets the rules judge.
 const READ_TOOLS: &[&str] = &["read_file", "search_files"];
-const WRITE_TOOLS: &[&str] = &["write_file", "patch"];
 
-/// The service's answer to a call of a run in Plan mode, before the rules
-/// are asked; `None` lets the rules answer.
+/// What a call of Plan asks, as the plugin read it.
+pub struct PlanCall<'a> {
+    pub tool: &'a str,
+    pub paths: &'a [String],
+    /// `patch`: `replace` or `patch` (V4A); `None` when the plugin did not say.
+    pub patch_mode: Option<&'a str>,
+}
+
+/// The service's answer to a call of a run in Plan (or in Auto, refused,
+/// held to Plan), before the rules are asked; `None` lets the rules answer.
+/// A closed list: the reads, `write_file` on the plan, `patch` replacing
+/// text in the plan; everything else is refused.
 #[must_use]
-pub fn plan_gate(mode: Mode, tool: &str, paths: &[String], root: Option<&Path>) -> Option<Value> {
-    if mode != Mode::Plan || READ_TOOLS.contains(&tool) {
+pub fn plan_gate(mode: Mode, call: &PlanCall<'_>, root: Option<&Path>) -> Option<Value> {
+    if mode == Mode::Build || READ_TOOLS.contains(&call.tool) {
         return None;
     }
-    if WRITE_TOOLS.contains(&tool) {
-        if let Some(root) = root {
-            if !paths.is_empty() && paths.iter().all(|path| is_plan(path, root)) {
-                return None;
-            }
-        }
+    let on_the_plan = || match (root, call.paths) {
+        (Some(root), [only]) => is_plan(only, root),
+        _ => false,
+    };
+    let allowed = match call.tool {
+        "write_file" => on_the_plan(),
+        "patch" => call.patch_mode == Some("replace") && on_the_plan(),
+        _ => false,
+    };
+    if allowed {
+        return None;
+    }
+    if call.tool == "write_file" || call.tool == "patch" {
         return Some(refusal(
-            "Plan mode reads only: the one file you may write is the plan, .subrosa/plan.md in the working folder. Write the plan there and stop; the person approves it to switch to Build.",
+            "Plan mode reads only: the one file you may write is the plan, .subrosa/plan.md in the working folder, with write_file or a patch that replaces text in it. Write the plan there and stop; the person approves it to switch to Build.",
         ));
     }
     Some(refusal(
@@ -153,16 +204,22 @@ pub struct RunMode {
     pub plan_path: Option<String>,
 }
 
-async fn run_of(app: &AppHandle, session_id: &str) -> Result<Option<crate::code::runs::CodeRun>, AppError> {
+async fn run_of(
+    app: &AppHandle,
+    session_id: &str,
+) -> Result<Option<crate::code::runs::CodeRun>, AppError> {
     let pool = crate::commands::repositories(app).await?.pool.clone();
     crate::code::runs::latest_for_session(&pool, session_id).await
 }
 
 fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {
     RunMode {
-        plan_path: run
-            .as_ref()
-            .map(|run| Path::new(&run.folder).join(PLAN_FILE).to_string_lossy().into_owned()),
+        plan_path: run.as_ref().map(|run| {
+            Path::new(&run.folder)
+                .join(PLAN_FILE)
+                .to_string_lossy()
+                .into_owned()
+        }),
         run_id: run.map(|run| run.id),
         mode,
     }
@@ -172,7 +229,9 @@ fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {
 #[tauri::command]
 pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMode, AppError> {
     let run = run_of(&app, &request.session_id).await?;
-    let mode = run.as_ref().map_or(Mode::Build, |run| Mode::parse(&run.mode));
+    let mode = run
+        .as_ref()
+        .map_or(Mode::Build, |run| Mode::parse(&run.mode));
     if let Some(run) = &run {
         remember(&run.id, mode);
     }
@@ -206,55 +265,142 @@ pub async fn code_run_set_mode(app: AppHandle, request: ModeRequest) -> Result<R
 mod tests {
     use super::*;
 
-    fn root() -> PathBuf {
-        PathBuf::from("/work/project")
+    fn project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        (dir, root)
+    }
+
+    fn plan_path(root: &Path) -> String {
+        root.join(PLAN_FILE).to_string_lossy().into_owned()
+    }
+
+    fn gate(tool: &str, paths: &[String], patch_mode: Option<&str>, root: &Path) -> Option<Value> {
+        plan_gate(
+            Mode::Plan,
+            &PlanCall {
+                tool,
+                paths,
+                patch_mode,
+            },
+            Some(root),
+        )
     }
 
     #[test]
     fn plan_mode_lets_reads_through_and_the_plan_be_written() {
-        assert!(plan_gate(Mode::Plan, "read_file", &[], Some(&root())).is_none());
-        assert!(plan_gate(Mode::Plan, "search_files", &[], Some(&root())).is_none());
-        let plan = vec!["/work/project/.subrosa/plan.md".to_string()];
-        assert!(plan_gate(Mode::Plan, "write_file", &plan, Some(&root())).is_none());
-        assert!(plan_gate(Mode::Plan, "patch", &plan, Some(&root())).is_none());
+        let (_dir, root) = project();
+        assert!(gate("read_file", &[], None, &root).is_none());
+        assert!(gate("search_files", &[], None, &root).is_none());
+        let plan = vec![plan_path(&root)];
+        assert!(gate("write_file", &plan, None, &root).is_none());
+        assert!(gate("patch", &plan, Some("replace"), &root).is_none());
     }
 
     #[test]
-    fn plan_mode_refuses_every_other_write_and_every_command() {
+    fn plan_mode_refuses_every_other_write_and_every_other_tool() {
+        let (_dir, root) = project();
+        let plan = plan_path(&root);
         for paths in [
-            vec!["/work/project/src/main.rs".to_string()],
-            vec!["/work/project/.subrosa/plan.md".to_string(), "/work/project/a".to_string()],
-            vec!["/work/project/.subrosa/../.subrosa/plan.md/../../x".to_string()],
-            vec!["/work/project/.subrosa/plan.md.bak".to_string()],
+            vec![root.join("src/main.rs").to_string_lossy().into_owned()],
+            vec![plan.clone(), root.join("a").to_string_lossy().into_owned()],
+            vec![format!("{plan}.bak")],
             vec![],
         ] {
-            let answer = plan_gate(Mode::Plan, "write_file", &paths, Some(&root())).unwrap();
+            let answer = gate("write_file", &paths, None, &root).unwrap();
             assert_eq!(answer["action"], "deny", "{paths:?}");
         }
-        for tool in ["terminal", "execute_code", "process", "delegate_task"] {
-            let answer = plan_gate(Mode::Plan, tool, &[], Some(&root())).unwrap();
+        // A patch: a V4A body, or one the plugin did not describe.
+        for mode in [Some("patch"), None, Some("anything")] {
+            assert_eq!(
+                gate("patch", std::slice::from_ref(&plan), mode, &root).unwrap()["action"],
+                "deny"
+            );
+        }
+        for tool in [
+            "terminal",
+            "execute_code",
+            "process",
+            "delegate_task",
+            "mcp__subrosa_code__structural_rewrite_apply",
+            "browser_navigate",
+            "",
+        ] {
+            let answer = gate(tool, &[], None, &root).unwrap();
             assert_eq!(answer["action"], "deny", "{tool}");
-            assert!(answer["message"].as_str().unwrap().contains("Plan mode reads only"));
         }
         // No folder known: not even the plan.
-        let plan = vec!["/work/project/.subrosa/plan.md".to_string()];
-        assert!(plan_gate(Mode::Plan, "write_file", &plan, None).is_some());
+        let plan = vec![plan];
+        let none = plan_gate(
+            Mode::Plan,
+            &PlanCall {
+                tool: "write_file",
+                paths: &plan,
+                patch_mode: None,
+            },
+            None,
+        );
+        assert!(none.is_some());
     }
 
     #[test]
-    fn a_plan_named_with_dots_that_lead_back_is_the_plan() {
-        assert!(is_plan("/work/project/src/../.subrosa/./plan.md", &root()));
-        assert!(!is_plan("/work/project/../project2/.subrosa/plan.md", &root()));
+    fn auto_is_held_to_plan() {
+        let (_dir, root) = project();
+        let call = PlanCall {
+            tool: "terminal",
+            paths: &[],
+            patch_mode: None,
+        };
+        assert_eq!(
+            plan_gate(Mode::Auto, &call, Some(&root)).unwrap()["action"],
+            "deny"
+        );
     }
 
     #[test]
-    fn build_leaves_everything_to_the_rules_and_auto_is_unknown_until_set() {
-        for tool in ["terminal", "write_file", "execute_code"] {
-            assert!(plan_gate(Mode::Build, tool, &[], Some(&root())).is_none());
+    fn the_plan_is_the_plan_by_its_real_path_only() {
+        let (_dir, root) = project();
+        let plan = plan_path(&root);
+        assert!(is_plan(&plan, &root));
+        assert!(is_plan(
+            &root.join("src/../.subrosa/./plan.md").to_string_lossy(),
+            &root
+        ));
+        assert!(!is_plan(
+            &root.join("../x/.subrosa/plan.md").to_string_lossy(),
+            &root
+        ));
+        #[cfg(unix)]
+        {
+            // plan.md a link to another file of the project.
+            std::fs::create_dir_all(root.join(".subrosa")).unwrap();
+            std::os::unix::fs::symlink(root.join("src/main.rs"), root.join(PLAN_FILE)).unwrap();
+            assert!(!is_plan(&plan, &root));
+            std::fs::remove_file(root.join(PLAN_FILE)).unwrap();
+            assert!(is_plan(&plan, &root));
+            // .subrosa a link to another folder.
+            std::fs::remove_dir(root.join(".subrosa")).unwrap();
+            std::os::unix::fs::symlink(root.join("src"), root.join(".subrosa")).unwrap();
+            assert!(!is_plan(&plan, &root));
         }
-        assert_eq!(mode_of("a-run-nobody-set"), Mode::Build);
-        remember("a-run-in-plan", Mode::Plan);
-        assert_eq!(mode_of("a-run-in-plan"), Mode::Plan);
-        assert_eq!(Mode::parse("anything"), Mode::Build);
+    }
+
+    #[test]
+    fn a_run_the_service_does_not_know_is_in_plan_never_in_build() {
+        assert_eq!(mode_of("a-run-nobody-set"), Mode::Plan);
+        remember("a-run-in-build", Mode::Build);
+        assert_eq!(mode_of("a-run-in-build"), Mode::Build);
+        assert_eq!(Mode::parse("anything"), Mode::Plan);
+        assert_eq!(Mode::parse("build"), Mode::Build);
+        let (_dir, root) = project();
+        for tool in ["terminal", "write_file", "execute_code", "delegate_task"] {
+            let call = PlanCall {
+                tool,
+                paths: &[],
+                patch_mode: None,
+            };
+            assert!(plan_gate(Mode::Build, &call, Some(&root)).is_none());
+        }
     }
 }

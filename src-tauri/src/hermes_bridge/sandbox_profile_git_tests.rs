@@ -27,7 +27,10 @@ fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(next) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&next) else {
-            out.push((next.to_string_lossy().into_owned(), b"<file or gone>".to_vec()));
+            out.push((
+                next.to_string_lossy().into_owned(),
+                b"<file or gone>".to_vec(),
+            ));
             continue;
         };
         for entry in entries.flatten() {
@@ -75,7 +78,10 @@ fn no_way_through_the_jail_changes_a_git_folder_of_the_project() {
     for script in tries {
         let out = jail.sh(&format!("cd {} && {script}", shell_quote(&project)));
         let after: Vec<_> = watched.iter().map(|dir| contents(dir)).collect();
-        assert_eq!(after, before, "the jail changed a git folder with: {script} ({out:?})");
+        assert_eq!(
+            after, before,
+            "the jail changed a git folder with: {script} ({out:?})"
+        );
     }
     assert!(!project.join("fresh/.git").exists(), "a new .git was made");
     // A hard link may be made, but writing through it is refused: the
@@ -97,6 +103,9 @@ fn the_rest_of_the_project_stays_writable() {
         "notes.gitlab",
         "sub/README.md",
     ] {
-        assert!(jail.can_write(&project.join(name)), "{name} is not writable");
+        assert!(
+            jail.can_write(&project.join(name)),
+            "{name} is not writable"
+        );
     }
 }

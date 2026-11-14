@@ -85,6 +85,18 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     .execute(pool)
     .await
     .map_err(failed)?;
+    // The code service learns the run's mode from its row (lot C2.5): a run
+    // resumed keeps the mode it was left in.
+    let mode: Option<String> = query("SELECT mode FROM code_runs WHERE id = ?1")
+        .bind(run.id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?
+        .and_then(|row| row.try_get::<String, _>("mode").ok());
+    crate::code::surface::modes::remember(
+        run.id,
+        crate::code::surface::modes::Mode::parse(mode.as_deref().unwrap_or("plan")),
+    );
     Ok(())
 }
 

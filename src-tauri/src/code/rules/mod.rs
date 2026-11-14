@@ -421,6 +421,15 @@ pub fn keep(path: &Path, kept: &[Kept]) -> Result<Vec<Rule>, String> {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Ask {
     pub session_id: String,
+    /// `patch`: `replace` (one file, its old and new text) or `patch` (a
+    /// V4A body that may name several files), as the plugin read the call;
+    /// absent from an older plugin (lot C2.5: Plan then refuses the patch).
+    #[serde(default)]
+    pub patch_mode: Option<String>,
+    /// A tool no rule speaks about, asked only for the run's mode (lot C2.5):
+    /// in Plan, every tool off the closed list is refused.
+    #[serde(default)]
+    pub mode_only: bool,
     #[serde(default)]
     pub lineage: Vec<String>,
     pub tool_name: String,

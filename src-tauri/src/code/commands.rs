@@ -207,7 +207,13 @@ pub(crate) async fn ensure_live(
     }
     let pool = crate::commands::repositories(app).await?.pool.clone();
     match runs::get(&pool, run_id).await? {
-        Some(row) if row.status == "running" => {}
+        Some(row) if row.status == "running" => {
+            // The service learns the run's mode from its row (lot C2.5).
+            crate::code::surface::modes::remember(
+                run_id,
+                crate::code::surface::modes::Mode::parse(&row.mode),
+            );
+        }
         _ => {
             return Err(AppError::new(
                 "code_timeline_not_running",

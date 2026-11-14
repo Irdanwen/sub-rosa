@@ -348,6 +348,8 @@ fn ask(session_id: &str, command: &str, cwd: &Path) -> Ask {
         path: None,
         env_changed: Vec::new(),
         env_unknown: false,
+        patch_mode: None,
+        mode_only: false,
     }
 }
 

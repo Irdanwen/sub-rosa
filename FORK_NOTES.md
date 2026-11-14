@@ -5250,3 +5250,26 @@ quatorze en tout. La surface à trois volets du plan n'est pas construite :
 elle demande de recomposer la mise en page d'`AgentWorkspace.tsx`, ce que le
 cliquet de taille interdit ici ; le panneau du bas en tient lieu (rail en
 bas, terminal, fichiers, plan), sans la colonne des runs à gauche.
+
+**Correctifs de sécurité de C2.4 à C2.6 (2026-11-14, addendum ADR-0126).**
+Votre terminal ne s'ouvre que pour un projet approuvé (`may_open_terminal`,
+qui refuse sur cette branche jusqu'à la fusion de C3.2), force
+`core.fsmonitor=false` par `GIT_CONFIG_*`, envoie sa sortie par un
+`tauri::ipc::Channel` à la seule fenêtre qui l'a ouvert, et n'obéit qu'à
+elle (seule la fenêtre `main` en ouvre un). Le mode Plan échoue fermé : mode
+inconnu ou illisible = Plan, mode relu de la ligne du run à la création et au
+suivi, liste fermée d'outils (le greffon demande désormais au service pour
+tout outil, `mode_only`, écritures sans chemin lisible comprises, et garde
+le dernier mode entendu dans `_subrosa_code_state`), seul un `allow`
+explicite passe en Plan, et le silence du service bloque sauf pour une
+session entendue en Build ; le service répond Plan avant le contrôle du
+runtime, plan reconnu par son chemin réel sans lien. La visionneuse refuse tout chemin qui passe par un
+lien et écrit sans suivre de lien. Le mode Plan du CLI (`--mode plan`) refuse
+désormais aussi les commandes, plus strict qu'avant.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes/subrosa_code.py` | `rules_question` envoie `patch_mode` et pose `mode_only` pour tout outil sans règle ; `_mode_gate`, `_LAST_MODE`, blocage si le dernier mode entendu est Plan | Réappliquer |
+| `src-tauri/src/code/rules/mod.rs` | `Ask.patch_mode`, `Ask.mode_only` | Réappliquer |
+| `src-tauri/src/code/service/mod.rs` | La réponse porte `mode` ; une question `mode_only` hors Plan est permise ; `register` (tests seulement) range en Build un run sans ligne | Réappliquer |
+| `src-tauri/src/code/commands.rs` | `ensure_live` apprend au service le mode lu sur la ligne | Réappliquer |

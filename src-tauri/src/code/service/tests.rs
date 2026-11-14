@@ -1464,6 +1464,33 @@ fn the_rules_answer_the_runtime_that_serves_the_run_and_ask_any_other() {
     // A body that names no tool is refused.
     let (status, _) = post(service.port, "/rules/decide", Some(&token_open), "", "{}");
     assert_eq!(status, 400);
+    // Plan (lot C2.5): a closed list, answered before the rules, whatever
+    // the tool; and in Build, a tool no rule speaks about runs.
+    let mode_only = |session: &str, tool: &str| {
+        post(
+            service.port,
+            "/rules/decide",
+            Some(&token_jailed),
+            "",
+            &serde_json::json!({"session_id": session, "tool_name": tool, "mode_only": true})
+                .to_string(),
+        )
+        .1
+    };
+    let build = mode_only("session-rules-j", "browser_navigate");
+    assert_eq!(
+        (build["action"].as_str(), build["mode"].as_str()),
+        (Some("allow"), Some("build"))
+    );
+    crate::code::surface::modes::remember("run_rules_j", crate::code::surface::modes::Mode::Plan);
+    let planned = ask(&token_jailed, "session-rules-j", "ls");
+    assert_eq!(
+        (planned["action"].as_str(), planned["mode"].as_str()),
+        (Some("deny"), Some("plan"))
+    );
+    let tool = mode_only("session-rules-j", "delegate_task");
+    assert_eq!(tool["action"], "deny", "{tool}");
+    crate::code::surface::modes::remember("run_rules_j", crate::code::surface::modes::Mode::Build);
     unregister("session-rules-j");
     unregister("session-rules-u");
     jailed_run.close();

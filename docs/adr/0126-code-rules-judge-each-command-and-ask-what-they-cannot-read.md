@@ -1072,3 +1072,58 @@ protection of `.git` is all there is, as before. A bare repository kept
 elsewhere in the folder under another name (`project.git/`) is not a
 `.git` and stays writable; nothing runs its hooks unless the person points
 git at it.
+
+## Addendum 2026-11-14: the person's terminal opens on trust; Plan fails closed
+
+Two security reviews of lots C2.4 to C2.6 found five ways the surface
+failed open. Each is closed at its cause.
+
+**The person's terminal is a way out of the jail.** It runs their login
+shell in the folder the jailed agent writes, and a profile runs what the
+folder holds on entering it: direnv's `.envrc`, a prompt calling
+`git status`, which reads `.git/config` and may start `core.fsmonitor` or
+`core.hooksPath`, `.git/hooks/*`. What the agent planted would run as the
+person, outside the jail.
+- The terminal opens only for a project the person trusts, its print
+  unchanged since (project trust, lot C3.2), through one gate,
+  `may_open_terminal`. Until C3.2 is merged it refuses, and the window
+  says "The terminal opens once you trust this project."
+- In the terminal, `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` force
+  `core.fsmonitor=false`, after the person's own; their hooks are not
+  touched beyond.
+- **What project trust must list** (carried to C3.2): next to the
+  project's commands, agents, hooks and MCP servers, `.envrc` (and other
+  files a shell runs on entering a folder) and the git keys that start a
+  program: `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`,
+  `core.editor`, `core.pager`, `diff.*.textconv`, `filter.*.clean` and
+  `smudge`, `credential.helper`, and `.git/hooks/*`.
+- Its output goes to the window that opened it, on a channel of its own,
+  never to every window; only the main window opens one, and only the
+  window that opened a terminal may type into it, resize it or close it.
+
+**Plan fails closed.** A mode the code service does not know, or cannot
+read, is Plan, never Build; the service learns each run's mode from its
+row when the run is created or followed again, so a run in Plan stays in
+Plan across a restart. Plan's tools are a closed list: the reads,
+`write_file` on the plan, and `patch` replacing text in the plan alone (a
+V4A body, a patch the plugin did not describe, or a write whose path
+cannot be read, is refused). The service answers Plan before anything else,
+before it asks whether the runtime may act on the run, and refuses a
+question for the mode alone from a runtime that may not. The plugin now
+asks about every tool, file writes with no path read included, a tool no
+rule speaks about for the mode alone, and keeps the last mode it heard,
+with its coordinates, across a reload of the plugin. It lets a call go on
+only on an answer that says the run's mode and, in Plan or Auto, an
+explicit allow; an ask, an unknown action, an answer without a mode, and
+the service's silence are refused, unless the session was last heard in
+Build (then silence is handled as before: a command asked, a file tool on). The plan is the plan by its real
+path only: neither `.subrosa` nor `plan.md` may be a link. The agent's own
+`write_file` opens the file (no managed patch adds `O_NOFOLLOW` to it): a
+link made between the gate and the write would need a tool Plan refuses,
+or a background process left from Build; in Sandboxed mode the jail
+bounds that write to the project, `.git` excluded.
+
+**The viewer saves no file through a link.** A path is refused when any
+step of it is a link, and the `.git` and secret checks run on the path as
+given and as resolved; the file is read with `O_NOFOLLOW`, written to a
+new file of its own, looked at once more, then renamed in place.
