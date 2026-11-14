@@ -1,0 +1,184 @@
+# ADR-0128: An external engine reaches Carpe Diem through a metered passthrough
+
+Date: 2026-11-14. Status: accepted. Lot C4.2 of the Code plan (palier P4,
+"egress, then external engines"). Builds on
+[ADR-0008](0008-studio-media-proxy-in-tauri.md) (the fork calls Carpe Diem
+directly, with the key it already holds),
+[ADR-0027](0027-long-form-summaries-are-a-fork-side-map-reduce-over-turns.md)
+(nothing in `june-api/`),
+[ADR-0124](0124-the-code-timeline-observes-and-attributes-every-write-it-never-intercepts.md)
+(the loopback code service, its tokens, its bounded ports, and the run
+guards' budget of its 2026-10-31 addendum). Lot C4.3 (Claude Code through
+ACP) is its first user. No migration.
+
+## Context
+
+The plan lets a person run a code task with an engine they installed
+(Claude Code first). Claude Code speaks Anthropic's Messages API and reads
+its address from `ANTHROPIC_BASE_URL`. Carpe Diem serves that API
+(`/api/operator/v1/messages`), so the first idea was to point the engine at
+it with the person's key. That idea was rejected in the plan's own review
+("the Anthropic passthrough, underestimated"), and the reasons are the
+decision:
+
+- the engine would hold the `cdm_` key, in its environment and its
+  settings, readable by every process it starts;
+- the run budget would be blind: the app meters Hermes through its plugin,
+  and an external engine reports to nobody;
+- the egress ledger would never see the calls;
+- a model the operator does not price, or does not list as text, would be
+  billed (or refused) with no word from the app.
+
+What Carpe Diem does on that route was measured with one real call on
+2026-11-14 (`claude-haiku-5-5`, `max_tokens` 12, streamed, "Say hi.", 1 767
+input and 6 output tokens, about $0.00008): `message_start` carries a usage
+of zeros, `message_delta` the whole usage (cache reads and writes
+included), `x-carpe-route: tee` and `x-carpe-available-credits` come in the
+response's headers, no attestation receipt header. The operator adds its
+own system prompt (1 767 input tokens for two words).
+
+## Decision
+
+1. **A fork-side route on the loopback.** `src-tauri/src/code/anthropic_passthrough.rs`
+   serves `POST /v1/messages` (Anthropic's `?beta=true` query kept, nothing
+   else) on `127.0.0.1`, a free port, at most 16 connections held, a thread
+   and a runtime of its own, as the code service. It calls
+   `<operator root>/v1/messages` directly with the key read from the
+   keychain for each request (the ADR-0008 pattern), never through the
+   sidecar: no route, prompt or line in `june-api/`. No managed Hermes
+   patch either: Hermes does not use it.
+2. **The run's token, never the key.** `open_run` issues a random token per
+   run; the engine sends it as `Authorization: Bearer` (or `x-api-key`), and
+   the run is read from the app's registry by that token, compared in
+   constant time. No token, a wrong one, a closed run, or a request with
+   `Origin` (a browser page): refused before the body is read. The key is
+   attached to the upstream request only; an operator message that would
+   echo it is masked; no log line carries it. `Grant::engine_env` gives C4.3
+   the engine's variables (base, token, models). The token travels in the
+   engine's environment because Claude Code reads it there; it opens one
+   run's budget on one loopback port, nothing else, and dies with the run.
+3. **A closed list of models.** Only the operator's text models
+   (`carpe_diem_type: text` in `/v1/models`) whose input and output prices
+   `/pricing` publishes pass, compared exactly. Anything else is refused
+   with `not_found_error`, never relayed. A list that cannot be read, or
+   reads empty, refuses everything (`overloaded_error`, so the engine tries
+   again later). The list is read again every 15 minutes.
+   `ANTHROPIC_SMALL_FAST_MODEL` (and the newer `ANTHROPIC_DEFAULT_HAIKU_MODEL`)
+   is the run's fast model, `claude-haiku-5-5` unless the run names another;
+   a run opens only when both its models are on the list. The Opus and
+   Sonnet aliases are set to the run's model, so a subagent never asks for
+   a model the passthrough refuses.
+4. **Counting as the answer passes.** The body goes byte for byte, so
+   `cache_control` reaches the operator as written. The answer is relayed
+   chunk by chunk (chunked encoding, so a cut upstream reaches the engine as
+   an incomplete answer, not a short one) while a meter reads its frames
+   without holding them: each usage field is the larger of `message_start`
+   and `message_delta` (`input_tokens`, `output_tokens`,
+   `cache_read_input_tokens`, `cache_creation_input_tokens`). An answer is
+   metered only when it said it was over (`message_stop`), carried no error
+   frame, and reported an output count and some input. Anything else (a
+   cut, no usage, an error frame, a JSON answer over 8 MiB or not JSON) is
+   counted at its **ceiling** (every request byte a token at the model's
+   dearest input price, plus 8 192 tokens the operator may add, plus
+   `max_tokens` at the output price), with a log line saying why. A refusal
+   from the operator (any non-2xx) is not billed (carpe-diem-errors) and
+   counts nothing; a request that never connected neither; any other
+   transport failure counts its ceiling. Prices are the operator's: input,
+   output, `cacheInputPrice` for a read (the input price without one),
+   `cacheWritePrice` for a write (1.25 times the input without one, more
+   than any write price the operator lists).
+5. **The budget and the balance, before and during.** A run has a budget
+   ($2.00 unless set, at most $100, the run guards' bounds); `set_budget`
+   is the Rust side of the run bar's setting (C2.5). A request is refused
+   (`billing_error`, 402, a sentence) when what was counted plus the running
+   estimates of the answers in flight reach it. During a stream, the
+   running estimate (the input `message_start` reported, else the request's
+   bytes over four; the output from the characters generated) is checked on
+   every chunk; crossing the budget ends the answer with an Anthropic error
+   frame and a clean end of the body, and the answer counts its ceiling.
+   Before each call, the balance (read through the app's rail-aware reading,
+   at most a minute old, refreshed from `x-carpe-available-credits` on every
+   answer) minus what was counted since and what is in flight must stay
+   above the run's reserve ($0.50 unless set); a balance that cannot be read
+   refuses.
+6. **Errors the engine reads.** The operator's answers come back in
+   Anthropic's shape: 400 `invalid_request_error` (its words, masked and
+   bounded), 401 and 403 `permission_error` (the app's key, never the
+   engine's), 402 `billing_error`, 404 `not_found_error`, 413
+   `request_too_large`, 429 `rate_limit_error` with its `retry-after`, 503
+   `overloaded_error` (529, which Claude Code retries), any other 5xx
+   `api_error`. A sentence a person may read goes through `tr!` (six
+   languages).
+7. **One egress row per call.** Host (the operator's), purpose
+   `code run <run id>`, bytes each way, status, duration, model. The ledger
+   has no token column (migration 021): the tokens of each call are in the
+   run's `PassStats` (`cache_stats`) and in the call's log line, which names
+   the host, the run, the bytes and every token count. The catalog, price
+   and balance reads are rows of their own. Carpe Diem's host is already
+   declared (`egress.rs`); the operator root is the person's base, so no
+   host is added.
+
+`cache_stats(run_id)` returns what the run counted: requests, refusals,
+answers counted at their ceiling or cut for the budget, every token count,
+the cache's hit ratio, the dollars spent and the budget.
+
+## The gate: counting within 1 % of Carpe Diem's ledger
+
+The P4 gate on this lot is that what the passthrough counts for a run is
+within 1 % of what Carpe Diem's usage ledger bills for the same calls. The
+real measure comes with C4.3, on the bench. The procedure:
+
+1. Use a key no other process uses during the measure (a fresh key issued
+   for the bench, or the app quit and the sidecar stopped), and note the
+   time `t0` (UTC).
+2. Open a run with a budget above the bench's cost, run the bench's tasks
+   with Claude Code through the passthrough, close the run, and note `t1`.
+   Keep `cache_stats(run_id)` and the number of egress rows whose purpose is
+   `code run <run id>` and whose status is 200.
+3. Read `GET <operator root>/buyer/usage?limit=200&offset=…` with the same
+   key, every page, and keep the events whose `created_at` falls in
+   `[t0, t1]`. Their count must equal the rows of step 2 (a difference is a
+   call one side did not see: a failure of the gate, whatever the dollars
+   say). Sum their `cost_usdc`.
+4. The gate holds when `|spent_usd - Σ cost_usdc| / Σ cost_usdc ≤ 0.01`,
+   with no answer counted at its ceiling (`ceiling_counted = 0`); a run
+   with ceiling-counted answers is measured again, since the ceiling
+   over-counts by design. The token counts are compared too:
+   `input_tokens + cache_read_tokens + cache_creation_tokens` against
+   `Σ prompt_tokens`, `output_tokens` against `Σ completion_tokens`.
+5. The day's price `multiplier` changes at 00:00 UTC: a measure that
+   crosses midnight is split at it, the price table read again on each side.
+
+## Alternatives rejected
+
+- **Point the engine at Carpe Diem with the key.** The four reasons above.
+- **A route in the sidecar (`june-api`).** ADR-0027: every line there is a
+  line the upstream sync merges again forever, and the sidecar has no notion
+  of a run.
+- **The code service's port.** Its connections are short JSON exchanges
+  with a 4 MiB cap and its places are the plugins'; a minutes-long stream
+  would hold one. A port of its own keeps a flood of one from delaying the
+  other.
+- **Buffering an answer to read its usage.** The engine shows tokens as they
+  come; the meter reads lines as they pass, and only a usage frame is kept.
+- **Trusting `message_delta` alone.** Anthropic itself puts the input in
+  `message_start`; Carpe Diem puts it in the delta. The larger of the two,
+  field by field, is right for both, since both counts only grow.
+- **Counting a lost answer at zero, or at an estimate.** Either may
+  under-count what the operator billed; the ceiling cannot.
+- **A migration for a token column in the ledger.** The ledger is about
+  shapes and hosts; the tokens are a run's figures and live with the run.
+  If the person's ledger should show them, a later lot adds the column.
+
+## Consequences
+
+- Claude Code (C4.3) can run with `ANTHROPIC_BASE_URL` on the passthrough
+  and no key; its spending is held by the run budget and visible per run.
+- The operator's own system prompt is billed to every call (1 767 tokens
+  measured): Carpe Diem's `/v1/messages` may accept
+  `venice_parameters.include_venice_system_prompt: false`, unmeasured; the
+  passthrough relays the body as written and does not add it.
+- Concurrency over-spends by at most what the answers in flight cost
+  beyond their running estimates: the estimate is checked on every chunk,
+  never reserved ahead.
+- `count_tokens` is answered 404; Claude Code falls back to its own count.

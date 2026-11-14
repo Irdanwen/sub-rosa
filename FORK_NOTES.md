@@ -5098,3 +5098,71 @@ reçu un test déterministe) (une première campagne avait fait retirer la remis
 Les tests des gardes (liens, témoin, zombie, pause, B3) vivent dans
 `jail_reaper_guard_tests.rs` (`tests::guards`), sous le plafond de taille.
 Bancs, mesures et journaux : `_pilot/reaper/`.
+
+## Le passe-plat `/v1/messages` (lot C4.2, 2026-11-14, ADR-0128)
+
+Une route fork-side sur le loopback pour un moteur externe (Claude Code,
+C4.3, qui pointe `ANTHROPIC_BASE_URL` dessus), relayée vers Carpe Diem avec
+la clé `cdm_` du trousseau, appelée en direct (schéma d'ADR-0008), jamais
+par le sidecar. Rien dans `june-api/`, aucun patch Hermes géré, aucune
+migration, aucune commande Tauri (l'API est côté Rust : `open_run`,
+`close_run`, `set_budget`, `cache_stats` ; le réglage du budget dans la
+barre est C2.5).
+
+- **Fichiers ajoutés** : `src-tauri/src/code/anthropic_passthrough.rs`
+  (registre des runs par jeton, liste fermée, budget et solde, relais),
+  `anthropic_passthrough/meter.rs` (lecture de l'usage au passage, prix,
+  plafond d'une requête, pur), `anthropic_passthrough/tests.rs` (faux
+  Carpe Diem qui rejoue le flux réel du 2026-11-14, coupé, sans usage, en
+  erreur), ADR-0128.
+- **Portes, toutes en échec fermé** : jeton de run (Bearer ou `x-api-key`,
+  temps constant, avant le corps ; `Origin` refusé) ; modèles = texte du
+  catalogue Carpe Diem avec prix d'entrée et de sortie publiés, id exact
+  (liste illisible ou vide : tout est refusé) ; budget (compté + estimations
+  en vol) avant l'appel et à chaque chunk, coupure par une trame d'erreur
+  Anthropic ; solde (lecture rail-aware de l'app, une minute au plus,
+  rafraîchie par `x-carpe-available-credits`) au-dessus de la réserve du
+  run, illisible = refus ; un flux coupé, une trame d'erreur ou un usage
+  absent comptent le plafond de la requête (octets × prix d'entrée le plus
+  cher + 8 192 jetons de l'opérateur + `max_tokens` × prix de sortie).
+- **Journal d'egress** : une ligne par appel, finalité `code run <id>`. La
+  table n'a pas de colonne de jetons (migration 021) : les jetons sont dans
+  `PassStats` du run et dans la ligne de journal de l'appel.
+- **Mesuré au réel (un appel, 2026-11-14)** : `claude-haiku-5-5`, 1 767
+  jetons d'entrée (le prompt système de l'opérateur pour « Say hi. ») et 6
+  de sortie, environ 0,00008 $ ; `message_start` à zéro, tout l'usage dans
+  `message_delta`, `x-carpe-route: tee`, pas d'en-tête de reçu.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/locales/{en,fr,de,it,es,pt-BR}.json`, `backend-messages.json` | 13 phrases `tr!` du passe-plat (`pnpm i18n:extract`, traduites) | Réappliquer (relancer l'extraction) |
+
+`src-tauri/src/code/mod.rs`, `CONTEXT.md` (terme « Passthrough »),
+`docs/index.md` et `docs/parity/code.md` sont des fichiers du fork.
+
+### Pièges
+
+- **Ne pas passer par le port des plugins** : un flux de plusieurs minutes
+  y tiendrait une place ; le passe-plat a son port, son thread et 16
+  places.
+- **Encodage chunked vers le moteur** : sans lui, une coupure en amont
+  ressemblerait à une réponse courte et complète.
+- **`?beta=true`** : Claude Code l'ajoute ; c'est la seule requête relayée.
+- **Porte 1 % (P4)** : procédure dans ADR-0128 (`/buyer/usage` sur
+  `[t0, t1]`, même nombre d'appels, écart ≤ 1 %, aucun appel compté au
+  plafond) ; la mesure réelle vient avec C4.3, au banc.
+- **Le journal se teste par ce qui y est écrit, pas par un abonné** : un
+  abonné `tracing` posé par `set_default` rate des lignes quand d'autres
+  tests du processus touchent les mêmes sites d'appel en parallèle (vu en
+  campagne : test vert seul, rouge en lot). Chaque ligne est donc construite
+  entière (`Service::log`) et, en test, gardée par le service.
+- **Campagne de mutation (2026-11-14, copie hors dépôt, mutants commutables
+  par variable d'environnement, une seule compilation)** : 19 mutants sur
+  les portes (comptage : fin de flux, trame d'erreur, usage sans sortie,
+  entrée nulle, max début/delta, provision de l'opérateur, plafond compté
+  à zéro ; plafond : budget avant l'appel et pendant le flux ; solde : seuil
+  et lecture illisible ; liste : type texte, id exact, ouverture du run ;
+  jeton : comparaison, `Origin`, préfixe `Bearer` ; clé : masquage, préfixe
+  `cdm_`), 19 tués.

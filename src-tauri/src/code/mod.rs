@@ -29,10 +29,16 @@
 //! - `checks` (desktop): the tests, lints and formatters a working folder
 //!   declares, detected for the `subrosa_checks` MCP server and the
 //!   formatter the plugin runs after an edit (lots C1.3 and C1.5).
+//! - `anthropic_passthrough` (desktop): the loopback `/v1/messages` route
+//!   an external engine's model requests go through, relayed to Carpe Diem
+//!   with the person's key, counted against the run budget (lot C4.2,
+//!   ADR-0128).
 
 pub mod event;
 pub mod hermes_adapter;
 
+#[cfg(desktop)]
+pub mod anthropic_passthrough;
 #[cfg(desktop)]
 pub mod checks;
 #[cfg(desktop)]
