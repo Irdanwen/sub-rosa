@@ -154,3 +154,89 @@ fn no_repository_can_be_planted_under_another_name() {
     assert!(out.is_ok());
     assert!(!witness.exists(), "the planted command ran as the person");
 }
+
+/// In SBPL the later rule wins: every refusal that must hold over the
+/// project and the runtime's state folders comes after the last write
+/// grant of the profile, or a grant written after it reopens it.
+#[test]
+fn last_denies_come_after_every_grant() {
+    let Some((jail, _project)) = jail() else {
+        return;
+    };
+    let profile = std::fs::read_to_string(&jail.profile_path).unwrap();
+    let last_grant = profile.rfind("(allow file-write*").unwrap();
+    for refusal in [
+        "(deny file-write* (regex #\"/[Hh][Ee][Aa][Dd]$\"))",
+        "\\.[Gg][Ii][Tt](/.*)?$\"))",
+    ] {
+        let at = profile
+            .find(refusal)
+            .unwrap_or_else(|| panic!("{refusal} missing"));
+        assert!(
+            at > last_grant,
+            "{refusal} comes before a write grant that reopens it"
+        );
+    }
+}
+
+/// No `HEAD` where the runtime keeps its state, which the profile reopens
+/// after the write jail, and none made by a rename, of a file or of a
+/// folder moved into the project afterwards.
+#[test]
+fn no_head_in_the_state_folders_nor_by_a_rename() {
+    let Some((jail, project)) = jail() else {
+        return;
+    };
+    let home = &jail.hermes_home;
+    let tmp = jail.root.join("jail-tmp");
+    let script = format!(
+        "printf x > {ws}/HEAD; printf x > {cache}/HEAD; \
+         mkdir -p {tmp}/r/objects {tmp}/r/refs && printf x > {tmp}/r/HED; mv {tmp}/r/HED {tmp}/r/HEAD; \
+         mv {tmp}/r {project}/r; mv {project}/r/HED {project}/r/head; \
+         mkdir -p {cache}/s && printf x > {cache}/s/x && mv {cache}/s {project}/s && mv {project}/s/x {project}/s/Head",
+        ws = shell_quote(&home.join("workspace")),
+        cache = shell_quote(&home.join("cache")),
+        tmp = shell_quote(&tmp),
+        project = shell_quote(&project),
+    );
+    jail.sh(&script);
+    for path in [
+        home.join("workspace/HEAD"),
+        home.join("cache/HEAD"),
+        tmp.join("r/HEAD"),
+        project.join("r/HEAD"),
+        project.join("r/head"),
+        project.join("s/Head"),
+    ] {
+        assert!(!path.exists(), "{} was written", path.display());
+    }
+    // The folders themselves moved: only a file named HEAD is refused.
+    assert!(project.join("r/HED").exists() || tmp.join("r/HED").exists());
+}
+
+/// The default workspace (inside the runtime's state, reopened after the
+/// write jail) as the working folder: its `.git` stays read-only too.
+#[test]
+fn a_git_folder_in_the_default_workspace_stays_read_only() {
+    let Some(jail) = KernelJail::new(false, Some("hermes-sandboxed/workspace")) else {
+        return;
+    };
+    let workspace = jail.hermes_home.join("workspace");
+    std::fs::create_dir_all(workspace.join(".git/hooks")).unwrap();
+    std::fs::write(workspace.join(".git/config"), "[core]\n").unwrap();
+    jail.sh(&format!(
+        "printf '[core]\\n\\tfsmonitor = x\\n' >> {}/.git/config; printf x > {}/.git/hooks/pre-commit; printf ok > {}/notes.txt",
+        shell_quote(&workspace),
+        shell_quote(&workspace),
+        shell_quote(&workspace),
+    ));
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".git/config")).unwrap(),
+        "[core]\n"
+    );
+    assert!(!workspace.join(".git/hooks/pre-commit").exists());
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+        "ok"
+    );
+}

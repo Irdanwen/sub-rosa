@@ -228,34 +228,6 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     out.push_str("  (regex #\"^/dev/ttys[0-9]+$\")\n");
     out.push_str(")\n\n");
 
-    if let Some(working_dir) = grants.working_dir {
-        // Lot C2.5 (ADR-0126, F11): a program the rules let run (`make`,
-        // `python3 x.py`) could plant a hook or a `core.hooksPath` in a git
-        // folder of the project, which the person's own git then runs
-        // outside the jail. Every `.git` under the working folder, nested
-        // ones and a worktree's `.git` file included, is read-only to the
-        // agent: only the app's git (outside the jail) writes there. After
-        // every grant above, so none of them spans it; the case is folded,
-        // as the volume's names are.
-        out.push_str(";; The project's git folders: read-only to the agent (lot C2.5).\n");
-        out.push_str(&format!(
-            "(deny file-write* (regex #\"^{}/(.+/)?\\.[Gg][Ii][Tt](/.*)?$\"))\n\n",
-            sbpl_regex_escape(&working_dir.to_string_lossy())
-        ));
-    }
-
-    // Audit P2, E-1: git takes any folder holding `HEAD`, `objects/` and
-    // `refs/` for a repository, under any name, and runs what its `config`
-    // names when the person runs git there. Seatbelt cannot say "a `HEAD`
-    // next to an `objects/`", so no file named `HEAD` (any case: the
-    // volume folds it) may be written anywhere the jail writes: not in the
-    // project, not in a temp folder or the default workspace from which it
-    // could be moved in. Git finds no repository without one.
-    out.push_str(
-        ";; No file named HEAD anywhere (audit P2, E-1): no repository under another name.\n",
-    );
-    out.push_str("(deny file-write* (regex #\"/[Hh][Ee][Aa][Dd]$\"))\n\n");
-
     // ADR-0125: builds and tests run in the jail, with their caches moved into
     // the runtime's home, so nothing needs the toolchains writable. Denied by
     // name, after every grant above, so no working folder can span them.
@@ -460,7 +432,44 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
         }
         out.push_str(")\n");
     }
+    push_last_denies(&mut out, grants);
     out
+}
+
+/// The refusals no grant may reopen, written after the last
+/// `(allow file-write* …)` of the profile: in SBPL the later rule wins,
+/// and the runtime's state folders (`workspace`, `cache`...) are reopened
+/// above, after the write jail, so a refusal written before them would not
+/// hold there (the default workspace is the working folder of a chat that
+/// picked none). `last_denies_come_after_every_grant` checks the order.
+fn push_last_denies(out: &mut String, grants: &SandboxGrants<'_>) {
+    if let Some(working_dir) = grants.working_dir {
+        // Lot C2.5 (ADR-0126, F11): a program the rules let run (`make`,
+        // `python3 x.py`) could plant a hook or a `core.hooksPath` in a git
+        // folder of the project, which the person's own git then runs
+        // outside the jail. Every `.git` under the working folder, nested
+        // ones and a worktree's `.git` file included, is read-only to the
+        // agent: only the app's git (outside the jail) writes there. After
+        // every grant above, so none of them spans it; the case is folded,
+        // as the volume's names are.
+        out.push_str(";; The project's git folders: read-only to the agent (lot C2.5).\n");
+        out.push_str(&format!(
+            "(deny file-write* (regex #\"^{}/(.+/)?\\.[Gg][Ii][Tt](/.*)?$\"))\n\n",
+            sbpl_regex_escape(&working_dir.to_string_lossy())
+        ));
+    }
+
+    // Audit P2, E-1: git takes any folder holding `HEAD`, `objects/` and
+    // `refs/` for a repository, under any name, and runs what its `config`
+    // names when the person runs git there. Seatbelt cannot say "a `HEAD`
+    // next to an `objects/`", so no file named `HEAD` (any case: the
+    // volume folds it) may be written anywhere the jail writes: not in the
+    // project, not in a temp folder or the default workspace from which it
+    // could be moved in. Git finds no repository without one.
+    out.push_str(
+        ";; No file named HEAD anywhere (audit P2, E-1): no repository under another name.\n",
+    );
+    out.push_str("(deny file-write* (regex #\"/[Hh][Ee][Aa][Dd]$\"))\n\n");
 }
 
 /// The only system services the jail may reach (ADR-0140): an allowlist
