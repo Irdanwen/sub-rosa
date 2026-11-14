@@ -1651,6 +1651,14 @@ its new start, so it leaves the change review; reverting puts back the start (or
 removes a file that did not exist). Only a file listed as changed, inside
 the folder, can be reverted.
 
+**Your terminal** — the person's own shell in the run's folder, in Code
+mode's panel (lot C2.4): it runs as them, outside the jail, and the agent
+never reads it. Not the agent's terminal tool, whose output a tool row shows.
+
+**Code mode panel** — the panel along the bottom of the window that holds
+the run's steps (the rail), your terminal, the files with their viewer and
+the plan. Not modal: the chat keeps the keyboard.
+
 **Hunk** — one place of a changed file's diff in the change review, kept or
 reverted on its own (lot C2.2): keeping it writes it into the review's start,
 reverting it puts the file back without it. It is named by its position and

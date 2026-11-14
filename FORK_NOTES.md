@@ -5173,3 +5173,24 @@ le composer. `src/components/code/timeline/StepRail.tsx`, ouvert par le bouton
 | `src/lib/hermes-turn-rewrite-actions.ts` | `rewindConversation` (le `/undo` en place, le message retiré remis au composer) | Réappliquer |
 | `src/components/agent/CodeModeControls.tsx` | Bouton « Étapes » et le rail dans un `Dialog` | Réappliquer |
 | `playwright.config.ts`, `.gitignore` | Sorties de Playwright dans `.playwright-results/`, hors de `e2e/` que Biome lit | Réappliquer |
+
+**C2.4, votre terminal.** `src-tauri/src/code/surface/terminal.rs` lance le
+shell de connexion de la personne dans un pseudo-terminal (`portable-pty`
+=0.9.0, MIT ; ConPTY sous Windows, non essayé sur une machine Windows), dans
+le dossier du run revalidé, hors prison, sans les variables de l'app
+(`JUNE_`, `OS_JUNE_`, `SUBROSA_`, `CARPE_DIEM`, `HERMES_`, `TAURI_`). Sortie
+en base64 sur `subrosa://code-terminal` ; huit terminaux au plus. Commandes
+desktop `code_terminal_{open,write,resize,close}` (préfixe `code::surface::`
+dans `shared_commands.rs`). Côté fenêtre : le **panneau du mode Code**
+(`src/components/code/dock/`), en bas de la fenêtre, non modal, avec le rail
+des étapes (sorti du dialogue de C2.3, donc « en bas » comme dans le plan) et
+le terminal ; un onglet vu reste monté, le shell survit à la fermeture du
+panneau. L'interface dit que ce terminal n'est pas celui de l'assistant. Les
+deux terminaux (celui-ci et celui des lignes d'outil de C2.1) suivent le
+thème clair ou sombre (`src/lib/code/terminal.ts`, `watchTheme`).
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/Cargo.toml`, `Cargo.lock` | `portable-pty = "=0.9.0"` (desktop) | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::surface::terminal::*` dans la liste desktop | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::surface::` | Réappliquer |

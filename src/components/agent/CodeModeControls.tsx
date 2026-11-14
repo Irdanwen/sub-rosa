@@ -1,6 +1,7 @@
 import "../../styles/code-review.css";
 import { IconCode } from "central-icons/IconCode";
 import { IconFiles } from "central-icons/IconFiles";
+import { IconConsoleSimple } from "central-icons/IconConsoleSimple";
 import { IconHistory } from "central-icons/IconHistory";
 import { useEffect, useState } from "react";
 import {
@@ -10,12 +11,12 @@ import {
   useCodeMode,
   useCodeModeDraft,
 } from "../../lib/code-mode";
+import { toggleDock } from "../../lib/code/dock";
 import { setActiveCodeFolder } from "../../lib/code/tool-rows";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { RunGuards } from "../code/RunGuards";
-import { StepRail } from "../code/timeline/StepRail";
-import { Dialog } from "../ui/Dialog";
+import { CodeDock } from "../code/dock/CodeDock";
 import { CodeReviewPanel } from "./CodeReviewPanel";
 
 /**
@@ -37,7 +38,6 @@ export function CodeModeControls({
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [stepsOpen, setStepsOpen] = useState(false);
   // A review of another folder (the chat's folder changed since) restarts.
   const on = status.active && status.folder === workingDir;
   // Chosen for the new chat but refused when its first message started it.
@@ -92,26 +92,25 @@ export function CodeModeControls({
           type="button"
           className="code-mode-toggle"
           title={t("Each step of the run, and a way back to any of them")}
-          onClick={() => setStepsOpen(true)}
+          onClick={() => toggleDock("steps")}
         >
           <IconHistory size={13} aria-hidden />
           {t("Steps")}
         </button>
       ) : null}
-      {on ? <RunGuards sessionId={sessionId} /> : null}
-      {stepsOpen ? (
-        <Dialog
-          open
-          onClose={() => setStepsOpen(false)}
-          width="min(760px, calc(100vw - 48px))"
-          title={t("Steps of this run")}
-          description={t(
-            "Go back to a step for the code, the conversation or both. A step you undo stays here and can be restored.",
-          )}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("Your own terminal in the working folder (⌃`)")}
+          onClick={() => toggleDock("terminal")}
         >
-          <StepRail sessionId={sessionId} />
-        </Dialog>
+          <IconConsoleSimple size={13} aria-hidden />
+          {t("Terminal")}
+        </button>
       ) : null}
+      {on ? <RunGuards sessionId={sessionId} /> : null}
+      {on ? <CodeDock sessionId={sessionId} folder={workingDir} /> : null}
       {reviewOpen ? (
         <CodeReviewPanel
           sessionId={sessionId}

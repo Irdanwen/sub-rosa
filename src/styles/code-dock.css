@@ -1,0 +1,101 @@
+/* Code mode's dock (lots C2.3 to C2.6): along the bottom of the window, not
+ * modal. No motion: it opens and closes at once. */
+.code-dock {
+  position: fixed;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  left: calc(var(--sidebar-w) + var(--sp-4));
+  z-index: var(--z-sticky);
+  display: flex;
+  flex-direction: column;
+  height: min(42vh, 420px);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.code-dock[hidden] {
+  display: none;
+}
+
+.code-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+.code-dock-tab,
+.code-dock-close {
+  min-height: var(--control-sm);
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 0 var(--sp-3);
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.code-dock-tab[aria-selected="true"] {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.code-dock-close {
+  display: inline-grid;
+  place-items: center;
+  margin-inline-start: auto;
+  padding: 0 var(--sp-2);
+}
+
+.code-dock-tab:focus-visible,
+.code-dock-close:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+.code-dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-3);
+}
+
+.code-dock-body[hidden] {
+  display: none;
+}
+
+.code-dock-body .code-rail {
+  max-height: none;
+}
+
+.code-person-terminal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  height: 100%;
+}
+
+.code-person-terminal-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.code-person-terminal-host {
+  flex: 1;
+  min-height: 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  overflow: hidden;
+}

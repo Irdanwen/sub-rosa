@@ -1,65 +1,25 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  canHostTerminal,
+  cellWidth,
+  loadXterm,
+  terminalColours,
+  watchTheme,
+} from "../../../lib/code/terminal";
 import { stripAnsi } from "../../../lib/code/tool-events";
 import { t } from "../../../lib/i18n";
 
 /**
  * A shell's output in a terminal that only reads (lot C2.1): xterm.js (MIT),
  * loaded on first use so the chat's bundle does not carry it, with no input
- * at all (`disableStdin`). Colours come from the theme's tokens, read when it
- * mounts. Until xterm is there, and where it cannot run (a test DOM), the
- * same text is a plain block, which also stays for screen readers.
+ * at all (`disableStdin`). Its colours follow the theme, light or dark, as it
+ * changes (lot C2.4). Until xterm is there, and where it cannot run (a test
+ * DOM), the same text is a plain block, which also stays for screen readers.
  */
 
 /** The most rows the terminal shows before it scrolls. */
 const MAX_ROWS = 16;
 const MIN_ROWS = 3;
-
-type XtermModule = typeof import("@xterm/xterm");
-let loading: Promise<XtermModule> | null = null;
-
-function loadXterm(): Promise<XtermModule> {
-  loading ??= Promise.all([import("@xterm/xterm"), import("@xterm/xterm/css/xterm.css")]).then(
-    ([module]) => module,
-  );
-  return loading;
-}
-
-/** Whether this DOM can host xterm: a real layout engine, not the unit
- * tests' DOM (no canvas, no measures), where the plain block is the output. */
-function canHostTerminal(): boolean {
-  return (
-    import.meta.env.MODE !== "test" &&
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    !/jsdom/i.test(window.navigator.userAgent)
-  );
-}
-
-/** A colour token as `#rrggbb`, which xterm reads (a token may be written
- * as `color-mix()` or `oklch()`): resolved by the browser, drawn once on a
- * canvas and read back. */
-function token(name: string, fallback: string): string {
-  const probe = document.createElement("span");
-  probe.style.color = `var(${name})`;
-  document.body.appendChild(probe);
-  const resolved = getComputedStyle(probe).color;
-  probe.remove();
-  const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  if (!context || !resolved) return fallback;
-  context.fillStyle = fallback;
-  context.fillStyle = resolved;
-  context.fillRect(0, 0, 1, 1);
-  const [red = 0, green = 0, blue = 0] = context.getImageData(0, 0, 1, 1).data;
-  return `#${[red, green, blue].map((part) => part.toString(16).padStart(2, "0")).join("")}`;
-}
-
-/** The width of one cell of a monospaced font, measured. */
-function charWidth(family: string, size: string): number {
-  const context = document.createElement("canvas").getContext("2d");
-  if (!context) return 7;
-  context.font = `${size} ${family}`;
-  return Math.max(1, context.measureText("W".repeat(10)).width / 10);
-}
 
 /** Terminal line endings: xterm moves down without returning otherwise. */
 function forTerminal(text: string): string {
@@ -90,23 +50,24 @@ export function ReadOnlyTerminal({ text, label }: { text: string; label: string 
           scrollback: 5000,
           fontFamily: style.fontFamily,
           fontSize: Number.parseFloat(style.fontSize) || 12,
-          theme: {
-            background: token("--surface-subtle", "#f5f5f5"),
-            foreground: token("--foreground", "#111111"),
-            cursor: "transparent",
-            selectionBackground: token("--selection", "#b4d5fe"),
-          },
+          theme: terminalColours({ cursor: false }),
         });
         terminal.open(element);
         // As many columns as the block is wide, in the terminal's own font.
         const columns = Math.max(
           20,
-          Math.floor(element.clientWidth / charWidth(style.fontFamily, style.fontSize)),
+          Math.floor(element.clientWidth / cellWidth(style.fontFamily, style.fontSize)),
         );
         terminal.resize(columns, rows);
         terminal.write(forTerminal(text));
+        const unwatch = watchTheme(() => {
+          terminal.options.theme = terminalColours({ cursor: false });
+        });
         setMounted(true);
-        dispose = () => terminal.dispose();
+        dispose = () => {
+          unwatch();
+          terminal.dispose();
+        };
       })
       .catch(() => {
         // The plain block stays: the output is shown either way.

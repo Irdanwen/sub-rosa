@@ -61,6 +61,10 @@ fn platform_specific(name: &str) -> bool {
         "code::checks::",
         // The person's code rules, kept from an approval card (C3.1).
         "code::rules::",
+        // Code mode's surface (palier P2): the person's terminal (C2.4), the
+        // run's mode (C2.5), a file saved from the viewer and "Open in your
+        // editor" (C2.6). No code run exists on a phone.
+        "code::surface::",
         // A browser extension reaches the desktop app through native
         // messaging; no phone browser loads one that way (ADR-0100).
         "browser_extension::",

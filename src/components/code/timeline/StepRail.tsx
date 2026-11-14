@@ -238,7 +238,15 @@ function StepLine({
 }
 
 /** The rail of the chat's run. */
-export function StepRail({ sessionId }: { sessionId: string }) {
+export function StepRail({
+  sessionId,
+  rewindTo,
+  rewindAt,
+}: {
+  sessionId: string;
+  rewindTo?: number;
+  rewindAt?: number;
+}) {
   const [timeline, setTimeline] = useState<CodeTimeline | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [choosing, setChoosing] = useState<number | null>(null);
@@ -253,6 +261,10 @@ export function StepRail({ sessionId }: { sessionId: string }) {
   }, [sessionId]);
   useEffect(load, [load]);
 
+  // ⌘Z (lot C2.7) opens the way back on the step before the last one.
+  useEffect(() => {
+    if (rewindTo !== undefined && rewindAt !== undefined) setChoosing(rewindTo);
+  }, [rewindTo, rewindAt]);
   const items = useMemo(() => (timeline ? railItems(timeline) : []), [timeline]);
   const byN = useMemo(
     () => new Map((timeline?.steps ?? []).map((step) => [step.n, step])),

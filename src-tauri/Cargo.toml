@@ -175,6 +175,9 @@ tauri-plugin-autostart = "2.5.1"
 # Linux, ReadDirectoryChangesW on Windows. Desktop only: a phone runs no code
 # run. CC0-1.0, with its backends MIT or Apache-2.0.
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+# The person's own terminal in Code mode (lot C2.4): a pseudo-terminal on
+# Unix, ConPTY on Windows. MIT. Exact, like every dependency the plan adds.
+portable-pty = "=0.9.0"
 # A project's rust-toolchain.toml, read by the code checks (C1.3): already in
 # the lockfile through tauri's build tooling. MIT or Apache-2.0.
 toml = "0.8"
