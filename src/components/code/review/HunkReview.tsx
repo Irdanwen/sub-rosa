@@ -2,7 +2,7 @@ import "../../../styles/code-hunks.css";
 import { IconArrowUndoUp } from "central-icons/IconArrowUndoUp";
 import { IconBubbleText } from "central-icons/IconBubbleText";
 import { IconCheckmark1Small } from "central-icons/IconCheckmark1Small";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { actOnHunk, askForFix } from "../../../lib/code/hunk-review";
 import {
   commentOn,
@@ -74,7 +74,11 @@ export function useHunkReview({
   setOpen,
   reload,
   setError,
+  scope,
 }: {
+  /** Where the review's keys act: the focus must be inside (the panel is
+   * not modal, so a J typed elsewhere is not the review's). */
+  scope?: RefObject<HTMLElement>;
   sessionId: string;
   changes: FileChange[];
   open: Set<string>;
@@ -122,8 +126,19 @@ export function useHunkReview({
       return;
     }
     const next = flat[Math.min(position.current, flat.length - 1)];
-    setFocused(next ? hunkKey(next) : null);
-  }, [flat, focused]);
+    const key = next ? hunkKey(next) : null;
+    setFocused(key);
+    // The part acted on is gone with the focus it held: the next one takes
+    // it, so the review's keys go on acting in the panel.
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      const lost = !active || active === document.body;
+      if (!key || !(lost || scope?.current?.contains(active))) return;
+      if (typing(active)) return;
+      const element = document.querySelector<HTMLElement>(`[data-hunk="${CSS.escape(key)}"]`);
+      (element ?? scope?.current)?.focus({ preventScroll: true });
+    });
+  }, [flat, focused, scope]);
 
   const focus = useCallback(
     (index: number) => {
@@ -149,6 +164,9 @@ export function useHunkReview({
 
   const act = useCallback(
     (hunk: ReviewedHunk, action: "keep" | "revert") => {
+      // One action at a time, by key or by mouse (audit P2): a second
+      // click lands on a list the first is about to change.
+      if (live.current.busy) return;
       const key = hunkKey(hunk);
       if (action === "revert" && live.current.confirming !== key) {
         live.current = { ...live.current, confirming: key };
@@ -204,9 +222,40 @@ export function useHunkReview({
       .catch((cause) => setError(messageFromError(cause)));
   };
 
+  /** Whether the person is in the review: the focus or the last click is
+   * in the panel. */
+  const owns = useRef(false);
+  useEffect(() => {
+    const root = scope?.current;
+    if (!root) return;
+    owns.current = root.contains(document.activeElement);
+    const pointer = (event: PointerEvent) => {
+      owns.current = event.target instanceof Node && root.contains(event.target);
+    };
+    const focusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node) || target === document.body) return;
+      owns.current = root.contains(target);
+    };
+    document.addEventListener("pointerdown", pointer, true);
+    document.addEventListener("focusin", focusIn, true);
+    return () => {
+      document.removeEventListener("pointerdown", pointer, true);
+      document.removeEventListener("focusin", focusIn, true);
+    };
+  }, [scope]);
+
   const onKey = useRef<(event: KeyboardEvent) => void>(() => undefined);
   onKey.current = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return;
+    const root = scope?.current;
+    if (root) {
+      const inside = event.target instanceof Node && root.contains(event.target);
+      // A part acted on leaves with the focus it held: the page has it
+      // until the next part takes it, and the review still owns the keys.
+      const lost = event.target === document.body || event.target === document.documentElement;
+      if (!inside && !(lost && owns.current)) return;
+    }
     const { focused, busy } = live.current;
     const current = flat.findIndex((hunk) => hunkKey(hunk) === focused);
     const hunk = current >= 0 ? flat[current] : undefined;
@@ -318,7 +367,8 @@ export function FileHunks({ path, review }: { path: string; review: HunkReviewSt
       {shown.map((hunk) => {
         const key = hunkKey(hunk);
         const comment = review.comments.get(key);
-        const busy = review.busy === key;
+        // Any action under way holds every button (one at a time).
+        const busy = review.busy !== null;
         return (
           <section
             key={key}

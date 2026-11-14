@@ -1,14 +1,21 @@
 /* Code mode's dock (lots C2.3 to C2.6): along the bottom of the window, not
- * modal. No motion: it opens and closes at once. */
+ * modal. No motion: it opens and closes at once. It rides the card's left
+ * edge off the same animated --sidebar-w-current as the composer (it is
+ * rendered in the shell, which sets it), and while it is open the chat's
+ * composer and its last words sit above it (audit P2, M-2). */
+:root {
+  --code-dock-h: min(42vh, 420px);
+}
+
 .code-dock {
   position: fixed;
   right: var(--sp-4);
   bottom: var(--sp-4);
-  left: calc(var(--sidebar-w) + var(--sp-4));
+  left: calc(max(var(--sidebar-w-current, var(--sidebar-w)), var(--sp-3)) + var(--sp-4));
   z-index: var(--z-sticky);
   display: flex;
   flex-direction: column;
-  height: min(42vh, 420px);
+  height: var(--code-dock-h);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--card);
@@ -18,6 +25,19 @@
 
 .code-dock[hidden] {
   display: none;
+}
+
+body[data-code-dock="open"] .agent-workspace .agent-composer:not([data-hero="true"]) {
+  bottom: calc(var(--sp-4) + var(--code-dock-h) + var(--sp-3));
+}
+
+body[data-code-dock="open"] .agent-scroll {
+  padding-bottom: calc(var(--code-dock-h) + var(--sp-5));
+}
+
+/* Beside the review panel, the dock stops where the panel starts. */
+body[data-code-review="open"] .code-dock {
+  right: calc(2 * var(--sp-3) + var(--code-review-w));
 }
 
 .code-dock-bar {

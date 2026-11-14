@@ -89,10 +89,13 @@ function makeFiles(): LabFile[] {
 export type LabReview = {
   files: LabFile[];
   acted: { path: string; index: number; action: string }[];
+  /** How long an action on a part takes, for the journeys that click
+   * during one. */
+  slowMs: number;
 };
 
 export function createLabReview(): LabReview {
-  return { files: makeFiles(), acted: [] };
+  return { files: makeFiles(), acted: [], slowMs: 0 };
 }
 
 function change(file: LabFile): FileChange {
@@ -123,7 +126,8 @@ export function reviewHandlers(state: LabReview, folder: string): Record<string,
       changes: state.files.filter((file) => file.hunks.length > 0).map(change),
       truncated: false,
     }),
-    code_review_hunk: ({ request }) => {
+    code_review_hunk: async ({ request }) => {
+      if (state.slowMs > 0) await new Promise((done) => setTimeout(done, state.slowMs));
       const { path, hunk, action } = request as {
         path: string;
         hunk: { index: number; text: string };

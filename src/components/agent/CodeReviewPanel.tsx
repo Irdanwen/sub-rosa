@@ -2,7 +2,7 @@ import { IconArrowRotateClockwise } from "central-icons/IconArrowRotateClockwise
 import { IconArrowUndoUp } from "central-icons/IconArrowUndoUp";
 import { IconBubbleText } from "central-icons/IconBubbleText";
 import { IconCheckmark1Small } from "central-icons/IconCheckmark1Small";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { workingDirDisplayName } from "../../lib/agent-session-working-dir";
 import {
   type CodeReviewChanges,
@@ -23,7 +23,7 @@ import {
   reviewableByHunk,
   useHunkReview,
 } from "../code/review/HunkReview";
-import { Dialog } from "../ui/Dialog";
+import { ReviewSidePanel } from "../code/review/ReviewSidePanel";
 
 function statusLabel(status: FileChange["status"]): string {
   switch (status) {
@@ -191,8 +191,11 @@ export function CodeReviewPanel({
   };
 
   const changes = review?.changes ?? [];
-  // Hunk by hunk, from the keyboard (lot C2.2).
+  const panel = useRef<HTMLElement>(null);
+  // Hunk by hunk, from the keyboard (lot C2.2), while the focus is in the
+  // panel.
   const hunks = useHunkReview({
+    scope: panel,
     sessionId,
     changes,
     open,
@@ -209,11 +212,9 @@ export function CodeReviewPanel({
     });
 
   return (
-    <Dialog
-      open
+    <ReviewSidePanel
+      panelRef={panel}
       onClose={onClose}
-      width="min(920px, calc(100vw - 48px))"
-      className="code-review-dialog"
       title={t("Changes in {folder}", { folder: workingDirDisplayName(folder) })}
       description={
         repositoryNoticeText(review?.status.repositoryNotice) ??
@@ -411,6 +412,6 @@ export function CodeReviewPanel({
           })}
         </ul>
       </div>
-    </Dialog>
+    </ReviewSidePanel>
   );
 }

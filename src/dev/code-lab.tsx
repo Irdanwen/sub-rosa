@@ -109,6 +109,12 @@ function SessionSurface() {
         </div>
       </article>
       <PaletteCommands />
+      {/* The chat's composer, where the workspace pins it (M-2). */}
+      <div className="agent-workspace">
+        <div className="agent-composer">
+          <textarea className="agent-composer-box code-lab-composer" aria-label="Message" />
+        </div>
+      </div>
     </main>
   );
 }

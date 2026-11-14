@@ -64,6 +64,26 @@ test("your terminal opens in the folder, is not the assistant's, and follows the
   );
 });
 
+test("the dock never covers the chat's composer (audit P2, M-2)", async ({ page }) => {
+  const composer = page.getByRole("textbox", { name: "Message" });
+  const covered = () =>
+    page.evaluate(() => {
+      const box = document.querySelector(".code-lab-composer")?.getBoundingClientRect();
+      if (!box) return null;
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return Boolean(hit?.closest(".code-dock"));
+    });
+  await expect(composer).toBeVisible();
+  await bar(page).getByRole("button", { name: "Terminal" }).click();
+  await expect(dock(page)).toBeVisible();
+  expect(await covered()).toBe(false);
+  const composerBox = await composer.boundingBox();
+  const dockBox = await dock(page).boundingBox();
+  expect((composerBox?.y ?? 0) + (composerBox?.height ?? 0)).toBeLessThanOrEqual(dockBox?.y ?? 0);
+  await composer.fill("Still here");
+  await expect(composer).toHaveValue("Still here");
+});
+
 test("your terminal waits for a project you trust, and says so", async ({ page }) => {
   await page.goto("/code-lab.html?surface=session&trust=0");
   await bar(page).getByRole("button", { name: "Terminal" }).click();

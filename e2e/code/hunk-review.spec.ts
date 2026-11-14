@@ -2,7 +2,11 @@ import { expect, type Page, test } from "@playwright/test";
 
 // Lot C2.2: the review by hunk, in the code lab (thirty changed files).
 type Lab = {
-  review: { files: { path: string; hunks: string[] }[]; acted: { action: string }[] };
+  review: {
+    files: { path: string; hunks: string[] }[];
+    acted: { action: string }[];
+    slowMs: number;
+  };
   sent: { text: string }[];
 };
 
@@ -39,6 +43,35 @@ test("a review of thirty files is done entirely from the keyboard", async ({ pag
   expect(after.review.acted.filter((act) => act.action === "revert").length).toBe(
     Math.floor(total / 3),
   );
+});
+
+test("the review sits in the side panel, and its keys act only there", async ({ page }) => {
+  const panel = page.getByRole("complementary", { name: /Changes in/ });
+  await expect(panel).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await page.evaluate(() => document.body.dataset.codeReview)).toBe("open");
+  // A click in the page outside the panel: J is no longer the review's.
+  await page.mouse.click(10, 10);
+  await page.keyboard.press("j");
+  await expect(page.locator("[data-hunk][data-focused]")).toHaveCount(0);
+  // Back in the panel, it is.
+  await panel.getByRole("heading").click();
+  await page.keyboard.press("j");
+  await expect(page.locator("[data-hunk][data-focused]")).toBeFocused();
+});
+
+test("one action at a time: while a part is kept, every part waits", async ({ page }) => {
+  await page.evaluate(() => {
+    (window as unknown as { __codeLab: Lab }).__codeLab.review.slowMs = 800;
+  });
+  const keeps = page.getByRole("button", { name: "Keep this part" });
+  await keeps.nth(0).click();
+  await expect(keeps.nth(1)).toBeDisabled();
+  await keeps.nth(1).click({ force: true });
+  await expect.poll(async () => (await lab(page)).review.acted.length).toBe(1);
+  await expect(keeps.first()).toBeEnabled();
+  await page.waitForTimeout(900);
+  expect((await lab(page)).review.acted.length).toBe(1);
 });
 
 test("shape changes can be hidden, and each part says its risk", async ({ page }) => {

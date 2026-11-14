@@ -2,7 +2,13 @@ import "../../../styles/code-dock.css";
 import { IconCrossMedium } from "central-icons/IconCrossMedium";
 import { type ReactNode, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { closeDock, type DockTab, openDock, useDock } from "../../../lib/code/dock";
+import {
+  closeDock,
+  codeSurfaceRoot,
+  type DockTab,
+  openDock,
+  useDock,
+} from "../../../lib/code/dock";
 import { t } from "../../../lib/i18n";
 import { PersonTerminal } from "../terminal/PersonTerminal";
 import { StepRail } from "../timeline/StepRail";
@@ -11,7 +17,7 @@ import { StepRail } from "../timeline/StepRail";
  * Code mode's dock (lots C2.3 and C2.4): along the bottom of the window,
  * the run's steps (the rail, at the bottom as the plan draws it) and the
  * person's terminal. It is not modal: the chat above it keeps the keyboard
- * and the mouse. A tab once shown stays mounted while the chat is on
+ * and the mouse, its composer raised above the dock while it is open. A tab once shown stays mounted while the chat is on
  * screen, hidden when another is, so the shell lives on when the panel is
  * closed and opened again. No motion: it opens and closes at once.
  */
@@ -30,6 +36,14 @@ export function CodeDock({
   useEffect(() => {
     if (dock.open && !visited.has(dock.tab)) setVisited(new Set(visited).add(dock.tab));
   }, [dock.open, dock.tab, visited]);
+  // The chat's composer moves above the dock while it is open (M-2).
+  useEffect(() => {
+    if (!dock.open) return;
+    document.body.dataset.codeDock = "open";
+    return () => {
+      delete document.body.dataset.codeDock;
+    };
+  }, [dock.open]);
   if (!dock.open && visited.size === 0) return null;
   const tabs: { id: DockTab; label: string; content: () => ReactNode }[] = [
     {
@@ -82,6 +96,6 @@ export function CodeDock({
           </div>
         ))}
     </section>,
-    document.body,
+    codeSurfaceRoot(),
   );
 }

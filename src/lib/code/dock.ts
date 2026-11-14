@@ -53,3 +53,11 @@ export function useDock(): DockState {
   );
   return state;
 }
+
+/** Where Code mode's fixed surfaces (the dock, the review panel) are
+ * rendered: in the shell, which sets the animated --sidebar-w-current they
+ * ride, like the files panel; the page itself when there is no shell (a
+ * lab, a test). */
+export function codeSurfaceRoot(): HTMLElement {
+  return document.querySelector<HTMLElement>(".app-shell") ?? document.body;
+}
