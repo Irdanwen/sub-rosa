@@ -3,9 +3,13 @@
 //! write witnesses: the way the runtime calls the plugin's hooks.
 //!
 //! The witnesses are written by the hooks themselves, so "nothing ran" is
-//! read on the disk, never from the plugin's own account.
+//! read on the disk, never from the plugin's own account. Since the second
+//! pass the APP runs each hook (`hermes_bridge::jailed_run`), under the
+//! code CLI's jail profile here: the witnesses are in the folder, the one
+//! place the jail lets a hook write. Every leader's session is registered
+//! with the reaper's test barrier by the harness (`watch_sessions_for_tests`).
 
-#![cfg(unix)]
+#![cfg(target_os = "macos")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,7 +29,8 @@ struct Toy {
     store: PathBuf,
     witnesses: PathBuf,
     session: String,
-    jailed: bool,
+    /// How the runtime was launched: the jail's profile, or none.
+    launch: Option<crate::hermes_bridge::jailed_run::Launch>,
     /// The one runtime spawn every test process stands for.
     spawn: String,
 }
@@ -46,7 +51,7 @@ impl Toy {
         let base = dir.path().canonicalize().unwrap();
         let folder = base.join("project");
         let home = base.join("home");
-        let witnesses = base.join("witnesses");
+        let witnesses = folder.join("w");
         std::fs::create_dir_all(folder.join(".claude")).unwrap();
         std::fs::create_dir_all(&witnesses).unwrap();
         std::fs::write(
@@ -60,6 +65,22 @@ impl Toy {
         register(session, run);
         let trust = base.join("trust.json");
         use_store_for_tests(&folder, &trust);
+        crate::hermes_bridge::jailed_run::watch_sessions_for_tests();
+        let launch = jailed.then(|| {
+            let data = base.join("data");
+            std::fs::create_dir_all(&data).unwrap();
+            let profile = base.join("jail.sb");
+            std::fs::write(
+                &profile,
+                crate::hermes_bridge::headless::cli_jail_profile_for_tests(&data, &folder, &[])
+                    .unwrap(),
+            )
+            .unwrap();
+            crate::hermes_bridge::jailed_run::Launch {
+                profile: Some(profile),
+                envs: Vec::new(),
+            }
+        });
         Some(Self {
             _dir: dir,
             base,
@@ -68,7 +89,7 @@ impl Toy {
             store: trust,
             witnesses,
             session: session.to_string(),
-            jailed,
+            launch,
             spawn: uuid::Uuid::new_v4().simple().to_string(),
         })
     }
@@ -123,7 +144,7 @@ impl Toy {
         let coords = crate::code::service::coords_for_tests(
             &self.home,
             &self.folder,
-            self.jailed,
+            self.launch.clone(),
             &self.spawn,
         );
         let mut command = match jail {
@@ -139,6 +160,7 @@ impl Toy {
             .arg(format!("{head}{body}\n"))
             .arg(self.home.join("plugins/subrosa_code/__init__.py"))
             .arg(&self.session)
+            .arg(&self.folder)
             .env(COORDS_ENV, coords)
             .env("HERMES_HOME", &self.home)
             .env("HOME", self.home.parent().unwrap())
@@ -285,7 +307,7 @@ fn a_pre_tool_use_hook_only_tightens() {
         };
         serde_json::json!({"hooks": {"PreToolUse": [
             {"matcher": "Bash", "hooks": [{"type": "command", "command": format!(
-                "{}; case \"$(cat '{}')\" in *'\"command\": \"rm '*) {} ;; *'\"command\": \"git status'*) echo 'no' >&2; exit 2 ;; *'\"command\": \"ls sleep'*) sleep 30 ;; *'\"command\": \"ls garbled'*) echo '{{\"oops' ;; *'\"command\": \"ls ask'*) {} ;; *) {} ;; esac",
+                "{}; case \"$(cat '{}')\" in *'\"command\":\"rm '*) {} ;; *'\"command\":\"git status'*) echo 'no' >&2; exit 2 ;; *'\"command\":\"ls sleep'*) sleep 30 ;; *'\"command\":\"ls garbled'*) echo '{{\"oops' ;; *'\"command\":\"ls ask'*) {} ;; *) {} ;; esac",
                 hook(witnesses, "seen", "true"), witnesses.join("seen").display(), reply("allow"), reply("ask"), reply("deny")), "timeout": 1}]}
         ]}})
     }) else {
@@ -439,21 +461,7 @@ fn a_hook_runs_under_the_jail() {
     )
     .unwrap();
     toy.trust();
-    let service = crate::code::service::ensure_started().unwrap();
-    let data = toy.base.join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    let profile = toy.base.join("jail.sb");
-    std::fs::write(
-        &profile,
-        crate::hermes_bridge::headless::cli_jail_profile_for_tests(
-            &data,
-            &toy.folder,
-            &[service.port],
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let answers = toy.python("pre('read_file', {'path': 'x'})", Some(&profile));
+    let answers = toy.python("pre('read_file', {'path': 'x'})", None);
     assert_eq!(answers[0], Value::Null, "{answers:?}");
     assert!(toy.folder.join("inside").exists(), "the hook did not run");
     assert!(!outside.exists(), "a hook wrote out of the folder");
@@ -573,8 +581,9 @@ fn a_childs_limits_are_never_evicted() {
     assert_eq!(answers[1]["action"], "block");
     assert_eq!(answers[2], Value::Null);
     assert_eq!(answers[3]["action"], "block");
-    // Ended, and not a child `state.db` knows: no limit left to apply.
-    assert_eq!(answers[4], Value::Null);
+    // Ended: its limits stay all the same (its thread may outlive its
+    // stop), for the life of the process.
+    assert_eq!(answers[4]["action"], "block");
 }
 
 /// A delegated child the plugin did not see start is read from the
@@ -611,4 +620,129 @@ fn an_unknown_child_with_a_profile_is_read_only() {
     assert_eq!(answers[1], Value::Null);
     assert_eq!(answers[2]["action"], "block");
     assert_eq!(answers[3], Value::Null);
+}
+
+/// The calls the audit ran through the plugin (second pass, M1): every
+/// gate speaks before an answer, a refusal wins. A child under `explore`
+/// asking for a check is refused, not asked; a turn a hook refused runs
+/// no check and no hook; a `PreToolUse` hook that refuses a check the
+/// person was about to be asked for refuses it.
+#[test]
+fn no_gate_asks_before_the_others_have_spoken() {
+    let Some(toy) = Toy::new("gates-combined", true, |witnesses| {
+        serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command",
+            "command": hook(witnesses, "pre", "echo 'not now' >&2; exit 2"), "timeout": 5}]}]}})
+    }) else {
+        return;
+    };
+    toy.trust();
+    let answers = toy.python(
+        "RUN_CHECKS = 'mcp__subrosa_code__run_checks'\n\
+         resolved = {'root': '/tmp/x', 'selected': {'id': 'test', 'kind': 'check', 'fingerprint': 'f' * 16, 'argv': ['npm', 'test'], 'confirmed': False}, 'checks': []}\n\
+         def check(session, call_id):\n    \
+             plugin._resolved[call_id] = resolved\n    \
+             args = {'command': 'test', plugin.CHECKS_KEY: resolved}\n    \
+             print(json.dumps(plugin._pre_tool_call(tool_name=RUN_CHECKS, args=args, session_id=session, task_id='t', tool_call_id=call_id)))\n\
+         plugin._child_began(parent_session_id=SESSION, child_session_id='child-explore', child_goal='[profile: explore] find x')\n\
+         check('child-explore', 'c1')\n\
+         plugin._blocked_turns[SESSION] = 'the project refused this prompt.'\n\
+         check(SESSION, 'c2')\n\
+         import os\n\
+         print(json.dumps(os.path.exists(sys.argv[3] + '/w/pre')))\n\
+         plugin._blocked_turns.pop(SESSION)\n\
+         check(SESSION, 'c3')\n",
+        None,
+    );
+    assert_eq!(answers[0]["action"], "block", "{answers:?}");
+    assert!(answers[0]["message"].as_str().unwrap().contains("explore"));
+    assert_eq!(answers[1]["action"], "block");
+    assert_eq!(
+        answers[2],
+        Value::Bool(false),
+        "a hook ran in a refused turn"
+    );
+    assert_eq!(
+        answers[3]["action"], "block",
+        "the hook's refusal was hidden by the check's question"
+    );
+    assert!(answers[3]["message"].as_str().unwrap().contains("not now"));
+}
+
+/// The one combination of the gates (second pass, M1), over every list of
+/// up to four answers among none, an approval, a refusal and something
+/// unread: never looser than the strictest, a refusal first.
+#[test]
+fn the_gates_combine_to_the_strictest() {
+    let Some(toy) = Toy::new("gates-property", false, |_| serde_json::json!({})) else {
+        return;
+    };
+    let answers = toy.python(
+        "import itertools\n\
+         kinds = [None, {'action': 'approve', 'rule_key': 'k'}, {'action': 'block', 'message': 'm'}, {'action': 'weird'}]\n\
+         bad = []\n\
+         count = 0\n\
+         for n in range(0, 5):\n    \
+             for combo in itertools.product(kinds, repeat=n):\n        \
+                 count += 1\n        \
+                 got = plugin.combine(list(combo))\n        \
+                 want = max([plugin.strictness(v) for v in combo], default=0)\n        \
+                 if plugin.strictness(got) != want or (want == 2 and got.get('action') != 'block'):\n            \
+                     bad.append([combo, got])\n\
+         print(json.dumps({'count': count, 'bad': bad[:3]}))\n",
+        None,
+    );
+    assert_eq!(answers[0]["count"], 341);
+    assert_eq!(answers[0]["bad"], serde_json::json!([]), "{answers:?}");
+}
+
+/// A mark that starts like a profile's and does not read as one is
+/// `explore` (second pass, B2); the grammar is the app's one source; a
+/// session the plugin never saw, without a row and that no run follows, is
+/// `explore` too (B1), while the session a run follows is not limited.
+#[test]
+fn a_mark_or_a_session_that_cannot_be_read_is_explore() {
+    let Some(toy) = Toy::new("profiles-strict", true, |_| serde_json::json!({})) else {
+        return;
+    };
+    let answers = toy.python(
+        "for goal in ['[profile: code reviewer] x', '[Profile: explore] x', '[profile: a/b] x', '[profile: explore!] x', ' [ profile: x', '[profile: reviewer] x', 'plain goal', '[note] x']:\n    \
+             print(json.dumps(plugin.profile_of(goal)))\n\
+         print(json.dumps(plugin._profile_refusal('terminal', 'child-no-row')))\n\
+         print(json.dumps(plugin._profile_refusal('terminal', SESSION)))\n",
+        None,
+    );
+    for index in 0..5 {
+        assert_eq!(answers[index], "explore", "{answers:?}");
+    }
+    assert_eq!(answers[5], "reviewer");
+    assert_eq!(answers[6], Value::Null);
+    assert_eq!(answers[7], Value::Null);
+    assert_eq!(answers[8]["action"], "block");
+    assert_eq!(answers[9], Value::Null);
+}
+
+/// `Stop` runs at the end of a top-level turn only, never a delegated
+/// child's (second pass, B9).
+#[test]
+fn stop_runs_only_at_a_top_level_turns_end() {
+    let Some(toy) = Toy::new(
+        "hooks-stop-parent",
+        true,
+        |witnesses| serde_json::json!({"hooks": {"Stop": entry(hook(witnesses, "stop", "true"))}}),
+    ) else {
+        return;
+    };
+    toy.trust();
+    toy.python(
+        "plugin._child_began(parent_session_id=SESSION, child_session_id='child-s', child_goal='plain')\n\
+         plugin._stop_verify(session_id='child-s', attempt=0, final_response='x', platform='subagent')\n\
+         plugin._turn_ended(session_id='child-s')\n",
+        None,
+    );
+    assert!(toy.ran().is_empty(), "{:?}", toy.ran());
+    toy.python(
+        "plugin._stop_verify(session_id=SESSION, attempt=0, final_response='done', platform='tui')\n",
+        None,
+    );
+    assert_eq!(toy.ran(), vec!["stop"]);
 }

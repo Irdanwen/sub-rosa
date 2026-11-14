@@ -67,7 +67,7 @@ pub const MAX_DETAIL: usize = 1000;
 pub const MAX_DETAILS: usize = 64;
 /// The most links followed to resolve one.
 const MAX_HOPS: usize = 40;
-const VERSION: &str = "subrosa-project-trust-v2";
+const VERSION: &str = "subrosa-project-trust-v3";
 
 /// The instruction files the runtime (or another agent) reads at the top of
 /// the folder.
@@ -853,10 +853,19 @@ impl Reader {
             }
             for (file, got) in files {
                 let text = got.text();
-                let details = match (&text, kind) {
+                let mut details = match (&text, kind) {
                     (Some(text), Kind::Command) => bang_commands(text),
                     _ => Vec::new(),
                 };
+                if kind == Kind::Command {
+                    let commands: Vec<String> = details
+                        .iter()
+                        .filter_map(|detail| detail.strip_prefix("runs: ").map(str::to_string))
+                        .collect();
+                    if self.watch_scripts(&commands) {
+                        details.push(UNWATCHED.to_string());
+                    }
+                }
                 self.push(kind, file.clone(), &got, details);
                 if let Some(known) = section {
                     let rest = file.strip_prefix(&path).unwrap_or("");
@@ -920,9 +929,19 @@ impl Reader {
             );
             return;
         };
-        let hooks = hook_details(&value);
+        let mut hooks = hook_details(&value);
         let servers = mcp_details(&value);
         let plugins = plugin_details(&value);
+        let references = reference_details(&value);
+        // The scripts a hook names (lot C3.4, second pass): in the
+        // fingerprint, so a change of one asks again.
+        let mut commands = Vec::new();
+        if let Some(all) = value.get("hooks") {
+            collect_commands(all, &mut commands);
+        }
+        if self.watch_scripts(&commands) {
+            hooks.push(UNWATCHED.to_string());
+        }
         let kind = if !hooks.is_empty() {
             Kind::Hooks
         } else if !servers.is_empty() {
@@ -932,8 +951,50 @@ impl Reader {
         } else {
             Kind::Settings
         };
-        let details = hooks.into_iter().chain(servers).chain(plugins).collect();
+        let details = hooks
+            .into_iter()
+            .chain(servers)
+            .chain(plugins)
+            .chain(references)
+            .collect();
         self.push(kind, path.to_string(), got, details);
+    }
+
+    /// Lists, and hashes, each file of the folder that `commands` name
+    /// statically (`named_scripts`): a script that is not there yet is
+    /// listed as such, so its arrival asks again. Whether some name files
+    /// Sub Rosa cannot tell.
+    fn watch_scripts(&mut self, commands: &[String]) -> bool {
+        let mut unwatched = false;
+        for command in commands {
+            let (paths, unresolved) = named_scripts(command);
+            unwatched |= unresolved;
+            for path in paths {
+                if self.items.iter().any(|item| item.path == path) {
+                    continue;
+                }
+                let got = self.get(&path);
+                if matches!(got, Got::Missing) {
+                    if self.items.len() < MAX_ITEMS {
+                        self.items.push(Item {
+                            kind: Kind::Hooks,
+                            path,
+                            entry: Entry::Named,
+                            details: vec![SCRIPT_MISSING.to_string()],
+                            broad: false,
+                            digest: "missing".to_string(),
+                            known: None,
+                            known_path: None,
+                        });
+                    } else {
+                        self.cut("too_many_items");
+                    }
+                    continue;
+                }
+                self.push(Kind::Hooks, path, &got, vec![SCRIPT_NAMED.to_string()]);
+            }
+        }
+        unwatched
     }
 
     /// `.husky/` or a hooks path in the folder: one item a file.
@@ -1544,6 +1605,118 @@ fn import_targets(text: &str) -> Vec<String> {
         }
     }
     targets
+}
+
+/// What a hook's item says of the files its commands run that Sub Rosa
+/// cannot name: their content is not in the fingerprint.
+pub const UNWATCHED: &str =
+    "runs files Sub Rosa cannot name from its command line: their content is not watched";
+/// What a script a hook or a command names says.
+pub const SCRIPT_NAMED: &str = "a script a hook or a command runs";
+/// The same, not in the folder yet.
+pub const SCRIPT_MISSING: &str = "a script a hook or a command runs, not in the folder yet";
+
+/// The extensions of a script named without a folder (`check.sh`).
+const SCRIPT_EXTENSIONS: &[&str] = &[
+    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php",
+];
+/// The system's folders: a program named there is not the folder's.
+const SYSTEM_FOLDERS: &[&str] = &["/usr/", "/bin/", "/sbin/", "/opt/", "/System/", "/Library/"];
+
+/// The files of the folder a command line names statically
+/// (`sh scripts/check.sh`, `./x.py`, `"$CLAUDE_PROJECT_DIR"/.claude/a.sh`),
+/// relative to the folder; and whether it names files that cannot be told
+/// from it (a variable, a pattern, a path above or out of the folder).
+#[must_use]
+pub fn named_scripts(command: &str) -> (Vec<String>, bool) {
+    let text = command
+        .replace("${CLAUDE_PROJECT_DIR}", ".")
+        .replace("$CLAUDE_PROJECT_DIR", ".");
+    let mut paths: Vec<String> = Vec::new();
+    let mut unresolved = false;
+    for token in text.split(|c: char| c.is_whitespace() || ";&|()<>".contains(c)) {
+        let token = token.trim_matches(|c| c == '"' || c == '\'');
+        if token.is_empty() || token.starts_with('-') || token.contains("://") {
+            continue;
+        }
+        if token.contains('=') && !token.contains('/') {
+            continue;
+        }
+        let path_like = token.contains('/')
+            || SCRIPT_EXTENSIONS
+                .iter()
+                .any(|extension| token.ends_with(extension));
+        if !path_like {
+            continue;
+        }
+        if token.contains(['$', '`', '*', '?', '[', '{', '~', '"', '\'']) {
+            unresolved = true;
+            continue;
+        }
+        if token.starts_with('/') {
+            if !SYSTEM_FOLDERS
+                .iter()
+                .any(|folder| token.starts_with(folder))
+            {
+                unresolved = true;
+            }
+            continue;
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        let mut above = false;
+        for part in token.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => above = true,
+                part => parts.push(part),
+            }
+        }
+        if above || parts.is_empty() {
+            unresolved |= above;
+            continue;
+        }
+        let path = parts.join("/");
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    (paths, unresolved)
+}
+
+/// The references a settings file declares (`references`, lot C3.3): what
+/// the app will read or copy once the folder is trusted, the host of each
+/// copy named.
+fn reference_details(value: &serde_json::Value) -> Vec<String> {
+    let Some(map) = value
+        .get("references")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+    map.iter()
+        .map(|(alias, entry)| {
+            let path = entry.get("path").and_then(serde_json::Value::as_str);
+            let repository = entry.get("repository").and_then(serde_json::Value::as_str);
+            let branch = entry.get("branch").and_then(serde_json::Value::as_str);
+            let text = match (path, repository) {
+                (Some(path), _) => format!("reference {alias}: the folder {path}"),
+                (None, Some(url)) => {
+                    let host = url::Url::parse(url)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_string))
+                        .unwrap_or_else(|| url.to_string());
+                    match branch {
+                        Some(branch) => format!(
+                            "reference {alias}: copied from {host} ({url}, branch {branch}) once trusted"
+                        ),
+                        None => format!("reference {alias}: copied from {host} ({url}) once trusted"),
+                    }
+                }
+                (None, None) => format!("reference {alias}: not one Sub Rosa reads"),
+            };
+            detail(&text)
+        })
+        .collect()
 }
 
 /// The commands a command file runs when it is used: its `!`cmd``.

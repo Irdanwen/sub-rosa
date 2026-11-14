@@ -6,6 +6,7 @@ import {
   DETAILS_SHOWN,
   decideProjectTrust,
   entryNote,
+  detailSentence,
   isBroadRule,
   itemEffect,
   itemTitle,
@@ -257,6 +258,10 @@ function TrustCard({
 }
 
 function Detail({ detail }: { detail: string }) {
+  const sentence = detailSentence(detail);
+  if (sentence !== null) {
+    return <span className="code-trust-item-effect">{visible(sentence)}</span>;
+  }
   const broad = isBroadRule(detail);
   return (
     <code data-broad={broad ? "true" : undefined}>

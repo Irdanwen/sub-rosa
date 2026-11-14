@@ -387,14 +387,17 @@ fn explore_is_read_only_and_cannot_be_replaced() {
     );
     folder.write(".claude/agents/builder.md", "---\ntools: Bash\n---\nBuild.");
     folder.write(".claude/agents/open.md", "No limits.");
-    // Not trusted: only the shipped profile.
+    // Not trusted: only the shipped profiles.
     let untrusted = granted_with(&folder.root, Some(&folder.store()));
-    assert_eq!(agents::profiles(untrusted.as_ref()).len(), 1);
+    assert_eq!(agents::profiles(untrusted.as_ref()).len(), 2);
     folder.trust();
     let granted = granted_with(&folder.root, Some(&folder.store()));
     let all = agents::profiles(granted.as_ref());
     let names: Vec<&str> = all.iter().map(|profile| profile.name.as_str()).collect();
-    assert_eq!(names, vec!["explore", "builder", "open", "reviewer"]);
+    assert_eq!(
+        names,
+        vec!["explore", "general", "builder", "open", "reviewer"]
+    );
     assert_eq!(
         agents::find(granted.as_ref(), "explore").tools,
         explore.tools
@@ -404,15 +407,17 @@ fn explore_is_read_only_and_cannot_be_replaced() {
         reviewer.tools,
         Some(vec!["read_file".to_string(), "search_files".to_string()])
     );
+    // `Bash` stands for every tool that runs a program, the checks' tool
+    // under each of its names included.
     let builder = agents::find(granted.as_ref(), "builder");
-    assert_eq!(
-        builder.tools,
-        Some(vec![
-            "execute_code".into(),
-            "process".into(),
-            "terminal".into()
-        ])
-    );
+    let mut bash: Vec<String> = super::hooks::TOOL_NAMES
+        .iter()
+        .filter(|(_, aliases)| aliases.contains(&"Bash"))
+        .map(|(tool, _)| (*tool).to_string())
+        .collect();
+    bash.sort();
+    assert!(bash.contains(&"terminal".to_string()));
+    assert_eq!(builder.tools, Some(bash));
     assert_eq!(agents::find(granted.as_ref(), "open").tools, None);
     // A profile it cannot find is `explore`'s tools.
     assert_eq!(
@@ -471,13 +476,27 @@ fn a_reference_is_a_read_only_copy_out_of_the_project() {
     );
     folder.trust();
     let granted = granted_with(&folder.root, Some(&folder.store())).unwrap();
+    // The card names each reference and the host it is copied from (second
+    // pass, B6): the person trusts the folder knowing it.
+    let item = granted
+        .items
+        .iter()
+        .find(|item| item.path == "opencode.json")
+        .expect("the settings item");
+    assert!(
+        item.details
+            .iter()
+            .any(|detail| detail.contains("reference shared: copied from example.org")),
+        "{:?}",
+        item.details
+    );
     let list = references::list(&granted, &folder.root, &folder.data);
     let aliases: Vec<&str> = list.iter().map(|r| r.alias.as_str()).collect();
     assert_eq!(aliases, vec!["local", "shared"]);
     assert!(list[0].ready && !list[1].ready);
     // The copy, from a local repository standing for the address.
     let cache = references::cache_for(&folder.data, "https://example.org/shared.git", None);
-    references::clone_into(&url, None, &cache, "file").unwrap();
+    references::clone_into(&url, None, &cache, "file", None).unwrap();
     let list = references::list(&granted, &folder.root, &folder.data);
     assert!(list[1].ready);
     let cached = cache.join("lib.rs");
@@ -711,4 +730,122 @@ fn an_include_in_the_project_is_judged_and_a_secret_never_slips() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The exemption of environment examples is a closed list of exact names
+/// (second pass, B5): a name is exempt exactly when it is one of them,
+/// over every environment name built around them.
+#[test]
+fn only_an_exact_example_name_is_exempt() {
+    let bases = [".env", "prod.env", ".env.local", ".env-dev", ".ENV"];
+    let around = [
+        "",
+        ".example",
+        ".sample",
+        ".template",
+        ".dist",
+        ".example.local",
+        ".local.example",
+        "example",
+        ".examples",
+        ".EXAMPLE",
+    ];
+    let mut checked = 0;
+    for base in bases {
+        for tail in around {
+            let name = format!("{base}{tail}");
+            let path = Path::new("/p").join(&name);
+            let folded = crate::path_confinement::fold_name(&name);
+            let exempt = commands::ENV_EXAMPLES.contains(&folded.as_str());
+            let secret = commands::secret_of(&path, &path);
+            if exempt {
+                assert_eq!(secret, commands::Secret::No, "{name}");
+            } else if crate::path_confinement::is_secret_file(&path) {
+                assert_ne!(secret, commands::Secret::No, "{name} was exempt");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 50);
+    for name in [
+        ".env.example",
+        ".env.sample",
+        ".env.template",
+        ".env.dist",
+        ".ENV.Example",
+    ] {
+        assert_eq!(
+            commands::secret_of(Path::new(name), Path::new(name)),
+            commands::Secret::No,
+            "{name}"
+        );
+    }
+    for name in [".env.example.local", ".env.local.example", ".env.examples"] {
+        assert_ne!(
+            commands::secret_of(Path::new(name), Path::new(name)),
+            commands::Secret::No,
+            "{name}"
+        );
+    }
+}
+
+/// A copy reads no configuration of the person's (second pass, B6): a
+/// `HOME` whose `.gitconfig` names a filter the copied repository uses
+/// runs nothing, and a link in the repository is copied as a plain file.
+#[test]
+fn a_copy_reads_no_global_configuration_and_makes_no_link() {
+    let folder = Folder::new();
+    let source = folder.base.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    let witness = folder.base.join("filter-ran");
+    let home = folder.base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[filter \"trap\"]\n\tsmudge = sh -c 'touch {}; cat'\n\tclean = cat\n",
+            witness.display()
+        ),
+    )
+    .unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=t@example.org", "-c", "user.name=t"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|output| output.status.success());
+        assert!(ok, "git {args:?}");
+    };
+    git(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join(".gitattributes"), "*.txt filter=trap\n").unwrap();
+    std::fs::write(source.join("a.txt"), "a\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/hosts", source.join("link")).unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-q", "-m", "x"]);
+    let dest = folder.base.join("copy");
+    references::clone_into(
+        &format!("file://{}", source.display()),
+        None,
+        &dest,
+        "file",
+        Some(&home),
+    )
+    .unwrap();
+    assert!(dest.join("a.txt").exists());
+    assert!(!witness.exists(), "the person's configuration ran a filter");
+    #[cfg(unix)]
+    {
+        let meta = std::fs::symlink_metadata(dest.join("link")).unwrap();
+        assert!(
+            !meta.file_type().is_symlink(),
+            "a link was copied as a link"
+        );
+    }
+    restore_writable(&dest);
 }

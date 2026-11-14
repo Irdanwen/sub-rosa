@@ -23,6 +23,8 @@ pub mod references;
 pub mod tauri_commands;
 
 #[cfg(test)]
+mod audit_tests;
+#[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
 mod hooks_tests;

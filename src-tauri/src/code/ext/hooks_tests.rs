@@ -135,6 +135,14 @@ fn a_hook_that_failed_refuses() {
         },
         exit(1, ""),
         exit(2, "not on main"),
+        Outcome {
+            survived: true,
+            ..ok("")
+        },
+        Outcome {
+            overflowed: true,
+            ..ok("")
+        },
         ok("{"),
         ok("{\"oops\""),
         ok("[]"),
@@ -234,7 +242,13 @@ fn a_matcher_runs_the_hook_unless_it_excludes_the_tool() {
 /// that runs a program is `Bash`, so a hook guarding the shell guards each.
 #[test]
 fn every_tool_that_runs_a_program_is_bash() {
-    for runner in ["terminal", "execute_code", "process"] {
+    for runner in [
+        "terminal",
+        "execute_code",
+        "process",
+        "mcp__subrosa_code__run_checks",
+        "mcp_subrosa_checks_run_checks",
+    ] {
         assert!(matches(Some("Bash"), &names_of(runner)), "{runner}");
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -430,4 +444,33 @@ fn a_settings_file_spelled_otherwise_is_read_where_the_disk_folds() {
         commands(&folder.root, &folder.store, Event::Stop, None),
         vec![Some("folded.sh".to_string())]
     );
+}
+
+/// Every name the plugin takes for the checks' tool (`CHECKS_TOOL`, read
+/// in its source) is in the closed table as `Bash` (second pass, B8): a
+/// hook that guards the shell sees a check run, whatever the name.
+#[test]
+fn every_name_of_the_checks_tool_is_bash() {
+    let source = include_str!("../../hermes/subrosa_code.py");
+    let line = source
+        .lines()
+        .find(|line| line.starts_with("CHECKS_TOOL = re.compile(r\""))
+        .expect("CHECKS_TOOL");
+    let pattern = line
+        .trim_start_matches("CHECKS_TOOL = re.compile(r\"")
+        .trim_end_matches("\")");
+    let checks = regex::Regex::new(&format!("^(?:{pattern})$")).unwrap();
+    let mut seen = 0;
+    for head in ["mcp_", "mcp__", "mcp___"] {
+        for server in ["subrosa_checks", "subrosa_code", "subrosa_other"] {
+            for joint in ["_", "__", "___"] {
+                let name = format!("{head}{server}{joint}run_checks");
+                if checks.is_match(&name) {
+                    seen += 1;
+                    assert!(matches(Some("Bash"), &names_of(&name)), "{name}");
+                }
+            }
+        }
+    }
+    assert_eq!(seen, 8);
 }

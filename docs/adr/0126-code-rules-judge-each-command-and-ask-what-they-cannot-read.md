@@ -2665,3 +2665,93 @@ child unlimited. 29 were killed at once; the one that survived (a command
 filled by its arguments, equivalent on a template whose commands had no
 placeholder) is killed since its test names `$1`, `$ARGUMENTS` and a
 parameter inside a command.
+
+## Addendum 2026-11-14: the project's hooks and commands, second pass (after the audit, 7.2/10)
+
+An independent audit of lots C3.4 and C3.3 found the P3 gate met, with a
+reservation, and three failures of medium weight. Each is fixed at its
+cause; the audit's trials are in the suite (`code::ext::audit_tests`).
+
+**M1: one combination of the gates.** The plugin's one `pre_tool_call`
+gave the first gate's answer, so the checks' gate (third) asked about a
+check before the gates that only refuse had spoken: a child under
+`explore` was asked for a check, a turn a hook refused could still run
+one, a `PreToolUse` hook never saw it. Now every gate is asked (the run's
+guards, the edit veto, the checks, a child's profile, a refused turn, the
+code rules), then the project's `PreToolUse` hooks unless one refused, and
+one function, `combine`, gives the answer: a refusal before an approval
+before nothing; anything a gate returns that is not one of those refuses.
+A turn a hook refused runs no hook and none of the command's programs.
+Tested over every list of up to four answers (341), and the three cases of
+the audit through the plugin and the service.
+
+**M2 and M3: the app runs a folder's hooks and commands.** The plugin ran
+them inside the runtime: their output was read whole into its memory
+(400 MB took the runtime from 33 to 809 MiB), and a process that left the
+hook's session outlived its deadline (and an exit 0 counted as allow). The
+cause was who ran them: the runtime cannot end a run of its own. Now the
+APP runs each one (`hermes_bridge::jailed_run`, `POST /hooks/run` and
+`/commands/take`):
+
+- launched by `spawn_in_run` with a mark of its own, under the very jail
+  profile the runtime it serves was started with (read in the app's own
+  command at the spawn, never in the folder), in a session of its own, its
+  environment the runtime's without the gateway's token, the code service's
+  coordinates, the shells' start-up variables or any credential-shaped name;
+- its output read as it comes, on threads, 64 KiB of each stream kept, the
+  rest read and dropped, and past 16 MiB in all it is stopped (refused);
+- at its end, its deadline or that bound, its run is ended by the reaper:
+  what descends from it, shares its session, carries its mark or is an
+  orphan of its run is gathered while its leader is still the app's child,
+  a leader past its deadline is killed through its own group first, then
+  everything is frozen and killed; what could not be stopped makes the
+  hook refuse. Measured: 400 MB of output leave the app's peak memory under
+  64 MiB higher; a child that called `setsid`, outlived a hook that exited
+  0 and was to write two seconds later, is gone and writes nothing.
+
+The plugin only asks for an event's hooks and reads the verdict. The
+reaper's test barrier is untouched (compared by `cmp` before every run),
+and these tests launch nothing themselves: the harness registers, with the
+barrier, each leader's session as it is spawned and a process that left it
+once its pid is read; a cleanup ends them by exact pid. Nothing runs off
+macOS, where there is no jail.
+
+**The reservation of the gate.** The fingerprint now covers the scripts a
+hook's or a command's line names statically (`sh scripts/check.sh`,
+`./x.py`, `"$CLAUDE_PROJECT_DIR"/.claude/hooks/a.sh`): their bytes, or
+their absence (one that appears later asks again). A line that names files
+Sub Rosa cannot tell (a variable, a pattern, a path above the folder or out
+of it) says so on the card; what a script runs in turn is not watched, and
+the card says that too. `subrosa-project-trust-v3`: every answer is asked
+again once.
+
+**The lower findings.**
+
+- B1, B2: a child is recorded at `subagent_start` (synchronous, before it
+  runs, read in Hermes' source) and its limits are never forgotten, kept in
+  a module that survives a reload of the plugin; a session seen beginning a
+  turn of its own is top-level; any other session is read in `state.db`,
+  and one without a row, or that cannot be read, is `explore` unless the
+  app follows a run for it. A goal that starts like a mark and does not
+  read as one is `explore`. The grammar of a mark is one file,
+  `src/lib/code/profile-mark.json`, read by the plugin and the interface; a
+  command's `agent:` must be a profile's name.
+- B3: `general` is shipped, with every tool of its parent.
+- B4: an `@file` with more than one name on the disk (a hard link) asks;
+  `.envrc` is a secret file.
+- B5: the exemption of environment examples is a closed list of exact
+  names (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`),
+  held by a property over fifty names.
+- B6: the trust's card names each reference and the host it is copied
+  from; a copy reads no configuration of the person's (tested with a
+  `HOME` whose `.gitconfig` names a filter), makes no link, and never
+  fills a pipe nobody reads.
+- B7: a set-aside command is taken only by the message that carries its
+  prompt (the audit's test).
+- B8: the checks' tool, under each name the plugin accepts, is `Bash` to
+  a hook's matcher (tested against the plugin's own pattern).
+- B9: `Stop` runs at the end of a top-level turn only.
+- B10: the four commands are declared one by one in `shared_commands.rs`.
+- B11: the dialog no longer says "outside this folder"; a hook's card puts
+  the hook's own words in a translated sentence; the unused sentence is
+  gone; the interface reads marks as the plugin does.

@@ -82,8 +82,9 @@ impl Event {
 
 /// The names a hook's `matcher` may give a runtime tool, by the runtime's
 /// name. A closed, exact list: a tool missing here is matched by its own
-/// name only. The tools that run something are all `Bash`, so a hook that
-/// guards the shell guards every way the agent runs a program.
+/// name only. The tools that run something are all `Bash` (the checks'
+/// tool included, under each name the plugin's `CHECKS_TOOL` accepts), so a
+/// hook that guards the shell guards every way the agent runs a program.
 pub const TOOL_NAMES: &[(&str, &[&str])] = &[
     ("terminal", &["Bash"]),
     ("execute_code", &["Bash"]),
@@ -95,6 +96,17 @@ pub const TOOL_NAMES: &[(&str, &[&str])] = &[
     ("web_search", &["WebSearch"]),
     ("web_extract", &["WebFetch"]),
     ("todo", &["TodoWrite"]),
+    // The checks' tool runs a program of the project (lot C1.5): a hook
+    // that guards the shell guards it too, by every name the runtime gives
+    // it (`CHECKS_TOOL` in the plugin, the two servers that serve it).
+    ("mcp__subrosa_checks__run_checks", &["Bash"]),
+    ("mcp_subrosa_checks_run_checks", &["Bash"]),
+    ("mcp__subrosa_checks_run_checks", &["Bash"]),
+    ("mcp_subrosa_checks__run_checks", &["Bash"]),
+    ("mcp__subrosa_code__run_checks", &["Bash"]),
+    ("mcp_subrosa_code_run_checks", &["Bash"]),
+    ("mcp__subrosa_code_run_checks", &["Bash"]),
+    ("mcp_subrosa_code__run_checks", &["Bash"]),
     ("delegate_task", &["Task", "Agent"]),
 ];
 
@@ -287,6 +299,12 @@ pub struct Outcome {
     pub stderr: String,
     #[serde(default)]
     pub source: String,
+    /// It wrote more than the app reads (`jailed_run::MAX_READ`): stopped.
+    #[serde(default)]
+    pub overflowed: bool,
+    /// Something of its run could not be stopped at its end.
+    #[serde(default)]
+    pub survived: bool,
 }
 
 /// What the hooks of an event decide.
@@ -301,6 +319,21 @@ pub struct Verdict {
     pub reason: Option<String>,
     /// What the hooks add to the model's context.
     pub context: Option<String>,
+    /// For a `PreToolUse` that asks: the hooks' own words
+    /// (`permissionDecisionReason`), shown on the card inside a translated
+    /// sentence; never a sentence of the app's.
+    pub detail: Option<String>,
+}
+
+/// The words a hook gave with its "ask", as written.
+fn ask_words(outcome: &Outcome) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(outcome.stdout.trim()).ok()?;
+    value
+        .get("hookSpecificOutput")?
+        .get("permissionDecisionReason")?
+        .as_str()
+        .map(cut)
+        .filter(|text| !text.is_empty())
 }
 
 /// How strict an answer is.
@@ -361,6 +394,16 @@ fn one(event: Event, outcome: &Outcome) -> (Action, Option<String>, Option<Strin
     let refuse = |why: String| (Action::Deny, Some(why), None);
     if !outcome.ran {
         return refuse(format!("{source} could not run."));
+    }
+    // Whatever it answered: what it left running, or wrote past the bound,
+    // refuses (a hook killed never counts as an allow).
+    if outcome.survived {
+        return refuse(format!("{source} left a process Sub Rosa could not stop."));
+    }
+    if outcome.overflowed {
+        return refuse(format!(
+            "{source} wrote more than Sub Rosa reads and was stopped."
+        ));
     }
     if outcome.timed_out {
         return refuse(format!(
@@ -540,8 +583,12 @@ pub fn judge(event: Event, floor: Action, outcomes: &[Outcome], expected: usize)
             Some("Some of the project's hooks did not report back.".to_string()),
         ));
     }
+    let mut words: Vec<String> = Vec::new();
     for outcome in outcomes {
         let (said, why, context) = one(event, outcome);
+        if said == Action::Ask {
+            words.extend(ask_words(outcome));
+        }
         answers.push((said, why));
         contexts.extend(context);
     }
@@ -561,72 +608,71 @@ pub fn judge(event: Event, floor: Action, outcomes: &[Outcome], expected: usize)
         action = Action::Deny;
     }
     let join = |parts: Vec<String>| (!parts.is_empty()).then(|| cut(&parts.join("\n\n")));
+    let detail = if action == Action::Ask {
+        join(words)
+    } else {
+        None
+    };
     Verdict {
         action: action.as_str(),
         reason: join(reasons),
         context: join(contexts),
+        detail,
     }
 }
 
-/// The question of `/hooks/plan`.
+/// The question of `/hooks/run`: an event's hooks, run by the app.
 #[derive(Debug, Deserialize)]
-pub struct PlanAsk {
+pub struct RunAsk {
     pub session_id: String,
     #[serde(default)]
     pub lineage: Vec<String>,
     pub event: String,
     #[serde(default)]
     pub tool_name: Option<String>,
-}
-
-/// The service's answer to `/hooks/plan` for a run in `root`, from a
-/// runtime that is (or is not) under the jail. Nothing runs from a folder
-/// not trusted as it is now; from a trusted folder, hooks run only under
-/// the jail: elsewhere the plan is `runnable: false` and the plugin fails
-/// every one of them.
-#[must_use]
-pub fn plan_answer(ask: &PlanAsk, root: Option<&Path>, jailed: bool) -> serde_json::Value {
-    let Some(event) = Event::parse(&ask.event) else {
-        return serde_json::json!({"tracked": true, "error": "no such event"});
-    };
-    let Some(root) = root.and_then(|root| root.canonicalize().ok()) else {
-        return serde_json::json!({"tracked": true, "trusted": false, "hooks": []});
-    };
-    let Some(granted) = crate::code::trust::granted(&root) else {
-        return serde_json::json!({"tracked": true, "trusted": false, "hooks": []});
-    };
-    let plan = plan(&granted, event, ask.tool_name.as_deref());
-    serde_json::json!({
-        "tracked": true,
-        "trusted": true,
-        "runnable": jailed,
-        "cwd": root.to_string_lossy(),
-        "tool_shown": ask.tool_name.as_deref().map(shown_name),
-        "hooks": plan.hooks,
-    })
-}
-
-/// The question of `/hooks/judge`.
-#[derive(Debug, Deserialize)]
-pub struct JudgeAsk {
-    pub event: String,
-    /// The code rules' answer to the call (`PreToolUse`); `allow` when
-    /// absent for the other events. Required for `PreToolUse`.
+    /// The code rules' answer to the call (`PreToolUse`, required there).
     #[serde(default)]
     pub floor: Option<String>,
+    /// What the hook reads on its standard input, beside the fields the app
+    /// sets itself (`session_id`, `cwd`, `hook_event_name`, `tool_name`).
     #[serde(default)]
-    pub outcomes: Vec<Outcome>,
-    /// How many hooks the plan had.
-    #[serde(default)]
-    pub expected: usize,
+    pub payload: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The service's answer to `/hooks/judge`. An event or a floor it cannot
-/// read refuses.
+/// The service's answer to `/hooks/count`: how many hooks `/hooks/run`
+/// would run for this event in `root` (a folder trusted as it is now),
+/// without running any: the plugin asks it first, on a short delay, so a
+/// call never waits on a long one when there is nothing to run.
 #[must_use]
-pub fn judge_answer(ask: &JudgeAsk) -> serde_json::Value {
+pub(crate) fn count_answer(ask: &RunAsk, root: Option<&Path>) -> serde_json::Value {
     let Some(event) = Event::parse(&ask.event) else {
-        return serde_json::json!({"action": "deny", "reason": "Sub Rosa could not read the project's hooks."});
+        return serde_json::json!({"tracked": true, "hooks": 1});
+    };
+    let count = root
+        .and_then(|root| root.canonicalize().ok())
+        .and_then(|root| crate::code::trust::granted(&root))
+        .map_or(0, |granted| {
+            plan(&granted, event, ask.tool_name.as_deref()).hooks.len()
+        });
+    serde_json::json!({"tracked": true, "hooks": count})
+}
+
+/// The service's answer to `/hooks/run` for a run in `root`, whose runtime
+/// was launched as `launch` (none: not under the jail). Nothing runs from
+/// a folder not trusted as it is now; from a trusted folder each hook runs
+/// in the runtime's jail as a run of its own (`jailed_run`), and none
+/// without the jail (each counts as a hook that could not run). An event
+/// or a floor it cannot read refuses.
+#[must_use]
+pub(crate) fn run_answer(
+    ask: &RunAsk,
+    root: Option<&Path>,
+    launch: Option<&crate::hermes_bridge::jailed_run::Launch>,
+) -> serde_json::Value {
+    let refuse =
+        |reason: &str| serde_json::json!({"tracked": true, "action": "deny", "reason": reason});
+    let Some(event) = Event::parse(&ask.event) else {
+        return refuse("Sub Rosa could not read the project's hooks.");
     };
     let floor = match (event, ask.floor.as_deref()) {
         (Event::PreToolUse, Some(floor)) => Action::parse(floor),
@@ -635,8 +681,67 @@ pub fn judge_answer(ask: &JudgeAsk) -> serde_json::Value {
         (_, Some(floor)) => Action::parse(floor),
     };
     let Some(floor) = floor else {
-        return serde_json::json!({"action": "deny", "reason": "Sub Rosa could not read the code rules' answer."});
+        return refuse("Sub Rosa could not read the code rules' answer.");
     };
-    serde_json::to_value(judge(event, floor, &ask.outcomes, ask.expected))
-        .unwrap_or_else(|_| serde_json::json!({"action": "deny"}))
+    let nothing = serde_json::json!({"tracked": true, "action": floor.as_str(), "ran": 0});
+    let Some(root) = root.and_then(|root| root.canonicalize().ok()) else {
+        return nothing;
+    };
+    let Some(granted) = crate::code::trust::granted(&root) else {
+        return nothing;
+    };
+    let plan = plan(&granted, event, ask.tool_name.as_deref());
+    if plan.hooks.is_empty() {
+        return nothing;
+    }
+    let mut payload = ask.payload.clone();
+    payload.insert("session_id".into(), ask.session_id.clone().into());
+    payload.insert("cwd".into(), root.to_string_lossy().into_owned().into());
+    payload.insert("hook_event_name".into(), event.as_str().into());
+    if let Some(tool) = ask.tool_name.as_deref() {
+        payload.insert("tool_name".into(), shown_name(tool).into());
+    }
+    let stdin = serde_json::to_vec(&payload).unwrap_or_default();
+    let project = root.to_string_lossy().into_owned();
+    let outcomes: Vec<Outcome> = plan
+        .hooks
+        .iter()
+        .map(|hook| {
+            let (Some(command), Some(launch)) = (hook.command.as_deref(), launch) else {
+                return Outcome {
+                    source: hook.source.clone(),
+                    ..Outcome::default()
+                };
+            };
+            let ran = crate::hermes_bridge::jailed_run::run(
+                &crate::hermes_bridge::jailed_run::Request {
+                    launch,
+                    command,
+                    cwd: &root,
+                    stdin: stdin.clone(),
+                    deadline: std::time::Duration::from_millis(hook.timeout_ms),
+                    extra: vec![("CLAUDE_PROJECT_DIR".to_string(), project.clone())],
+                },
+                &crate::hermes_bridge::jailed_run::Unwatched,
+            );
+            Outcome {
+                ran: ran.ran,
+                exit: ran.exit,
+                timed_out: ran.timed_out,
+                stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
+                source: hook.source.clone(),
+                overflowed: ran.overflowed,
+                survived: ran.survived,
+            }
+        })
+        .collect();
+    let verdict = judge(event, floor, &outcomes, plan.hooks.len());
+    let mut answer =
+        serde_json::to_value(verdict).unwrap_or_else(|_| serde_json::json!({"action": "deny"}));
+    if let Some(map) = answer.as_object_mut() {
+        map.insert("tracked".into(), true.into());
+        map.insert("ran".into(), plan.hooks.len().into());
+    }
+    answer
 }

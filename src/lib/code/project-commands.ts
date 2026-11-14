@@ -17,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import type { ComposerMentionItem } from "../agent-mentions";
 import { t } from "../i18n";
+import profileMark from "./profile-mark.json";
 
 export type ProjectCommandParamType = "string" | "number" | "select" | "file";
 
@@ -86,7 +87,6 @@ export const PROJECT_COMMAND_ERRORS = (): string[] => [
   t("Your rules refuse a file this command includes."),
   t("A file this command includes cannot be read."),
   t("The command could not be prepared."),
-  t("Only https addresses can be used as references."),
   t("The reference could not be copied. Check its address and branch."),
 ];
 
@@ -423,11 +423,20 @@ export function referenceMentionItems(query: string): ComposerMentionItem[] {
   return items;
 }
 
+/** The grammar of a delegation profile's mark: the app's one source, read
+ * by the plugin too (`profile_mark.json` beside it). */
+const PROFILE_MARK = new RegExp(profileMark.mark);
+const PROFILE_PREFIX = new RegExp(profileMark.prefix, "i");
+
 /** A profile named at the start of a delegated agent's goal
- * (`[profile: explore]`), and the goal without it. */
+ * (`[profile: explore]`), and the goal without it. A goal that starts like
+ * a mark and does not read as one is `explore`, as the plugin holds it. */
 export function profileOfGoal(goal: string | undefined): { profile?: string; goal?: string } {
   if (!goal) return {};
-  const match = /^\s*\[profile:\s*([A-Za-z0-9_-]{1,40})\]\s*/.exec(goal);
-  if (!match) return { goal };
-  return { profile: match[1], goal: goal.slice(match[0].length) || undefined };
+  const match = PROFILE_MARK.exec(goal);
+  if (match) {
+    return { profile: match[1], goal: goal.slice(match[0].length).trim() || undefined };
+  }
+  if (PROFILE_PREFIX.test(goal)) return { profile: "explore", goal };
+  return { goal };
 }

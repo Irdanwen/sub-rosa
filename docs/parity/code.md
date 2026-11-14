@@ -27,7 +27,7 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Shell with streamed output | yes | yes | yes | hidden | C2.1, C2.4 |
 | Background processes that wake the turn | yes | partial | partial | done | ADR-0016 |
-| Subagents | yes | yes | yes | partial | C3.3, ADR-0126 (addendum "the project's commands, agents and references": a shipped read-only `explore` profile and a trusted folder's `agents/*.md`, their tools enforced in the child's session by the plugin; each child's profile and spend in the activity drawer. Open: Hermes 0.19 has one model for every child, so a profile's model is declared, not applied) |
+| Subagents | yes | yes | yes | partial | C3.3, ADR-0126 (addendum "the project's commands, agents and references": shipped profiles `explore` (read only) and `general` (every tool), and a trusted folder's `agents/*.md`, their tools enforced in the child's session by the plugin; each child's profile and spend in the activity drawer. Open: Hermes 0.19 has one model for every child, so a profile's model is declared, not applied) |
 | A team of roles (lead, builder, checks) | partial | no | no | partial | C7.1 to C7.7 |
 | Visible task list | yes | yes | yes | hidden | C2.1 |
 | Plan and build modes | yes | yes | partial | todo | C2.5 |
@@ -87,7 +87,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | MCP with OAuth | yes | yes | yes | done | ADR-0092 |
 | Skills (agentskills.io format) | yes | yes | yes | done | ADR-0006 |
 | Project commands in files | yes | yes | yes | partial | C3.3, ADR-0126 (addendum of the same name: `commands/*.md` of `.claude/`, `.agents/`, `.opencode/` in the slash menu of a trusted folder; `$ARGUMENTS`, `$1`, typed parameters with a form, `@file` through the rules, `!`cmd`` run in the jail at the turn's start only while trusted as it was. Open: a command's `model` is not applied) |
-| User-defined hooks | yes | yes | partial | partial | C3.4, ADR-0126 (addendum "the project's hooks": `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` read in `.claude/settings.json` and `.claude/settings.local.json` only once the folder is trusted as it is now, run by the plugin inside the jail with a deadline, judged by the app; `PreToolUse` only tightens the code rules; every failure refuses. Open: the format's other events and its `prompt` hooks; a hook's `updatedInput` is refused, not applied) |
+| User-defined hooks | yes | yes | partial | partial | C3.4, ADR-0126 (addendum "the project's hooks": `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` read in `.claude/settings.json` and `.claude/settings.local.json` only once the folder is trusted as it is now, run by the app in the runtime's jail as runs of their own (`spawn_in_run`, output bounded as it is read, the run ended by the reaper at its end or deadline), judged by the app; `PreToolUse` only tightens the other gates, combined in one answer; every failure refuses; the scripts a hook names are in the fingerprint (second pass). Open: the format's other events and its `prompt` hooks; a hook's `updatedInput` is refused, not applied) |
 | Agents defined in files | yes | yes | yes | partial | C3.3, ADR-0126 (addendum of the same name: `agents/*.md` as delegation profiles of a trusted folder, their `tools` enforced. Open: their `model`, as for subagents) |
 
 ## Surfaces

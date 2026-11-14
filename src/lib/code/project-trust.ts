@@ -123,6 +123,43 @@ export function visible(text: string): string {
   );
 }
 
+/** The sentences the inventory writes itself (`code::trust::inventory`,
+ * `UNWATCHED`, `SCRIPT_NAMED`, `SCRIPT_MISSING`, and each reference), said
+ * in the person's language; null for a detail read from the folder (a
+ * command, a path), shown as written. */
+export function detailSentence(detail: string): string | null {
+  switch (detail) {
+    case "runs files Sub Rosa cannot name from its command line: their content is not watched":
+      return t(
+        "It runs files Sub Rosa cannot name from its command line: their content is not watched.",
+      );
+    case "a script a hook or a command runs":
+      return t("A script a hook or a command runs: a change to it asks you again.");
+    case "a script a hook or a command runs, not in the folder yet":
+      return t(
+        "A script a hook or a command runs, not in the folder yet: its arrival asks you again.",
+      );
+    default:
+      break;
+  }
+  const copied = /^reference (\S+): copied from (\S+) \((.*)\) once trusted$/.exec(detail);
+  if (copied) {
+    return t("Reference {alias}: copied from {host} ({source}) once you trust this folder.", {
+      alias: copied[1],
+      host: copied[2],
+      source: copied[3],
+    });
+  }
+  const folder = /^reference (\S+): the folder (.*)$/.exec(detail);
+  if (folder) {
+    return t("Reference {alias}: the folder {path}, read only.", {
+      alias: folder[1],
+      path: folder[2],
+    });
+  }
+  return null;
+}
+
 /** Whether a detail of the project's rules allows everything. */
 export function isBroadRule(detail: string): boolean {
   const match = /^allow (\S+) "(.*)"$/.exec(detail);
@@ -205,7 +242,7 @@ export function itemEffect(kind: ProjectTrustKind): string {
       );
     case "hooks":
       return t(
-        "Runs commands at five moments of a run, in the sandbox, only in a trusted folder. A hook can refuse a call or ask you about it, never allow one your rules hold back.",
+        "Runs commands at five moments of a run, in the sandbox, only in a trusted folder. The scripts its commands name are part of what you trust; what those scripts run in turn is not watched. A hook can refuse a call or ask you about it, never allow one your rules hold back.",
       );
     case "command":
       return t(

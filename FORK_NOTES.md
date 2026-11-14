@@ -5275,3 +5275,18 @@ Bancs, mesures et journaux : `_pilot/reaper/`.
     `src/lib/hermes-control-plane/event-classifier.ts` et `events.ts` :
     profil et dépense des sous-agents (`usage` de `subagent.complete`).
   - `src/styles/app.css` : styles du menu et de la dépense.
+- **Passe 2 (audit 7,2/10, même jour)** : fusion de `feat/code-plan` (pour
+  `spawn_in_run`) ; l'APP exécute les hooks et les `!cmd`
+  (`src-tauri/src/hermes_bridge/jailed_run.rs`, nouveau : marque propre, profil
+  de prison du runtime lu à son lancement, sortie bornée en flux, fin de run
+  par le reaper), routes `/hooks/run`, `/commands/take` (exécution),
+  `/session/followed` ; le plugin combine toutes ses portes (`combine`).
+  Fichiers amont touchés en plus :
+  - `src-tauri/src/hermes_bridge.rs` : la ligne `pub(crate) mod jailed_run;`.
+  - `src-tauri/src/hermes_bridge/guard.rs` : résolution de conflit de la
+    fusion (les dossiers de plugins comptent ce qui n'était pas à l'app,
+    les cales de la confiance comprises).
+  Fichiers du fork : `path_confinement.rs` (`.envrc` secret),
+  `src/lib/code/profile-mark.json` (grammaire unique de la marque de profil,
+  installée à côté du plugin), `code/trust/inventory.rs` (scripts nommés par
+  un hook dans l'empreinte, références sur la carte, `v3`).

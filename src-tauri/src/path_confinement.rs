@@ -39,8 +39,9 @@ const SENSITIVE_DIRECTORIES: &[&str] = &[".ssh", ".aws", ".azure", ".gnupg", ".k
 /// case, in Unicode's sense, nor normalization). Also the git pathspecs that
 /// keep them out of a diff (`secret_pathspecs`). Meant to be reused (C3.5).
 pub const SECRET_FILE_PATTERNS: &[&str] = &[
-    // Environment files.
+    // Environment files (and direnv's, which runs a shell script).
     ".env",
+    ".envrc",
     ".env.*",
     ".env-*",
     "*.env",

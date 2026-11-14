@@ -1107,6 +1107,8 @@ class Ctx:
     def register_hook(self, name, fn): hooks[name] = fn
     def register_middleware(self, kind, fn): pass
 plugin.register(Ctx())
+# The session began a turn of its own (`pre_llm_call`): a top-level one.
+plugin._top_sessions.add('s1')
 veto = hooks['pre_tool_call']
 def ask(tool, args, session='s1'):
     return veto(tool_name=tool, args=args, session_id=session, tool_call_id='c', task_id='t')

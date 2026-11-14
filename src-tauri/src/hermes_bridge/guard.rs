@@ -278,6 +278,7 @@ mod tests {
                 "__init__.py",
                 "guards.py",
                 "plugin.yaml",
+                "profile_mark.json",
                 "shims",
                 "terminal",
                 "untrusted_path.sh",

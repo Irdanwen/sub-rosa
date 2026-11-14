@@ -1,3 +1,5 @@
+// @ts-expect-error node:fs is available in the Vitest runtime.
+import { readFileSync } from "node:fs";
 // A trusted folder's commands and references (lot C3.3): offered only once
 // Rust lists them for a trusted folder, matched by exact name without ever
 // taking a command the composer handles itself, prepared by Rust, and asked
@@ -277,6 +279,24 @@ describe("delegated agents", () => {
       goal: "find the bug",
     });
     expect(profileOfGoal("find the bug")).toEqual({ goal: "find the bug" });
+  });
+
+  it("reads a mark as the plugin does, from the one grammar", () => {
+    // Second pass (B2): a goal that starts like a mark and does not read as
+    // one is `explore`, the strictest, as the plugin holds the child.
+    for (const goal of [
+      "[profile: code reviewer] x",
+      "[Profile: explore] x",
+      "[profile: a/b] x",
+      "[profile: explore!] x",
+    ]) {
+      expect(profileOfGoal(goal).profile).toBe("explore");
+    }
+    expect(profileOfGoal("[profile: re.viewer] x").profile).toBe("re.viewer");
+    const plugin = readFileSync("src-tauri/src/hermes/subrosa_code.py", "utf8") as string;
+    // The plugin writes no grammar of its own: it reads the shared file.
+    expect(plugin).toContain("profile_mark.json");
+    expect(plugin).not.toMatch(/re\.compile\(r"\^\\s\*\\\[profile/);
   });
 
   it("keeps what a subagent spent from its completion", () => {

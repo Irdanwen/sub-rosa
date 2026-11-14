@@ -288,6 +288,16 @@ fn read_command(name: String, source: &str, bytes: Option<&[u8]>) -> Command {
     command.description = one_line(field("description")).unwrap_or_default();
     command.argument_hint = one_line(field("argument-hint"));
     command.agent = one_line(field("agent"));
+    // A profile's name only (lot C3.3, second pass): another text would
+    // write a mark the plugin does not read.
+    if command
+        .agent
+        .as_deref()
+        .is_some_and(|agent| !valid_name(agent) || agent.contains(':'))
+    {
+        command.broken = Some("its agent is not a profile's name".to_string());
+        return command;
+    }
     command.model = one_line(field("model"));
     command.subtask = match field("subtask").as_deref() {
         None | Some("false") => false,
@@ -408,9 +418,24 @@ pub enum Secret {
     Other,
 }
 
-/// The examples an environment file's name may end with: no secret in
-/// them (a closed list).
-const ENV_EXAMPLES: &[&str] = &[".example", ".sample", ".template", ".dist"];
+/// The environment files that hold no secret, by their exact name (folded):
+/// a closed list, nothing else is exempt (`.env.example.local` is not).
+pub const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template", ".env.dist"];
+
+/// Whether the file at `path` has more than one name on the disk; one
+/// that cannot be read counts as one that has.
+fn hard_linked(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(path).map_or(true, |meta| meta.nlink() > 1)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
 
 /// What `path` is, by every name it is reached under (`written`, as the
 /// command names it, and `canonical`, where it leads): the strictest.
@@ -433,7 +458,7 @@ pub fn secret_of(written: &Path, canonical: &Path) -> Secret {
             || name.starts_with(".env-")
             || name.ends_with(".env");
         if env && !in_store {
-            if ENV_EXAMPLES.iter().any(|example| name.ends_with(example)) {
+            if ENV_EXAMPLES.contains(&name.as_str()) {
                 return Secret::No;
             }
             return Secret::Environment;
@@ -668,10 +693,13 @@ pub fn expand(
         if secret == Secret::Other {
             return Err(Refusal::Secret);
         }
+        // A file with other names on the disk (a hard link) may be a secret
+        // under one of them: asked, whatever the rules allow.
+        let linked = hard_linked(&path);
         let action = match judge.read(&path) {
             crate::code::rules::Action::Deny => return Err(Refusal::PathRefused),
             // An environment file asks whatever the rules allow.
-            _ if secret == Secret::Environment => crate::code::rules::Action::Ask,
+            _ if secret == Secret::Environment || linked => crate::code::rules::Action::Ask,
             action => action,
         };
         if action == crate::code::rules::Action::Ask && !approved.contains(&shown) {
@@ -811,6 +839,70 @@ pub fn take(
         "timeout_ms": 30_000,
         "commands": commands,
     })
+}
+
+/// How long a set-aside command may run.
+pub const BANG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// [`take`], then each command that may run, run by the app in the
+/// runtime's jail as a run of its own (`launch`, `jailed_run`), its output
+/// bounded: what the plugin tells the model at the turn's start.
+pub(crate) fn take_and_run(
+    root: &Path,
+    message: &str,
+    launch: Option<&crate::hermes_bridge::jailed_run::Launch>,
+    granted: Option<&Inventory>,
+    rules: &dyn Fn(&str) -> crate::code::rules::Action,
+) -> serde_json::Value {
+    let mut taken = take(root, message, launch.is_some(), granted, rules);
+    let cwd = taken
+        .get("cwd")
+        .and_then(serde_json::Value::as_str)
+        .map(PathBuf::from);
+    let (Some(cwd), Some(launch)) = (cwd, launch) else {
+        return taken;
+    };
+    let project = cwd.to_string_lossy().into_owned();
+    if let Some(commands) = taken
+        .get_mut("commands")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for entry in commands {
+            if entry.get("runnable") != Some(&serde_json::Value::Bool(true)) {
+                continue;
+            }
+            let Some(command) = entry
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let ran = crate::hermes_bridge::jailed_run::run(
+                &crate::hermes_bridge::jailed_run::Request {
+                    launch,
+                    command: &command,
+                    cwd: &cwd,
+                    stdin: Vec::new(),
+                    deadline: BANG_DEADLINE,
+                    extra: vec![("CLAUDE_PROJECT_DIR".to_string(), project.clone())],
+                },
+                &crate::hermes_bridge::jailed_run::Unwatched,
+            );
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("ran".into(), ran.ran.into());
+                map.insert("exit".into(), ran.exit.into());
+                map.insert("timed_out".into(), ran.timed_out.into());
+                map.insert("overflowed".into(), ran.overflowed.into());
+                map.insert("survived".into(), ran.survived.into());
+                map.insert(
+                    "stdout".into(),
+                    String::from_utf8_lossy(&ran.stdout).into_owned().into(),
+                );
+            }
+        }
+    }
+    taken
 }
 
 /// The commands set aside, for tests.

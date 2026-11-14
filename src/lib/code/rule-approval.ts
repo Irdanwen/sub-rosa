@@ -181,7 +181,10 @@ export function ruleReasonText(reason: Reason, command: string): string {
         "Sub Rosa cannot read the terminal's environment, so it cannot tell what commands will run.",
       );
     case "project_hook":
-      return t("A hook of this folder asks you to confirm: {reason}", { reason: detail });
+      // The hook's own words (the folder's), inside the app's sentence.
+      return detail
+        ? t("A hook of this folder asks you to confirm: {reason}", { reason: detail })
+        : t("A hook of this folder asks you to confirm this call.");
     case "nothing_judged":
       return t("Sub Rosa found no command it could judge in this request.");
     case "glob_too_many":

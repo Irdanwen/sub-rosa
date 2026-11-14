@@ -1,5 +1,8 @@
 //! Delegation profiles (lot C3.3): who `delegate_task` hands work to.
 //!
+//! - `general`, shipped with the app: every tool its parent has (the
+//!   plan's general-purpose child; a command's `subtask: true` hands work
+//!   to it).
 //! - `explore`, shipped with the app: read only (a closed list of tools
 //!   that write nothing and run nothing), told to be quick. Hermes 0.19
 //!   sets one model for every delegated child (`delegation.model`), so the
@@ -31,6 +34,21 @@ pub const EXPLORE_TOOLS: &[&str] = &[
     "mcp__subrosa_code__structural_search",
     "mcp__subrosa_code__git_read",
 ];
+const GENERAL_MD: &str = "You are a general agent Sub Rosa delegates a task to. Do the task with the tools you have, then reply with a short summary of what you did and what you found, each finding with the file it comes from.";
+
+/// `general`: every tool its parent has.
+#[must_use]
+pub fn general() -> Profile {
+    Profile {
+        name: "general".to_string(),
+        description: "A task done with your tools; returns a summary.".to_string(),
+        prompt: GENERAL_MD.to_string(),
+        tools: None,
+        model: None,
+        shipped: true,
+    }
+}
+
 /// The model `explore` wants (a fast one).
 pub const EXPLORE_MODEL: &str = "fast";
 const EXPLORE_MD: &str = include_str!("explore.md");
@@ -156,7 +174,7 @@ fn read_agent(stem: &str, bytes: Option<&[u8]>) -> Option<Profile> {
 /// cannot be read, is left out.
 #[must_use]
 pub fn profiles(granted: Option<&Inventory>) -> Vec<Profile> {
-    let mut out = vec![explore()];
+    let mut out = vec![explore(), general()];
     let Some(granted) = granted else {
         return out;
     };

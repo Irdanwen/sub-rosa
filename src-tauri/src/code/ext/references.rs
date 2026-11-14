@@ -207,7 +207,7 @@ pub fn sync(references: &[Reference], data_dir: &Path) -> usize {
             continue;
         }
         let dest = cache_for(data_dir, url, branch.as_deref());
-        if clone_into(url, branch.as_deref(), &dest, "https").is_err() {
+        if clone_into(url, branch.as_deref(), &dest, "https", None).is_err() {
             failed += 1;
         }
     }
@@ -215,13 +215,16 @@ pub fn sync(references: &[Reference], data_dir: &Path) -> usize {
 }
 
 /// A shallow copy of `url` (`branch`) into `dest`, by git with no system
-/// or global configuration, no hooks, no prompt, and only the `protocol`
-/// given; then every file and folder of it made read-only.
+/// or global configuration, no hooks, no links, no prompt, and only the
+/// `protocol` given; then every file and folder of it made read-only.
+/// `home` is the `HOME` git sees (the person's when none: tests give one
+/// whose configuration would run something, which must stay unread).
 pub(crate) fn clone_into(
     url: &str,
     branch: Option<&str>,
     dest: &Path,
     protocol: &str,
+    home: Option<&Path>,
 ) -> Result<(), String> {
     let parent = dest.parent().ok_or("no cache folder")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -250,7 +253,11 @@ pub(crate) fn clone_into(
         .env_remove("GIT_WORK_TREE")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
+        // Never read: a talkative server must not fill a pipe nobody empties.
+        .stderr(std::process::Stdio::null());
+    if let Some(home) = home {
+        command.env("HOME", home).env_remove("XDG_CONFIG_HOME");
+    }
     let child = command.spawn().map_err(|error| error.to_string())?;
     let finished = wait_within(child, CLONE_TIMEOUT);
     if !finished {

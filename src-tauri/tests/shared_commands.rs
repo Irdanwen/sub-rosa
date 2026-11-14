@@ -64,8 +64,6 @@ fn platform_specific(name: &str) -> bool {
         // What a working folder brings and the person's trust in it (C3.2):
         // Code mode and its runtime are the desktop's.
         "code::trust::",
-        // A trusted folder's commands and references (C3.3): Code mode's.
-        "code::ext::",
         // A browser extension reaches the desktop app through native
         // messaging; no phone browser loads one that way (ADR-0100).
         "browser_extension::",
@@ -90,6 +88,12 @@ fn platform_specific(name: &str) -> bool {
         "ios_background::",
     ];
     const NAMES: &[&str] = &[
+        // A trusted folder's commands and references (C3.3): Code mode's,
+        // named one by one (a new one there is a new decision).
+        "code::ext::tauri_commands::code_project_commands",
+        "code::ext::tauri_commands::code_project_command_expand",
+        "code::ext::tauri_commands::code_references_list",
+        "code::ext::tauri_commands::code_references_sync",
         // The Shortcuts app is an iPhone app; the command only exists in the
         // phone's list.
         "open_url::open_shortcuts_app",

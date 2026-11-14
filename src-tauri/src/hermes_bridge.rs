@@ -8064,6 +8064,9 @@ mod jail_reaper_gate;
 mod jail_runtime_tests;
 #[allow(dead_code)]
 pub(crate) mod jailed_git;
+// A trusted folder's hooks and commands, run by the app in the runtime's
+// jail as runs of their own (ADR-0126, second pass of C3.4 and C3.3).
+pub(crate) mod jailed_run;
 mod local_reads;
 mod mcp_login;
 mod mcp_oauth_origin;

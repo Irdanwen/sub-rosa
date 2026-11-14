@@ -35,7 +35,7 @@ export function ProjectCommandDialogs() {
       onClose={() => request.resolve(false)}
       className="code-trust-dialog"
       leading={<IconFileText size={16} aria-hidden />}
-      title={t("Include files from outside this folder?")}
+      title={t("Include these files?")}
       description={t(
         "/{name} includes these files in the message it sends. Your rules, or the kind of file, ask you before they are read.",
         { name: request.command.name },
