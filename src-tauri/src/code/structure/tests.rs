@@ -1108,8 +1108,8 @@ class Ctx:
     def register_middleware(self, kind, fn): pass
 plugin.register(Ctx())
 veto = hooks['pre_tool_call']
-# A session last heard in Build: the service's silence then lets the veto
-# fail open as before (lot C2.5: a session never heard is refused).
+# A session no run is known to follow: the service's silence lets the
+# veto fail open as before (audit P2, M-1).
 plugin._modes['s1'] = 'build'
 def ask(tool, args, session='s1'):
     return veto(tool_name=tool, args=args, session_id=session, tool_call_id='c', task_id='t')

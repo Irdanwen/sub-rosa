@@ -201,7 +201,8 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
-    // A session last heard in Build (lot C2.5: otherwise silence refuses).
+    // A session no run is known to follow: silence is handled by the rules'
+    // own fail-closed (audit P2, M-1).
     let answers = toy.decide(
         "plugin._modes[SESSION] = 'build'",
         &[
@@ -487,11 +488,30 @@ fn plan_mode_fails_closed_in_the_plugin() {
     let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
-    for prelude in ["plugin._modes[SESSION] = 'plan'", ""] {
+    // A code run the service follows, last heard in Plan or in Build:
+    // refused.
+    for prelude in [
+        "plugin._followed[SESSION] = True\nplugin._modes[SESSION] = 'plan'",
+        "plugin._followed[SESSION] = True\nplugin._modes[SESSION] = 'build'",
+    ] {
         let answers = toy.decide(prelude, &[write.clone(), browse.clone()], Some(&url));
         for answer in &answers {
             assert_eq!(answer["action"], "block", "{prelude}: {answers:?}");
+            assert!(answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("could not check"));
         }
+    }
+    // A conversation no run follows (never heard, or told it is not a run):
+    // not refused by the mode, the other gates as before (audit P2, M-1).
+    for prelude in ["", "plugin._followed[SESSION] = False"] {
+        let answers = toy.decide(prelude, &[write.clone(), browse.clone()], Some(&url));
+        assert_eq!(
+            answers,
+            vec![Value::Null, Value::Null],
+            "{prelude}: {answers:?}"
+        );
     }
     // Answers that are not an explicit allow, in Plan.
     for answer in [

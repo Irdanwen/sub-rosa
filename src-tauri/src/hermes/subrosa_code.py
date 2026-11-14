@@ -214,6 +214,12 @@ _service: dict = _state.service
 if not hasattr(_state, "modes"):
     _state.modes = {}
 _modes: dict = _state.modes
+# Whether the service said a session is a code run it follows (`tracked`):
+# only those sessions have a mode, and only they are refused when the
+# service is silent (audit P2, M-1). Kept with the coordinates too.
+if not hasattr(_state, "followed"):
+    _state.followed = {}
+_followed: dict = _state.followed
 
 
 def _read_descriptor(number: str) -> Optional[dict]:
@@ -2060,9 +2066,10 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         return unverified(name, subject) if _fails_closed(name) else None
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
-        # Silent: only a session last heard in Build goes on as before.
-        if not _last_heard_build(session):
-            return _plan_block()
+        # Silent: a code run the service follows is refused; any other
+        # session goes on as before (no run, no mode).
+        if _is_followed(session):
+            return _silence_block()
         return unverified(name, subject) if _fails_closed(name) else None
     _note_mode(session, answer)
     if answer.get("tracked") is False:
@@ -2090,30 +2097,43 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
 
 
 def _note_mode(session: str, answer: dict) -> None:
+    if not session:
+        return
+    tracked = answer.get("tracked")
+    if tracked is True:
+        _followed[session] = True
+    elif tracked is False:
+        _followed[session] = False
     mode = answer.get("mode")
-    if isinstance(mode, str) and session:
+    if isinstance(mode, str):
         _modes[session] = mode
+
+
+def _is_followed(session: str) -> bool:
+    """Whether the service said this session, or one it came from, is a
+    code run it follows."""
+    if not session:
+        return False
+    if _followed.get(session) is True:
+        return True
+    try:
+        parents = lineage(session)
+    except Exception:  # noqa: BLE001 - an unread lineage adds nothing
+        parents = []
+    return any(_followed.get(parent) is True for parent in parents)
+
+
+def _silence_block() -> dict:
+    return {
+        "action": "block",
+        "message": "Sub Rosa could not check this call with the code run, so it does not run. Try again in a moment.",
+    }
 
 
 def _plan_like(mode: Any) -> bool:
     """Plan, Auto (refused, held to Plan), or a mode this plugin does not
     know: anything but Build is held to Plan."""
     return mode != "build"
-
-
-def _last_heard_build(session: str) -> bool:
-    return _modes.get(session) == "build"
-
-
-def _held_to_plan(session: str) -> bool:
-    return not _last_heard_build(session)
-
-
-def _plan_block() -> dict:
-    return {
-        "action": "block",
-        "message": "Plan mode reads only, and Sub Rosa could not confirm the mode: this call does not run.",
-    }
 
 
 def _refusal(answer: dict) -> dict:
@@ -2125,19 +2145,21 @@ def _refusal(answer: dict) -> dict:
 
 def _mode_gate(name: str, body: dict, session: str) -> Optional[dict]:
     """A tool no rule speaks about: the run's mode decides (lot C2.5). It
-    runs on an explicit allow while the run is in Build, or when no run
-    follows the session; everything else is refused: a deny, an ask, an
-    unknown answer, and the service's silence unless the session was last
-    heard in Build."""
+    runs when no run follows the session, or on an explicit allow while the
+    run is in Build; everything else is refused: a deny, an ask, an unknown
+    answer, and, for a session the service said it follows (or one it came
+    from), the service's silence (audit P2, M-1)."""
     if _coordinates() is None:
         return None
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code mode did not answer (%s)")
     if answer is None:
-        return None if _last_heard_build(session) else _plan_block()
+        return _silence_block() if _is_followed(session) else None
     _note_mode(session, answer)
     if answer.get("tracked") is False:
         return None
-    if answer.get("action") == "allow" and answer.get("mode") == "build":
+    # An explicit allow, from an answer that says the run's mode: in Plan,
+    # the service allows only its closed list of read-only tools.
+    if answer.get("action") == "allow" and answer.get("mode") in ("build", "plan", "auto"):
         return None
     return _refusal(answer)
 
@@ -2202,8 +2224,8 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     except Exception as error:  # noqa: BLE001 - said, and a command is asked
         _warn("the code rules failed (%s)", error)
         name = str(tool_name or "")
-        if not _last_heard_build(str(kwargs.get("session_id") or "")):
-            return _plan_block()
+        if _is_followed(str(kwargs.get("session_id") or "")):
+            return _silence_block()
         if name in RULES_TOOLS and _fails_closed(name):
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
             subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
