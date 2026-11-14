@@ -59,6 +59,15 @@ fn run(scenario: &str, budget: &str, work: &Path) -> Run {
         .current_dir(work)
         .output()
         .unwrap();
+    // Shown with a failed test: why the run stopped (another run holding
+    // this data folder's lock says so here).
+    if !output.status.success() {
+        eprintln!(
+            "subrosa-code exited {:?}; its stderr:\n{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     let events = String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

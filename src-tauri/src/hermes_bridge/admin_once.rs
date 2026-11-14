@@ -284,13 +284,20 @@ pub(super) fn run_blocking_in(
     ));
     let _ = std::fs::remove_file(&out);
 
-    let mut cmd = match jail {
-        Some(profile) => {
+    // The reader's run, from its mark's making to the end of this call,
+    // whatever path leaves it (ADR-0140, eleventh pass).
+    let mark = jail.map(|_| super::jail_reaper::new_mark());
+    let _live = mark.as_deref().map(super::jail_reaper::live_run);
+    let mut cmd = match (jail, &mark) {
+        (Some(profile), Some(mark)) => {
             let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
-            cmd.arg("-f").arg(profile).arg(python);
+            cmd.args(super::jail_reaper::run_args(mark))
+                .arg("-f")
+                .arg(profile)
+                .arg(python);
             cmd
         }
-        None => Command::new(python),
+        _ => Command::new(python),
     };
     cmd.arg(&script).arg("--out").arg(&out);
     apply_isolated_hermes_env(&mut cmd, hermes_home, &token, None);
@@ -301,7 +308,6 @@ pub(super) fn run_blocking_in(
         Some((stdout, stderr)) => cmd.stdout(stdout).stderr(stderr),
         None => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
     };
-    let mark = jail.map(|_| super::jail_reaper::new_mark());
     if let Some(mark) = &mark {
         super::sandbox_profile::own_session(&mut cmd);
         cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
@@ -319,8 +325,9 @@ pub(super) fn run_blocking_in(
     // and the jail's orphans (a reader runs when no sandboxed runtime is up
     // to own one).
     if let Some(mark) = &mark {
-        super::jail_reaper::reap_mark(mark);
-        super::jail_reaper::reap_jailed_orphans(mark);
+        // Each tells its own failure in the log.
+        let _ = super::jail_reaper::reap_mark(mark);
+        let _ = super::jail_reaper::reap_jailed_orphans(mark);
     }
     let finished = finished?;
     let text = std::fs::read_to_string(&out);

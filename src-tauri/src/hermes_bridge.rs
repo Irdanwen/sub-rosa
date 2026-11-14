@@ -1173,12 +1173,12 @@ async fn start_hermes_bridge_inner(
     )
     .await?;
     guard::install(app, &hermes_home).await?;
-    // Only a runtime that names its service after its home: another one's
-    // gateway is not this app's to restart.
+    // The shared home's gateway, by a runtime naming its service per home.
+    let shared_home = home_split::shared_home(&hermes_home);
     if gateway_label::names_service_per_home(Path::new(&command))
-        && quarantine::take_gateway_restart(&hermes_home)
+        && quarantine::take_gateway_restart(&shared_home)
     {
-        let mut restart = gateway_start::restart_command(&command, &hermes_home);
+        let mut restart = gateway_start::restart_command(&command, &shared_home);
         let _ = tauri::async_runtime::spawn_blocking(move || restart.status()).await;
     }
 
@@ -1230,17 +1230,18 @@ async fn start_hermes_bridge_inner(
     }
     let port_string = port.to_string();
     let hermes_args = dashboard_args(&port_string);
-
-    let mut cmd = match &sandbox_profile {
-        Some(profile_path) => {
+    let jail_mark = sandboxed.then(jail_reaper::new_mark);
+    let mut cmd = match (&sandbox_profile, &jail_mark) {
+        (Some(profile_path), Some(mark)) => {
             let mut cmd = Command::new(SANDBOX_EXEC_PATH);
-            cmd.arg("-f")
+            cmd.args(jail_reaper::run_args(mark))
+                .arg("-f")
                 .arg(profile_path)
                 .arg(&command)
                 .args(hermes_args);
             cmd
         }
-        None => {
+        _ => {
             let mut cmd = Command::new(&command);
             cmd.args(hermes_args);
             cmd
@@ -1278,23 +1279,22 @@ async fn start_hermes_bridge_inner(
     // Its own session, so teardown reaps the whole tree (JUN-338, see
     // `shutdown_hermes_process`) and the jail cannot join the app's group.
     sandbox_profile::own_session(&mut cmd);
-    // Everything a jailed runtime starts carries its mark (D5), inherits no
-    // way to the person's agents and has its own temp folder (M1).
-    let jail_mark = sandboxed.then(jail_reaper::new_mark);
+    // Its mark (D5), its run named in its profile, its own temp folder (M1).
     if let Some(mark) = &jail_mark {
         cmd.env(jail_reaper::JAIL_MARK_ENV, mark);
         sandbox_profile::apply_jail_env(&mut cmd, sandbox_profile::jail_tmp_for_env().as_deref());
     }
-
     // ADR-0125: the code service learns its process; its language servers.
-    let mut child = crate::code::service::spawn(&mut cmd).map_err(|error| {
-        AppError::new(
-            "hermes_bridge_start_failed",
-            format!("Could not start the built-in agent runtime. {error}"),
-        )
-    })?;
-    if let Some(mark) = jail_mark {
-        jail_reaper::remember(child.id(), mark);
+    let spawn = || crate::code::service::spawn(&mut cmd);
+    let (mut child, run) =
+        jail_reaper::spawn_in_run(jail_mark.as_deref(), spawn).map_err(|error| {
+            AppError::new(
+                "hermes_bridge_start_failed",
+                format!("Could not start the built-in agent runtime. {error}"),
+            )
+        })?;
+    if let Some(run) = run {
+        run.led_by(child.id());
     }
     crate::code::toolchain::start_preinstall(
         &hermes_home,
@@ -3764,6 +3764,7 @@ pub async fn hermes_mcp_oauth_login(
     // Run the short-lived CLI off the async runtime with a bounded wait. We read
     // its piped output to find the authorization URL; we never persist it.
     let join = tauri::async_runtime::spawn_blocking(move || {
+        let _live = mark.as_deref().map(jail_reaper::live_run);
         let child = cmd.spawn().map_err(|error| {
             AppError::new(
                 "hermes_mcp_oauth_login_failed",
@@ -3772,7 +3773,7 @@ pub async fn hermes_mcp_oauth_login(
         })?;
         let finished = wait_with_timeout(child, MCP_OAUTH_LOGIN_TIMEOUT);
         if let Some(mark) = mark {
-            jail_reaper::reap_mark(&mark);
+            let _ = jail_reaper::reap_mark(&mark);
         }
         finished
     })
@@ -5343,8 +5344,9 @@ fn hermes_gateway_start_command(connection: &HermesBridgeConnection) -> Command 
     // ADR-0140: the gateway lives in the shared home, never the jail's,
     // whichever runtime asks for it.
     let hermes_home = home_split::shared_home(Path::new(&connection.hermes_home));
-    // The service the runtime registers restarts without a profile flag.
-    home_prep::neutralize_active_profile(&hermes_home);
+    // The service the runtime registers restarts without a profile flag,
+    // and loads the app's plugins, exactly (`home_prep::before_the_gateway`).
+    home_prep::before_the_gateway(&hermes_home);
     let mut cmd = gateway_start::start_command(connection, &hermes_home);
     match open_gateway_start_log(&hermes_home) {
         Some((log_for_stdout, log_for_stderr)) => {
@@ -6231,7 +6233,7 @@ fn kill_process_group(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    doomed.kill();
+    let _ = doomed.kill();
 }
 
 async fn resolve_hermes_command(
@@ -8069,7 +8071,7 @@ mod project_memory;
 mod provider_proxy;
 use provider_proxy::provider_models_body;
 pub mod quarantine;
-mod sandbox_profile;
+pub(crate) mod sandbox_profile;
 pub mod session_owner;
 
 #[cfg(test)]

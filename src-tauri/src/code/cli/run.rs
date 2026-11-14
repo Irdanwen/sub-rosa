@@ -63,6 +63,9 @@ const TRACE_ENV: &str = "SUBROSA_CODE_TRACE";
 /// next run stops the ones a crashed run left behind.
 const BACKEND_RECORD: &str = "june-api.pid";
 const RUNTIME_RECORD: &str = "hermes.pid";
+/// The jail mark of the runtime a run started (ADR-0140, D5): what a
+/// crashed run's jail left behind is found by it at the next run.
+const RUNTIME_MARK_RECORD: &str = "hermes.mark";
 
 /// How a run ended.
 #[derive(Debug)]
@@ -142,7 +145,7 @@ fn scrub_env_var(name: &str) {
     std::env::remove_var(name);
 }
 
-/// Ctrl-C and SIGTERM, counted. The first one stops the turn and lets it
+/// Ctrl-C, SIGTERM and SIGHUP, counted. The first one stops the turn and lets it
 /// close; the second stops the run at once.
 fn listen_for_stops() -> watch::Receiver<u32> {
     let (sender, receiver) = watch::channel(0u32);
@@ -150,9 +153,12 @@ fn listen_for_stops() -> watch::Receiver<u32> {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{signal, SignalKind};
-            let (Ok(mut interrupt), Ok(mut terminate)) = (
+            // A hang-up (the terminal closed) stops the run as SIGTERM does:
+            // otherwise the run dies there and leaves its runtime behind.
+            let (Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)) = (
                 signal(SignalKind::interrupt()),
                 signal(SignalKind::terminate()),
+                signal(SignalKind::hangup()),
             ) else {
                 return;
             };
@@ -160,6 +166,7 @@ fn listen_for_stops() -> watch::Receiver<u32> {
                 tokio::select! {
                     _ = interrupt.recv() => {}
                     _ = terminate.recv() => {}
+                    _ = hangup.recv() => {}
                 }
                 sender.send_modify(|count| *count += 1);
             }
@@ -375,10 +382,17 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
 /// (`carpe_diem::orphan`). Both lead their own process group.
 fn reap_orphans(data_dir: &Path) {
     let dir = data_dir.join(headless::CODE_CLI_DIR);
+    headless::keep_failed_marks_in(&dir);
     for record in [BACKEND_RECORD, RUNTIME_RECORD] {
         if let Some(pid) = orphan::reap_group(&dir.join(record)) {
             eprintln!("Stopped process {pid}, left running by an earlier code run.");
         }
+    } // What its jail started outside the runtime's group (a `setsid`): by
+      // its mark, as the app does for a runtime of an earlier run.
+    let marks = dir.join(RUNTIME_MARK_RECORD);
+    if let Ok(mark) = std::fs::read_to_string(&marks) {
+        headless::reap_an_earlier_run(mark.trim());
+        let _ = std::fs::remove_file(&marks);
     }
 }
 
@@ -412,6 +426,7 @@ impl Session {
             if let Some(pid) = pid {
                 orphan::forget(&self.records.join(RUNTIME_RECORD), pid);
             }
+            let _ = std::fs::remove_file(self.records.join(RUNTIME_MARK_RECORD));
         }
         self.proxy = None;
         self.stop_backend();
@@ -519,6 +534,9 @@ async fn drive<W: Write>(
     };
     if let Some(pid) = runtime.pid() {
         orphan::remember(&ctx.session.records.join(RUNTIME_RECORD), pid);
+    }
+    if let Some(mark) = runtime.jail_mark() {
+        let _ = std::fs::write(ctx.session.records.join(RUNTIME_MARK_RECORD), mark);
     }
     ctx.session.proxy = Some(proxy);
     let sandboxed = runtime.sandboxed;
@@ -1320,6 +1338,24 @@ mod tests {
             Invocation::Run(args) => args,
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// D6 (ADR-0140, addendum 2026-11-07): what the jail of a crashed run
+    /// started outside its runtime's group is swept at the next run by the
+    /// mark the run recorded, and the record goes. The mark's birth is in
+    /// the future here: the belt then lets the sweep signal nothing.
+    #[test]
+    fn a_crashed_runs_jail_is_swept_by_its_mark() {
+        let data = tempfile::tempdir().unwrap();
+        let records = data.path().join(headless::CODE_CLI_DIR);
+        std::fs::create_dir_all(&records).unwrap();
+        let mark = "jail-9999999999-000000-test";
+        std::fs::write(records.join(RUNTIME_MARK_RECORD), format!("{mark}\n")).unwrap();
+        headless::REAPED_MARKS.with(|marks| marks.borrow_mut().clear());
+        reap_orphans(data.path());
+        let asked = headless::REAPED_MARKS.with(|marks| marks.borrow().clone());
+        assert_eq!(asked, vec![mark.to_string()]);
+        assert!(!records.join(RUNTIME_MARK_RECORD).exists());
     }
 
     /// A working folder outside the temp folders, which ADR-0140 refuses as

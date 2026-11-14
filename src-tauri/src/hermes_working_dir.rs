@@ -53,6 +53,9 @@ fn guarded_system_prefixes() -> Vec<PathBuf> {
             "/Library",
             "/Applications",
             "/usr",
+            // Homebrew's programs, git among them, which the app runs
+            // outside the jail (ADR-0140, addendum 2026-11-07, D2).
+            "/opt/homebrew",
             "/bin",
             "/sbin",
             "/etc",

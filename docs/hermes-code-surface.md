@@ -864,7 +864,7 @@ diagnostics"), and the whole call. The first edit pays the server's cold start
 and is reported apart; the percentiles are over the 39 others (nearest rank).
 
     cd src-tauri && SUBROSA_LSP_RUST_ANALYZER=/path/to/rust-analyzer \
-      cargo test --lib --features code-cli lsp_latency_under_the_jail -- --ignored --nocapture
+      cargo test --lib --features code-cli lsp_latency_in_the_jail_with_servers_installed_outside -- --ignored --nocapture
 
 Machine: Apple Silicon Mac, macOS 26.5.2, Node 22.23.1. Three full runs gave the same picture; the table is the last one. Servers:
 TypeScript 7.0.2 `tsc --lsp` (the project's), typescript-language-server

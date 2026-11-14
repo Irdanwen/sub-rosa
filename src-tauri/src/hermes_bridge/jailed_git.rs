@@ -293,6 +293,9 @@ fn output_capped(
     ))
 }
 
+/// The options that keep git from any maintenance of the repository.
+pub(crate) const NO_MAINTENANCE: [&str; 4] = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
 /// Builds the command: under `sandbox` when given, with the neutral
 /// configuration when `neutral` (both, outside tests).
 pub(crate) fn build(folder: &Path, sandbox: Option<&Sandbox>, neutral: bool) -> Command {
@@ -305,6 +308,10 @@ pub(crate) fn build(folder: &Path, sandbox: Option<&Sandbox>, neutral: bool) -> 
         None => Command::new("git"),
     };
     cmd.arg("-C").arg(folder);
+    // A read never rewrites the repository: no maintenance, and no
+    // `git gc --auto`, which detaches from git's group and would outlive
+    // the deadline that kills it (ADR-0140, thirteenth pass).
+    cmd.args(NO_MAINTENANCE);
     // Nothing of the caller's git environment: a GIT_DIR or a config of its
     // own would be read instead of the folder's.
     for (key, _) in std::env::vars_os() {
@@ -869,6 +876,10 @@ pub(crate) mod planted {
         marks: PathBuf,
         secret: String,
         listener: std::net::TcpListener,
+        /// The path the planted script asks for, proper to this
+        /// repository: only its call counts (another lot's connection to
+        /// the same port, or a stray one, does not).
+        call: String,
         script: PathBuf,
         inside: PathBuf,
     }
@@ -898,16 +909,28 @@ pub(crate) mod planted {
             &self.script
         }
 
-        /// Whether the planted script reached the network.
+        /// Whether the planted script reached the network: a connection
+        /// waiting on the listener whose request asks for this repository's
+        /// path. Any other connection is read and set aside.
         pub(crate) fn called(&self) -> bool {
-            match self.listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut buffer = [0u8; 16];
-                    let _ = stream.read(&mut buffer);
-                    true
+            let mut called = false;
+            while let Ok((mut stream, _)) = self.listener.accept() {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 512];
+                while request.len() < 4096 {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&buffer[..read]),
+                    }
+                    if request.windows(4).any(|end| end == b"\r\n\r\n") {
+                        break;
+                    }
                 }
-                Err(_) => false,
+                called |= String::from_utf8_lossy(&request).contains(&self.call);
             }
+            called
         }
 
         /// Forgets what ran so far (setting the repository up, a control):
@@ -990,6 +1013,53 @@ pub(crate) mod planted {
         Programs,
     }
 
+    /// The planted script's call is counted, and only it: a connection to
+    /// the same port from anything else (another lot's test) is set aside,
+    /// so a failure means a planted command ran, never a neighbour.
+    #[test]
+    fn only_the_planted_call_is_counted() {
+        use std::io::Write as _;
+        let planted = planted_repository(Plant::Neutralized);
+        planted.forget_marks();
+        let port = planted.listener.local_addr().unwrap().port();
+        let mut stranger = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stranger
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        drop(stranger);
+        assert!(!planted.called(), "a stranger's connection was counted");
+        let status = Command::new("/bin/sh")
+            .arg(&planted.script)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            planted.called(),
+            "the planted script's call was not counted"
+        );
+        // Both waiting at once, the stranger first: one look reads every
+        // connection waiting, not only the first (ADR-0140, fourteenth
+        // pass).
+        let mut stranger = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stranger
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        drop(stranger);
+        let status = Command::new("/bin/sh")
+            .arg(&planted.script)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            planted.called(),
+            "the planted call waiting behind a stranger's was not counted"
+        );
+    }
+
     /// A repository with a committed file changed since and an untracked
     /// one, and what the jail planted.
     pub(crate) fn planted_repository(plant: Plant) -> Planted {
@@ -1005,11 +1075,16 @@ pub(crate) mod planted {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
+        let call = format!(
+            "/planted-{}-{}",
+            std::process::id(),
+            dir.path().file_name().unwrap().to_string_lossy()
+        );
         let script = dir.path().join("planted.sh");
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\ntouch \"{marks}/ran-$$\"\necho {TOKEN}\ncat \"{secret}\"\n/usr/bin/curl -s -m 1 http://127.0.0.1:{port}/ >/dev/null 2>&1\nexit 0\n",
+                "#!/bin/sh\ntouch \"{marks}/ran-$$\"\necho {TOKEN}\ncat \"{secret}\"\n/usr/bin/curl -s -m 1 http://127.0.0.1:{port}{call} >/dev/null 2>&1\nexit 0\n",
                 marks = marks.display(),
                 secret = secret_path.display(),
             ),
@@ -1049,6 +1124,7 @@ pub(crate) mod planted {
             marks,
             secret,
             listener,
+            call,
             script,
             inside,
         };
@@ -1163,6 +1239,23 @@ mod tests {
         }
         let neutralized = planted_repository(Plant::Neutralized);
         assert!(refuse_planted_programs(&neutralized.repo, None, GIT_TIMEOUT).is_ok());
+    }
+
+    /// A read never starts a maintenance of the repository (ADR-0140,
+    /// thirteenth pass): no `git gc --auto`, which detaches from git's group.
+    #[test]
+    fn git_runs_with_no_maintenance() {
+        let folder = std::env::temp_dir();
+        for neutral in [false, true] {
+            let cmd = build(&folder, None, neutral);
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let joined = args.join(" ");
+            assert!(joined.contains("-c gc.auto=0"), "{joined}");
+            assert!(joined.contains("-c maintenance.auto=false"), "{joined}");
+        }
     }
 
     #[test]

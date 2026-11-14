@@ -958,12 +958,767 @@ What was weighed and kept as this ADR has it:
   defines can run; the council compares the app's own captures and runs no
   git on the person's repository at all. Tested against `jailed_git`'s
   planted repositories. What `jailed_git` adds and the view's own profile
-  (`repo_git_jail`) does not: a profile that refuses by default (the view's
-  allows by default, then refuses file contents outside the named paths,
-  writes outside the view, the network and Launch Services). With nothing
-  of the repository's configuration read, no planted setting can name a
-  program; the stricter profile is a follow-up, `jailed_git` kept compiled
-  for it.
+  (`repo_git_jail`) did not: a profile that refuses by default. As merged,
+  the view's profile allowed by default, then refused file contents outside
+  the named paths, writes outside the view and the network; it refused only
+  one name of Launch Services (`launchservicesd`), and `open` still reached
+  it through others (measured by the audit below). With nothing of the
+  repository's configuration read, no planted setting can name a program;
+  the audit's addendum below closes the rest.
 - **Secret files.** The review flags them (`sensitive`, no diff); the
   council's capture leaves out what `path_confinement::is_secret_file`
   names on top of its own, wider shapes.
+
+## Addendum 2026-11-07: the merge's security audit (D1 to D8)
+
+An independent audit of the merge (6/10) found what follows; each point
+has a test, and each fix was checked by a mutation on a copy, caught at the
+first run.
+
+- **D1, the shared home's plugins.** The set-aside spared the app's plugin
+  folders of the shared home, but only the home that starts was rewritten:
+  when the sandboxed home started first, a plugin planted before this ADR
+  stayed, for the gateway to load outside the jail. `home_prep::prepare`
+  now makes the shared home's plugin folders exactly the app's files right
+  after the set-aside, whichever home starts, and so does every gateway
+  start (`before_the_gateway`). `subrosa_code` is no longer spared: no
+  published version wrote it. Present in 1.97.1 for `subrosa_guard`: the
+  same fix is on `fix/jail-shared-plugins` for a 1.97.2, not published.
+- **D2, git found on the `PATH`.** The view's and the timeline's git was
+  found by `git --exec-path` on the process's `PATH`, which can hold a
+  folder the jail writes (a project's `.venv/bin`); its `git` then ran
+  outside every jail. It is now looked for at fixed places only
+  (`/usr/bin/git`, then the Command Line Tools' and Xcode's own git,
+  `/opt/homebrew/bin/git`, `/usr/local/bin/git`), each checked (a regular
+  file of root or the person, written by neither group nor others, under a
+  prefix no working folder can be: `/opt/homebrew` joined the refused
+  working folders), found with an empty environment, within a time limit
+  and under the view's profile; the real binary behind Apple's shim is
+  the one run. None found, every git fails closed, and the next command
+  looks again: a search that failed is not kept. Before, a failed search
+  fell back to `git` on the `PATH`, Apple's shim, which asks `xcodebuild`
+  at every call and cannot cache its answer under the profile: on a
+  loaded machine it answered "git not found" (reported by the rewind).
+- **D3, the view's profile.** It now runs git and its helpers only, reaches
+  only the jail's measured list of system services (no Launch Services, no
+  Apple events, no pasteboard, no window server), signals only its own
+  sandbox and writes no preference. Its tests run a program written where
+  git may write and a signal to a process of the test, nothing of the
+  person's desktop.
+- **D4, a pipe in the person's configuration.** The person's global git
+  configuration and ignore file are opened with `O_NONBLOCK` and read only
+  when the opened file is a regular one of at most 1 MiB: a FIFO swapped in
+  after a check no longer holds the review, the council or the timeline.
+- **D5, the reaper against a fork loop under load.** A group was frozen
+  only through the member that had it recognized, which a loop's member
+  never outlives on a loaded machine. The group is now frozen through any
+  living member, in the same session as far as it was seen, that the belt
+  lets through; a group's number is not reused while it has a member.
+- **D6, a crashed CLI's leftovers.** The CLI records its runtime's jail
+  mark and, at the next run, reaps what carries it, as the app does; a
+  hang-up stops a run as `SIGTERM` does.
+- **D7, the CLI's temp folder.** The CLI's jail has its own (`sr-jcli`),
+  never the app's jail's `sr-jail`.
+- **D8, the launcher.** Each home has its own TypeScript launcher (tested).
+  In an unrestricted session that launcher runs the project's own `tsc`,
+  and rust-analyzer runs its build scripts and procedural macros: the
+  project's code, run by the app's tooling without an approval, as the
+  unrestricted mode runs it anyway. A working folder is the person's
+  project; this ADR does not make it safe to run.
+- **The council and globally ignored files.** The capture records what
+  changed since the bind whatever rule was written since; a file the
+  person ignores everywhere, made after the bind, was therefore read into
+  the evidence. Its content is now withheld and the file named
+  (`capture::ignored_by_the_person`, matched against the person's ignore
+  file alone, over an empty folder, so no rule the agent writes can
+  withhold anything); `a_globally_ignored_file_is_not_read` is back.
+- **Tests.** The measurement harness `lsp_latency_under_the_jail` is now
+  `lsp_latency_in_the_jail_with_servers_installed_outside` (since this ADR
+  the jail never writes `lsp/`); the view's test reads the jail's write
+  roots from the real profile; the socket tests use a short folder of
+  their own; `the_runtime_lives_with_its_authorizations_read_only` failed
+  at the merge's gate because its harness did not lay the home out (the
+  runtime then tries to write its default `SOUL.md`) nor open its
+  dashboard's port, both of which the app does before a start; fixed in
+  the merge commit.
+- **The audit's own incident.** One of its probes wrote the person's
+  pasteboard and opened an application. From now on no probe touches the
+  person's desktop: a refusal is measured on a harmless operation and a
+  target the test made.
+
+## Addendum 2026-11-07: the re-audit of the merge (8.5/10)
+
+- **R1, a gateway already running.** Rewriting the shared home's plugin
+  folders does not unload what a running gateway loaded. When a start finds
+  there what was not the app's (removed, or one of the app's files holding
+  something else), it says so in the log and asks the shared home's gateway
+  to restart once (`quarantine::ask_gateway_restart`), which the next
+  runtime start does, on the shared home whichever home starts. A clean
+  folder asks nothing.
+- **D5, the member taken in place of the one found** is under the jail
+  itself (`runs_under_the_jail`), so a group number reused once a loop
+  ended is never taken for the jail's.
+- **Git replaced.** The git found is kept with its identity (device,
+  inode, size, modification time): one that is gone or another file now (a
+  `brew upgrade git`) is looked for again, from the same list with the same
+  checks, rather than failing until the app restarts.
+
+## Addendum 2026-11-09: a fork loop on a loaded machine
+
+Two tests of the reaper (a process that forks and exits in a loop, marked
+or found only as an orphan of the jail) each failed once in a full test
+suite run beside other work, never alone.
+
+**What the measures show, and what they do not.** Run under real load
+(two copies of a heavy suite and eight CPU burners beside it) without any
+change, the two tests passed 51 times out of 51: the original failure was
+never reproduced. The race was found by slowing each pass with a test hook
+(150 ms between reading the table and freezing): without a change, the two
+tests then failed 10 times out of 10. The trace of that slowed run shows a
+member forking while its group was being frozen once, and thirty passes in
+a row finding a new member of that group. So the fix answers a race traced
+under a simulated slowdown, which the real-load failure resembles but which
+was not proved to be its cause.
+
+**An incident during the work.** An intermediate version tried to freeze
+process group 88619 in several tests of the module, and the barrier
+stopped it (`JAIL GATE REFUSED: the reaper would have frozen group 88619`).
+The group was a fork loop from one of these test runs that had been
+stopped mid-run, left as an orphan of the jail; it was not made by the
+test then running, which is why the barrier refused it. It was stopped by
+hand once its members were checked to be that loop. Two rules came from
+it: a member that answers for its group must itself be under the jail, and
+a test run of the reaper is never stopped mid-run.
+
+**What the sweep does now.**
+
+- **Each process is stopped as it is read**, before any question about its
+  group: a stopped member forks nothing, whatever group or session it
+  would move to next.
+- **No number is a witness.** The one `killpg` (a group's freeze) needs
+  a witness checked at the signal: a living member, let through by the
+  belt, under the jail, outside the app's session, and still in that
+  group (`getpgid` read just before). A group with no such member is not
+  signalled. The kill at the end goes to each process frozen, by its pid
+  and start time, and to each member of a frozen group that the table
+  shows in it, the belt lets through and is under the jail, by its pid and
+  start time checked just before the `SIGKILL`; it reads neither the
+  session nor `getpgid`, and needs neither, since each target is signalled
+  alone. The links that need no question need the same proof: a member of
+  a frozen group counts only if it is under the jail; a child of a frozen
+  process only while that pid is still the process frozen (its start
+  time) and if the child is under the jail itself; what was gathered
+  before the sweep only if it is still the process gathered (its start
+  time) and under the jail. Without these, a pid or group number reused by
+  another program after the jail's process ended would have been taken
+  for the jail's (the scenario needs the pid space to wrap during a sweep;
+  the checks make it impossible outside a window of a few microseconds,
+  between a check and its signal, which would itself need the pid space to
+  wrap whole).
+- **A pass that lost a process proves nothing.** A process listed and gone
+  before it could be read (`ESRCH`) leaves the pass unsure, as one that
+  ended while asked about: it may have started the next member of a loop.
+  Measured on this Mac: no pass in 200 met one with a build running; with
+  four shell loops spawning processes nonstop, 83 passes in 200 did, which
+  makes a sweep wait about 18 passes (some 0.4 s) for its four quiet ones.
+  Another user's process, which cannot be read, does not count: the belt
+  refuses it anyway; any other error proves nothing. A zombie is read
+  apart: `proc_pidinfo` answers `ESRCH` for one too (measured on this
+  test's own unreaped child), but the kernel still has its entry
+  (`KERN_PROC_PID`, read for its start time and state; an error there is
+  never taken for a zombie). A zombie leaves the pass that first sees it
+  unsure, since it may have forked just before it ended; seen again, by
+  pid and start time, it is left out, since it forks nothing more and
+  every child it made is in any list read since. The runtime's own
+  leader, killed with its group and reaped by the app only after the
+  sweep, is such a zombie: it costs its stop one unsure pass. Counting it
+  as seen from the start was tried and taken out: no test could tell the
+  one pass it saved.
+  - Two versions were wrong, and measured. Counting every zombie as lost
+    made each stop last the whole deadline (the leader is one): a
+    runtime's stop took 5.31 s calm, 5.31 s during a build and 5.34 s
+    during four shell loops, against 0.33, 0.39 and 0.73 s before any of
+    this work (a test timed whole, six runs each, median), and the
+    reaper's tests went from 23 s to 90 s. Leaving every zombie out, as a
+    security review then pointed out, let a loop's member that had just
+    forked and ended make a pass quiet.
+  - Leaving out the leader alone was not enough either: sampled during
+    the reaper's tests, zombies whose parent the sweep had itself frozen
+    (a stopped process cannot reap its child) lasted whole sweeps, and the
+    tests took 57 s.
+  - Now a stop is back at the level of the code before this work, and
+    the regression of the first version (5.3 s) is gone: 0.34 s calm and
+    0.39 s during a build, against 0.35 and 0.38 s in the same run. During
+    the shell loops both scatter too widely to rank them: the code before
+    this work had medians of 0.73, 0.54, 1.71 and 4.27 s over four
+    series. The reaper's tests take 24 s (38 of them).
+- **The pause between passes.** A pass that froze nothing waits 15 ms
+  before the next only when it is quiet, or after four passes in a row
+  that proved nothing and froze nothing; until then the next pass follows
+  at once, while a loop's next member may be running. A pause after every
+  such pass, asked for to spare the processor, was not proved harmless to
+  the chase of a fork loop, so it waits for four idle passes. Measured
+  with it, the three fork loops died 8 times out of 8 each, under real
+  load and under the simulated slowdown.
+- **Another jailed runtime still running is never frozen** for an orphan
+  of the jail left in its group (its group is its leader's pid, the key of
+  its mark until its teardown). The orphan itself is stopped and killed by
+  its own pid, as any orphan of the jail: when one runtime stops, an
+  orphan that another runtime left behind dies too, but that runtime goes
+  on with its task.
+- **A member gone while asked about is answered for by its group.** The
+  group's list is read again, and a living member under the jail is asked
+  the same question; the chase stops when the list is empty or the same
+  as the previous read (so a group of the person's whose members are not
+  the jail's costs two reads, not 32), at most eight chases per group and
+  sweep. The group is then frozen in the same pass, its witness found
+  again by the same bounded chase. Handing the member found straight to
+  the freeze (stopped at once, the witness ready) was tried and taken out:
+  its mutant survived, because the freeze's own chase finds the same
+  living member a moment later and the pass that follows finds it in the
+  frozen group, so it changed nothing a test could show.
+- A group is frozen once. A first version froze it again each time a pass
+  found a member running in it; alone, that re-freeze left the slowed tests
+  failing 38 times out of 40, and once each member is stopped as read it
+  changes nothing (the slowed tests pass 12 out of 12 with it removed), so
+  it is gone.
+- The test hooks are one interface (`hooks`), empty outside tests.
+
+**Measures (2026-11-09), barrier compared at every run.** With the change,
+under the slowdown, the five loop tests passed 12 out of 12 each. Taking
+the stand-in out fails the test of a member gone while asked 12 out of 12;
+taking the group freeze out fails the test of a loop resumed after its
+group froze 12 out of 12 (and two module tests). Under real load, the two
+original tests and a loop that moves to a new process group at each fork
+passed 15 out of 15. Those loop tests now fail if the barrier refused a
+signal aimed at anything but the loop (a group whose witness was in the
+loop's session or the runtime's): a stray target is a failure, not a
+note. Sixteen mutants were then run on the committed code, one per
+check: the witness under the jail at its three places, `getpgid`, the
+app's session, the belt at the freeze, the parent's start time and the
+child under the jail, the gathered start time and under the jail, a lost
+process, another live runtime's group, the chase's end, the stand-in, the
+stop as read, and a freeze aimed one group off (which the loop test turns
+red). All sixteen were caught (logs kept with the work); the hand-off
+that survived a first campaign was removed before.
+
+**A pair that resumes each other (fifth pass, 2026-11-10).** The jail's
+profile lets its processes signal each other (`target same-sandbox`), so
+a process the sweep froze could be resumed by a peer (`SIGCONT`), and the
+sweep never read a frozen one again: two processes resuming each other,
+one forking all the while, kept every pass busy to the deadline, and what
+they forked during the kill outlived the sweep. Now:
+- A frozen process read again and not stopped (its state is not `SSTOP`)
+  is stopped again, and the pass proves nothing.
+- A sweep runs in rounds: freeze until quiet, kill, then look again, since
+  what a peer resumed may have forked during the kill. A round that froze
+  nothing and ended quiet ends the sweep; one its deadline ended without a
+  quiet pass proves nothing, and the next round looks again (a first
+  version ended the sweep there too: its test, a loop whose first round is
+  cut after one pass, caught it once among the module's tests). After a
+  round that ended quiet, one quiet pass is enough. Past two more rounds
+  (2 s each), one last pass only looks: what still runs is written to the
+  log and returned as the sweep's failure (`Swept`). That return alone
+  changed nothing, its callers ignoring it, until the sixth pass below.
+- Narrowing the profile's signal rule was measured and refused. Under
+  `target children`, and under `target pgrp`, a `pkill` of a development
+  server that an earlier command started (in a session of its own, as
+  each command runs) is refused (`Operation not permitted`), and under
+  `pgrp` so is a timeout's stop of a child in its own session; `kill %1`,
+  `wait` and job control still work under both. An agent that cannot stop
+  the server it started is broken, so the rule stays.
+- Proved one by one: a frozen process read running is stopped again and
+  its pass is not quiet, one read stopped is left alone (read on a table of
+  a real process, nothing signalled); what runs after a round's kill (an
+  orphan of the jail started from a test hook right after it) dies in the
+  next round; a round that froze nothing ends the sweep only if it ended
+  quiet (`after_round`); an orphan of the jail the barrier may not signal
+  survives every round, and the sweep returns it as its failure.
+- Measured (2026-11-10), under real load (two copies of a heavy suite and
+  eight CPU burners), 8 runs out of 8 each: the pair (A and B each in a
+  group of their own, B forking a child every 5 ms) dies with the runtime,
+  on a calm machine and under the simulated slowdown; a loop whose first
+  round is cut after one pass dies; the paced `setsid` loop below dies too;
+  and the two original loops still do. A first version of the pair's test
+  also required its round to end before a deadline; run among the module's
+  other tests, which keep starting and ending processes (passes then prove
+  nothing), it once did not, so the time is not asserted. The rounds cost
+  a normal stop nothing measurable: 0.34 s calm and 0.36 s during a
+  build, against 0.34 and 0.37 s for the code before this work in the
+  same run.
+
+**A failure kept, and swept again (sixth pass, 2026-11-10).** The fifth
+pass returned a failed sweep, but every caller dropped it, and the
+runtime's ownership record, which holds its mark, was removed once its
+leader was reaped: a later sweep has a later floor, and the belt refuses
+anything older, so a survivor was never aimed at again. Now:
+- A failed sweep keeps its mark and what it left running, by pid and start
+  time, in a file beside the ownership records
+  (`jail-marks-to-sweep-again.json`). Before any jailed spawn (a runtime,
+  a one-off reader, a sign-in: each makes a mark first), the kept marks are
+  swept again, each with its own floor; one swept clean is forgotten, one
+  that fails again is kept. A kept mark never stops a spawn, nor the app's
+  start; the cost is a sweep's time before that spawn, only while a mark
+  is kept.
+- The person is told once per run of the app, in one sentence, through
+  `t()`: "A process started by a sandboxed session could not be stopped.
+  Sub Rosa will try again at the next start." (a banner where the app
+  opens; the French says "session en bac à sable", the app's word for a
+  sandboxed session).
+- The last look proves the jail quiet, or the sweep fails: a look that met
+  a process gone before it could be read looks again, three times at most,
+  and one that still proves nothing is a failure (it used to pass).
+- Proved: a failed sweep (an orphan of the jail the barrier may not
+  signal) keeps its mark, and once the test's harness registers that
+  orphan, the next `new_mark` sweeps it and forgets the mark; the last
+  look's verdict is a pure function, tested; the test of what the rounds
+  leave also fails if the barrier refused a signal aimed at anything but
+  its orphan.
+- A pair that resumes each other in tight loops (each in a group of its
+  own) dies with the runtime: 5 stops out of 5 took 0.66 to 0.79 s on a
+  calm machine, and 1.8 to 6.5 s under the simulated slowdown, where some
+  rounds run to their deadline and the pair dies at the kill.
+- The whole-stop tests of the pairs, the asymmetric one as the symmetric
+  one, pass without the stop again and without the rounds too (their
+  mutants survived them in the fifth pass): the pairs die at the kill.
+  What proves those mechanisms are the tests on one pass, on a round's
+  verdict and on what runs after a kill.
+- The barrier keeps pids and sessions without their start times. A number
+  the setsid bench registered could be reused by another program only if
+  the pid space (about 99,000 numbers, given out in turn) wrapped during
+  the bench's few seconds, while it forks a few hundred processes; the
+  reaper would also have to aim at it, which only a mutant does. The
+  barrier, frozen and compared at every run, is left as it is.
+
+**Kept marks, per installation and bounded (seventh pass, 2026-11-10).**
+- The kept marks' file sits in the app's config folder, shared by the
+  installed app and every development build, while the jail's marker
+  depends on the executable's path: an installation sweeping another's
+  mark could not see its survivors, and would have forgotten the mark as
+  clean. Each kept mark now records the marker of the installation that
+  kept it; another installation (and a mark kept before the marker was
+  recorded) leaves it as it is, for its own installation to sweep.
+- The kept marks were swept again synchronously in the async start of a
+  runtime, up to some 9 s per spawn while a mark kept failing. Now the
+  sweep runs on a thread of its own, one at a time, and a jailed spawn
+  waits for it 500 ms at most (it goes on past that): measured, a spawn
+  that swept a kept mark clean waited under that bound. A mark that fails
+  again waits 60 s before its next sweep, then twice as long each time
+  (the eighth pass below caps that wait and gives no mark up).
+- A kept marks' file that cannot be parsed is told in the log, set apart
+  (`.corrupt-<time>`) and the person told; a new file starts. It used to
+  stop every kept mark, silently.
+- What stays open: a process tree that outlives the three rounds of a
+  sweep (a hydra whose heads keep remaking a forking pair, say) survives
+  that sweep; its mark is kept, and the next jailed spawn sweeps it again.
+  That recovery is proved by a deterministic test, on an orphan the test
+  barrier holds back, then lets go. A real bounded hydra was not built in
+  the test bench: whether one can outlive three rounds there was not
+  measured. One that keeps outliving its sweeps is swept again at growing
+  intervals, at most thirty minutes apart, and at each start of the app.
+
+**No kept mark given up (eighth pass, 2026-11-11).** A security review of
+the seventh pass found two ways a kept mark was dropped in silence.
+- Past five failures a mark was set aside and never swept again. Now the
+  wait between two sweeps again doubles from a minute up to thirty and
+  stays there; past five failures the log says the mark keeps failing,
+  and it is still swept. The first jailed spawn of each run of the app
+  sweeps every kept mark of its installation, due or not. The person keeps
+  the notice that a process could not be stopped. No jailed spawn is
+  refused because of a kept mark: refusing would stop the person's work
+  for a process they cannot see, and each spawn's sweep again is what has
+  a chance to end it.
+- A mark kept before the marker was recorded had none and was skipped by
+  every installation, forever. It may be another installation's, whose
+  survivors this one cannot see: sweeping it with this marker and
+  forgetting it on a clean result would drop it while its process lives
+  (a first version did, and a security review caught it). Now it is
+  forgotten only once every process it left (pid and start time) is gone,
+  read from the process table without a signal. Those still there are
+  swept with this installation's marker, under the same belt and the same
+  question of being under this jail, so the sweep can aim at nothing else;
+  while any of them lives, the mark is kept, waits the capped time and
+  keeps the notice, and it takes this marker only if one of them runs
+  under this jail.
+- Proved: the wait's cap (a pure function, tested); a mark not due left
+  by an ordinary sweep and swept by the run's first; a mark failing past
+  five failures kept, with the capped wait; a mark without a marker whose
+  processes are all gone forgotten, one whose process runs outside this
+  jail kept without a marker (the process left alone), and one whose
+  process runs under this jail kept with this installation's marker.
+
+**The sweep again's thread, the file's lock, the app's start (ninth pass,
+2026-11-11).**
+- If the thread that sweeps the kept marks again panicked, the flag that
+  keeps that sweep one at a time was never reset, and no sweep again ran
+  for the rest of the run, silently. A guard held by the thread resets it
+  however the thread ends, and a panic is told in the log. In the tests,
+  the barrier is each thread's own: what the sweep again's thread signals
+  is now copied out when it ends (with whether it panicked), and the test
+  of a kept mark swept again requires every one of those signals to have
+  been sent (aimed at what the test made) and no panic.
+- The installed app and a development build may write the kept marks'
+  file at once and lose an entry. Each read-modify-write now holds an
+  exclusive `flock` on a file beside it, waited for two seconds at most;
+  a failed sweep's mark that cannot get it waits in memory and goes in
+  with the next write that does, never lost.
+- That lock must never be what stops a sweep: a security review saw that
+  a jailed process could hold it (reads are open in the app's folder, and
+  `flock` needs only a read; measured with the jail's profile: it opened
+  and locked both the file and its lock), so the sweep again would have
+  given up at the choice of a process it should stop. Now a sweep again
+  that cannot get the lock reads the file without it (whole: every write
+  replaces it at once) and sweeps the processes all the same; only its
+  write waits, in memory, for the next pass that gets the lock. The lock
+  held elsewhere three times in a row is told in the log, and the person
+  told. And the jail's profile refuses to read or write the kept marks'
+  file, its lock, a write in progress and a file set apart, wherever they
+  are (by their name): measured, the jail can no longer open or lock
+  them, nor reach the lock through a hard link of its own (refused).
+- "At each start of the app" meant the first jailed spawn of the run. The
+  kept marks are now also swept again, on their own thread and not waited
+  for, when the app starts with the record of a runtime an earlier run
+  left (`reap_an_earlier_run`), before any spawn. A start without such a
+  record and without a jailed spawn still sweeps nothing again: there is
+  then no runtime whose leftovers could need it before the next jailed
+  spawn, which sweeps every kept mark, due or not.
+- A mark kept before the marker was recorded was forgotten without a
+  sweep once every process it recorded was gone; a process gone may have
+  left children under this jail. It is now always swept with this marker
+  (the belt and the question of being under this jail bound it), and
+  forgotten only when that sweep is clean and none of its recorded
+  processes lives; the survivors a failed sweep returns are merged into
+  it. (A security review caught it.)
+- The kept marks' handling moved, as is, into a module of its own
+  (`jail_reaper_kept.rs`).
+- Proved: a sweep again that panics lets the next one run; a mark kept
+  while the file is held waits, then goes in, not lost; a lock held
+  elsewhere does not keep a kept mark's survivor alive; the jail neither
+  reads nor locks the kept marks (a kernel test under its profile); a mark
+  without a marker whose recorded process is gone is swept, its child
+  merged into it, and forgotten only once that child is dead.
+
+**What stays open.** A loop whose every member leaves its group at each
+fork is caught only by the per-process stop; for `setpgid` it was
+measured (above). For `setsid`, a test now runs one: each member tells the
+test's harness its pid (from its parent's session, already registered),
+then its new session, and waits for the harness's answer after each before
+forking, so the harness, never the code under test, fills the barrier's
+list, and any refused signal aimed outside what the loop reported fails
+the test. The loop is slower than a free one (each fork waits for two
+answers). A bench where a free `setsid` loop can run would need a macOS
+user of its own, made by the person, whose processes the kernel forbids
+anyone else to signal. Registering each new session as the sweep met it
+was refused: the code under test would then fill the barrier's list, and
+a mutant of its reading could register, then signal, a process of the
+person's. Past the deadline, a loop never stopped survives, and the sweep
+says so. A survivor keeps the jail and none of the app's grants.
+
+## Addendum 2026-11-12: two runs of one installation (tenth pass)
+
+**What failed.** A full suite on a loaded machine (`gate-load9`) failed
+twice in the fork-loop tests: the barrier refused to freeze "pid 29783,
+comm Python", then "pid 31377, comm sleep", neither made by the test.
+Nothing was sent. Five runs of the reaper's module and a second full suite
+were clean.
+
+**What it was, proved.** `gather` and the sweep's question took every
+orphan of the jail, whichever run had left it; the belt's floor spared only
+what started before the swept spawn. A deterministic test, under the
+barrier, ran two runs of one installation: A, still running, with two
+detached orphans (one carrying A's mark, one with no environment), and B,
+stopped as the app stops it. On the code before this addendum, B's stop
+aimed `SIGSTOP` at both of A's orphans, each "gathered: an orphan of the
+jail" then "asked: an orphan of the jail" (the reasons the tests now
+record for every process a sweep takes, `taken`). The barrier refused
+them; in the app they would have been frozen, then killed. **This was a
+defect of the app, not only of the tests:** stopping one runtime, or the
+end of a one-off reader (`reap_jailed_orphans`), killed what another live
+run had left in the background after it, a development server for one. The
+rule that spares a live runtime (`live_runtime`: a group whose leader is a
+live runtime is never frozen whole; the start sweep spares what a live
+runtime's jailed processes started while their parent links lead to the
+app) never covered such an orphan: its parent is launchd.
+
+Between lots, the same hole was wide open in the tests: their profile
+(`jail_like`) allowed every service name but the canary, so a process under
+any lot's test jail answered as every test binary's jail, whatever its
+marker; and two lots building into one target folder run one executable
+path, so one marker. The processes refused in `gate-load9` were most likely
+another lot's (its `make verify` ran from 22:31 to past 22:46, the gate's
+suite from 22:37 to 22:46); they are gone, so that last step is not proved.
+
+**The identity of a run.** It is the mark (`SUBROSA_JAIL_MARK`), already
+set at each jailed spawn and inherited by every descendant that keeps its
+environment, read by `KERN_PROCARGS2` (allowed for a process of the same
+user); a second variable would say the same thing. Which runs are alive is
+read in the app's state only (`RUNS`: a runtime or a one-off reader from
+its mark's making until its end; the runtime's stop, `reap_mark` and
+`reap_jailed_orphans` end it, unconditionally), never in what jailed
+processes carry. A sweep fails closed (`Runs`): an orphan carrying the
+swept mark is its own; one carrying the mark of another live run is
+spared; every other one (no mark, an unreadable one, one of no run, one of
+a run that ended) is the stop's that finds it, as before this addendum.
+`reap_mark` still takes no orphan, and `reap_jailed_orphans` takes no
+process that is not an orphan (a live runtime's own processes, see above).
+
+A first version of this pass spared an orphan without identity while
+another run born before it was running, and held a run alive while
+something under the jail carried its mark. A security review refused both:
+the variable is the jailed process's own, so erasing it, or keeping a dead
+run's mark, would have spared it. Both are gone.
+
+**The bounded limit.** The identity is a value the process controls. All
+it can do with it is pass for another live run: forging a live run's mark
+spares it from the other runs' stops until that run stops, and the last
+live run's stop takes it in any case. Erasing the variable, or carrying a
+mark of no live run, only makes it any stop's. Measured: an Apple
+program's environment cannot be read from another process (`/bin/sleep`
+reads as having none), so such an orphan has no identity and is the stop's
+that finds it; a live run's detached Apple program (`sleep`, `sh`) is not
+protected by this addendum, a server it starts through Python or Node is.
+The filter only narrows what a sweep takes: no value makes a sweep aim at
+another process.
+
+**Tests.** The tests' jail allows this binary's marker only (every other
+`xyz.carpediem.subrosa.jail.*` refused), and in tests the marker is the
+process's own (the executable's path and the pid), so two lots testing at
+once never see each other's processes. Inside one binary, each test's runs
+have their own marks, and the identity rule keeps them apart; a per-test
+marker would need a thread-local that the sweep again's own threads do not
+see. New tests (`tests::runs`): a live run's own orphan is spared by
+another run's stop; the stopped run's own orphan dies while another run
+lives; an orphan without a mark is killed; one carrying a dead run's mark,
+or a made-up one, is killed; one forging a live run's mark is spared, then
+dies with that run's stop; another lot's test jail is not this binary's.
+
+## Addendum 2026-11-12: a run is what its profile names (eleventh pass)
+
+A security review of the tenth pass found two defects; both were checked
+in the code.
+
+**D11-1, a run with no end.** `new_mark` both made a mark and entered a
+live run. The developer's terminal session (B2, `jail_env_shell`) made one
+that nothing ever ended: its orphans would have been spared by every stop
+until the app quit. Making a mark now enters nothing. A run is entered only
+where its end is certain:
+
+| Where | Entered by | Ended by |
+|---|---|---|
+| a runtime's spawn (`hermes_bridge`) | `remember`, after the spawn | its stop (`doomed_with`, `run_ended`), or its leader's end (pid and start time) |
+| a one-off reader (`admin_once`) | `live_run`, a guard for the call | the guard's drop, whatever path leaves the call; its sweeps too |
+| the code CLI's runtime (`headless`) | `remember`, after the spawn | its shutdown (`kill_process_group`), or its leader's end |
+| a sandboxed sign-in | `live_run` in its blocking closure | the guard's drop |
+| the terminal session (B2) | nothing | (no run) |
+
+Nobody can end B2's run: the terminal is the person's, and the app does
+not see it close. So it is not a run: it is launched naming none, and its
+orphans are the stop's that finds them, as a dead run's. What it costs the
+developer: a process left in the background from that terminal (a server
+started with `&`, then detached) dies at the next stop of any jailed run
+(a runtime's stop, the end of a one-off reader). A test compares every
+place that enters a run with this table (`every_entered_run_has_an_end`).
+
+**D11-2, an identity the process wrote.** The tenth pass read a process's
+run in its environment, which the process controls: an orphan could copy a
+live neighbour's mark and outlive its own run's stop. The run is now in the
+profile. Each jailed launch passes `sandbox-exec -D
+SUBROSA_JAIL_RUN=<installation marker>.run.<mark>`, and the profile allows
+the look-up of that one service name, which nothing holds
+(`(if (param "SUBROSA_JAIL_RUN") (allow mach-lookup (global-name (param
+"SUBROSA_JAIL_RUN"))))`). A process's run is the kernel's answer for each
+live run's name (`may_look_up`, the question `runs_under_the_jail` already
+asks). A stop takes an orphan when its profile names the stopped run;
+spares it when it names another live run; takes it otherwise. The variable
+stays as a hint in the log and decides nothing.
+
+Measured on macOS 26, with real profiles:
+1. The answer is right for the run's name on `/bin/sleep`, `sh`, `python`,
+   and a `/bin/sleep` two forks away in a session of its own; and with the
+   jail's own profile (`the_jails_profile_names_the_run_it_was_launched_for`).
+2. A process of one run is refused another run's name.
+3. An unsandboxed process, and a profile that allows everything, answer
+   yes to any name, the canary included: `runs_under_the_jail` already sets
+   both apart (the sandbox check, the canary), so neither is ever an
+   orphan of the jail.
+4. Cost: 1.2 to 1.6 microseconds a call; one call per orphan for the
+   stopped run, then one per other live run.
+5. The profile is not built per launch (the runtime's at each runtime
+   start, the reader's shared by every one-off), and need not be: the run
+   is a parameter of the launch, so nothing is built or written per run.
+   A profile without the parameter (the terminal session) names no run;
+   one that requires it would refuse to start ("invalid data type of
+   global-name filter"), measured.
+6. A jailed process cannot take another profile: `sandbox-exec` from
+   inside a sandbox fails (`sandbox_apply: Operation not permitted`).
+
+**The forgery limit is gone.** A process can neither add nor remove a rule
+of its profile, so it cannot pass for another run. What remains: a run's
+own processes are spared by other stops while it lives, and its leader's
+end or its stop ends that.
+
+**Refused as defence in depth: denying `process-info*` on other
+processes.** Measured with `(deny process-info* (target others))`: `ps`
+and `top` cannot even start ("Operation not permitted"), `pgrep` and
+`lsof` find nothing. The agent's ordinary tools would break; the profile
+does not take it.
+
+## Addendum 2026-11-12: which runs live, read at each decision (twelfth pass)
+
+Audit 8 proved a race, five times out of five: run B's sweep starts, run
+A is entered 100 ms later and leaves a `/bin/sleep` detached, and B's sweep
+aims at it. Two faults added up.
+
+**R8-1.** Which runs lived was read once, when a sweep began (`Runs::now`
+kept the list), and a runtime's run was entered only after its spawn
+(`remember`), while `new_mark` starts the sweep again of the kept marks
+before it. Both are corrected.
+- A run is entered before its launch: `spawn_in_run` enters it, then
+  spawns; the guard it gives back (`LiveRun`) ends the run if dropped on
+  any path (a failed spawn, an early return, a panic). A runtime gives the
+  guard its leader once spawned (`led_by`): the run then lives while that
+  leader does, until its stop. A one-off launch keeps the guard for its
+  call. This also closes R8-2, the window between `spawn` and `remember`:
+  there is none, the run is entered first.
+- `owns` reads `RUNS` under its lock at each decision (`live_runs_but`):
+  a lock, a filter over a handful of entries, one start-time read per
+  runtime's leader, then 1.2 to 1.6 microseconds per other live run's
+  look-up (measured in the eleventh pass). A copy per pass would not do: the
+  trial enters A during a pass.
+- What remains between a decision and its signal: nothing for a live run.
+  A run is entered before any process of it exists, so a process found
+  belongs to a run that was already entered when it was asked about; a run
+  that ends meanwhile only makes its processes the stop's, as decided. The
+  freeze precedes the kill, a frozen process starts nothing, and every
+  signal checks the pid's start time first.
+
+Tests: audit 8's trial (`a_run_entered_during_another_runs_sweep_is_spared`)
+and a runtime stopped while another starts slowly, 1.5 s between its spawn
+and the rest of its start
+(`a_runtime_stopped_while_another_starts_spares_the_new_one`).
+
+**R8-3.** The run tests sweep with the barrier noting, since another test's
+jailed orphan is any stop's. Each noted signal must now aim at what the
+test expects, or at a process the test proves is under its binary's jail
+(the same process as when aimed at, answering to the jail's marker);
+anything else fails the test (`strays`). Each stop also has an orphan
+outside the jail, started after its floor, that it must never aim at.
+
+**R8-4.** The inventory of what enters a run reads every source of the
+crate (`src/`, the tests' files left out), not a list of files; a call
+added in a new file fails it (`every_entered_run_has_an_end`).
+
+**R8-5, every jailed launch.** A process is the reaper's only if its
+profile allows this installation's marker, and only the jail's own profile
+does (`only_the_jails_profile_names_its_marker`).
+
+| Launch | Profile | Run | Its orphans |
+|---|---|---|---|
+| the runtime (`hermes_bridge`) | the jail's | entered before its spawn, led by its leader | spared by other stops while it lives |
+| the code CLI's runtime (`headless`, code plan only) | the jail's | the same | the same |
+| a one-off reader (`admin_once`) | the jail's (the reader's) | a guard for the call | the same while the call lasts, then any stop's |
+| a sandboxed sign-in (`mcp_login`) | the jail's (the reader's) | a guard in its closure | the same |
+| the terminal session (B2) | the jail's | none | any stop's |
+| git on a folder the jail writes (`jailed_git`) | its own, no marker | none | never the reaper's |
+| the code plan's git (`repo_git_jail`, `git_env`) | their own, no marker | none | never the reaper's |
+
+The code plan's toolchain installs nothing under the jail (`start_preinstall`
+runs its steps unjailed); its jailed harness runs in tests only.
+
+`jailed_git` was to take a guard like a one-off reader. It does not: its
+profile allows no marker, so its processes never answer as the jail, and
+a guard would protect nothing. A detached `git gc` it left is neither
+taken nor spared by any stop; its profile still holds it (it writes only
+its own temp folder), and git's own deadline kills its group.
+
+## Addendum 2026-11-12: a leader gone before it is led, and git's maintenance (thirteenth pass)
+
+Audit 9 left two low points.
+
+**R9-1, a leader gone before it is led.** `led_by` (through `remember`)
+read the leader's start with `seen`, which answers nothing for a process
+gone and nothing for a zombie: the run was then kept with no leader, alive
+until its stop, and if no stop came its orphans would have been spared by
+every other. The start is now read as a zombie's too (`zombie_started`,
+the kernel's entry); a leader whose start cannot be read at all ends its
+run at once, told in the log. A zombie leader reads as ended (`same_process`
+refuses one), so its run is not alive either. Test:
+`a_leader_gone_before_it_is_led_ends_its_run`, a leader reaped and one left
+a zombie.
+
+**R9-2, git's maintenance.** The twelfth pass wrote that git's deadline
+kills the group of `jailed_git`'s processes. That does not hold for a
+`git gc --auto`, which detaches (its own session) and outlives the group.
+So a read never starts one: every `jailed_git` command passes
+`-c gc.auto=0 -c maintenance.auto=false` (`NO_MAINTENANCE`, tested).
+
+**The runs in a module of their own.** `RUNS`, the guard and its
+`spawn_in_run`, `led_by`, `run_ended` and `live_runs_but` moved, as they
+were, to `jail_reaper_runs.rs`. `jail_reaper.rs` is under the size
+ceiling, with no entry of its own in the size ratchet to lower.
+
+On the code plan, the same pass:
+- `repo_git_jail` writes (the timeline's shadow repositories take
+  `hash-object -w`, `update-index` and commits), so it keeps git's
+  maintenance; its processes are not the reaper's either (no marker).
+  `git_env`'s jailed git runs in tests only.
+- The council's test of planted programs
+  (`the_council_runs_nothing_the_jail_planted`) counted any connection to
+  its local port as "a planted command reached the network", and failed
+  once while another lot ran. The planted script now asks for a path
+  proper to its repository (the test process and its temporary folder),
+  and only a request for that path counts (`Planted::called`); a token in
+  the request was chosen over the peer's pid (`LOCAL_PEERPID`), which would
+  have to be traced back through `curl`, the planted script and git to the
+  test's own processes. `only_the_planted_call_is_counted` holds both
+  sides: a stranger's connection is not counted, the planted script's is.
+
+## Addendum 2026-11-12: waits on events, and a zombie read that proved nothing (fourteenth pass)
+
+Audit 10 left four low points.
+
+**D10-1, the zombie's start in `remember`.** The thirteenth pass read a
+zombie leader's start from the kernel's entry. It changed nothing anyone
+could see: a run whose leader is a zombie is dead for every decision
+(`same_process` refuses a zombie, so `live_runs_but` leaves it out),
+exactly as a run ended at once. Audit 10's mutant that removed the read
+survived, and no test could tell the two apart. It is removed: a leader
+whose start `seen` cannot read (gone, or a zombie) ends its run at once.
+`a_leader_gone_before_it_is_led_ends_its_run` stays green for both, the
+leader reaped and the leader left a zombie.
+
+**D10-3, fixed windows.** `gate-load13` failed twice on a machine at a
+load of about 60: one test gave its orphan 5 s to start, another its fork
+loop 2 s to report. A relaunch went green with nothing changed, which a
+real regression could hide behind. Every wait of the reaper's tests for
+something expected (a process started, made an orphan, jailed, ended, a
+file written, a sweep again finished) now waits for that event
+(`until_the_event`), with a one-minute ceiling that only keeps a broken
+test from hanging: 53 such waits, in `jail_reaper_tests.rs`,
+`jail_reaper_guard_tests.rs` and `jail_reaper_run_tests.rs`. A wait for
+something that must NOT happen (an orphan spared) cannot wait for an
+event; it keeps a fixed window, named `WATCHED` (2 s), and says so
+(`ends_while_watched`, `stop_and_watch`). The reaper's own bounds (the
+sweep's deadlines, the chase, `RESCAN_WAIT`) are the product's, not
+waits of a test, and are unchanged. Measured: the reaper's suite passed
+three times in a row from a copied test binary while another crate
+(`june-api`) was built again and again with `cargo build -j2`.
+
+**D10-2, every connection waiting.** `only_the_planted_call_is_counted`
+now also lets a stranger's connection and the planted call wait together,
+the stranger first, before a single `Planted::called`: one look must read
+every connection waiting, not only the first. Audit 10's mutant (`if let`
+in place of `while let`) survived without outside load; it is now caught
+without any.
+
+**D10-4, the timeline's store and git's maintenance.** The thirteenth pass
+wrote that the store "takes `hash-object -w`, `update-index` and commits,
+so it keeps git's maintenance". The store writes by plumbing, which never
+starts git's automatic maintenance, and set `gc.auto=0`; but `gc.auto=0`
+alone still lets a porcelain write (`git commit`) start `git maintenance
+run --auto --detach` (measured by audit 10 with git 2.50.1). The store's
+configuration now also sets `maintenance.auto=false`, and
+`the_store_never_starts_a_maintenance` proves it: a `git commit` in the
+store, traced (`GIT_TRACE2_EVENT`), starts no maintenance, while the same
+commit with maintenance switched back on (in the foreground) shows the
+trace sees one.

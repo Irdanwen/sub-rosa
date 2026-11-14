@@ -275,6 +275,10 @@ pub struct Compared {
     /// What the app could not read of the person's global git configuration
     /// (their global ignore file decides what the capture leaves out).
     pub notes: Vec<String>,
+    /// Changed names the person's own global ignore file names: recorded
+    /// (a rule written since hides nothing), their content never sent
+    /// (ADR-0140, third addendum; addendum 2026-11-07).
+    pub withheld: Vec<String>,
 }
 
 const MAX_STAT_BYTES: u64 = 1024 * 1024;
@@ -336,9 +340,11 @@ pub fn compare(
         .map(|path| appeared(&store, base, &path))
         .collect();
     let (now_manifest, now_cut) = manifest(store.folder(), &frozen);
+    let names: Vec<String> = changes.keys().cloned().collect();
+    let withheld = ignored_by_the_person(&store, &names).into_iter().collect();
     Ok(Compared {
         changed: changes.len(),
-        names: changes.keys().cloned().collect(),
+        names,
         stat,
         patch,
         appeared,
@@ -346,7 +352,78 @@ pub fn compare(
         manifest_cut: bound.manifest_cut || now_cut,
         left_out: taken.left_out,
         notes: crate::code::repo_git::global_problems(),
+        withheld,
     })
+}
+
+/// Of `names`, those the person's own global ignore file names (read by the
+/// app, `repo_git::global_excludes`), as git matches it, and by nothing
+/// else: matched over an empty folder of the store's (no `.gitignore` the
+/// agent wrote is read, no repository rule). Fails closed: when git cannot
+/// tell, every name is withheld.
+fn ignored_by_the_person(store: &Store, names: &[String]) -> BTreeSet<String> {
+    use crate::code::repo_git::{bare_in, output_within, Jail, GIT_LIMIT};
+    let Some(global) =
+        crate::code::repo_git::global_excludes().filter(|text| !text.trim().is_empty())
+    else {
+        return BTreeSet::new();
+    };
+    if names.is_empty() {
+        return BTreeSet::new();
+    }
+    let every = || names.iter().cloned().collect::<BTreeSet<String>>();
+    let place = store.dir().join("person-excludes");
+    let (tree, git_dir, file) = (
+        place.join("tree"),
+        place.join("git"),
+        place.join("excludes"),
+    );
+    if std::fs::create_dir_all(&tree).is_err() || std::fs::write(&file, &global).is_err() {
+        return every();
+    }
+    if !git_dir.join("HEAD").is_file() {
+        let mut init = bare_in(&git_dir, &[], Jail::none());
+        init.args(["init", "--bare", "-q"]);
+        if !output_within(&mut init, None, GIT_LIMIT, 1024 * 1024)
+            .is_ok_and(|out| out.status.success())
+        {
+            return every();
+        }
+    }
+    let file_text = file.to_string_lossy().into_owned();
+    let mut check = bare_in(
+        &git_dir,
+        &[
+            ("core.excludesFile", file_text.as_str()),
+            ("core.bare", "false"),
+        ],
+        Jail::none().reading(&tree).reading(&place),
+    );
+    check.env("GIT_WORK_TREE", &tree).current_dir(&tree).args([
+        "check-ignore",
+        "-z",
+        "--stdin",
+        "--no-index",
+    ]);
+    let mut input = Vec::new();
+    for name in names {
+        input.extend_from_slice(b"./");
+        input.extend_from_slice(name.as_bytes());
+        input.push(0);
+    }
+    match output_within(&mut check, Some(&input), GIT_LIMIT, 16 * 1024 * 1024) {
+        // 1: nothing ignored.
+        Ok(out) if out.status.success() || out.status.code() == Some(1) => out
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                let name = String::from_utf8_lossy(name);
+                name.strip_prefix("./").unwrap_or(&name).to_string()
+            })
+            .collect(),
+        _ => every(),
+    }
 }
 
 /// Every folder under `folder` that holds a `.git` entry (a folder, a file,
@@ -625,6 +702,16 @@ fn header_path(prefix: &str, path: &str) -> String {
 /// closed), named by its header.
 #[must_use]
 pub fn without_secrets(patch: &str, names: &[String]) -> (String, Vec<String>) {
+    without_sections(patch, names, &[])
+}
+
+/// [`without_secrets`], the names in `withheld` taken out as well.
+#[must_use]
+pub fn without_sections(
+    patch: &str,
+    names: &[String],
+    withheld: &[String],
+) -> (String, Vec<String>) {
     let header = |name: &str| {
         format!(
             "diff --git {} {}",
@@ -640,7 +727,7 @@ pub fn without_secrets(patch: &str, names: &[String]) -> (String, Vec<String>) {
         if line.starts_with("diff --git ") {
             let line = line.trim_end_matches('\n');
             skipping = match known.get(line) {
-                Some(name) if !shaped_like_a_secret(name) => false,
+                Some(name) if !shaped_like_a_secret(name) && !withheld.contains(name) => false,
                 Some(name) => {
                     taken.push((*name).clone());
                     true

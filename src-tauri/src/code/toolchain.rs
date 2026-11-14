@@ -1298,6 +1298,24 @@ mod tests {
         );
     }
 
+    /// ADR-0140, addendum 2026-11-07 (D8): each home has its own TypeScript
+    /// launcher, which runs that home's servers only: the unrestricted
+    /// runtime's never points into the sandboxed home the jail writes.
+    #[cfg(unix)]
+    #[test]
+    fn each_home_has_its_own_launcher() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = data.path().join("hermes");
+        let sandboxed = data.path().join("hermes-sandboxed");
+        let launcher = |home: &Path| write_typescript_launcher(home).expect("a launcher");
+        let (one, two) = (launcher(&shared), launcher(&sandboxed));
+        assert_ne!(one, two);
+        let script = std::fs::read_to_string(&one).unwrap();
+        assert!(script.contains(&server_prefix(&shared).to_string_lossy().into_owned()));
+        assert!(!script.contains("hermes-sandboxed"), "{script}");
+        assert!(!one.starts_with(&shared) && !one.starts_with(&sandboxed));
+    }
+
     #[test]
     fn the_launcher_quotes_its_paths_and_prefers_tsc_lsp_without_tsserver() {
         let script = typescript_launcher_script(

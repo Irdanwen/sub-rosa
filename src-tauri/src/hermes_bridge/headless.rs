@@ -168,12 +168,20 @@ pub(crate) struct HeadlessRuntime {
     pub port: u16,
     pub token: String,
     pub sandboxed: bool,
+    /// The jail mark its processes carry, when it is jailed.
+    mark: Option<String>,
 }
 
 impl HeadlessRuntime {
     /// The gateway socket's path and query, for `agent_browser::ws::connect`.
     pub(crate) fn gateway_path(&self) -> String {
         format!("/api/ws?token={}", urlencoding::encode(&self.token))
+    }
+
+    /// The jail mark its processes carry, when it is jailed: recorded by the
+    /// CLI, so a crashed run's leftovers are found at the next run.
+    pub(crate) fn jail_mark(&self) -> Option<&str> {
+        self.mark.as_deref()
     }
 
     /// The runtime's pid, which is also its process group's id.
@@ -262,6 +270,33 @@ impl Drop for HeadlessRuntime {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+// Tests only: the marks a sweep was asked for, on this thread.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REAPED_MARKS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the jail of a CLI runtime of an earlier run left behind, by its
+/// mark (`jail_reaper::reap_an_earlier_run`, the belt's floor its birth).
+pub(crate) fn reap_an_earlier_run(mark: &str) {
+    #[cfg(test)]
+    REAPED_MARKS.with(|marks| marks.borrow_mut().push(mark.to_string()));
+    #[cfg(unix)]
+    super::jail_reaper::reap_an_earlier_run(Some(mark));
+    #[cfg(not(unix))]
+    let _ = mark;
+}
+
+/// Where a CLI run keeps the marks of its jail's failed sweeps (its records'
+/// folder), for the next run to sweep again before its runtime starts.
+pub(crate) fn keep_failed_marks_in(dir: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    super::jail_reaper::keep_failed_marks_in(dir);
+    #[cfg(not(target_os = "macos"))]
+    let _ = dir;
 }
 
 /// SIGKILL to the process group `pid` leads (a child spawned with
@@ -377,13 +412,19 @@ pub(crate) async fn start_runtime(
     let token = super::random_token();
     let port_string = port.to_string();
     let hermes_args = super::dashboard_args(&port_string);
-    let mut cmd = match &sandbox_profile {
-        Some(profile) => {
+    // Its profile names its run (ADR-0140, eleventh pass).
+    let jail_mark = sandboxed.then(super::jail_reaper::new_mark);
+    let mut cmd = match (&sandbox_profile, &jail_mark) {
+        (Some(profile), Some(mark)) => {
             let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
-            cmd.arg("-f").arg(profile).arg(&command).args(hermes_args);
+            cmd.args(super::jail_reaper::run_args(mark))
+                .arg("-f")
+                .arg(profile)
+                .arg(&command)
+                .args(hermes_args);
             cmd
         }
-        None => {
+        _ => {
             let mut cmd = Command::new(&command);
             cmd.args(hermes_args);
             cmd
@@ -421,24 +462,30 @@ pub(crate) async fn start_runtime(
     super::sandbox_profile::own_session(&mut cmd);
     // What the jail starts carries its mark, inherits no way to the
     // person's agents and has its own temp folder (ADR-0140, D5 and M1).
-    let jail_mark = sandboxed.then(super::jail_reaper::new_mark);
     if let Some(mark) = &jail_mark {
         cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
         super::sandbox_profile::apply_jail_env(
             &mut cmd,
-            super::sandbox_profile::jail_tmp_for_env().as_deref(),
+            super::sandbox_profile::jail_tmp_named_for_env(
+                super::sandbox_profile::CLI_JAIL_TMP_NAME,
+            )
+            .as_deref(),
         );
     }
-    // The code service learns this runtime's process (ADR-0125 addendum).
-    let child = crate::code::service::spawn(&mut cmd).map_err(|error| {
+    // The code service learns this runtime's process (ADR-0125 addendum);
+    // its run is entered before the spawn (ADR-0140, twelfth pass).
+    let (child, run) = super::jail_reaper::spawn_in_run(jail_mark.as_deref(), || {
+        crate::code::service::spawn(&mut cmd)
+    })
+    .map_err(|error| {
         AppError::new(
             "hermes_bridge_start_failed",
             format!("Could not start the agent runtime. {error}"),
         )
     })?;
     // `shutdown` reaps what carries the mark with the group.
-    if let Some(mark) = jail_mark {
-        super::jail_reaper::remember(child.id(), mark);
+    if let Some(run) = run {
+        run.led_by(child.id());
     }
     crate::code::trust::runtime::remember(&hermes_home, spawned);
     crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
@@ -447,6 +494,7 @@ pub(crate) async fn start_runtime(
         port,
         token,
         sandboxed,
+        mark: jail_mark,
     };
     let base_url = format!("http://127.0.0.1:{port}");
     if let Err(error) = super::wait_for_hermes(&base_url, &runtime.token).await {
@@ -465,7 +513,9 @@ fn write_sandbox_profile_for_cli(
     port: u16,
 ) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let jail_tmp = super::sandbox_profile::prepare_jail_tmp().ok()?;
+    let jail_tmp =
+        super::sandbox_profile::prepare_jail_tmp_named(super::sandbox_profile::CLI_JAIL_TMP_NAME)
+            .ok()?;
     let mut loopback = vec![options.proxy_port, port];
     loopback.extend(super::sandbox_profile::code_service_ports());
     let profile = cli_sandbox_profile(
@@ -1088,6 +1138,15 @@ mod tests {
                 "  (subpath \"{}\")\n",
                 data.join("hermes-runtime").display()
             )));
+            // Its own temp folder, never the app's jail's (D7).
+            assert!(
+                profile.contains("/sr-jcli\")"),
+                "the CLI's jail has no temp folder of its own"
+            );
+            assert!(
+                !profile.contains("/sr-jail\")"),
+                "the CLI's jail shares the app's temp folder"
+            );
             // It listens on its own dashboard's port only.
             assert!(profile.contains("(allow network-bind (local ip \"localhost:4242\"))"));
             let denied = profile.contains(&format!(

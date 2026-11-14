@@ -21,13 +21,19 @@ pub(super) fn build_hermes_mcp_login_command(
     // under the jail and keeps its tokens there; none is copied across.
     let hermes_home = super::session_owner::Owner::of_mode(connection.full_mode)
         .home(Path::new(&connection.hermes_home));
-    let mut cmd = match jail {
-        Some(profile) => {
+    // A jailed sign-in's run: named in its profile, its mark in its
+    // environment; its caller holds it alive while it runs.
+    let mark = jail.map(|_| super::jail_reaper::new_mark());
+    let mut cmd = match (jail, &mark) {
+        (Some(profile), Some(mark)) => {
             let mut cmd = Command::new(super::SANDBOX_EXEC_PATH);
-            cmd.arg("-f").arg(profile).arg(&connection.command);
+            cmd.args(super::jail_reaper::run_args(mark))
+                .arg("-f")
+                .arg(profile)
+                .arg(&connection.command);
             cmd
         }
-        None => Command::new(&connection.command),
+        _ => Command::new(&connection.command),
     };
     cmd.args(["mcp", "login", server]);
     // Always the default profile, whatever the webview asked (ADR-0140): the
@@ -43,11 +49,8 @@ pub(super) fn build_hermes_mcp_login_command(
     cmd.stderr(Stdio::piped());
     // Its own session, and a jailed sign-in carries its jail's mark (D5).
     super::sandbox_profile::own_session(&mut cmd);
-    if jail.is_some() {
-        cmd.env(
-            super::jail_reaper::JAIL_MARK_ENV,
-            super::jail_reaper::new_mark(),
-        );
+    if let Some(mark) = &mark {
+        cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
         super::sandbox_profile::apply_jail_env(
             &mut cmd,
             super::sandbox_profile::jail_tmp_for_env().as_deref(),

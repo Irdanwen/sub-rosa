@@ -103,8 +103,11 @@ impl<'a> Aside<'a> {
         Ok(())
     }
 }
-/// The plugins the app installs (and rewrites whole at each start).
-const APP_PLUGINS: &[&str] = &["plugins/subrosa_guard", "plugins/subrosa_code"];
+/// The one plugin a published version installed before ADR-0140, spared
+/// here and made exactly the app's files right after (`home_prep::prepare`,
+/// `guard::install_plugin`). `subrosa_code` is not: no published version
+/// wrote it, so whatever is there is set aside, and the app writes it anew.
+const APP_PLUGINS: &[&str] = &["plugins/subrosa_guard"];
 
 /// What was set aside, as the record keeps it.
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, Serialize)]
@@ -271,14 +274,25 @@ pub(super) fn run_once(
 /// `true` once.
 pub(super) fn take_gateway_restart(hermes_home: &Path) -> bool {
     let mut settings = admin_settings::load(hermes_home);
-    let Some(record) = settings.quarantine.as_mut() else {
-        return false;
-    };
-    if !record.restart_gateway {
+    let asked = std::mem::take(&mut settings.gateway_restart);
+    let set_aside = settings
+        .quarantine
+        .as_mut()
+        .is_some_and(|record| std::mem::take(&mut record.restart_gateway));
+    if !asked && !set_aside {
         return false;
     }
-    record.restart_gateway = false;
     admin_settings::save(hermes_home, &settings).is_ok()
+}
+
+/// Asks the shared home's gateway to restart once, at the next runtime
+/// start (`take_gateway_restart`): what it may have loaded was removed.
+pub(super) fn ask_gateway_restart(hermes_home: &Path) {
+    let mut settings = admin_settings::load(hermes_home);
+    settings.gateway_restart = true;
+    if let Err(error) = admin_settings::save(hermes_home, &settings) {
+        eprintln!("hermes home: the gateway's restart could not be recorded: {error}");
+    }
 }
 
 /// What the person has to do again, from what was set aside.
@@ -856,7 +870,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_or_a_socket_is_never_put_back() {
-        let dir = tempfile::tempdir().unwrap();
+        // Short: a socket's path stays under 104 bytes whatever `TMPDIR` is.
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("sr-{}-", std::process::id()))
+            .tempdir_in("/tmp")
+            .unwrap();
         let home = dir.path().join("hermes");
         std::fs::create_dir_all(home.join("hooks/h")).unwrap();
         assert!(std::process::Command::new("mkfifo")

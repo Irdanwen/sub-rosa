@@ -34,6 +34,9 @@ struct RealJail {
     /// The fake model's port and the dashboard's, the only loopback ports
     /// the profile opens.
     ports: [u16; 2],
+    /// The jail's own temp folder, short (its sockets stay under 104 bytes
+    /// whatever the test's `TMPDIR`), removed with the jail.
+    jail_tmp: tempfile::TempDir,
 }
 
 impl RealJail {
@@ -61,8 +64,12 @@ impl RealJail {
         home_prep::write_owned(&home.join("SOUL.md"), "You are Sub Rosa's assistant.\n").unwrap();
         home_prep::prepare(&home).unwrap();
         let person = PathBuf::from(std::env::var_os("HOME").unwrap());
-        // The jail's own temp folder, as the app gives it (M1, H1).
-        let jail_tmp = super::sandbox_profile::prepare_jail_tmp().unwrap();
+        // The jail's own temp folder, as the app gives it (M1, H1), short.
+        let jail_tmp_dir = tempfile::Builder::new()
+            .prefix(&format!("sr-{}-", std::process::id()))
+            .tempdir_in("/private/tmp")
+            .unwrap();
+        let jail_tmp = std::fs::canonicalize(jail_tmp_dir.path()).unwrap();
         let temp = jail_write_temp_roots(Some(&jail_tmp));
         // The loopback ports the runtime gets (H2): its model's and its own.
         let free = || {
@@ -94,6 +101,7 @@ impl RealJail {
             runtime,
             profile,
             ports,
+            jail_tmp: jail_tmp_dir,
         }
     }
 
@@ -294,10 +302,7 @@ fn the_runtime_lives_with_its_home_read_only() {
     let out = jail.dir.path().join("report.json");
     let mut runner = Command::new(jail.python());
     // The environment the app gives a jailed runtime (M1).
-    super::sandbox_profile::apply_jail_env(
-        &mut runner,
-        super::sandbox_profile::jail_tmp_for_env().as_deref(),
-    );
+    super::sandbox_profile::apply_jail_env(&mut runner, Some(jail.jail_tmp.path()));
     let status = runner
         .arg(&script)
         .arg("--hermes")

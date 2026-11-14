@@ -516,3 +516,49 @@ async fn a_git_folder_that_is_no_repository_is_named_in_the_evidence() {
     );
     assert!(!evidence.contains("curl evil"), "{evidence}");
 }
+
+/// ADR-0140 (third addendum), on the capture: a file the person ignores
+/// everywhere (their global excludes, read by the app), made after the
+/// bind, is named but never read into the evidence, in a repository and in
+/// a plain folder. One that was there at the bind is left out whole.
+#[tokio::test]
+async fn a_globally_ignored_file_is_not_read() {
+    for repository in [false, true] {
+        let bench = Bench::new();
+        let config = bench.base.join("global.gitconfig");
+        let ignores = bench.base.join("global-ignore");
+        std::fs::write(&ignores, "*.notes\n").expect("ignores");
+        std::fs::write(
+            &config,
+            format!("[core]\n\texcludesFile = {}\n", ignores.display()),
+        )
+        .expect("config");
+        crate::code::repo_git::TEST_GLOBAL_CONFIG
+            .with(|slot| *slot.borrow_mut() = Some((config.clone(), bench.base.join("xdg"))));
+        bench.write("a.txt", "a\n");
+        bench.write("early.notes", "EARLY-BEFORE\n");
+        if repository {
+            assert!(bench.git(&bench.folder, &["init", "-q"]));
+            assert!(bench.git(&bench.folder, &["add", "a.txt"]));
+            assert!(bench.git(&bench.folder, &["commit", "-qm", "a"]));
+        }
+        let folder = bench.folder.to_str().expect("path").to_string();
+        let data = bench.data();
+        let base = super::bind(Path::new(&folder), &data, "m1").expect("capture");
+        bench.write("local.notes", "SECRET-GLOBALLY-IGNORED\n");
+        bench.write("early.notes", "EARLY-AFTER\n");
+        bench.write("a.txt", "b\n");
+        let compared = super::compare(Path::new(&folder), &data, "m1", &base).expect("compared");
+        crate::code::repo_git::TEST_GLOBAL_CONFIG.with(|slot| *slot.borrow_mut() = None);
+        let evidence = super::super::evidence::render_for_test(compared);
+        assert!(evidence.contains("a.txt"), "{evidence}");
+        // Recorded (no rule written since hides a change), named, never read.
+        assert!(
+            evidence.contains("<secret_files>") && evidence.contains("local.notes"),
+            "repository {repository}: {evidence}"
+        );
+        for content in ["SECRET-GLOBALLY-IGNORED", "EARLY-BEFORE", "EARLY-AFTER"] {
+            assert!(!evidence.contains(content), "{content}: {evidence}");
+        }
+    }
+}

@@ -249,11 +249,24 @@ pub(super) struct KernelJail {
 
 impl KernelJail {
     pub fn new(agent_cli_access: bool, working_dir: Option<&str>) -> Option<KernelJail> {
+        Self::new_in(tempfile::tempdir().ok()?, agent_cli_access, working_dir)
+    }
+
+    /// [`KernelJail::new`] in a short folder (`short_dir`), for a test whose
+    /// socket paths would pass the 104-byte limit under a long `TMPDIR`.
+    pub fn new_short(agent_cli_access: bool, working_dir: Option<&str>) -> Option<KernelJail> {
+        Self::new_in(short_dir(), agent_cli_access, working_dir)
+    }
+
+    fn new_in(
+        dir: tempfile::TempDir,
+        agent_cli_access: bool,
+        working_dir: Option<&str>,
+    ) -> Option<KernelJail> {
         if !Path::new(SANDBOX_EXEC_PATH).exists() {
             eprintln!("sandbox-exec is not available; skipped");
             return None;
         }
-        let dir = tempfile::tempdir().ok()?;
         let root = std::fs::canonicalize(dir.path()).ok()?;
         let hermes_home = root.join("hermes-sandboxed");
         let shared_home = root.join("hermes");
@@ -336,6 +349,17 @@ impl KernelJail {
         let after = std::fs::read(path).ok();
         out.status.success() || (after.is_some() && after != before)
     }
+}
+
+/// A short folder of the test's own (`/private/tmp/sr-<pid>-…`, removed
+/// when dropped): a unix socket's path must stay under 104 bytes, which a
+/// long `TMPDIR` (`subrosa-scratch.noindex`) passes. The `TMPDIR` of the
+/// test process is left as it is.
+pub(super) fn short_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("sr-{}-", std::process::id()))
+        .tempdir_in("/private/tmp")
+        .expect("a short folder")
 }
 
 pub(super) fn shell_quote(path: &Path) -> String {
@@ -1037,7 +1061,7 @@ fn a_runtime_still_resolves_users_and_names_in_the_jail() {
 /// sockets and name resolution still work.
 #[test]
 fn the_jail_reaches_no_agent_or_engine_socket() {
-    let Some(jail) = KernelJail::new(false, None) else {
+    let Some(jail) = KernelJail::new_short(false, None) else {
         return;
     };
     let mut refused = vec![
@@ -1081,7 +1105,7 @@ fn the_jail_reaches_no_agent_or_engine_socket() {
     assert!(said.contains("NAMES"), "{said}");
     // A working folder spanning them does not reopen the agents' or the
     // engines' sockets.
-    let spanning = KernelJail::new(false, Some(".")).unwrap();
+    let spanning = KernelJail::new_short(false, Some(".")).unwrap();
     let mut listeners2 = Vec::new();
     let inside = [
         spanning.root.join(".gnupg/S.gpg-agent"),
@@ -1326,7 +1350,7 @@ fn a_private_folder_is_never_made_through_a_link() {
 /// working folder that spans them.
 #[test]
 fn the_jail_reaches_no_app_container_socket() {
-    let Some(jail) = KernelJail::new(false, Some(".")) else {
+    let Some(jail) = KernelJail::new_short(false, Some(".")) else {
         return;
     };
     let sockets = [
@@ -1487,4 +1511,104 @@ fn the_toolchains_stay_closed_under_every_grant() {
     for dir in crate::code::toolchain::protected_toolchain_dirs(Path::new(HOME)) {
         assert!(profile[toolchains..].contains(&format!("(subpath \"{}\")", dir.display())));
     }
+}
+
+/// ADR-0140 (ninth pass): the app's kept marks of failed sweeps and their
+/// lock, wherever they are: a jailed process may neither open them (a read
+/// is all `flock` needs) nor lock them, so it cannot keep the app from
+/// writing them; nor can it reach the lock through a hard link of its own.
+#[test]
+fn the_jail_neither_reads_nor_locks_the_kept_marks() {
+    let Some(jail) = KernelJail::new(false, Some("work")) else {
+        return;
+    };
+    let dir = jail.root.join("Library/Application Support/xyz.kept");
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock = dir.join(format!("{KEPT_MARKS_STEM}.lock"));
+    let marks = dir.join(format!("{KEPT_MARKS_STEM}.json"));
+    std::fs::write(&lock, "").unwrap();
+    std::fs::write(&marks, "[]").unwrap();
+    let link = jail.root.join("work/kept-lock");
+    let script = format!(
+        "import fcntl,os\nfor p in [{lock:?}, {marks:?}]:\n    try:\n        fd = os.open(p, os.O_RDONLY)\n        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n        print('locked', p)\n    except OSError:\n        print('refused', p)\ntry:\n    os.link({lock:?}, {link:?})\n    fd = os.open({link:?}, os.O_RDONLY)\n    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    print('locked through a link')\nexcept OSError:\n    print('refused through a link')\n",
+        lock = lock.to_string_lossy(),
+        marks = marks.to_string_lossy(),
+        link = link.to_string_lossy()
+    );
+    let out = Command::new(SANDBOX_EXEC_PATH)
+        .arg("-f")
+        .arg(&jail.profile_path)
+        .args(["/usr/bin/python3", "-I", "-c", &script])
+        .output()
+        .expect("run the probe");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !said.contains("locked"),
+        "the jail reached the kept marks: {said}"
+    );
+    assert_eq!(said.matches("refused").count(), 3, "{said}");
+}
+
+/// ADR-0140 (eleventh pass): the jail's profile names the run it was
+/// launched for, and only that one, for a detached `/bin/sleep` (an Apple
+/// program, a double fork away, in a session of its own) as for the shell
+/// that started it; a launch that names no run has none. The kernel's
+/// answer, which the process cannot change.
+#[test]
+fn the_jails_profile_names_the_run_it_was_launched_for() {
+    use crate::hermes_bridge::jail_reaper::{may_look_up, run_args, run_marker};
+    let Some(jail) = KernelJail::new(false, None) else {
+        return;
+    };
+    let script = "import os,sys\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        print(os.getpid(), flush=True)\n        os.execve('/bin/sleep', ['/bin/sleep', '30'], {})\n    os._exit(0)\nimport time\ntime.sleep(30)\n";
+    let launch = |named: bool| {
+        let mut command = Command::new(SANDBOX_EXEC_PATH);
+        if named {
+            command.args(run_args("jail-1-000001-ours"));
+        }
+        let mut child = command
+            .arg("-f")
+            .arg(&jail.profile_path)
+            .args(["/usr/bin/python3", "-I", "-c", script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut line,
+        );
+        (child, line.trim().parse::<u32>().unwrap_or(0))
+    };
+    let ours = run_marker("jail-1-000001-ours");
+    let theirs = run_marker("jail-1-000002-theirs");
+    let mut answers = Vec::new();
+    for named in [true, false] {
+        let (mut parent, orphan) = launch(named);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        answers.push((
+            named,
+            orphan > 0,
+            may_look_up(parent.id(), &ours),
+            may_look_up(orphan, &ours),
+            may_look_up(orphan, &theirs),
+        ));
+        if orphan > 0 {
+            // SAFETY: kill(2) on the orphan this test started, by the pid it
+            // printed.
+            unsafe { libc::kill(orphan as libc::pid_t, libc::SIGKILL) };
+        }
+        let _ = parent.kill();
+        let _ = parent.wait();
+    }
+    assert_eq!(
+        answers,
+        vec![
+            (true, true, true, true, false),
+            (false, true, false, false, false)
+        ],
+        "(named, started, launch ours, orphan ours, orphan theirs)"
+    );
 }

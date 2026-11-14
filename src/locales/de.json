@@ -6912,5 +6912,6 @@
   "Zone tools": "Bereichswerkzeuge",
   "Zoom": "Zoom",
   "Zoom in": "Vergrößern",
-  "Zoom out": "Verkleinern"
+  "Zoom out": "Verkleinern",
+  "A process started by a sandboxed session could not be stopped. Sub Rosa will try again at the next start.": "Ein von einer Sandbox-Sitzung gestarteter Prozess konnte nicht beendet werden. Sub Rosa versucht es beim nächsten Start erneut."
 }

@@ -5010,28 +5010,240 @@ refus F2 par nom) n'existe plus.
   panneau Fichiers, contre un `Root` tenu, des parcours, des écritures en
   deux temps et le `.git` de la personne gardé). Une seule fonction de
   lecture reste à faire.
-- `repo_git_jail` (profil du git de la vue et du store d'ombre) autorise
-  par défaut puis refuse lectures hors chemins nommés, écritures, réseau et
-  Launch Services ; `jailed_git` refuse par défaut. Sur les filtres et les
-  hooks la vue est au moins équivalente (la configuration du dépôt n'est
-  jamais lue, `core.hooksPath=/dev/null`, `GIT_ATTR_SOURCE` vide) ; passer
-  la vue sous le profil de `jailed_git`, puis supprimer l'un des deux.
-  `jailed_git` reste compilé (`allow(dead_code)`) pour cela.
+- `repo_git_jail` (profil du git de la vue et du store d'ombre) : durci
+  après l'audit (D3) : seuls git et ses aides s'exécutent, services système
+  de la liste mesurée, signaux et préférences refusés. Reste la base
+  `(allow default)` : passer au `deny default` de `jailed_git`, puis
+  supprimer l'un des deux. `jailed_git` reste compilé (`allow(dead_code)`).
 - Serveurs de langage en mode sandboxé et dans le CLI : les installer hors
   prison avec un `npm` de confiance, dans un dossier à côté du home.
 - Deux listes de formes secrètes (`is_secret_file`,
   `shaped_like_a_secret`) : en garder une.
 - Le CLI n'affiche pas l'avis de mise de côté (`quarantine`) de son home.
-- Défaut constaté à la fusion (pas causé par elle) : sous la charge de la
-  suite complète à 4 fils, `jail_reaper::tests::a_process_that_keeps_changing_pid_dies_with_the_runtime`
-  a échoué 2 fois sur 3 (une boucle de `fork` a survécu au balayage borné à
-  5 s) ; seul, 5 fois sur 5 vert. En production, un processus de la prison
-  qui boucle en `fork` sur une machine chargée peut donc survivre à l'arrêt.
 - Essais : depuis ADR-0140 un dossier temporaire n'est plus un dossier de
   travail (les tests du CLI prennent `~/Library/Caches`), et un `TMPDIR`
   long (`subrosa-scratch.noindex`) dépasse la limite des chemins de socket
-  (104 octets) : `the_jail_reaches_no_agent_or_engine_socket` et la sonde
-  `multiprocessing` de `runtime_lives.py` passent avec le `TMPDIR` du système.
+  (104 octets) : les tests de socket et la sonde `multiprocessing` de
+  `runtime_lives.py` prennent un dossier court à eux (`/private/tmp/sr-<pid>-…`).
+
+### Audit de la fusion (2026-11-07, 6/10) : corrections D1 à D8
+
+Détail et raisons dans l'addendum « the merge's security audit » d'ADR-0140.
+
+- D1 : `home_prep::prepare` réécrit les dossiers de plugins du home partagé
+  juste après la mise de côté, quel que soit le home qui démarre, et
+  `home_prep::before_the_gateway` avant chaque `gateway start` ;
+  `quarantine::APP_PLUGINS` n'épargne plus que `subrosa_guard`. Même
+  correctif (pour `subrosa_guard` seul) sur `fix/jail-shared-plugins`,
+  partie de `origin/main`, pour un éventuel 1.97.2 (commit seulement).
+- D2 : `repo_git_jail::GIT_CANDIDATES`, `resolve_git`, `trusted_file` : git
+  jamais cherché dans le `PATH` ; les binaires des Command Line Tools et de
+  Xcode sont candidats après le shim `/usr/bin/git`, et une recherche ratée
+  n'est pas gardée (cause du « git introuvable sous charge » du rewind :
+  l'ancien repli sur le shim, qui interroge `xcodebuild` à chaque appel) ; `/opt/homebrew` rejoint les dossiers de
+  travail refusés (`hermes_working_dir`).
+- D3 : `repo_git_jail::render_profile` (exécution, services, signaux,
+  préférences) ; `ALLOWED_MACH_SERVICES` en `pub(crate)`, module
+  `sandbox_profile` en `pub(crate)`.
+- D4 : `repo_git_global::read_followed` (`O_NONBLOCK`, fichier ordinaire,
+  borne).
+- D5 : `jail_reaper` gèle un groupe reconnu par n'importe quel membre vivant
+  (`living_member`) ; essai `a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone`.
+  Les tests du reaper passent dans `jail_reaper_tests.rs` (le module
+  dépassait le plafond de 2 000 lignes) ; la barrière n'a pas bougé.
+- D6 : `code/cli/run.rs` : `hermes.mark`, `headless::reap_an_earlier_run`,
+  `SIGHUP`.
+- D7 : `sandbox_profile::CLI_JAIL_TMP_NAME` (`sr-jcli`).
+- D8 : essai `each_home_has_its_own_launcher` ; ADR sur le `tsc` du projet.
+- Conseil : `capture::ignored_by_the_person`, `Compared::withheld`,
+  `without_sections` ; essai `a_globally_ignored_file_is_not_read`.
+
+### Re-audit de la fusion (2026-11-07, 8,5/10)
+
+- R1 : `guard::install_plugin` renvoie le nombre d'entrées étrangères ; au-delà
+  de zéro sur le home partagé, `quarantine::ask_gateway_restart` (champ
+  `gateway_restart` du registre) et le gateway du home partagé redémarre une
+  fois au démarrage suivant (`take_gateway_restart` lit le home partagé). Même
+  correctif sur `fix/jail-shared-plugins`.
+- D5 : `living_member` exige `runs_under_the_jail`.
+- Git : `repo_git_jail::GIT` garde l'identité du binaire et refait la recherche
+  si elle change.
+
+### Reaper et boucle `fork` sous charge (2026-11-09, ADR-0140, addendum)
+
+Deux tests du reaper échouaient parfois dans la suite complète, jamais
+seuls. Sous vraie charge, sans correctif, ils passaient 51 fois sur 51 :
+la panne n'a pas été reproduite. La course a été tracée sous un
+ralentissement simulé (crochet de test, 150 ms par passe), où ils
+échouaient 10 fois sur 10. Correctifs dans `jail_reaper.rs` :
+
+- chaque processus est stoppé (`SIGSTOP`) dès sa lecture dans la table
+  (`read_pass`, `stop_now`) ;
+- aucun numéro ne sert de preuve : le `killpg` du gel exige un témoin
+  vérifié au moment du signal (sous le jail, passé par la ceinture, hors de
+  la session de l'app, encore membre du groupe par `getpgid`) ; un membre
+  d'un groupe gelé, un enfant d'un processus gelé (parent vérifié par sa
+  date de départ) et ce que `gather` a rassemblé (par pid et date de
+  départ) ne comptent que sous le jail ; la boucle finale tue chaque cible
+  par pid et date de départ, sous le jail ;
+- un pid listé puis disparu avant sa lecture rend la passe incertaine ;
+  un zombie (que `proc_pidinfo` répond aussi `ESRCH`) ne la rend
+  incertaine qu'à sa première apparition, puis est écarté, reconnu par
+  pid et date de départ via `KERN_PROC_PID` (une erreur ne vaut jamais
+  zombie) ; compter tout zombie comme perdu faisait durer chaque arrêt
+  5,3 s, les écarter tous rouvrait une sortie calme trop tôt ; arrêt
+  mesuré à nouveau au niveau d'avant ce travail (0,34 s au calme) ; une
+  passe qui n'a rien gelé n'attend 15 ms que calme ou après quatre passes
+  oisives de suite ;
+- un autre runtime jailé encore vivant n'est jamais gelé pour un orphelin
+  du jail resté dans son groupe (`live_runtime`, clés de `MARKS`) ;
+- passe 5 : le profil laisse les processus du jail se signaler entre eux,
+  donc un gelé relancé par un pair (`SIGCONT`) est relu et stoppé de
+  nouveau (la passe n'est pas calme), et le balayage tourne par tours
+  (geler, tuer, regarder de nouveau ; au plus deux tours de reprise, puis
+  une passe de lecture seule) : ce qui vit encore est journalisé et rendu
+  comme un échec (`Swept` est un `Result`) ; restreindre la règle de
+  signal du profil (`children`, `pgrp`) casse le `pkill` d'un serveur de
+  dev lancé par une commande précédente : refusé, mesuré ;
+- passe 6 : un balayage en échec garde sa marque et ce qu'il a laissé
+  (pid, date de départ) dans `jail-marks-to-sweep-again.json`, à côté des
+  enregistrements de propriété (l'app) ou dans le dossier d'enregistrements
+  de la CLI (`headless::keep_failed_marks_in`, appelé par `reap_orphans`) ;
+  avant tout lancement emprisonné (`new_mark`), les marques gardées sont
+  rebalayées ; la personne est avertie une fois par une bannière
+  (`hermes_jail_notice`, `JailSurvivorNotice`, phrase par `t()`) ; la
+  dernière passe incertaine vaut un échec ; l'e2e
+  `the_guards_hold_end_to_end` affiche la sortie d'erreur de la CLI quand
+  elle échoue ;
+- passe 7 : chaque marque gardée enregistre le marqueur de son
+  installation (le fichier est partagé entre l'app installée et les
+  builds de dev) et une autre installation la laisse telle quelle ; le
+  rebalayage tourne sur un fil à lui, un seul à la fois, et un lancement
+  ne l'attend que 500 ms au plus ; une marque qui échoue encore attend
+  60 s puis deux fois plus à chaque échec, 30 min au plus (passe 8 : plus
+  aucune marque abandonnée ; le premier lancement emprisonné de chaque
+  exécution les rebalaie toutes ; une marque sans marqueur, format d'avant,
+  n'est oubliée que quand chacun de ses processus a disparu, lu sans
+  signal ; ceux encore là sont balayés avec le marqueur courant, et elle
+  ne le prend que si l'un d'eux tourne sous cette prison) ;
+  un fichier illisible est journalisé, mis à part (`.corrupt-<date>`) et
+  un nouveau repart ;
+- passe 9 : les marques gardées vivent dans `jail_reaper_kept.rs`
+  (déplacement pur, commit à part) ; une garde (`Drop`) remet le drapeau
+  du rebalayage à zéro même si son fil panique (journalisé) ; chaque
+  lecture-modification-écriture prend un `flock` exclusif sur un fichier
+  voisin, 2 s au plus ; un verrou non obtenu n'empêche jamais le balayage
+  (lecture sans verrou, seule l'écriture attend en mémoire), tenu trois
+  passes de suite il est journalisé et dit à la personne ; le profil
+  Seatbelt refuse lecture et écriture de `jail-marks-to-sweep-again.*`
+  (mesuré : la prison ouvrait et verrouillait le fichier et son verrou) ;
+  le rebalayage part aussi au démarrage de l'app (`reap_an_earlier_run`,
+  fil à lui, non attendu) ; une marque sans marqueur est toujours balayée
+  et n'est oubliée que si le balayage réussit et qu'aucun de ses
+  processus ne vit ;
+- passe 10 : un balayage n'épargne que l'orphelin portant la marque
+  d'un AUTRE run vivant (prouvé sous la barrière : l'arrêt d'un run gelait
+  les orphelins détachés d'un autre run vivant, serveur de dev compris) ;
+  l'identité est la marque `SUBROSA_JAIL_MARK` lue par `KERN_PROCARGS2` ;
+  la vie d'un run se lit dans l'état de l'app seulement (`RUNS`, terminé
+  sans condition par l'arrêt, `reap_mark` et `reap_jailed_orphans`) ; tout
+  autre orphelin (sans marque, illisible comme un programme Apple, marque
+  inconnue ou d'un run mort) est tué : échec fermé ; une marque forgée
+  d'un run vivant n'épargne que jusqu'à l'arrêt de ce run ; en test, la
+  prison n'autorise que le marqueur du binaire, propre au processus, et
+  chaque prise est notée avec sa raison (`taken`, `SUBROSA_REAPER_WHY`) ;
+  tests `tests::runs` ;
+- passe 11 : fabriquer une marque n'inscrit plus de run ; un run n'est
+  inscrit que là où sa fin est sûre (runtime et runtime de la CLI :
+  `remember`, vivant tant que son meneur l'est ; lecteur ponctuel et
+  connexion : garde `live_run`) ; la session de terminal (B2) n'est pas
+  un run ; l'identité d'un processus est le nom de service que son profil
+  autorise (`sandbox-exec -D SUBROSA_JAIL_RUN=…`, `may_look_up`), jamais
+  son environnement ; `process-info*` mesuré et refusé (ps, top cassent) ;
+- passe 12 : un run est inscrit AVANT son lancement (`spawn_in_run`,
+  garde `LiveRun` qui le termine sur tout chemin, `led_by` rattache le
+  meneur), et `owns()` relit `RUNS` sous verrou à chaque décision (l'essai
+  de l'audit 8, un run inscrit pendant un balayage, est devenu un test) ;
+  les tests de runs en mode « noter seulement » échouent sur toute cible
+  égarée (`strays`, orphelin hors prison témoin) ; l'inventaire des
+  inscriptions lit toute la crate ; seul le profil de la prison autorise
+  le marqueur : `jailed_git`, `repo_git_jail` et `git_env` ne sont jamais
+  ceux du reaper (table dans l'ADR) ;
+- passe 13 : la gestion des runs dans `jail_reaper_runs.rs` (déplacement
+  pur) ; un meneur illisible à `led_by` (disparu ou zombie) termine son
+  run aussitôt, en échec fermé ; `jailed_git` passe `-c gc.auto=0 -c
+  maintenance.auto=false` ; le test des programmes plantés du conseil ne
+  compte plus que l'appel portant le chemin propre à son dépôt ;
+- passe 14 : la lecture de la date d'un meneur zombie dans `remember` est
+  retirée (sans effet observable) ; les 53 attentes des tests du reaper
+  attendent un événement (`until_the_event`, plafond d'une minute), une
+  absence garde une fenêtre nommée (`WATCHED`) ; le test des appels
+  plantés fait attendre ensemble un étranger et l'appel planté ; le
+  magasin de la timeline pose `maintenance.auto=false` (testé par trace) ;
+- passe 15 (tests seulement) : un meneur qui meurt après `led_by` rend son
+  run mort, ses orphelins pris, une seule entrée pour sa marque
+  (`a_leader_dying_after_it_is_led_ends_its_run`) ; chaque attente est
+  suivie de sa vérification ; le processus épargné est surveillé pendant
+  `WATCHED` ;
+- passe 16 (tests seulement) : tout processus lancé par les tests du
+  reaper est pris par une garde (inscrit, ou seulement surveillé :
+  `LoopGuard::watching`, `watched`) avant toute ligne qui peut échouer ;
+  la règle est tenue par `every_process_the_tests_start_is_watched_at_once` ;
+- passe 17 (tests seulement) : un seul point de lancement dans les tests
+  du reaper, `spawn_watched` (et `spawn_watched_in_run`), qui rend le
+  processus avec sa garde liée à son pid et à sa date ; l'inventaire
+  `every_launch_of_the_tests_is_spawn_watched` n'a plus aucune exemption ;
+  la garde n'achève un pid que s'il a la date confiée, et une session que
+  si son numéro mène encore la session confiée (testés) ;
+- passe 18 (tests et configuration de clippy) : l'interdiction des
+  lancements est confiée à clippy. `src-tauri/clippy.toml` déclare
+  `disallowed-methods` (spawn, status et output de `Command`, std et tokio,
+  `CommandExt::exec`, `fork`, `posix_spawn(p)`, la famille `exec`,
+  `system`, `popen` de libc). `Cargo.toml` laisse la règle éteinte pour la
+  crate, qui lance des processus par conception. Les trois fichiers de
+  tests du reaper la refusent (`#![deny]`), et seul `watched_child` l'y
+  permet. Par défaut, un lancement a sa propre session, surveillée
+  (`spawn_watched_in_harness_session` ne sert qu'à `a_jailed_sleeper(true)`).
+  L'orphelin d'une double fourche attend un octet du test (`go_pipe`) avant
+  d'agir, et finit seul si le test échoue avant. À la reprise d'amont,
+  garder les deux blocs de `Cargo.toml` et de `clippy.toml` ;
+- un membre disparu pendant la question : le groupe répond par un membre
+  vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
+  plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par
+  la même poursuite bornée (remettre ce membre au gel a été essayé, son
+  mutant a survécu : retiré) ;
+- le regel du premier passage est retiré (inutile une fois chaque membre
+  stoppé à la lecture, mesuré) ; les crochets de test sont une seule
+  interface (`hooks`).
+
+Tests : `a_recycled_group_number_is_never_signalled`,
+`a_chase_ends_on_a_group_that_does_not_change`,
+`a_group_answers_for_a_member_gone_while_asked`,
+`a_loop_that_changes_group_at_each_fork_dies_*`,
+`a_loop_resumed_after_its_group_froze_dies_all_the_same` (le `SIGCONT`
+passe par la barrière), `a_link_by_number_alone_takes_nothing`,
+`a_process_gone_before_it_is_read_leaves_the_pass_unsure`,
+`a_group_is_frozen_only_through_a_witness_that_passes_every_check`,
+`a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group` (qui
+vérifie aussi la mort de l'orphelin), `a_zombie_leaves_one_pass_unsure`,
+`a_pass_waits_only_when_it_is_quiet_or_idle_for_long`,
+`a_frozen_process_found_running_is_stopped_again`,
+`what_a_kill_leaves_running_dies_in_the_next_round`,
+`a_round_that_froze_nothing_ends_the_sweep_only_when_quiet`, la paire qui
+se relance (calme et ralentie), le tour coupé, la boucle `setsid` cadencée
+par le harnais (qui seul inscrit chaque pid et chaque session), l'échec
+rendu par la borne, les décalages de l'entrée noyau. Les
+tests de boucle échouent si la barrière a refusé une cible hors de la
+boucle (crochet `before_the_group_signal`). Limite écrite : une boucle
+`setsid` à chaque fork n'est pas mesurable sous la barrière. Même
+correctif sur `fix/jail-reaper-load` (déplacement des tests, passes 2 à
+5). Mutants sur le code commité : 16, puis 9 pour la passe 4, puis
+7 pour la passe 5, tous attrapés (deux campagnes avaient d'abord
+laissé survivre le regel, les tours et la règle du tour vide : chacun a
+reçu un test déterministe) (une première campagne avait fait retirer la remise au gel).
+Les tests des gardes (liens, témoin, zombie, pause, B3) vivent dans
+`jail_reaper_guard_tests.rs` (`tests::guards`), sous le plafond de taille.
+Bancs, mesures et journaux : `_pilot/reaper/`.
 
 ## Hooks, commandes, agents et références du projet (lots C3.4 et C3.3, addenda d'ADR-0126)
 

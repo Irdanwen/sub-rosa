@@ -30,6 +30,33 @@ pub struct PersonGlobal {
 }
 
 const MAX_BYTES: u64 = 1024 * 1024;
+
+/// A file of the person's configuration, links followed as git follows them,
+/// opened without waiting (`O_NONBLOCK`: a pipe swapped in after any check
+/// never holds the read) and read only when the opened file is a regular one
+/// of at most [`MAX_BYTES`] (ADR-0140, addendum 2026-11-07, D4). `Ok(None)`
+/// for anything else.
+fn read_followed(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
 const MAX_INCLUDE_DEPTH: usize = 5;
 
 #[derive(Default)]
@@ -100,18 +127,9 @@ pub(super) fn resolve(files: &[PathBuf], xdg: &Path, home: &Path, bound: &Path) 
         }
         // The person's own file, often a link into their dotfiles:
         // followed, as git follows it.
-        match std::fs::metadata(path) {
-            Ok(meta) if meta.is_file() && meta.len() <= MAX_BYTES => match std::fs::read(path) {
-                Ok(bytes) => Some(bytes),
-                Err(error) => {
-                    problems.push(format!(
-                        "the global {what} file {} could not be read: {error}",
-                        path.display()
-                    ));
-                    None
-                }
-            },
-            Ok(_) => {
+        match read_followed(path) {
+            Ok(Some(bytes)) => Some(bytes),
+            Ok(None) => {
                 problems.push(format!(
                     "the global {what} file {} is not a file of at most 1 MiB",
                     path.display()
@@ -233,17 +251,19 @@ fn read_config(
         ));
         return;
     }
-    let text = match std::fs::metadata(&resolved) {
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_BYTES => {
-            match std::fs::read_to_string(&resolved) {
-                Ok(text) => text,
-                Err(error) => {
-                    problems.push(format!("{} could not be read: {error}", file.display()));
-                    return;
-                }
+    let text = match read_followed(&resolved) {
+        Ok(Some(bytes)) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                problems.push(format!("{} could not be read: {error}", file.display()));
+                return;
             }
+        },
+        Err(error) => {
+            problems.push(format!("{} could not be read: {error}", file.display()));
+            return;
         }
-        _ => {
+        Ok(None) => {
             problems.push(format!(
                 "{} is not a file of at most 1 MiB and was not read",
                 file.display()
@@ -288,5 +308,62 @@ fn read_config(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod fifo_tests {
+    use super::*;
+
+    /// D4: the person's ignore file (in a folder the jail writes, a dotfiles
+    /// repository opened as a working folder) swapped for a FIFO again and
+    /// again, between any check and the open: no read ever waits on it.
+    #[test]
+    fn a_fifo_swapped_in_never_holds_the_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let xdg = home.join(".config");
+        std::fs::create_dir_all(xdg.join("git")).unwrap();
+        let ignore = home.join("dotfiles-ignore");
+        std::fs::write(
+            home.join(".gitconfig"),
+            format!("[core]\n\texcludesFile = {}\n", ignore.display()),
+        )
+        .unwrap();
+        std::fs::write(&ignore, "*.log\n").unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let swapper = {
+            let (stop, ignore) = (stop.clone(), ignore.clone());
+            std::thread::spawn(move || {
+                let fifo = ignore.with_extension("fifo");
+                let file = ignore.with_extension("file");
+                let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(&fifo);
+                    // SAFETY: mkfifo(3) on a path this test owns.
+                    unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
+                    let _ = std::fs::rename(&fifo, &ignore);
+                    let _ = std::fs::write(&file, "*.log\n");
+                    let _ = std::fs::rename(&file, &ignore);
+                }
+            })
+        };
+        let (done, waited) = std::sync::mpsc::channel();
+        let reader = {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                for _ in 0..2000 {
+                    let _ = resolve(&[home.join(".gitconfig")], &xdg, &home, &home);
+                }
+                let _ = done.send(());
+            })
+        };
+        let finished = waited.recv_timeout(std::time::Duration::from_secs(60));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        swapper.join().unwrap();
+        // A reader stuck on the FIFO is left behind, never joined: the
+        // failure is the finding.
+        assert!(finished.is_ok(), "a read waited on the FIFO");
+        reader.join().unwrap();
     }
 }
