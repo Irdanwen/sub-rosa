@@ -3260,3 +3260,132 @@ sha256 unchanged across the series). Every step gave 0:
 A first run on `e671a8b40` gave 101 for clippy (two helpers only the tests
 use, two redundant closures) and 2 for `make verify` (the file-size
 ratchet). Both are fixed in `20d6dd111`.
+
+## Addendum 2026-11-14: secret files, fifteenth pass (every position named, by construction)
+
+The fourteenth audit (9.0/10, gate P3 passed) named the cause that brings
+a defect back from audit to audit: the property's generator covered the
+positions of a value one by one, by hand, and each audit found one more.
+First a query's parameter, then a path's `;`, an inline map's key, a `k=v`
+pair outside an address, and a JSON object inside a value. Its probes
+(`essais14/`) are tests now, and its mutants Z1 to Z4 are in the
+campaign.
+
+**The positions, a closed list the compiler holds.** `secret_pieces.rs`
+holds the one cut of a value and the one decision on a piece.
+- `value_pieces(value)` takes the value alone, no name and no class, as
+  its signature shows. It labels each piece it gives with a `PieceKind`:
+  - the value whole, a line, a piece cut on blanks, a recovery phrase;
+  - an address's user, password, host, its path, query and fragment
+    whole, a path segment, a path's `;` parameter, a query's and a
+    fragment's value and keyless part, a parameter's key, an address in
+    doubt;
+  - a pair's key and value outside an address, an inline map's entry, a
+    JSON object's field inside a value;
+  - at a bound, the value whole and its tokens.
+- One decision, `keeps(class, piece)`, is `neutral(piece) ||
+  extra(class, piece)` for a neutral, weak locating or secret name, and
+  `neutral(piece) && marker(piece)` for a published one. `neutral` reads
+  the piece alone (its kind, text, key, and whether it sits in a PEM).
+- An inner field's pieces (a pair's, a map entry's, a JSON field's) are
+  judged with the class of their own key. Under a published name they are
+  judged as a published name's: of a connection string, its password
+  only.
+- `PieceKind::ALL` is written by the same macro as the enum, so no
+  position can be missing from it.
+- The property's values come from `at_position(kind, n)`, a `match` on
+  every position without a wildcard. A position added to the enum without
+  a generated value does not compile.
+- `every_position_is_generated` checks that every position appears in the
+  pieces the generated values give: the coverage is measured, not assumed.
+
+**What the compiler and the coverage test guarantee.** No position the cut
+can give is left out of the property's values, and no cut depends on a
+name. Under these, the invariant (published ⊆ neutral ⊆ weak locating ⊆
+secret, and every name of a class keeps the same) is structural for the
+decision's shape: `neutral` comes first in every class, and a published
+name's `marker` is a part of it. It is checked on 15,697 values: 200 a
+position, 10,000 generated otherwise, and the audits' corpus. That makes
+265,802 comparisons, 0 broken.
+
+**What remains only tested.** Whether a position's generated values hold
+the content an exemption would need: a token, a key a rule names, a shape
+near a public form. It is not proven. The generator draws its names from
+a list of secret words, OAuth's and the web's public names, a connection
+string's public keys (`Server`, `Host`, `Data Source`, `Database`,
+`Application Name`, `User Id`), `private_key_id`, any word and BIP39
+words. It draws four shapes of token: base62, a standard base64 with `+`,
+`/` and padding, letters only, and a JWT. The file readers (a JSON file,
+YAML, TOML, INI, `.npmrc`, `.netrc`...) are not positions: they give
+fields, each read as its name says.
+
+**D14-1, a JSON object inside a value.** A value written as a JSON object
+or array (in a `.env`, YAML, TOML, or a JSON string) is read field by
+field. Each string field is an inner field of its own key, and nested
+objects go one level deeper, within the bound of eight readings. The
+password and the `private_key_id` of a service account's JSON are kept
+alone under any name but a published one, compact or spaced. Under a
+published name, the password, a marker, is kept, and the key id is not
+(`a_json_object_in_a_value_is_read_field_by_field`). The fourteenth
+addendum said these keys were "read as fields of their own": that was
+false, and it is true now.
+
+**D14-2, a part without a name.** A query's or a fragment's part is also
+judged by its key (`?<token>=1`). When its value is empty or only `=`
+(`?<base64>==`), it is also judged whole; a part without `=` always was.
+Nothing is lost under a neutral name (`a_part_without_a_name_is_judged_whole`).
+
+**D14-4, the bound's scan.** It keeps the union of three readings: the
+maximal runs of `[A-Za-z0-9+/=._~-]` (a standard base64 and a JWT whole),
+the token after a run's last key (`k=q=<token>`, its padding kept), and
+the runs cut at `/`, `=` and `.`. The characters are pinned by a test, and
+a standard base64 and a JWT three addresses or nine maps deep are kept
+alone (`the_flat_scan_keeps_a_base64_and_a_jwt_whole`).
+
+**D14-5, the cost.** An origin lists at most sixteen keys
+(`MAX_ORIGIN_KEYS`). A value repeated under more names keeps its first
+sixteen, and "already readable" can then leave it out only beside one of
+those, which fails closed. Measured in release (`the_reading_cost_measured`,
+on a loaded machine):
+
+| Case | 256 KiB | 1 MiB |
+|---|---|---|
+| distinct pairs | 13.9 ms | 51.6 ms |
+| one value repeated under distinct keys (64.5 ms at the audit) | 11.7 ms | 47.2 ms |
+| distinct lines | 9.6 ms | 38.7 ms |
+
+Every case is linear. The fourteenth addendum's "deduplicated linearly"
+held for distinct values only; it holds for every case now.
+
+**Mutations.** Sixty-six mutants ran on a copy of `eef96db77`, the
+fourteenth audit's Z1 to Z4 among them, and the barrier was compared
+before each launch. Fifty-six were proven at once, among them Z1 (a
+connection string's public keys left out under a secret's name), Z2 (the
+scan cut on dots), a position exempted under a secret's name for three
+kinds, and a position's arm removed from the generator, which does not
+compile. Ten were not, and were treated:
+- C1 to C6, the SQLite reader's, ran a wrong test: the campaign's script
+  named two tests by one constant. Renamed, all six are proven.
+- M2 and K1 change the neutral rule under every name at once, so the
+  invariant, which compares names, cannot see them. A direct test pins
+  them (`the_neutral_rule_alone_is_pinned`): both proven.
+- Z4 leaves out a quoted piece under a secret's name. The generator gave
+  no quoted password; it does now, one time in three, and Z4 is proven.
+- Z3 removes the role reader's check for content after the object. It is
+  equivalent: the second full reading, which looks for a deeper `role`,
+  refuses trailing content too, and the check stays as the first reader's
+  own guard.
+
+Replayed on a copy of `d9bde2ae0`: nine of ten proven, Z3 the
+equivalent one (`mutations26.log`). The final head `1492bfde3` changes
+after it only what clippy asked: `PieceKind::ALL` compiled with the tests
+that read it, and two modulos written as `is_multiple_of`.
+
+**Verification.** The thirty-one steps of the final head's verification
+exit 0 (`exit15.log`): the build, clippy, the library's 2,836 tests run on
+a copy of their binary whose hash held, the integration and doc tests, the
+invariant, the jail, three real Hermes turns with a secret, the CLI's
+rules, the measures on the five repositories (CarpeDiem 0.41 %, Sub Rosa
+0.19 %, the others 0), the hostile inputs, the latency (the worst BIP39
+view 10.5 ms for 1 MiB, the target 30), iOS and its simulator, the
+catalogs, the size ratchet, and `make verify`.
