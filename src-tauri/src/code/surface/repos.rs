@@ -69,6 +69,11 @@ const DATA_FILES: &[&str] = &[
     "COMMIT_EDITMSG",
     "description",
 ];
+/// Data whose bytes are left out but whose entry is printed: `HEAD` is a
+/// reference (`ref: refs/heads/x`, or a commit), never run, rewritten by
+/// every checkout; its presence still makes a repository (detection), its
+/// name, type and mode stay in the print.
+const DATA_CONTENT: &[&str] = &["HEAD"];
 /// The one part of a data folder that is not data: `objects/info/`
 /// (`alternates` points git at objects elsewhere).
 const NOT_DATA_IN_OBJECTS: &str = "info";
@@ -256,7 +261,7 @@ fn identity_of(git: &Path) -> Result<String, AppError> {
             if meta.is_dir() {
                 print.folder(git, "", Role::GitFolder)?;
             } else {
-                print.entry(git, "")?;
+                print.entry(git, "", false)?;
             }
         }
         Err(_) => print.add("gone"),
@@ -339,7 +344,8 @@ impl Print {
             }
             let path = dir.join(&name);
             let child = format!("{rel}/{text}");
-            self.entry(&path, &child)?;
+            let content_is_data = role == Role::GitFolder && DATA_CONTENT.contains(&text);
+            self.entry(&path, &child, content_is_data)?;
             let is_dir = std::fs::symlink_metadata(&path)
                 .map(|meta| meta.is_dir())
                 .unwrap_or(false);
@@ -360,8 +366,9 @@ impl Print {
     }
 
     /// One entry, never following a link nor waiting on a pipe: its name,
-    /// type and mode, a link's target, a file's bytes.
-    fn entry(&mut self, path: &Path, rel: &str) -> Result<(), AppError> {
+    /// type and mode, a link's target, a file's bytes (not when its
+    /// `content_is_data`).
+    fn entry(&mut self, path: &Path, rel: &str, content_is_data: bool) -> Result<(), AppError> {
         self.spent()?;
         let meta = std::fs::symlink_metadata(path)
             .map_err(|_| unchecked("a git file could not be read"))?;
@@ -387,6 +394,10 @@ impl Print {
         }
         if !meta.is_file() {
             self.add(&format!("{rel}\0other\0{mode:o}\n"));
+            return Ok(());
+        }
+        if content_is_data {
+            self.add(&format!("{rel}\0file\0{mode:o}\0data\n"));
             return Ok(());
         }
         self.bytes += meta.len();
@@ -706,6 +717,41 @@ mod tests {
     }
 
     #[test]
+    fn a_checkout_of_the_person_leaves_the_print_as_it_was_a_hook_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().canonicalize().unwrap().join("lib");
+        let git = repository(&work);
+        let before = identity_of(&git).unwrap();
+        for args in [
+            vec!["checkout", "-q", "-b", "feature"],
+            vec!["checkout", "-q", "-"],
+        ] {
+            let ok = crate::code::repo_git::test_git()
+                .args(&args)
+                .current_dir(&work)
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "{ok:?}");
+            assert_eq!(identity_of(&git).unwrap(), before, "{args:?}");
+        }
+        std::fs::write(git.join("hooks/post-checkout"), "#!/bin/sh\n").unwrap();
+        assert_ne!(identity_of(&git).unwrap(), before);
+        // HEAD's entry stays printed: gone, or a link, it shows.
+        std::fs::remove_file(git.join("hooks/post-checkout")).unwrap();
+        let head = std::fs::read(git.join("HEAD")).unwrap();
+        std::fs::remove_file(git.join("HEAD")).unwrap();
+        assert_ne!(identity_of(&git).unwrap(), before);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/elsewhere", git.join("HEAD")).unwrap();
+            assert_ne!(identity_of(&git).unwrap(), before);
+            std::fs::remove_file(git.join("HEAD")).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), head).unwrap();
+        assert_eq!(identity_of(&git).unwrap(), before);
+    }
+
+    #[test]
     fn a_commit_of_the_person_leaves_the_print_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().canonicalize().unwrap().join("lib");
@@ -738,7 +784,6 @@ mod tests {
             "hooks/pre-commit.sample",
             "config",
             "config.worktree",
-            "HEAD",
             "info/attributes",
             "info/exclude",
             "objects/info/alternates",
@@ -767,7 +812,7 @@ mod tests {
             "worktrees/w/index".into(),
             "worktrees/w/logs/HEAD".into(),
         ];
-        for name in DATA_FILES {
+        for name in DATA_FILES.iter().chain(DATA_CONTENT) {
             data.push((*name).to_string());
             data.push(format!("modules/sub/{name}"));
             // The same name anywhere but the top of a git folder is not data.

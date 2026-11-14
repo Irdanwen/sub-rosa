@@ -1197,8 +1197,10 @@ a worktree's under `worktrees/`). A first version printed four named files;
 a second counter-verification took a repository of the person's out to the
 cache, gave it a hook there and put it back, same inode, same `config`:
 unseen. The list is now of what is left out, so a file nobody thought of
-is printed. A commit of the person's changes only data and leaves the
-print as it was; a checkout changes `HEAD` and asks for a review again.
+is printed. `HEAD` is a reference git never runs: its entry is printed
+(a repository is still found by it, and a `HEAD` gone or made a link
+shows), its bytes are data. A commit or a checkout of the person's
+changes only data and leaves the print as it was.
 Past the print's bounds (entries, bytes, time) the repository is
 unchecked. The repositories in the folder when a run starts
 are its baseline, kept in the app's data across a restart; one found later

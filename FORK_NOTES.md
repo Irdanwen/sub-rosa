@@ -5334,7 +5334,7 @@ qu'une session a reçu ne vaut que pour son tour (`_turn_ended`). Passe 4 :
 l'identité d'un dépôt est l'empreinte de tout son dossier git sauf une liste
 fermée de données (`objects/` hors `objects/info/`, `index`, `logs/`,
 `refs/`, `packed-refs`, les `*_HEAD` de passage, `COMMIT_EDITMSG`,
-`description`), par dossier git (`modules/*`, `worktrees/*` compris), bornée
+`description`, et le contenu de `HEAD`, dont l'entrée reste), par dossier git (`modules/*`, `worktrees/*` compris), bornée
 en entrées, octets et temps.
 
 | Fichier | Changement | Re-merge |
