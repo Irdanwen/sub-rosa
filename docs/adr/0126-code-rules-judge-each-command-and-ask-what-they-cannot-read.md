@@ -1150,30 +1150,39 @@ changes:
   stops looking for a repository above the project
   (`GIT_CEILING_DIRECTORIES`), and the review's and the timeline's gits
   always name their `GIT_DIR`.
-- The jail refuses a file named `HEAD`, in any case, anywhere it lets the
-  agent write, the runtime's state folders (`workspace`, `cache`...)
-  included, and by a rename as by a write. Seatbelt matches one path at a
-  time and cannot say "a `HEAD` next to an `objects/`", so the rule is the
-  name alone. This refusal and the `.git` one are written after the last
-  write grant of the profile: in SBPL the later rule wins, and the state
-  folders are reopened after the write jail, so a refusal written before
-  them did not hold there (a review of this pass found it; the `.git`
-  refusal of lot C2.5 had the same flaw in the default workspace). A test
-  checks the order. Its cost: under the jail, `git init` and `git clone`
-  fail, and so does a tool that fetches a git dependency into the cache; a
-  repository is made by the person.
+- The jail refuses a file named `HEAD`, in any case, written or renamed
+  to, in the project and its folders, where the person runs git. Seatbelt
+  matches one path at a time and cannot say "a `HEAD` next to an
+  `objects/`", so the rule is the name alone. This refusal and the `.git`
+  one are written after the last write grant of the profile: in SBPL the
+  later rule wins, and the state folders are reopened after the write jail,
+  so a refusal written before them did not hold there (a review of this
+  pass found it; the `.git` refusal of lot C2.5 had the same flaw in the
+  default workspace, the working folder of a chat that picks none). A test
+  checks the order.
 
-**What this does not cover, said plainly.** Seatbelt sees a rename of a
-folder as the folder's two paths, never its contents: a folder that already
-holds a `HEAD` written outside the jail (a git checkout a package manager
-left in the cache) can be moved into the project whole. A `HEAD` already in the project
+**The compromise, and why.** A first version refused `HEAD` everywhere the
+jail writes. It broke `git clone` and the git dependencies cargo, npm and
+pip fetch into the cache, a real cost for a coding agent, and it still did
+not close the case it aimed at: Seatbelt sees a rename of a folder as the
+folder's two paths, never its contents, so a repository made outside the
+project and moved in whole passes any rule on names. The refusal now covers
+the project only; the cache, the state folders and the jail's temp folder
+write `HEAD` again (tested: a clone into the cache under the real jail).
+What is left open, a bare repository made in the cache and moved into the
+project, is held by the forced keys, `safe.bareRepository=explicit` and
+`core.fsmonitor=false`, in every git of the app and in the person's
+terminal: their git refuses that folder rather than run its configuration
+(tested in both).
+
+**What this does not cover, said plainly.** A `HEAD` already in the project
 before the run (a vendored bare repository, a test fixture) is not removed,
 and the agent may still write the `objects/`, `refs/` and `config` beside
-it: the forced keys above are what keep that one from running. The forced keys hold in the
-app's gits and in the terminal it opens; the person's other terminals and
-editors run git with the person's own configuration, and an agent with the
-jail off (Full access) writes what it likes. One line closes the bare
-repository case for every git the person runs, on git 2.38 or later:
+it. The forced keys hold in the app's gits and in the terminal it opens;
+the person's other terminals and editors run git with the person's own
+configuration, and an agent with the jail off (Full access) writes what it
+likes. One line closes the bare repository case for every git the person
+runs, on git 2.38 or later:
 `git config --global safe.bareRepository explicit`. The app does not set it
 for them: it is their configuration.
 

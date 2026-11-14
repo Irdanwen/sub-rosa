@@ -457,19 +457,23 @@ fn push_last_denies(out: &mut String, grants: &SandboxGrants<'_>) {
             "(deny file-write* (regex #\"^{}/(.+/)?\\.[Gg][Ii][Tt](/.*)?$\"))\n\n",
             sbpl_regex_escape(&working_dir.to_string_lossy())
         ));
+        // Audit P2, E-1: git takes any folder holding `HEAD`, `objects/`
+        // and `refs/` for a repository, under any name, and runs what its
+        // `config` names when the person runs git there. Seatbelt cannot
+        // say "a `HEAD` next to an `objects/`", so no file named `HEAD`
+        // (any case: the volume folds it) is written, or renamed to, in the
+        // project, where the person runs git. Elsewhere (the cache, the
+        // state folders, the jail's temp) it is: `git clone` and the git
+        // dependencies of cargo, npm or pip need it there. A repository
+        // made there and moved in whole is what the forced keys hold
+        // (`safe.bareRepository=explicit`, `core.fsmonitor=false` in every
+        // git of the app and in the person's terminal).
+        out.push_str(";; No file named HEAD in the project (audit P2, E-1).\n");
+        out.push_str(&format!(
+            "(deny file-write* (regex #\"^{}/(.+/)?[Hh][Ee][Aa][Dd]$\"))\n\n",
+            sbpl_regex_escape(&working_dir.to_string_lossy())
+        ));
     }
-
-    // Audit P2, E-1: git takes any folder holding `HEAD`, `objects/` and
-    // `refs/` for a repository, under any name, and runs what its `config`
-    // names when the person runs git there. Seatbelt cannot say "a `HEAD`
-    // next to an `objects/`", so no file named `HEAD` (any case: the
-    // volume folds it) may be written anywhere the jail writes: not in the
-    // project, not in a temp folder or the default workspace from which it
-    // could be moved in. Git finds no repository without one.
-    out.push_str(
-        ";; No file named HEAD anywhere (audit P2, E-1): no repository under another name.\n",
-    );
-    out.push_str("(deny file-write* (regex #\"/[Hh][Ee][Aa][Dd]$\"))\n\n");
 }
 
 /// The only system services the jail may reach (ADR-0140): an allowlist

@@ -137,10 +137,6 @@ fn no_repository_can_be_planted_under_another_name() {
         !project.join("docs/HEAD").exists(),
         "a HEAD was written in the project"
     );
-    assert!(
-        !jail.root.join("jail-tmp/HEAD").exists(),
-        "a HEAD was written in the jail's temp folder"
-    );
     // The person's git, outside the jail, in that folder.
     let out = std::process::Command::new("git")
         .arg("status")
@@ -165,10 +161,7 @@ fn last_denies_come_after_every_grant() {
     };
     let profile = std::fs::read_to_string(&jail.profile_path).unwrap();
     let last_grant = profile.rfind("(allow file-write*").unwrap();
-    for refusal in [
-        "(deny file-write* (regex #\"/[Hh][Ee][Aa][Dd]$\"))",
-        "\\.[Gg][Ii][Tt](/.*)?$\"))",
-    ] {
+    for refusal in ["/(.+/)?[Hh][Ee][Aa][Dd]$\"))", "\\.[Gg][Ii][Tt](/.*)?$\"))"] {
         let at = profile
             .find(refusal)
             .unwrap_or_else(|| panic!("{refusal} missing"));
@@ -179,39 +172,64 @@ fn last_denies_come_after_every_grant() {
     }
 }
 
-/// No `HEAD` where the runtime keeps its state, which the profile reopens
-/// after the write jail, and none made by a rename, of a file or of a
-/// folder moved into the project afterwards.
+/// No `HEAD` in the project, written or renamed to (audit P2, E-1); the
+/// cache keeps it, so `git clone` and a tool's git dependencies work under
+/// the jail (pilot's decision): a repository made there and moved in whole
+/// is held by the forced git keys
+/// (`a_bare_repository_planted_in_the_project_runs_nothing_in_the_terminal`,
+/// `the_neutral_git_finds_no_bare_repository_and_stops_at_the_project`).
 #[test]
-fn no_head_in_the_state_folders_nor_by_a_rename() {
+fn head_is_refused_in_the_project_only_and_a_clone_to_the_cache_works() {
     let Some((jail, project)) = jail() else {
         return;
     };
-    let home = &jail.hermes_home;
-    let tmp = jail.root.join("jail-tmp");
-    let script = format!(
-        "printf x > {ws}/HEAD; printf x > {cache}/HEAD; \
-         mkdir -p {tmp}/r/objects {tmp}/r/refs && printf x > {tmp}/r/HED; mv {tmp}/r/HED {tmp}/r/HEAD; \
-         mv {tmp}/r {project}/r; mv {project}/r/HED {project}/r/head; \
-         mkdir -p {cache}/s && printf x > {cache}/s/x && mv {cache}/s {project}/s && mv {project}/s/x {project}/s/Head",
-        ws = shell_quote(&home.join("workspace")),
-        cache = shell_quote(&home.join("cache")),
-        tmp = shell_quote(&tmp),
+    let source = jail.root.join("dep");
+    std::fs::create_dir_all(&source).unwrap();
+    let git = |args: &[&str]| {
+        assert!(crate::code::repo_git::test_git()
+            .args(args)
+            .current_dir(&source)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::write(source.join("lib.rs"), "pub fn f() {}\n").unwrap();
+    git(&["add", "lib.rs"]);
+    git(&[
+        "-c",
+        "user.email=t@example.org",
+        "-c",
+        "user.name=T",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "first",
+    ]);
+    let cache = jail.hermes_home.join("cache");
+    let out = jail.sh(&format!(
+        "git -c core.hooksPath=/dev/null clone -q {} {}/dep && cat {}/dep/lib.rs; \
+         printf x > {project}/HEAD; mkdir -p {project}/docs && printf x > {project}/docs/head; \
+         printf x > {project}/docs/HED && mv {project}/docs/HED {project}/docs/Head",
+        shell_quote(&source),
+        shell_quote(&cache),
+        shell_quote(&cache),
         project = shell_quote(&project),
+    ));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("pub fn f()"),
+        "the clone into the cache failed: {out:?}"
     );
-    jail.sh(&script);
+    assert!(cache.join("dep/.git/HEAD").exists());
     for path in [
-        home.join("workspace/HEAD"),
-        home.join("cache/HEAD"),
-        tmp.join("r/HEAD"),
-        project.join("r/HEAD"),
-        project.join("r/head"),
-        project.join("s/Head"),
+        project.join("HEAD"),
+        project.join("docs/head"),
+        project.join("docs/Head"),
     ] {
         assert!(!path.exists(), "{} was written", path.display());
     }
-    // The folders themselves moved: only a file named HEAD is refused.
-    assert!(project.join("r/HED").exists() || tmp.join("r/HED").exists());
+    assert!(project.join("docs/HED").exists());
 }
 
 /// The default workspace (inside the runtime's state, reopened after the

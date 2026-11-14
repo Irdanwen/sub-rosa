@@ -5279,9 +5279,11 @@ git nu planté sous la prison ne s'exécute plus chez la personne : votre
 terminal part d'une liste fermée de variables et force
 `safe.bareRepository=explicit` et `core.fsmonitor=false` ; tous les git de
 l'app portent les deux clés (et `GIT_CEILING_DIRECTORIES` pour le git emprisonné) ;
-la prison refuse tout fichier nommé `HEAD`, dossiers d'état compris, refus
-écrit après la dernière autorisation d'écriture du profil (comme celui de
-`.git`, `push_last_denies`). Quand le service se tait, seule une session
+la prison refuse tout fichier nommé `HEAD` dans le projet seulement (le
+cache garde `git clone` et les dépendances git), refus écrit après la
+dernière autorisation d'écriture du profil (comme celui de `.git`,
+`push_last_denies`) ; un dépôt nu préparé ailleurs puis déplacé est tenu par
+les clés forcées. Quand le service se tait, seule une session
 qu'il a dite sans exécution (`tracked: false`, gardé dans `_followed` de
 `_subrosa_code_state`) passe : une exécution suivie, une session pas encore
 répondue et une lignée illisible sont bloquées (« Sub Rosa's code service is
