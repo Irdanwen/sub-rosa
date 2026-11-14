@@ -1534,8 +1534,3 @@ else
   eval 'node() { ./node_modules/.bin/node "$@"; }'
 fi
 "#;
-
-/// `text` quoted for a POSIX shell.
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}

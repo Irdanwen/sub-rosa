@@ -2481,5 +2481,8 @@ first shell and its second drops `-l`), and the second shell keeping `-l`
 not observable by the end-to-end run. Two were holes in the tests: a
 nested bash that lost the start-up files' environment, which the test did
 not check, and the generated test of special names, which read its names
-from the list under test; it now has its own copy of the documentation's,
-and both mutants fail on the next head.
+from the list under test; it now has its own copy of the documentation's.
+Both mutants now fail: the special names on the next head (`5b8c0772f`),
+the nested bash on the one after (`c751d7857`), because the first fix
+checked a variable the outer shell had already exported; the test now
+counts each read of a start-up file.
