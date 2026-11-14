@@ -79,6 +79,9 @@ piece_kinds! {
     BoundWhole,
     /// A token of a value past a bound, by the flat scan.
     BoundToken,
+    /// A database's token past what a record glues in front of it (D11-2,
+    /// D15-4): a suffix past an email or a header's bytes.
+    Glued,
 }
 
 /// One piece of a value.
@@ -152,11 +155,16 @@ fn cut_value(value: &str, ctx: &Ctx, whole: PieceKind, key: Option<&str>, out: &
         return;
     }
     let value = unquoted(value.trim());
-    // A recovery phrase (BIP39), as written and canonical (D7-3, D8-3).
+    // A recovery phrase (BIP39), as written and canonical (D7-3, D8-3). A
+    // JSON is read on as well: its keys can be BIP39's words and make the
+    // whole one phrase longer, and a field's phrase must stay a piece of
+    // its own (D15-2).
     if let Some(canonical) = bip39_phrase(value) {
         push(out, PieceKind::Phrase, value, key, ctx);
         push(out, PieceKind::Phrase, &canonical, key, ctx);
-        return;
+        if !json_like(value) {
+            return;
+        }
     }
     let ctx = &Ctx {
         pem: ctx.pem || private_key_pem(value),
@@ -191,11 +199,20 @@ fn cut_value(value: &str, ctx: &Ctx, whole: PieceKind, key: Option<&str>, out: &
         for pair in inner.split([',', ';', '\n']) {
             if let Some((name, field)) = pair.split_once('=') {
                 let name = unquoted(name.trim());
+                // What stands before `=` is a key only when it is a name: a
+                // JSON object read as a map gives a text, whose words are
+                // no inner key's class (D15-2). Its entry is then the
+                // value's own, judged under the outer name.
+                let (inner, key) = if map_key(name) {
+                    (ctx.field(name), Some(name))
+                } else {
+                    (ctx.deeper(), None)
+                };
                 cut_value(
                     unquoted(field.trim()),
-                    &ctx.field(name),
+                    &inner,
                     PieceKind::MapEntry,
-                    Some(name),
+                    key,
                     out,
                 );
             }
@@ -215,13 +232,20 @@ fn cut_value(value: &str, ctx: &Ctx, whole: PieceKind, key: Option<&str>, out: &
             );
         }
     }
-    // A JSON object or array inside a value (D14-1): field by field.
-    if (value.starts_with('{') && value.ends_with('}'))
-        || (value.starts_with('[') && value.ends_with(']'))
-    {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(value) {
-            cut_json(&json, ctx, out);
+    // A JSON object or array inside a value (D14-1): field by field. Its
+    // `"key": "value"` pairs are also read flat, every duplicate kept, past
+    // the bound too; and when it does not parse (truncated, a trailing
+    // comma, escaped twice, deeper than the parser goes), the flat scan
+    // as well: it fails closed (D15-1).
+    if json_like(value) {
+        let parsed = (value.ends_with('}') || value.ends_with(']'))
+            .then(|| serde_json::from_str::<serde_json::Value>(value).ok())
+            .flatten();
+        match parsed {
+            Some(json) => cut_json(&json, ctx, out),
+            None => flat_tokens(value, ctx, out),
         }
+        tolerant_fields(value, ctx, out);
     }
     push(out, whole, value, key, ctx);
     if value.contains(char::is_whitespace) {
@@ -276,6 +300,158 @@ fn cut_json(json: &serde_json::Value, ctx: &Ctx, out: &mut Vec<Piece>) {
         }
         _ => {}
     }
+}
+
+/// The `"key": "value"` pairs of a text that looks like JSON, read by a
+/// flat automaton (D15-1): no recursion and no parser, so a truncated
+/// text, a trailing comma, a duplicate key or a depth past any bound is
+/// read the same. Each string after a key is that key's field; a number
+/// too; a string after none is a field without a key. A text escaped once
+/// more (`{\"password\": ...}`) is read again unescaped, twice at most.
+/// Linear: three passes at most over the text.
+fn tolerant_fields(text: &str, ctx: &Ctx, out: &mut Vec<Piece>) {
+    let mut current = text.to_string();
+    for pass in 0..3 {
+        if pass > 0 {
+            if !current.contains("\\\"") {
+                break;
+            }
+            current = unescaped_once(string_content(&current));
+        }
+        read_pairs(&current, ctx, out);
+    }
+}
+
+/// A value that looks like JSON: an object or an array, also when written
+/// as a JSON string or escaped (`"{\"k\": ...}"`, `\"{...`).
+fn json_like(value: &str) -> bool {
+    value
+        .trim_start_matches(['\\', '"'])
+        .starts_with(['{', '['])
+}
+
+/// The content of a JSON string written whole (`"..."`), the text
+/// otherwise.
+fn string_content(text: &str) -> &str {
+    let text = text.trim();
+    text.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(text)
+}
+
+/// An inline map's key: a name's characters, spaces included (`Data
+/// Source`).
+fn map_key(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-. ".contains(c))
+}
+
+/// One flat pass of [`tolerant_fields`].
+fn read_pairs(text: &str, ctx: &Ctx, out: &mut Vec<Piece>) {
+    let field = |key: Option<&str>, value: &str, out: &mut Vec<Piece>| {
+        let ctx = key.map_or_else(|| ctx.deeper(), |key| ctx.field(key));
+        push(out, PieceKind::JsonField, value, key, &ctx);
+    };
+    let mut chars = text.char_indices().peekable();
+    // The last string read, its role not known yet; the key awaiting its
+    // value.
+    let mut pending: Option<String> = None;
+    let mut key: Option<String> = None;
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => {
+                let mut string = String::new();
+                while let Some((_, c)) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some((_, 'n')) => string.push('\n'),
+                            Some((_, 't')) => string.push('\t'),
+                            Some((_, 'r')) => string.push('\r'),
+                            Some((_, 'u')) => string.push_str("\\u"),
+                            Some((_, other)) => string.push(other),
+                            None => {}
+                        },
+                        other => string.push(other),
+                    }
+                }
+                if let Some(key) = key.take() {
+                    field(Some(&key), &string, out);
+                } else if let Some(before) = pending.replace(string) {
+                    field(None, &before, out);
+                }
+            }
+            ':' => {
+                if let Some(name) = pending.take() {
+                    key = Some(name);
+                }
+            }
+            c if c.is_ascii_digit() || c == '-' => {
+                let mut end = at + c.len_utf8();
+                while let Some(&(next, c)) = chars.peek() {
+                    if !(c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+                        break;
+                    }
+                    end = next + c.len_utf8();
+                    chars.next();
+                }
+                if let Some(key) = key.take() {
+                    field(Some(&key), &text[at..end], out);
+                }
+            }
+            c if c.is_whitespace() => {}
+            _ => {
+                if let Some(before) = pending.take() {
+                    field(None, &before, out);
+                }
+                key = None;
+            }
+        }
+    }
+    if let Some(before) = pending {
+        field(None, &before, out);
+    }
+}
+
+/// A text with one level of JSON string escapes undone (`\"` to `"`,
+/// `\\` to `\`).
+fn unescaped_once(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(next @ ('"' | '\\' | '/')) => out.push(next),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The suffixes of a database's token past what a record glues in front of
+/// it ([`glued_cuts`]), each a [`PieceKind::Glued`] piece judged by the one
+/// decision (D15-4).
+#[must_use]
+pub(crate) fn glued_pieces(token: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for at in glued_cuts(token) {
+        push(
+            &mut out,
+            PieceKind::Glued,
+            &token[at..],
+            None,
+            &Ctx::default(),
+        );
+    }
+    out
 }
 
 /// An address, cut once ([`url_pieces_into`]); nested too deep, the value
@@ -470,7 +646,7 @@ fn neutral(piece: &Piece, text: &str, min: usize) -> bool {
         PairValue | MapEntry | JsonField if key.is_some_and(named_field) => named_value(text, min),
         Whole | Line | Blank | User | PathSegment | PathParam | QueryValue | QueryPart
         | FragmentValue | FragmentPart | ParamKey | PairKey | PairValue | MapEntry | JsonField
-        | BoundToken => unnamed_value(text, min),
+        | BoundToken | Glued => unnamed_value(text, min),
     }
 }
 
@@ -492,7 +668,8 @@ fn extra(class: Class, piece: &Piece, text: &str, min: usize) -> bool {
                 && !trivial_form(text)
                 && !public_form(text)
         }
-        ParamKey | PairKey | Host | Phrase | UrlWhole | BoundWhole | Password | BoundToken => false,
+        ParamKey | PairKey | Host | Phrase | UrlWhole | BoundWhole | Password | BoundToken
+        | Glued => false,
     }
 }
 
@@ -534,7 +711,7 @@ impl Piece {
             PathParam | QueryValue | FragmentValue => key.is_some_and(secret_param),
             PairValue | MapEntry | JsonField => key.is_some_and(named_field),
             Whole | Line | Blank | User | Host | Tail | PathSegment | QueryPart | FragmentPart
-            | ParamKey | UrlWhole | PairKey | BoundWhole | BoundToken => false,
+            | ParamKey | UrlWhole | PairKey | BoundWhole | BoundToken | Glued => false,
         }
     }
 }

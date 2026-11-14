@@ -291,7 +291,7 @@ fn corpus() -> Vec<(Option<&'static str>, &'static str)> {
 }
 
 /// The names of each class, several a class (D12-2).
-const NEUTRAL: &[&str] = &[
+pub(super) const NEUTRAL: &[&str] = &[
     "SOME_SETTING",
     "APP_CONFIG",
     "LOG_LEVEL",
@@ -299,7 +299,7 @@ const NEUTRAL: &[&str] = &[
     "redirectUri",
     "SERVICE_ENDPOINT",
 ];
-const WEAK_LOCATING: &[&str] = &[
+pub(super) const WEAK_LOCATING: &[&str] = &[
     "SOME_TOKEN_URL",
     "NEXTAUTH_URL",
     "TOKEN_ENDPOINT",
@@ -307,7 +307,7 @@ const WEAK_LOCATING: &[&str] = &[
     "authUrl",
     "API_KEY_ENDPOINT",
 ];
-const SECRET: &[&str] = &[
+pub(super) const SECRET: &[&str] = &[
     "SESSION_TOKEN",
     "API_KEY",
     "AUTH",
@@ -817,6 +817,7 @@ pub(super) fn at_position(kind: PieceKind, n: u64) -> String {
             }
             address
         }
+        PieceKind::Glued => format!("{word}{n}@example.test{token}"),
     }
 }
 
@@ -827,8 +828,10 @@ fn every_position_is_generated() {
     let mut missing = Vec::new();
     for &kind in PieceKind::ALL {
         let found = (0..24u64).any(|n| {
-            value_pieces(&at_position(kind, n))
+            let value = at_position(kind, n);
+            value_pieces(&value)
                 .iter()
+                .chain(&glued_pieces(&value))
                 .any(|piece| piece.kind == kind)
         });
         if !found {

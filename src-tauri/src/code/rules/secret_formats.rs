@@ -253,8 +253,10 @@ fn high_entropy_tokens(text: &str, glued: bool, out: &mut Kept) {
             {
                 out.secret(&token[at..]);
             }
-            for at in glued_cuts(token) {
-                out.add(&token[at..], |v| unnamed_value(v, min));
+            // A database's strings are a secret file's: its glued pieces
+            // pass the one decision under a secret's class (D15-4).
+            for piece in glued_pieces(token) {
+                out.add(&piece.text, |v| keeps(Class::Secret, &piece, v, min));
             }
         }
     }
@@ -1608,10 +1610,13 @@ mod pieces;
 use jwt::jwt_kept;
 #[cfg(test)]
 pub(crate) use pieces::PieceKind;
-use pieces::{keeps, value_pieces};
+use pieces::{glued_pieces, keeps, value_pieces};
 #[cfg(test)]
 #[path = "secret_formats_form_tests.rs"]
 mod form_tests;
+#[cfg(test)]
+#[path = "secret_formats_inner_tests.rs"]
+mod inner_tests;
 #[cfg(test)]
 #[path = "secret_formats_split_tests.rs"]
 mod split_tests;
