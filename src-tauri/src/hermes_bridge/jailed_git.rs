@@ -1046,6 +1046,48 @@ mod tests {
         assert!(refuse_planted_programs(&neutralized.repo, None, GIT_TIMEOUT).is_ok());
     }
 
+    /// Audit P2, E-1: a folder of the project the agent filled with
+    /// `HEAD`, `objects/` and `refs/` is no repository to the app's git,
+    /// which refuses it, and looks no higher than the project.
+    #[test]
+    fn the_neutral_git_finds_no_bare_repository_and_stops_at_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().canonicalize().unwrap().join("project");
+        let docs = project.join("docs");
+        std::fs::create_dir_all(docs.join("objects")).unwrap();
+        std::fs::create_dir_all(docs.join("refs")).unwrap();
+        let init = crate::code::repo_git::test_git()
+            .args(["init", "-q"])
+            .arg(&project)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        std::fs::write(docs.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(docs.join("config"), "[core]\n\tbare = true\n").unwrap();
+        let mut cmd = build(&docs, None, true);
+        let out = cmd
+            .args(["rev-parse", "--absolute-git-dir"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        // Git refuses the planted folder rather than use it: it is never
+        // the repository it reads.
+        let found = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_ne!(found, docs.to_string_lossy(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("safe.bareRepository"),
+            "{out:?}"
+        );
+        let ceiling = cmd
+            .get_envs()
+            .find(|(key, _)| *key == "GIT_CEILING_DIRECTORIES")
+            .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
+        assert_eq!(
+            ceiling.as_deref(),
+            Some(dir.path().canonicalize().unwrap().as_os_str())
+        );
+    }
+
     /// A read never starts a maintenance of the repository (ADR-0140,
     /// thirteenth pass): no `git gc --auto`, which detaches from git's group.
     #[test]
