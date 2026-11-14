@@ -88,7 +88,7 @@ export type LabReview = {
    * during one. */
   slowMs: number;
   /** Git repositories that appeared during the run (`&appeared=1`). */
-  appeared: string[];
+  appeared: { path: string; identity: string }[];
   kept: string[];
 };
 
@@ -127,14 +127,24 @@ export function reviewHandlers(state: LabReview, folder: string): Record<string,
       repositoriesUnchecked: false,
     }),
     code_review_keep_repository: ({ request }) => {
-      const { path, confirmed } = request as { path: string; confirmed?: boolean };
+      const { path, identity, confirmed } = request as {
+        path: string;
+        identity: string;
+        confirmed?: boolean;
+      };
       if (!confirmed) {
         throw {
           code: "code_review_repository_unconfirmed",
           message: "Confirm that you keep this repository.",
         };
       }
-      state.appeared = state.appeared.filter((item) => item !== path);
+      if (!state.appeared.some((item) => item.path === path && item.identity === identity)) {
+        throw {
+          code: "code_review_repository_unknown",
+          message: "This repository is no longer one to review. Refresh the review.",
+        };
+      }
+      state.appeared = state.appeared.filter((item) => item.path !== path);
       state.kept.push(path);
       return null;
     },

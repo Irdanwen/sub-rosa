@@ -1,6 +1,6 @@
 import { IconCheckmark1Small } from "central-icons/IconCheckmark1Small";
 import { useState } from "react";
-import { keepRepository } from "../../../lib/code-mode";
+import { type AppearedRepository, keepRepository } from "../../../lib/code-mode";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
 
@@ -18,7 +18,7 @@ export function AppearedRepositories({
   onKept,
 }: {
   sessionId: string;
-  paths: string[];
+  paths: AppearedRepository[];
   unchecked: boolean;
   onKept: () => void;
 }) {
@@ -26,7 +26,8 @@ export function AppearedRepositories({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (paths.length === 0 && !unchecked) return null;
-  const keep = (path: string) => {
+  const keep = (found: AppearedRepository) => {
+    const path = found.path;
     if (busy) return;
     if (confirming !== path) {
       setConfirming(path);
@@ -34,7 +35,7 @@ export function AppearedRepositories({
     }
     setBusy(path);
     setError(null);
-    void keepRepository(sessionId, path)
+    void keepRepository(sessionId, found)
       .then(() => {
         setConfirming(null);
         onKept();
@@ -63,18 +64,18 @@ export function AppearedRepositories({
         </p>
       ) : null}
       <ul className="code-review-repos-list">
-        {paths.map((path) => (
-          <li key={path}>
-            <span className="code-review-path">{path}</span>
+        {paths.map((found) => (
+          <li key={found.path}>
+            <span className="code-review-path">{found.path}</span>
             <button
               type="button"
               className="btn btn-ghost code-review-revert"
               disabled={busy !== null}
-              data-confirming={confirming === path ? "true" : undefined}
-              onClick={() => keep(path)}
+              data-confirming={confirming === found.path ? "true" : undefined}
+              onClick={() => keep(found)}
             >
               <IconCheckmark1Small size={14} aria-hidden />
-              {confirming === path ? t("Keep it: I checked what it runs") : t("Keep it")}
+              {confirming === found.path ? t("Keep it: I checked what it runs") : t("Keep it")}
             </button>
           </li>
         ))}

@@ -245,7 +245,7 @@ fn a_repository_made_in_the_cache_and_moved_in_is_found() {
     crate::code::surface::repos::test_records();
     crate::code::surface::repos::forget(&project);
     crate::code::surface::repos::begin(&project);
-    assert!(crate::code::surface::repos::appeared(&project)
+    assert!(crate::code::surface::repos::appeared_paths(&project)
         .unwrap()
         .is_empty());
     let cache = jail.hermes_home.join("cache/cv1");
@@ -266,7 +266,7 @@ fn a_repository_made_in_the_cache_and_moved_in_is_found() {
         "the moves did not happen: {out:?}"
     );
     assert_eq!(
-        crate::code::surface::repos::appeared(&project).unwrap(),
+        crate::code::surface::repos::appeared_paths(&project).unwrap(),
         ["Docs", "nested/.git"]
     );
     let refused = crate::code::surface::terminal::may_open_terminal(&project).unwrap_err();

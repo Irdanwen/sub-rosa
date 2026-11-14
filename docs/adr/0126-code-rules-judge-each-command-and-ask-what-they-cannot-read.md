@@ -1183,17 +1183,24 @@ repository to git. The jail judges a rename by its two paths, never by what
 the folder holds, so it cannot refuse it, and no rule on names can. The app
 therefore stops trying to prevent the creation and recognizes the result by
 its content, whatever path it took (`code::surface::repos`): an entry named
-`.git` in any case (folder or `gitdir:` file), and a folder laid out as a
-bare repository under any name (a `HEAD` beside `objects/` and `refs/`).
-The repositories in the folder when a run starts are its baseline, kept in
-the app's data across a restart; any other one found later appeared. The
+`.git` in any case (folder, `gitdir:` file or link), and a folder holding a
+`HEAD` of any type beside one of `objects`, `refs`, `commondir` or `gitdir`
+of any type, under any name (broader than git's own test, on purpose). A
+repository is known by its identity, never by its path alone: the device
+and inode of its git folder and a print of its `config`, `HEAD`,
+`commondir` and `gitdir`. The repositories in the folder when a run starts
+are its baseline, kept in the app's data across a restart; one found later
+at a new path, or at a known path with another identity (replaced in place,
+its configuration rewritten), appeared, and a review keeps the identity it
+showed, nothing else. A walk that could not read everything (cut, a folder
+it could not open, a name past git's limits or not UTF-8) is "unchecked":
+the terminal stays closed and the review says so. The
 review shows it first, at the highest risk, saying git runs what its
 settings name there; keeping it takes a second click and the command
 refuses an unconfirmed keep. The person's terminal stays closed while one
 is not reviewed: the check sits in `may_open_terminal`, the one gate the
-project trust of lot C3.2 plugs into. A walk that cannot see the whole
-folder is a refusal, and a baseline that could not be read takes only the
-folder's own `.git` for granted. Outside the app nothing can stop the
+project trust of lot C3.2 plugs into. A baseline that could not be read
+takes only the folder's own `.git` for granted. Outside the app nothing can stop the
 person's own git from running such a repository's configuration: only
 they can protect themselves. `git config --global safe.bareRepository
 explicit` closes the bare form; for the ordinary form, review the changes

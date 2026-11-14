@@ -102,7 +102,7 @@ pub struct CodeReviewChanges {
     pub nested_repositories: Vec<String>,
     /// Git repositories that appeared in the folder during the run, by
     /// their content, not reviewed yet (`code::surface::repos`).
-    pub appeared_repositories: Vec<String>,
+    pub appeared_repositories: Vec<crate::code::surface::repos::Appeared>,
     /// The folder could not be checked for them: the terminal stays closed.
     pub repositories_unchecked: bool,
 }
@@ -112,6 +112,8 @@ pub struct CodeReviewChanges {
 pub struct KeepRepositoryRequest {
     pub session_id: String,
     pub path: String,
+    /// The identity the review showed: only that repository is kept.
+    pub identity: String,
     /// The person confirmed, after being told what git does there.
     #[serde(default)]
     pub confirmed: bool,
@@ -442,14 +444,7 @@ pub async fn code_review_keep_repository(
     }
     blocking(move || {
         let folder = std::path::PathBuf::from(folder);
-        let appeared = crate::code::surface::repos::appeared(&folder)?;
-        if !appeared.contains(&request.path) {
-            return Err(AppError::new(
-                "code_review_repository_unknown",
-                "This repository is no longer one to review. Refresh the review.",
-            ));
-        }
-        crate::code::surface::repos::keep(&folder, &request.path)
+        crate::code::surface::repos::keep(&folder, &request.path, &request.identity)
     })
     .await
 }

@@ -27,7 +27,12 @@ const surface = params.get("surface") ?? "tools";
 document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
 
 const review = createLabReview();
-if (params.get("appeared") === "1") review.appeared = ["vendor/nested/.git", "docs"];
+if (params.get("appeared") === "1") {
+  review.appeared = [
+    { path: "vendor/nested/.git", identity: "a1" },
+    { path: "docs", identity: "b2" },
+  ];
+}
 const rail = createLabRail();
 const session = createLabSession(LAB_FILES);
 const approved: string[] = [];

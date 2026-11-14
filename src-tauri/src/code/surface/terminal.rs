@@ -84,7 +84,7 @@ pub fn may_open_terminal(folder: &std::path::Path) -> Result<(), AppError> {
     // elsewhere and moved in whole, which the jail cannot see) runs what
     // its configuration names when the person uses git there: the terminal
     // waits until each one is reviewed (audit P2, counter-verification).
-    let appeared = crate::code::surface::repos::appeared(folder)?;
+    let appeared = crate::code::surface::repos::appeared_paths(folder)?;
     if !appeared.is_empty() {
         return Err(AppError::new(
             "code_terminal_repository_appeared",
@@ -632,9 +632,26 @@ mod tests {
             "{}",
             refused.message
         );
-        crate::code::surface::repos::keep(&folder, "nested/.git").unwrap();
+        crate::code::surface::repos::keep_now(&folder, "nested/.git").unwrap();
         let refused = open_terminal(MAIN_WINDOW, &folder, 80, 24, sink).unwrap_err();
         assert_eq!(refused.code, "code_terminal_untrusted");
+        // Replaced in place after the review: refused again.
+        std::fs::remove_dir_all(folder.join("nested/.git")).unwrap();
+        std::fs::create_dir_all(folder.join("nested/.git/refs")).unwrap();
+        let refused = open_terminal(MAIN_WINDOW, &folder, 80, 24, sink).unwrap_err();
+        assert_eq!(refused.code, "code_terminal_repository_appeared");
+        // A folder the check cannot read keeps it closed too, said so.
+        std::fs::remove_dir_all(folder.join("nested")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let shut = folder.join("shut");
+            std::fs::create_dir_all(&shut).unwrap();
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let refused = open_terminal(MAIN_WINDOW, &folder, 80, 24, sink).unwrap_err();
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(refused.code, "code_repositories_unchecked");
+        }
     }
 
     #[test]
