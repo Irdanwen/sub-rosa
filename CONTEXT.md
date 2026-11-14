@@ -1793,6 +1793,15 @@ whose content cannot be checked in full stays read only.
 _Avoid:_ "workspace trust", "allowlist", "permission" in copy; "approved"
 for the folder (a rule or a card is approved, a folder is trusted).
 
+**Project hook** — a command a trusted folder's `.claude/settings.json` (or
+`settings.local.json`) runs at one of five moments of a run:
+`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`
+(lot C3.4, ADR-0126 addendum). It runs in the jail with a deadline, only in
+a folder trusted as it is now; it can refuse a call or ask about it, never
+allow one the code rules hold back, and a hook that fails refuses.
+_Avoid:_ "plugin" (a plugin is code another tool loads), "git hook" (git's
+own, which Sub Rosa never runs).
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote

@@ -792,6 +792,8 @@ plugin.register(Ctx())
 # The guards alone: the code rules, the last gate, have their own tests
 # (code::rules), and this run names no folder for them to judge paths in.
 plugin._rules_gate = lambda **_: None
+# Nor the project's hooks (lot C3.4), which come after the rules.
+plugin._hooks_gate = lambda tool_name, verdict, **_: verdict
 pre = hooks['pre_tool_call'][0]
 out = []
 for i in range(3):
@@ -910,6 +912,8 @@ plugin.register(Ctx())
 assert len(hooks['pre_tool_call']) == 1, hooks['pre_tool_call']
 # The code rules, the last gate, are tested apart (code::rules).
 plugin._rules_gate = lambda **_: None
+# Nor the project's hooks (lot C3.4), which come after the rules.
+plugin._hooks_gate = lambda tool_name, verdict, **_: verdict
 pre = hooks['pre_tool_call'][0]
 check = {'command': 'test', '_subrosa_checks': {'selected': {'argv': ['make', 'test'], 'fingerprint': '0'}}}
 out = [

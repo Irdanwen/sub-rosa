@@ -212,6 +212,14 @@ pub struct Item {
     /// The known name this entry answered to (an instruction file).
     #[serde(skip)]
     pub(super) known: Option<&'static str>,
+    /// In `.claude/`, `.agents/`, `.opencode/`: the path spelled with the
+    /// known names the disk answered to (`.Claude/Settings.JSON` is
+    /// `.claude/settings.json` on a disk that folds them), the rest as on
+    /// the disk. What the consumers of a trusted folder (its hooks,
+    /// commands and agents, lots C3.3 and C3.4) look items up by: the
+    /// disk's own answer, never a guess at how it folds names.
+    #[serde(skip)]
+    pub known_path: Option<String>,
 }
 
 /// What git will do in the folder, as far as its configuration says.
@@ -613,7 +621,16 @@ impl Reader {
             broad: false,
             digest: got.digest(),
             known,
+            known_path: None,
         });
+    }
+
+    /// Spells the item just pushed at `path` with known names (see
+    /// `Item::known_path`); nothing when the push was refused.
+    fn spell_last(&mut self, path: &str, known_path: String) {
+        if let Some(item) = self.items.last_mut().filter(|item| item.path == path) {
+            item.known_path = Some(known_path);
+        }
     }
 
     /// The names in the folder `rel` (`""`: the root), sorted, with what
@@ -729,7 +746,7 @@ impl Reader {
             }
             match known {
                 ".subrosa" => self.subrosa(&name, kind),
-                ".claude" | ".agents" | ".opencode" => self.agent_folder(&name, kind),
+                ".claude" | ".agents" | ".opencode" => self.agent_folder(&name, kind, known),
                 ".cursor" => self.tool_folder(&name, kind, &["mcp.json", "rules"]),
                 ".vscode" => self.tool_folder(&name, kind, &["mcp.json"]),
                 ".gemini" => self.tool_folder(&name, kind, &["settings.json"]),
@@ -784,7 +801,7 @@ impl Reader {
     }
 
     /// `.claude/`, `.agents/`, `.opencode/`: one item a file, one a skill.
-    fn agent_folder(&mut self, name: &str, kind: Disk) {
+    fn agent_folder(&mut self, name: &str, kind: Disk, known_folder: &'static str) {
         if kind != Disk::Folder {
             self.linked_folder(Kind::Other, name);
             return;
@@ -794,9 +811,10 @@ impl Reader {
         let settings = self.known(name, &entries, SETTINGS);
         for (entry, entry_kind) in entries {
             let path = join(name, &entry);
-            if let Some((_, _, _)) = settings.iter().find(|(seen, _, _)| *seen == entry) {
+            if let Some((_, _, known)) = settings.iter().find(|(seen, _, _)| *seen == entry) {
                 let got = self.get(&path);
                 self.settings_file(&path, &got);
+                self.spell_last(&path, format!("{known_folder}/{known}"));
                 continue;
             }
             let section = sections
@@ -840,6 +858,10 @@ impl Reader {
                     _ => Vec::new(),
                 };
                 self.push(kind, file.clone(), &got, details);
+                if let Some(known) = section {
+                    let rest = file.strip_prefix(&path).unwrap_or("");
+                    self.spell_last(&file, format!("{known_folder}/{known}{rest}"));
+                }
                 if let (Some(text), Kind::Command | Kind::Agent) = (text, kind) {
                     self.imports(&file, &text);
                 }
@@ -1147,6 +1169,7 @@ impl Reader {
                         details,
                         broad: false,
                         known: None,
+                        known_path: None,
                     });
                 }
             }
@@ -1306,6 +1329,7 @@ impl Reader {
                 entry: Entry::Named,
                 broad: false,
                 known: None,
+                known_path: None,
             });
         }
     }

@@ -87,7 +87,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | MCP with OAuth | yes | yes | yes | done | ADR-0092 |
 | Skills (agentskills.io format) | yes | yes | yes | done | ADR-0006 |
 | Project commands in files | yes | yes | yes | todo | C3.3 |
-| User-defined hooks | yes | yes | partial | todo | C3.4 |
+| User-defined hooks | yes | yes | partial | partial | C3.4, ADR-0126 (addendum "the project's hooks": `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` read in `.claude/settings.json` and `.claude/settings.local.json` only once the folder is trusted as it is now, run by the plugin inside the jail with a deadline, judged by the app; `PreToolUse` only tightens the code rules; every failure refuses. Open: the format's other events and its `prompt` hooks; a hook's `updatedInput` is refused, not applied) |
 | Agents defined in files | yes | yes | yes | todo | C3.3 |
 
 ## Surfaces

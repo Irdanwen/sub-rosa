@@ -2467,3 +2467,87 @@ because `unalias` was in the list the check refused on; the check is gone.
 
 **Mutations.** On the final head, in a copy compiled in its own target
 folder (`_pilot/trust/mutations13.log`): see the lot's report.
+
+## Addendum 2026-11-14: the project's hooks (lot C3.4)
+
+Project trust said the project's hooks had no executor, and that the lot
+bringing them would ask `granted` first. This is that lot
+(`src-tauri/src/code/ext/hooks.rs`, the plugin's `run_hooks`).
+
+**Five events, the format repositories already carry.** `SessionStart`,
+`UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`, read in
+`.claude/settings.json` and `.claude/settings.local.json` (a closed list,
+looked up by the spelling the disk answered to, `Item::known_path`: on a
+disk that folds names `.Claude/Settings.JSON` is that file). Any other
+event of the file is listed on the trust's card and never run. A hook's
+command runs as `/bin/sh -c`, in the project folder, the event as JSON on
+its standard input (`tool_name` in the format's names: `Bash` for
+`terminal`, `execute_code` and `process` alike, `Edit` for `patch`...).
+
+**Who runs it, and where.** The app never runs a hook. The plugin, inside
+the jailed runtime, asks the service which commands an event runs
+(`POST /hooks/plan`, behind `may_act`), runs them, and asks the service
+what they decide (`POST /hooks/judge`). So a hook runs under the jail,
+in a process group of its own, carrying the run's mark
+(`SUBROSA_JAIL_MARK`, inherited): at its deadline (its `timeout`, 30 s
+when none, never more than 60 s) the plugin kills its group, as it does the
+formatter after an edit (ADR-0125); what left the group carries the mark,
+and the reaper stops it with the run (ADR-0140). *Read honestly: the reaper
+is not called at the deadline itself. Calling it there would sweep for the
+run's own mark, which is the runtime's, or need a mark per hook that the
+test barrier cannot register from another process; the group kill plus the
+mark is what holds.*
+
+**Fail closed, everywhere it can fail.**
+
+- The plan comes only from a folder trusted as it is now, from the bytes
+  the fingerprint hashed. A hook added or changed changes the fingerprint:
+  nothing runs until the person answers again. Untrusted or read only,
+  the plan is empty.
+- Only under the jail: a trusted folder whose runtime is not jailed
+  (Windows, the unrestricted mode) runs no hook, and each counts as a hook
+  that could not run.
+- An entry Sub Rosa cannot read (not JSON, an event that is not a list, a
+  hook that is not a `command`, no command, a timeout that is not a
+  number of seconds, more than 16 hooks for one event) is planned as a hook
+  that cannot run, never skipped. A matcher that does not compile, an empty
+  one or `*` runs the hook.
+- The judge refuses for a hook never started, killed (its deadline or a
+  signal), an exit code other than 0 (2 refuses with its standard error
+  for the model, any other with it too), a reply on standard output that is
+  not a JSON object (plain text is context only for `SessionStart` and
+  `UserPromptSubmit`, as the format says), a key or a value it does not
+  know (`updatedInput` included: Sub Rosa never applies a hook's change
+  to a call), a reply for another event, or fewer outcomes than the plan
+  had hooks. A service that does not answer the judge refuses.
+
+**A hook only tightens.** `PreToolUse` comes after the code rules, the
+plugin's sixth gate: a call the rules refuse runs no hook; the rules'
+answer is the judge's floor, and the answer is the strictest of the floor
+and every hook's. A hook's `allow` changes nothing, its `ask` asks about
+a call the rules allow (a card whose reason is `project_hook`, "always"
+not offered), its `deny` refuses. The property, over every outcome shape
+alone and in pairs and every floor: `code::ext::hooks_tests::
+a_hook_never_loosens_the_rules`; through the plugin and the service:
+`code::ext::plugin_tests::a_pre_tool_use_hook_only_tightens` (a hook that
+says "allow" on `rm -rf build`, which the rules ask about, keeps it
+asked).
+
+**What each event's refusal does.** `UserPromptSubmit` and
+`SessionStart` (the first turn of a session in this runtime) run at
+`pre_llm_call`: their context joins the turn's, and a refusal refuses
+every call of the turn (a gate before the rules), said in the turn's
+context. `PostToolUse` runs inside the call's frame (`tool_execution`):
+the call already ran, so what the hooks say is added to its result.
+`Stop` runs at `pre_verify` when the turn edited files, where a refusal
+keeps the turn going (bounded by the runtime's three nudges); a turn that
+edited nothing has no such seam, so `Stop` runs when it ends
+(`post_llm_call`) and a refusal is told at the next turn. A delegated
+child's turn runs neither `SessionStart` nor `UserPromptSubmit`; its
+calls run `PreToolUse` like any.
+
+**Not done.** The other events of the format (`Notification`,
+`SubagentStop`, `PreCompact`...), its `prompt` hooks, and applying
+`updatedInput` (refused). When the service does not answer the plan, a
+call that runs something is asked about, as the rules already do; other
+calls go on (the jail and the veto remain).

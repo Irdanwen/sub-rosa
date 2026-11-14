@@ -205,7 +205,7 @@ export function itemEffect(kind: ProjectTrustKind): string {
       );
     case "hooks":
       return t(
-        "Runs commands at moments of a run. Sub Rosa does not run hooks yet; when it does, only in a trusted folder.",
+        "Runs commands at five moments of a run, in the sandbox, only in a trusted folder. A hook can refuse a call or ask you about it, never allow one your rules hold back.",
       );
     case "command":
       return t(

@@ -971,6 +971,12 @@ def _execution(
             # wrapped once).
             result = _after_edit(name, args, call_id, session, result)
             _note_confirmation(call_id, result)
+            try:
+                result = after_tool_hooks(name, args, session, result)
+            except Exception as error:  # noqa: BLE001 - said to the model
+                _warn("the project's hooks failed after a call (%s)", error)
+                if isinstance(result, str):
+                    result += "\n\n" + HOOK_PREFIX + "Sub Rosa could not check what they say of this call."
             return result
         finally:
             # Always: a beginning that timed out here may still have been
@@ -999,6 +1005,12 @@ def _turn_ended(session_id: str = "", **_: Any) -> None:
     if not session or _coordinates() is None:
         return
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
+    try:
+        _stop_at_end(session)
+    except Exception as error:  # noqa: BLE001 - said at the next turn
+        _warn("the project's Stop hooks failed (%s)", error)
+        with _hooks_lock:
+            _carried[session] = HOOK_PREFIX + "Sub Rosa could not run them at the end of the last turn."
 
 
 GUARDS_FILE = "guards.py"
@@ -2159,12 +2171,319 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     return _rule_approval(card, key)
 
 
+
+# The project's hooks (lot C3.4, ADR-0126 addendum "the project's hooks,
+# commands and agents"): five events of `.claude/settings.json`, run here,
+# inside the jailed runtime, so a hook runs under the jail and carries the
+# run's mark (`SUBROSA_JAIL_MARK`, inherited): what it leaves behind is the
+# reaper's when the run ends. The app plans which commands run (only in a
+# folder the person trusts as it is now, only under the jail) and judges
+# what they said (`code::ext::hooks`); this side only runs them, within
+# their deadline, and kills each one's process group at it.
+HOOKS_TIMEOUT_S = 2.0
+# Kept of a hook's output: past it, the rest is dropped (the app cuts again).
+MAX_HOOK_OUTPUT = 64 * 1024
+HOOK_KILL_WAIT_S = 1.0
+# Variables a shell reads a script from at start: never handed to a hook.
+SHELL_START_ENV = ("BASH_ENV", "ENV")
+# A refusal of the project's hooks the model reads.
+HOOK_PREFIX = "Sub Rosa ran this folder's hooks: "
+# The sessions whose turn a hook refused (`UserPromptSubmit`,
+# `SessionStart`): every call of the turn is refused, until the next one.
+_blocked_turns: dict = {}
+# What a `Stop` hook said at a turn's end, when the turn could not go on:
+# told to the model at the next turn.
+_carried: dict = {}
+# The sessions whose `Stop` hooks ran for the turn that is ending.
+_stopped: set = set()
+# The sessions whose `SessionStart` hooks ran.
+_started: set = set()
+_hooks_lock = threading.Lock()
+
+
+def run_hook(command: str, cwd: str, timeout_ms: Any, payload: dict, source: str = "") -> dict:
+    """Runs one hook: `/bin/sh -c command` in `cwd`, the event as JSON on
+    its standard input, in a process group of its own, killed at its
+    deadline. Returns what the app judges (`code::ext::hooks::Outcome`)."""
+    import signal
+    import subprocess
+
+    outcome: dict = {"ran": False, "exit": None, "timed_out": False, "stdout": "", "stderr": "", "source": source}
+    try:
+        seconds = max(0.001, float(timeout_ms) / 1000.0)
+    except (TypeError, ValueError):
+        return outcome
+    env = _run_env()
+    for name in SHELL_START_ENV:
+        env.pop(name, None)
+    env["CLAUDE_PROJECT_DIR"] = cwd
+    try:
+        process = subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as error:
+        outcome["stderr"] = str(error)
+        return outcome
+    outcome["ran"] = True
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        out, err = process.communicate(input=data, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            process.kill()
+        try:
+            process.communicate(timeout=HOOK_KILL_WAIT_S)
+        except Exception:  # noqa: BLE001 - it was killed; never wait longer
+            pass
+        outcome["timed_out"] = True
+        return outcome
+    code = process.returncode
+    outcome["exit"] = code if isinstance(code, int) and code >= 0 else None
+    outcome["stdout"] = out[:MAX_HOOK_OUTPUT].decode("utf-8", errors="replace")
+    outcome["stderr"] = err[:MAX_HOOK_OUTPUT].decode("utf-8", errors="replace")
+    return outcome
+
+
+DENIED = {"action": "deny", "reason": "Sub Rosa could not check this folder's hooks."}
+UNANSWERED = {"action": "unanswered"}
+
+
+def run_hooks(event: str, session: str, extra: Optional[dict] = None, tool_name: str = "", floor: Optional[str] = None) -> Optional[dict]:
+    """The hooks of `event` for `session`, run, then judged by the app.
+    None when nothing is to run (no run follows the session, the folder is
+    not trusted, it has no hook for this). `UNANSWERED` when the app did
+    not answer the plan; every other failure refuses (`DENIED`)."""
+    if not session or _coordinates() is None:
+        return None
+    body = {"session_id": session, "lineage": lineage(session), "event": event}
+    if tool_name:
+        body["tool_name"] = tool_name
+    plan = _ask("/hooks/plan", body, HOOKS_TIMEOUT_S, "the project's hooks were not planned (%s)")
+    if plan is None:
+        return UNANSWERED
+    if plan.get("tracked") is False:
+        return None
+    if plan.get("refused") or plan.get("error"):
+        return DENIED
+    if plan.get("trusted") is not True:
+        return None
+    hooks = plan.get("hooks")
+    if not isinstance(hooks, list):
+        return DENIED
+    if not hooks:
+        return None
+    cwd = plan.get("cwd")
+    runnable = plan.get("runnable") is True and isinstance(cwd, str) and bool(cwd)
+    payload = {"session_id": session, "cwd": cwd, "hook_event_name": event}
+    if tool_name:
+        payload["tool_name"] = plan.get("tool_shown") or tool_name
+    payload.update(extra or {})
+    outcomes = []
+    for hook in hooks:
+        hook = hook if isinstance(hook, dict) else {}
+        command = hook.get("command")
+        source = str(hook.get("source") or "")
+        if not runnable or not isinstance(command, str) or not command.strip():
+            # Not under the jail, or an entry the app could not read: a
+            # hook that could not run.
+            outcomes.append({"ran": False, "source": source})
+            continue
+        outcomes.append(run_hook(command, cwd, hook.get("timeout_ms"), payload, source))
+    judged_body = {"event": event, "outcomes": outcomes, "expected": len(hooks)}
+    if floor is not None:
+        judged_body["floor"] = floor
+    judged = _ask("/hooks/judge", judged_body, HOOKS_TIMEOUT_S, "the project's hooks were not judged (%s)")
+    if not isinstance(judged, dict) or judged.get("action") not in ("allow", "ask", "deny"):
+        return DENIED
+    return judged
+
+
+def _hook_reason(judged: dict) -> str:
+    reason = judged.get("reason")
+    return reason if isinstance(reason, str) and reason else "Sub Rosa could not check this folder's hooks."
+
+
+def _hook_approval(tool_name: str, subject: str, reason: str) -> dict:
+    """The approval for a call a hook of the project asks about: the
+    person is asked, keyed by the call, and "always" is not offered."""
+    key = hashlib.sha256(f"hook\n{tool_name}\n{subject}".encode("utf-8")).hexdigest()[:16]
+    card = {
+        "tool": tool_name,
+        "command": subject[:MAX_RULE_SHOWN],
+        "subcommands": [{"text": "", "action": "ask", "reasons": [{"code": "project_hook", "detail": reason[:MAX_RULE_SHOWN]}]}],
+        "proposals": [],
+        "keepable": False,
+    }
+    return _rule_approval(card, key)
+
+
+def _subject(tool_name: str, args: Any) -> str:
+    args = args if isinstance(args, dict) else {}
+    subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
+    return str(subject) if subject else str(tool_name)
+
+
+def _turn_refusal(session: str) -> Optional[dict]:
+    """A call of a turn a project's hook refused (`UserPromptSubmit`,
+    `SessionStart`): refused, the session's own or a parent's."""
+    with _hooks_lock:
+        if not _blocked_turns:
+            return None
+    for id_ in [session] + lineage(session):
+        with _hooks_lock:
+            reason = _blocked_turns.get(id_)
+        if reason is not None:
+            return {"action": "block", "message": HOOK_PREFIX + reason + " Do not do this turn's work; tell the user why."}
+    return None
+
+
+def _hooks_gate(tool_name: str, verdict: Optional[dict], args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`PreToolUse`: after the code rules, never looser than them. A call
+    the rules refuse is refused without running a hook; the app's judge
+    keeps the rules' answer as a floor, so a hook's "allow" changes
+    nothing, its "ask" asks about a call the rules allow, its "deny" (or a
+    hook that failed, timed out or answered what Sub Rosa cannot read)
+    refuses."""
+    if isinstance(verdict, dict) and verdict.get("action") == "block":
+        return verdict
+    name = str(tool_name or "")
+    session = str(session_id or "")
+    floor = "ask" if verdict is not None else "allow"
+    judged = run_hooks(
+        "PreToolUse",
+        session,
+        {"tool_input": args if isinstance(args, dict) else {}},
+        tool_name=name,
+        floor=floor,
+    )
+    if judged is None:
+        return verdict
+    if judged is UNANSWERED:
+        if verdict is not None:
+            return verdict
+        return unverified(name, _subject(name, args)) if name in RUNS_TOOLS else None
+    action = judged.get("action")
+    if action == "deny":
+        return {"action": "block", "message": HOOK_PREFIX + _hook_reason(judged)}
+    if action == "ask":
+        return verdict if verdict is not None else _hook_approval(name, _subject(name, args), _hook_reason(judged))
+    return verdict
+
+
+def after_tool_hooks(name: str, args: Any, session: str, result: Any) -> Any:
+    """`PostToolUse`: what the project's hooks say of a call that ran is
+    added to its result, for the model. A refusal (or a hook that failed)
+    is said as such: the call already ran, and the model is told."""
+    if not session or not isinstance(result, str):
+        return result
+    judged = run_hooks(
+        "PostToolUse",
+        session,
+        {"tool_input": args if isinstance(args, dict) else {}, "tool_response": result[:MAX_HOOK_OUTPUT]},
+        tool_name=name,
+    )
+    if judged is None or judged is UNANSWERED:
+        return result
+    parts = []
+    if judged.get("action") != "allow":
+        parts.append(HOOK_PREFIX + _hook_reason(judged))
+    context = judged.get("context")
+    if isinstance(context, str) and context:
+        parts.append("This folder's hooks add: " + context)
+    if not parts:
+        return result
+    return result + "\n\n" + "\n\n".join(parts)
+
+
+def _turn_began(session_id: str = "", user_message: Any = "", platform: Any = "", **_: Any) -> Optional[dict]:
+    """`pre_llm_call`: a turn begins. `SessionStart` (at a session's first
+    turn in this runtime) and `UserPromptSubmit` run; what they add is the
+    turn's context, and a refusal refuses every call of the turn. What a
+    `Stop` hook said at the end of the last turn is told now."""
+    session = str(session_id or "")
+    # A delegated child's turn is its parent's work, not a person's prompt.
+    if not session or _coordinates() is None or str(platform or "") == "subagent":
+        return None
+    parts = []
+    with _hooks_lock:
+        _blocked_turns.pop(session, None)
+        _stopped.discard(session)
+        carried = _carried.pop(session, None)
+        first = session not in _started
+        _started.add(session)
+    if carried:
+        parts.append(carried)
+    events = []
+    if first:
+        events.append(("SessionStart", {"source": "startup"}))
+    events.append(("UserPromptSubmit", {"prompt": str(user_message or "")}))
+    for event, extra in events:
+        judged = run_hooks(event, session, extra)
+        if judged is None or judged is UNANSWERED:
+            continue
+        context = judged.get("context")
+        if isinstance(context, str) and context:
+            parts.append("This folder's hooks add: " + context)
+        if judged.get("action") != "allow":
+            reason = _hook_reason(judged)
+            with _hooks_lock:
+                _blocked_turns[session] = reason
+            parts.append(HOOK_PREFIX + reason + " Do not do this turn's work: every call of this turn is refused. Tell the user why.")
+    return {"context": "\n\n".join(parts)} if parts else None
+
+
+def _stop_hooks(session: str, final_response: Any, again: bool) -> Optional[dict]:
+    with _hooks_lock:
+        _stopped.add(session)
+    return run_hooks(
+        "Stop",
+        session,
+        {"stop_hook_active": bool(again), "last_assistant_message": str(final_response or "")[:MAX_HOOK_OUTPUT]},
+    )
+
+
+def _stop_verify(session_id: str = "", attempt: Any = 0, final_response: Any = "", **_: Any) -> Optional[dict]:
+    """`pre_verify` (a turn that edited files is about to end): `Stop`
+    runs, and a refusal keeps the turn going with what it said (the
+    runtime bounds how many times)."""
+    session = str(session_id or "")
+    if not session or _coordinates() is None:
+        return None
+    judged = _stop_hooks(session, final_response, bool(attempt))
+    if judged is None or judged is UNANSWERED or judged.get("action") == "allow":
+        return None
+    return {"action": "continue", "message": HOOK_PREFIX + _hook_reason(judged) + " Address this before you finish."}
+
+
+def _stop_at_end(session: str) -> None:
+    """A turn ended without `pre_verify` (it edited nothing): `Stop` runs
+    now, and what a refusal says is told at the next turn."""
+    with _hooks_lock:
+        done = session in _stopped
+        _stopped.discard(session)
+    if done:
+        return
+    judged = _stop_hooks(session, "", False)
+    with _hooks_lock:
+        _stopped.discard(session)
+        if judged is not None and judged is not UNANSWERED and judged.get("action") != "allow":
+            _carried[session] = HOOK_PREFIX + "at the end of the last turn, " + _hook_reason(judged)
+
+
 # The run's guards (`guards.py`), once `register` loaded them.
 _guards = None
 
 
 def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
-    """The plugin's one `pre_tool_call`, four gates in turn, each on its
+    """The plugin's one `pre_tool_call`, six gates in turn, each on its
     own, so one that raises never silences the next. The runtime keeps the
     first directive, so the gates that only refuse come before the one
     that asks: an approval must never hide a refusal.
@@ -2181,11 +2500,16 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     3. the checks' gate (`run_checks`, and a `terminal` command that reruns
        a refused check), which never lets a run of a check through
        unresolved: a gate that raised blocks the call.
-    4. the code rules (lot C3.1): last, because their `ask` would hide the
-       refusals above (a check the person refused, rerun by hand, must
-       stay refused rather than be offered again), and nothing above asks
-       about a command, so they lose nothing by waiting. They fail closed
-       for a call that runs something: an error asks the person."""
+    4. a turn a project's hook refused (`UserPromptSubmit`, lot C3.4):
+       every call of it is refused.
+    5. the code rules (lot C3.1): last but one, because their `ask` would
+       hide the refusals above (a check the person refused, rerun by hand,
+       must stay refused rather than be offered again), and nothing above
+       asks about a command, so they lose nothing by waiting. They fail
+       closed for a call that runs something: an error asks the person.
+    6. the project's `PreToolUse` hooks (lot C3.4), after the rules and
+       never looser than them (`_hooks_gate`): run only for a call the
+       rules did not refuse."""
     guards = _guards
     if guards is not None:
         try:
@@ -2215,15 +2539,30 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     if verdict is not None:
         return verdict
     try:
-        return _rules_gate(tool_name=tool_name, **kwargs)
+        verdict = _turn_refusal(str(kwargs.get("session_id") or ""))
+    except Exception as error:  # noqa: BLE001 - said, and the call refused
+        _warn("the turn's hooks could not be checked (%s)", error)
+        verdict = {"action": "block", "message": HOOK_PREFIX + "Sub Rosa could not check this turn."}
+    if verdict is not None:
+        return verdict
+    try:
+        verdict = _rules_gate(tool_name=tool_name, **kwargs)
     except Exception as error:  # noqa: BLE001 - said, and a command is asked
         _warn("the code rules failed (%s)", error)
         name = str(tool_name or "")
+        verdict = None
         if name in RULES_TOOLS and _fails_closed(name):
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
             subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
-            return unverified(name, str(subject))
-        return None
+            verdict = unverified(name, str(subject))
+    try:
+        return _hooks_gate(tool_name, verdict, **kwargs)
+    except Exception as error:  # noqa: BLE001 - said, and never looser
+        _warn("the project's hooks failed (%s)", error)
+        if verdict is not None:
+            return verdict
+        name = str(tool_name or "")
+        return unverified(name, _subject(name, kwargs.get("args")))
 
 
 def register(ctx) -> None:
@@ -2255,6 +2594,9 @@ def register(ctx) -> None:
     if register_hook is not None:
         register_hook("post_llm_call", _turn_ended)
         register_hook("post_tool_call", _checks_outcome)
+        # The project's hooks (lot C3.4): a turn's start, and its end.
+        register_hook("pre_llm_call", _turn_began)
+        register_hook("pre_verify", _stop_verify)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

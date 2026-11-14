@@ -1176,8 +1176,59 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Err(_) => (500, json!({"error": "the rules were not read"})),
             }
         }
+        ("POST", "/hooks/plan") => {
+            let Ok(ask) = serde_json::from_slice::<crate::code::ext::hooks::PlanAsk>(&request.body)
+            else {
+                return (
+                    400,
+                    json!({"error": "a hook's question names its session and event"}),
+                );
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let Some(run) = lookup(&lineage) else {
+                // No run follows the session: no folder, nothing to run.
+                return (200, json!({"tracked": false}));
+            };
+            if !may_act(request, own_token, &run, true).await {
+                // Another runtime: its hooks cannot be told, and fail.
+                return (200, json!({"tracked": true, "refused": true}));
+            }
+            let (jailed, _) = spawn_facts(request, own_token);
+            let root = run.folder().to_path_buf();
+            match tokio::task::spawn_blocking(move || {
+                crate::code::ext::hooks::plan_answer(&ask, Some(&root), jailed)
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the hooks were not read"})),
+            }
+        }
+        ("POST", "/hooks/judge") => {
+            let Ok(ask) =
+                serde_json::from_slice::<crate::code::ext::hooks::JudgeAsk>(&request.body)
+            else {
+                return (
+                    200,
+                    json!({"action": "deny", "reason": "Sub Rosa could not read the project's hooks."}),
+                );
+            };
+            (200, crate::code::ext::hooks::judge_answer(&ask))
+        }
         _ => (404, json!({"error": "no such route"})),
     }
+}
+
+/// A coordinates file for spawn `id` (one runtime, its plugin loaded
+/// again by each test process), jailed or not, in `folder` (tests of the
+/// plugins that ask the service).
+#[cfg(test)]
+pub(crate) fn coords_for_tests(home: &Path, folder: &Path, jailed: bool, id: &str) -> PathBuf {
+    let service = ensure_started().expect("the code service");
+    let coords = hand_off_for(home, service, id).expect("coordinates");
+    bind_spawn_folder(id, folder);
+    lock(&SPAWNS).entry(id.to_string()).or_default().jailed = jailed;
+    coords
 }
 
 #[cfg(test)]

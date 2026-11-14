@@ -180,6 +180,8 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t(
         "Sub Rosa cannot read the terminal's environment, so it cannot tell what commands will run.",
       );
+    case "project_hook":
+      return t("A hook of this folder asks you to confirm: {reason}", { reason: detail });
     case "nothing_judged":
       return t("Sub Rosa found no command it could judge in this request.");
     case "glob_too_many":

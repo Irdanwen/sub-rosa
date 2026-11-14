@@ -147,7 +147,35 @@ pub fn granted_with(root: &Path, store: Option<&Path>) -> Option<Inventory> {
 /// a folder brings asks this before it reads or runs any of it.
 #[must_use]
 pub fn granted(root: &Path) -> Option<Inventory> {
+    #[cfg(test)]
+    if let Some(store) = test_store(root) {
+        return granted_with(root, Some(&store));
+    }
     granted_with(root, store_path().as_deref())
+}
+
+/// The answers' file of a test's own folder: tests run side by side, and
+/// this process's file is one for all of them.
+#[cfg(test)]
+static TEST_STORES: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// Answers about `root` come from `store` in this process (tests).
+#[cfg(test)]
+pub(crate) fn use_store_for_tests(root: &Path, store: &Path) {
+    TEST_STORES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(root.to_path_buf(), store.to_path_buf());
+}
+
+#[cfg(test)]
+fn test_store(root: &Path) -> Option<PathBuf> {
+    TEST_STORES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(root)
+        .cloned()
 }
 
 /// Keeps the person's `choice` for `root` (canonical), given for the card
