@@ -24,6 +24,7 @@
 pub mod commands;
 pub mod inventory;
 pub mod runtime;
+pub mod scripts;
 pub mod store;
 
 #[cfg(test)]
