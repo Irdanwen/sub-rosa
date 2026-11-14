@@ -53,6 +53,13 @@ todo = "warn"
 unimplemented = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
+# The launches clippy.toml names (`disallowed-methods`) are refused only
+# where a file denies them: the reaper's three test files, whose one launch
+# is `watched_child` (ADR-0140, eighteenth pass). The product starts
+# processes by design (the runtime, the sidecar, git), so the crate at large
+# keeps the lint off; clippy's configuration has no per-module scope, and a
+# module's `#![deny]` overrides this level.
+disallowed_methods = "allow"
 
 [build-dependencies]
 tauri-build = { version = "2.4.0", features = [] }

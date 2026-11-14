@@ -5049,6 +5049,18 @@ ralentissement simulé (crochet de test, 150 ms par passe), où ils
   `every_launch_of_the_tests_is_spawn_watched` n'a plus aucune exemption ;
   la garde n'achève un pid que s'il a la date confiée, et une session que
   si son numéro mène encore la session confiée (testés) ;
+- passe 18 (tests et configuration de clippy) : l'interdiction des
+  lancements est confiée à clippy. `src-tauri/clippy.toml` déclare
+  `disallowed-methods` (spawn, status et output de `Command`, std et tokio,
+  `CommandExt::exec`, `fork`, `posix_spawn(p)`, la famille `exec`,
+  `system`, `popen` de libc). `Cargo.toml` laisse la règle éteinte pour la
+  crate, qui lance des processus par conception. Les trois fichiers de
+  tests du reaper la refusent (`#![deny]`), et seul `watched_child` l'y
+  permet. Par défaut, un lancement a sa propre session, surveillée
+  (`spawn_watched_in_harness_session` ne sert qu'à `a_jailed_sleeper(true)`).
+  L'orphelin d'une double fourche attend un octet du test (`go_pipe`) avant
+  d'agir, et finit seul si le test échoue avant. À la reprise d'amont,
+  garder les deux blocs de `Cargo.toml` et de `clippy.toml` ;
 - un membre disparu pendant la question : le groupe répond par un membre
   vivant du jail (`living_member`, arrêt quand la liste du groupe ne change
   plus, `CHASE`, `CHASES_PER_GROUP`), puis le gel retrouve son témoin par

@@ -5,7 +5,8 @@
 //! answer for `run_marker`), never its environment. Every signal goes
 //! through the test barrier (`jail_reaper_gate.rs`), never mutated; what a
 //! stop must spare is never registered, so a signal aimed at it is noted,
-//! never sent.
+//! never sent. Clippy refuses any launch here but `watched_child`'s.
+#![deny(clippy::disallowed_methods)]
 
 use super::*;
 
@@ -22,7 +23,10 @@ enum Orphan {
 }
 
 /// A double fork whose orphan leaves the session and becomes what `orphan`
-/// says.
+/// says, once released: it writes its pid and session, then waits for a
+/// byte on its standard input (`go_pipe`) before doing anything else, and
+/// ends at once if the test's end of the pipe closes first (audit 14,
+/// R14-2).
 fn double_fork(orphan: &Orphan) -> String {
     let exec = match orphan {
         Orphan::Kept => "time.sleep(120)\n        os._exit(0)".to_string(),
@@ -32,8 +36,21 @@ fn double_fork(orphan: &Orphan) -> String {
         ),
     };
     format!(
-        "import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        open(sys.argv[1], 'w').write('%d %d' % (os.getpid(), os.getsid(0)))\n        {exec}\n    os._exit(0)\ntime.sleep(120)\n"
+        "import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        open(sys.argv[1], 'w').write('%d %d' % (os.getpid(), os.getsid(0)))\n        if os.read(0, 1) != b'x':\n            os._exit(0)\n        {exec}\n    os._exit(0)\ntime.sleep(120)\n"
     )
+}
+
+/// The orphan's pid and session, once it has written them (`double_fork`).
+fn orphan_written(pid_file: &std::path::Path) -> Option<(u32, u32)> {
+    for () in until_the_event() {
+        let text = std::fs::read_to_string(pid_file).unwrap_or_default();
+        let mut parts = text.split_whitespace().map(str::parse::<u32>);
+        if let (Some(Ok(pid)), Some(Ok(session))) = (parts.next(), parts.next()) {
+            return Some((pid, session));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    None
 }
 
 /// A jailed launch under the tests' profile, in a session of its own, its
@@ -68,6 +85,14 @@ fn a_run_by(
         Some(orphan) => double_fork(orphan),
         None => "import time\ntime.sleep(120)\n".to_string(),
     };
+    // The orphan, if any, waits on `go` until it is watched (R14-2).
+    let (stdin, mut go) = match orphan {
+        Some(_) => {
+            let (read, write) = super::go_pipe();
+            (read, Some(write))
+        }
+        None => (std::process::Stdio::null(), None),
+    };
     let mut runtime = std::process::Command::new(super::super::super::SANDBOX_EXEC_PATH);
     if named {
         runtime.args(run_args(mark));
@@ -80,29 +105,20 @@ fn a_run_by(
         .arg("/bin/sleep")
         .env_clear()
         .env(JAIL_MARK_ENV, mark)
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::super::sandbox_profile::own_session(&mut runtime);
-    let mut runtime = launch(&mut runtime);
-    // Its session too (it leads one), by the same object, before anything
-    // here can fail (audits 12 and 13).
-    runtime.session();
+    // In a session of its own, watched by the same object (audits 12 to 14).
+    let runtime = launch(&mut runtime);
     let mut watch = super::LoopGuard::watching();
     let mut found = None;
-    if orphan.is_some() {
-        for () in until_the_event() {
-            let text = std::fs::read_to_string(pid_file.path()).unwrap_or_default();
-            let mut parts = text.split_whitespace().map(str::parse::<u32>);
-            if let (Some(Ok(pid)), Some(Ok(session))) = (parts.next(), parts.next()) {
-                found = Some((pid, session));
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
+    if let Some(mut go) = go.take() {
+        found = orphan_written(pid_file.path());
         if let Some((pid, session)) = found {
             watch.watch_session(session);
             watch.watch_process(pid);
+            // Watched: released now, never before.
+            std::io::Write::write_all(&mut go, b"x").unwrap();
         }
         let (pid, _) = found.expect("the orphan never started");
         for () in until_the_event() {
@@ -716,24 +732,32 @@ fn a_leader_dying_after_it_is_led_ends_its_run() {
 }
 
 /// The reaper's tests start a process in one place only (ADR-0140,
-/// seventeenth pass): `spawn_watched` (and `spawn_watched_in_run`, the
-/// same through the app's `spawn_in_run`), which takes the child in a guard
-/// bound to its pid and start before handing it back. Nowhere else in the
-/// three files is a process started, with no exception: no `.spawn(`, no
-/// fork or exec of the system's. The places that break it, by file and line.
+/// seventeenth and eighteenth passes): `watched_child`, which takes the
+/// child in a guard bound to its pid and start before handing it back. The
+/// proof is clippy's (`disallowed-methods`, denied in the three files, which
+/// sees a call by any path, alias or import); this reading of the text only
+/// backs it up, for what clippy cannot name (a function declared here in an
+/// `extern` block). The places that break it, by file and line.
 fn launches_outside_spawn_watched(text: &str) -> Vec<usize> {
     let tokens = [
         format!(".{}(", "spawn"),
+        format!(".{}()", "status"),
+        format!(".{}()", "output"),
+        format!("Command::{}", "spawn"),
         format!("libc::{}", "fork"),
+        format!("libc::{}", "vfork"),
         format!("libc::{}", "posix_spawn"),
         format!("libc::{}", "exec"),
+        format!("libc::{}", "system"),
+        format!("libc::{}", "popen"),
         format!("CommandExt::{}", "exec"),
         format!(".{}()", "exec"),
+        format!("extern {}", "\"C\""),
     ];
     let lines: Vec<&str> = text.lines().collect();
-    // The two launch points' bodies, from their `fn` line to their end.
+    // The launch point's body, from its `fn` line to its end.
     let mut inside = vec![false; lines.len()];
-    for name in ["fn spawn_watched(", "fn spawn_watched_in_run("] {
+    for name in ["fn watched_child("] {
         if let Some(start) = lines.iter().position(|line| line.starts_with(name)) {
             let end = lines[start..]
                 .iter()
@@ -777,10 +801,10 @@ fn every_launch_of_the_tests_is_spawn_watched() {
     }
     // The rule sees a launch anywhere else, whatever comment stands above.
     let elsewhere = format!(
-        "// Ends by itself at once.\nlet child = Command::new(\"/bin/sleep\").arg(\"120\").{}().unwrap();\n",
-        "spawn"
+        "// Ends by itself at once.\nlet child = Command::new(\"/bin/sleep\").arg(\"120\").{}().unwrap();\nlet _ = Command::new(\"/bin/sh\").{}();\nextern {} {{ fn vfork() -> i32; }}\n",
+        "spawn", "status", "\"C\""
     );
-    assert_eq!(launches_outside_spawn_watched(&elsewhere), vec![2]);
+    assert_eq!(launches_outside_spawn_watched(&elsewhere), vec![2, 3, 4]);
 }
 
 /// What `spawn_watched` hands back is ended with its guard, whatever the
@@ -826,6 +850,69 @@ fn a_run_watches_its_launchs_session() {
         runtime.watches_own_session(),
         "a_run_by did not watch its launch's session"
     );
+}
+
+/// A launch runs in a session of its own by default, watched with it: what
+/// it leaves in the background dies with its guard (audit 14, R14-3).
+#[test]
+fn a_launch_leaves_nothing_behind_its_guard() {
+    let pid_file = tempfile::NamedTempFile::new().unwrap();
+    let mut shell = std::process::Command::new("/bin/sh");
+    shell
+        .args(["-c", "/bin/sleep 120 &\necho $! > \"$1\"\n", "sh"])
+        .arg(pid_file.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut launch = super::spawn_watched(&mut shell);
+    let mut left = 0u32;
+    for () in until_the_event() {
+        let text = std::fs::read_to_string(pid_file.path()).unwrap_or_default();
+        if let Ok(pid) = text.trim().parse() {
+            left = pid;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(left > 0, "the shell never wrote its background pid");
+    // Ends what is left whatever the check below finds, after it.
+    let _after = super::watched(left);
+    let _ = launch.wait();
+    drop(launch);
+    assert!(
+        super::ends_while_watched(left),
+        "a process left in the background outlived its launch's guard"
+    );
+}
+
+/// An orphan of `a_run_by` does nothing until the test watches it, and if
+/// the test fails before (its end of `go_pipe` dropped), it ends by itself:
+/// nothing is ever left unwatched in that window (audit 14, R14-2).
+#[test]
+fn an_orphan_never_released_ends_by_itself() {
+    let pid_file = tempfile::NamedTempFile::new().unwrap();
+    let (stdin, go) = super::go_pipe();
+    let mut command = std::process::Command::new("/usr/bin/python3");
+    command
+        .args(["-I", "-c", &double_fork(&Orphan::Sleep)])
+        .arg(pid_file.path())
+        .arg("/bin/sleep")
+        .env_clear()
+        .stdin(stdin)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let runtime = super::spawn_watched(&mut command);
+    let (pid, session) = orphan_written(pid_file.path()).expect("the orphan never started");
+    // Ends what is left whatever the check below finds, after it.
+    let mut after = super::LoopGuard::watching();
+    after.watch_session(session);
+    after.watch_process(pid);
+    // As a test failing before the release.
+    drop(go);
+    let ended = super::ends_while_watched(pid);
+    drop(runtime);
+    drop(after);
+    assert!(ended, "an orphan never released outlived its test");
 }
 
 /// What enters a run, file by file, in every source of the crate but the

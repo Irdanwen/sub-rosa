@@ -1,6 +1,10 @@
 //! The reaper's tests (ADR-0140), apart from `jail_reaper.rs` so the module
 //! stays under the size ceiling. Every signal goes through the test barrier
-//! (`jail_reaper_gate.rs`), never mutated.
+//! (`jail_reaper_gate.rs`), never mutated. A process is started here only
+//! by `watched_child`: clippy refuses every other launch in the three files
+//! (`disallowed-methods` in `clippy.toml`, denied here; ADR-0140, eighteenth
+//! pass).
+#![deny(clippy::disallowed_methods)]
 
 use super::*;
 
@@ -54,7 +58,6 @@ fn a_process_that_left_the_session_dies_with_the_runtime() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .env(JAIL_MARK_ENV, &mark);
-    super::super::sandbox_profile::own_session(&mut runtime);
     let mut runtime = spawn_watched(&mut runtime);
     let mut guard = LoopGuard::new(runtime.id(), &mark);
     let mut grandchild = 0u32;
@@ -109,12 +112,36 @@ fn jail_like_of(marker: &str) -> String {
     )
 }
 
+/// The pipe an orphan waits on before it does anything (`DOUBLE_FORK`, `double_fork`): its
+/// reading end for the launch's standard input, its writing end the test's.
+/// The test writes once the orphan is watched; if the test fails before,
+/// the writing end drops with it, the orphan reads the end of the pipe and
+/// ends by itself. Both ends close on exec in this process (no other launch
+/// keeps the writing end open).
+fn go_pipe() -> (std::process::Stdio, std::fs::File) {
+    use std::os::fd::FromRawFd as _;
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe(2) fills the two descriptors; each is then owned once.
+    let (read, write) = unsafe {
+        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0, "no pipe");
+        for fd in fds {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        (
+            std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+            std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+        )
+    };
+    (read.into(), write.into())
+}
+
 /// A made-up table, every process read.
 fn listed(table: &[(u32, Seen)]) -> impl Iterator<Item = (u32, Option<Seen>)> + '_ {
     table.iter().map(|&(pid, found)| (pid, Some(found)))
 }
 
-const DOUBLE_FORK: &str = "import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        open(sys.argv[1], 'w').write('%d %d' % (os.getpid(), os.getsid(0)))\n        os.execve(sys.argv[2], [sys.argv[2], '120'], {})\n    os._exit(0)\ntime.sleep(120)\n";
+/// A double fork whose orphan, once released (`go_pipe`), execs `program`.
+const DOUBLE_FORK: &str = "import os,sys,time\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n        open(sys.argv[1], 'w').write('%d %d' % (os.getpid(), os.getsid(0)))\n        if os.read(0, 1) != b'x':\n            os._exit(0)\n        os.execve(sys.argv[2], [sys.argv[2], '120'], {})\n    os._exit(0)\ntime.sleep(120)\n";
 
 /// The child gives up the app's responsibility (the private disclaim
 /// attribute) and its session in one `posix_spawn`, with no environment.
@@ -150,6 +177,8 @@ fn runtime_with_an_orphan_by(
     let pid_file = tempfile::NamedTempFile::new().unwrap();
     let profile_file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(profile_file.path(), profile).unwrap();
+    // A double fork's orphan waits on `go` until it is watched (R14-2).
+    let (stdin, mut go) = go_pipe();
     let mut runtime = std::process::Command::new(super::super::SANDBOX_EXEC_PATH);
     runtime
         .arg("-f")
@@ -158,11 +187,10 @@ fn runtime_with_an_orphan_by(
         .arg(pid_file.path())
         .arg(program)
         // Never the harness's pipes: a survivor would hold them open.
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .env(JAIL_MARK_ENV, &mark);
-    super::super::sandbox_profile::own_session(&mut runtime);
     let runtime = spawn_watched(&mut runtime);
     let mut guard = LoopGuard::new(runtime.id(), &mark);
     let mut orphan = 0u32;
@@ -184,6 +212,9 @@ fn runtime_with_an_orphan_by(
     // A spawn with `POSIX_SPAWN_SETSID` leads its own session; a double
     // fork's session is its vanished middle process's.
     guard.session(session.unwrap_or(orphan));
+    // Watched: released now, never before.
+    std::io::Write::write_all(&mut go, b"x").unwrap();
+    drop(go);
     for () in until_the_event() {
         if parent_of(orphan) == Some(1) {
             break;
@@ -253,11 +284,12 @@ fn an_orphan_named_like_an_xpc_service_dies_with_the_runtime() {
     .unwrap();
     let program = dir.path().join("a.xpc/Contents/MacOS/a");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-    let built = std::process::Command::new("/usr/bin/cc")
-        .arg(&source)
-        .arg("-o")
-        .arg(&program)
-        .status();
+    let built = run_watched(
+        std::process::Command::new("/usr/bin/cc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&program),
+    );
     if !built.is_ok_and(|status| status.success()) {
         eprintln!("no C compiler here; skipped");
         return;
@@ -348,7 +380,6 @@ fn a_group_answers_for_a_member_gone_while_asked() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut parent);
     let mut parent = spawn_watched(&mut parent);
     let mut guard = LoopGuard::new(parent.id(), &mark);
     let _ = parent.wait();
@@ -441,7 +472,6 @@ fn a_recycled_group_number_is_never_signalled() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = spawn_watched(&mut outside);
     let group = outside.id();
     for () in until_the_event() {
@@ -508,7 +538,6 @@ fn a_chase_ends_on_a_group_that_does_not_change() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = spawn_watched(&mut outside);
     let group = outside.id();
     for () in until_the_event() {
@@ -596,7 +625,6 @@ fn a_jailed_program_dies(marked: bool, loop_script: &str) {
     if marked {
         runtime.env(JAIL_MARK_ENV, &mark);
     }
-    super::super::sandbox_profile::own_session(&mut runtime);
     let mut runtime = spawn_watched(&mut runtime);
     // Whatever happens next, the loop dies with the test.
     let mut guard = LoopGuard::new(runtime.id(), &mark);
@@ -692,7 +720,6 @@ fn a_live_runtimes_processes_are_spared() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut runtime);
     let mut runtime = spawn_watched(&mut runtime);
     let _guard = LoopGuard::new(runtime.id(), &mark);
     let mut child = 0u32;
@@ -816,7 +843,6 @@ fn the_child_of_an_orphan_of_the_jail_is_one() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut runtime);
     let mut runtime = spawn_watched(&mut runtime);
     let _guard = LoopGuard::new(runtime.id(), &mark);
     let mut pids = (0u32, 0u32);
@@ -866,7 +892,6 @@ fn a_member_taken_in_place_of_the_one_found_is_under_the_jail() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut outside);
     let mut outside = spawn_watched(&mut outside);
     let group = outside.id();
     let mut started = false;
@@ -914,7 +939,6 @@ fn a_group_is_frozen_through_a_living_member_when_the_one_found_is_gone() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut found);
     let found = spawn_watched(&mut found);
     let found_pid = found.id();
     let _guard = LoopGuard::new(found_pid, &mark);
@@ -995,7 +1019,6 @@ fn a_child_that_dropped_the_mark_dies_with_its_frozen_parent() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut reader);
     let mut reader = spawn_watched(&mut reader);
     let mut guard = LoopGuard::new(reader.id(), &mark);
     let mut child = 0u32;
@@ -1060,7 +1083,6 @@ fn an_unmarked_member_of_a_found_group_dies_with_it() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut reader);
     let mut reader = spawn_watched(&mut reader);
     let _guard = LoopGuard::new(reader.id(), &mark);
     let mut member = 0u32;
@@ -1187,7 +1209,6 @@ fn a_marked_process_older_than_its_mark_is_spared() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        super::super::sandbox_profile::own_session(&mut sleeper);
         spawn_watched(&mut sleeper)
     };
     let mut older = spawn(&mark);
@@ -1334,7 +1355,6 @@ fn a_kill_checks_the_start_time_first() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut sleeper);
     let mut sleeper = spawn_watched(&mut sleeper);
     let _guard = LoopGuard::new(sleeper.id(), &mark);
     let started = seen(sleeper.id()).unwrap().started;
@@ -1357,16 +1377,13 @@ fn a_process_outside_the_jail_is_never_taken_for_the_marks() {
     let sleeping = "import time\ntime.sleep(120)\n";
     // /usr/bin/python3 hands over to an interpreter whose environment
     // the system shows (an Apple program's it hides).
-    // Each in a session of its own, watched as such.
+    // Each in a session of its own (`spawn_watched`), watched as such.
     let spawn = |mut command: std::process::Command| {
         command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        super::super::sandbox_profile::own_session(&mut command);
-        let mut child = spawn_watched(&mut command);
-        child.session();
-        child
+        spawn_watched(&mut command)
     };
     let mut in_pwd = std::process::Command::new("/usr/bin/python3");
     in_pwd
@@ -1548,7 +1565,6 @@ fn a_slow_pass_past_the_deadline_still_freezes_what_it_found() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::sandbox_profile::own_session(&mut carrier);
     let mut carrier = spawn_watched(&mut carrier);
     let _guard = LoopGuard::new(carrier.id(), &mark);
     let needle = mark_needle(&mark);
@@ -1671,6 +1687,13 @@ impl LoopGuard {
 /// was handed in, is still that session: its leader still that process, or
 /// gone (a group's and a session's number stays held while a member of it
 /// lives, so it cannot have been given to another).
+///
+/// That last rule is the kernel's: XNU's `forkproc()` (bsd/kern/kern_fork.c,
+/// apple-oss-distributions/xnu) skips any pid still in use as a process, a
+/// process group or a session (`phash_find_locked`, `pghash_exists_locked`,
+/// `session_find_locked`), as POSIX asks (XBD, "Process ID Reuse"). A
+/// session's number whose leader is gone is therefore still that session
+/// while any member lives, and free (nothing to signal) once none does.
 fn still_the_session(session: i32, leader: Option<StartTime>) -> bool {
     match seen(session as u32) {
         Some(found) if found.status != SZOMB => leader == Some(found.started),
@@ -1680,8 +1703,8 @@ fn still_the_session(session: i32, leader: Option<StartTime>) -> bool {
 
 /// What a test started, with the guard that ends it when the test ends,
 /// failed or not: the one way the reaper's tests start a process
-/// (`spawn_watched`), so none is ever started outside a guard (ADR-0140,
-/// seventeenth pass). It reads as the `Child`.
+/// (`watched_child`), so none is ever started outside a guard (ADR-0140,
+/// seventeenth and eighteenth passes). It reads as the `Child`.
 struct Watched {
     child: std::process::Child,
     guard: LoopGuard,
@@ -1701,12 +1724,6 @@ impl std::ops::DerefMut for Watched {
 }
 
 impl Watched {
-    /// Its own session (it leads one), watched too, bound by its start.
-    fn session(&mut self) {
-        let id = self.child.id();
-        self.guard.watch_session(id);
-    }
-
     /// Whether its own session is watched.
     fn watches_own_session(&self) -> bool {
         self.guard.holds_session(self.child.id())
@@ -1719,12 +1736,36 @@ impl Watched {
     }
 }
 
-/// Starts `command` and takes the child at once in a guard bound to its pid
-/// and start: the only place the reaper's tests start a process
-/// (`every_launch_of_the_tests_is_spawn_watched`).
+/// Where a launch runs: in a session of its own, watched with it, so what
+/// it leaves in the background dies with the guard (the default); or in the
+/// harness's session, where only its pid is watched (a test that needs it
+/// there, and says why).
+#[derive(Clone, Copy, PartialEq)]
+enum SessionOf {
+    Own,
+    Harness,
+}
+
+/// How a launch starts: by the test, or through the app's own launch of a
+/// run (`spawn_in_run`, which enters the run, if any, before the spawn).
+enum Through<'a> {
+    Test,
+    Run(Option<&'a str>),
+}
+
+/// Starts `command` in a session of its own, the child and its session
+/// taken at once in a guard bound to its pid and start.
 fn spawn_watched(command: &mut std::process::Command) -> Watched {
-    let child = command.spawn().expect("the test's launch");
-    watched_child(child)
+    let (child, _) =
+        watched_child(command, SessionOf::Own, Through::Test).expect("the test's launch");
+    child
+}
+
+/// The same, left in the harness's session: only its pid is watched.
+fn spawn_watched_in_harness_session(command: &mut std::process::Command) -> Watched {
+    let (child, _) =
+        watched_child(command, SessionOf::Harness, Through::Test).expect("the test's launch");
+    child
 }
 
 /// The same through the app's own launch of a run (`spawn_in_run`): the run
@@ -1733,15 +1774,39 @@ fn spawn_watched_in_run(
     mark: Option<&str>,
     command: &mut std::process::Command,
 ) -> (Watched, Option<LiveRun>) {
-    let (child, run) = spawn_in_run(mark, || command.spawn()).expect("the test's launch");
-    (watched_child(child), run)
+    watched_child(command, SessionOf::Own, Through::Run(mark)).expect("the test's launch")
 }
 
-/// `child`, just started, taken in its guard.
-fn watched_child(child: std::process::Child) -> Watched {
+/// `spawn_watched`, waited for: its exit status, or why it never started.
+fn run_watched(command: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    let (mut child, _) = watched_child(command, SessionOf::Own, Through::Test)?;
+    child.wait()
+}
+
+/// Starts `command` and takes the child at once in a guard bound to its pid
+/// and start, with its own session unless `session` says the harness's.
+// The one launch of the reaper's tests: every other spawn, fork or exec in
+// the three files fails `cargo clippy` (`disallowed-methods`, denied there),
+// so no process is ever started outside a guard.
+#[allow(clippy::disallowed_methods)]
+fn watched_child(
+    command: &mut std::process::Command,
+    session: SessionOf,
+    through: Through<'_>,
+) -> std::io::Result<(Watched, Option<LiveRun>)> {
+    if session == SessionOf::Own {
+        super::super::sandbox_profile::own_session(command);
+    }
+    let (child, run) = match through {
+        Through::Test => (command.spawn()?, None),
+        Through::Run(mark) => spawn_in_run(mark, || command.spawn())?,
+    };
     let mut guard = LoopGuard::watching();
     guard.watch_process(child.id());
-    Watched { child, guard }
+    if session == SessionOf::Own {
+        guard.watch_session(child.id());
+    }
+    Ok((Watched { child, guard }, run))
 }
 
 /// A guard that ends the process `pid`, which the test just started, when

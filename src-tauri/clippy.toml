@@ -14,3 +14,29 @@ type-complexity-threshold = 250
 # its fixture should panic, and say so.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+# Every way to start a process, refused in the reaper's tests only (the
+# crate allows the lint, those files deny it; see Cargo.toml): there, the
+# one launch is `watched_child`, which takes the child in its guard
+# (ADR-0140, eighteenth pass). `vfork` and `nix` are absent on purpose:
+# libc declares no `vfork` for Apple targets, and `nix` is no dependency.
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "start it through watched_child" },
+    { path = "std::process::Command::status", reason = "start it through watched_child" },
+    { path = "std::process::Command::output", reason = "start it through watched_child" },
+    { path = "std::os::unix::process::CommandExt::exec", reason = "start it through watched_child" },
+    { path = "tokio::process::Command::spawn", reason = "start it through watched_child" },
+    { path = "tokio::process::Command::status", reason = "start it through watched_child" },
+    { path = "tokio::process::Command::output", reason = "start it through watched_child" },
+    { path = "libc::fork", reason = "start it through watched_child" },
+    { path = "libc::posix_spawn", reason = "start it through watched_child" },
+    { path = "libc::posix_spawnp", reason = "start it through watched_child" },
+    { path = "libc::execv", reason = "start it through watched_child" },
+    { path = "libc::execve", reason = "start it through watched_child" },
+    { path = "libc::execvp", reason = "start it through watched_child" },
+    { path = "libc::execvP", reason = "start it through watched_child" },
+    { path = "libc::execl", reason = "start it through watched_child" },
+    { path = "libc::execle", reason = "start it through watched_child" },
+    { path = "libc::execlp", reason = "start it through watched_child" },
+    { path = "libc::system", reason = "start it through watched_child" },
+    { path = "libc::popen", reason = "start it through watched_child" },
+]

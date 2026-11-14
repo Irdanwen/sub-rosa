@@ -2,7 +2,8 @@
 //! nothing (ADR-0140, addendum 2026-11-09), apart from
 //! `jail_reaper_tests.rs` so each file stays under the size ceiling. Every
 //! signal goes through the test barrier (`jail_reaper_gate.rs`), never
-//! mutated.
+//! mutated. Clippy refuses any launch here but `watched_child`'s.
+#![deny(clippy::disallowed_methods)]
 
 use super::*;
 
@@ -17,16 +18,15 @@ fn a_jailed_sleeper(in_ours: bool) -> (super::Watched, Seen) {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    if in_ours {
+    // In the harness's session on purpose when `in_ours` (a group of its
+    // own there): what is asked is whether a pass ever signals the
+    // harness's session, so the sleeper must be in it.
+    let sleeper = if in_ours {
         std::os::unix::process::CommandExt::process_group(&mut sleeper, 0);
+        super::spawn_watched_in_harness_session(&mut sleeper)
     } else {
-        super::super::super::sandbox_profile::own_session(&mut sleeper);
-    }
-    let mut sleeper = super::spawn_watched(&mut sleeper);
-    // Its own session watched too when it has one (never the harness's).
-    if !in_ours {
-        sleeper.session();
-    }
+        super::spawn_watched(&mut sleeper)
+    };
     for () in until_the_event() {
         if runs_under_the_jail(sleeper.id()) {
             break;
@@ -49,9 +49,7 @@ fn an_outside_sleeper() -> (super::Watched, Seen) {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::super::sandbox_profile::own_session(&mut outside);
-    let mut outside = super::spawn_watched(&mut outside);
-    outside.session();
+    let outside = super::spawn_watched(&mut outside);
     for () in until_the_event() {
         if seen(outside.id()).is_some() {
             break;
@@ -199,7 +197,6 @@ fn a_group_is_frozen_only_through_a_witness_that_passes_every_check() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::super::sandbox_profile::own_session(&mut leader);
     let mut leader = super::spawn_watched(&mut leader);
     let mut guard = LoopGuard::new(leader.id(), &new_mark());
     let _ = leader.wait();
@@ -288,7 +285,6 @@ fn a_live_runtime_is_not_frozen_for_an_orphan_left_in_its_group() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::super::sandbox_profile::own_session(&mut other);
     let mut other = super::spawn_watched(&mut other);
     let mut guard = LoopGuard::new(other.id(), &its_mark);
     for () in until_the_event() {
@@ -523,7 +519,6 @@ fn a_loop_that_starts_a_session_at_each_fork_dies_with_the_runtime() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::super::sandbox_profile::own_session(&mut runtime);
     let mut runtime = super::spawn_watched(&mut runtime);
     let mut guard = super::LoopGuard::new(runtime.id(), &mark);
     // The harness: registers each member's pid, then its session, and
@@ -679,20 +674,21 @@ fn a_kernel_entry_is_read_where_it_was_measured() {
 /// pid and its session.
 fn an_unregistered_orphan() -> (super::Watched, u32, u32) {
     let pid_file = tempfile::NamedTempFile::new().unwrap();
+    // The orphan waits on `go` until it is watched (audit 14, R14-2).
+    let (stdin, mut go) = super::go_pipe();
     let mut runtime = super::jailed_python();
     runtime
         .args(["-I", "-c", super::DOUBLE_FORK])
         .arg(pid_file.path())
         .arg("/bin/sleep")
         .env_clear()
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::super::sandbox_profile::own_session(&mut runtime);
+    // Watched with its session, never registered: the barrier still
+    // refuses a signal to it, and the harness ends it whatever fails
+    // (audit 12, R12-1).
     let mut runtime = super::spawn_watched(&mut runtime);
-    // Watched, never registered: the barrier still refuses a signal to it,
-    // and the harness ends it whatever fails (audit 12, R12-1).
-    runtime.session();
     let (mut orphan, mut sid) = (0u32, 0u32);
     for () in until_the_event() {
         let text = std::fs::read_to_string(pid_file.path()).unwrap_or_default();
@@ -706,7 +702,10 @@ fn an_unregistered_orphan() -> (super::Watched, u32, u32) {
     if orphan > 0 {
         runtime.guard().watch_session(sid);
         runtime.guard().watch_process(orphan);
+        // Watched: released now, never before.
+        std::io::Write::write_all(&mut go, b"x").unwrap();
     }
+    drop(go);
     assert!(orphan > 0, "the orphan never started");
     for () in until_the_event() {
         if parent_of(orphan) == Some(1) {
@@ -1510,7 +1509,6 @@ fn the_guard_leaves_a_session_led_by_another_alone() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    super::super::super::sandbox_profile::own_session(&mut sleep);
     let leader = super::spawn_watched(&mut sleep);
     let pid = leader.id();
     let started = seen(pid).unwrap().started;
