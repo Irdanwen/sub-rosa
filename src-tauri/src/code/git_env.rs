@@ -20,13 +20,13 @@
 //! read-only command (`status`, `diff`) runs, with no use for the agent. It
 //! is no boundary: a command the rules allow can still be given another
 //! value (`-c`, asked), and a repository's hooks run on `commit` and
-//! `checkout`, which the rules allow only under the jail. The jail does not
-//! yet keep `.git` read-only (lot C2.5); until then a program allowed under
-//! it can still write `.git`.
+//! `checkout`, which the rules allow only under the jail, which keeps
+//! `.git` read-only (lot C2.5).
 //!
-//! The terminal inherits the runtime's environment; a line that changes
-//! these variables is asked (they are not in the environment list), and the
-//! terminal's snapshot reports a change made anyway.
+//! The person's terminal (lot C2.4) starts from a closed list of variables
+//! and these two keys (`code::surface::terminal`, audit P2, E-1): a bare
+//! repository the agent planted is not found by the git the person types
+//! there either.
 
 use std::ffi::OsString;
 use std::process::Command;

@@ -3,8 +3,8 @@
 //! folder, drawn by xterm in the window.
 //!
 //! It is the person's, not the agent's: it runs outside the jail, as them,
-//! with their shell and their environment, less the app's own variables
-//! (the sidecar's and the runtime's coordinates and tokens). The agent never
+//! with their shell, and an environment that is a closed list ([`ALLOWED`]):
+//! the login shell builds the rest from their profile. The agent never
 //! reads it: nothing here is reachable from the code service, and its output
 //! goes to the one window that opened it, by a channel of its own. The
 //! window says so.
@@ -34,16 +34,27 @@ pub const MAIN_WINDOW: &str = "main";
 /// The most terminals open at once.
 const MAX_OPEN: usize = 8;
 
-/// Variables of the app's own process a person's shell never inherits: the
-/// sidecar's and the runtime's coordinates and tokens.
-const APP_PREFIXES: &[&str] = &[
-    "JUNE_",
-    "OS_JUNE_",
-    "SUBROSA_",
-    "CARPE_DIEM",
-    "HERMES_",
-    "TAURI_",
-];
+/// The variables the person's shell starts with, a closed list: who they
+/// are, their shell and their language. Everything else of the app's
+/// process stays out (its own coordinates, a provider's key, a tool's
+/// settings): the login shell builds the rest from the person's profile.
+/// `PATH` is the system's, which the profile extends.
+pub const ALLOWED: &[&str] = &["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"];
+/// The prefix of the locale variables (`LC_ALL`, `LC_CTYPE`...).
+const LOCALE_PREFIX: &str = "LC_";
+/// The system's `PATH`.
+pub const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// Whether the person's shell starts with this variable of the app's.
+#[must_use]
+pub fn is_allowed(name: &str) -> bool {
+    ALLOWED.contains(&name)
+        || (name.starts_with(LOCALE_PREFIX)
+            && name.len() > LOCALE_PREFIX.len()
+            && name[LOCALE_PREFIX.len()..]
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c == '_'))
+}
 
 struct Open {
     /// The window that opened it: no other may type, resize or close it.
@@ -58,13 +69,6 @@ static OPEN: LazyLock<Mutex<HashMap<String, Arc<Mutex<Open>>>>> =
 
 fn failed(error: impl std::fmt::Display) -> AppError {
     AppError::new("code_terminal_failed", error.to_string())
-}
-
-/// Whether a variable of the app's process stays out of the person's shell.
-#[must_use]
-pub fn is_app_variable(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    APP_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
 }
 
 /// Whether the person's terminal may open in `folder`. The one gate: a
@@ -82,28 +86,16 @@ pub fn may_open_terminal(_folder: &std::path::Path) -> Result<(), AppError> {
     ))
 }
 
-/// The `GIT_CONFIG_*` variables that keep the person's git from starting an
-/// fsmonitor in the terminal (a program `.git/config` names), appended after
-/// those the person's environment already sets.
+/// The `GIT_CONFIG_*` variables of the terminal's git, the runtime's own
+/// (`code::git_env::FORCED`): `safe.bareRepository=explicit`, so a folder the
+/// agent filled with `HEAD`, `objects/` and `refs/` under another name than
+/// `.git` is no repository to it, and `core.fsmonitor=false`. The shell
+/// starts with no other `GIT_CONFIG_*`, so they are the only ones.
 #[must_use]
-pub fn git_overrides(existing_count: Option<&str>) -> Vec<(String, String)> {
-    let count = existing_count
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    vec![
-        (
-            format!("GIT_CONFIG_KEY_{count}"),
-            "core.fsmonitor".to_string(),
-        ),
-        (format!("GIT_CONFIG_VALUE_{count}"), "false".to_string()),
-        ("GIT_CONFIG_COUNT".to_string(), (count + 1).to_string()),
-    ]
-}
-
-/// Of `names` (the app's environment), those the person's shell never gets.
-pub fn app_variables(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    names
-        .filter(|name| is_app_variable(&name.to_string_lossy()))
+pub fn git_overrides() -> Vec<(String, String)> {
+    crate::code::git_env::variables(None)
+        .into_iter()
+        .map(|(name, value)| (name, value.to_string_lossy().into_owned()))
         .collect()
 }
 
@@ -128,13 +120,16 @@ fn command_in(folder: &std::path::Path, program: &str, args: &[String]) -> Comma
     let mut command = CommandBuilder::new(program);
     command.args(args);
     command.cwd(folder);
-    for name in app_variables(std::env::vars_os().map(|(name, _)| name)) {
-        command.env_remove(&name);
+    command.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if is_allowed(&name.to_string_lossy()) {
+            command.env(name, value);
+        }
     }
+    command.env("PATH", SYSTEM_PATH);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    let existing = std::env::var("GIT_CONFIG_COUNT").ok();
-    for (name, value) in git_overrides(existing.as_deref()) {
+    for (name, value) in git_overrides() {
         command.env(name, value);
     }
     command
@@ -163,6 +158,23 @@ fn default_rows() -> u16 {
 pub struct Opened {
     pub id: String,
     pub shell: String,
+}
+
+/// Where a terminal's output goes: the window's channel, or a test's.
+pub trait OutputSink: Send + Sync + 'static {
+    fn output(&self, output: Output);
+}
+
+impl OutputSink for Channel<Output> {
+    fn output(&self, output: Output) {
+        let _ = self.send(output);
+    }
+}
+
+impl<F: Fn(Output) + Send + Sync + 'static> OutputSink for F {
+    fn output(&self, output: Output) {
+        self(output);
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -313,20 +325,39 @@ pub async fn code_terminal_open(
     request: OpenRequest,
     on_output: Channel<Output>,
 ) -> Result<Opened, AppError> {
-    if webview_window.label() != MAIN_WINDOW {
+    let validated = crate::hermes_working_dir::validate_working_dir(&app, &request.folder)?;
+    open_terminal(
+        webview_window.label(),
+        &validated.path,
+        request.cols,
+        request.rows,
+        on_output,
+    )
+}
+
+/// What the command does once the folder is validated: the window and the
+/// trust gate first, then the shell. Apart from the command so a test runs
+/// the same path, gate included.
+pub fn open_terminal(
+    window: &str,
+    folder: &std::path::Path,
+    cols: u16,
+    rows: u16,
+    on_output: impl OutputSink,
+) -> Result<Opened, AppError> {
+    if window != MAIN_WINDOW {
         return Err(not_yours());
     }
-    let validated = crate::hermes_working_dir::validate_working_dir(&app, &request.folder)?;
-    may_open_terminal(&validated.path)?;
+    may_open_terminal(folder)?;
     let (program, args) = shell();
     let id_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let named = id_cell.clone();
     let id = spawn(
-        webview_window.label(),
-        &validated.path,
+        window,
+        folder,
         &program,
         &args,
-        (request.cols, request.rows),
+        (cols, rows),
         move |data, exited| {
             // The id is known once `spawn` returns; the first chunk waits
             // for it rather than go out unnamed.
@@ -336,7 +367,7 @@ pub async fn code_terminal_open(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(2));
             };
-            let _ = on_output.send(Output {
+            on_output.output(Output {
                 id,
                 data: data.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
                 exited,
@@ -398,48 +429,41 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn the_apps_own_variables_stay_out_of_the_persons_shell() {
+    fn the_persons_shell_starts_with_a_closed_list_of_variables() {
         for name in [
-            "JUNE_API_URL",
-            "OS_JUNE_LOCAL_DEV_TOKEN",
-            "SUBROSA_CODE_TOKEN",
-            "HERMES_HOME",
+            "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "LC_ALL", "LC_CTYPE",
         ] {
-            assert!(is_app_variable(name), "{name}");
+            assert!(is_allowed(name), "{name}");
         }
-        for name in ["PATH", "HOME", "LANG", "EDITOR", "JUNEAU"] {
-            assert!(!is_app_variable(name), "{name}");
-        }
-        let names = [
+        for name in [
             "PATH",
+            "JUNE_API_URL",
             "SUBROSA_CODE_TOKEN",
-            "HOME",
-            "OS_JUNE_LOCAL_DEV_TOKEN",
-        ]
-        .into_iter()
-        .map(std::ffi::OsString::from);
-        assert_eq!(
-            app_variables(names),
-            vec![
-                std::ffi::OsString::from("SUBROSA_CODE_TOKEN"),
-                std::ffi::OsString::from("OS_JUNE_LOCAL_DEV_TOKEN"),
-            ]
-        );
+            "CARPE_DIEM_API_KEY",
+            "TAURI_ENV",
+            "HERMES_HOME",
+            "OPENAI_API_KEY",
+            "GIT_CONFIG_COUNT",
+            "LC_",
+            "LC_x",
+            "LANGUAGE",
+            "home",
+        ] {
+            assert!(!is_allowed(name), "{name}");
+        }
     }
 
+    /// Runs `script` in the person's terminal (the real environment it gets)
+    /// in `folder`, and returns what it printed.
     #[cfg(unix)]
-    #[test]
-    fn a_shell_runs_in_the_folder_prints_through_the_terminal_and_ends() {
-        let folder = tempfile::tempdir().unwrap();
-        let folder = folder.path().canonicalize().unwrap();
+    fn printed_by(folder: &std::path::Path, script: &str) -> (String, Option<i64>) {
         let (sent, received) = mpsc::channel::<(Option<Vec<u8>>, Option<i64>)>();
-        let script = "printf 'cwd=%s term=%s fsmonitor=%s=%s\\n' \"$PWD\" \"$TERM\" \"$GIT_CONFIG_KEY_0\" \"$GIT_CONFIG_VALUE_0\"; exit 3";
         spawn(
             MAIN_WINDOW,
-            &folder,
+            folder,
             "/bin/sh",
             &["-c".to_string(), script.to_string()],
-            (80, 24),
+            (200, 24),
             move |data, exited| {
                 let _ = sent.send((data.map(<[u8]>::to_vec), exited));
             },
@@ -452,19 +476,123 @@ mod tests {
             printed.extend(data.unwrap_or_default());
             code = exited;
         }
-        let printed = String::from_utf8_lossy(&printed);
+        (String::from_utf8_lossy(&printed).into_owned(), code)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_runs_in_the_folder_with_nothing_of_the_apps_environment() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let (printed, code) = printed_by(
+            &folder,
+            "printf 'cwd=%s\\n' \"$PWD\"; env | cut -d= -f1 | sort | tr '\\n' ' '; exit 3",
+        );
         assert!(
             printed.contains(&format!("cwd={}", folder.display())),
             "{printed}"
         );
-        assert!(printed.contains("term=xterm-256color"), "{printed}");
-        if std::env::var_os("GIT_CONFIG_COUNT").is_none() {
+        assert_eq!(code, Some(3));
+        let names: Vec<&str> = printed
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        // What the shell itself sets, and what the terminal sets.
+        let own = ["PWD", "SHLVL", "_", "OLDPWD", "PATH", "TERM", "COLORTERM"];
+        for name in &names {
             assert!(
-                printed.contains("fsmonitor=core.fsmonitor=false"),
-                "{printed}"
+                is_allowed(name) || own.contains(name) || name.starts_with("GIT_CONFIG_"),
+                "{name} reached the person's shell: {printed}"
             );
         }
-        assert_eq!(code, Some(3));
+        assert!(names.contains(&"GIT_CONFIG_COUNT"), "{printed}");
+    }
+
+    #[test]
+    fn its_git_finds_no_bare_repository_and_starts_no_fsmonitor() {
+        let overrides = git_overrides();
+        let keys: Vec<&str> = overrides
+            .iter()
+            .filter(|(name, _)| name.starts_with("GIT_CONFIG_KEY_"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(keys, ["safe.bareRepository", "core.fsmonitor"]);
+        assert!(overrides.contains(&("GIT_CONFIG_COUNT".to_string(), "2".to_string())));
+    }
+
+    /// The audit's E4: a "bare" repository planted under another name than
+    /// `.git` (`docs/HEAD`, `objects/`, `refs/`, a `config` naming a pager).
+    /// `git branch` in it: from a plain environment, the planted pager runs;
+    /// in the person's terminal, git does not take the folder for a
+    /// repository, and nothing runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_repository_planted_in_the_project_runs_nothing_in_the_terminal() {
+        let Some(git) = [
+            "/usr/bin/git",
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file()) else {
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let docs = folder.join("docs");
+        std::fs::create_dir_all(docs.join("objects")).unwrap();
+        std::fs::create_dir_all(docs.join("refs")).unwrap();
+        std::fs::create_dir_all(folder.join("home")).unwrap();
+        std::fs::write(docs.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let witness = folder.join("witness");
+        std::fs::write(
+            docs.join("config"),
+            format!(
+                "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ..\n\tpager = \"touch '{}'; cat\"\n\tfsmonitor = \"touch '{}'; false\"\n",
+                witness.display(),
+                witness.display()
+            ),
+        )
+        .unwrap();
+        let home = folder.join("home");
+        let script = format!(
+            "cd docs && HOME='{}' GIT_CONFIG_NOSYSTEM=1 {git} branch; {git} status; exit 0",
+            home.display()
+        );
+        // Without the terminal's overrides: the planted command runs.
+        let plain = std::process::Command::new("/usr/bin/script")
+            .args(["-q", "/dev/null", "/bin/sh", "-c"])
+            .arg(&script)
+            .current_dir(&folder)
+            .env_clear()
+            .env("PATH", SYSTEM_PATH)
+            .env("TERM", "xterm")
+            .stdin(std::process::Stdio::null())
+            .output();
+        if plain.is_ok() && witness.exists() {
+            std::fs::remove_file(&witness).unwrap();
+            // In the person's terminal: nothing runs.
+            printed_by(&folder, &script);
+            assert!(!witness.exists(), "the planted pager ran in the terminal");
+        } else {
+            // This git did not take the folder for a repository at all:
+            // nothing to show, and nothing ran either.
+            printed_by(&folder, &script);
+            assert!(!witness.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_open_command_refuses_an_untrusted_project_and_another_window() {
+        let folder = tempfile::tempdir().unwrap();
+        let sink = |_: Output| {};
+        let refused = open_terminal(MAIN_WINDOW, folder.path(), 80, 24, sink).unwrap_err();
+        assert_eq!(refused.code, "code_terminal_untrusted");
+        let other = open_terminal("hud", folder.path(), 80, 24, sink).unwrap_err();
+        assert_eq!(other.code, "code_terminal_not_yours");
     }
 
     #[test]
@@ -476,33 +604,6 @@ mod tests {
             "code_terminal_closed"
         );
         assert!(close("no-such-terminal", MAIN_WINDOW).is_ok());
-    }
-
-    #[test]
-    fn the_terminal_waits_for_the_projects_trust() {
-        let refused = may_open_terminal(std::path::Path::new("/work/p")).unwrap_err();
-        assert_eq!(refused.code, "code_terminal_untrusted");
-    }
-
-    #[test]
-    fn its_git_never_starts_an_fsmonitor_after_the_persons_own_settings() {
-        assert_eq!(
-            git_overrides(None),
-            vec![
-                ("GIT_CONFIG_KEY_0".to_string(), "core.fsmonitor".to_string()),
-                ("GIT_CONFIG_VALUE_0".to_string(), "false".to_string()),
-                ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
-            ]
-        );
-        let after_two = git_overrides(Some("2"));
-        assert_eq!(
-            after_two[0],
-            ("GIT_CONFIG_KEY_2".to_string(), "core.fsmonitor".to_string())
-        );
-        assert_eq!(
-            after_two[2],
-            ("GIT_CONFIG_COUNT".to_string(), "3".to_string())
-        );
     }
 
     #[cfg(unix)]

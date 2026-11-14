@@ -59,6 +59,9 @@ pub(crate) const NEUTRAL_CONFIG: &[(&str, &str)] = &[
     ("core.excludesFile", "/dev/null"),
     ("core.pager", "cat"),
     ("core.untrackedCache", "false"),
+    // A folder of the project the agent filled with `HEAD`, `objects/` and
+    // `refs/` is no repository to the app's git (lot C2.5, audit P2 E-1).
+    ("safe.bareRepository", "explicit"),
 ];
 
 /// Git under the profile: the binary to run and the profile's text.
@@ -274,6 +277,10 @@ pub(crate) fn build(folder: &Path, sandbox: Option<&Sandbox>, neutral: bool) -> 
         // outranks a `core.worktree` the folder sets; the same key in the
         // command's configuration does not.
         if let Some(found) = places(folder) {
+            // Git looks for a repository no higher than the one found.
+            if let Some(above) = found.tree.parent() {
+                cmd.env("GIT_CEILING_DIRECTORIES", above);
+            }
             cmd.env("GIT_WORK_TREE", found.tree);
         }
         // The person's own excludes file, read as a list of patterns: what

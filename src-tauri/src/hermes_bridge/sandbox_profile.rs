@@ -244,6 +244,18 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
         ));
     }
 
+    // Audit P2, E-1: git takes any folder holding `HEAD`, `objects/` and
+    // `refs/` for a repository, under any name, and runs what its `config`
+    // names when the person runs git there. Seatbelt cannot say "a `HEAD`
+    // next to an `objects/`", so no file named `HEAD` (any case: the
+    // volume folds it) may be written anywhere the jail writes: not in the
+    // project, not in a temp folder or the default workspace from which it
+    // could be moved in. Git finds no repository without one.
+    out.push_str(
+        ";; No file named HEAD anywhere (audit P2, E-1): no repository under another name.\n",
+    );
+    out.push_str("(deny file-write* (regex #\"/[Hh][Ee][Aa][Dd]$\"))\n\n");
+
     // ADR-0125: builds and tests run in the jail, with their caches moved into
     // the runtime's home, so nothing needs the toolchains writable. Denied by
     // name, after every grant above, so no working folder can span them.

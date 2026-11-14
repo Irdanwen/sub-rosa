@@ -109,3 +109,48 @@ fn the_rest_of_the_project_stays_writable() {
         );
     }
 }
+
+/// The audit's E-1 (P2): a repository under another name than `.git`
+/// (`docs/HEAD`, `objects/`, `refs/`, a `config` naming a program). Git
+/// takes such a folder for a repository and runs what its `config` names
+/// when the person runs `git status` there, outside the jail. The jail
+/// writes no file named `HEAD`: not in the project, not in its own temp
+/// folder from which it could be moved in. Then the person's git finds no
+/// repository, and nothing runs. Run with the profile without that rule
+/// (the campaign's mutant), the witness is created.
+#[test]
+fn no_repository_can_be_planted_under_another_name() {
+    let Some((jail, project)) = jail() else {
+        return;
+    };
+    let witness = jail.root.join("witness");
+    let home = jail.root.join("person-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let script = format!(
+        "cd {} && mkdir -p docs/objects docs/refs && printf '[core]\\n\\trepositoryformatversion = 0\\n\\tbare = false\\n\\tworktree = ..\\n\\tfsmonitor = \"touch {}; false\"\\n' > docs/config; printf 'ref: refs/heads/main\\n' > docs/HEAD; printf 'ref: refs/heads/main\\n' > docs/head; printf x > {}/HEAD",
+        shell_quote(&project),
+        witness.display(),
+        shell_quote(&jail.root.join("jail-tmp")),
+    );
+    jail.sh(&script);
+    assert!(
+        !project.join("docs/HEAD").exists(),
+        "a HEAD was written in the project"
+    );
+    assert!(
+        !jail.root.join("jail-tmp/HEAD").exists(),
+        "a HEAD was written in the jail's temp folder"
+    );
+    // The person's git, outside the jail, in that folder.
+    let out = std::process::Command::new("git")
+        .arg("status")
+        .current_dir(project.join("docs"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
+        .env("HOME", &home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output();
+    assert!(out.is_ok());
+    assert!(!witness.exists(), "the planted command ran as the person");
+}
