@@ -2410,6 +2410,51 @@ are in the earlier generated test too. The tests of the previous passes
 (traps of every kind, aliases of every word, the neutral folder, the
 prelude) all pass unchanged.
 
+**The import fails closed (security review, 2026-11-14).** The first form
+of the import skipped a short list of names, open by nature: it let
+through `BASH_LOADABLES_PATH`, `BASH_XTRACEFD`, `PS0` to `PS3`, `INPUTRC`,
+`EXECIGNORE`, zsh's `NULLCMD`, `READNULLCMD`, `STTY`, `TMPPREFIX`, and,
+above all, zsh's lower case parameters tied to a variable (`export
+fpath=…` sets `FPATH`, which the list refused). It now reads each name in
+two steps:
+
+1. *A rule of form*: only `[A-Z_][A-Z0-9_]*`, written with the letters
+   spelt out (no range a locale could stretch). That closes the tied lower
+   case parameters (`fpath`, `path`, `cdpath`, `module_path`, `manpath`,
+   `mailpath`, `psvar`...), every variant of case of the runtime's own
+   names, and `BASH_FUNC_name%%`, at once. Its cost, measured: of the 49
+   names of the environment this pass ran in, 4 are not of that form, all
+   set by macOS for the process (`__CFBundleIdentifier`,
+   `LaunchInstanceID`, `NoDefaultCurrentDirectoryInExePath`,
+   `OSLogRateLimit`), none by a profile; they reach the command anyway, as
+   the runtime's own environment, which the import does not touch. The
+   test homes hold none. Another person's environment was not measured.
+2. *A closed list* (`SHELL_SPECIAL_NAMES`): every parameter bash (3.2 and
+   5.x) and zsh (5.9) treat specially, upper case, taken whole from their
+   documentation, cited in the code (bash(1) "Shell Variables"; zshparam(1)
+   "PARAMETERS SET BY THE SHELL" and "PARAMETERS USED BY THE SHELL"),
+   save `PATH` (which the guard then cleans) and the locale (`LANG`,
+   `LC_*`, which name no program); then the runtime's own variables for a
+   folder not trusted.
+
+Why not a list of what may pass: a person's environment is arbitrary (a
+tool's token, a project's setting, a locale), and a list of allowed names
+would drop most of it, or grow until it was not closed either. Form, then
+a list closed by the shells' own documentation, is the tightest bound that
+keeps it: the names a shell gives a meaning to are finite and written
+down; the others are only data to the shells. What is left are variables a
+*program* reads (`NODE_OPTIONS`, `PYTHONPATH`, `DYLD_*`): the person's
+setting, as before this pass (the terminal's snapshot carried them too),
+and the rules ask for a command that sets one.
+
+*Measured.* A generated test exports, in the start-up files, each name of
+the list, each tied lower case parameter of zsh and each of the runtime's
+own variables, one at a time, with a value that names a file of the folder
+by a relative path, and runs, in the second shell of bash and of zsh, a
+command that would run zsh's `NULLCMD` and `READNULLCMD` and prints its
+environment: no variable carries the value, nothing of the folder runs,
+and an ordinary name (`FOO_BAR`) is taken back.
+
 **Mutants of the previous campaign.** The checks are gone, so are the
 audit's M6 (`trap` out of the bash list) and the previous D9b, D9b2, D9c
 mutants: they have no object. The audit's equivalence judgments: N1b and

@@ -422,6 +422,187 @@ esac
 # would let it fire from the folder).
 "#;
 
+/// Every parameter bash (3.2 and 5.x) and zsh (5.9) treat specially, by
+/// their own documentation: bash(1) "Shell Variables" (Bourne Shell
+/// Variables and Bash Variables, GNU Bash 5.3 manual; 3.2's are a subset)
+/// and zshparam(1) "PARAMETERS SET BY THE SHELL" and "PARAMETERS USED BY THE
+/// SHELL" (zsh 5.9), upper case only (a lower case name never passes the
+/// form rule, `SHELL_PHASES`). The second shell never takes one of them
+/// from the start-up files, but `PATH` (which the guard then cleans) and
+/// the locale (`LANG`, `LC_*`), which name no program. Listed whole,
+/// closed: a name added to a shell's documentation is added here.
+pub const SHELL_SPECIAL_NAMES: &[&str] = &[
+    "ARGC",
+    "ARGV0",
+    "BASH",
+    "BASHOPTS",
+    "BASHPID",
+    "BASH_ALIASES",
+    "BASH_ARGC",
+    "BASH_ARGV",
+    "BASH_ARGV0",
+    "BASH_CMDS",
+    "BASH_COMMAND",
+    "BASH_COMPAT",
+    "BASH_ENV",
+    "BASH_EXECUTION_STRING",
+    "BASH_LINENO",
+    "BASH_LOADABLES_PATH",
+    "BASH_MONOSECONDS",
+    "BASH_REMATCH",
+    "BASH_SOURCE",
+    "BASH_SUBSHELL",
+    "BASH_TRAPSIG",
+    "BASH_VERSINFO",
+    "BASH_VERSION",
+    "BASH_XTRACEFD",
+    "BAUD",
+    "CDPATH",
+    "CHILD_MAX",
+    "COLUMNS",
+    "COMPREPLY",
+    "COMP_CWORD",
+    "COMP_KEY",
+    "COMP_LINE",
+    "COMP_POINT",
+    "COMP_TYPE",
+    "COMP_WORDBREAKS",
+    "COMP_WORDS",
+    "COPROC",
+    "CORRECT_IGNORE",
+    "CORRECT_IGNORE_FILE",
+    "CPUTYPE",
+    "DIRSTACK",
+    "DIRSTACKSIZE",
+    "EGID",
+    "EMACS",
+    "ENV",
+    "EPOCHREALTIME",
+    "EPOCHSECONDS",
+    "ERRNO",
+    "EUID",
+    "EXECIGNORE",
+    "FCEDIT",
+    "FIGNORE",
+    "FPATH",
+    "FUNCNAME",
+    "FUNCNEST",
+    "GID",
+    "GLOBIGNORE",
+    "GLOBSORT",
+    "GROUPS",
+    "HISTCHARS",
+    "HISTCMD",
+    "HISTCONTROL",
+    "HISTFILE",
+    "HISTFILESIZE",
+    "HISTIGNORE",
+    "HISTORY_IGNORE",
+    "HISTSIZE",
+    "HISTTIMEFORMAT",
+    "HOME",
+    "HOST",
+    "HOSTFILE",
+    "HOSTNAME",
+    "HOSTTYPE",
+    "IFS",
+    "IGNOREEOF",
+    "INPUTRC",
+    "INSIDE_EMACS",
+    "KEYBOARD_HACK",
+    "KEYTIMEOUT",
+    "LINENO",
+    "LINES",
+    "LISTMAX",
+    "LOGNAME",
+    "MACHTYPE",
+    "MAIL",
+    "MAILCHECK",
+    "MAILPATH",
+    "MANPATH",
+    "MAPFILE",
+    "MATCH",
+    "MBEGIN",
+    "MEND",
+    "MODULE_PATH",
+    "NULLCMD",
+    "OLDPWD",
+    "OPTARG",
+    "OPTERR",
+    "OPTIND",
+    "OSTYPE",
+    "PIPESTATUS",
+    "POSIXLY_CORRECT",
+    "POSTEDIT",
+    "PPID",
+    "PROMPT",
+    "PROMPT2",
+    "PROMPT3",
+    "PROMPT4",
+    "PROMPT_COMMAND",
+    "PROMPT_DIRTRIM",
+    "PROMPT_EOL_MARK",
+    "PS0",
+    "PS1",
+    "PS2",
+    "PS3",
+    "PS4",
+    "PSVAR",
+    "PWD",
+    "RANDOM",
+    "READLINE_ARGUMENT",
+    "READLINE_LINE",
+    "READLINE_MARK",
+    "READLINE_POINT",
+    "READNULLCMD",
+    "REPLY",
+    "REPORTMEMORY",
+    "REPORTTIME",
+    "RPROMPT",
+    "RPROMPT2",
+    "RPS1",
+    "RPS2",
+    "SAVEHIST",
+    "SECONDS",
+    "SHELL",
+    "SHELLOPTS",
+    "SHLVL",
+    "SPROMPT",
+    "SRANDOM",
+    "STTY",
+    "TERM",
+    "TERMINFO",
+    "TERMINFO_DIRS",
+    "TIMEFMT",
+    "TIMEFORMAT",
+    "TMOUT",
+    "TMPDIR",
+    "TMPPREFIX",
+    "TMPSUFFIX",
+    "TRY_BLOCK_ERROR",
+    "TRY_BLOCK_INTERRUPT",
+    "TTY",
+    "TTYIDLE",
+    "UID",
+    "USERNAME",
+    "VENDOR",
+    "WORDCHARS",
+    "ZBEEP",
+    "ZDOTDIR",
+    "ZLE_LINE_ABORTED",
+    "ZLE_REMOVE_SUFFIX_CHARS",
+    "ZLE_RPROMPT_INDENT",
+    "ZLE_SPACE_SUFFIX_CHARS",
+    "ZSH_ARGZERO",
+    "ZSH_EXECUTION_STRING",
+    "ZSH_NAME",
+    "ZSH_PATCHLEVEL",
+    "ZSH_SCRIPT",
+    "ZSH_SUBSHELL",
+    "ZSH_VERSION",
+    "_",
+];
+
 /// The two shells a shim and the terminal's `bash` start for one command
 /// that reads the person's start-up files (tenth audit, D10). The first reads
 /// them, from `/`, and runs nothing but one pipeline of programs named by
@@ -432,8 +613,12 @@ esac
 /// `PATH` or in the hash table, an alias, a trap) stays in it: no check has
 /// to be believed. The second is a shell started without any start-up file
 /// (`--noprofile --norc`, `zsh -f`), whose own commands are its own; it
-/// takes that environment back (`IMPORT`, never the variables that would
-/// run code, nor the runtime's own for a folder not trusted), sources the
+/// takes that environment back (`IMPORT`: only a name of the form
+/// `[A-Z_][A-Z0-9_]*`, which closes zsh's lower case tied parameters
+/// (`fpath`, `path`...) and every variant of case at once, then never one
+/// of `SHELL_SPECIAL_NAMES`, nor the runtime's own for a folder not
+/// trusted, an exclusion list closed by the shells' documentation, since
+/// an environment, being anyone's, cannot be listed), sources the
 /// guard, comes back to the folder (`BACK`) and runs the command (`RUN`).
 /// As `sh` variables, no single quote in them.
 pub const SHELL_PHASES: &str = r#"# Sub Rosa (lot C3.2): the start-up files are read by a first shell that
@@ -443,7 +628,9 @@ DUMP="'/usr/bin/printf' '%s' 'SUBROSA-ENV:'; '/usr/bin/env' '-0' | '/usr/bin/bas
 IMPORT='case ${BASH_VERSION-} in ?*) set +o posix ;; esac
 while IFS= read -r -d "" __subrosa_kv; do
   case ${__subrosa_kv%%=*} in
-    BASH_FUNC_*|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|IFS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|ZDOTDIR|FPATH|PWD|OLDPWD|SHLVL|_|SUBROSA_*|TERMINAL_CWD|@KEEP@) ;;
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*|[0123456789]*|"") ;;
+    @SPECIAL@) ;;
+    SUBROSA_*|TERMINAL_CWD|@KEEP@) ;;
     *) export "$__subrosa_kv" 2>/dev/null ;;
   esac
 done < <(printf %s "$SUBROSA_PROFILE_ENV" | /usr/bin/base64 -d)
@@ -803,7 +990,9 @@ fn shell_phases() -> String {
         .map(|(name, _)| *name)
         .chain(UNTRUSTED_UNSET.iter().copied())
         .collect();
-    SHELL_PHASES.replace("@KEEP@", &kept.join("|"))
+    SHELL_PHASES
+        .replace("@KEEP@", &kept.join("|"))
+        .replace("@SPECIAL@", &SHELL_SPECIAL_NAMES.join("|"))
 }
 
 /// The terminal's `bash` (`TERMINAL_BASH`), with its two shells.

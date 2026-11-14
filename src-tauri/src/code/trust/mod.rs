@@ -33,6 +33,8 @@ mod launchers_tests;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
+mod shell_tests;
+#[cfg(test)]
 mod sieve_tests;
 #[cfg(test)]
 mod tests;
