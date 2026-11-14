@@ -175,18 +175,20 @@ describe("project commands", () => {
   });
 
   it("asks before including files out of the folder, and sends exactly those", async () => {
-    expandAnswers = [{ status: "ask", paths: ["/etc/hosts"] }];
+    expandAnswers = [{ status: "ask", paths: ["/etc/hosts", "/p/.env"], secret: ["/p/.env"] }];
     const asked = answerNext((request) => {
       expect(request.kind).toBe("ask");
       if (request.kind === "ask") {
-        expect(request.paths).toEqual(["/etc/hosts"]);
+        expect(request.paths).toEqual(["/etc/hosts", "/p/.env"]);
+        // The environment file is said to go to the model.
+        expect(request.secret).toEqual(["/p/.env"]);
         request.resolve(true);
       }
     });
     const pending = projectCommandSubmission("/review");
     await asked;
     await expect(pending).resolves.toMatchObject({ runtimeContent: "PREPARED" });
-    expect(expansions[1].approvedPaths).toEqual(["/etc/hosts"]);
+    expect(expansions[1].approvedPaths).toEqual(["/etc/hosts", "/p/.env"]);
   });
 
   it("sends nothing when the person refuses the files", async () => {

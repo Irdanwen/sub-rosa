@@ -162,3 +162,9 @@
   font-size: var(--fs-sm);
   word-break: break-all;
 }
+
+.code-command-secret {
+  display: block;
+  color: var(--muted-foreground);
+  word-break: normal;
+}

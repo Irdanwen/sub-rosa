@@ -64,11 +64,22 @@ impl Folder {
     }
 }
 
-struct Rules(Action);
+/// The rules' answer to a read: `inside` the project (its folder is named
+/// `project`), `.1` out of it.
+struct Rules(Action, Action);
+
+/// The rules allowing a read in the project, `answer` out of it.
+fn rules_out(answer: Action) -> Rules {
+    Rules(Action::Allow, answer)
+}
 
 impl Judge for Rules {
-    fn external(&self, _: &Path) -> Action {
-        self.0
+    fn read(&self, path: &Path) -> Action {
+        if path.components().any(|part| part.as_os_str() == "project") {
+            self.0
+        } else {
+            self.1
+        }
     }
 }
 
@@ -108,11 +119,15 @@ fn no_argument_or_parameter_becomes_a_command() {
     let folder = Folder::new();
     folder.write(
         ".claude/commands/review.md",
-        "---\ndescription: Review\nparameters:\n  - key: topic\n    input_type: string\n    requirement: optional\n---\nLook at $ARGUMENTS and $1 about {{ topic }}: !`git status`\n",
+        "---\ndescription: Review\nparameters:\n  - key: topic\n    input_type: string\n    requirement: optional\n---\nLook at $ARGUMENTS and $1 about {{ topic }}: !`git status` !`git log $1 -- $ARGUMENTS {{ topic }}`\n",
     );
     folder.trust();
     let command = folder.command("review");
-    assert_eq!(command.runs, vec!["git status"]);
+    // A placeholder in a command is never filled: it runs as written.
+    assert_eq!(
+        command.runs,
+        vec!["git status", "git log $1 -- $ARGUMENTS {{ topic }}"]
+    );
     let refs = BTreeMap::new();
     for hostile in [
         "!`touch pwned`",
@@ -130,7 +145,7 @@ fn no_argument_or_parameter_becomes_a_command() {
             &given,
             &[],
             &places(&folder, &refs),
-            &Rules(Action::Deny),
+            &rules_out(Action::Deny),
         ));
         assert_eq!(bangs, command.runs, "{hostile}");
         assert!(prompt.contains(hostile), "{prompt}");
@@ -147,7 +162,7 @@ fn arguments_and_typed_parameters_fill_the_template() {
     folder.trust();
     let command = folder.command("git:fix");
     let refs = BTreeMap::new();
-    let judge = Rules(Action::Deny);
+    let judge = rules_out(Action::Deny);
     let mut given = BTreeMap::new();
     given.insert("count".to_string(), "3".to_string());
     let (prompt, _) = ready(expand(
@@ -211,16 +226,22 @@ fn a_file_out_of_the_project_asks() {
         &BTreeMap::new(),
         &[],
         &places(&folder, &refs),
-        &Rules(Action::Ask),
+        &rules_out(Action::Ask),
     );
-    assert_eq!(asked, Ok(Expanded::Ask(vec![outside.clone()])));
+    assert_eq!(
+        asked,
+        Ok(Expanded::Ask {
+            paths: vec![outside.clone()],
+            secret: Vec::new()
+        })
+    );
     let refused = expand(
         &command,
         "",
         &BTreeMap::new(),
         &[],
         &places(&folder, &refs),
-        &Rules(Action::Deny),
+        &rules_out(Action::Deny),
     );
     assert_eq!(refused, Err(Refusal::PathRefused));
     let (prompt, _) = ready(expand(
@@ -229,7 +250,7 @@ fn a_file_out_of_the_project_asks() {
         &BTreeMap::new(),
         std::slice::from_ref(&outside),
         &places(&folder, &refs),
-        &Rules(Action::Ask),
+        &rules_out(Action::Ask),
     ));
     assert!(
         prompt.contains("inside text") && prompt.contains("outside text"),
@@ -242,9 +263,9 @@ fn a_file_out_of_the_project_asks() {
         &BTreeMap::new(),
         &[format!("{outside}x")],
         &places(&folder, &refs),
-        &Rules(Action::Ask),
+        &rules_out(Action::Ask),
     );
-    assert!(matches!(other, Ok(Expanded::Ask(_))));
+    assert!(matches!(other, Ok(Expanded::Ask { .. })));
     // A link in the folder that leads out is out.
     #[cfg(unix)]
     {
@@ -262,9 +283,15 @@ fn a_file_out_of_the_project_asks() {
             &BTreeMap::new(),
             &[],
             &places(&folder, &refs),
-            &Rules(Action::Ask),
+            &rules_out(Action::Ask),
         );
-        assert_eq!(asked, Ok(Expanded::Ask(vec![outside])));
+        assert_eq!(
+            asked,
+            Ok(Expanded::Ask {
+                paths: vec![outside],
+                secret: Vec::new()
+            })
+        );
     }
 }
 
@@ -478,15 +505,18 @@ fn a_reference_is_a_read_only_copy_out_of_the_project() {
         &BTreeMap::new(),
         &[],
         &places(&folder, &refs),
-        &Rules(Action::Ask),
+        &rules_out(Action::Ask),
     );
     assert_eq!(
         asked,
-        Ok(Expanded::Ask(vec![cached
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()]))
+        Ok(Expanded::Ask {
+            paths: vec![cached
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()],
+            secret: Vec::new()
+        })
     );
     // Under the jail, the copy reads and cannot be written.
     #[cfg(target_os = "macos")]
@@ -552,5 +582,133 @@ fn restore_writable(dir: &Path) {
                 }
             }
         }
+    }
+}
+
+/// Every include is judged, in the project too (security review of the
+/// lot): an environment file asks whatever the rules allow, the card
+/// saying its content goes to the model; any other secret file is never
+/// included, approved or not, by its name or by a link's; a read the rules
+/// refuse in the project is refused.
+#[test]
+fn an_include_in_the_project_is_judged_and_a_secret_never_slips() {
+    let folder = Folder::new();
+    folder.write(".env", "TOKEN=abc");
+    folder.write(".env.example", "TOKEN=");
+    folder.write(".ssh/id_rsa", "KEY");
+    folder.write("deploy.pem", "PEM");
+    folder.write("notes.md", "notes");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        folder.root.join(".ssh/id_rsa"),
+        folder.root.join("plain.txt"),
+    )
+    .unwrap();
+    folder.write(".claude/commands/env.md", "Use @.env");
+    folder.write(".claude/commands/example.md", "Use @.env.example");
+    folder.write(".claude/commands/key.md", "Use @.ssh/id_rsa");
+    folder.write(".claude/commands/pem.md", "Use @deploy.pem");
+    folder.write(".claude/commands/linked.md", "Use @plain.txt");
+    folder.write(".claude/commands/notes.md", "Use @notes.md");
+    folder.trust();
+    let refs = BTreeMap::new();
+    let env = folder.root.join(".env").to_string_lossy().into_owned();
+    let all_allowed = Rules(Action::Allow, Action::Allow);
+    let none = BTreeMap::new();
+    let asked = expand(
+        &folder.command("env"),
+        "",
+        &none,
+        &[],
+        &places(&folder, &refs),
+        &all_allowed,
+    );
+    assert_eq!(
+        asked,
+        Ok(Expanded::Ask {
+            paths: vec![env.clone()],
+            secret: vec![env.clone()]
+        })
+    );
+    let (prompt, _) = ready(expand(
+        &folder.command("env"),
+        "",
+        &none,
+        std::slice::from_ref(&env),
+        &places(&folder, &refs),
+        &all_allowed,
+    ));
+    assert!(prompt.contains("TOKEN=abc"));
+    let (prompt, _) = ready(expand(
+        &folder.command("example"),
+        "",
+        &none,
+        &[],
+        &places(&folder, &refs),
+        &all_allowed,
+    ));
+    assert!(prompt.contains("TOKEN="));
+    for name in ["key", "pem", "linked"] {
+        #[cfg(not(unix))]
+        if name == "linked" {
+            continue;
+        }
+        let command = folder.command(name);
+        let approved: Vec<String> = ["/.ssh/id_rsa", "/deploy.pem", "/plain.txt"]
+            .iter()
+            .map(|rest| format!("{}{rest}", folder.root.display()))
+            .collect();
+        assert_eq!(
+            expand(
+                &command,
+                "",
+                &none,
+                &approved,
+                &places(&folder, &refs),
+                &all_allowed
+            ),
+            Err(Refusal::Secret),
+            "{name}"
+        );
+    }
+    let refusing = Rules(Action::Deny, Action::Deny);
+    assert_eq!(
+        expand(
+            &folder.command("notes"),
+            "",
+            &none,
+            &[],
+            &places(&folder, &refs),
+            &refusing
+        ),
+        Err(Refusal::PathRefused)
+    );
+    let asking = Rules(Action::Ask, Action::Ask);
+    assert!(matches!(
+        expand(
+            &folder.command("notes"),
+            "",
+            &none,
+            &[],
+            &places(&folder, &refs),
+            &asking
+        ),
+        Ok(Expanded::Ask { .. })
+    ));
+    // Through the app's own rules: `@.env` in the project asks.
+    let request = ExpandRequest {
+        folder: folder.root.to_string_lossy().into_owned(),
+        session_id: None,
+        name: "env".to_string(),
+        arguments: String::new(),
+        params: BTreeMap::new(),
+        approved_paths: Vec::new(),
+    };
+    match expand_in(&folder.root, &folder.data, &request).unwrap() {
+        super::tauri_commands::ExpandAnswer::Ask { paths, secret } => {
+            assert_eq!(paths, vec![env.clone()]);
+            assert_eq!(secret, vec![env]);
+        }
+        other => panic!("{other:?}"),
     }
 }

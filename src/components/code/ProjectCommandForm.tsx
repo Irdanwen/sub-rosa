@@ -37,7 +37,7 @@ export function ProjectCommandDialogs() {
       leading={<IconFileText size={16} aria-hidden />}
       title={t("Include files from outside this folder?")}
       description={t(
-        "/{name} includes these files in the message it sends. They are outside the folder, and your rules ask before the assistant reads them.",
+        "/{name} includes these files in the message it sends. Your rules, or the kind of file, ask you before they are read.",
         { name: request.command.name },
       )}
       footer={
@@ -59,6 +59,11 @@ export function ProjectCommandDialogs() {
         {request.paths.map((path) => (
           <li key={path}>
             <code>{visible(path)}</code>
+            {request.secret.includes(path) ? (
+              <span className="code-command-secret">
+                {t("An environment file: its content goes to the model.")}
+              </span>
+            ) : null}
           </li>
         ))}
       </ul>

@@ -60,6 +60,9 @@ pub enum ExpandAnswer {
     },
     Ask {
         paths: Vec<String>,
+        /// The environment files among them: their content goes to the
+        /// model, and the card says so.
+        secret: Vec<String>,
     },
 }
 
@@ -115,7 +118,7 @@ struct Rules<'a> {
 }
 
 impl commands::Judge for Rules<'_> {
-    fn external(&self, path: &Path) -> Action {
+    fn read(&self, path: &Path) -> Action {
         let ask = crate::code::rules::Ask {
             session_id: self.session.clone(),
             lineage: Vec::new(),
@@ -218,13 +221,17 @@ pub fn expand_in(
             "code_project_command_path_refused",
             "Your rules refuse a file this command includes.",
         ),
+        Refusal::Secret => AppError::new(
+            "code_project_command_secret",
+            "This command includes a secret file, which Sub Rosa never puts in a message.",
+        ),
         Refusal::PathUnreadable => AppError::new(
             "code_project_command_path_unreadable",
             "A file this command includes cannot be read.",
         ),
     })?;
     match expanded {
-        Expanded::Ask(paths) => Ok(ExpandAnswer::Ask { paths }),
+        Expanded::Ask { paths, secret } => Ok(ExpandAnswer::Ask { paths, secret }),
         Expanded::Ready { prompt, bangs } => {
             let pending = bangs.len();
             commands::set_aside(&root, &granted.fingerprint, &prompt, bangs);

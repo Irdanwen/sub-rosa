@@ -532,6 +532,7 @@
   "This chat has no code run.",
   "This chat is already running.",
   "This chat is still answering. Wait for it, then ask again.",
+  "This command includes a secret file, which Sub Rosa never puts in a message.",
   "This connector does not let apps register themselves, so Sub Rosa cannot sign in to it yet.",
   "This connector does not say how to sign in. Check its address.",
   "This connector has no such tool.",

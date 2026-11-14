@@ -2547,11 +2547,17 @@ EXPLORE_TOOLS = frozenset(
         "mcp__subrosa_code__git_read",
     }
 )
-# The tools each child session may call, by its stored session id; None:
-# every tool. Set when the child starts.
+# The tools each live child session may call, by its stored session id;
+# None: every tool (a child without a profile). Set when the child starts,
+# removed when it ends, never evicted: at `MAX_CHILDREN` live children a
+# new delegation is refused rather than another child's limit forgotten.
 _child_tools: dict = {}
 _child_names: dict = {}
 MAX_CHILDREN = 1024
+# Sessions read in `state.db` as not delegated children (bounded; dropping
+# one only means reading it again).
+_not_children: set = set()
+MAX_NOT_CHILDREN = 4096
 
 
 def _profile(session: str, name: str) -> dict:
@@ -2609,12 +2615,18 @@ def _tool_request(tool_name: str = "", args: Any = None, session_id: str = "", *
 
 def _child_began(parent_session_id: Any = None, child_session_id: Any = None, child_goal: Any = "", **_: Any) -> None:
     """`subagent_start`: a child whose goal names a profile may call only
-    the profile's tools, for its whole life."""
+    the profile's tools until it ends; a child whose goal names none is
+    recorded too (every tool), so that a child is never taken for one the
+    plugin did not see start. A goal that is not text is `explore`'s."""
     child = str(child_session_id or "")
-    if not child or not isinstance(child_goal, str):
+    if not child:
         return
-    match = PROFILE_MARK.match(child_goal)
+    goal = child_goal if isinstance(child_goal, str) else "[profile: explore]"
+    match = PROFILE_MARK.match(goal)
     if match is None:
+        with _hooks_lock:
+            _child_tools[child] = None
+            _child_names[child] = ""
         return
     name = match.group(1)
     tools = sorted(EXPLORE_TOOLS)
@@ -2625,31 +2637,114 @@ def _child_began(parent_session_id: Any = None, child_session_id: Any = None, ch
     with _hooks_lock:
         _child_tools[child] = None if tools is None else frozenset(tools)
         _child_names[child] = name
-        while len(_child_tools) > MAX_CHILDREN:
-            oldest = next(iter(_child_tools))
-            _child_tools.pop(oldest, None)
-            _child_names.pop(oldest, None)
 
 
-def _profile_refusal(tool_name: str, session: str) -> Optional[dict]:
-    """A call of a child whose profile does not list the tool: refused."""
+def _child_ended(child_session_id: Any = None, **_: Any) -> None:
+    """`subagent_stop`: the child is gone; its entry with it."""
+    child = str(child_session_id or "")
     with _hooks_lock:
-        if not _child_tools:
-            return None
-    for id_ in [session] + lineage(session):
-        with _hooks_lock:
-            if id_ not in _child_tools:
-                continue
-            tools = _child_tools[id_]
-            name = _child_names.get(id_, "")
-        if tools is None or str(tool_name or "") in tools:
-            return None
-        listed = ", ".join(sorted(tools)) or "no tool"
+        _child_tools.pop(child, None)
+        _child_names.pop(child, None)
+
+
+def _delegation_refusal(tool_name: str, args: Any) -> Optional[dict]:
+    """A delegation past `MAX_CHILDREN` live children: refused, so that no
+    child's limits are ever forgotten to make room."""
+    if str(tool_name or "") != "delegate_task":
+        return None
+    args = args if isinstance(args, dict) else {}
+    tasks = args.get("tasks")
+    asked = len(tasks) if isinstance(tasks, list) and tasks else 1
+    with _hooks_lock:
+        live = len(_child_tools)
+    if live + asked > MAX_CHILDREN:
         return {
             "action": "block",
-            "message": f"This delegated agent (profile {name}) may call only: {listed}. Do it with those, or say what you could not do.",
+            "message": "Too many delegated agents are running. Wait for some to finish, then delegate again.",
         }
     return None
+
+
+def _child_facts(session: str) -> Optional[tuple]:
+    """What `state.db` says of `session`: ("top", None) for a session that
+    is not a delegated child, ("child", first user message or None) for
+    one, None when it has no row (or cannot be read)."""
+    path = _home() / STATE_DB_NAME
+    if not path.exists():
+        return None
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            row = connection.execute("SELECT source FROM sessions WHERE id = ?", (session,)).fetchone()
+            if row is None:
+                return None
+            if row[0] != "subagent":
+                return ("top", None)
+            message = connection.execute(
+                "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id LIMIT 1",
+                (session,),
+            ).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None
+    first = message[0] if message and isinstance(message[0], str) else None
+    return ("child", first)
+
+
+def _unknown_child_tools(session: str) -> Any:
+    """The tools of a session the plugin did not see start: a delegated
+    child whose first message names a profile, or whose first message
+    cannot be read yet, is `explore`, the strictest; a child whose goal
+    names none, or a session that is not a child, has every tool (`ALL`)."""
+    with _hooks_lock:
+        if session in _not_children:
+            return ALL
+    facts = _child_facts(session)
+    if facts is None:
+        return ALL
+    kind, first = facts
+    if kind == "top":
+        with _hooks_lock:
+            if len(_not_children) >= MAX_NOT_CHILDREN:
+                _not_children.clear()
+            _not_children.add(session)
+        return ALL
+    if first is None or PROFILE_MARK.match(first):
+        return EXPLORE_TOOLS
+    return ALL
+
+
+ALL = object()
+
+
+def _profile_refusal(tool_name: str, session: str, args: Any = None) -> Optional[dict]:
+    """A call of a child whose profile does not list the tool, or a
+    delegation past the live children's bound: refused. A child the plugin
+    did not see start is read from `state.db` (`_unknown_child_tools`)."""
+    refusal = _delegation_refusal(tool_name, args)
+    if refusal is not None:
+        return refusal
+    name = ""
+    tools: Any = ALL
+    for id_ in [session] + lineage(session):
+        with _hooks_lock:
+            if id_ in _child_tools:
+                tools = _child_tools[id_]
+                name = _child_names.get(id_, "")
+                break
+    else:
+        if session:
+            tools = _unknown_child_tools(session)
+            name = "explore"
+    if tools is ALL or tools is None or str(tool_name or "") in tools:
+        return None
+    listed = ", ".join(sorted(tools)) or "no tool"
+    return {
+        "action": "block",
+        "message": f"This delegated agent (profile {name}) may call only: {listed}. Do it with those, or say what you could not do.",
+    }
+
 
 # The run's guards (`guards.py`), once `register` loaded them.
 _guards = None
@@ -2713,7 +2808,7 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     if verdict is not None:
         return verdict
     try:
-        verdict = _profile_refusal(tool_name, str(kwargs.get("session_id") or ""))
+        verdict = _profile_refusal(tool_name, str(kwargs.get("session_id") or ""), kwargs.get("args"))
     except Exception as error:  # noqa: BLE001 - said, and the call refused
         _warn("the delegation profile could not be checked (%s)", error)
         verdict = {"action": "block", "message": "Sub Rosa could not check this agent's profile."}
@@ -2780,6 +2875,7 @@ def register(ctx) -> None:
         register_hook("pre_verify", _stop_verify)
         # Delegation profiles (lot C3.3).
         register_hook("subagent_start", _child_began)
+        register_hook("subagent_stop", _child_ended)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

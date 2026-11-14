@@ -2621,4 +2621,47 @@ it or a file added to it is refused even when its modes are put back.
 `@alias/file` (a mention, or a command's include) is a path out of the
 project: it passes `external_directory` like any other.
 
-**Mutations of both lots.** See the lot's report (`_pilot/p3-ext/`).
+**Security review (same day): two failures open, closed.**
+
+- *An include in the project was read without any rule.* Only a path out
+  of the project went to the rules, so `@.env` or a key in the folder
+  went into the prompt unasked. Now every include, in the project or out
+  of it, goes first through the app's one list of secret files
+  (`path_confinement::is_secret_file`, by the name written and the name it
+  leads to): an environment file (`.env`, `.env.*`, `*.env`, its
+  `.example`, `.sample`, `.template`, `.dist` apart) always asks, whatever
+  the rules allow, and the card says its content goes to the model (the
+  lot that routes a secret only to a model in a TEE, C3.5, is not merged
+  here, so the stricter answer stands); any other secret file (keys,
+  credential files, `.ssh/`...) is never included in clear, approved or
+  not, by name or through a link. Then the code rules judge the read of
+  its canonical path as a `read_file`: `deny` refuses, `ask` asks.
+- *A child's limits were evicted by count.* The plugin forgot its oldest
+  child past 1,024, so a live `explore` could get every tool back. Now a
+  child's entry goes only when it ends (`subagent_stop`); at the bound a
+  new delegation is refused; every child is recorded at its start, with
+  or without a profile; and a session the plugin did not see start is
+  read in the runtime's `state.db`: a delegated child whose first message
+  names a profile, or cannot be read yet, is `explore`. A session with no
+  row at all is not limited (the runtime writes a child's row before its
+  first call).
+
+**Mutations of both lots.** Thirty mutants of the invariants above, on a
+copy of the tree, one build and one run of `code::ext` each, the reaper's
+test barrier compared by `cmp` before and after each and never mutated
+(`_pilot/p3-ext/mutations.txt`): the judge's floor dropped, a killed hook
+or a non-zero exit allowing, a matcher that does not compile skipping, a
+settings file not read skipped, an unknown key ignored, fewer outcomes
+accepted, the plan without the trust or out of the jail, the plugin
+ignoring a hook's deny or running hooks on a refused call or forgetting a
+refused turn, a command filled by its arguments, a set-aside command run
+in a changed folder or past the rules, an asked path included unasked,
+an expansion without the trust, an unknown profile or tool name widened,
+a project agent replacing `explore`, a profile not enforced, any address
+copied, a copy left writable, a front matter block scalar read, an
+include in the project not judged, a secret included, an environment file
+not asked, a child evicted, no bound on delegations, an unknown marked
+child unlimited. 29 were killed at once; the one that survived (a command
+filled by its arguments, equivalent on a template whose commands had no
+placeholder) is killed since its test names `$1`, `$ARGUMENTS` and a
+parameter inside a command.

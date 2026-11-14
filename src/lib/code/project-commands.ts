@@ -63,7 +63,7 @@ export type ProjectCommandExpansion =
       subtask: boolean;
       pending: number;
     }
-  | { status: "ask"; paths: string[] };
+  | { status: "ask"; paths: string[]; secret?: string[] };
 
 /** What the composer sends for a message (shared with `AgentWorkspace`). */
 export type PreparedComposerSubmission = {
@@ -272,7 +272,14 @@ export type ProjectCommandRequest =
       values: Record<string, string>;
       resolve: (values: Record<string, string> | null) => void;
     }
-  | { kind: "ask"; command: ProjectCommand; paths: string[]; resolve: (ok: boolean) => void };
+  | {
+      kind: "ask";
+      command: ProjectCommand;
+      paths: string[];
+      /** The environment files among them: their content goes to the model. */
+      secret: string[];
+      resolve: (ok: boolean) => void;
+    };
 
 let request: ProjectCommandRequest | null = null;
 const requestListeners = new Set<() => void>();
@@ -310,12 +317,13 @@ function askForm(command: ProjectCommand, values: Record<string, string>) {
   });
 }
 
-function askPaths(command: ProjectCommand, paths: string[]) {
+function askPaths(command: ProjectCommand, paths: string[], secret: string[]) {
   return new Promise<boolean>((resolve) => {
     setRequest({
       kind: "ask",
       command,
       paths,
+      secret,
       resolve: (ok) => {
         setRequest(null);
         resolve(ok);
@@ -375,7 +383,10 @@ export async function projectCommandSubmission(
         typedMessage: message,
       };
     }
-    if (attempt >= MAX_ASKS || !(await askPaths(command, expansion.paths))) {
+    if (
+      attempt >= MAX_ASKS ||
+      !(await askPaths(command, expansion.paths, expansion.secret ?? []))
+    ) {
       throw new Error(t("The command was not sent: it includes files you did not allow."));
     }
     approvedPaths = [...new Set([...approvedPaths, ...expansion.paths])];

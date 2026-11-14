@@ -544,3 +544,71 @@ fn a_profiled_child_calls_only_its_tools() {
         assert_eq!(*answer, Value::Null);
     }
 }
+
+/// Security review of the lot: a live child's limits are never evicted to
+/// make room. At the bound, a new delegation is refused; the first child
+/// keeps its limits even when more start; a child's entry goes when it
+/// ends.
+#[test]
+fn a_childs_limits_are_never_evicted() {
+    let Some(toy) = Toy::new("profiles-bound", true, |_| serde_json::json!({})) else {
+        return;
+    };
+    let answers = toy.python(
+        "plugin.MAX_CHILDREN = 2\n\
+         plugin._child_began(parent_session_id=SESSION, child_session_id='child-a', child_goal='[profile: explore] a')\n\
+         plugin._child_began(parent_session_id=SESSION, child_session_id='child-b', child_goal='plain')\n\
+         print(json.dumps(plugin._profile_refusal('delegate_task', SESSION, {'goal': 'more'})))\n\
+         plugin._child_began(parent_session_id=SESSION, child_session_id='child-c', child_goal='[profile: explore] c')\n\
+         print(json.dumps(plugin._profile_refusal('terminal', 'child-a')))\n\
+         plugin._child_ended(child_session_id='child-b')\n\
+         plugin._child_ended(child_session_id='child-c')\n\
+         print(json.dumps(plugin._profile_refusal('delegate_task', SESSION, {'goal': 'more'})))\n\
+         print(json.dumps(plugin._profile_refusal('terminal', 'child-a')))\n\
+         plugin._child_ended(child_session_id='child-a')\n\
+         print(json.dumps(plugin._profile_refusal('terminal', 'child-a')))\n",
+        None,
+    );
+    assert_eq!(answers[0]["action"], "block", "{answers:?}");
+    assert_eq!(answers[1]["action"], "block");
+    assert_eq!(answers[2], Value::Null);
+    assert_eq!(answers[3]["action"], "block");
+    // Ended, and not a child `state.db` knows: no limit left to apply.
+    assert_eq!(answers[4], Value::Null);
+}
+
+/// A delegated child the plugin did not see start is read from the
+/// runtime's `state.db`: its goal naming a profile, or not readable yet,
+/// makes it `explore`; a child naming none, or a session that is no
+/// child, is not limited.
+#[test]
+fn an_unknown_child_with_a_profile_is_read_only() {
+    let Some(toy) = Toy::new("profiles-unknown", true, |_| serde_json::json!({})) else {
+        return;
+    };
+    std::fs::create_dir_all(&toy.home).unwrap();
+    let db = toy.home.join("state.db");
+    let status = Command::new("sqlite3")
+        .arg(&db)
+        .arg(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT);\
+             CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT);\
+             INSERT INTO sessions VALUES ('top-1', 'tui', NULL), ('child-x', 'subagent', 'top-1'), ('child-y', 'subagent', 'top-1'), ('child-z', 'subagent', 'top-1');\
+             INSERT INTO messages (session_id, role, content) VALUES ('child-x', 'user', '[profile: explore] look'), ('child-y', 'user', 'plain goal');",
+        )
+        .stdin(std::process::Stdio::null())
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        eprintln!("no sqlite3: skipped");
+        return;
+    }
+    let answers = toy.python(
+        "for session in ('child-x', 'child-y', 'child-z', 'top-1'):\n    \
+             print(json.dumps(plugin._profile_refusal('terminal', session)))\n",
+        None,
+    );
+    assert_eq!(answers[0]["action"], "block", "{answers:?}");
+    assert_eq!(answers[1], Value::Null);
+    assert_eq!(answers[2]["action"], "block");
+    assert_eq!(answers[3], Value::Null);
+}

@@ -5,8 +5,10 @@
 //! A command is a prompt template. Expanding it (`expand`) fills
 //! `$ARGUMENTS`, `$1`..`$9` and the typed parameters of its front matter
 //! (`{{ key }}`, as goose's recipes declare them), includes each `@file`
-//! (in the folder, or out of it through the code rules'
-//! `external_directory`, which may ask the person), and sets each
+//! (every one, in the folder or out of it, judged by the code rules as a
+//! `read_file` of its canonical path, which may ask the person; an
+//! environment file always asks, saying its content goes to the model,
+//! and any other secret file is never included), and sets each
 //! `` !`cmd` `` aside: the app runs none. They are kept here, bound to the
 //! folder, its fingerprint and the prompt, and the plugin runs them in the
 //! jail when that prompt's turn begins (`take`, `POST /commands/take`).
@@ -385,9 +387,64 @@ pub struct Places<'a> {
     pub references: &'a BTreeMap<String, PathBuf>,
 }
 
-/// What the code rules say of reading a path out of the project.
+/// What the code rules say of reading `path` (canonical), in the project
+/// or out of it, as a `read_file` would.
 pub trait Judge {
-    fn external(&self, path: &Path) -> crate::code::rules::Action;
+    fn read(&self, path: &Path) -> crate::code::rules::Action;
+}
+
+/// What a secret file is to an include (`path_confinement`'s one list of
+/// secrets, the same as the council's and the review's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Secret {
+    /// Not a secret.
+    No,
+    /// An environment file (`.env`, `.env.*`, `*.env`...), `.env.example`
+    /// and its like apart: included only once the person approves it, the
+    /// card saying its content goes to the model.
+    Environment,
+    /// Any other secret (keys, credential files, `.ssh/`...): never
+    /// included in clear, whatever the answer.
+    Other,
+}
+
+/// The examples an environment file's name may end with: no secret in
+/// them (a closed list).
+const ENV_EXAMPLES: &[&str] = &[".example", ".sample", ".template", ".dist"];
+
+/// What `path` is, by every name it is reached under (`written`, as the
+/// command names it, and `canonical`, where it leads): the strictest.
+#[must_use]
+pub fn secret_of(written: &Path, canonical: &Path) -> Secret {
+    let one = |path: &Path| -> Secret {
+        if !crate::path_confinement::is_secret_file(path) {
+            return Secret::No;
+        }
+        let in_store = path.components().any(|component| {
+            let name = crate::path_confinement::fold_name(&component.as_os_str().to_string_lossy());
+            [".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker"].contains(&name.as_str())
+        });
+        let name = path
+            .file_name()
+            .map(|name| crate::path_confinement::fold_name(&name.to_string_lossy()))
+            .unwrap_or_default();
+        let env = name == ".env"
+            || name.starts_with(".env.")
+            || name.starts_with(".env-")
+            || name.ends_with(".env");
+        if env && !in_store {
+            if ENV_EXAMPLES.iter().any(|example| name.ends_with(example)) {
+                return Secret::No;
+            }
+            return Secret::Environment;
+        }
+        Secret::Other
+    };
+    match (one(written), one(canonical)) {
+        (Secret::Other, _) | (_, Secret::Other) => Secret::Other,
+        (Secret::Environment, _) | (_, Secret::Environment) => Secret::Environment,
+        _ => Secret::No,
+    }
 }
 
 /// The expansion of a command.
@@ -396,7 +453,12 @@ pub enum Expanded {
     /// The prompt, and the commands set aside for its turn.
     Ready { prompt: String, bangs: Vec<String> },
     /// These paths out of the project need the person's answer first.
-    Ask(Vec<String>),
+    /// These paths need the person's answer first; `secret`, the
+    /// environment files among them, whose content goes to the model.
+    Ask {
+        paths: Vec<String>,
+        secret: Vec<String>,
+    },
 }
 
 /// Why a command could not be expanded (the codes the app says).
@@ -406,6 +468,8 @@ pub enum Refusal {
     MissingParam,
     InvalidParam,
     PathRefused,
+    /// A secret file that is never included.
+    Secret,
     PathUnreadable,
 }
 
@@ -553,7 +617,8 @@ pub fn expand(
     }
     let values = values(command, given)?;
     let words = words(arguments);
-    let root = places
+    // A project that cannot be resolved includes nothing.
+    places
         .root
         .canonicalize()
         .map_err(|_| Refusal::PathUnreadable)?;
@@ -590,24 +655,33 @@ pub fn expand(
         }
     }
     let mut total = 0usize;
+    let mut secret_asks: Vec<String> = Vec::new();
     for word in targets {
-        let Ok(path) = resolve(&word, places).canonicalize() else {
+        let written = resolve(&word, places);
+        let Ok(path) = written.canonicalize() else {
             return Err(Refusal::PathUnreadable);
         };
         let shown = path.to_string_lossy().into_owned();
-        if !path.starts_with(&root) {
-            match judge.external(&path) {
-                crate::code::rules::Action::Allow => {}
-                crate::code::rules::Action::Deny => return Err(Refusal::PathRefused),
-                crate::code::rules::Action::Ask => {
-                    if !approved.contains(&shown) {
-                        if !asks.contains(&shown) {
-                            asks.push(shown);
-                        }
-                        continue;
-                    }
+        // Every include, in the project or out of it: the secret files
+        // first, then the code rules.
+        let secret = secret_of(&written, &path);
+        if secret == Secret::Other {
+            return Err(Refusal::Secret);
+        }
+        let action = match judge.read(&path) {
+            crate::code::rules::Action::Deny => return Err(Refusal::PathRefused),
+            // An environment file asks whatever the rules allow.
+            _ if secret == Secret::Environment => crate::code::rules::Action::Ask,
+            action => action,
+        };
+        if action == crate::code::rules::Action::Ask && !approved.contains(&shown) {
+            if !asks.contains(&shown) {
+                if secret == Secret::Environment {
+                    secret_asks.push(shown.clone());
                 }
+                asks.push(shown);
             }
+            continue;
         }
         let bytes = crate::confined_read::read_resolved(&path, MAX_INCLUDE)
             .map_err(|_| Refusal::PathUnreadable)?;
@@ -622,7 +696,10 @@ pub fn expand(
         ));
     }
     if !asks.is_empty() {
-        return Ok(Expanded::Ask(asks));
+        return Ok(Expanded::Ask {
+            paths: asks,
+            secret: secret_asks,
+        });
     }
     let mut prompt = prompt.trim().to_string();
     for include in includes {
