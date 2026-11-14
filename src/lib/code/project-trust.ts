@@ -129,15 +129,13 @@ export function visible(text: string): string {
  * command, a path), shown as written. */
 export function detailSentence(detail: string): string | null {
   switch (detail) {
-    case "runs files Sub Rosa cannot name from its command line: their content is not watched":
+    case "this command can run files the app does not watch":
+      return t("This command can run files the app does not watch.");
+    case "named by a hook or a command: watched; what it loads in turn is not":
+      return t("This file is watched. What it loads in turn is not.");
+    case "words of its commands that name no file of the folder yet: a file that appears under one asks again":
       return t(
-        "It runs files Sub Rosa cannot name from its command line: their content is not watched.",
-      );
-    case "a script a hook or a command runs":
-      return t("A script a hook or a command runs: a change to it asks you again.");
-    case "a script a hook or a command runs, not in the folder yet":
-      return t(
-        "A script a hook or a command runs, not in the folder yet: its arrival asks you again.",
+        "Words of its commands that name no file of this folder yet: a file that appears under one asks you again.",
       );
     default:
       break;
@@ -242,7 +240,7 @@ export function itemEffect(kind: ProjectTrustKind): string {
       );
     case "hooks":
       return t(
-        "Runs commands at five moments of a run, in the sandbox, only in a trusted folder. The scripts its commands name are part of what you trust; what those scripts run in turn is not watched. A hook can refuse a call or ask you about it, never allow one your rules hold back.",
+        "Runs commands at five moments of a run, in the sandbox, only in a trusted folder. The files its commands name are watched; what they load in turn is not. A hook can refuse a call or ask you about it, never allow one your rules hold back.",
       );
     case "command":
       return t(

@@ -475,60 +475,92 @@ fn every_name_of_the_checks_tool_is_bash() {
     assert_eq!(seen, 8);
 }
 
-/// The scripts a hook names are read by the code rules' one reader of the
-/// shell (security review of the second pass): quotes and escapes decoded
-/// as bash decodes them, an `sh -c` script followed; any word that is not
-/// a plain literal (a variable, a pattern, a tilde), or a line that does not
-/// read in full, is unresolved, and nothing of it is claimed watched.
+/// The files a hook's or a command's line names (third review of the
+/// second pass): read by the code rules' one reader of the shell, EVERY
+/// literal word a candidate whatever its place, the disk deciding what is
+/// a file of the project. Options with values, launchers, interpreters of
+/// any name and scripts without an extension all put their file in the
+/// fingerprint; a word that is no file adds none; a word that is not a
+/// plain literal, or a line not read in full, is unresolved.
 #[test]
-fn the_scripts_a_hook_names_are_read_as_bash_reads_them() {
-    use crate::code::trust::inventory::named_scripts;
+fn every_file_a_hooks_line_names_is_watched() {
+    use crate::code::trust::inventory::named_files;
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let resolved = |paths: &[&str]| {
-        (
-            paths.iter().map(|p| (*p).to_string()).collect::<Vec<_>>(),
-            false,
-        )
-    };
-    let unresolved_nothing = (Vec::<String>::new(), true);
-    for (line, want) in [
-        ("sh sc\"ri\"pts/x.sh", resolved(&["scripts/x.sh"])),
-        ("sh scripts\\/x.sh", resolved(&["scripts/x.sh"])),
-        ("sh 'scripts/x.sh'", resolved(&["scripts/x.sh"])),
-        ("./tools/check.py --fast", resolved(&["tools/check.py"])),
-        ("bash -c \"sh scripts/y.sh\"", resolved(&["scripts/y.sh"])),
-        ("cd sub && ./run.sh", resolved(&["sub/run.sh"])),
-        ("sh 'scripts/x.sh", unresolved_nothing.clone()),
-    ] {
-        assert_eq!(named_scripts(line, &root), want, "{line}");
+    let root = dir.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    for name in ["s.sh", "a.js", "tool", "tool.py", "s", "scripts/x.sh"] {
+        std::fs::write(root.join(name), format!("# {name}\n")).unwrap();
     }
+    let lines = [
+        "bash -o x s.sh",
+        "node -r ./a.js server",
+        "python3.12 tool",
+        "uv run tool.py",
+        "sh s",
+        "sh sc\"ri\"pts/x.sh",
+        "echo hello --verbose",
+    ];
+    let settings = serde_json::json!({"hooks": {"PreToolUse": [{"hooks": lines
+        .iter()
+        .map(|line| serde_json::json!({"type": "command", "command": line}))
+        .collect::<Vec<_>>()}]}});
+    std::fs::write(root.join(".claude/settings.json"), settings.to_string()).unwrap();
+    let home = dir.path().join("home");
+    let inventory = crate::code::trust::inventory::read(&root, &home);
+    assert_eq!(inventory.incomplete, None);
+    let watched: Vec<&str> = inventory
+        .items
+        .iter()
+        .filter(|item| {
+            item.details
+                .iter()
+                .any(|d| d == crate::code::trust::inventory::NAMED_FILE)
+        })
+        .map(|item| item.path.as_str())
+        .collect();
+    for name in ["s.sh", "a.js", "tool", "tool.py", "s", "scripts/x.sh"] {
+        assert!(watched.contains(&name), "{name} not watched: {watched:?}");
+    }
+    // A word that is no file adds no file.
+    for word in ["hello", "--verbose", "echo"] {
+        assert!(!watched.contains(&word), "{word}");
+    }
+    // Changing any file a line names asks again.
+    let before = inventory.fingerprint.clone();
+    for name in ["s.sh", "a.js", "tool", "tool.py", "s", "scripts/x.sh"] {
+        std::fs::write(root.join(name), "changed\n").unwrap();
+        let now = crate::code::trust::inventory::read(&root, &home).fingerprint;
+        assert_ne!(now, before, "{name} changed and the fingerprint did not");
+        std::fs::write(root.join(name), format!("# {name}\n")).unwrap();
+    }
+    assert_eq!(
+        crate::code::trust::inventory::read(&root, &home).fingerprint,
+        before
+    );
+    // A file appearing under a word that named nothing asks again.
+    std::fs::write(root.join("hello"), "now a file\n").unwrap();
+    assert_ne!(
+        crate::code::trust::inventory::read(&root, &home).fingerprint,
+        before
+    );
+    // What cannot be told is unresolved.
     for line in [
         "sh $DIR/x.sh",
         "sh scripts/*.sh",
         "sh ~/x.sh",
-        "sh ../outside.sh",
-        "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/a.sh",
         "bash -c \"$X\"",
         "eval sh x.sh",
+        "sh 'scripts/x.sh",
+        "npx eslint .",
     ] {
-        let (_, unresolved) = named_scripts(line, &root);
+        let (_, unresolved) = named_files(line, &root);
         assert!(unresolved, "{line} was said resolved");
     }
-    // The operands of another program are data, not scripts: a hook that
-    // reads or writes a file it names does not put it in the fingerprint.
-    assert_eq!(
-        named_scripts("grep -q x 'w/data' && cat > out/log.txt", &root),
-        (Vec::new(), false)
-    );
-    assert_eq!(
-        named_scripts("python3 -c 'print(1)' x.py", &root),
-        (Vec::new(), false)
-    );
-    // A program of the system, or a plain name, names no script.
-    assert_eq!(
-        named_scripts("/usr/bin/env node --version", &root),
-        (Vec::new(), false)
-    );
-    assert_eq!(named_scripts("make lint", &root), (Vec::new(), false));
+    // Plain literals are resolved, quotes decoded as bash does.
+    let (named, unresolved) =
+        named_files("bash -c \"sh scripts/y.sh\" && sh scripts\\/x.sh", &root);
+    assert!(!unresolved);
+    assert!(named.contains(&"scripts/y.sh".to_string()));
+    assert!(named.contains(&"scripts/x.sh".to_string()));
 }

@@ -45,7 +45,7 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-pub use super::scripts::named_scripts;
+pub use super::scripts::named_files;
 
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -864,7 +864,7 @@ impl Reader {
                         .iter()
                         .filter_map(|detail| detail.strip_prefix("runs: ").map(str::to_string))
                         .collect();
-                    if self.watch_scripts(&commands) {
+                    if self.watch_scripts(&file, &commands) {
                         details.push(UNWATCHED.to_string());
                     }
                 }
@@ -941,7 +941,7 @@ impl Reader {
         if let Some(all) = value.get("hooks") {
             collect_commands(all, &mut commands);
         }
-        if self.watch_scripts(&commands) {
+        if self.watch_scripts(path, &commands) {
             hooks.push(UNWATCHED.to_string());
         }
         let kind = if !hooks.is_empty() {
@@ -962,38 +962,64 @@ impl Reader {
         self.push(kind, path.to_string(), got, details);
     }
 
-    /// Lists, and hashes, each file of the folder that `commands` name
-    /// statically (`named_scripts`): a script that is not there yet is
-    /// listed as such, so its arrival asks again. Whether some name files
-    /// Sub Rosa cannot tell.
-    fn watch_scripts(&mut self, commands: &[String]) -> bool {
+    /// Lists, and hashes, every file, link or small folder of the project
+    /// that a literal word of `commands` names, wherever the word stands
+    /// (`scripts::named_files`): a change of one asks again. The words that
+    /// name nothing yet are one item of `owner`'s, so a file that appears
+    /// under one asks again too. Whether some of it cannot be watched (a
+    /// word that is not a literal, a line the reader cannot read in full, a
+    /// file too large or a link out of the folder, a folder past the bound).
+    fn watch_scripts(&mut self, owner: &str, commands: &[String]) -> bool {
         let mut unwatched = false;
+        let mut absent: Vec<String> = Vec::new();
         for command in commands {
-            let (paths, unresolved) = named_scripts(command, &self.root);
+            let (candidates, unresolved) = named_files(command, &self.root);
             unwatched |= unresolved;
-            for path in paths {
+            for path in candidates {
                 if self.items.iter().any(|item| item.path == path) {
                     continue;
                 }
-                let got = self.get(&path);
-                if matches!(got, Got::Missing) {
-                    if self.items.len() < MAX_ITEMS {
-                        self.items.push(Item {
-                            kind: Kind::Hooks,
-                            path,
-                            entry: Entry::Named,
-                            details: vec![SCRIPT_MISSING.to_string()],
-                            broad: false,
-                            digest: "missing".to_string(),
-                            known: None,
-                            known_path: None,
-                        });
-                    } else {
-                        self.cut("too_many_items");
+                match self.disk.kind(&path) {
+                    Ok(Disk::Missing) => {
+                        if !absent.contains(&path) {
+                            absent.push(path);
+                        }
                     }
-                    continue;
+                    Ok(Disk::Folder) => {
+                        if !small_folder(&self.disk, &path, 2, &mut 0) {
+                            unwatched = true;
+                            continue;
+                        }
+                        let got = self.tree(&path, 2);
+                        self.push(Kind::Hooks, path, &got, vec![NAMED_FILE.to_string()]);
+                    }
+                    Ok(_) => {
+                        let got = self.get(&path);
+                        if got.complete().is_err() || matches!(got, Got::NotAFile) {
+                            unwatched = true;
+                            continue;
+                        }
+                        self.push(Kind::Hooks, path, &got, vec![NAMED_FILE.to_string()]);
+                    }
+                    Err(_) => unwatched = true,
                 }
-                self.push(Kind::Hooks, path, &got, vec![SCRIPT_NAMED.to_string()]);
+            }
+        }
+        if !absent.is_empty() {
+            absent.sort();
+            if self.items.len() < MAX_ITEMS {
+                self.items.push(Item {
+                    kind: Kind::Hooks,
+                    path: format!("{owner} (names)"),
+                    entry: Entry::Named,
+                    details: vec![NAMES_ABSENT.to_string()],
+                    broad: false,
+                    digest: sha(absent.join("\0").as_bytes()),
+                    known: None,
+                    known_path: None,
+                });
+            } else {
+                self.cut("too_many_items");
             }
         }
         unwatched
@@ -1609,14 +1635,53 @@ fn import_targets(text: &str) -> Vec<String> {
     targets
 }
 
-/// What a hook's item says of the files its commands run that Sub Rosa
-/// cannot name: their content is not in the fingerprint.
-pub const UNWATCHED: &str =
-    "runs files Sub Rosa cannot name from its command line: their content is not watched";
-/// What a script a hook or a command names says.
-pub const SCRIPT_NAMED: &str = "a script a hook or a command runs";
-/// The same, not in the folder yet.
-pub const SCRIPT_MISSING: &str = "a script a hook or a command runs, not in the folder yet";
+/// What a command holder's item says when its commands may run files the
+/// app does not watch (a word that is not a literal, a line not read in
+/// full, a file too large, a link out of the folder, a folder past the
+/// bound).
+pub const UNWATCHED: &str = "this command can run files the app does not watch";
+/// What a file a hook or a command names says.
+pub const NAMED_FILE: &str = "named by a hook or a command: watched; what it loads in turn is not";
+/// What the item of the names that are no file yet says.
+pub const NAMES_ABSENT: &str =
+    "words of its commands that name no file of the folder yet: a file that appears under one asks again";
+/// The most files a folder named by a hook may hold to be watched.
+pub const NAMED_FOLDER_FILES: usize = 256;
+
+/// Whether the folder `rel` holds at most `NAMED_FOLDER_FILES` files, all
+/// regular ones or folders (a link or another kind is not watched), within
+/// `MAX_DEPTH`, each no larger than `MAX_FILE`.
+fn small_folder(disk: &ReadRoot, rel: &str, depth: usize, seen: &mut usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let Ok(Some(folder)) = disk.folder(rel) else {
+        return false;
+    };
+    let Ok(entries) = folder.entries() else {
+        return false;
+    };
+    for (name, kind) in entries {
+        let path = join(rel, &name);
+        match kind {
+            Disk::Folder => {
+                if !small_folder(disk, &path, depth + 1, seen) {
+                    return false;
+                }
+            }
+            Disk::File => {
+                *seen += 1;
+                if *seen > NAMED_FOLDER_FILES
+                    || disk.stat(&path).is_none_or(|found| found.size > MAX_FILE)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
 
 /// The references a settings file declares (`references`, lot C3.3): what
 /// the app will read or copy once the folder is trusted, the host of each

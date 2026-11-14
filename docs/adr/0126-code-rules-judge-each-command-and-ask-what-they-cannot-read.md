@@ -2716,24 +2716,37 @@ barrier, each leader's session as it is spawned and a process that left it
 once its pid is read; a cleanup ends them by exact pid. Nothing runs off
 macOS, where there is no jail.
 
-**The reservation of the gate.** The fingerprint now covers the scripts a
-hook's or a command's line names statically (`sh scripts/check.sh`,
-`./x.py`, `bash -c "sh y.sh"`): their bytes, or their absence (one that
-appears later asks again). The line is read by the code rules' one reader
-of the shell (`code::rules::shell::analyze`, tree-sitter-bash; a security
-review of this pass refused a second, hand-written reader, which hashed
-`sc"ri"pts/x.sh` as another file than bash runs): quotes and escapes are
-decoded as bash decodes them, wrappers and `sh -c` scripts followed, and
-the words that name a file the command runs are its program and the
-script a closed list of interpreters is given (never one given inline,
-`-c`, `-e`, `-m`); another program's operands are data. Such a word is
-resolved only when the reader gives it as a plain literal, in the folder;
-a variable (`"$CLAUDE_PROJECT_DIR"/x.sh` included), a pattern, a tilde, a
-path above or out of the folder, a command the reader cannot judge, or a
-line that does not read in full, is unresolved, nothing of it is claimed
-watched, and the card says so; what a script runs in turn is not watched,
-and the card says that too. `subrosa-project-trust-v3`: every answer is asked
-again once.
+**The reservation of the gate.** The fingerprint now covers the files a
+hook's or a command's line names. Two security reviews of this pass
+refused, in turn, a hand-written split of the line (it hashed
+`sc"ri"pts/x.sh` as another file than bash runs) and then any guess of
+which word is the script (an option that takes a value, `bash -o x s.sh`,
+`node -r ./a.js`; an interpreter named `python3.12`; a launcher, `uv run`,
+`npx`; a script with no extension all defeated it). So nothing is guessed;
+the reading over-approximates (`code::trust::scripts`):
+
+- the line is read by the code rules' one reader of the shell
+  (`code::rules::shell::analyze`, tree-sitter-bash: quotes and escapes
+  decoded as bash decodes them, wrappers and `sh -c` scripts followed);
+- EVERY literal word of every command, whatever its place, is resolved
+  against the folder the command runs in and against the project's root,
+  and the disk decides: a word that names a file or a link of the project
+  enters the fingerprint, and so does a folder, all of it, up to 256 files
+  (past that, or with a link or another kind inside, the line is
+  unresolved); the words that name nothing yet are one item of their
+  holder's, so a file that appears under one of them asks again;
+- a word that is not a plain literal (a variable,
+  `"$CLAUDE_PROJECT_DIR"/x.sh` included, a substitution, a pattern, a
+  tilde), the project's root itself (`eslint .`), a file too large or a
+  link out of the folder, a command the reader cannot judge, or a line it
+  cannot read in full, makes the line unresolved.
+
+The card says what is true: a named file "is watched; what it loads in
+turn is not"; an unresolved line "can run files the app does not watch".
+It never says a hook is watched. The cost of over-approximating, written:
+a hook that writes a file its own line names (`cat > log.txt`), or a word
+that later becomes a file of the folder (`npm run build` and a `build/`
+folder), asks for the trust again.
 
 **The lower findings.**
 

@@ -51,7 +51,13 @@ impl Toy {
         let base = dir.path().canonicalize().unwrap();
         let folder = base.join("project");
         let home = base.join("home");
-        let witnesses = folder.join("w");
+        // Out of the folder, where the jail lets a hook write (its temp
+        // folder): a file a hook's line names in the folder is in the trust's
+        // fingerprint, and a witness written there would change it.
+        let witnesses = crate::hermes_bridge::headless::jail_tmp_for_tests()
+            .and_then(|tmp| tmp.canonicalize().ok())
+            .expect("the jail's temp folder")
+            .join(format!("hooks-witnesses-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(folder.join(".claude")).unwrap();
         std::fs::create_dir_all(&witnesses).unwrap();
         std::fs::write(
@@ -161,6 +167,7 @@ impl Toy {
             .arg(self.home.join("plugins/subrosa_code/__init__.py"))
             .arg(&self.session)
             .arg(&self.folder)
+            .arg(&self.witnesses)
             .env(COORDS_ENV, coords)
             .env("HERMES_HOME", &self.home)
             .env("HOME", self.home.parent().unwrap())
@@ -183,6 +190,7 @@ impl Toy {
 impl Drop for Toy {
     fn drop(&mut self) {
         unregister(&self.session);
+        let _ = std::fs::remove_dir_all(&self.witnesses);
     }
 }
 
@@ -648,7 +656,7 @@ fn no_gate_asks_before_the_others_have_spoken() {
          plugin._blocked_turns[SESSION] = 'the project refused this prompt.'\n\
          check(SESSION, 'c2')\n\
          import os\n\
-         print(json.dumps(os.path.exists(sys.argv[3] + '/w/pre')))\n\
+         print(json.dumps(os.path.exists(sys.argv[4] + '/pre')))\n\
          plugin._blocked_turns.pop(SESSION)\n\
          check(SESSION, 'c3')\n",
         None,
