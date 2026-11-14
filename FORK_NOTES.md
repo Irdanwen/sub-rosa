@@ -5220,3 +5220,19 @@ pas par le mode Plan.
 | `src-tauri/src/code/runs.rs` | `set_mode` | Réappliquer |
 | `src-tauri/src/lib.rs` | `code::surface::modes::*` dans la liste desktop | Réappliquer |
 | `src/lib/code-mode.ts` | Note du mode Plan ajoutée au bloc Code mode | Réappliquer |
+
+**C2.6, fichiers, visionneuse et éditeur.** Un arbre léger tiré de
+`hermes_bridge_filesystem_snapshot` (`.git` caché), une visionneuse
+CodeMirror 6 (`@codemirror/commands` =6.11.1, MIT, pour l'historique et ⌘S)
+où une petite modification s'enregistre par `code_file_save` (fichier
+existant, confiné, ni secret ni sous `.git`, et seulement s'il contient encore
+ce qui a été montré ; l'historique le compte « à la main »), et « Ouvrir dans
+votre éditeur » à la ligne du curseur : VS Code, Cursor, Zed et Xcode,
+détectés sur le `PATH` puis à leur place habituelle (`code_editors`,
+`code_open_in_editor`). Dans les tests, le lancement passe par un
+enregistreur : aucune application ne s'ouvre sur le bureau.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/lib.rs` | `code::surface::files::*` dans la liste desktop | Réappliquer |
+| `package.json`, `pnpm-lock.yaml` | `@codemirror/commands` 6.11.1 | Réappliquer |

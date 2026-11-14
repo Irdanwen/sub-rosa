@@ -1,6 +1,7 @@
 import "../../styles/code-review.css";
 import { IconCode } from "central-icons/IconCode";
 import { IconFiles } from "central-icons/IconFiles";
+import { IconFolderOpen } from "central-icons/IconFolderOpen";
 import { IconConsoleSimple } from "central-icons/IconConsoleSimple";
 import { IconHistory } from "central-icons/IconHistory";
 import { useEffect, useState } from "react";
@@ -17,6 +18,7 @@ import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { RunGuards } from "../code/RunGuards";
 import { CodeDock } from "../code/dock/CodeDock";
+import { FilesPanel } from "../code/files/FilesPanel";
 import { ModeSwitch } from "../code/modes/ModeSwitch";
 import { PlanPanel } from "../code/modes/PlanPanel";
 import { CodeReviewPanel } from "./CodeReviewPanel";
@@ -111,6 +113,17 @@ export function CodeModeControls({
           {t("Terminal")}
         </button>
       ) : null}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("The files of the working folder, and your editor")}
+          onClick={() => toggleDock("files")}
+        >
+          <IconFolderOpen size={13} aria-hidden />
+          {t("Files")}
+        </button>
+      ) : null}
       {/* The run bar (lot C2.5): its mode, then its budget. */}
       {on ? <ModeSwitch sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
@@ -119,6 +132,7 @@ export function CodeModeControls({
           sessionId={sessionId}
           folder={workingDir}
           extraTabs={[
+            { id: "files", label: t("Files"), content: <FilesPanel folder={workingDir} /> },
             { id: "plan", label: t("Plan"), content: <PlanPanel sessionId={sessionId} /> },
           ]}
         />

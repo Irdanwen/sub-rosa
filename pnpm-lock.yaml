@@ -13,6 +13,9 @@ importers:
 
   .:
     dependencies:
+      '@codemirror/commands':
+        specifier: 6.11.1
+        version: 6.11.1
       '@codemirror/merge':
         specifier: 6.12.3
         version: 6.12.3
@@ -357,6 +360,9 @@ packages:
     resolution: {integrity: sha512-uv79D/wxGWG4HPnUL0QPS436FEi84jxff8hXs+PUXb/cmfGOzEaEojv3GpQkXF9OCfH0DbVHOYJzIXJ5UVo/Hw==}
     peerDependencies:
       react: '>=14.0.0 <= 19'
+
+  '@codemirror/commands@6.11.1':
+    resolution: {integrity: sha512-O/4hG3SC1YwcmQ0d2UVNDs+AsaNWd1iHVxbTeEBuqH+6bExAiPK3iS/BvpY6rZGURALv4ZD3sIgcCmRvw3ehBg==}
 
   '@codemirror/language@6.13.1':
     resolution: {integrity: sha512-zfvU2r3TyylQLMj/te+5CnQ0rSqZi8B1oTCBbQkagcLW4Xc6imab6qN+pEJhsuNOLaJqiRyBXp9UhWA1DhVvDw==}
@@ -2052,6 +2058,13 @@ snapshots:
   '@central-icons-react/round-outlined-radius-3-stroke-2@1.1.233(react@18.3.1)':
     dependencies:
       react: 18.3.1
+
+  '@codemirror/commands@6.11.1':
+    dependencies:
+      '@codemirror/language': 6.13.1
+      '@codemirror/state': 6.7.6
+      '@codemirror/view': 6.43.15
+      '@lezer/common': 1.5.5
 
   '@codemirror/language@6.13.1':
     dependencies:

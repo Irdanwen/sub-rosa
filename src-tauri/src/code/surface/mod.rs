@@ -3,5 +3,6 @@
 //! person's files and editor (C2.6). Desktop only, like every code command
 //! (`src-tauri/tests/shared_commands.rs`).
 
+pub mod files;
 pub mod modes;
 pub mod terminal;
