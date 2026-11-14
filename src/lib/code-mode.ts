@@ -69,6 +69,10 @@ export type CodeReviewChanges = {
   globalConfigUnread?: boolean;
   /** Repositories nested in the folder: nothing inside them is compared. */
   nestedRepositories?: string[];
+  /** Git repositories that appeared during the run, not reviewed yet. */
+  appearedRepositories?: string[];
+  /** The folder could not be checked for them. */
+  repositoriesUnchecked?: boolean;
 };
 
 export type CodeReviewLeftOut = {
@@ -184,6 +188,14 @@ export function codeReviewChanges(sessionId: string): Promise<CodeReviewChanges>
 
 export function keepChange(sessionId: string, path: string): Promise<void> {
   return invoke<void>("code_review_keep", { request: { sessionId, path } });
+}
+
+/** Keeps a git repository that appeared during the run, once the person
+ * confirmed it (the review asks twice). */
+export function keepRepository(sessionId: string, path: string): Promise<void> {
+  return invoke<void>("code_review_keep_repository", {
+    request: { sessionId, path, confirmed: true },
+  });
 }
 
 export function revertChange(sessionId: string, path: string): Promise<void> {

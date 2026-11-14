@@ -100,6 +100,21 @@ pub struct CodeReviewChanges {
     pub global_config_unread: bool,
     /// Repositories nested in the folder: nothing inside them is compared.
     pub nested_repositories: Vec<String>,
+    /// Git repositories that appeared in the folder during the run, by
+    /// their content, not reviewed yet (`code::surface::repos`).
+    pub appeared_repositories: Vec<String>,
+    /// The folder could not be checked for them: the terminal stays closed.
+    pub repositories_unchecked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepRepositoryRequest {
+    pub session_id: String,
+    pub path: String,
+    /// The person confirmed, after being told what git does there.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 const INACTIVE: CodeReviewStatus = CodeReviewStatus {
@@ -341,6 +356,8 @@ pub async fn code_review_changes(
             left_out: Vec::new(),
             global_config_unread: false,
             nested_repositories: Vec::new(),
+            appeared_repositories: Vec::new(),
+            repositories_unchecked: false,
         });
     };
     let status = status_of(&record);
@@ -367,6 +384,24 @@ pub async fn code_review_changes(
     let global_config_unread = !blocking(|| Ok(crate::code::repo_git::global_problems()))
         .await?
         .is_empty();
+    let (appeared_repositories, repositories_unchecked) = match status.folder.clone() {
+        Some(folder) => {
+            if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+                crate::code::surface::repos::note_data_dir(&dir);
+            }
+            match blocking(move || {
+                Ok(crate::code::surface::repos::appeared(std::path::Path::new(
+                    &folder,
+                )))
+            })
+            .await?
+            {
+                Ok(found) => (found, false),
+                Err(_) => (Vec::new(), true),
+            }
+        }
+        None => (Vec::new(), false),
+    };
     Ok(CodeReviewChanges {
         status,
         changes,
@@ -375,7 +410,48 @@ pub async fn code_review_changes(
         left_out,
         global_config_unread,
         nested_repositories,
+        appeared_repositories,
+        repositories_unchecked,
     })
+}
+
+/// The person keeps a repository that appeared during the run, after the
+/// review told them git runs what its configuration names there. Only one
+/// the check names now, and only confirmed.
+#[tauri::command]
+pub async fn code_review_keep_repository(
+    app: AppHandle,
+    request: KeepRepositoryRequest,
+) -> Result<(), AppError> {
+    if !request.confirmed {
+        return Err(AppError::new(
+            "code_review_repository_unconfirmed",
+            "Confirm that you keep this repository.",
+        ));
+    }
+    let store = store(&app, &request.session_id)?;
+    let record = blocking(move || load_record(&store)).await?;
+    let Some(folder) = record.as_ref().and_then(|record| status_of(record).folder) else {
+        return Err(AppError::new(
+            "code_review_inactive",
+            "Code mode is off for this chat.",
+        ));
+    };
+    if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+        crate::code::surface::repos::note_data_dir(&dir);
+    }
+    blocking(move || {
+        let folder = std::path::PathBuf::from(folder);
+        let appeared = crate::code::surface::repos::appeared(&folder)?;
+        if !appeared.contains(&request.path) {
+            return Err(AppError::new(
+                "code_review_repository_unknown",
+                "This repository is no longer one to review. Refresh the review.",
+            ));
+        }
+        crate::code::surface::repos::keep(&folder, &request.path)
+    })
+    .await
 }
 
 #[derive(Clone, Copy)]

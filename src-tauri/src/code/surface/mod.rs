@@ -5,4 +5,5 @@
 
 pub mod files;
 pub mod modes;
+pub mod repos;
 pub mod terminal;

@@ -144,6 +144,15 @@ pub(crate) async fn start_app_run(
     // the run: no other process records the folder between the two.
     let probe = store.dir().to_path_buf();
     let held = blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?;
+    // The git repositories in the folder now: any other found later
+    // appeared during the run (audit P2, counter-verification).
+    crate::code::surface::repos::note_data_dir(&data_dir(app)?);
+    let watched = folder.to_path_buf();
+    blocking(move || {
+        crate::code::surface::repos::begin(&watched);
+        Ok(())
+    })
+    .await?;
     let pool = crate::commands::repositories(app).await?.pool.clone();
     let run_id = crate::code::cli::state::new_run_id();
     let model = crate::providers::generation_model();
@@ -226,6 +235,13 @@ pub(crate) async fn ensure_live(
         }
     }
     let store = open_store(app, folder).await?;
+    crate::code::surface::repos::note_data_dir(&data_dir(app)?);
+    let watched = folder.to_path_buf();
+    blocking(move || {
+        crate::code::surface::repos::resume(&watched);
+        Ok(())
+    })
+    .await?;
     let mut steps = runs::steps(&pool, run_id).await?;
     if steps.is_empty() {
         steps.push(Step {

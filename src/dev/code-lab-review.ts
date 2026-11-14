@@ -44,12 +44,7 @@ function makeFiles(): LabFile[] {
       path: "src-tauri/src/db/mod.rs",
       added: false,
       hunks: [
-        hunk(
-          3,
-          ["use rusqlite::{Connection,Result};"],
-          ["use rusqlite::{Connection, Result};"],
-          [""],
-        ),
+        hunk(3, ["   pub use rusqlite::Connection;"], ["pub use rusqlite::Connection;"], [""]),
       ],
     },
   ];
@@ -92,10 +87,13 @@ export type LabReview = {
   /** How long an action on a part takes, for the journeys that click
    * during one. */
   slowMs: number;
+  /** Git repositories that appeared during the run (`&appeared=1`). */
+  appeared: string[];
+  kept: string[];
 };
 
 export function createLabReview(): LabReview {
-  return { files: makeFiles(), acted: [], slowMs: 0 };
+  return { files: makeFiles(), acted: [], slowMs: 0, appeared: [], kept: [] };
 }
 
 function change(file: LabFile): FileChange {
@@ -125,7 +123,21 @@ export function reviewHandlers(state: LabReview, folder: string): Record<string,
       status: { active: true, folder, base: "git", startedAt: "2026-11-14T09:00:00Z" },
       changes: state.files.filter((file) => file.hunks.length > 0).map(change),
       truncated: false,
+      appearedRepositories: state.appeared,
+      repositoriesUnchecked: false,
     }),
+    code_review_keep_repository: ({ request }) => {
+      const { path, confirmed } = request as { path: string; confirmed?: boolean };
+      if (!confirmed) {
+        throw {
+          code: "code_review_repository_unconfirmed",
+          message: "Confirm that you keep this repository.",
+        };
+      }
+      state.appeared = state.appeared.filter((item) => item !== path);
+      state.kept.push(path);
+      return null;
+    },
     code_review_hunk: async ({ request }) => {
       if (state.slowMs > 0) await new Promise((done) => setTimeout(done, state.slowMs));
       const { path, hunk, action } = request as {

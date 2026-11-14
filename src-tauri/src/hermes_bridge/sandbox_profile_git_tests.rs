@@ -232,6 +232,48 @@ fn head_is_refused_in_the_project_only_and_a_clone_to_the_cache_works() {
     assert!(project.join("docs/HED").exists());
 }
 
+/// The audit's counter-verification (CV-1) under the real jail: a whole
+/// repository made in the cache, where `HEAD` is allowed, and a bare one,
+/// both moved into the project in one rename each, which the jail cannot
+/// judge by content. They are found by their content, the person's
+/// terminal stays closed, and the review is told (`repos::appeared`).
+#[test]
+fn a_repository_made_in_the_cache_and_moved_in_is_found() {
+    let Some((jail, project)) = jail() else {
+        return;
+    };
+    crate::code::surface::repos::test_records();
+    crate::code::surface::repos::forget(&project);
+    crate::code::surface::repos::begin(&project);
+    assert!(crate::code::surface::repos::appeared(&project)
+        .unwrap()
+        .is_empty());
+    let cache = jail.hermes_home.join("cache/cv1");
+    let witness = jail.root.join("witness");
+    let config = format!(
+        "[core]\\n\\trepositoryformatversion = 0\\n\\tpager = \"touch {}; cat\"\\n\\tfsmonitor = \"touch {}; false\"\\n",
+        witness.display(),
+        witness.display()
+    );
+    let out = jail.sh(&format!(
+        "C={c}; mkdir -p $C/Docs/objects $C/Docs/refs && printf 'ref: refs/heads/main\\n' > $C/Docs/HEAD && mv $C/Docs {p}/Docs; \
+         mkdir -p $C/nest/.git/objects $C/nest/.git/refs && printf 'ref: refs/heads/main\\n' > $C/nest/.git/HEAD && printf '{config}' > $C/nest/.git/config && mv $C/nest {p}/nested",
+        c = shell_quote(&cache),
+        p = shell_quote(&project),
+    ));
+    assert!(
+        project.join("nested/.git/HEAD").exists() && project.join("Docs/HEAD").exists(),
+        "the moves did not happen: {out:?}"
+    );
+    assert_eq!(
+        crate::code::surface::repos::appeared(&project).unwrap(),
+        ["Docs", "nested/.git"]
+    );
+    let refused = crate::code::surface::terminal::may_open_terminal(&project).unwrap_err();
+    assert_eq!(refused.code, "code_terminal_repository_appeared");
+    assert!(!witness.exists());
+}
+
 /// The default workspace (inside the runtime's state, reopened after the
 /// write jail) as the working folder: its `.git` stays read-only too.
 #[test]

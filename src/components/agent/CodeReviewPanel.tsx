@@ -23,6 +23,7 @@ import {
   reviewableByHunk,
   useHunkReview,
 } from "../code/review/HunkReview";
+import { AppearedRepositories } from "../code/review/AppearedRepositories";
 import { ReviewSidePanel } from "../code/review/ReviewSidePanel";
 
 function statusLabel(status: FileChange["status"]): string {
@@ -270,6 +271,14 @@ export function CodeReviewPanel({
           </p>
         ) : null}
         {loading && !review ? <p className="code-review-note">{t("Reading the folder")}</p> : null}
+        {review ? (
+          <AppearedRepositories
+            sessionId={sessionId}
+            paths={review.appearedRepositories ?? []}
+            unchecked={review.repositoriesUnchecked ?? false}
+            onKept={load}
+          />
+        ) : null}
         {changes.length > 0 ? <HunkReviewBar review={hunks} /> : null}
         {review && changes.length === 0 ? (
           <p className="code-review-note">{t("No changes since Code mode started.")}</p>

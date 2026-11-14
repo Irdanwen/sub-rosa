@@ -60,6 +60,29 @@ test("the review sits in the side panel, and its keys act only there", async ({ 
   await expect(page.locator("[data-hunk][data-focused]")).toBeFocused();
 });
 
+test("a repository that appeared is first, at the highest risk, and kept only on a second click", async ({
+  page,
+}) => {
+  await page.goto("/code-lab.html?surface=review&appeared=1");
+  const repos = page.getByRole("region", { name: "Git repositories that appeared" });
+  await expect(repos).toBeVisible();
+  await expect(repos).toHaveAttribute("data-risk", "high");
+  await expect(repos).toContainText("A git repository appeared in your project during the run.");
+  await expect(repos).toContainText("vendor/nested/.git");
+  const keep = repos.getByRole("listitem").filter({ hasText: "docs" }).getByRole("button");
+  await keep.click();
+  await expect(keep).toHaveText("Keep it: I checked what it runs");
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { __codeLab: { review: { kept: string[] } } }).__codeLab.review.kept,
+    ),
+  ).toEqual([]);
+  await keep.click();
+  await expect(repos.getByText("docs", { exact: true })).toHaveCount(0);
+  await expect(repos).toContainText("vendor/nested/.git");
+});
+
 test("one action at a time: while a part is kept, every part waits", async ({ page }) => {
   await page.evaluate(() => {
     (window as unknown as { __codeLab: Lab }).__codeLab.review.slowMs = 800;

@@ -721,6 +721,7 @@ pub fn run() {
             code_review::code_review_start,
             code_review::code_review_status,
             code_review::code_review_changes,
+            code_review::code_review_keep_repository,
             code_review::code_review_keep,
             code_review::code_review_revert,
             code_review::code_review_hunk,

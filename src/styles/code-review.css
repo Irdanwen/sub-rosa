@@ -235,3 +235,37 @@ body[data-code-review="open"] .agent-artifact-panel:not(.code-review-side) {
   cursor: default;
   opacity: 0.6;
 }
+
+/* Git repositories that appeared during the run (audit P2): the highest
+ * risk, first in the review. */
+.code-review-repos {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--destructive);
+  border-radius: var(--r-md);
+  background: color-mix(in oklch, var(--destructive) 8%, var(--card));
+}
+
+.code-review-repos-title {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-review-repos-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-review-repos-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}

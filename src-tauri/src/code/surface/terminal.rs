@@ -79,7 +79,21 @@ fn failed(error: impl std::fmt::Display) -> AppError {
 /// unchanged since (project trust, lot C3.2). This branch has no project
 /// trust yet: the gate refuses, and the window says why. The merge with C3.2
 /// wires it here, and nowhere else.
-pub fn may_open_terminal(_folder: &std::path::Path) -> Result<(), AppError> {
+pub fn may_open_terminal(folder: &std::path::Path) -> Result<(), AppError> {
+    // A git repository that appeared in the project during a run (made
+    // elsewhere and moved in whole, which the jail cannot see) runs what
+    // its configuration names when the person uses git there: the terminal
+    // waits until each one is reviewed (audit P2, counter-verification).
+    let appeared = crate::code::surface::repos::appeared(folder)?;
+    if !appeared.is_empty() {
+        return Err(AppError::new(
+            "code_terminal_repository_appeared",
+            format!(
+                "A git repository appeared in this project during the run: {}. Review it in Changes before you open a terminal here.",
+                appeared.join(", ")
+            ),
+        ));
+    }
     Err(AppError::new(
         "code_terminal_untrusted",
         "The terminal opens once you trust this project.",
@@ -326,6 +340,9 @@ pub async fn code_terminal_open(
     on_output: Channel<Output>,
 ) -> Result<Opened, AppError> {
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &request.folder)?;
+    if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+        crate::code::surface::repos::note_data_dir(&dir);
+    }
     open_terminal(
         webview_window.label(),
         &validated.path,
@@ -593,6 +610,31 @@ mod tests {
         assert_eq!(refused.code, "code_terminal_untrusted");
         let other = open_terminal("hud", folder.path(), 80, 24, sink).unwrap_err();
         assert_eq!(other.code, "code_terminal_not_yours");
+    }
+
+    /// A repository that appeared in the project during a run keeps the
+    /// terminal closed until it is reviewed, before any question of trust.
+    #[test]
+    fn a_repository_that_appeared_keeps_the_terminal_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        crate::code::surface::repos::test_records();
+        crate::code::surface::repos::forget(&folder);
+        crate::code::surface::repos::begin(&folder);
+        let sink = |_: Output| {};
+        let refused = open_terminal(MAIN_WINDOW, &folder, 80, 24, sink).unwrap_err();
+        assert_eq!(refused.code, "code_terminal_untrusted");
+        std::fs::create_dir_all(folder.join("nested/.git/objects")).unwrap();
+        let refused = open_terminal(MAIN_WINDOW, &folder, 80, 24, sink).unwrap_err();
+        assert_eq!(refused.code, "code_terminal_repository_appeared");
+        assert!(
+            refused.message.contains("nested/.git"),
+            "{}",
+            refused.message
+        );
+        crate::code::surface::repos::keep(&folder, "nested/.git").unwrap();
+        let refused = open_terminal(MAIN_WINDOW, &folder, 80, 24, sink).unwrap_err();
+        assert_eq!(refused.code, "code_terminal_untrusted");
     }
 
     #[test]
