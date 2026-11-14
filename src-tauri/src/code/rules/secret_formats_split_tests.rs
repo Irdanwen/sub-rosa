@@ -773,7 +773,12 @@ pub(super) fn at_position(kind: PieceKind, n: u64) -> String {
             words.split(' ').collect::<Vec<_>>().join(joint)
         }
         PieceKind::User => format!("https://{token}@h.example.test/{word}"),
-        PieceKind::Password => format!("https://{word}:{token}@h.example.test/{word}"),
+        PieceKind::Password => {
+            // A quote at the password's start, now and then: a quoted piece
+            // is no syntax to leave out under a secret's name (Z4).
+            let quote = if n % 3 == 0 { "\"" } else { "" };
+            format!("https://{word}:{quote}{token}@h.example.test/{word}")
+        }
         PieceKind::Host => format!("https://{word}{n}.example.test:8443/{word}"),
         PieceKind::Tail => format!("https://h.example.test/{word}/{token}?{name}={word}"),
         PieceKind::PathSegment => format!("https://h.example.test/{word}/{token}/{other}"),
@@ -1036,4 +1041,21 @@ fn the_origin_keys_are_capped() {
         .position(|v| v == "Tok00000001AbCdEfGh")
         .expect("kept");
     assert_eq!(extraction.origins[at].keys.len(), MAX_ORIGIN_KEYS);
+}
+
+/// The neutral rule's own pieces, pinned: they apply under every name at
+/// once, so the invariant cannot see them (M2, K1): a named value keeps
+/// what a neutral name keeps (a long number), and a known prefix is a
+/// token even before letters in lower case.
+#[test]
+fn the_neutral_rule_alone_is_pinned() {
+    for (text, value) in [
+        (
+            "API_URL=https://x.example.test/cb?token=3141592653589793238462643",
+            "3141592653589793238462643",
+        ),
+        ("SOME_SETTING=dapiabcdefghijklm", "dapiabcdefghijklm"),
+    ] {
+        assert!(kept(".env", &format!("{text}\n")).contains(value), "{text}");
+    }
 }
