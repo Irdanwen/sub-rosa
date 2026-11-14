@@ -13,7 +13,10 @@ import {
   type RailItem,
   type RewindReport,
   railItems,
+  errorCode,
+  restoreKept,
   rewindCode,
+  setAsideJournals,
   type TimelineStep,
   uncertainAfter,
 } from "../../../lib/code/timeline";
@@ -61,7 +64,105 @@ function conversationBack(sessionId: string, step: TimelineStep): number | strin
   return turns;
 }
 
-function ReportView({ report }: { report: RewindReport }) {
+function names(list: string[] | undefined): string {
+  return (list ?? []).join(", ");
+}
+
+/** Everything a rewind says, each line only when it has something, and
+ * the versions it set aside with a way to put each back (audit P2, M-3). */
+function ReportView({ sessionId, report }: { sessionId: string; report: RewindReport }) {
+  const [restored, setRestored] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const lines: { key: string; text: string; tone?: "danger" }[] = [];
+  const add = (
+    key: string,
+    list: string[] | undefined,
+    text: (files: string) => string,
+    tone?: "danger",
+  ) => {
+    if (list && list.length > 0) lines.push({ key, text: text(names(list)), tone });
+  };
+  add("keptByHand", report.keptByHand, (files) => t("Kept as you left them: {files}", { files }));
+  add("keptUncertain", report.keptUncertain, (files) =>
+    t("Kept because they may not be the assistant's: {files}", { files }),
+  );
+  add(
+    "refused",
+    report.refused,
+    (files) => t("Could not be put back: {files}", { files }),
+    "danger",
+  );
+  add(
+    "gone",
+    report.gone,
+    (files) => t("No longer kept in the timeline, so not put back: {files}", { files }),
+    "danger",
+  );
+  add("changedSince", report.changedSince, (files) =>
+    t("Changed since the rewind looked, left as they are: {files}", { files }),
+  );
+  add(
+    "notSeen",
+    report.notSeen?.map((item) => item.path),
+    (files) => t("Not seen by the rewind, left as they are: {files}", { files }),
+  );
+  add("keptLate", report.keptLate, (files) =>
+    t("Recorded late, left as they are: {files}", { files }),
+  );
+  add("lateUnproven", report.lateUnproven, (files) =>
+    t("Seen late without proof of who changed them, left as they are: {files}", { files }),
+  );
+  add("asideChanged", report.asideChanged, (files) =>
+    t("Changed while set aside, kept as they are: {files}", { files }),
+  );
+  add(
+    "notSettled",
+    report.notSettled,
+    (files) => t("Not settled, look at them: {files}", { files }),
+    "danger",
+  );
+  add("nestedRepositories", report.nestedRepositories, (files) =>
+    t("Repositories of their own, not put back: {files}", { files }),
+  );
+  add("renamedBack", report.renamedBack, (files) =>
+    t("Your repositories moved back to their names: {files}", { files }),
+  );
+  add(
+    "nestedGitMissing",
+    report.nestedGitMissing,
+    (files) => t("Repositories whose git folder is missing, not made again: {files}", { files }),
+    "danger",
+  );
+  add("foreignGit", report.foreignGit, (files) =>
+    t("Git folders that are not yours, left in place: {files}", { files }),
+  );
+  add("differsFromCommit", report.differsFromCommit, (files) =>
+    t("Different from the commit the run started on: {files}", { files }),
+  );
+  add("unreadIndex", report.unreadIndex, (files) =>
+    t("Your repository's index could not be read for: {files}", { files }),
+  );
+  add("movedRepos", report.movedRepos, (files) =>
+    t("Repositories whose branch or commit moved during the run: {files}", { files }),
+  );
+  add("keptMovedRepo", report.keptMovedRepo, (files) =>
+    t("Kept as your git left them: {files}", { files }),
+  );
+  const notes = [
+    report.foreignGitNote,
+    report.differsFromCommitNote,
+    report.unreadIndexNote,
+    report.movedReposNote,
+  ].filter((note): note is string => Boolean(note));
+  const kept = Object.entries(report.keptIds ?? {});
+
+  const putBack = (name: string, id: string) => {
+    setError(null);
+    void restoreKept(sessionId, id)
+      .then(() => setRestored((current) => new Set(current).add(name)))
+      .catch((cause) => setError(messageFromError(cause)));
+  };
+
   return (
     <div className="code-rail-report" role="status">
       <p>
@@ -71,24 +172,44 @@ function ReportView({ report }: { report: RewindReport }) {
           removed: report.removed.length,
         })}
       </p>
-      {report.keptByHand.length > 0 ? (
-        <p>{t("Kept as you left them: {files}", { files: report.keptByHand.join(", ") })}</p>
-      ) : null}
-      {report.keptUncertain.length > 0 ? (
-        <p>
-          {t("Kept because they may not be the assistant's: {files}", {
-            files: report.keptUncertain.join(", "),
-          })}
+      {lines.map((line) => (
+        <p key={line.key} data-tone={line.tone}>
+          {line.text}
         </p>
+      ))}
+      {report.emptyFoldersUnknown ? (
+        <p>{t("Some folders the rewind emptied may still be there.")}</p>
       ) : null}
-      {report.refused.length > 0 ? (
-        <p data-tone="danger">
-          {t("Could not be put back: {files}", { files: report.refused.join(", ") })}
-        </p>
+      {notes.map((note) => (
+        <p key={note}>{note}</p>
+      ))}
+      {kept.length > 0 ? (
+        <div className="code-rail-kept">
+          <p>{t("Your versions of these files were set aside in the timeline, not lost:")}</p>
+          <ul>
+            {kept.map(([name, id]) => (
+              <li key={name}>
+                <span className="code-tool-path">{name}</span>{" "}
+                {restored.has(name) ? (
+                  <span>{t("Put back")}</span>
+                ) : (
+                  <button type="button" className="btn btn-ghost" onClick={() => putBack(name, id)}>
+                    {t("Put this version back")}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
       {report.interrupted ? <p data-tone="danger">{report.interrupted}</p> : null}
       {report.backgroundAlive ? (
         <p>{t("A background process of the run is still running and may write again.")}</p>
+      ) : null}
+      {error ? (
+        <p data-tone="danger" role="alert">
+          {error}
+        </p>
       ) : null}
     </div>
   );
@@ -114,10 +235,19 @@ function Chooser({
   const [includeUncertain, setIncludeUncertain] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unreadable, setUnreadable] = useState(false);
 
   const go = async () => {
-    setBusy(true);
     setError(null);
+    setUnreadable(false);
+    // Both, or the conversation, only while the assistant rests: the code
+    // must not go back without the conversation (audit P2, B-4).
+    const seams = currentChatSeams();
+    if (target !== "code" && seams?.isBusy(sessionId)) {
+      setError(t("Wait for the assistant to finish, then go back."));
+      return;
+    }
+    setBusy(true);
     let report: RewindReport | null = null;
     try {
       if (target !== "conversation") {
@@ -136,6 +266,7 @@ function Chooser({
       onDone(report, note);
     } catch (cause) {
       const message = messageFromError(cause);
+      setUnreadable(errorCode(cause) === "code_timeline_journal_unreadable");
       setError(
         report
           ? t("The code is back at step {step}, but not the conversation: {reason}", {
@@ -192,6 +323,22 @@ function Chooser({
         <p className="code-rail-note" data-tone="danger" role="alert">
           {error}
         </p>
+      ) : null}
+      {unreadable ? (
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() =>
+            void setAsideJournals(sessionId)
+              .then(() => {
+                setUnreadable(false);
+                setError(t("The unreadable records are set aside. Go back again."));
+              })
+              .catch((cause) => setError(messageFromError(cause)))
+          }
+        >
+          {t("Set the unreadable records aside")}
+        </button>
       ) : null}
       <div className="code-rail-chooser-actions">
         <button type="button" className="btn btn-ghost" onClick={onCancel}>
@@ -425,7 +572,7 @@ export function StepRail({
           {error}
         </p>
       ) : null}
-      {report ? <ReportView report={report} /> : null}
+      {report ? <ReportView sessionId={sessionId} report={report} /> : null}
       {note ? (
         <p className="code-rail-note" role="status">
           {note}

@@ -72,8 +72,44 @@ export type RewindReport = {
   notSeen?: { path: string; why: string }[];
   changedSince?: string[];
   keptInStore?: string[];
+  /** For each name kept in the store, the id that puts it back. */
+  keptIds?: Record<string, string>;
   interrupted?: string | null;
+  nestedRepositories?: string[];
+  renamedBack?: string[];
+  nestedGitMissing?: string[];
+  foreignGit?: string[];
+  foreignGitNote?: string | null;
+  keptLate?: string[];
+  lateUnproven?: string[];
+  emptyFoldersUnknown?: boolean;
+  asideChanged?: string[];
+  notSettled?: string[];
+  differsFromCommit?: string[];
+  differsFromCommitNote?: string | null;
+  unreadIndex?: string[];
+  unreadIndexNote?: string | null;
+  movedRepos?: string[];
+  movedReposNote?: string | null;
+  keptMovedRepo?: string[];
 };
+
+/** Puts back a version a rewind kept aside in the timeline (its id). */
+export function restoreKept(sessionId: string, kept: string): Promise<{ restored: string }> {
+  return invoke("code_timeline_restore_kept", { request: { sessionId, kept } });
+}
+
+/** Sets aside the records of stopped rewinds that cannot be read, so the
+ * folder's rewind works again. */
+export function setAsideJournals(sessionId: string): Promise<{ setAside: string[] }> {
+  return invoke("code_timeline_set_aside_journal", { request: { sessionId } });
+}
+
+/** The error code a refusal carries, when it says one. */
+export function errorCode(cause: unknown): string | null {
+  const code = (cause as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : null;
+}
 
 export function codeTimeline(sessionId: string): Promise<CodeTimeline> {
   return invoke<CodeTimeline>("code_timeline_list", { request: { sessionId } });
