@@ -5209,3 +5209,10 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   l'auditeur), 26 tués. Piège : un mutant « place prise avant le jeton »
   posé après la lecture de l'en-tête ne change rien ; il doit précéder
   `read_head`.
+- **Revue de la passe 2 (2026-11-14, troisième addendum d'ADR-0128)** :
+  salle d'attente pleine = la plus ANCIENNE connexion muette évincée, jamais
+  la nouvelle ni une qui a envoyé son en-tête (`Room`, `Seat`) ; images
+  comptées à `max(1 600, l × h / 750)` jetons (dimensions lues dans
+  l'en-tête PNG, JPEG, GIF, WebP), PDF à 4 600 jetons par page (pages lues,
+  illisible = refus), chaque bloc au plus grand de ce compte et de ses
+  octets. Tests dans `review_tests.rs`.

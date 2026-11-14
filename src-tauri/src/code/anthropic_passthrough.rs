@@ -8,7 +8,9 @@
 //!
 //! - **Who.** A connection says who it is within [`HEAD_DEADLINE`], before
 //!   it takes one of the [`CONNECTIONS`] places; the waiting room before
-//!   that is bounded too ([`WAITING_CONNECTIONS`]). A request names its run
+//!   that is bounded too ([`WAITING_CONNECTIONS`]), and a full room makes
+//!   way for a newcomer by closing the connection that has waited longest
+//!   without sending its head, never one that has. A request names its run
 //!   by the token [`open_run`] issued (`Authorization: Bearer` or
 //!   `x-api-key`), compared in constant time; the run is read from the
 //!   app's own registry, never from the request. No token, a wrong one, a
@@ -70,8 +72,9 @@ pub const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 /// Authenticated connections held at once, from the token to the end of
 /// the answer; past it, an authenticated request waits for a place.
 pub const CONNECTIONS: usize = 16;
-/// Connections not yet authenticated held at once; past it, a new one is
-/// closed at once. Each waits at most [`HEAD_DEADLINE`].
+/// Connections still sending their head, held at once; past it, the one
+/// that has waited longest is closed to make way. Each waits at most
+/// [`HEAD_DEADLINE`].
 pub const WAITING_CONNECTIONS: usize = 64;
 /// How long the operator's catalog and prices are trusted; never past the
 /// next 00:00 UTC, when the operator's multiplier changes.
@@ -211,6 +214,9 @@ impl Refusal {
             }
             body::Rejection::ExternalSource => crate::tr!(
                 "This request reads a document or an image from an address, which this run cannot count. Attach it instead."
+            ),
+            body::Rejection::UnreadableMedia => crate::tr!(
+                "This request carries an image or a document whose size this run cannot read, so it cannot count it. Attach a PNG, JPEG, GIF, WebP or PDF instead."
             ),
         })
     }
@@ -1270,6 +1276,65 @@ impl Client<'_> {
     }
 }
 
+/// The connections still sending their head, oldest first. A full room
+/// closes its oldest to let a newcomer in: a flood of silent connections
+/// reopened in a loop only ever evicts itself, and the engine's connection,
+/// whose head comes at once, is read before its turn to go comes. A
+/// connection leaves the room as soon as its head is read, so one that has
+/// presented its token is never evicted.
+#[derive(Default)]
+pub(crate) struct Room {
+    waiting: Mutex<Waiting>,
+}
+
+/// The last id given, and the connections still waiting, oldest first.
+type Waiting = (
+    u64,
+    std::collections::VecDeque<(u64, Arc<tokio::sync::Notify>)>,
+);
+
+/// A connection's place in the [`Room`], given up when dropped.
+pub(crate) struct Seat {
+    room: Arc<Room>,
+    id: u64,
+    evicted: Arc<tokio::sync::Notify>,
+}
+
+impl Room {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A seat for a newcomer, the oldest waiting connection evicted first
+    /// when the room is full.
+    pub(crate) fn enter(self: &Arc<Self>) -> Seat {
+        let mut room = self.lock();
+        while room.1.len() >= WAITING_CONNECTIONS {
+            if let Some((_, evicted)) = room.1.pop_front() {
+                evicted.notify_one();
+            }
+        }
+        room.0 += 1;
+        let id = room.0;
+        let evicted = Arc::new(tokio::sync::Notify::new());
+        room.1.push_back((id, evicted.clone()));
+        Seat {
+            room: self.clone(),
+            id,
+            evicted,
+        }
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let id = self.id;
+        self.room.lock().1.retain(|(waiting, _)| *waiting != id);
+    }
+}
+
 /// Serves the passthrough on `listener` until the process ends.
 pub(crate) async fn serve(listener: std::net::TcpListener, service: Arc<Service>) {
     let Ok(port) = listener.local_addr().map(|address| address.port()) else {
@@ -1278,7 +1343,7 @@ pub(crate) async fn serve(listener: std::net::TcpListener, service: Arc<Service>
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
-    let waiting = Arc::new(tokio::sync::Semaphore::new(WAITING_CONNECTIONS));
+    let room = Arc::new(Room::default());
     let places = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
     loop {
         match listener.accept().await {
@@ -1288,10 +1353,8 @@ pub(crate) async fn serve(listener: std::net::TcpListener, service: Arc<Service>
                 }
                 // Before it says who it is, a connection holds only a seat
                 // in the waiting room, for [`HEAD_DEADLINE`] at most; a full
-                // room closes the newcomer, never an engine's place.
-                let Ok(seat) = waiting.clone().try_acquire_owned() else {
-                    continue;
-                };
+                // room closes the one that has waited longest.
+                let seat = room.enter();
                 let (service, places) = (service.clone(), places.clone());
                 tokio::spawn(async move {
                     let _ = handle(stream, &service, port, seat, places).await;
@@ -1306,11 +1369,20 @@ async fn handle(
     mut stream: TcpStream,
     service: &Service,
     port: u16,
-    seat: tokio::sync::OwnedSemaphorePermit,
+    seat: Seat,
     places: Arc<tokio::sync::Semaphore>,
 ) -> std::io::Result<()> {
-    let Ok(Some(mut head)) = tokio::time::timeout(HEAD_DEADLINE, read_head(&mut stream)).await
-    else {
+    let evicted = seat.evicted.clone();
+    let head = tokio::select! {
+        // A head that came wins over an eviction that came with it.
+        biased;
+        head = tokio::time::timeout(HEAD_DEADLINE, read_head(&mut stream)) => head,
+        () = evicted.notified() => return Ok(()),
+    };
+    // The head is read: the connection leaves the room, and can no longer
+    // be evicted, whatever it said.
+    drop(seat);
+    let Ok(Some(mut head)) = head else {
         return Ok(());
     };
     let deadline = service.write_deadline;
@@ -1318,7 +1390,6 @@ async fn handle(
     // it comes from, and a rebound name is not this port's. An engine
     // sends neither.
     if head.header("origin").is_some() || !host_is_ours(head.header("host"), port) {
-        drop(seat);
         return Client {
             stream: &mut stream,
             deadline,
@@ -1327,7 +1398,6 @@ async fn handle(
         .await;
     }
     let Some(run) = service.run_for(head.token()) else {
-        drop(seat);
         return Client {
             stream: &mut stream,
             deadline,
@@ -1335,8 +1405,7 @@ async fn handle(
         .refusal(&Refusal::unauthorized())
         .await;
     };
-    // Authenticated: the seat goes, a place is taken.
-    drop(seat);
+    // Authenticated: a place is taken.
     let Ok(_place) = places.acquire_owned().await else {
         return Ok(());
     };
@@ -1506,7 +1575,13 @@ async fn relay(
     // The most this request can cost: every answer, streamed or not, is
     // relayed only when it fits. `max_tokens` is never lowered to make it
     // fit (ADR-0128, addendum).
-    let ceiling = rates.ceiling_usd(request_bytes, filtered.max_tokens, filtered.long_cache);
+    // Its input bounded by its bytes, each image and PDF at the larger of
+    // its bytes and its worst case.
+    let ceiling = rates.ceiling_usd(
+        filtered.input_bound,
+        filtered.max_tokens,
+        filtered.long_cache,
+    );
     let id = run.begin(ceiling)?;
     let flight = service.next.fetch_add(1, Ordering::Relaxed);
     service.flights().insert(flight, ceiling);

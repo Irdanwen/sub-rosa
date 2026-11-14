@@ -625,6 +625,7 @@
   "This reply cannot be rated.",
   "This repository cannot be read safely.",
   "This request asks for more output than {model} can give ({max} tokens at most).",
+  "This request carries an image or a document whose size this run cannot read, so it cannot count it. Attach a PNG, JPEG, GIF, WebP or PDF instead.",
   "This request is too large to send. Shorten it, then try again.",
   "This request needs a model.",
   "This request needs a positive max_tokens.",

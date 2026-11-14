@@ -5991,6 +5991,7 @@
   "This repository cannot be read safely.": "Este repositorio no se puede leer de forma segura.",
   "This repository keeps its references in a format Sub Rosa does not read, so changes are compared with a copy of the folder instead of git.": "Este repositorio guarda sus referencias en un formato que Sub Rosa no lee, así que los cambios se comparan con una copia de la carpeta en lugar de con git.",
   "This request asks for more output than {model} can give ({max} tokens at most).": "Esta solicitud pide más salida de la que {model} puede dar ({max} tokens como máximo).",
+  "This request carries an image or a document whose size this run cannot read, so it cannot count it. Attach a PNG, JPEG, GIF, WebP or PDF instead.": "Esta solicitud contiene una imagen o un documento cuyo tamaño esta ejecución no puede leer, así que no puede contarlo. Adjunta en su lugar un PNG, JPEG, GIF, WebP o PDF.",
   "This request expires at {time}.": "Esta solicitud caduca a las {time}.",
   "This request is too large to send. Shorten it, then try again.": "Esta solicitud es demasiado grande para enviarla. Acórtala y vuelve a intentarlo.",
   "This request needs a model.": "Esta solicitud necesita un modelo.",

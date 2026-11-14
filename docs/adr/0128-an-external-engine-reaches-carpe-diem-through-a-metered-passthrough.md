@@ -327,3 +327,37 @@ handed on, the catalog never read again, a reservation that ignores the
 others in flight), one per point above besides; 26 killed. One was first
 placed after the head was read, where it changed nothing; placed before
 it, it is killed.
+
+## Addendum 2026-11-14: a full waiting room, and the files a request carries
+
+A security review of the second pass found two gates still open:
+
+1. **A full waiting room closed the newcomer**, so 64 silent connections
+   reopened in a loop shut the engine out. Now a full room closes the
+   connection that has waited longest without sending its head, never the
+   newcomer, and a connection leaves the room as soon as its head is read:
+   one that has presented its token is never evicted (a head that arrives
+   together with an eviction wins). Tested by a flood of 80 silent
+   connections reopened every 100 ms: the engine passes in under 3 s, ten
+   times out of ten.
+2. **An image or a PDF was counted at its bytes**, which says nothing of
+   its tokens: a 4 000 by 4 000 PNG of 3 KiB, a PDF of two hundred empty
+   pages. Each image is now counted at `max(1 600, width × height / 750)`
+   tokens, its dimensions read from its own header (PNG, JPEG, GIF, WebP):
+   Anthropic's formula on the image as sent, before any resizing, with its
+   "about 1 600 tokens" after resizing as the floor (Claude docs, Vision,
+   "Calculate image costs"). Each PDF is counted at 4 600 tokens a page:
+   "1,500-3,000 tokens per page" of text plus the page as an image (Claude
+   docs, PDF support), its pages read as the larger of its page objects and
+   its declared `/Count`. A block counts the larger of that and its bytes;
+   an image whose dimensions, or a PDF whose pages, cannot be read (a page
+   tree in a compressed object stream, for one), or a document of another
+   kind, is refused. The figures are Anthropic's: for another model family
+   they are the same worst case taken on the image as sent, not a measure
+   of that family. A request with images reserves far more than it will
+   cost (a large screenshot sent to a model that resizes it), which is the
+   price of the ceiling being a maximum.
+
+Mutants: the newcomer closed when the room is full, an image counted at
+its bytes, a PDF's pages not counted, an unreadable PDF accepted; four
+killed.
