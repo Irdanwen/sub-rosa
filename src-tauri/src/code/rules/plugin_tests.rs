@@ -201,10 +201,11 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
-    // A session no run is known to follow: silence is handled by the rules'
-    // own fail-closed (audit P2, M-1).
+    // A session the service said has no run: silence is handled by the
+    // rules' own fail-closed (audit P2, M-1). One it never answered for is
+    // refused outright (`plan_mode_fails_closed_in_the_plugin`).
     let answers = toy.decide(
-        "plugin._modes[SESSION] = 'build'",
+        "plugin._followed[SESSION] = False",
         &[
             terminal("ls"),
             ("execute_code", serde_json::json!({"code": "print(1)"})),
@@ -222,7 +223,7 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     assert_eq!(answers[2], Value::Null);
     // The gate itself raising asks too.
     let answers = toy.decide(
-        "plugin._modes[SESSION] = 'build'\ndef broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
+        "plugin._followed[SESSION] = False\ndef broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
         &[terminal("ls")],
         None,
     );
@@ -254,7 +255,7 @@ fn without_a_jail_the_file_tools_fail_closed_too() {
     drop(dead);
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
     let answers = toy.decide(
-        "plugin._modes[SESSION] = 'build'\nplugin.sys.platform = 'win32'",
+        "plugin._followed[SESSION] = False\nplugin.sys.platform = 'win32'",
         &[("read_file", serde_json::json!({"path": path}))],
         Some(&url),
     );
@@ -488,31 +489,41 @@ fn plan_mode_fails_closed_in_the_plugin() {
     let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
-    // A code run the service follows, last heard in Plan or in Build:
-    // refused.
+    // Refused while the service is silent (audit P2, M-1 and its review):
+    // a code run it follows, last heard in Plan or in Build; a session it
+    // never answered for; a session whose lineage cannot be read, even one
+    // it said has no run.
+    let unreadable = "import sqlite3\n\
+        def _unread(home, sid, strict=False):\n    \
+            if strict:\n        \
+                raise sqlite3.Error('database is locked')\n    \
+            return None\n\
+        plugin._parent = _unread\n\
+        plugin._lineage_cache.clear()\n\
+        plugin._followed[SESSION] = False";
     for prelude in [
         "plugin._followed[SESSION] = True\nplugin._modes[SESSION] = 'plan'",
         "plugin._followed[SESSION] = True\nplugin._modes[SESSION] = 'build'",
+        "",
+        unreadable,
     ] {
         let answers = toy.decide(prelude, &[write.clone(), browse.clone()], Some(&url));
+        assert_eq!(answers.len(), 2, "{prelude}: {answers:?}");
         for answer in &answers {
             assert_eq!(answer["action"], "block", "{prelude}: {answers:?}");
-            assert!(answer["message"]
-                .as_str()
-                .unwrap()
-                .contains("could not check"));
+            let message = answer["message"].as_str().unwrap();
+            assert!(message.contains("not answering"), "{prelude}: {message}");
+            assert!(!message.contains("Plan mode"), "{prelude}: {message}");
         }
     }
-    // A conversation no run follows (never heard, or told it is not a run):
-    // not refused by the mode, the other gates as before (audit P2, M-1).
-    for prelude in ["", "plugin._followed[SESSION] = False"] {
-        let answers = toy.decide(prelude, &[write.clone(), browse.clone()], Some(&url));
-        assert_eq!(
-            answers,
-            vec![Value::Null, Value::Null],
-            "{prelude}: {answers:?}"
-        );
-    }
+    // A conversation the service said has no run: not refused by the mode,
+    // the other gates as before (audit P2, M-1).
+    let answers = toy.decide(
+        "plugin._followed[SESSION] = False",
+        &[write.clone(), browse.clone()],
+        Some(&url),
+    );
+    assert_eq!(answers, vec![Value::Null, Value::Null], "{answers:?}");
     // Answers that are not an explicit allow, in Plan.
     for answer in [
         r#"{"tracked": True, "action": "ask", "mode": "plan", "card": {}, "rule_key": "k"}"#,

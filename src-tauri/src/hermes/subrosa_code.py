@@ -214,9 +214,12 @@ _service: dict = _state.service
 if not hasattr(_state, "modes"):
     _state.modes = {}
 _modes: dict = _state.modes
-# Whether the service said a session is a code run it follows (`tracked`):
-# only those sessions have a mode, and only they are refused when the
-# service is silent (audit P2, M-1). Kept with the coordinates too.
+# What the service said of a session, explicitly (`tracked`): True, a code
+# run it follows; False, a session with no run. Only a session it said
+# False of goes on while the service is silent; a followed one, one it has
+# not answered for yet, and one whose lineage cannot be read are refused
+# (audit P2, M-1, and its review). Kept with the coordinates too, so a
+# reload of the plugin does not forget it.
 if not hasattr(_state, "followed"):
     _state.followed = {}
 _followed: dict = _state.followed
@@ -313,7 +316,9 @@ def _coordinates() -> Optional[tuple]:
     return url, token
 
 
-def _parent(home: Path, session_id: str) -> Optional[str]:
+def _parent(home: Path, session_id: str, strict: bool = False) -> Optional[str]:
+    """The session's parent; `strict` raises when the database cannot be
+    read, where the default reads that as "no parent"."""
     path = home / STATE_DB_NAME
     if not path.exists():
         return None
@@ -326,14 +331,16 @@ def _parent(home: Path, session_id: str) -> Optional[str]:
         finally:
             connection.close()
     except sqlite3.Error:
+        if strict:
+            raise
         return None
     return row[0] if row and isinstance(row[0], str) and row[0] else None
 
 
-def lineage(session_id: str, home: Optional[Path] = None) -> list:
+def lineage(session_id: str, home: Optional[Path] = None, strict: bool = False) -> list:
     """The session's parents, nearest first: a delegated child or a session
     that compression rotated is followed by the run of the session it came
-    from."""
+    from. `strict` raises when the sessions cannot be read."""
     if not session_id:
         return []
     cached = _lineage_cache.get(session_id)
@@ -342,11 +349,11 @@ def lineage(session_id: str, home: Optional[Path] = None) -> list:
     home = home or _home()
     parents = []
     seen = {session_id}
-    current = _parent(home, session_id)
+    current = _parent(home, session_id, strict)
     while current and current not in seen and len(parents) < MAX_LINEAGE:
         parents.append(current)
         seen.add(current)
-        current = _parent(home, current)
+        current = _parent(home, current, strict)
     if parents:
         _lineage_cache[session_id] = parents
     return parents
@@ -2066,9 +2073,9 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         return unverified(name, subject) if _fails_closed(name) else None
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
-        # Silent: a code run the service follows is refused; any other
-        # session goes on as before (no run, no mode).
-        if _is_followed(session):
+        # Silent: only a session the service said has no run goes on as
+        # before (a command asked); any other is refused.
+        if _follow_state(session) != "not_followed":
             return _silence_block()
         return unverified(name, subject) if _fails_closed(name) else None
     _note_mode(session, answer)
@@ -2109,24 +2116,36 @@ def _note_mode(session: str, answer: dict) -> None:
         _modes[session] = mode
 
 
-def _is_followed(session: str) -> bool:
-    """Whether the service said this session, or one it came from, is a
-    code run it follows."""
+# What `_follow_state` answers: the closed list of what is known.
+FOLLOW_STATES = ("followed", "not_followed", "unknown")
+
+
+def _follow_state(session: str) -> str:
+    """What the service said of this session: `followed` when it, or a
+    session it came from, is a code run the service follows;
+    `not_followed` only when the service said so of this session and none
+    it came from is followed; `unknown` otherwise: never answered for, or
+    a lineage that cannot be read. A call with no session cannot belong to
+    a run (runs are followed by session), so it is `not_followed`."""
     if not session:
-        return False
+        return "not_followed"
     if _followed.get(session) is True:
-        return True
+        return "followed"
     try:
-        parents = lineage(session)
-    except Exception:  # noqa: BLE001 - an unread lineage adds nothing
-        parents = []
-    return any(_followed.get(parent) is True for parent in parents)
+        parents = list(lineage(session, strict=True))
+    except Exception:  # noqa: BLE001 - an unread lineage is not "no run"
+        return "unknown"
+    if any(_followed.get(parent) is True for parent in parents):
+        return "followed"
+    if _followed.get(session) is False:
+        return "not_followed"
+    return "unknown"
 
 
 def _silence_block() -> dict:
     return {
         "action": "block",
-        "message": "Sub Rosa could not check this call with the code run, so it does not run. Try again in a moment.",
+        "message": "Sub Rosa's code service is not answering, so this call does not run. Try again in a moment.",
     }
 
 
@@ -2147,13 +2166,13 @@ def _mode_gate(name: str, body: dict, session: str) -> Optional[dict]:
     """A tool no rule speaks about: the run's mode decides (lot C2.5). It
     runs when no run follows the session, or on an explicit allow while the
     run is in Build; everything else is refused: a deny, an ask, an unknown
-    answer, and, for a session the service said it follows (or one it came
-    from), the service's silence (audit P2, M-1)."""
+    answer, and the service's silence, except for a session it said has no
+    run (audit P2, M-1)."""
     if _coordinates() is None:
         return None
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code mode did not answer (%s)")
     if answer is None:
-        return _silence_block() if _is_followed(session) else None
+        return _silence_block() if _follow_state(session) != "not_followed" else None
     _note_mode(session, answer)
     if answer.get("tracked") is False:
         return None
@@ -2224,7 +2243,7 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     except Exception as error:  # noqa: BLE001 - said, and a command is asked
         _warn("the code rules failed (%s)", error)
         name = str(tool_name or "")
-        if _is_followed(str(kwargs.get("session_id") or "")):
+        if _follow_state(str(kwargs.get("session_id") or "")) != "not_followed":
             return _silence_block()
         if name in RULES_TOOLS and _fails_closed(name):
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}

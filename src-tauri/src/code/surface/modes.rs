@@ -336,12 +336,7 @@ pub async fn code_plan_approve(
             "There is no plan to approve yet.",
         ));
     };
-    if request.print.as_deref() != Some(print.as_str()) {
-        return Err(AppError::new(
-            "code_plan_changed",
-            "The plan changed since you read it. Read the new one, then approve it.",
-        ));
-    }
+    approvable(request.print.as_deref(), &print)?;
     let pool = crate::commands::repositories(&app).await?.pool.clone();
     crate::code::runs::set_mode(&pool, &run.id, Mode::Build.as_str()).await?;
     remember(&run.id, Mode::Build);
@@ -349,6 +344,18 @@ pub async fn code_plan_approve(
         mode: shown(Some(run), Mode::Build),
         text,
     })
+}
+
+/// Whether the plan read with `shown` is the plan now (`now`): approved
+/// only then, a missing print never.
+pub fn approvable(shown: Option<&str>, now: &str) -> Result<(), AppError> {
+    if shown != Some(now) {
+        return Err(AppError::new(
+            "code_plan_changed",
+            "The plan changed since you read it. Read the new one, then approve it.",
+        ));
+    }
+    Ok(())
 }
 
 async fn run_of(
@@ -544,6 +551,30 @@ mod tests {
         assert_eq!(
             plan_gate(Mode::Auto, &call, Some(&root)).unwrap()["action"],
             "deny"
+        );
+    }
+
+    #[test]
+    fn only_the_plan_shown_is_approved() {
+        let (_dir, root) = project();
+        std::fs::create_dir_all(root.join(".subrosa")).unwrap();
+        std::fs::write(root.join(PLAN_FILE), "1. Read\n").unwrap();
+        let (shown, _) = read_plan(&root).unwrap().unwrap();
+        assert!(approvable(Some(&shown), &shown).is_ok());
+        // The assistant rewrites it between the reading and the click.
+        std::fs::write(root.join(PLAN_FILE), "1. Delete everything\n").unwrap();
+        let (now, _) = read_plan(&root).unwrap().unwrap();
+        assert_eq!(
+            approvable(Some(&shown), &now).unwrap_err().code,
+            "code_plan_changed"
+        );
+        assert_eq!(
+            approvable(None, &now).unwrap_err().code,
+            "code_plan_changed"
+        );
+        assert_eq!(
+            approvable(Some(""), &now).unwrap_err().code,
+            "code_plan_changed"
         );
     }
 
