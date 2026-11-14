@@ -1175,6 +1175,31 @@ project, is held by the forced keys, `safe.bareRepository=explicit` and
 terminal: their git refuses that folder rather than run its configuration
 (tested in both).
 
+**A whole repository moved in (counter-verification).** The keys hold a
+bare repository, not an ordinary one: a folder `nest/` made in the cache
+with a `nest/.git/{HEAD,objects,refs,config}` naming a `core.pager` or a
+`core.fsmonitor`, then moved into the project in one rename, is a plain
+repository to git. The jail judges a rename by its two paths, never by what
+the folder holds, so it cannot refuse it, and no rule on names can. The app
+therefore stops trying to prevent the creation and recognizes the result by
+its content, whatever path it took (`code::surface::repos`): an entry named
+`.git` in any case (folder or `gitdir:` file), and a folder laid out as a
+bare repository under any name (a `HEAD` beside `objects/` and `refs/`).
+The repositories in the folder when a run starts are its baseline, kept in
+the app's data across a restart; any other one found later appeared. The
+review shows it first, at the highest risk, saying git runs what its
+settings name there; keeping it takes a second click and the command
+refuses an unconfirmed keep. The person's terminal stays closed while one
+is not reviewed: the check sits in `may_open_terminal`, the one gate the
+project trust of lot C3.2 plugs into. A walk that cannot see the whole
+folder is a refusal, and a baseline that could not be read takes only the
+folder's own `.git` for granted. Outside the app nothing can stop the
+person's own git from running such a repository's configuration: only
+they can protect themselves. `git config --global safe.bareRepository
+explicit` closes the bare form; for the ordinary form, review the changes
+of a run (in the app, before anything else) before running any git command
+in a folder a run changed.
+
 **What this does not cover, said plainly.** A `HEAD` already in the project
 before the run (a vendored bare repository, a test fixture) is not removed,
 and the agent may still write the `objects/`, `refs/` and `config` beside

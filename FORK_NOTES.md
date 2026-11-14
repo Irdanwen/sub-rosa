@@ -5316,3 +5316,26 @@ le vérifie.
 | `src-tauri/src/hermes/subrosa_code.py` | `_followed`, `_is_followed`, silence bloquant pour les seules sessions suivies | Réappliquer |
 | `src-tauri/src/code/surface/modes.rs`, `src-tauri/src/code_review/mod.rs`, `src-tauri/src/code/commands.rs` | Outils de Plan en lecture, plan approuvé par empreinte, run créé en Plan | Réappliquer |
 | `src/components/code/review/ReviewSidePanel.tsx`, `src/styles/code-review.css`, `code-dock.css` | Revue en panneau latéral, composeur au-dessus du dock | Réappliquer |
+
+**Troisième passe de P2 (2026-11-14, contre-vérification de l'audit).** Un
+dépôt git complet préparé dans le cache puis déplacé d'un bloc dans le projet
+est reconnu par son contenu (`src-tauri/src/code/surface/repos.rs` : `.git` à
+toute casse, dossier ou fichier, et disposition nue `HEAD` + `objects/` +
+`refs/` sous n'importe quel nom), comparé à la liste prise au départ du run
+(gardée dans `code-repositories/` des données de l'app). Un dépôt apparu est
+en tête de la revue au risque le plus élevé (`AppearedRepositories.tsx`),
+« Garder » demande un second clic et la commande
+`code_review_keep_repository` refuse sans `confirmed` ; `may_open_terminal`
+reste fermé tant qu'il n'est pas revu. « Forme seule » devient une règle
+fermée : jamais un espace au milieu d'une ligne, jamais une ligne jointe ou
+coupée ; indentation, espaces de fin et lignes vides seulement pour Rust,
+C/C++, Java, C#, CSS et JSON (Kotlin et Swift retirés). Le « pas de run »
+qu'une session a reçu ne vaut que pour son tour (`_turn_ended`).
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/code/surface/repos.rs` | Dépôts apparus, par contenu, base au départ du run | Réappliquer |
+| `src-tauri/src/code/surface/terminal.rs` | `may_open_terminal` refuse tant qu'un dépôt apparu n'est pas revu | Réappliquer |
+| `src-tauri/src/code_review/mod.rs`, `src/components/code/review/AppearedRepositories.tsx` | Revue : dépôts apparus, garde confirmée | Réappliquer |
+| `src/lib/code/hunks.ts` | Règle de forme fermée | Réappliquer |
+| `src-tauri/src/hermes/subrosa_code.py` | « Pas de run » valable un tour | Réappliquer |
