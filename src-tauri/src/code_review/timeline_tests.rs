@@ -463,6 +463,31 @@ mod by_hunk {
     }
 
     #[test]
+    fn reverting_the_only_hunk_of_a_created_file_removes_it() {
+        let bench = bench();
+        write(&bench.folder, "keep.txt", b"x\n");
+        let (store, mut review) = start(&bench);
+        write(&bench.folder, "new.txt", b"one\ntwo\n");
+        let hunks = hunks_of(&store, &review, "new.txt");
+        assert_eq!(hunks.len(), 1);
+        let only = HunkRef {
+            index: 0,
+            text: hunks[0].clone(),
+        };
+        act(
+            &bench.record,
+            &store,
+            &mut review,
+            "new.txt",
+            &only,
+            HunkAction::Revert,
+        )
+        .unwrap();
+        assert!(!bench.folder.join("new.txt").exists());
+        assert!(hunks_of(&store, &review, "new.txt").is_empty());
+    }
+
+    #[test]
     fn a_secret_file_or_a_path_outside_is_refused() {
         let bench = bench();
         write(&bench.folder, ".env", b"A=1\n");

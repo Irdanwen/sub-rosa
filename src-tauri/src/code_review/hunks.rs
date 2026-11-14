@@ -151,11 +151,17 @@ pub(super) fn act(
         }
         HunkAction::Revert => {
             let content = reverted(&old, &new, hunk)?;
-            let entry = TreeEntry {
-                mode,
-                sha: timeline.keep_blob(content.as_bytes())?,
+            // A file the chat created, its last hunk undone: the file goes,
+            // as the start did not have it (audit P2, B-3).
+            let tree = if start_entry.is_none() && content.is_empty() {
+                review.base_tree.clone()
+            } else {
+                let entry = TreeEntry {
+                    mode,
+                    sha: timeline.keep_blob(content.as_bytes())?,
+                };
+                timeline.tree_with(&now, name, Some(&entry))?
             };
-            let tree = timeline.tree_with(&now, name, Some(&entry))?;
             let done = timeline.restore(&tree, &names)?;
             if done.refused.is_empty() {
                 Ok(())

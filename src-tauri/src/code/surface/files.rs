@@ -98,6 +98,17 @@ fn still(path: &Path, expected: &str) -> Result<(), AppError> {
 /// Writes `content` over `path` when it still holds `expected`, through a
 /// temporary file renamed in place (its mode kept).
 pub fn save(path: &Path, expected: &str, content: &str) -> Result<(), AppError> {
+    save_with(path, expected, content, || {})
+}
+
+/// [`save`], with `meanwhile` run between the new file's writing and the
+/// last look (a test's way to change the file then).
+fn save_with(
+    path: &Path,
+    expected: &str,
+    content: &str,
+    meanwhile: impl FnOnce(),
+) -> Result<(), AppError> {
     if content.len() > MAX_SAVE_BYTES {
         return Err(AppError::new(
             "code_file_too_large",
@@ -130,6 +141,7 @@ pub fn save(path: &Path, expected: &str, content: &str) -> Result<(), AppError> 
         let _ = std::fs::remove_file(&temporary);
         return Err(AppError::new("code_file_failed", error.to_string()));
     }
+    meanwhile();
     if let Err(error) = still(path, expected) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
@@ -356,6 +368,21 @@ mod tests {
                 "KEY=1\n"
             );
         }
+    }
+
+    #[test]
+    fn a_save_looks_once_more_right_before_the_rename() {
+        let (_dir, root) = folder();
+        let path = confined_file(&root, "src/a.rs").unwrap();
+        let changed = save_with(&path, "fn a() {}\n", "mine\n", || {
+            std::fs::write(root.join("src/a.rs"), "the agent's\n").unwrap();
+        });
+        assert_eq!(changed.unwrap_err().code, "code_file_changed");
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/a.rs")).unwrap(),
+            "the agent's\n"
+        );
+        assert_eq!(std::fs::read_dir(root.join("src")).unwrap().count(), 1);
     }
 
     #[test]
