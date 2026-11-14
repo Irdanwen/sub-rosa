@@ -5015,7 +5015,7 @@ export function AgentWorkspace({
   // never a local guess: its stored id is read back from the session list, it
   // inherits the source's write-access mode and working folder so follow-ups
   // route to the right runtime, and the source is never mutated.
-  const turnRewriteDeps: turnRewrites.TurnRewriteDeps = {
+  const turnRewriteDeps: turnRewrites.TurnRewriteDeps = turnRewrites.seams({
     withLiveSession,
     isBusy: (id) => workingSessionIdsRef.current.has(id) || waitingSessionIdsRef.current.has(id),
     storedMessages: (id) => hermesSessionMessagesRef.current[id] ?? [],
@@ -5054,7 +5054,7 @@ export function AgentWorkspace({
       setError(null);
       await loadHermesSessions();
     },
-  };
+  });
   async function rewriteTurns(sessionId: string, run: () => Promise<unknown>) {
     try {
       await run();

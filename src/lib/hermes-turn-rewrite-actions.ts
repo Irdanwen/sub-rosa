@@ -5,6 +5,7 @@
  * the workspace keeps owning its state.
  */
 
+import { rememberChatSeams } from "./code/chat-seams";
 import { messageFromError } from "./errors";
 import { createHermesMethods } from "./hermes-control-plane";
 import type { HermesGatewayClient } from "./hermes-gateway";
@@ -74,6 +75,13 @@ export type TurnRewriteDeps = {
 };
 
 export class TurnRewriteError extends Error {}
+
+/** (fork) The workspace's seams, also handed to the Code mode surfaces
+ * (lots C2.2 and C2.3: "Ask for a fix", rewinding the conversation). */
+export function seams(deps: TurnRewriteDeps): TurnRewriteDeps {
+  rememberChatSeams(deps);
+  return deps;
+}
 
 function ensureIdle(deps: TurnRewriteDeps, sessionId: string) {
   if (deps.isBusy(sessionId)) {

@@ -1651,6 +1651,20 @@ its new start, so it leaves the change review; reverting puts back the start (or
 removes a file that did not exist). Only a file listed as changed, inside
 the folder, can be reverted.
 
+**Hunk** — one place of a changed file's diff in the change review, kept or
+reverted on its own (lot C2.2): keeping it writes it into the review's start,
+reverting it puts the file back without it. It is named by its position and
+its text, and refused once the file changed since it was read.
+_Avoid:_ "chunk" in copy ("part" is the word the review uses).
+
+**Shape change** — a hunk that only moved spaces and line breaks: its
+tokens are the same on both sides. "Hide shape changes" hides them.
+_Avoid:_ "formatting diff", "whitespace change".
+
+**Risk (of a hunk)** — how much code a hunk changes, counted in tokens past
+what both sides share (low up to 12, medium up to 60, high above); a hunk
+of comments only is low. A size, never a judgement of correctness.
+
 **Run** — one piece of Code mode work on a folder: a conversation, a mode
 (build or plan), an engine, a model and a run budget. `subrosa-code run`
 starts one without a window and `--resume` adds a turn to it (ADR-0123).

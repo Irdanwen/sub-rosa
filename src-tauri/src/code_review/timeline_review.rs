@@ -140,7 +140,11 @@ pub(super) fn changes(timeline: &Store, review: &Review) -> Result<Listed, AppEr
 }
 
 /// Whether `name` differs from the start now, with the tree of now.
-fn changed_now(timeline: &Store, review: &Review, name: &str) -> Result<String, AppError> {
+pub(super) fn changed_now(
+    timeline: &Store,
+    review: &Review,
+    name: &str,
+) -> Result<String, AppError> {
     // With the run's frozen exclusions: a rule the agent wrote since the
     // start never hides a change from the review.
     let frozen = timeline
@@ -164,7 +168,19 @@ pub(super) fn keep(
     review::place_in(&review.folder, name)?;
     let now = changed_now(timeline, review, name)?;
     let entry = timeline.entries(&now, &[name.to_string()])?.remove(name);
-    let base = timeline.tree_with(&review.base_tree, name, entry.as_ref())?;
+    set_base_entry(store_dir, timeline, review, name, entry.as_ref())
+}
+
+/// Writes `entry` at `name` in the start (a whole file kept, or the start
+/// with one hunk kept, lot C2.2), pinned and recorded.
+pub(super) fn set_base_entry(
+    store_dir: &Path,
+    timeline: &Store,
+    review: &mut Review,
+    name: &str,
+    entry: Option<&crate::code::timeline::shadow::TreeEntry>,
+) -> Result<(), AppError> {
+    let base = timeline.tree_with(&review.base_tree, name, entry)?;
     timeline.pin(&base_ref(review), &base)?;
     review.base_tree = base;
     save(store_dir, review)

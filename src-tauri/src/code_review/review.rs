@@ -255,7 +255,7 @@ fn candidates(git: &Git, review: &Review) -> Result<(BTreeSet<String>, bool), Ap
     Ok((names, cut))
 }
 
-fn is_text(bytes: &[u8]) -> bool {
+pub(super) fn is_text(bytes: &[u8]) -> bool {
     !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
 }
 

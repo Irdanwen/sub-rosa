@@ -119,12 +119,8 @@ export function ReadOnlyTerminal({ text, label }: { text: string; label: string 
   }, [text, rows]);
 
   return (
-    <div
-      className="code-terminal"
-      data-mounted={mounted ? "true" : undefined}
-      role="group"
-      aria-label={label}
-    >
+    <div className="code-terminal" data-mounted={mounted ? "true" : undefined}>
+      <span className="code-sr-only">{label}</span>
       {/* The terminal draws; the text below is what a screen reader reads. */}
       <div ref={host} className="code-terminal-host" aria-hidden />
       <pre className={mounted ? "code-terminal-text code-sr-only" : "code-terminal-text"}>

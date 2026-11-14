@@ -1,0 +1,194 @@
+/* The review by hunk (lot C2.2). No motion: the focus ring moves at once,
+ * because a keyboard review moves it hundreds of times. */
+.code-hunk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+}
+
+.code-hunk-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.code-hunk-keys {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.code-hunk-keys kbd {
+  min-width: 1.6em;
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--surface-subtle);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  text-align: center;
+}
+
+.code-hunks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+}
+
+.code-hunks > .code-review-note {
+  padding: 0 var(--sp-1);
+}
+
+.code-hunk {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  outline: none;
+}
+
+.code-hunk[data-focused] {
+  border-color: var(--ring-focus);
+  box-shadow: 0 0 0 1px var(--ring-focus);
+}
+
+.code-hunk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--surface-subtle);
+}
+
+.code-hunk-header {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.code-hunk-risk {
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-pill);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.code-hunk-risk[data-risk="medium"] {
+  color: var(--warning);
+}
+
+.code-hunk-risk[data-risk="high"] {
+  border-color: var(--destructive);
+  color: var(--destructive);
+}
+
+.code-hunk-actions {
+  display: inline-flex;
+  gap: var(--sp-1);
+  margin-inline-start: auto;
+}
+
+.code-hunk-diff {
+  max-height: 420px;
+  overflow: auto;
+  font-size: var(--fs-sm);
+}
+
+.code-hunk-view .cm-editor {
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-hunk-view .cm-scroller {
+  font-family: var(--font-mono);
+  line-height: 1.5;
+}
+
+.code-hunk-view .cm-gutters {
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+}
+
+.code-hunk-view .cm-changedLine,
+.code-hunk-view .cm-insertedLine {
+  background: color-mix(in oklch, var(--success) 10%, transparent);
+}
+
+.code-hunk-view .cm-deletedChunk,
+.code-hunk-view .cm-deletedLine {
+  background: var(--destructive-soft);
+}
+
+.code-hunk-view del.cm-deletedLine {
+  text-decoration: none;
+}
+
+.code-hunk-plain {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  font-family: var(--font-mono);
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.code-hunk-plain [data-kind="add"] {
+  background: color-mix(in oklch, var(--success) 10%, transparent);
+}
+
+.code-hunk-plain [data-kind="remove"] {
+  background: var(--destructive-soft);
+}
+
+.code-hunk-plain [data-kind="note"] {
+  color: var(--muted-foreground);
+}
+
+.code-hunk-comment {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+}
+
+.code-hunk-comment-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.code-hunk-comment-editor textarea {
+  width: 100%;
+  min-height: 4.5em;
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  resize: vertical;
+}
+
+.code-hunk-comment-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}

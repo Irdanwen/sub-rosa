@@ -39,6 +39,7 @@ use tauri::AppHandle;
 
 use crate::domain::types::AppError;
 
+mod hunks;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -409,6 +410,56 @@ pub async fn code_review_revert(
     request: CodeReviewRequest,
 ) -> Result<(), AppError> {
     with_review(&app, request, Act::Revert).await
+}
+
+/// Keeps or reverts one hunk of a changed file (lot C2.2): the hunk is
+/// named by its position and its text as the person read it, and refused
+/// when the file has changed since. Only on a review recorded on the
+/// timeline; a review on copies (version 1) keeps or reverts whole files.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeReviewHunkRequest {
+    pub session_id: String,
+    pub path: String,
+    pub hunk: hunks::HunkRef,
+    pub action: hunks::HunkAction,
+}
+
+#[tauri::command]
+pub async fn code_review_hunk(
+    app: AppHandle,
+    request: CodeReviewHunkRequest,
+) -> Result<(), AppError> {
+    let store = store(&app, &request.session_id)?;
+    let loaded = {
+        let store = store.clone();
+        blocking(move || load_record(&store)).await?
+    };
+    let Some(record) = loaded else {
+        return Err(AppError::new(
+            "code_review_inactive",
+            "Code mode is off for this chat.",
+        ));
+    };
+    revalidate(&app, folder_of(&record))?;
+    let Record::Timeline(mut review) = record else {
+        return Err(AppError::new(
+            "code_review_hunk_unsupported",
+            "This review keeps or reverts whole files. Turn Code mode off and on again to review part by part.",
+        ));
+    };
+    let timeline = timeline_store(&app, &review.folder).await?;
+    blocking(move || {
+        hunks::act(
+            &store,
+            &timeline,
+            &mut review,
+            &request.path,
+            &request.hunk,
+            request.action,
+        )
+    })
+    .await
 }
 
 #[tauri::command]

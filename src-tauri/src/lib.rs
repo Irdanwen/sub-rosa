@@ -723,6 +723,7 @@ pub fn run() {
             code_review::code_review_changes,
             code_review::code_review_keep,
             code_review::code_review_revert,
+            code_review::code_review_hunk,
             code_review::code_review_stop,
             code::commands::code_timeline_list,
             code::commands::code_timeline_restore,

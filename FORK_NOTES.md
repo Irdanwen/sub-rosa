@@ -5125,3 +5125,31 @@ le cache local, 1248). Taille du bundle mesurée avant et après dans
 | `biome.json` | `e2e/**` inclus | Réappliquer |
 | `.gitignore` | `e2e/.results/`, `playwright-report/` | Réappliquer |
 | `src/test/agent-workspace.test.tsx` | « keeps saying a background task is running » cherche la commande dans l'avis du composer : la ligne d'outil la nomme aussi | Réappliquer |
+
+**C2.2, la revue par hunk.** Au-dessus de `code_review` (ADR-0090), sans
+toucher aux mots « garder » et « annuler ». Rust : `code_review_hunk`
+(`src-tauri/src/code_review/hunks.rs`, desktop seul, couvert par le préfixe
+`code_review::` de `src-tauri/tests/shared_commands.rs`) recalcule le diff du
+départ au dossier, ne prend le hunk que si celui à cette position a encore le
+texte lu (sinon `code_review_hunk_moved`), puis, pour **garder**, écrit dans le
+départ le fichier avec ce seul hunk appliqué (`diffy::apply` d'un patch d'un
+hunk, blob gardé dans le magasin, `set_base_entry`), pour **annuler**, remet
+sur le disque le fichier sans ce hunk par la même restauration que le fichier
+entier (`Store::restore`). Fichier secret ou binaire refusé ; une revue v1 (sur
+copies) reste fichier par fichier. TypeScript : `src/lib/code/hunks.ts`
+(découpe, « forme seule » = mêmes jetons des deux côtés, risque = jetons de
+code changés au-delà de la plus longue sous-suite commune, commentaires à part),
+`src/components/code/review/` (vue `@codemirror/merge` chargée à la demande,
+clavier J K A R C, « Masquer les changements de forme », commentaires),
+« Demander une correction » envoie les commentaires comme prochain message par
+les coutures du chat (`src/lib/code/chat-seams.ts`, remises par
+`turnRewrites.seams`). Dépendances : `@codemirror/merge` 6.12.3,
+`@codemirror/view` 6.43.15, `@codemirror/state` 6.7.6 (MIT).
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/components/agent/AgentWorkspace.tsx` | `turnRewriteDeps` passe par `turnRewrites.seams({…})` (même nombre de lignes) | Réappliquer |
+| `src/lib/hermes-turn-rewrite-actions.ts` | `seams` (remet les coutures aux surfaces de code) | Réappliquer |
+| `src/components/agent/CodeReviewPanel.tsx` | Un fichier texte se relit par hunk (`FileHunks`), barre « Masquer les changements de forme » et touches, « Demander une correction », pastille « Forme seule » | Réappliquer |
+| `src-tauri/src/code_review/{mod,review,timeline_review,timeline_tests}.rs` | `code_review_hunk`, `is_text` et `changed_now` visibles du module, `set_base_entry` sorti de `keep`, tests sur un vrai magasin | Réappliquer |
+| `src-tauri/src/lib.rs` | `code_review::code_review_hunk` dans la liste desktop | Réappliquer |

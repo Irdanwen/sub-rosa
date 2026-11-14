@@ -1,5 +1,6 @@
 import { IconArrowRotateClockwise } from "central-icons/IconArrowRotateClockwise";
 import { IconArrowUndoUp } from "central-icons/IconArrowUndoUp";
+import { IconBubbleText } from "central-icons/IconBubbleText";
 import { IconCheckmark1Small } from "central-icons/IconCheckmark1Small";
 import { useCallback, useEffect, useState } from "react";
 import { workingDirDisplayName } from "../../lib/agent-session-working-dir";
@@ -16,6 +17,12 @@ import {
 } from "../../lib/code-mode";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
+import {
+  FileHunks,
+  HunkReviewBar,
+  reviewableByHunk,
+  useHunkReview,
+} from "../code/review/HunkReview";
 import { Dialog } from "../ui/Dialog";
 
 function statusLabel(status: FileChange["status"]): string {
@@ -184,6 +191,15 @@ export function CodeReviewPanel({
   };
 
   const changes = review?.changes ?? [];
+  // Hunk by hunk, from the keyboard (lot C2.2).
+  const hunks = useHunkReview({
+    sessionId,
+    changes,
+    open,
+    setOpen,
+    reload: load,
+    setError,
+  });
   const toggle = (path: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -218,6 +234,18 @@ export function CodeReviewPanel({
           >
             {t("Turn Code mode off")}
           </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={hunks.comments.size === 0}
+            title={t("Send your comments to the assistant as your next message")}
+            onClick={hunks.sendComments}
+          >
+            <IconBubbleText size={14} aria-hidden />
+            {hunks.comments.size === 0
+              ? t("Ask for a fix")
+              : t("Ask for a fix ({count})", { count: hunks.comments.size })}
+          </button>
           <button type="button" className="btn btn-secondary" disabled={loading} onClick={load}>
             <IconArrowRotateClockwise size={14} aria-hidden />
             {t("Refresh")}
@@ -241,6 +269,7 @@ export function CodeReviewPanel({
           </p>
         ) : null}
         {loading && !review ? <p className="code-review-note">{t("Reading the folder")}</p> : null}
+        {changes.length > 0 ? <HunkReviewBar review={hunks} /> : null}
         {review && changes.length === 0 ? (
           <p className="code-review-note">{t("No changes since Code mode started.")}</p>
         ) : null}
@@ -320,6 +349,12 @@ export function CodeReviewPanel({
                   >
                     <span className="code-review-status">{statusLabel(change.status)}</span>
                     <span className="code-review-path">{change.path}</span>
+                    {(hunks.byPath.get(change.path) ?? []).length > 0 &&
+                    (hunks.byPath.get(change.path) ?? []).every((hunk) => hunk.risk === "shape") ? (
+                      <span className="code-hunk-risk" data-risk="shape">
+                        {t("Shape only")}
+                      </span>
+                    ) : null}
                     {change.binary ? null : (
                       <span className="code-review-counts">
                         <span data-kind="add">+{change.additions}</span>{" "}
@@ -364,7 +399,13 @@ export function CodeReviewPanel({
                     {confirming === change.path ? t("Revert this file?") : t("Revert")}
                   </button>
                 </div>
-                {expanded ? <Diff change={change} /> : null}
+                {expanded ? (
+                  reviewableByHunk(change) ? (
+                    <FileHunks path={change.path} review={hunks} />
+                  ) : (
+                    <Diff change={change} />
+                  )
+                ) : null}
               </li>
             );
           })}
