@@ -165,19 +165,22 @@ export const LOW_AT_MOST = 12;
 export const MEDIUM_AT_MOST = 60;
 
 /**
- * Where whitespace is code (audit P2, M-5). A shape change is one that
- * changes no token; that holds only where the language says so.
- * - **Line layout free**: languages where indentation at the start of a
- *   line and line breaks carry no meaning, a closed list with its reason:
- *   C-family languages and the data and style formats end statements with
- *   a token (`;`, `}`), never with a line break.
- * - **Lines carry meaning**: languages where they do. Python and YAML nest
- *   by indentation; a Makefile's recipe starts with a tab; JavaScript,
- *   TypeScript and Go end a statement at a line break (automatic
- *   semicolons: `return` then a new line returns nothing). There, only
- *   spaces inside a line, its indentation unchanged and its lines the
- *   same, are shape.
- * - **Any other language**: never shape, whatever moved.
+ * What may be a shape change (audit P2, M-5, and its counter-verification).
+ * A closed rule, stricter than "the tokens are the same", because a space
+ * is often a token boundary (`a + ++b` against `a++ + b`, `.nav .item`
+ * against `.nav.item`) and a line break is a statement's end in many
+ * languages (`return` then a new line):
+ * - a space in the middle of a line, between two characters that are not
+ *   blank, is never shape: the line must be the same once its start and
+ *   end are trimmed;
+ * - joining or cutting a line is never shape: the hunk keeps the same
+ *   number of lines that are not blank, each with its counterpart;
+ * - the indentation at the start of a line, spaces at its end and blank
+ *   lines may be shape, in a closed list of languages where they carry no
+ *   meaning (statements end with `;` or `}`, values with a delimiter):
+ *   Rust, C and C++, Java, C#, CSS and JSON;
+ * - in any other language (Python, YAML, Makefiles, JavaScript,
+ *   TypeScript, Go, Kotlin, Swift, an unknown one), nothing is shape.
  */
 const LINE_LAYOUT_FREE: Record<string, string> = {
   rs: "Rust: statements end with ; and blocks with }",
@@ -190,12 +193,10 @@ const LINE_LAYOUT_FREE: Record<string, string> = {
   hh: "C++",
   java: "Java",
   cs: "C#",
-  kt: "Kotlin: no automatic semicolon across an operator line",
-  css: "CSS",
-  scss: "SCSS",
-  less: "Less",
-  json: "JSON",
+  css: "CSS: declarations end with ; and blocks with }",
+  json: "JSON: values end with a delimiter",
 };
+/** Languages named for the record: where lines or spaces carry meaning. */
 const LINES_CARRY_MEANING: Record<string, string> = {
   py: "Python: indentation is nesting",
   pyi: "Python stubs",
@@ -210,6 +211,11 @@ const LINES_CARRY_MEANING: Record<string, string> = {
   mts: "TypeScript",
   cts: "TypeScript",
   go: "Go: automatic semicolons",
+  kt: "Kotlin: a line break ends a statement",
+  kts: "Kotlin scripts",
+  swift: "Swift: a line break ends a statement",
+  scss: "SCSS: nesting by selector, indentation in its .sass form",
+  less: "Less",
   mk: "Makefile: a recipe starts with a tab",
 };
 
@@ -228,26 +234,19 @@ export function layoutOf(path: string | undefined): LayoutRule {
   return "unknown";
 }
 
-function leading(line: string): string {
-  return /^[ \t]*/.exec(line)?.[0] ?? "";
-}
-
-/** Whether the change only moved whitespace, as the file's language reads
- * it. */
+/** Whether the change only moved whitespace, by the closed rule above. */
 function onlyShape(hunk: DiffHunk, path: string | undefined, sameTokens: boolean): boolean {
   if (!sameTokens) return false;
-  const layout = layoutOf(path);
-  if (layout === "free") return true;
-  if (layout === "unknown") return false;
-  const removed = hunk.lines.filter((line) => line.kind === "remove").map((line) => line.text);
-  const added = hunk.lines.filter((line) => line.kind === "add").map((line) => line.text);
-  if (removed.length !== added.length || removed.length === 0) return false;
-  return removed.every((line, index) => {
-    const other = added[index] ?? "";
-    const same = (a: Token[], b: Token[]) =>
-      a.length === b.length && a.every((token, at) => token.text === b[at]?.text);
-    return leading(line) === leading(other) && same(tokens(line), tokens(other));
-  });
+  if (layoutOf(path) !== "free") return false;
+  const written = (kind: "remove" | "add") =>
+    hunk.lines
+      .filter((line) => line.kind === kind)
+      .map((line) => line.text.trim())
+      .filter((line) => line !== "");
+  const removed = written("remove");
+  const added = written("add");
+  if (removed.length !== added.length) return false;
+  return removed.every((line, index) => line === added[index]);
 }
 
 /** What a hunk does to the code, measured on tokens; whether it is shape

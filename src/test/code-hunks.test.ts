@@ -82,13 +82,19 @@ describe("a diff cut into hunks (lot C2.2)", () => {
 });
 
 describe("what a hunk does to the code", () => {
-  it("calls a reindentation, a wrapped line or blank lines a shape change where lines mean nothing", () => {
+  it("calls a reindentation, trailing spaces or blank lines shape where lines mean nothing", () => {
     const rust = "src/lib.rs";
     expect(isShapeOnly(single(["  return 1;"], ["    return 1;"]), rust)).toBe(true);
-    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b,", ");"]), rust)).toBe(false);
-    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b", ");"]), rust)).toBe(true);
+    expect(isShapeOnly(single(["return 1;"], ["return 1;   "]), rust)).toBe(true);
     expect(isShapeOnly(single([], ["", ""]), rust)).toBe(true);
-    expect(isShapeOnly(single(["use x::{A,B};"], ["use x::{A, B};"]), rust)).toBe(true);
+    expect(isShapeOnly(single(["a();", "b();"], ["a();", "", "  b();"]), rust)).toBe(true);
+  });
+
+  it("never calls a space inside a line, or a joined or cut line, shape", () => {
+    const rust = "src/lib.rs";
+    expect(isShapeOnly(single(["use x::{A,B};"], ["use x::{A, B};"]), rust)).toBe(false);
+    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b", ");"]), rust)).toBe(false);
+    expect(isShapeOnly(single(["call(", "a);"], ["call(a);"]), rust)).toBe(false);
   });
 
   it("never calls a change inside a string a shape change", () => {
@@ -117,6 +123,9 @@ describe("what a hunk does to the code", () => {
       "a.ts",
       "a.tsx",
       "a.go",
+      "a.kt",
+      "a.swift",
+      "a.scss",
       "Makefile",
       "x/GNUmakefile",
       "a.mk",
@@ -138,14 +147,11 @@ describe("what a hunk does to the code", () => {
     }
   });
 
-  it("calls only spaces inside a line shape where lines carry meaning", () => {
-    expect(isShapeOnly(single(["x = f(a,b)"], ["x = f(a, b)"]), "a.py")).toBe(true);
+  it("calls nothing shape where lines carry meaning", () => {
+    expect(isShapeOnly(single(["x = f(a,b)"], ["x = f(a, b)"]), "a.py")).toBe(false);
     expect(isShapeOnly(single(["  return 1;"], ["    return 1;"]), "a.ts")).toBe(false);
-    expect(isShapeOnly(single(["call(a, b);"], ["call(", "  a,", "  b", ");"]), "a.ts")).toBe(
-      false,
-    );
     expect(isShapeOnly(single([], ["", ""]), "a.yaml")).toBe(false);
-    expect(isShapeOnly(single(["a: [1,2]"], ["a:  [1, 2]"]), "a.yaml")).toBe(true);
+    expect(isShapeOnly(single(["val x = 1"], ["val x = 1  "]), "a.kt")).toBe(false);
   });
 
   it("never calls anything shape in a language it does not know", () => {
@@ -281,6 +287,42 @@ describe("shape never hides a change of meaning (audit P2, E8)", () => {
   ] as const) {
     it(name, () => {
       const hunks = reviewHunks(path, diff);
+      expect(hunks.map((hunk) => hunk.risk)).not.toContain("shape");
+      expect(visibleHunks(hunks, true)).toHaveLength(1);
+    });
+  }
+});
+
+describe("shape never hides a change of meaning (counter-verification)", () => {
+  const diff = (path: string, before: string[], after: string[]) =>
+    [
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      `@@ -1,${before.length} +1,${after.length} @@`,
+      ...before.map((line) => `-${line}`),
+      ...after.map((line) => `+${line}`),
+      "",
+    ].join("\n");
+  const cases: [string, string, string[], string[]][] = [
+    [
+      "a CSS descendant made compound",
+      "src/app.css",
+      [".nav .item { color: red; }"],
+      [".nav.item { color: red; }"],
+    ],
+    ["C: a + ++b made a++ + b", "src/x.c", ["x = a + ++b;"], ["x = a++ + b;"]],
+    ["Java: a - --b made a-- - b", "src/X.java", ["x = a - --b;"], ["x = a-- - b;"]],
+    [
+      "Kotlin: return then a line break",
+      "src/X.kt",
+      ["    return total"],
+      ["    return", "        total"],
+    ],
+    ["TypeScript: a + ++b made a++ + b", "src/x.ts", ["x = a + ++b;"], ["x = a++ + b;"]],
+  ];
+  for (const [name, path, before, after] of cases) {
+    it(name, () => {
+      const hunks = reviewHunks(path, diff(path, before, after));
       expect(hunks.map((hunk) => hunk.risk)).not.toContain("shape");
       expect(visibleHunks(hunks, true)).toHaveLength(1);
     });
