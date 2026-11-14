@@ -110,5 +110,5 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Frontier coding models | partial | yes | partial | done | ADR-0090 |
 | Confidential inference (TEE) | no | no | no | done | ADR-0017 |
-| Budget ceiling per run | no | no | no | partial | C1.6, C2.5, C4.2 (ADR-0128: an external engine's calls are held by the run budget in Rust, refused before the call and cut during a stream, a lost usage counted at its ceiling; the run bar's setting is C2.5, the 1 % count against the operator's ledger is measured with C4.3) |
+| Budget ceiling per run | no | no | no | partial | C1.6, C2.5, C4.2 (ADR-0128: an external engine's calls are counted against the run budget in Rust, each request's ceiling reserved before it is relayed and an answer cut during a stream; how closely the count follows Carpe Diem's ledger is the P4 gate, measured with C4.3; the run bar's setting is C2.5) |
 | Measured pass rate on a benchmark | no | no | no | todo | C0.1 |

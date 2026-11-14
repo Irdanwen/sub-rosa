@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::meter::{Meter, CACHE_WRITE_FALLBACK, OPERATOR_PROMPT_ALLOWANCE};
+use super::meter::{Meter, CACHE_WRITE_FALLBACK, OPERATOR_PROMPT_ALLOWANCE, OUTPUT_ALLOWANCE};
 use super::*;
 
 /// The key the fake operator expects. Must never reach an answer or a log.
@@ -65,6 +65,8 @@ struct Fake {
     /// `/v1/models` and `/pricing` answer 500.
     catalog_down: Mutex<bool>,
     seen: Mutex<Vec<Seen>>,
+    /// A price table that replaces the default one.
+    pricing: Mutex<Option<String>>,
 }
 
 impl Fake {
@@ -81,9 +83,12 @@ impl Fake {
 
 fn models_json() -> String {
     serde_json::json!({"data": [
-        {"id": "claude-haiku-5-5", "carpe_diem_type": "text"},
-        {"id": "kimi-k2-7-code", "carpe_diem_type": "text"},
-        {"id": "text-without-price", "carpe_diem_type": "text"},
+        {"id": "claude-haiku-5-5", "carpe_diem_type": "text",
+         "max_completion_tokens": 128_000, "context_length": 1_000_000},
+        {"id": "kimi-k2-7-code", "carpe_diem_type": "text",
+         "max_completion_tokens": 65_536, "context_length": 256_000},
+        {"id": "text-without-price", "carpe_diem_type": "text",
+         "max_completion_tokens": 1000, "context_length": 1000},
         {"id": "flux-image", "carpe_diem_type": "image"},
     ]})
     .to_string()
@@ -171,7 +176,13 @@ async fn fake_serve(listener: TcpListener, fake: Arc<Fake>) {
                     if *fake.catalog_down.lock().unwrap() {
                         answer_json(&mut stream, 500, "{}").await;
                     } else if path == "/pricing" {
-                        answer_json(&mut stream, 200, &pricing_json()).await;
+                        let table = fake
+                            .pricing
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .unwrap_or_else(pricing_json);
+                        answer_json(&mut stream, 200, &table).await;
                     } else {
                         answer_json(&mut stream, 200, &models_json()).await;
                     }
@@ -308,15 +319,22 @@ struct Bench {
 }
 
 async fn bench() -> Bench {
+    bench_with(WRITE_DEADLINE).await
+}
+
+async fn bench_with(write_deadline: Duration) -> Bench {
     let fake = Arc::new(Fake::default());
     *fake.credits.lock().unwrap() = Some(10_000.0);
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_port = upstream.local_addr().unwrap().port();
     tokio::spawn(fake_serve(upstream, fake.clone()));
-    let service = Service::new(Source::Fixed {
-        root: format!("http://127.0.0.1:{upstream_port}"),
-        key: Redacted::new(KEY.to_string()),
-    });
+    let service = Service::with_write_deadline(
+        Source::Fixed {
+            root: format!("http://127.0.0.1:{upstream_port}"),
+            key: Redacted::new(KEY.to_string()),
+        },
+        write_deadline,
+    );
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -387,7 +405,7 @@ async fn send_to(
         .map(|(name, value)| format!("{name}: {value}\r\n"))
         .unwrap_or_default();
     let request = format!(
-        "{line} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\nanthropic-version: 2023-06-01\r\n{auth}{extra}content-length: {}\r\n\r\n{body}",
+        "{line} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncontent-type: application/json\r\nanthropic-version: 2023-06-01\r\n{auth}{extra}content-length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -487,6 +505,7 @@ async fn a_recorded_stream_is_relayed_whole_and_counted_from_its_usage() {
         output: 6,
         cache_read: 0,
         cache_creation: 0,
+        cache_creation_1h: 0,
     });
     assert!((stats.spent_usd - crate::code::guard::round_usd(cost)).abs() < 1e-9);
 
@@ -591,7 +610,7 @@ async fn a_stream_cut_in_the_middle_counts_at_the_ceiling() {
     assert!(!answer.body.contains("message_stop"));
     let stats = bench.stats("run-cut");
     assert_eq!(stats.ceiling_counted, 1);
-    let ceiling = HAIKU.ceiling_usd(body.len() as u64, 1000);
+    let ceiling = HAIKU.ceiling_usd(body.len() as u64, 1000, false);
     assert!((stats.spent_usd - crate::code::guard::round_usd(ceiling)).abs() < 1e-9);
 }
 
@@ -618,7 +637,7 @@ async fn a_finished_stream_without_usage_counts_at_the_ceiling() {
     .await;
     let stats = bench.stats("run-nousage");
     assert_eq!(stats.ceiling_counted, 1);
-    let ceiling = HAIKU.ceiling_usd(body.len() as u64, 300);
+    let ceiling = HAIKU.ceiling_usd(body.len() as u64, 300, false);
     assert!((stats.spent_usd - crate::code::guard::round_usd(ceiling)).abs() < 1e-9);
 }
 
@@ -657,10 +676,10 @@ async fn a_json_answer_is_counted_from_its_usage() {
 #[tokio::test]
 async fn the_budget_cuts_a_stream_cleanly_and_refuses_the_next_request() {
     let bench = bench().await;
-    // $0.012: the request's ceiling at `max_tokens` 100 fits (about
-    // $0.0111), an answer far longer than it said does not (2 000
+    // $0.017: the request's ceiling at `max_tokens` 100 fits (about
+    // $0.0162), an answer far longer than it said does not (2 000
     // characters a frame, 500 tokens at $5 per million).
-    let grant = bench.open("run-budget", Some(0.012)).await;
+    let grant = bench.open("run-budget", Some(0.017)).await;
     let mut steps = vec![Step::Send(message_start(0))];
     for _ in 0..40 {
         steps.push(Step::Send(text_delta(&"x".repeat(2000))));
@@ -686,7 +705,7 @@ async fn the_budget_cuts_a_stream_cleanly_and_refuses_the_next_request() {
     assert_eq!(stats.cut_for_budget, 1);
     assert_eq!(stats.ceiling_counted, 1);
     // Counted at what it was seen to cost, above its ceiling.
-    assert!(stats.spent_usd >= 0.012, "{}", stats.spent_usd);
+    assert!(stats.spent_usd >= 0.017, "{}", stats.spent_usd);
 
     // The next request is refused before it reaches the operator.
     let calls = bench.fake.messages().len();
@@ -783,10 +802,10 @@ async fn the_balance_counts_what_was_spent_since_it_was_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_requests_never_overspend_together() {
     let bench = bench().await;
-    // Each request's ceiling at `max_tokens` 1 000 is about $0.0156: one
-    // fits in $0.02, two do not. The one let through holds its answer a
+    // Each request's ceiling at `max_tokens` 1 000 is about $0.0207: one
+    // fits in $0.03, two do not. The one let through holds its answer a
     // second, so all eight overlap.
-    let grant = bench.open("run-burst", Some(0.02)).await;
+    let grant = bench.open("run-burst", Some(0.03)).await;
     for _ in 0..8 {
         let mut steps = recorded_stream();
         steps.insert(1, Step::Wait(1000));
@@ -815,7 +834,7 @@ async fn concurrent_requests_never_overspend_together() {
     assert_eq!(bench.fake.messages().len(), 1);
     let stats = bench.stats("run-burst");
     assert_eq!((stats.requests, stats.refused), (1, 7));
-    assert!(stats.spent_usd <= 0.02);
+    assert!(stats.spent_usd <= 0.03);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -824,7 +843,7 @@ async fn a_streaming_answer_keeps_its_reservation_until_it_ends() {
     // The first answer has begun (its first frame passed, a small running
     // estimate) and can still grow to its ceiling: a second request that
     // arrives then must not fit beside it.
-    let grant = bench.open("run-hold", Some(0.02)).await;
+    let grant = bench.open("run-hold", Some(0.03)).await;
     let mut steps = recorded_stream();
     steps.insert(1, Step::Wait(1500));
     bench.script(ok_stream(steps));
@@ -878,7 +897,7 @@ async fn a_request_without_max_tokens_is_refused() {
 #[tokio::test]
 async fn a_json_request_whose_ceiling_does_not_fit_is_refused() {
     let bench = bench().await;
-    // About $0.0156 at `max_tokens` 1 000, over a $0.01 budget: refused
+    // About $0.0207 at `max_tokens` 1 000, over a $0.01 budget: refused
     // before it is relayed, never cut halfway (a JSON answer cannot be).
     let grant = bench.open("run-json-over", Some(0.01)).await;
     let answer = send(
@@ -1075,7 +1094,7 @@ async fn a_missing_wrong_or_closed_token_is_refused_before_the_body() {
     .await;
     assert_eq!(answer.status, 403);
     // A closed run.
-    bench.service.close_run("run-auth");
+    bench.service.close_run("run-auth").await;
     let answer = send(
         bench.port,
         Some(("authorization", &bearer(&grant))),
@@ -1125,7 +1144,7 @@ type Case<'a> = (u16, &'a str, Vec<(&'static str, String)>, u16, &'a str);
 async fn operator_errors_come_back_in_the_shape_the_engine_reads() {
     let bench = bench().await;
     let grant = bench.open("run-errors", Some(2.0)).await;
-    let cases: [Case; 6] = [
+    let cases: [Case; 8] = [
         (
             402,
             r#"{"error":"Insufficient credits","code":"PAYMENT_REQUIRED","credits_available":1,"credits_required":5}"#,
@@ -1168,6 +1187,20 @@ async fn operator_errors_come_back_in_the_shape_the_engine_reads() {
             400,
             "invalid_request_error",
         ),
+        (
+            451,
+            r#"{"error":"geo","code":"GEO_BLOCKED"}"#,
+            vec![],
+            403,
+            "permission_error",
+        ),
+        (
+            410,
+            r#"{"error":"gone","code":"VIDEO_KEY_REVOKED"}"#,
+            vec![],
+            403,
+            "permission_error",
+        ),
     ];
     for (upstream, body, headers, status, kind) in cases {
         bench.script(Script {
@@ -1189,6 +1222,19 @@ async fn operator_errors_come_back_in_the_shape_the_engine_reads() {
         assert_eq!(answer.status, status, "{upstream}");
         assert_eq!(error_type(&answer), kind, "{upstream}");
         assert!(!answer.body.contains(KEY));
+        // The operator's words never reach the engine: only the app's.
+        for word in [
+            "Insufficient",
+            "Too many",
+            "busy",
+            "upstream",
+            "too big",
+            "bad thing",
+            "geo",
+            "gone",
+        ] {
+            assert!(!answer.body.contains(word), "{upstream}: {}", answer.body);
+        }
         if upstream == 429 {
             assert!(answer.head.contains("retry-after: 7"));
         }
@@ -1231,10 +1277,11 @@ async fn the_key_is_in_no_answer_and_no_log_line() {
     assert_eq!(statuses, vec![200, 200, 403, 404]);
     // Every line the passthrough logged, exactly as it went to the log.
     let lines = bench.service.logged.lock().unwrap().clone();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(lines[0].starts_with("code passthrough call: run run-key"));
     assert!(lines[0].contains("tokens in 1767 out 6"));
     assert!(lines[1].contains("counted at its ceiling"));
+    assert!(lines[2].contains("Carpe Diem answered 401"));
     for line in &lines {
         assert!(!line.contains("cdm_"), "the key reached a log line");
         assert!(!line.contains(&KEY[4..]));
@@ -1275,7 +1322,8 @@ fn each_field_is_the_larger_of_the_start_and_the_delta() {
             input: 500,
             output: 9,
             cache_read: 40,
-            cache_creation: 0
+            cache_creation: 0,
+            cache_creation_1h: 0,
         })
     );
 }
@@ -1340,7 +1388,8 @@ fn an_answer_is_metered_only_when_whole() {
             input: 10,
             output: 2,
             cache_read: 0,
-            cache_creation: 0
+            cache_creation: 0,
+            cache_creation_1h: 0,
         })
     );
 }
@@ -1400,6 +1449,7 @@ fn prices_and_the_ceiling() {
         output: 1_000_000,
         cache_read: 1_000_000,
         cache_creation: 1_000_000,
+        cache_creation_1h: 0,
     };
     assert!((HAIKU.cost_usd(usage) - (1.0 + 5.0 + 0.1 + 1.25)).abs() < 1e-9);
     // Without cache prices: a read at the input price, a write surcharged.
@@ -1412,8 +1462,10 @@ fn prices_and_the_ceiling() {
     assert!((bare.cost_usd(usage) - (2.0 + 4.0 + 2.0 + 2.0 * CACHE_WRITE_FALLBACK)).abs() < 1e-9);
     // The ceiling: every byte at the dearest input, the operator's
     // allowance, and every output token asked for.
-    let ceiling = HAIKU.ceiling_usd(1000, 100);
-    let expected = ((1000 + OPERATOR_PROMPT_ALLOWANCE) as f64 * 1.25 + 100.0 * 5.0) / 1_000_000.0;
+    let ceiling = HAIKU.ceiling_usd(1000, 100, false);
+    let expected = ((1000 + OPERATOR_PROMPT_ALLOWANCE) as f64 * 1.25
+        + (100 + OUTPUT_ALLOWANCE) as f64 * 5.0)
+        / 1_000_000.0;
     assert!((ceiling - expected).abs() < 1e-12);
     // Never below what a real answer within the request's bounds costs.
     let real = HAIKU.cost_usd(Usage {
@@ -1421,14 +1473,14 @@ fn prices_and_the_ceiling() {
         output: 100,
         cache_read: 0,
         cache_creation: 0,
+        cache_creation_1h: 0,
     });
     assert!(ceiling > real);
 }
 
-#[test]
-fn upstream_words_never_carry_the_key() {
-    let said = sanitized(&format!("refused {KEY} and \u{7}bell"));
-    assert!(!said.contains("cdm_"));
-    assert!(!said.contains('\u{7}'));
-    assert!(sanitized(&"a".repeat(1000)).len() <= 300);
-}
+#[cfg(test)]
+#[path = "audit_tests.rs"]
+mod audit;
+#[cfg(test)]
+#[path = "pass2_tests.rs"]
+mod pass2;

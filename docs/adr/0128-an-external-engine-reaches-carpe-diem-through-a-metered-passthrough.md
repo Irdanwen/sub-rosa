@@ -52,11 +52,15 @@ own system prompt (1 767 input tokens for two words).
    the run is read from the app's registry by that token, compared in
    constant time. No token, a wrong one, a closed run, or a request with
    `Origin` (a browser page): refused before the body is read. The key is
-   attached to the upstream request only; an operator message that would
-   echo it is masked; no log line carries it. `Grant::engine_env` gives C4.3
+   attached to the upstream request only; no log line carries it (an
+   operator message that would echo it was first masked by its prefix,
+   which an audit showed too weak: the second addendum hands on no
+   operator words at all). `Grant::engine_env` gives C4.3
    the engine's variables (base, token, models). The token travels in the
    engine's environment because Claude Code reads it there; it opens one
-   run's budget on one loopback port, nothing else, and dies with the run.
+   run's budget on one loopback port, nothing else, and is refused once
+   the run is closed (`close_run`, called by C4.3 where the engine's
+   session ends; until C4.3, nothing closes a run).
 3. **A closed list of models.** Only the operator's text models
    (`carpe_diem_type: text` in `/v1/models`) whose input and output prices
    `/pricing` publishes pass, compared exactly. Anything else is refused
@@ -102,8 +106,8 @@ own system prompt (1 767 input tokens for two words).
    above the run's reserve ($0.50 unless set); a balance that cannot be read
    refuses.
 6. **Errors the engine reads.** The operator's answers come back in
-   Anthropic's shape: 400 `invalid_request_error` (its words, masked and
-   bounded), 401 and 403 `permission_error` (the app's key, never the
+   Anthropic's shape: 400 `invalid_request_error` (its words at first; the
+   second addendum replaces every operator sentence by the app's own), 401 and 403 `permission_error` (the app's key, never the
    engine's), 402 `billing_error`, 404 `not_found_error`, 413
    `request_too_large`, 429 `rate_limit_error` with its `retry-after`, 503
    `overloaded_error` (529, which Claude Code retries), any other 5xx
@@ -165,7 +169,11 @@ real measure comes with C4.3, on the bench. The procedure:
   `message_start`; Carpe Diem puts it in the delta. The larger of the two,
   field by field, is right for both, since both counts only grow.
 - **Counting a lost answer at zero, or at an estimate.** Either may
-  under-count what the operator billed; the ceiling cannot.
+  under-count what the operator billed. The ceiling is meant not to; it
+  became a real maximum only once the body was reduced to a closed list
+  (second addendum), and it still rests on the operator's own allowance
+  (8 192 tokens of its prompt, 1 024 output tokens past `max_tokens`),
+  measured on two calls, not proved.
 - **A migration for a token column in the ledger.** The ledger is about
   shapes and hosts; the tokens are a run's figures and live with the run.
   If the person's ledger should show them, a later lot adds the column.
@@ -173,14 +181,15 @@ real measure comes with C4.3, on the bench. The procedure:
 ## Consequences
 
 - Claude Code (C4.3) can run with `ANTHROPIC_BASE_URL` on the passthrough
-  and no key; its spending is held by the run budget and visible per run.
+  and no key; its spending is counted against the run budget and visible
+  per run (how closely is the P4 gate, measured with C4.3).
 - The operator's own system prompt is billed to every call (1 767 tokens
   measured): Carpe Diem's `/v1/messages` may accept
   `venice_parameters.include_venice_system_prompt: false`, unmeasured; the
   passthrough relays the body as written and does not add it.
-- Concurrency over-spends by at most what the answers in flight cost
-  beyond their running estimates: the estimate is checked on every chunk,
-  never reserved ahead.
+- As first written, nothing was reserved ahead, and concurrent requests
+  overspent together (an audit measured 4 to 10 times the budget): the
+  first addendum reserves each request's ceiling before it is relayed.
 - `count_tokens` is answered 404; Claude Code falls back to its own count.
 
 ## Addendum 2026-11-14: a request reserves its ceiling before it is relayed
@@ -234,3 +243,87 @@ ceiling does not fit, a 200 000-character line. Mutants: the reservation at
 zero, the comparison without the ceiling, the balance reservation at zero,
 the reservation falling to the estimate, the long line uncounted, a lost
 usage counted at the ceiling alone. Six mutants, six killed.
+
+## Addendum 2026-11-14: what the audit found, closed by construction
+
+An independent audit of the first commit scored it 6.4/10. Besides the
+reservation (first addendum), it found the ceiling was no maximum, the
+operator's words could carry the key back, prices could be stale, and a
+slow or silent client could hold the service. Its 23 essays are now tests
+(`anthropic_passthrough/audit_tests.rs`, each fault asserted gone). What
+changes:
+
+1. **The operator's cost is read where it says it.** Each answer's
+   `x-carpe-cost-usdc-micro` counts when it is higher than the usage
+   priced. Measured on 2026-11-14 with one non-streamed call
+   (`claude-haiku-5-5`, `max_tokens` 5, about $0.00002): Carpe Diem sends
+   no such header on `/v1/messages`, streamed or not, only
+   `x-carpe-cached-tokens`, `x-carpe-cache-write-tokens` and
+   `x-carpe-cache-saved-usdc-micro`. So today every answer is counted from
+   its usage, and `PassStats.cost_unreported` says how many; a header that
+   is there and unreadable counts the ceiling. The same call reported 16
+   output tokens for a `max_tokens` of 5: the ceiling allows 1 024 output
+   tokens past `max_tokens`.
+2. **The body is a closed list.** Relayed fields: `model`, `messages`,
+   `system`, `max_tokens`, `stream`, `temperature`, `top_p`, `top_k`,
+   `stop_sequences`, `tools`, `tool_choice`, `metadata`, `thinking`
+   (`cache_control` inside blocks untouched). Any other field
+   (`venice_parameters`, `mcp_servers`, `container`, `service_tier`, a new
+   one) is REMOVED, by name, and the removal logged without its value;
+   a tool the operator runs itself (a `type` other than `custom`) is
+   removed the same way; `anthropic-beta` keeps five named flags
+   (`context-1m-*`, which doubles the input price, is dropped). A document
+   or image read from an address or a stored file is REFUSED: removing it
+   would change the request, and its tokens cannot be bounded from bytes.
+   The rule: never a paid extra that is not counted. Removal rather than
+   refusal for fields, so a harmless field an engine adds keeps it working;
+   which fields Claude Code really sends is read in the log at C4.3's bench,
+   and named here then. A one-hour cache (`ttl`) raises the ceiling and its
+   writes are priced at twice the input (`cache_creation.ephemeral_1h_input_tokens`).
+   The body is thus written again, not relayed byte for byte: its keys come
+   out in sorted order, its content unchanged, `cache_control` included.
+3. **Prices.** The catalog is read again whenever a run opens and is never
+   trusted past 00:00 UTC (the operator's multiplier), nor past 15 minutes,
+   nor for another base address. A run counts each model at the dearest
+   price it has seen since it opened; two rows for one model keep the
+   dearer, field by field. A price raised between two reads is not seen
+   until the next read: the cost header would close that, and Carpe Diem
+   does not send it yet.
+4. **Errors are the app's sentences.** No operator word reaches the engine:
+   each status maps to a fixed sentence (`tr!`, six languages) in
+   Anthropic's shape; the operator's body goes only to the local log, as
+   its `code` when it is a plain code. 451 and 410 become 403
+   `permission_error`, which the engine does not retry.
+5. **Bounds.** `max_tokens` above the model's `max_completion_tokens` is
+   refused, and a request whose ceiling does not fit the budget left is
+   refused (never lowered: first addendum). A usage the model cannot
+   produce (output past its limit, input past its context) or an operator
+   cost past what the model can cost at all counts the ceiling and leaves
+   the other runs alone. The low-balance sentence names the balance the
+   operator reported, never a figure computed here.
+6. **Connections.** A connection must send its head within 2 s and say who
+   it is before it takes one of the 16 places; before that it holds a seat
+   in a waiting room of 64, and a full room closes the newcomer. Every
+   write to the engine has a 30 s deadline: a client that stops reading is
+   cut, and its answer counted. `Host` must be `127.0.0.1:<port>` or
+   `localhost:<port>`.
+7. **The rest.** `close_run` cuts the run's answers under way at their next
+   chunk, counts them, then returns; a run id cannot be opened twice. The
+   token is a `Redacted` (its `Debug` is masked). An answer that ends on
+   the chunk that passes the budget is handed on whole and counted from its
+   usage; one cut after its usage was announced counts that usage and what
+   was seen past it. The key is read once per run, off the service's
+   thread.
+
+The P4 gate's procedure is unchanged, with one more line: until Carpe Diem
+sends a cost per answer, the comparison with `/buyer/usage` is the only one,
+and a run whose `cost_unreported` equals its `requests` is measured on its
+whole.
+
+Mutants, one campaign on a copy (switched by an environment variable, one
+build): 26 on these gates, the auditor's six survivors among them (a token
+prefix accepted, the exact budget and reserve limits, the operator's body
+handed on, the catalog never read again, a reservation that ignores the
+others in flight), one per point above besides; 26 killed. One was first
+placed after the head was read, where it changed nothing; placed before
+it, it is killed.

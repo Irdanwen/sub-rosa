@@ -5174,3 +5174,38 @@ barre est C2.5).
   `max_tokens` n'est jamais abaissé (refus si le plafond ne tient pas,
   JSON compris) ; une ligne SSE trop longue compte ses octets. 6 mutants,
   6 tués.
+
+### Passe 2 après l'audit indépendant (2026-11-14, second addendum d'ADR-0128)
+
+L'audit de `b75e837b2` donnait 6,4/10. Ses 23 essais sont des tests de
+non-régression (`anthropic_passthrough/audit_tests.rs`, chaque défaut
+affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
+
+- **Coût de l'opérateur** : `x-carpe-cost-usdc-micro` compte quand il est
+  plus haut que l'usage tarifé. Mesuré (un appel non streamé, environ
+  0,00002 $) : Carpe Diem ne l'envoie pas sur `/v1/messages` ;
+  `PassStats.cost_unreported` le compte ; illisible = plafond. Le même appel
+  a rendu 16 jetons de sortie pour `max_tokens` 5 : le plafond ajoute 1 024.
+- **Corps en liste fermée** (`anthropic_passthrough/body.rs`) : champs hors
+  liste et outils exécutés par l'opérateur RETIRÉS (journalisés par nom),
+  document ou image par adresse ou fichier REFUSÉ, `anthropic-beta` à cinq
+  drapeaux nommés. Le corps est réécrit (clés triées).
+- **Prix** : catalogue relu à chaque ouverture de run, jamais après minuit
+  UTC ni 15 min ni pour une autre adresse ; le run compte au plus cher vu ;
+  doublon = le plus cher ; `max_completion_tokens` et `context_length`
+  requis.
+- **Erreurs fixes** : aucun mot de l'opérateur ne repart ; 451 et 410 →
+  403 non relancé ; le corps reçu ne laisse au journal que son `code`.
+- **Bornes** : `max_tokens` > sortie du modèle refusé ; usage impossible =
+  plafond, estimation bornée au modèle ; la phrase de solde cite le solde
+  rapporté par l'opérateur.
+- **Connexions** : salle d'attente de 64 places (2 s pour l'en-tête), place
+  prise après le jeton, délai d'écriture de 30 s, `Host` vérifié.
+- **Reste** : `close_run` coupe et compte les réponses en cours (C4.3
+  l'appelle à la fin de session du moteur) ; un run id ne s'ouvre pas deux
+  fois ; jeton `Redacted` ; une réponse finie sur le chunk qui dépasse est
+  rendue entière ; le trousseau est lu une fois par run, hors du thread.
+- **Campagne de la passe 2** : 26 mutants (dont les six survivants de
+  l'auditeur), 26 tués. Piège : un mutant « place prise avant le jeton »
+  posé après la lecture de l'en-tête ne change rien ; il doit précéder
+  `read_head`.

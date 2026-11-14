@@ -6,40 +6,45 @@
 //!
 //! Every gate fails closed:
 //!
-//! - **Who.** A request names its run by the token [`open_run`] issued
-//!   (`Authorization: Bearer` or `x-api-key`), compared in constant time;
-//!   the run is read from the app's own registry, never from the request.
-//!   No token, a wrong one, a closed run, or a browser (it sends `Origin`):
-//!   refused before the body is read. The key never leaves this process:
-//!   it is attached to the upstream request only, and never written to an
-//!   answer or a log line.
-//! - **What.** Only models of Carpe Diem's catalog whose type is `text` and
-//!   whose price the operator publishes pass: a closed list read from the
-//!   operator (`/v1/models` and `/pricing`), refreshed every
-//!   [`CATALOG_FRESH`]. A model off the list is refused, not relayed; a
-//!   catalog that cannot be read refuses every request.
-//! - **How much.** The run's budget refuses a request once what was counted
-//!   and what is in flight reach it; during a stream, the running estimate
-//!   (`meter::Meter::running`) cuts the answer with an error frame the
-//!   engine understands. A balance at or under the run's reserve refuses
-//!   before the call; a balance that cannot be read refuses too.
-//! - **Counting.** Each answer's usage is read as it passes
-//!   (`message_start` and `message_delta`, the cache's reads and writes
-//!   included) without holding the stream. An answer that was cut, carried
-//!   an error frame or no usage is counted at its ceiling (every byte of
-//!   the request a token at the dearest input price, plus what the operator
-//!   adds, plus `max_tokens`), with a log line.
+//! - **Who.** A connection says who it is within [`HEAD_DEADLINE`], before
+//!   it takes one of the [`CONNECTIONS`] places; the waiting room before
+//!   that is bounded too ([`WAITING_CONNECTIONS`]). A request names its run
+//!   by the token [`open_run`] issued (`Authorization: Bearer` or
+//!   `x-api-key`), compared in constant time; the run is read from the
+//!   app's own registry, never from the request. No token, a wrong one, a
+//!   closed run, a browser (`Origin`), or a `Host` other than this port's:
+//!   refused before the body is read. The key, read once per run, is
+//!   attached to the upstream request only; no answer carries the
+//!   operator's words, so the key cannot go back in any spelling.
+//! - **What.** The body is reduced to a closed list (`body::filter`):
+//!   nothing the operator bills outside tokens passes, so a request's
+//!   ceiling is a real maximum. Only text models of Carpe Diem's catalog
+//!   with published prices and limits pass, compared exactly; `max_tokens`
+//!   above the model's output limit is refused. A catalog that cannot be
+//!   read refuses every request.
+//! - **How much.** A request reserves its ceiling under the run's lock and
+//!   against the balance before it is relayed; the reservation never falls
+//!   while the answer can grow, and is released once the real cost is
+//!   counted. During a stream the running estimate cuts an answer that goes
+//!   past its ceiling and the budget, with an error frame the engine reads.
+//! - **Counting.** Each answer's usage is read as it passes, cache reads and
+//!   writes included; what is counted is the larger of that usage priced
+//!   and the operator's `x-carpe-cost-usdc-micro` when it sends one. An
+//!   answer cut, with an error frame, no usage, an absurd one or an
+//!   unreadable cost header counts its ceiling (or what was announced and
+//!   seen, if more), with a log line. A price that changes during a run
+//!   counts at the higher of the two.
 //!
-//! `cache_control` passes as it came: the body is relayed byte for byte.
 //! Each call is one row of the egress ledger (host, run, bytes, status,
 //! model); its tokens are in the run's [`PassStats`] and in the log line.
 
+mod body;
 mod meter;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -57,34 +62,43 @@ use crate::redacted::Redacted;
 /// which speaks `/v1/messages` natively (measured 2026-11-14).
 pub const DEFAULT_SMALL_FAST_MODEL: &str = "claude-haiku-5-5";
 /// What a run keeps in reserve on the balance unless it names another: a
-/// request is refused when the balance is at or under it. The lowest of the
+/// request is refused when the balance would fall to it. The lowest of the
 /// low-balance thresholds offered in Settings (50 credits).
 pub const DEFAULT_LOW_BALANCE_USD: f64 = 0.50;
 /// The largest request relayed (Anthropic's own limit).
 pub const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
-/// Connections held at once, from `accept` to the end of the answer; past
-/// it, they wait in the kernel's backlog.
+/// Authenticated connections held at once, from the token to the end of
+/// the answer; past it, an authenticated request waits for a place.
 pub const CONNECTIONS: usize = 16;
-/// How long the operator's catalog and prices are trusted.
+/// Connections not yet authenticated held at once; past it, a new one is
+/// closed at once. Each waits at most [`HEAD_DEADLINE`].
+pub const WAITING_CONNECTIONS: usize = 64;
+/// How long the operator's catalog and prices are trusted; never past the
+/// next 00:00 UTC, when the operator's multiplier changes.
 pub const CATALOG_FRESH: Duration = Duration::from_secs(15 * 60);
 /// How long a balance reading is trusted without a fresher one.
 pub const BALANCE_FRESH: Duration = Duration::from_secs(60);
-const HEAD_DEADLINE: Duration = Duration::from_secs(5);
+/// A connection that has not sent its head within this is closed.
+pub const HEAD_DEADLINE: Duration = Duration::from_secs(2);
+/// A client that does not take a chunk within this is cut.
+pub const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const BODY_DEADLINE: Duration = Duration::from_secs(60);
 const MAX_HEAD_BYTES: usize = 32 * 1024;
 /// An answer may take long (a large reply, a slow model), never forever.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ERROR_BODY: usize = 64 * 1024;
+/// How long closing a run waits for its answers under way to be counted.
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
 /// The `anthropic-version` sent when the engine sends none.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 // ---------------------------------------------------------------------------
-// Refusals, in the Anthropic error shape
+// Refusals, in the Anthropic error shape, every sentence the app's own
 // ---------------------------------------------------------------------------
 
 /// A request not relayed, or cut: the HTTP status, Anthropic's error type,
-/// and the sentence the engine shows.
+/// and the sentence the engine shows. Never the operator's words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub status: u16,
@@ -112,8 +126,28 @@ impl Refusal {
         Self::new(
             401,
             "authentication_error",
-            "This run's token is missing or no longer valid.".into(),
+            crate::tr!("This run's token is missing or no longer valid."),
         )
+    }
+
+    fn forbidden() -> Self {
+        Self::new(
+            403,
+            "permission_error",
+            crate::tr!("This address only answers the engine of a run on this computer."),
+        )
+    }
+
+    fn not_found() -> Self {
+        Self::new(
+            404,
+            "not_found_error",
+            crate::tr!("This address does not exist."),
+        )
+    }
+
+    fn invalid(message: String) -> Self {
+        Self::new(400, "invalid_request_error", message)
     }
 
     fn budget(budget_usd: f64) -> Self {
@@ -125,6 +159,10 @@ impl Refusal {
                 budget = dollars(budget_usd)
             ),
         )
+    }
+
+    fn closed() -> Self {
+        Self::new(403, "permission_error", crate::tr!("This run has ended."))
     }
 
     fn catalog_unreadable() -> Self {
@@ -163,48 +201,31 @@ impl Refusal {
             crate::tr!("Carpe Diem could not answer this request. Try again in a moment."),
         )
     }
+
+    fn of(rejection: body::Rejection) -> Self {
+        Self::invalid(match rejection {
+            body::Rejection::NotJson => crate::tr!("The request body is not valid JSON."),
+            body::Rejection::NoModel => crate::tr!("This request needs a model."),
+            body::Rejection::NoMaxTokens => {
+                crate::tr!("This request needs a positive max_tokens.")
+            }
+            body::Rejection::ExternalSource => crate::tr!(
+                "This request reads a document or an image from an address, which this run cannot count. Attach it instead."
+            ),
+        })
+    }
 }
 
 fn dollars(value: f64) -> String {
     format!("${value:.2}")
 }
 
-/// The upstream's own words, made safe to hand on: no key, no control
-/// character, at most 300 characters.
-fn sanitized(message: &str) -> String {
-    let mut out = String::with_capacity(message.len().min(300));
-    for word in message.split(' ') {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        if word.contains("cdm_") {
-            out.push_str("[key]");
-        } else {
-            out.extend(word.chars().filter(|c| !c.is_control()));
-        }
-    }
-    out.chars().take(300).collect()
-}
-
-/// An operator's error answer, in the shape the engine understands
-/// (carpe-diem-errors: `{error, code}`; 402 adds the credits).
-fn upstream_refusal(status: u16, body: &[u8], retry_after: Option<u64>) -> Refusal {
-    let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
-    let said = parsed
-        .as_ref()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(|error| error.as_str().or_else(|| error.get("message")?.as_str()))
-        })
-        .map(sanitized)
-        .filter(|message| !message.is_empty());
+/// An operator's error status, as the engine reads it: always a sentence
+/// the app wrote. The operator's body is never handed on, so the key cannot
+/// go back in it, in any spelling. The fatal ones (402, 403, 410, 451) are
+/// never a status the engine retries.
+fn upstream_refusal(status: u16, retry_after: Option<u64>) -> Refusal {
     let mut refusal = match status {
-        400 => Refusal::new(
-            400,
-            "invalid_request_error",
-            said.unwrap_or_else(|| "The request was refused as written.".into()),
-        ),
         401 | 403 => Refusal::new(
             403,
             "permission_error",
@@ -222,7 +243,12 @@ fn upstream_refusal(status: u16, body: &[u8], retry_after: Option<u64>) -> Refus
         404 => Refusal::new(
             404,
             "not_found_error",
-            said.unwrap_or_else(|| "Not found.".into()),
+            crate::tr!("Carpe Diem does not know this model or this address."),
+        ),
+        410 => Refusal::new(
+            403,
+            "permission_error",
+            crate::tr!("Carpe Diem can no longer serve this request."),
         ),
         413 => Refusal::new(
             413,
@@ -236,17 +262,42 @@ fn upstream_refusal(status: u16, body: &[u8], retry_after: Option<u64>) -> Refus
                 "Carpe Diem is receiving too many requests right now. Try again in a moment."
             ),
         ),
+        451 => Refusal::new(
+            403,
+            "permission_error",
+            crate::tr!(
+                "Carpe Diem is not available from the country your connection comes from. Nothing was sent."
+            ),
+        ),
         503 => Refusal {
             status: 529,
             kind: "overloaded_error",
             ..Refusal::unavailable()
         },
-        _ => Refusal::unavailable(),
+        500..=599 => Refusal::unavailable(),
+        // 400 and every other refusal: not retried.
+        _ => Refusal::invalid(crate::tr!(
+            "Carpe Diem refused this request as it was written."
+        )),
     };
     if refusal.status == 429 || refusal.status == 529 {
         refusal.retry_after = retry_after;
     }
     refusal
+}
+
+/// What of an operator's error body reaches the local log: its `code`, if
+/// it is a plain code, never its words.
+fn logged_code(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("code")?.as_str().map(str::to_string))
+        .filter(|code| {
+            !code.is_empty()
+                && code.len() <= 40
+                && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+        })
+        .unwrap_or_else(|| "-".into())
 }
 
 // ---------------------------------------------------------------------------
@@ -307,10 +358,14 @@ pub struct PassStats {
     pub requests: u64,
     /// Requests refused before the call (budget, balance, model, catalog).
     pub refused: u64,
-    /// Answers counted at their ceiling (cut, no usage, an error frame).
+    /// Answers counted at their ceiling (cut, no usage, an error frame, an
+    /// absurd usage).
     pub ceiling_counted: u64,
-    /// Answers cut for the budget.
+    /// Answers cut for the budget or because the run closed.
     pub cut_for_budget: u64,
+    /// Answers the operator sent no cost header for: counted from their
+    /// usage alone.
+    pub cost_unreported: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -336,12 +391,24 @@ impl PassStats {
     }
 }
 
+/// The operator root (`…/api/operator`) and the key a run reaches it with,
+/// read once when the run opens.
+#[derive(Clone, Debug)]
+struct Credential {
+    root: String,
+    key: Redacted<String>,
+}
+
 /// One run the passthrough serves.
 #[derive(Debug)]
 pub struct PassRun {
     pub run_id: String,
-    token: String,
+    token: Redacted<String>,
+    credential: Credential,
     low_balance_usd: f64,
+    closed: AtomicBool,
+    /// The dearest price seen for each model since the run opened.
+    prices: Mutex<HashMap<String, Rates>>,
     state: Mutex<RunState>,
 }
 
@@ -349,7 +416,7 @@ pub struct PassRun {
 struct RunState {
     budget_usd: f64,
     spent_usd: f64,
-    /// The running estimate of every answer under way, by request.
+    /// What every answer under way holds, by request.
     in_flight: HashMap<u64, f64>,
     next_request: u64,
     stats: PassStats,
@@ -368,13 +435,39 @@ impl PassRun {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    fn refuse(&self) {
+        self.lock().stats.refused += 1;
+    }
+
+    /// `model`'s price for this request: the dearer of today's line and
+    /// every line seen since the run opened.
+    fn price(&self, model: &str, current: Rates) -> Rates {
+        let mut prices = self
+            .prices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rates = prices
+            .get(model)
+            .map_or(current, |seen| seen.dearer(current));
+        prices.insert(model.to_string(), rates);
+        rates
+    }
+
     /// A request may start only when the most it can cost (`ceiling_usd`)
-    /// fits under the budget with what was counted and what every answer
-    /// in flight has reserved. It reserves that ceiling, under the same
-    /// lock, until it is settled: concurrent requests can never overspend
+    /// fits within the budget with what was counted and what every answer
+    /// in flight holds. It reserves that ceiling, under the same lock,
+    /// until it is settled: concurrent requests can never overspend
     /// together.
     fn begin(&self, ceiling_usd: f64) -> Result<u64, Refusal> {
         let mut state = self.lock();
+        if self.is_closed() {
+            state.stats.refused += 1;
+            return Err(Refusal::closed());
+        }
         if !ceiling_usd.is_finite() || state.committed() + ceiling_usd > state.budget_usd {
             state.stats.refused += 1;
             return Err(Refusal::budget(state.budget_usd));
@@ -386,7 +479,7 @@ impl PassRun {
     }
 
     /// A request refused after it began (balance, upstream): it costs
-    /// nothing and holds no place.
+    /// nothing and holds nothing.
     fn abandon(&self, id: u64, refused: bool) {
         let mut state = self.lock();
         state.in_flight.remove(&id);
@@ -395,10 +488,10 @@ impl PassRun {
         }
     }
 
-    /// The running estimate of request `id`. Its reservation never falls
-    /// under its ceiling while the answer can still grow, and rises with an
-    /// estimate above it (an answer longer than it said): whether the run
-    /// is still within its budget with it.
+    /// What request `id` holds now. It never falls under its ceiling while
+    /// the answer can still grow, and rises with an estimate above it (an
+    /// answer longer than it said): whether the run is still within its
+    /// budget with it.
     fn running(&self, id: u64, reserved_usd: f64) -> bool {
         let mut state = self.lock();
         state.in_flight.insert(id, reserved_usd);
@@ -406,7 +499,7 @@ impl PassRun {
     }
 
     /// Request `id` ended: what it cost is counted.
-    fn settle(&self, id: u64, cost_usd: f64, usage: Option<Usage>, cut_for_budget: bool) {
+    fn settle(&self, id: u64, cost_usd: f64, usage: Option<Usage>, cut: bool, unreported: bool) {
         let mut state = self.lock();
         state.in_flight.remove(&id);
         state.spent_usd += cost_usd;
@@ -423,8 +516,11 @@ impl PassRun {
             }
             None => stats.ceiling_counted += 1,
         }
-        if cut_for_budget {
+        if cut {
             stats.cut_for_budget += 1;
+        }
+        if unreported {
+            stats.cost_unreported += 1;
         }
     }
 
@@ -432,12 +528,18 @@ impl PassRun {
         self.lock().budget_usd
     }
 
-    /// What the run counted, and its cache measure.
+    fn in_flight(&self) -> usize {
+        self.lock().in_flight.len()
+    }
+
+    /// What the run counted, and its cache measure. Anything still held by
+    /// an answer under way counts as spent: a figure that is low is never
+    /// shown.
     #[must_use]
     pub fn stats(&self) -> PassStats {
         let state = self.lock();
         PassStats {
-            spent_usd: crate::code::guard::round_usd(state.spent_usd),
+            spent_usd: crate::code::guard::round_usd(state.committed()),
             budget_usd: state.budget_usd,
             ..state.stats
         }
@@ -452,36 +554,181 @@ fn valid_budget(budget_usd: f64) -> Result<f64, Refusal> {
     {
         Ok(budget_usd)
     } else {
-        Err(Refusal::new(
-            400,
-            "invalid_request_error",
-            crate::tr!(
-                "Choose a run budget above zero and at most {max}.",
-                max = dollars(crate::code::guard::MAX_BUDGET_USD)
-            ),
-        ))
+        Err(Refusal::invalid(crate::tr!(
+            "Choose a run budget above zero and at most {max}.",
+            max = dollars(crate::code::guard::MAX_BUDGET_USD)
+        )))
     }
 }
 
 // ---------------------------------------------------------------------------
-// The service: its upstream, its catalog, its balance
+// The catalog
+// ---------------------------------------------------------------------------
+
+/// A model the passthrough relays: its prices and its limits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Model {
+    pub rates: Rates,
+    /// The most output it gives (`max_completion_tokens`).
+    pub max_output: u64,
+    /// Its context (`context_length`).
+    pub context: u64,
+}
+
+impl Model {
+    /// The most any request to this model can cost: its whole context at
+    /// the dearest input price, its whole output.
+    #[must_use]
+    pub fn most_usd(&self) -> f64 {
+        self.rates.ceiling_usd(self.context, self.max_output, true)
+    }
+
+    /// A usage held to what this model can produce: a running estimate
+    /// built on an impossible announcement stays bounded.
+    #[must_use]
+    pub fn clamp(&self, usage: Usage) -> Usage {
+        let input_limit = self
+            .context
+            .saturating_add(meter::OPERATOR_PROMPT_ALLOWANCE);
+        Usage {
+            input: usage.input.min(input_limit),
+            output: usage
+                .output
+                .min(self.max_output.saturating_add(meter::OUTPUT_ALLOWANCE)),
+            cache_read: usage.cache_read.min(input_limit),
+            cache_creation: usage.cache_creation.min(input_limit),
+            cache_creation_1h: usage.cache_creation_1h.min(input_limit),
+        }
+    }
+
+    /// Whether an announced usage is one this model can produce.
+    #[must_use]
+    pub fn possible(&self, usage: Usage) -> bool {
+        usage.output <= self.max_output.saturating_add(meter::OUTPUT_ALLOWANCE)
+            && usage.all_input()
+                <= self
+                    .context
+                    .saturating_add(meter::OPERATOR_PROMPT_ALLOWANCE)
+    }
+}
+
+/// The models the passthrough relays.
+pub type Catalog = HashMap<String, Model>;
+
+/// The operator's text models with both prices and both limits: `/v1/models`
+/// entries whose `carpe_diem_type` is `text`, priced in `/pricing` with
+/// finite prices that are not negative. Two price rows for one model keep
+/// the dearer, field by field.
+fn text_catalog(models: &serde_json::Value, pricing: &serde_json::Value) -> Catalog {
+    let entries = models
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .or_else(|| models.as_array());
+    let limit = |entry: &serde_json::Value, name: &str| {
+        entry
+            .get(name)
+            .and_then(serde_json::Value::as_u64)
+            .filter(|value| *value > 0)
+    };
+    let text: HashMap<&str, (u64, u64)> = entries
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .get("carpe_diem_type")
+                .and_then(serde_json::Value::as_str)
+                == Some("text")
+        })
+        .filter_map(|entry| {
+            Some((
+                entry.get("id")?.as_str()?,
+                (
+                    limit(entry, "max_completion_tokens")?,
+                    limit(entry, "context_length")?,
+                ),
+            ))
+        })
+        .collect();
+    let price = |entry: &serde_json::Value, name: &str| {
+        entry
+            .get(name)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    let mut catalog = Catalog::new();
+    for entry in pricing
+        .get("models")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(model) = entry.get("model").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(&(max_output, context)) = text.get(model) else {
+            continue;
+        };
+        let (Some(input), Some(output)) = (price(entry, "inputPrice"), price(entry, "outputPrice"))
+        else {
+            continue;
+        };
+        let rates = Rates {
+            input,
+            output,
+            cache_read: price(entry, "cacheInputPrice"),
+            cache_write: price(entry, "cacheWritePrice"),
+        };
+        let rates = catalog
+            .get(model)
+            .map_or(rates, |seen| seen.rates.dearer(rates));
+        catalog.insert(
+            model.to_string(),
+            Model {
+                rates,
+                max_output,
+                context,
+            },
+        );
+    }
+    catalog
+}
+
+/// Whether a catalog read at `read_at` (on the UTC day `read_day`) is still
+/// trusted at `now` (on `today`): within [`CATALOG_FRESH`], and never past
+/// the 00:00 UTC that changes the operator's multiplier.
+fn catalog_fresh(
+    read_at: Instant,
+    read_day: chrono::NaiveDate,
+    now: Instant,
+    today: chrono::NaiveDate,
+) -> bool {
+    now.saturating_duration_since(read_at) < CATALOG_FRESH && read_day == today
+}
+
+struct CachedCatalog {
+    root: String,
+    read_at: Instant,
+    read_day: chrono::NaiveDate,
+    catalog: Arc<Catalog>,
+}
+
+// ---------------------------------------------------------------------------
+// The service
 // ---------------------------------------------------------------------------
 
 /// Where the key and the operator's address come from.
 #[derive(Clone, Debug)]
 pub(crate) enum Source {
-    /// The app's settings and keychain, read for every request.
+    /// The app's settings and keychain, read when a run opens.
     Settings,
     /// A fixed operator root and key (tests).
     #[cfg_attr(not(test), allow(dead_code))]
     Fixed { root: String, key: Redacted<String> },
 }
 
-/// The models the passthrough relays, with their prices.
-pub type Catalog = HashMap<String, Rates>;
-
 #[derive(Debug, Default)]
 struct BalanceReading {
+    /// What the operator last reported.
     available_usd: f64,
     at: Option<Instant>,
     /// Counted since the reading, by every run.
@@ -493,10 +740,11 @@ struct BalanceReading {
 pub(crate) struct Service {
     source: Source,
     client: reqwest::Client,
+    write_deadline: Duration,
     runs: Mutex<HashMap<String, Arc<PassRun>>>,
-    catalog: tokio::sync::Mutex<Option<(Instant, Arc<Catalog>)>>,
+    catalog: tokio::sync::Mutex<Option<CachedCatalog>>,
     balance: Mutex<BalanceReading>,
-    /// Ids for answers under way across runs, for the balance.
+    /// What every answer under way holds, across runs, for the balance.
     in_flight: Mutex<HashMap<u64, f64>>,
     next: AtomicU64,
     /// The egress rows this service wrote (tests: the ledger's buffer is
@@ -511,12 +759,17 @@ pub(crate) struct Service {
 
 impl Service {
     pub(crate) fn new(source: Source) -> Arc<Self> {
+        Self::with_write_deadline(source, WRITE_DEADLINE)
+    }
+
+    pub(crate) fn with_write_deadline(source: Source, write_deadline: Duration) -> Arc<Self> {
         Arc::new(Self {
             source,
             client: crate::http_client::build(
                 crate::http_client::credentialed(UPSTREAM_TIMEOUT),
                 "code passthrough",
             ),
+            write_deadline,
             runs: Mutex::new(HashMap::new()),
             catalog: tokio::sync::Mutex::new(None),
             balance: Mutex::new(BalanceReading::default()),
@@ -541,7 +794,7 @@ impl Service {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn flights(&self) -> std::sync::MutexGuard<'_, HashMap<u64, f64>> {
+    pub(crate) fn flights(&self) -> std::sync::MutexGuard<'_, HashMap<u64, f64>> {
         self.in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -562,13 +815,18 @@ impl Service {
             .push(line);
     }
 
-    /// The operator root (`…/api/operator`) and the key; a key that is not
-    /// Carpe Diem's is refused.
-    fn upstream(&self) -> Result<(String, Redacted<String>), Refusal> {
+    /// The operator root and the key, read once when a run opens (the
+    /// keychain off this service's thread); a key that is not Carpe Diem's
+    /// is refused.
+    async fn credential(&self) -> Result<Credential, Refusal> {
         let (root, key) = match &self.source {
             Source::Settings => {
                 let (base, key) =
-                    crate::carpe_diem::settings::credentials().ok_or_else(Refusal::no_key)?;
+                    tokio::task::spawn_blocking(crate::carpe_diem::settings::credentials)
+                        .await
+                        .ok()
+                        .flatten()
+                        .ok_or_else(Refusal::no_key)?;
                 (crate::carpe_diem::settings::operator_root_of(&base), key)
             }
             Source::Fixed { root, key } => (root.clone(), key.clone()),
@@ -576,45 +834,56 @@ impl Service {
         if !key.expose_str().starts_with("cdm_") {
             return Err(Refusal::no_key());
         }
-        Ok((root.trim_end_matches('/').to_string(), key))
+        Ok(Credential {
+            root: root.trim_end_matches('/').to_string(),
+            key,
+        })
     }
 
-    /// The run a request's token names, if any (constant time over every
-    /// run's token).
+    /// The run a request's token names, if any and open (constant time over
+    /// every run's token).
     fn run_for(&self, given: Option<&str>) -> Option<Arc<PassRun>> {
         use subtle::ConstantTimeEq as _;
         let given = given?.as_bytes();
         let mut found = None;
         for run in self.runs().values() {
-            if bool::from(given.ct_eq(run.token.as_bytes())) {
+            if bool::from(given.ct_eq(run.token.expose_str().as_bytes())) {
                 found = Some(run.clone());
             }
         }
-        found
+        found.filter(|run| !run.is_closed())
     }
 
-    /// The closed list, read again past [`CATALOG_FRESH`]; an error when it
-    /// cannot be read or comes back empty.
-    async fn catalog(&self, root: &str) -> Result<Arc<Catalog>, Refusal> {
+    /// The closed list for `root`, read again past its freshness or when
+    /// `refresh` asks; an error when it cannot be read or comes back empty.
+    async fn catalog(&self, root: &str, refresh: bool) -> Result<Arc<Catalog>, Refusal> {
         let mut cached = self.catalog.lock().await;
-        if let Some((at, catalog)) = cached.as_ref() {
-            if at.elapsed() < CATALOG_FRESH {
-                return Ok(catalog.clone());
+        let today = chrono::Utc::now().date_naive();
+        if let Some(entry) = cached.as_ref() {
+            if !refresh
+                && entry.root == root
+                && catalog_fresh(entry.read_at, entry.read_day, Instant::now(), today)
+            {
+                return Ok(entry.catalog.clone());
             }
         }
+        *cached = None;
         let models = self.get_json(root, "/v1/models", None).await;
         let pricing = self.get_json(root, "/pricing", None).await;
         let (Some(models), Some(pricing)) = (models, pricing) else {
-            *cached = None;
             return Err(Refusal::catalog_unreadable());
         };
         let catalog = text_catalog(&models, &pricing);
         if catalog.is_empty() {
-            *cached = None;
             return Err(Refusal::catalog_unreadable());
         }
         let catalog = Arc::new(catalog);
-        *cached = Some((Instant::now(), catalog.clone()));
+        *cached = Some(CachedCatalog {
+            root: root.to_string(),
+            read_at: Instant::now(),
+            read_day: today,
+            catalog: catalog.clone(),
+        });
         Ok(catalog)
     }
 
@@ -642,8 +911,7 @@ impl Service {
             Ok(response) if response.status().is_success() => response.bytes().await.ok(),
             _ => None,
         };
-        record_egress(
-            self,
+        self.record_egress(
             root,
             crate::egress_ledger::purpose_for_path(path),
             "GET",
@@ -660,24 +928,26 @@ impl Service {
     /// last reading and every reservation in flight, this request's own
     /// included (it is reserved before the check); read again past
     /// [`BALANCE_FRESH`]. Unreadable: refused.
-    async fn check_balance(
-        &self,
-        root: &str,
-        key: &Redacted<String>,
-        floor_usd: f64,
-    ) -> Result<(), Refusal> {
+    async fn check_balance(&self, credential: &Credential, floor_usd: f64) -> Result<(), Refusal> {
         let fresh = self
             .balance()
             .at
             .is_some_and(|at| at.elapsed() < BALANCE_FRESH);
         if !fresh {
             let read = match &self.source {
-                Source::Settings => crate::carpe_diem::settings::carpe_diem_get_credits()
-                    .await
-                    .ok()
-                    .map(|credits| credits.available_credits),
+                // The app's rail-aware reading, on the app's runtime: it
+                // reads the keychain, which must not block this thread.
+                Source::Settings => tauri::async_runtime::spawn(async {
+                    crate::carpe_diem::settings::carpe_diem_get_credits()
+                        .await
+                        .ok()
+                        .map(|credits| credits.available_credits)
+                })
+                .await
+                .ok()
+                .flatten(),
                 Source::Fixed { .. } => self
-                    .get_json(root, "/v1/credits", Some(key))
+                    .get_json(&credential.root, "/v1/credits", Some(&credential.key))
                     .await
                     .and_then(|value| value.get("availableCredits")?.as_f64()),
             };
@@ -696,17 +966,17 @@ impl Service {
         }
         let in_flight: f64 = self.flights().values().sum();
         let reading = self.balance();
-        // The sentence names the balance; the decision also takes away
-        // every reservation in flight, this request's own included.
-        let balance = reading.available_usd - reading.spent_since;
-        let left = balance - in_flight;
+        let left = reading.available_usd - reading.spent_since - in_flight;
         if left <= floor_usd {
+            // The sentence names what the operator reported, which is
+            // true; the decision also takes away what was counted since
+            // and what is under way.
             return Err(Refusal::new(
                 402,
                 "billing_error",
                 crate::tr!(
-                    "Your Carpe Diem balance is {balance}, at or under the {floor} this run keeps in reserve. Add credits, then try again.",
-                    balance = dollars(balance.max(0.0)),
+                    "Carpe Diem last reported your balance at {balance}. With what was counted since and what is under way, it would fall to the {floor} this run keeps in reserve. Add credits, then try again.",
+                    balance = dollars(reading.available_usd.max(0.0)),
                     floor = dollars(floor_usd)
                 ),
             ));
@@ -723,8 +993,12 @@ impl Service {
     }
 
     pub(crate) async fn open_run(&self, port: u16, open: OpenRun) -> Result<Grant, Refusal> {
-        let (root, _) = self.upstream()?;
-        let catalog = self.catalog(&root).await?;
+        if self.runs().contains_key(&open.run_id) {
+            return Err(Refusal::invalid(crate::tr!("This run is already open.")));
+        }
+        let credential = self.credential().await?;
+        // A run opens on prices read now, never on a cached table.
+        let catalog = self.catalog(&credential.root, true).await?;
         let small_fast = open
             .small_fast_model
             .clone()
@@ -743,16 +1017,27 @@ impl Service {
             .filter(|floor| floor.is_finite() && *floor >= 0.0)
             .unwrap_or(DEFAULT_LOW_BALANCE_USD);
         let token = random_token();
+        let prices = catalog
+            .iter()
+            .map(|(name, model)| (name.clone(), model.rates))
+            .collect();
         let run = Arc::new(PassRun {
             run_id: open.run_id.clone(),
-            token: token.clone(),
+            token: Redacted::new(token.clone()),
+            credential,
             low_balance_usd: low_balance,
+            closed: AtomicBool::new(false),
+            prices: Mutex::new(prices),
             state: Mutex::new(RunState {
                 budget_usd: budget,
                 ..RunState::default()
             }),
         });
-        self.runs().insert(open.run_id.clone(), run);
+        let mut runs = self.runs();
+        if runs.contains_key(&open.run_id) {
+            return Err(Refusal::invalid(crate::tr!("This run is already open.")));
+        }
+        runs.insert(open.run_id.clone(), run);
         Ok(Grant {
             run_id: open.run_id,
             base_url: format!("http://127.0.0.1:{port}"),
@@ -762,8 +1047,19 @@ impl Service {
         })
     }
 
-    pub(crate) fn close_run(&self, run_id: &str) -> Option<PassStats> {
-        self.runs().remove(run_id).map(|run| run.stats())
+    /// Closes a run: its token is refused from now on, its answers under way
+    /// are cut at their next chunk and counted, and its stats are returned
+    /// once they are (what an answer still holds after [`CLOSE_WAIT`]
+    /// counts as spent).
+    pub(crate) async fn close_run(&self, run_id: &str) -> Option<PassStats> {
+        let run = self.run(run_id)?;
+        run.closed.store(true, Ordering::SeqCst);
+        let until = Instant::now() + CLOSE_WAIT;
+        while run.in_flight() > 0 && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        self.runs().remove(run_id);
+        Some(run.stats())
     }
 
     pub(crate) fn run(&self, run_id: &str) -> Option<Arc<PassRun>> {
@@ -772,57 +1068,45 @@ impl Service {
 
     pub(crate) fn set_budget(&self, run_id: &str, budget_usd: f64) -> Result<(), Refusal> {
         let budget = valid_budget(budget_usd)?;
-        let run = self.run(run_id).ok_or_else(Refusal::unauthorized)?;
+        let run = self
+            .run(run_id)
+            .filter(|run| !run.is_closed())
+            .ok_or_else(Refusal::unauthorized)?;
         run.lock().budget_usd = budget;
         Ok(())
     }
-}
 
-/// The operator's text models that it prices: `/v1/models` entries whose
-/// `carpe_diem_type` is `text`, with both prices finite and not negative.
-fn text_catalog(models: &serde_json::Value, pricing: &serde_json::Value) -> Catalog {
-    let entries = models
-        .get("data")
-        .and_then(serde_json::Value::as_array)
-        .or_else(|| models.as_array());
-    let text: std::collections::HashSet<&str> = entries
-        .into_iter()
-        .flatten()
-        .filter(|entry| {
-            entry
-                .get("carpe_diem_type")
-                .and_then(serde_json::Value::as_str)
-                == Some("text")
-        })
-        .filter_map(|entry| entry.get("id")?.as_str())
-        .collect();
-    let price = |entry: &serde_json::Value, name: &str| {
-        entry
-            .get(name)
-            .and_then(serde_json::Value::as_f64)
-            .filter(|value| value.is_finite() && *value >= 0.0)
-    };
-    pricing
-        .get("models")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let model = entry.get("model")?.as_str()?;
-            if !text.contains(model) {
-                return None;
-            }
-            Some((
-                model.to_string(),
-                Rates {
-                    input: price(entry, "inputPrice")?,
-                    output: price(entry, "outputPrice")?,
-                    cache_read: price(entry, "cacheInputPrice"),
-                    cache_write: price(entry, "cacheWritePrice"),
-                },
-            ))
-        })
-        .collect()
+    #[allow(clippy::too_many_arguments)]
+    fn record_egress(
+        &self,
+        root: &str,
+        purpose: String,
+        method: &str,
+        request_bytes: u64,
+        response_bytes: u64,
+        status: Option<u16>,
+        started: Instant,
+        model: Option<String>,
+    ) {
+        let entry = crate::egress_ledger::EgressEntry {
+            at: chrono::Utc::now().to_rfc3339(),
+            host: host_of(root),
+            purpose,
+            method: method.to_string(),
+            request_bytes,
+            response_bytes,
+            status,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            model,
+            note_id: None,
+        };
+        #[cfg(test)]
+        self.recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(entry.clone());
+        crate::egress_ledger::record(entry);
+    }
 }
 
 fn random_token() -> String {
@@ -830,41 +1114,6 @@ fn random_token() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_egress(
-    service: &Service,
-    root: &str,
-    purpose: String,
-    method: &str,
-    request_bytes: u64,
-    response_bytes: u64,
-    status: Option<u16>,
-    started: Instant,
-    model: Option<String>,
-) {
-    let entry = crate::egress_ledger::EgressEntry {
-        at: chrono::Utc::now().to_rfc3339(),
-        host: host_of(root),
-        purpose,
-        method: method.to_string(),
-        request_bytes,
-        response_bytes,
-        status,
-        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        model,
-        note_id: None,
-    };
-    #[cfg(test)]
-    service
-        .recorded
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(entry.clone());
-    #[cfg(not(test))]
-    let _ = service;
-    crate::egress_ledger::record(entry);
 }
 
 fn host_of(root: &str) -> String {
@@ -901,6 +1150,14 @@ impl Head {
                 .and_then(|value| value.strip_prefix("Bearer "))
         })
     }
+}
+
+/// Whether `host` names this port on this computer, as an engine sent to
+/// `127.0.0.1:<port>` names it (DNS rebinding sends another name).
+fn host_is_ours(host: Option<&str>, port: u16) -> bool {
+    host.is_some_and(|host| {
+        host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
+    })
 }
 
 async fn read_head(stream: &mut TcpStream) -> Option<Head> {
@@ -968,54 +1225,76 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-async fn write_refusal(stream: &mut TcpStream, refusal: &Refusal) -> std::io::Result<()> {
-    let body = refusal.body().to_string();
-    let retry = refusal
-        .retry_after
-        .map(|seconds| format!("retry-after: {seconds}\r\n"))
-        .unwrap_or_default();
-    let head = format!(
-        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{retry}cache-control: no-store\r\nconnection: close\r\n\r\n",
-        refusal.status,
-        reason(refusal.status),
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await?;
-    stream.flush().await
+/// A connection the service holds: every write bounded by its deadline.
+struct Client<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Duration,
 }
 
-async fn write_chunk(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
-    if bytes.is_empty() {
-        return Ok(());
+impl Client<'_> {
+    async fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match tokio::time::timeout(self.deadline, async {
+            self.stream.write_all(bytes).await?;
+            self.stream.flush().await
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
+        }
     }
-    stream
-        .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
-        .await?;
-    stream.write_all(bytes).await?;
-    stream.write_all(b"\r\n").await?;
-    stream.flush().await
+
+    async fn chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let mut framed = format!("{:x}\r\n", bytes.len()).into_bytes();
+        framed.extend_from_slice(bytes);
+        framed.extend_from_slice(b"\r\n");
+        self.write(&framed).await
+    }
+
+    async fn refusal(&mut self, refusal: &Refusal) -> std::io::Result<()> {
+        let body = refusal.body().to_string();
+        let retry = refusal
+            .retry_after
+            .map(|seconds| format!("retry-after: {seconds}\r\n"))
+            .unwrap_or_default();
+        let head = format!(
+            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{retry}cache-control: no-store\r\nconnection: close\r\n\r\n",
+            refusal.status,
+            reason(refusal.status),
+            body.len()
+        );
+        self.write(format!("{head}{body}").as_bytes()).await
+    }
 }
 
 /// Serves the passthrough on `listener` until the process ends.
 pub(crate) async fn serve(listener: std::net::TcpListener, service: Arc<Service>) {
+    let Ok(port) = listener.local_addr().map(|address| address.port()) else {
+        return;
+    };
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
-    let slots = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
+    let waiting = Arc::new(tokio::sync::Semaphore::new(WAITING_CONNECTIONS));
+    let places = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
     loop {
-        let Ok(slot) = slots.clone().acquire_owned().await else {
-            return;
-        };
         match listener.accept().await {
             Ok((stream, peer)) => {
                 if !peer.ip().is_loopback() {
                     continue;
                 }
-                let service = service.clone();
+                // Before it says who it is, a connection holds only a seat
+                // in the waiting room, for [`HEAD_DEADLINE`] at most; a full
+                // room closes the newcomer, never an engine's place.
+                let Ok(seat) = waiting.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let (service, places) = (service.clone(), places.clone());
                 tokio::spawn(async move {
-                    let _ = handle(stream, &service).await;
-                    drop(slot);
+                    let _ = handle(stream, &service, port, seat, places).await;
                 });
             }
             Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -1023,45 +1302,47 @@ pub(crate) async fn serve(listener: std::net::TcpListener, service: Arc<Service>
     }
 }
 
-/// What a request asks for, read from its body.
-struct Ask {
-    model: String,
-    max_tokens: u64,
-}
-
-fn read_ask(body: &[u8]) -> Result<Ask, Refusal> {
-    let invalid = |message: &str| Refusal::new(400, "invalid_request_error", message.to_string());
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| invalid("The body is not JSON."))?;
-    let model = value
-        .get("model")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| invalid("model: a model is required."))?
-        .to_string();
-    let max_tokens = value
-        .get("max_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|max| *max > 0)
-        .ok_or_else(|| invalid("max_tokens: a positive number is required."))?;
-    Ok(Ask { model, max_tokens })
-}
-
-async fn handle(mut stream: TcpStream, service: &Service) -> std::io::Result<()> {
+async fn handle(
+    mut stream: TcpStream,
+    service: &Service,
+    port: u16,
+    seat: tokio::sync::OwnedSemaphorePermit,
+    places: Arc<tokio::sync::Semaphore>,
+) -> std::io::Result<()> {
     let Ok(Some(mut head)) = tokio::time::timeout(HEAD_DEADLINE, read_head(&mut stream)).await
     else {
         return Ok(());
     };
-    // A page in a browser can reach a loopback port; it always says where
-    // it comes from. An engine never does.
-    if head.header("origin").is_some() {
-        return write_refusal(
-            &mut stream,
-            &Refusal::new(403, "permission_error", "Forbidden.".into()),
-        )
+    let deadline = service.write_deadline;
+    // A page in a browser can reach a loopback port: it always says where
+    // it comes from, and a rebound name is not this port's. An engine
+    // sends neither.
+    if head.header("origin").is_some() || !host_is_ours(head.header("host"), port) {
+        drop(seat);
+        return Client {
+            stream: &mut stream,
+            deadline,
+        }
+        .refusal(&Refusal::forbidden())
         .await;
     }
     let Some(run) = service.run_for(head.token()) else {
-        return write_refusal(&mut stream, &Refusal::unauthorized()).await;
+        drop(seat);
+        return Client {
+            stream: &mut stream,
+            deadline,
+        }
+        .refusal(&Refusal::unauthorized())
+        .await;
+    };
+    // Authenticated: the seat goes, a place is taken.
+    drop(seat);
+    let Ok(_place) = places.acquire_owned().await else {
+        return Ok(());
+    };
+    let mut client = Client {
+        stream: &mut stream,
+        deadline,
     };
     let (path, query) = head
         .target
@@ -1070,18 +1351,16 @@ async fn handle(mut stream: TcpStream, service: &Service) -> std::io::Result<()>
             (path, Some(query))
         });
     if path != "/v1/messages" {
-        return write_refusal(
-            &mut stream,
-            &Refusal::new(404, "not_found_error", "Not found.".into()),
-        )
-        .await;
+        return client.refusal(&Refusal::not_found()).await;
     }
     if head.method != "POST" {
-        return write_refusal(
-            &mut stream,
-            &Refusal::new(405, "invalid_request_error", "Use POST.".into()),
-        )
-        .await;
+        return client
+            .refusal(&Refusal::new(
+                405,
+                "invalid_request_error",
+                crate::tr!("Send this request with POST."),
+            ))
+            .await;
     }
     // Only Anthropic's own query reaches the operator.
     let query = query
@@ -1091,78 +1370,156 @@ async fn handle(mut stream: TcpStream, service: &Service) -> std::io::Result<()>
         .header("content-length")
         .and_then(|value| value.parse::<usize>().ok())
     else {
-        return write_refusal(
-            &mut stream,
-            &Refusal::new(
+        return client
+            .refusal(&Refusal::new(
                 411,
                 "invalid_request_error",
-                "A body needs its length.".into(),
-            ),
-        )
-        .await;
+                crate::tr!("This request needs its length."),
+            ))
+            .await;
     };
     if length > MAX_REQUEST_BYTES {
-        return write_refusal(
-            &mut stream,
-            &Refusal::new(
+        return client
+            .refusal(&Refusal::new(
                 413,
                 "request_too_large",
                 crate::tr!("This request is too large to send. Shorten it, then try again."),
-            ),
-        )
-        .await;
+            ))
+            .await;
     }
-    let Ok(Some(body)) =
-        tokio::time::timeout(BODY_DEADLINE, read_body(&mut stream, &mut head, length)).await
-    else {
+    let body = tokio::time::timeout(
+        BODY_DEADLINE,
+        read_body(&mut *client.stream, &mut head, length),
+    )
+    .await;
+    let Ok(Some(body)) = body else {
         return Ok(());
     };
-    match relay(&mut stream, service, &run, &head, query, body).await {
+    match relay(&mut client, service, &run, &head, query, &body).await {
         Ok(()) => Ok(()),
-        Err(refusal) => write_refusal(&mut stream, &refusal).await,
+        Err(refusal) => client.refusal(&refusal).await,
+    }
+}
+
+/// How one answer's cost is decided, from what was seen.
+struct Seen {
+    outcome: Outcome,
+    /// The usage the answer announced, when it did (a cut on the last
+    /// frames).
+    announced: Option<Usage>,
+    estimate_usd: f64,
+    /// The operator's own cost header: absent, read, or unreadable.
+    header: Option<Result<f64, ()>>,
+}
+
+/// What an answer counts, and with which usage: the larger of its usage
+/// priced and the operator's cost; what was announced and seen when it was
+/// cut; its ceiling when nothing can be trusted. Never past what the model
+/// can cost at all, which no usage the model can produce exceeds.
+fn decide(
+    model: &Model,
+    rates: Rates,
+    ceiling: f64,
+    seen: &Seen,
+) -> (f64, Option<Usage>, Option<Unmetered>) {
+    let header = match seen.header {
+        Some(Err(())) => {
+            return (
+                ceiling.max(seen.estimate_usd),
+                None,
+                Some(Unmetered::CostUnreadable),
+            )
+        }
+        Some(Ok(cost)) if cost > model.most_usd() => {
+            return (
+                ceiling.max(seen.estimate_usd),
+                None,
+                Some(Unmetered::Absurd),
+            );
+        }
+        Some(Ok(cost)) => Some(cost),
+        None => None,
+    };
+    let floor = header.unwrap_or(0.0);
+    match seen.outcome {
+        Outcome::Metered(usage) if model.possible(usage) => {
+            (rates.cost_usd(usage).max(floor), Some(usage), None)
+        }
+        Outcome::Metered(_) => (
+            ceiling.max(seen.estimate_usd).max(floor),
+            None,
+            Some(Unmetered::Absurd),
+        ),
+        Outcome::Unmetered(why) => {
+            let lost = match seen.announced.filter(|usage| model.possible(*usage)) {
+                // What was announced, and what was seen past it.
+                Some(usage) => rates.cost_usd(usage).max(seen.estimate_usd),
+                None => ceiling.max(seen.estimate_usd),
+            };
+            (lost.max(floor), None, Some(why))
+        }
     }
 }
 
 /// Relays one request, or says why not. Every path that began a request
 /// settles or abandons it.
 async fn relay(
-    stream: &mut TcpStream,
+    client: &mut Client<'_>,
     service: &Service,
     run: &Arc<PassRun>,
     head: &Head,
     query: Option<String>,
-    body: Vec<u8>,
+    raw: &[u8],
 ) -> Result<(), Refusal> {
     let refused = |refusal: Refusal| {
-        run.lock().stats.refused += 1;
+        run.refuse();
         refusal
     };
-    let ask = read_ask(&body)?;
-    let (root, key) = service.upstream().map_err(refused)?;
-    let catalog = service.catalog(&root).await.map_err(refused)?;
-    let Some(rates) = catalog.get(&ask.model).copied() else {
-        return Err(refused(Refusal::unknown_model(&ask.model)));
+    let filtered = body::filter(raw).map_err(|rejection| refused(Refusal::of(rejection)))?;
+    let credential = &run.credential;
+    let catalog = service
+        .catalog(&credential.root, false)
+        .await
+        .map_err(refused)?;
+    let Some(model) = catalog.get(&filtered.model).copied() else {
+        return Err(refused(Refusal::unknown_model(&filtered.model)));
     };
-    let request_bytes = body.len() as u64;
+    if filtered.max_tokens > model.max_output {
+        return Err(refused(Refusal::invalid(crate::tr!(
+            "This request asks for more output than {model} can give ({max} tokens at most).",
+            model = filtered.model,
+            max = model.max_output
+        ))));
+    }
+    let rates = run.price(&filtered.model, model.rates);
+    let (beta, dropped_betas) = body::betas(head.header("anthropic-beta"));
+    if !filtered.removed.is_empty() || !dropped_betas.is_empty() {
+        service.log(
+            false,
+            format!(
+                "code passthrough: run {}, not relayed: fields {:?}, beta flags {:?}",
+                run.run_id, filtered.removed, dropped_betas
+            ),
+        );
+    }
+    let request_bytes = filtered.body.len() as u64;
     // The most this request can cost: every answer, streamed or not, is
     // relayed only when it fits. `max_tokens` is never lowered to make it
     // fit (ADR-0128, addendum).
-    let ceiling = rates.ceiling_usd(request_bytes, ask.max_tokens);
+    let ceiling = rates.ceiling_usd(request_bytes, filtered.max_tokens, filtered.long_cache);
     let id = run.begin(ceiling)?;
     let flight = service.next.fetch_add(1, Ordering::Relaxed);
     service.flights().insert(flight, ceiling);
     let land = |service: &Service| {
         service.flights().remove(&flight);
     };
-    if let Err(refusal) = service
-        .check_balance(&root, &key, run.low_balance_usd)
-        .await
-    {
+    if let Err(refusal) = service.check_balance(credential, run.low_balance_usd).await {
         land(service);
         run.abandon(id, true);
         return Err(refusal);
     }
     let started = Instant::now();
+    let root = &credential.root;
     let url = match &query {
         Some(query) => format!("{root}/v1/messages?{query}"),
         None => format!("{root}/v1/messages"),
@@ -1170,7 +1527,7 @@ async fn relay(
     let mut request = service
         .client
         .post(url)
-        .bearer_auth(key.expose_str())
+        .bearer_auth(credential.key.expose_str())
         .header("content-type", "application/json")
         .header(
             "anthropic-version",
@@ -1178,14 +1535,11 @@ async fn relay(
                 .filter(|value| visible_ascii(value))
                 .unwrap_or(ANTHROPIC_VERSION),
         );
-    if let Some(beta) = head
-        .header("anthropic-beta")
-        .filter(|value| visible_ascii(value))
-    {
+    if let Some(beta) = beta {
         request = request.header("anthropic-beta", beta);
     }
     let purpose = format!("code run {}", run.run_id);
-    let sent = request.body(body).send().await;
+    let sent = request.body(filtered.body).send().await;
     let mut response = match sent {
         Ok(response) => response,
         Err(error) => {
@@ -1195,39 +1549,61 @@ async fn relay(
             if error.is_connect() {
                 run.abandon(id, false);
             } else {
-                settle_unmetered(service, run, id, &ask.model, ceiling, Unmetered::Cut, false);
+                let seen = Seen {
+                    outcome: Outcome::Unmetered(Unmetered::Cut),
+                    announced: None,
+                    estimate_usd: 0.0,
+                    header: None,
+                };
+                settle(
+                    service,
+                    run,
+                    id,
+                    &filtered.model,
+                    &model,
+                    rates,
+                    ceiling,
+                    &seen,
+                    false,
+                    request_bytes,
+                    0,
+                );
             }
             land(service);
-            record_egress(
-                service,
-                &root,
+            service.record_egress(
+                root,
                 purpose,
                 "POST",
                 request_bytes,
                 0,
                 None,
                 started,
-                Some(ask.model.clone()),
+                Some(filtered.model.clone()),
             );
             return Err(Refusal::unavailable());
         }
     };
     let status = response.status().as_u16();
-    if let Some(credits) = response
-        .headers()
-        .get("x-carpe-available-credits")
-        .and_then(|value| value.to_str().ok())
+    let header_value = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .map(|value| value.to_str().map(str::trim).unwrap_or("").to_string())
+    };
+    if let Some(credits) = header_value("x-carpe-available-credits")
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|credits| credits.is_finite())
     {
         service.observe_balance(credits);
     }
+    let cost_header = header_value("x-carpe-cost-usdc-micro").map(|value| {
+        value
+            .parse::<u64>()
+            .map(|micro| micro as f64 / 1_000_000.0)
+            .map_err(|_| ())
+    });
     if !response.status().is_success() {
-        let retry_after = response
-            .headers()
-            .get("retry-after")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok());
+        let retry_after = header_value("retry-after").and_then(|value| value.parse::<u64>().ok());
         let mut answer = Vec::new();
         while let Ok(Some(chunk)) = response.chunk().await {
             answer.extend_from_slice(&chunk);
@@ -1235,27 +1611,34 @@ async fn relay(
                 break;
             }
         }
-        land(service);
-        // An operator's refusal is not billed (carpe-diem-errors).
+        // An operator's refusal is not billed (carpe-diem-errors). Its words
+        // stay here: the log keeps its code, the engine gets the app's
+        // sentence.
         run.abandon(id, false);
-        record_egress(
-            service,
-            &root,
+        land(service);
+        service.log(
+            true,
+            format!(
+                "code passthrough: run {}, Carpe Diem answered {status} ({}, {} bytes)",
+                run.run_id,
+                logged_code(&answer),
+                answer.len()
+            ),
+        );
+        service.record_egress(
+            root,
             purpose,
             "POST",
             request_bytes,
             answer.len() as u64,
             Some(status),
             started,
-            Some(ask.model.clone()),
+            Some(filtered.model.clone()),
         );
-        return Err(upstream_refusal(status, &answer, retry_after));
+        return Err(upstream_refusal(status, retry_after));
     }
-    let streamed = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"));
+    let streamed =
+        header_value("content-type").is_some_and(|value| value.starts_with("text/event-stream"));
     let content_type = if streamed {
         "text/event-stream"
     } else {
@@ -1266,8 +1649,8 @@ async fn relay(
     );
     let mut meter = Meter::new(streamed);
     let mut forwarded: u64 = 0;
-    let mut client_gone = stream.write_all(head_out.as_bytes()).await.is_err();
-    let mut cut_for_budget = false;
+    let mut client_gone = client.write(head_out.as_bytes()).await.is_err();
+    let mut cut = false;
     let mut upstream_broke = false;
     let mut estimate = 0.0_f64;
     while !client_gone {
@@ -1280,20 +1663,26 @@ async fn relay(
             }
         };
         meter.feed(&chunk);
-        estimate = rates.cost_usd(meter.running(request_bytes));
+        estimate = rates.cost_usd(model.clamp(meter.running(request_bytes)));
         let reserved = ceiling.max(estimate);
         service.flights().insert(flight, reserved);
-        if !run.running(id, reserved) {
-            cut_for_budget = true;
-            let frame = format!(
-                "event: error\ndata: {}\n\n",
-                Refusal::budget(run.budget_usd()).body()
-            );
-            let _ = write_chunk(stream, frame.as_bytes()).await;
-            let _ = stream.write_all(b"0\r\n\r\n").await;
+        let within = run.running(id, reserved);
+        // An answer that said it was over is billed whole: it is handed on,
+        // and the next request is refused instead.
+        let ended = meter.stopped();
+        if !ended && (run.is_closed() || !within) {
+            cut = true;
+            let refusal = if run.is_closed() {
+                Refusal::closed()
+            } else {
+                Refusal::budget(run.budget_usd())
+            };
+            let frame = format!("event: error\ndata: {}\n\n", refusal.body());
+            let _ = client.chunk(frame.as_bytes()).await;
+            let _ = client.write(b"0\r\n\r\n").await;
             break;
         }
-        if write_chunk(stream, &chunk).await.is_err() {
+        if client.chunk(&chunk).await.is_err() {
             client_gone = true;
         }
         forwarded += chunk.len() as u64;
@@ -1301,77 +1690,92 @@ async fn relay(
     // A clean end of the chunked answer only when the upstream ended
     // cleanly: a broken upstream leaves the engine an answer it can tell
     // is incomplete.
-    if !cut_for_budget && !client_gone && !upstream_broke {
-        let _ = stream.write_all(b"0\r\n\r\n").await;
+    if !cut && !client_gone && !upstream_broke {
+        let _ = client.write(b"0\r\n\r\n").await;
     }
-    let _ = stream.flush().await;
     drop(response);
-    record_egress(
-        service,
-        &root,
+    service.record_egress(
+        root,
         purpose,
         "POST",
         request_bytes,
         forwarded,
         Some(status),
         started,
-        Some(ask.model.clone()),
+        Some(filtered.model.clone()),
     );
-    let outcome = if cut_for_budget || client_gone || upstream_broke {
+    let announced = meter.announced();
+    let outcome = if cut || client_gone || upstream_broke {
         Outcome::Unmetered(Unmetered::Cut)
     } else {
         meter.outcome()
     };
-    match outcome {
-        Outcome::Metered(usage) => {
-            let cost = rates.cost_usd(usage);
-            service.balance().spent_since += cost;
-            run.settle(id, cost, Some(usage), false);
-            let line = format!(
-                "code passthrough call: run {}, host {}, model {}, {request_bytes} bytes sent, {forwarded} received, tokens in {} out {} cache read {} cache written {}, ${cost:.6}",
-                run.run_id,
-                host_of(&root),
-                ask.model,
-                usage.input,
-                usage.output,
-                usage.cache_read,
-                usage.cache_creation,
-            );
-            service.log(false, line);
-        }
-        Outcome::Unmetered(why) => {
-            // Never under what the answer was seen to cost: an answer longer
-            // than it said goes past its ceiling.
-            let counted = ceiling.max(estimate);
-            settle_unmetered(service, run, id, &ask.model, counted, why, cut_for_budget);
-        }
-    }
+    let seen = Seen {
+        outcome,
+        announced,
+        estimate_usd: estimate,
+        header: cost_header,
+    };
+    settle(
+        service,
+        run,
+        id,
+        &filtered.model,
+        &model,
+        rates,
+        ceiling,
+        &seen,
+        cut,
+        request_bytes,
+        forwarded,
+    );
     // The reservation goes once the cost is counted.
     land(service);
     Ok(())
 }
 
-/// An answer whose usage is unknown: counted at its ceiling, said in the
-/// log.
-fn settle_unmetered(
+/// Counts an answer, and says so in the log.
+#[allow(clippy::too_many_arguments)]
+fn settle(
     service: &Service,
     run: &PassRun,
     id: u64,
-    model: &str,
-    ceiling_usd: f64,
-    why: Unmetered,
-    cut_for_budget: bool,
+    model_name: &str,
+    model: &Model,
+    rates: Rates,
+    ceiling: f64,
+    seen: &Seen,
+    cut: bool,
+    request_bytes: u64,
+    forwarded: u64,
 ) {
-    service.balance().spent_since += ceiling_usd;
-    run.settle(id, ceiling_usd, None, cut_for_budget);
-    service.log(
-        true,
-        format!(
-            "code passthrough: no usage for this answer ({}), counted at its ceiling: run {}, model {model}, ${ceiling_usd:.6}",
-            why.as_str(),
-            run.run_id,
+    let (cost, usage, why) = decide(model, rates, ceiling, seen);
+    let unreported = seen.header.is_none();
+    service.balance().spent_since += cost;
+    run.settle(id, cost, usage, cut, unreported);
+    let cost_note = if unreported { ", no cost header" } else { "" };
+    match (usage, why) {
+        (Some(usage), _) => service.log(
+            false,
+            format!(
+                "code passthrough call: run {}, host {}, model {model_name}, {request_bytes} bytes sent, {forwarded} received, tokens in {} out {} cache read {} cache written {}, ${cost:.6}{cost_note}",
+                run.run_id,
+                host_of(&run.credential.root),
+                usage.input,
+                usage.output,
+                usage.cache_read,
+                usage.cache_creation,
+            ),
         ),
-    );
+        (None, why) => service.log(
+            true,
+            format!(
+                "code passthrough: no usage to trust for this answer ({}), counted at its ceiling or what was seen: run {}, model {model_name}, ${cost:.6}{cost_note}",
+                why.map_or("unknown", Unmetered::as_str),
+                run.run_id,
+            ),
+        ),
+    }
 }
 
 fn visible_ascii(value: &str) -> bool {
@@ -1423,8 +1827,8 @@ fn start() -> std::io::Result<(Arc<Service>, u16)> {
 }
 
 /// Opens a run on the passthrough: its models checked against the closed
-/// list, its budget against the run's bounds. The grant carries the token
-/// and the engine's variables.
+/// list (read again now), its budget against the run's bounds. The grant
+/// carries the token and the engine's variables.
 pub async fn open_run(open: OpenRun) -> Result<Grant, Refusal> {
     let Some((service, port)) = started() else {
         return Err(Refusal::new(
@@ -1438,9 +1842,11 @@ pub async fn open_run(open: OpenRun) -> Result<Grant, Refusal> {
     service.open_run(*port, open).await
 }
 
-/// Closes a run: its token is refused from now on. Its stats stay readable.
-pub fn close_run(run_id: &str) -> Option<PassStats> {
-    let stats = started()?.0.close_run(run_id)?;
+/// Closes a run, where the run ends (C4.3: when the engine's session ends,
+/// whatever ends it): its token is refused from now on, its answers under
+/// way are cut and counted, and its stats stay readable.
+pub async fn close_run(run_id: &str) -> Option<PassStats> {
+    let stats = started()?.0.close_run(run_id).await?;
     CLOSED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

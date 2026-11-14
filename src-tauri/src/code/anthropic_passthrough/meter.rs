@@ -27,6 +27,13 @@ pub(crate) const CHARS_PER_TOKEN: u64 = crate::code::guard::CHARS_PER_TOKEN;
 /// multiple of the input price (Anthropic's own surcharge): more than any
 /// price the operator lists for a model without one.
 pub(crate) const CACHE_WRITE_FALLBACK: f64 = 1.25;
+/// A one-hour cache write costs this multiple of the input price
+/// (Anthropic's rate; the operator's table carries none).
+pub(crate) const LONG_CACHE_WRITE: f64 = 2.0;
+/// Output tokens an answer may report beyond its `max_tokens`: Carpe Diem
+/// reported 16 for a `max_tokens` of 5 (2026-11-14), so the ceiling allows
+/// for it.
+pub(crate) const OUTPUT_ALLOWANCE: u64 = 1024;
 
 /// A model's prices, USD per million tokens, from the operator's table.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,12 +58,50 @@ impl Rates {
             .unwrap_or(self.input * CACHE_WRITE_FALLBACK)
     }
 
-    /// The dearest way one input token can be billed.
+    /// A one-hour cache write.
     #[must_use]
-    pub fn dearest_input(&self) -> f64 {
-        self.input
+    pub fn long_write_rate(&self) -> f64 {
+        self.cache_write_rate().max(self.input * LONG_CACHE_WRITE)
+    }
+
+    /// The dearest way one input token can be billed; with the one-hour
+    /// cache asked for (`long_cache`), its writes included.
+    #[must_use]
+    pub fn dearest_input(&self, long_cache: bool) -> f64 {
+        let dearest = self
+            .input
             .max(self.cache_read_rate())
-            .max(self.cache_write_rate())
+            .max(self.cache_write_rate());
+        if long_cache {
+            dearest.max(self.long_write_rate())
+        } else {
+            dearest
+        }
+    }
+
+    /// Field by field, the dearer of two price lines for one model (two rows
+    /// of the table, or a price that changed during a run).
+    #[must_use]
+    pub fn dearer(self, other: Self) -> Self {
+        let either = |a: Option<f64>, b: Option<f64>, a_rate: f64, b_rate: f64| {
+            (a.is_some() || b.is_some()).then(|| a_rate.max(b_rate))
+        };
+        Self {
+            input: self.input.max(other.input),
+            output: self.output.max(other.output),
+            cache_read: either(
+                self.cache_read,
+                other.cache_read,
+                self.cache_read_rate(),
+                other.cache_read_rate(),
+            ),
+            cache_write: either(
+                self.cache_write,
+                other.cache_write,
+                self.cache_write_rate(),
+                other.cache_write_rate(),
+            ),
+        }
     }
 
     /// What `usage` costs, in dollars.
@@ -69,21 +114,27 @@ impl Rates {
         (usage.input as f64 * self.input
             + usage.cache_read as f64 * self.cache_read_rate()
             + usage.cache_creation as f64 * self.cache_write_rate()
+            + usage.cache_creation_1h.min(usage.cache_creation) as f64
+                * (self.long_write_rate() - self.cache_write_rate()).max(0.0)
             + usage.output as f64 * self.output)
             / 1_000_000.0
     }
 
-    /// The most a request of `request_bytes` asking for at most
-    /// `max_tokens` can cost: every byte a token at the dearest input
-    /// price, plus what the operator may add, plus every output token.
+    /// The most a request of `request_bytes` (its relayed body, reduced to
+    /// the closed list) asking for at most `max_tokens` can cost: every
+    /// byte a token at the dearest input price, plus what the operator may
+    /// add, plus `max_tokens` and the output allowance. A maximum only
+    /// because the body can carry nothing billed outside tokens
+    /// (`body::filter`).
     #[must_use]
     #[allow(
         clippy::cast_precision_loss,
         reason = "byte and token counts are far below 2^52"
     )]
-    pub fn ceiling_usd(&self, request_bytes: u64, max_tokens: u64) -> f64 {
+    pub fn ceiling_usd(&self, request_bytes: u64, max_tokens: u64, long_cache: bool) -> f64 {
         let input = request_bytes.saturating_add(OPERATOR_PROMPT_ALLOWANCE);
-        (input as f64 * self.dearest_input() + max_tokens as f64 * self.output) / 1_000_000.0
+        let output = max_tokens.saturating_add(OUTPUT_ALLOWANCE);
+        (input as f64 * self.dearest_input(long_cache) + output as f64 * self.output) / 1_000_000.0
     }
 }
 
@@ -96,6 +147,8 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_creation: u64,
+    /// Of the cache writes, those asked for an hour.
+    pub cache_creation_1h: u64,
 }
 
 impl Usage {
@@ -113,6 +166,7 @@ impl Usage {
             output: self.output.max(other.output),
             cache_read: self.cache_read.max(other.cache_read),
             cache_creation: self.cache_creation.max(other.cache_creation),
+            cache_creation_1h: self.cache_creation_1h.max(other.cache_creation_1h),
         }
     }
 }
@@ -137,6 +191,11 @@ pub enum Unmetered {
     Error,
     /// A non-streamed answer too large, or not JSON.
     Unreadable,
+    /// A usage beyond what the model can do (its context, its output), or
+    /// an operator cost beyond any it could bill: not believed.
+    Absurd,
+    /// The operator's cost header was there and unreadable.
+    CostUnreadable,
 }
 
 impl Unmetered {
@@ -148,6 +207,8 @@ impl Unmetered {
             Self::NoUsage => "no usage",
             Self::Error => "error frame",
             Self::Unreadable => "unreadable",
+            Self::Absurd => "absurd usage",
+            Self::CostUnreadable => "unreadable cost header",
         }
     }
 }
@@ -283,6 +344,23 @@ impl Meter {
         }
     }
 
+    /// Whether the answer said it was over (`message_stop`).
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// The usage the answer announced so far, if a readable one came
+    /// (`message_delta`), and no error frame.
+    #[must_use]
+    pub fn announced(&self) -> Option<Usage> {
+        if self.errored || self.malformed {
+            return None;
+        }
+        let delta = self.delta?;
+        Some(self.start.map_or(delta, |start| start.max(delta)))
+    }
+
     /// The tokens this answer has cost so far, estimated: the input
     /// `message_start` reported, or the request's bytes over
     /// [`CHARS_PER_TOKEN`]; the output from the characters generated.
@@ -299,6 +377,7 @@ impl Meter {
             output: reported.max(self.generated_chars.div_ceil(CHARS_PER_TOKEN)),
             cache_read: 0,
             cache_creation: 0,
+            cache_creation_1h: 0,
         }
     }
 
@@ -362,10 +441,16 @@ fn read_usage(usage: &serde_json::Value) -> Option<Usage> {
             Some(value) => value.as_u64(),
         }
     };
+    let cache_creation = field("cache_creation_input_tokens")?;
+    let one_hour = match usage.pointer("/cache_creation/ephemeral_1h_input_tokens") {
+        None | Some(serde_json::Value::Null) => 0,
+        Some(value) => value.as_u64()?,
+    };
     Some(Usage {
         input: field("input_tokens")?,
         output: field("output_tokens")?,
         cache_read: field("cache_read_input_tokens")?,
-        cache_creation: field("cache_creation_input_tokens")?,
+        cache_creation,
+        cache_creation_1h: one_hour.min(cache_creation),
     })
 }
