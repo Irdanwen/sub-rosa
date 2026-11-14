@@ -3389,3 +3389,112 @@ rules, the measures on the five repositories (CarpeDiem 0.41 %, Sub Rosa
 0.19 %, the others 0), the hostile inputs, the latency (the worst BIP39
 view 10.5 ms for 1 MiB, the target 30), iOS and its simulator, the
 catalogs, the size ratchet, and `make verify`.
+
+## Addendum 2026-11-14: secret files, sixteenth pass (an inner key's class, a JSON that does not parse)
+
+The fifteenth audit (9.3/10, gate P3 passed) confirmed the closure by
+construction and named what it leaves: the order of classes was checked
+over the outer name only, and a JSON inside a value failed open when it did
+not parse.
+
+**D15-2, the order over an inner key.** An inner field's pieces (a pair's
+value, a map's entry, a JSON object's field) are judged with the class of
+their own key, so the order of classes must hold over that key too. The
+property `the_order_holds_over_an_inner_fields_key` writes 90 values (four
+a position, and a few tokens) in a pair, an inline map, a JSON object and
+a nested one, under a neutral and a secret outer name, and gives the inner
+key a name of each class (published, neutral, weak locating, secret, three
+to ten names a class, their classes asserted first), and a key that is no
+name of each class but published (D15-6 below). What a key keeps, a key
+of the next class keeps too, and a key that is no name keeps what a clean
+key of its class keeps: 136,800 comparisons, 0 broken. What holds the
+key's own text, as written or as its words, is left out: it differs with
+the key, not with its class. It found two causes, fixed:
+- An inline map and the pairs read a JSON object's `"key": "a==b"` as an
+  entry named by the text before `=`, whose words gave it a class. A JSON
+  that parses is no longer read as a map or as pairs: its `=` sit inside
+  its strings.
+- A JSON whose keys are BIP39 words (`{"outer": {"session_token": <12
+  words>}}`) read whole as a phrase of fifteen and stopped there. A JSON
+  is now read on past its phrase, so the field's phrase stays a piece.
+  Other values still stop at their phrase: reading on would keep a line
+  of twelve words of a phrase of twenty-four, which the BIP39 view pins
+  as no echo. A pair whose key's words lengthen a phrase is the limit
+  left: the property's keys are no BIP39 words.
+
+**D15-1, a JSON that does not parse fails closed.** A value that looks like
+JSON (an object or an array, also written as a JSON string or escaped) is
+read three ways, their union:
+- parsed, field by field, as before (D14-1);
+- flat: an automaton without recursion reads each `"key": "value"` (and
+  `"key": <number>`) as that key's field, and a string after no key as a
+  field without one. A truncated text, a trailing comma, a depth past the
+  bound or the parser's, read the same. Every duplicate key is kept, not
+  the parser's last. A text escaped once or twice more is read again
+  unescaped, three passes at most, so linear;
+- when it does not parse, the bound's flat scan too, and the value whole.
+
+A short password (`Hunt3r2024`) stays kept alone, truncated, with a
+trailing comma, escaped twice, nine and 130 levels deep, and both values
+of a key written twice, under a neutral, a secret and a published name
+(`a_json_that_does_not_parse_fails_closed`, the audit's cases). A
+`[section]` or `[::1]:8443` gives no field.
+
+**D15-3, the neutral rule at every position.** `neutral_sample(kind, n)`
+writes, by a `match` without a wildcard, a value whose piece at that
+position holds one of five tokens. `the_neutral_rule_holds_at_every_position`
+checks over `PieceKind::ALL` that the decision keeps that piece under a
+neutral name, a host and an address's tail excepted, and that the file's
+reading keeps it.
+
+**D15-4, the database's glued pieces.** The suffixes the SQLite rescue cuts
+(past an email, past a record's header bytes) are now `PieceKind::Glued`
+pieces, judged by `keeps` under a secret's class; the neutral rule keeps
+them as before, and no extra applies. The coverage test counts them.
+
+**D15-6, a key that is no name (the pilot's point 6, from a security
+review).** A pair's or a map's key with a `/`, a `:` or an `@`
+(`aws/secret_key=`, `db:password=`, `smtp@pass=`) was left out of the
+pairs, or lost to the outer name's class in a map: it protected less than
+a clean key, an opening. Such a key is kept on its piece now, and the
+piece is judged under the stricter of the outer name's class and the
+key's own (its edges' punctuation left out, so `{ REACT_APP_TOKEN` stays
+a published name's). Under a published outer name its pieces are a
+published name's, as a clean key's are. A key with a blank or a dot was
+already a name. `a_rough_key_protects_as_a_clean_key` keeps a short
+password under all five, in a pair and in a map, under a neutral name.
+Reading every pair made a map read twice a level (as a map and as pairs
+whose key is `{k`), which cost 2^8 at the bound (the suite went from 30
+seconds to five minutes): a map is now read as a map only, one reading a
+level, linear again.
+
+**What the compiler and the tests guarantee, now.** The positions are a
+closed list; the generator, the neutral samples and the four functions of
+the decision `match` on it without a wildcard. The order of classes is
+structural over the outer name (pass 15) and tested over the inner key
+(this pass). Still only tested: whether a generated value holds what an
+exemption would need, as the fifteenth addendum says.
+
+**Mutations.** One targeted campaign, on copies, the barrier compared
+before each launch. On `66dc5edba`, thirteen of thirteen proven: the
+fifteenth audit's W1 (a cut outside `PieceKind`), W2a to W2d (the neutral
+rule off at one position, W2b the audit's survivor, now killed by
+`the_neutral_rule_holds_at_every_position`) and W3 (a weak locating inner
+key keeping only its extra, killed by the inner key property); for D15-1,
+no flat reading, one unescape less, no flat scan when it does not parse,
+and a key written twice keeping the last; for D15-4, a glued piece out of
+the neutral rule; and a position without a neutral sample, which does not
+compile. On the final head `8fe8a251b`, four of four proven: the pilot's
+point 6 mutant (a key that is no name back to the outer class, without its
+key), killed by the direct test and by the property; W3 again; and a JSON
+that parses read as a map and pairs too (`mutations27.log`,
+`mutations28.log`).
+
+**Verification.** The thirty-one steps of the final head's verification
+exit 0 (`exit16.log`): the build, clippy, the library's tests on a copy
+of their binary whose hash held, the integration and doc tests, the
+invariant (15,897 values, 267,002 comparisons, 0 broken), the jail, three
+real Hermes turns with a secret, the CLI's rules, the five repositories
+(CarpeDiem 0.41 %, Sub Rosa 0.19 %, the others 0), the hostile inputs,
+the latency (the worst BIP39 view 11.2 ms for 1 MiB, the target 30), iOS
+and its simulator, the catalogs, the size ratchet, and `make verify`.
