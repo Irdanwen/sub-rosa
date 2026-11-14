@@ -223,7 +223,7 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
     // And an alias of `cd` (zoxide's `alias cd=z` is common): zsh expands it
     // in the shim's whole command string before running a line of it, so
     // the shim's own words are quoted.
-    let profile = "export PATH=\"node_modules/.bin:.:$PATH\" FROM_PROFILE=yes\nstarship --version >/dev/null 2>&1\npwd > \"$HOME/profile-pwd\"\nalias cd='echo hijacked; builtin cd'\n";
+    let profile = "export PATH=\"node_modules/.bin:.:$PATH\" PROFILE_SEEN=\"${PROFILE_SEEN-}+\"\nstarship --version >/dev/null 2>&1\npwd > \"$HOME/profile-pwd\"\nalias cd='echo hijacked; builtin cd'\n";
     for file in [
         ".zshenv",
         ".zprofile",
@@ -339,14 +339,15 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
         &shims.join("zsh"),
         &[
             "-c",
-            "bash -lc 'printf \"\\n__PWD__%s|%s\\n\" \"$PWD\" \"$FROM_PROFILE\"'",
+            "bash -lc 'printf \"\\n__PWD__%s|%s\\n\" \"$PWD\" \"$PROFILE_SEEN\"'",
         ],
         &home,
         &folder,
         &runtime_path,
     );
-    // Its start-up files' environment reached it too.
-    assert_eq!(pwd_of(&out), format!("{}|yes", folder.display()), "{out}");
+    // Its own start-up files were read too (each read adds a `+`: the outer
+    // zsh's, then the nested bash's).
+    assert_eq!(pwd_of(&out), format!("{}|++", folder.display()), "{out}");
     assert!(!witness.exists());
     // A login bash whose command does not source the guard is refused: it
     // would read the start-up files and never come back, or come back with
