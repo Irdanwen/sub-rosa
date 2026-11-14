@@ -54,6 +54,7 @@
   "Ask for a window of at most a week.",
   "Ask something first.",
   "Audio writer lock failed.",
+  "Auto needs an action judge and the egress proxy, which are not in this version.",
   "AVAudioSession is not available in this process.",
   "AVAudioSession returned no shared instance.",
   "Break your script into shots before composing its music.",

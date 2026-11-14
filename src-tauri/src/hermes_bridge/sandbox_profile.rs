@@ -228,6 +228,22 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     out.push_str("  (regex #\"^/dev/ttys[0-9]+$\")\n");
     out.push_str(")\n\n");
 
+    if let Some(working_dir) = grants.working_dir {
+        // Lot C2.5 (ADR-0126, F11): a program the rules let run (`make`,
+        // `python3 x.py`) could plant a hook or a `core.hooksPath` in a git
+        // folder of the project, which the person's own git then runs
+        // outside the jail. Every `.git` under the working folder, nested
+        // ones and a worktree's `.git` file included, is read-only to the
+        // agent: only the app's git (outside the jail) writes there. After
+        // every grant above, so none of them spans it; the case is folded,
+        // as the volume's names are.
+        out.push_str(";; The project's git folders: read-only to the agent (lot C2.5).\n");
+        out.push_str(&format!(
+            "(deny file-write* (regex #\"^{}/(.+/)?\\.[Gg][Ii][Tt](/.*)?$\"))\n\n",
+            sbpl_regex_escape(&working_dir.to_string_lossy())
+        ));
+    }
+
     // ADR-0125: builds and tests run in the jail, with their caches moved into
     // the runtime's home, so nothing needs the toolchains writable. Denied by
     // name, after every grant above, so no working folder can span them.
@@ -1074,3 +1090,8 @@ pub(super) fn sbpl_regex_escape(value: &str) -> String {
 #[cfg(target_os = "macos")]
 #[path = "sandbox_profile_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[path = "sandbox_profile_git_tests.rs"]
+mod git_tests;

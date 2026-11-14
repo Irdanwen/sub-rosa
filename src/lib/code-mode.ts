@@ -10,6 +10,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { codeRunMode, PLAN_MODE_NOTE } from "./code/modes";
 import { messageFromError } from "./errors";
 import { t } from "./i18n";
 
@@ -252,7 +253,10 @@ export async function withCodeContext(
     const status = await codeModeStatus(sessionId, { follow: true });
     if (!status.active || status.folder !== workingDir) return text;
     const prompt = await codeModeBlock(workingDir, sessionId);
-    return withBlock(text, prompt.block);
+    // Plan mode (lot C2.5): the assistant is told, and Rust enforces it.
+    const mode = await codeRunMode(sessionId).catch(() => null);
+    const block = mode?.mode === "plan" ? `${prompt.block}\n\n${PLAN_MODE_NOTE}` : prompt.block;
+    return withBlock(text, block);
   } catch {
     return text;
   }

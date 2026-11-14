@@ -17,6 +17,8 @@ import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { RunGuards } from "../code/RunGuards";
 import { CodeDock } from "../code/dock/CodeDock";
+import { ModeSwitch } from "../code/modes/ModeSwitch";
+import { PlanPanel } from "../code/modes/PlanPanel";
 import { CodeReviewPanel } from "./CodeReviewPanel";
 
 /**
@@ -109,8 +111,18 @@ export function CodeModeControls({
           {t("Terminal")}
         </button>
       ) : null}
+      {/* The run bar (lot C2.5): its mode, then its budget. */}
+      {on ? <ModeSwitch sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
-      {on ? <CodeDock sessionId={sessionId} folder={workingDir} /> : null}
+      {on ? (
+        <CodeDock
+          sessionId={sessionId}
+          folder={workingDir}
+          extraTabs={[
+            { id: "plan", label: t("Plan"), content: <PlanPanel sessionId={sessionId} /> },
+          ]}
+        />
+      ) : null}
       {reviewOpen ? (
         <CodeReviewPanel
           sessionId={sessionId}

@@ -728,6 +728,8 @@ pub fn run() {
             code::surface::terminal::code_terminal_write,
             code::surface::terminal::code_terminal_resize,
             code::surface::terminal::code_terminal_close,
+            code::surface::modes::code_run_mode,
+            code::surface::modes::code_run_set_mode,
             code_review::code_review_stop,
             code::commands::code_timeline_list,
             code::commands::code_timeline_restore,

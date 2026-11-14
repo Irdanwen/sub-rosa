@@ -1036,3 +1036,39 @@ is written, tested as a plan on macOS, and not seen working.
 read-only, `/dev` remounted read-only) each fail the new test on the first
 run when removed from a copy, along with the eleven of passes 8 and 9,
 run again on the final commit.
+
+## Addendum 2026-11-14: `.git` is read-only under the jail (lot C2.5, F11 closed)
+
+The rules audit (F11) found that the jail granted the working folder with
+its `.git`: a program the rules let run without asking (`make`,
+`python3 x.py`, `./build.sh`) could write `.git/hooks` or `.git/config`,
+which the person's own git later runs outside the jail. The rules' floor
+"`.git` is protected" held only for the commands the engine reads.
+
+**Decision.** In Sandboxed mode, every `.git` under the working folder is
+read-only to the agent: the top one, nested repositories' and a worktree's
+`.git` file, whatever the case of its name. The Seatbelt profile
+(`hermes_bridge/sandbox_profile.rs`) denies every write to
+`^<folder>/(.+/)?.git(/.*)?$`, after every grant, so none of them spans it.
+Only the app's own git, outside the jail, writes there (the review, the
+timeline, and the git panel of lot C5). An agent in Sandboxed mode can no
+longer commit, stash or init a repository in the project; it is told so by
+the refusal, and the person commits.
+
+**Proof under the real jail.** `sandbox_profile_git_tests.rs` runs each way
+through with `sandbox-exec` and the app's profile, and compares every byte
+of the three git folders before and after: appending to `.git/config`, a
+new hook, `.GIT/hooks` by case, renaming or removing `.git`, renaming a
+file in it, a nested repository's hooks, rewriting a worktree's `.git`
+file, a symbolic link to `.git`, a hard link to `.git/config` written
+through, a parent folder renamed then written, a new `.git`. All are
+refused, and the rest of the project (`.gitignore`, `.github/`, `x.git`)
+stays writable. The tests start only shells of their own and signal
+nothing (`jail-safety.md` does not apply to them beyond its `cmp` of the
+reaper's barrier, which the mutation run checks).
+
+**Limits.** Unrestricted mode has no jail, so no such floor: the rules'
+protection of `.git` is all there is, as before. A bare repository kept
+elsewhere in the folder under another name (`project.git/`) is not a
+`.git` and stays writable; nothing runs its hooks unless the person points
+git at it.

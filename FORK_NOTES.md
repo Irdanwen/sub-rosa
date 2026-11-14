@@ -5194,3 +5194,29 @@ thème clair ou sombre (`src/lib/code/terminal.ts`, `watchTheme`).
 | `src-tauri/Cargo.toml`, `Cargo.lock` | `portable-pty = "=0.9.0"` (desktop) | Réappliquer |
 | `src-tauri/src/lib.rs` | `code::surface::terminal::*` dans la liste desktop | Réappliquer |
 | `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::surface::` | Réappliquer |
+
+**C2.5, Plan, Build, Auto et le budget.** Le mode est sur la ligne du run
+(`code_runs.mode`, `runs::set_mode`) et en mémoire pour le service de code
+(`code::surface::modes`) ; la route `/rules/decide` répond avant les règles
+quand le run est en Plan : lecture (`read_file`, `search_files`) laissée aux
+règles, écriture seulement sur `.subrosa/plan.md` du dossier, toute commande
+ou code refusé avec la raison. Build = les règles de C3.1. Auto refusé
+(`code_mode_auto_unavailable`) et grisé avec sa raison visible. L'assistant
+est prévenu par une note ajoutée au bloc Code mode (`PLAN_MODE_NOTE`). Le
+plan s'affiche dans le panneau, « Approuver et passer en Build » change de
+mode et envoie le message d'approbation par les coutures du chat. La barre
+du run (mode puis budget) est dans la barre de session. **`.git` en lecture
+seule sous prison** (F11 de l'audit des règles, addendum ADR-0126) : le
+profil Seatbelt refuse toute écriture sous un `.git` du dossier de travail,
+prouvé par `sandbox_profile_git_tests.rs` sous la vraie prison. Limite : les
+outils hors de `RULES_TOOLS` du greffon (`delegate_task`, les MCP comme
+`structural_rewrite_apply`) ne passent pas par la question des règles, donc
+pas par le mode Plan.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge/sandbox_profile.rs` | Refus d'écriture sous tout `.git` du dossier de travail, après toutes les permissions ; module de tests `git_tests` | Réappliquer |
+| `src-tauri/src/code/service/mod.rs` | `/rules/decide` : le mode Plan répond avant les règles | Réappliquer |
+| `src-tauri/src/code/runs.rs` | `set_mode` | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::surface::modes::*` dans la liste desktop | Réappliquer |
+| `src/lib/code-mode.ts` | Note du mode Plan ajoutée au bloc Code mode | Réappliquer |

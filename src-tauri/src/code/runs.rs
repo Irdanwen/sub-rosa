@@ -131,6 +131,18 @@ pub async fn set_budget(pool: &SqlitePool, id: &str, budget_usd: f64) -> Result<
     Ok(())
 }
 
+/// The run's mode: `plan` or `build` (lot C2.5).
+pub async fn set_mode(pool: &SqlitePool, id: &str, mode: &str) -> Result<(), AppError> {
+    query("UPDATE code_runs SET mode = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(mode)
+        .bind(now())
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
 /// What the run has spent so far, as its guard counted it (C1.6).
 pub async fn set_spent(pool: &SqlitePool, id: &str, spent_usd: f64) -> Result<(), AppError> {
     query("UPDATE code_runs SET spent_usd = ?2, updated_at = ?3 WHERE id = ?1")

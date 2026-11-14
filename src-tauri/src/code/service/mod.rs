@@ -1142,15 +1142,17 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 );
             };
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
-            let (allowed, folder) = match lookup(&lineage) {
+            let (allowed, folder, run_id) = match lookup(&lineage) {
                 Some(run) => (
                     may_act(request, own_token, &run, true).await,
                     Some(run.folder().to_path_buf()),
+                    run.run_id.clone(),
                 ),
                 None => match crate::code::guard::run_following(&lineage) {
                     Some(run_id) => (
                         may_act_on(request, own_token, &run_id, None, true).await,
                         None,
+                        run_id,
                     ),
                     // No run follows the session: no code rule applies.
                     None => return (200, json!({"tracked": false})),
@@ -1164,6 +1166,15 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
+            // Plan mode answers first (lot C2.5): it reads only.
+            if let Some(refused) = crate::code::surface::modes::plan_gate(
+                crate::code::surface::modes::mode_of(&run_id),
+                &ask.tool_name,
+                &ask.paths,
+                root.as_deref(),
+            ) {
+                return (200, refused);
+            }
             match tokio::task::spawn_blocking(move || {
                 crate::code::rules::answer(&ask, root.as_deref(), jailed)
             })

@@ -1651,6 +1651,13 @@ its new start, so it leaves the change review; reverting puts back the start (or
 removes a file that did not exist). Only a file listed as changed, inside
 the folder, can be reverted.
 
+**Plan, Build, Auto (run modes)** — when a run asks before it acts (lot
+C2.5). **Plan** reads only: the one file it may write is its plan,
+`.subrosa/plan.md` in the folder, which the person approves to switch to
+**Build**, the code rules as they are. **Auto** is offered and refused,
+with its reason, until the action judge and the egress proxy exist (C8.1).
+Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+
 **Your terminal** — the person's own shell in the run's folder, in Code
 mode's panel (lot C2.4): it runs as them, outside the jail, and the agent
 never reads it. Not the agent's terminal tool, whose output a tool row shows.
