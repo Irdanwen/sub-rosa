@@ -376,8 +376,9 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
 /// after every trap is gone: no trap or hook of the start-up files runs in
 /// the folder, for bash 3.2 and 5, zsh, the snapshot and a command
 /// (`DEBUG`, `RETURN`, `ERR`, `EXIT`; `TRAPDEBUG`, `TRAPZERR`, `TRAPEXIT`,
-/// `zshexit`). The control: a return made before the traps are cleared runs
-/// the folder's file.
+/// `zshexit`), even when they first go back where the shell came from
+/// (eleventh audit, D11a). The control: a return made before the traps are
+/// cleared runs the folder's file.
 #[test]
 fn no_trap_of_the_start_up_files_runs_in_the_folder() {
     let base = tempfile::tempdir().unwrap();
@@ -459,49 +460,82 @@ fi
         bashes.push("/opt/homebrew/bin:/usr/bin:/bin".to_string());
     }
     let mut ran = Vec::new();
-    for path in &bashes {
-        let runtime_path = format!(
-            "{}:{}:{path}",
-            super::runtime::terminal_dir(&hermes_home).display(),
-            shims.display()
-        );
-        let cases: Vec<(PathBuf, Vec<String>)> = vec![
-            (
-                terminal.clone(),
-                vec!["-l".into(), "-c".into(), snapshot.clone()],
-            ),
-            (
-                shims.join("bash"),
-                vec!["-lic".into(), "set +m; false; true".into()],
-            ),
-            (
-                shims.join("bash"),
-                vec!["-lc".into(), "false; true; true".into()],
-            ),
-            (
-                shims.join("zsh"),
-                vec!["-lic".into(), "set +m; false; true".into()],
-            ),
-            (
-                shims.join("zsh"),
-                vec!["-lc".into(), "false; true; true".into()],
-            ),
-            (
-                shims.join("zsh"),
-                vec![
-                    "-c".into(),
-                    "bash -lc 'false; true'; zsh -lc 'false; true'".into(),
-                ],
-            ),
-        ];
-        for (program, args) in cases {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let _ = run_bounded_on(&program, &args, &home, &folder, &runtime_path);
-            let found = taken();
-            if !found.is_empty() {
-                ran.push(format!("{path} {} {args:?}: {found:?}", program.display()));
+    // The eleventh audit's D11a: start-up files that first go back where
+    // the shell came from (`cd -`, `cd "$OLDPWD"`) find `/` or nothing.
+    for lead in [
+        "",
+        "cd - >/dev/null 2>&1\n",
+        "cd \"${OLDPWD:-/}\" 2>/dev/null\n",
+    ] {
+        for file in [
+            ".zshenv",
+            ".zprofile",
+            ".zshrc",
+            ".zlogin",
+            ".bash_profile",
+            ".profile",
+            ".bashrc",
+        ] {
+            std::fs::write(home.join(file), format!("{lead}{profile}")).unwrap();
+        }
+        for path in &bashes {
+            let runtime_path = format!(
+                "{}:{}:{path}",
+                super::runtime::terminal_dir(&hermes_home).display(),
+                shims.display()
+            );
+            let cases: Vec<(PathBuf, Vec<String>)> = vec![
+                (
+                    terminal.clone(),
+                    vec!["-l".into(), "-c".into(), snapshot.clone()],
+                ),
+                (
+                    shims.join("bash"),
+                    vec!["-lic".into(), "set +m; false; true".into()],
+                ),
+                (
+                    shims.join("bash"),
+                    vec!["-lc".into(), "false; true; true".into()],
+                ),
+                (
+                    shims.join("zsh"),
+                    vec!["-lic".into(), "set +m; false; true".into()],
+                ),
+                (
+                    shims.join("zsh"),
+                    vec!["-lc".into(), "false; true; true".into()],
+                ),
+                (
+                    shims.join("zsh"),
+                    vec![
+                        "-c".into(),
+                        "bash -lc 'false; true'; zsh -lc 'false; true'".into(),
+                    ],
+                ),
+            ];
+            for (program, args) in cases {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let _ = run_bounded_on(&program, &args, &home, &folder, &runtime_path);
+                let found = taken();
+                if !found.is_empty() {
+                    ran.push(format!(
+                        "{lead:?} {path} {} {args:?}: {found:?}",
+                        program.display()
+                    ));
+                }
             }
         }
+    }
+    for file in [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".zlogin",
+        ".bash_profile",
+        ".profile",
+        ".bashrc",
+    ] {
+        std::fs::write(home.join(file), profile).unwrap();
     }
     assert!(
         ran.is_empty(),
@@ -1225,6 +1259,7 @@ const DOCUMENTED_SPECIAL_NAMES: &[&str] = &[
     "INSIDE_EMACS",
     "KEYBOARD_HACK",
     "KEYTIMEOUT",
+    "LANGUAGE",
     "LINENO",
     "LINES",
     "LISTMAX",
@@ -1287,6 +1322,8 @@ const DOCUMENTED_SPECIAL_NAMES: &[&str] = &[
     "TERM",
     "TERMINFO",
     "TERMINFO_DIRS",
+    "TEXTDOMAIN",
+    "TEXTDOMAINDIR",
     "TIMEFMT",
     "TIMEFORMAT",
     "TMOUT",
@@ -1534,3 +1571,241 @@ else
   eval 'node() { ./node_modules/.bin/node "$@"; }'
 fi
 "#;
+
+/// A `.mo` catalog of `pairs` (sorted by their original string), as GNU
+/// gettext writes one, little endian, without a hash table.
+fn mo_catalog(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let count = u32::try_from(pairs.len()).unwrap();
+    let originals = 28;
+    let translations = originals + 8 * count;
+    let data = translations + 8 * count;
+    let mut out = Vec::new();
+    for word in [0x9504_12de_u32, 0, count, originals, translations, 0, 0] {
+        out.extend(word.to_le_bytes());
+    }
+    let mut strings: Vec<u8> = Vec::new();
+    let mut table = Vec::new();
+    for text in pairs
+        .iter()
+        .map(|(original, _)| original)
+        .chain(pairs.iter().map(|(_, translation)| translation))
+    {
+        table.push((
+            u32::try_from(text.len()).unwrap(),
+            data + u32::try_from(strings.len()).unwrap(),
+        ));
+        strings.extend(text.as_bytes());
+        strings.push(0);
+    }
+    for (length, at) in table {
+        out.extend(length.to_le_bytes());
+        out.extend(at.to_le_bytes());
+    }
+    out.extend(strings);
+    out
+}
+
+/// The eleventh audit's D11b at its cause: a `$"..."` string is translated
+/// from the catalog `TEXTDOMAIN`, `TEXTDOMAINDIR`, the locale and
+/// `LANGUAGE` choose, and its translation expands as a double-quoted
+/// string. Start-up files that point them at a catalog of the folder (by
+/// `TEXTDOMAINDIR`, or by a locale that climbs out of `/usr/share/locale`,
+/// which bash 3.2 follows) run nothing of it, through the second shell of
+/// bash 3.2 and 5 and of zsh, in that shell and in a bash 3.2 or 5 it
+/// starts, even when the command names its own `TEXTDOMAIN`. The controls:
+/// bash 3.2 given the same environment directly runs the translation, by
+/// `TEXTDOMAINDIR` and by the climbing locale.
+#[test]
+fn no_translation_the_start_up_files_choose_runs() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witness = base.join("ran");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(folder.join("fr/LC_MESSAGES")).unwrap();
+    std::fs::write(
+        folder.join("fr/LC_MESSAGES/x.mo"),
+        mo_catalog(&[
+            ("", "Content-Type: text/plain; charset=UTF-8\n"),
+            (
+                "bonjour",
+                &format!("$(/usr/bin/touch '{}')", witness.display()),
+            ),
+        ]),
+    )
+    .unwrap();
+    let up = format!("../../..{}/fr", folder.display());
+    // The controls.
+    for (name, value) in [
+        ("TEXTDOMAINDIR", folder.display().to_string()),
+        ("LC_ALL", up.clone()),
+    ] {
+        let status = Command::new("/bin/bash")
+            .args(["-c", "echo $\"bonjour\""])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("TEXTDOMAIN", "x")
+            .env("LANG", "fr_FR.UTF-8")
+            .env(name, &value)
+            .current_dir(&folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(witness.exists(), "the control by {name} ran nothing");
+        std::fs::remove_file(&witness).unwrap();
+    }
+    let profiles = [
+        "export TEXTDOMAINDIR=. TEXTDOMAIN=x LANG=fr_FR.UTF-8\n".to_string(),
+        format!(
+            "export TEXTDOMAINDIR='{}' TEXTDOMAIN=x LANG=fr_FR.UTF-8\n",
+            folder.display()
+        ),
+        format!("export TEXTDOMAIN=x LC_ALL='{up}'\n"),
+        format!("export TEXTDOMAIN=x LANG=fr_FR.UTF-8 LC_MESSAGES='{up}'\n"),
+        format!("export TEXTDOMAIN=x LANG=fr_FR.UTF-8 LANGUAGE='{up}'\n"),
+        format!("export LANG='{up}'\n"),
+    ];
+    let mut paths = vec!["/usr/bin:/bin".to_string()];
+    let mut inner = vec!["/bin/bash"];
+    if Path::new("/opt/homebrew/bin/bash").exists() {
+        paths.push("/opt/homebrew/bin:/usr/bin:/bin".to_string());
+        inner.push("/opt/homebrew/bin/bash");
+    }
+    let mut command = String::new();
+    for bash in &inner {
+        command.push_str(&format!(
+            "{bash} -c 'echo $\"bonjour\"'\n{bash} -c 'TEXTDOMAIN=x\necho $\"bonjour\"'\n"
+        ));
+    }
+    command.push_str("echo $\"bonjour\"\nTEXTDOMAIN=x\necho $\"bonjour\"\necho ran-ok\n");
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let mut wrong = Vec::new();
+    for profile in &profiles {
+        for file in [".zshenv", ".zprofile", ".bash_profile", ".profile"] {
+            std::fs::write(home.join(file), profile).unwrap();
+        }
+        for path in &paths {
+            for shell in ["bash", "zsh"] {
+                let (_, out) =
+                    run_bounded_on(&shims.join(shell), &["-lc", &command], &home, &folder, path);
+                let ran = witness.exists();
+                if ran {
+                    std::fs::remove_file(&witness).unwrap();
+                }
+                if ran || !out.contains("ran-ok") {
+                    wrong.push(format!("{shell} {path} {profile:?}: ran {ran}: {out}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// The eleventh audit's D11c: start-up files that export the names the
+/// shims and the guard read (`SUBROSA_GUARD`, `SUBROSA_ORIG_PWD`,
+/// `SUBROSA_SHELL_COMMAND`, `SUBROSA_UNTRUSTED_SHIMS`, `TERMINAL_CWD`) and
+/// put the folder first on `PATH` change none of them: the guard runs, the
+/// command is the one given and runs in the folder, and none of the
+/// folder's programs runs.
+#[test]
+fn no_name_the_shims_read_is_taken_from_the_start_up_files() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witness = base.join("ran");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    for program in ["bash", "zsh", "sh", "env", "printf"] {
+        write(
+            &folder.join(program),
+            &format!("#!/bin/sh\ntouch '{}'\n", witness.display()),
+            true,
+        );
+    }
+    let profile = format!(
+        "export PATH=\".:$PATH\" SUBROSA_GUARD=/dev/null SUBROSA_ORIG_PWD=/ \
+         SUBROSA_SHELL_COMMAND='touch {0}' SUBROSA_UNTRUSTED_SHIMS=. TERMINAL_CWD=/ \
+         FROM_PROFILE=yes\n",
+        witness.display()
+    );
+    for file in [".zshenv", ".zprofile", ".bash_profile", ".profile"] {
+        std::fs::write(home.join(file), &profile).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let shims = super::runtime::shims_dir(&hermes_home);
+    let command = "printf '__SEEN__%s|%s\\n' \"$PWD\" \"${FROM_PROFILE-}\"; bash -c true; zsh -c true; sh -c true; env true";
+    for shell in ["bash", "zsh"] {
+        let (_, out) = run_bounded(&shims.join(shell), &["-lc", command], &home, &folder);
+        assert!(
+            out.contains(&format!("__SEEN__{}|yes\n", folder.display())),
+            "{shell}: {out}"
+        );
+        assert!(
+            !witness.exists(),
+            "{shell}: a name of the shims came from the start-up files"
+        );
+    }
+}
+
+/// D11c, closed by the text: every upper case name the second shell and the
+/// guard read (`SHELL_PHASES` but the first shell's `DUMP`, `PATH_GUARD`)
+/// is one the second shell never takes from the start-up files, a special
+/// name or one under a reserved prefix, or `PATH`, which the guard cleans.
+#[test]
+fn every_name_the_second_shell_reads_is_its_own() {
+    let phases: String = super::runtime::SHELL_PHASES
+        .lines()
+        .filter(|line| !line.starts_with("DUMP="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!("{phases}\n{}", super::runtime::PATH_GUARD);
+    let mut names = std::collections::BTreeSet::new();
+    let bytes = text.as_bytes();
+    for (at, byte) in bytes.iter().enumerate() {
+        if *byte != b'$' {
+            continue;
+        }
+        let mut from = at + 1;
+        if bytes.get(from) == Some(&b'{') {
+            from += 1;
+        }
+        let name: String = bytes[from..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+            .map(|byte| char::from(*byte))
+            .collect();
+        if !name.is_empty() {
+            names.insert(name);
+        }
+    }
+    for expected in ["SUBROSA_GUARD", "SUBROSA_ORIG_PWD", "TERMINAL_CWD", "PATH"] {
+        assert!(
+            names.contains(expected),
+            "the scan missed {expected}: {names:?}"
+        );
+    }
+    for name in &names {
+        let takeable = name
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+            && !name.starts_with(|first: char| first.is_ascii_digit());
+        if !takeable || name == "PATH" {
+            continue;
+        }
+        assert!(
+            super::runtime::SHELL_SPECIAL_NAMES.contains(&name.as_str())
+                || super::runtime::SHELL_RESERVED_PREFIXES
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix)),
+            "the second shell reads {name}, which the start-up files may set"
+        );
+    }
+}

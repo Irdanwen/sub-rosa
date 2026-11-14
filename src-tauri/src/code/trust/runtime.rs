@@ -427,10 +427,16 @@ esac
 /// Variables and Bash Variables, GNU Bash 5.3 manual; 3.2's are a subset)
 /// and zshparam(1) "PARAMETERS SET BY THE SHELL" and "PARAMETERS USED BY THE
 /// SHELL" (zsh 5.9), upper case only (a lower case name never passes the
-/// form rule, `SHELL_PHASES`). The second shell never takes one of them
-/// from the start-up files, but `PATH` (which the guard then cleans) and
-/// the locale (`LANG`, `LC_*`), which name no program. Listed whole,
-/// closed: a name added to a shell's documentation is added here.
+/// form rule, `SHELL_PHASES`), and the three that choose the catalog a
+/// `$"..."` string is translated from, whose translation then expands as a
+/// double-quoted string (eleventh audit, D11b): `TEXTDOMAIN` and
+/// `TEXTDOMAINDIR` (bash(1) QUOTING, "locale-specific translation") and
+/// `LANGUAGE` (GNU gettext manual, "The LANGUAGE variable"). The second
+/// shell never takes one of them from the start-up files, but `PATH`
+/// (which the guard then cleans) and the locale (`LANG`, `LC_*`), only with
+/// a value that names no path (no `/`, no `..`: bash 3.2 reads a catalog
+/// from `/usr/share/locale/<value>`). Listed whole, closed: a name added to
+/// a shell's documentation is added here.
 pub const SHELL_SPECIAL_NAMES: &[&str] = &[
     "ARGC",
     "ARGV0",
@@ -511,6 +517,7 @@ pub const SHELL_SPECIAL_NAMES: &[&str] = &[
     "INSIDE_EMACS",
     "KEYBOARD_HACK",
     "KEYTIMEOUT",
+    "LANGUAGE",
     "LINENO",
     "LINES",
     "LISTMAX",
@@ -573,6 +580,8 @@ pub const SHELL_SPECIAL_NAMES: &[&str] = &[
     "TERM",
     "TERMINFO",
     "TERMINFO_DIRS",
+    "TEXTDOMAIN",
+    "TEXTDOMAINDIR",
     "TIMEFMT",
     "TIMEFORMAT",
     "TMOUT",
@@ -603,6 +612,16 @@ pub const SHELL_SPECIAL_NAMES: &[&str] = &[
     "_",
 ];
 
+/// The prefixes of the names the second shell never takes from the start-up
+/// files, whatever follows them (eleventh audit, D11c): Sub Rosa's own
+/// (`SUBROSA_GUARD`, `SUBROSA_ORIG_PWD`, `SUBROSA_SHELL_COMMAND`,
+/// `SUBROSA_PROFILE_ENV`, `SUBROSA_UNTRUSTED_SHIMS`, read by the second
+/// shell and the guard) and the runtime's terminal (`TERMINAL_CWD`, read by
+/// the guard, and the rest of Hermes' `TERMINAL_*` settings). Closed: every
+/// upper case name the second shell or the guard reads is a special name,
+/// `PATH`, or under one of these, which a test reads from their text.
+pub const SHELL_RESERVED_PREFIXES: &[&str] = &["SUBROSA_", "TERMINAL_"];
+
 /// The two shells a shim and the terminal's `bash` start for one command
 /// that reads the person's start-up files (tenth audit, D10). The first reads
 /// them, from `/`, and runs nothing but one pipeline of programs named by
@@ -616,8 +635,9 @@ pub const SHELL_SPECIAL_NAMES: &[&str] = &[
 /// takes that environment back (`IMPORT`: only a name of the form
 /// `[A-Z_][A-Z0-9_]*`, which closes zsh's lower case tied parameters
 /// (`fpath`, `path`...) and every variant of case at once, then never one
-/// of `SHELL_SPECIAL_NAMES`, nor the runtime's own for a folder not
-/// trusted, an exclusion list closed by the shells' documentation, since
+/// of `SHELL_SPECIAL_NAMES`, nor one under `SHELL_RESERVED_PREFIXES`, nor
+/// the runtime's own for a folder not trusted, nor a locale that names a
+/// path, an exclusion list closed by the shells' documentation, since
 /// an environment, being anyone's, cannot be listed), sources the
 /// guard, comes back to the folder (`BACK`) and runs the command (`RUN`).
 /// As `sh` variables, no single quote in them.
@@ -630,7 +650,13 @@ while IFS= read -r -d "" __subrosa_kv; do
   case ${__subrosa_kv%%=*} in
     *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*|[0123456789]*|"") ;;
     @SPECIAL@) ;;
-    SUBROSA_*|TERMINAL_CWD|@KEEP@) ;;
+    @RESERVED@|@KEEP@) ;;
+    LANG|LC_*)
+      case ${__subrosa_kv#*=} in
+        */*|*..*) ;;
+        *) export "$__subrosa_kv" 2>/dev/null ;;
+      esac
+      ;;
     *) export "$__subrosa_kv" 2>/dev/null ;;
   esac
 done < <(printf %s "$SUBROSA_PROFILE_ENV" | /usr/bin/base64 -d)
@@ -773,10 +799,13 @@ if [ "$c" = 1 ] && [ "$at" -gt 0 ]; then
     zsh) clean="-f" ;;
     *) clean= ;;
   esac
-  SUBROSA_ORIG_PWD=$PWD
-  SUBROSA_GUARD=$guard
-  export SUBROSA_ORIG_PWD SUBROSA_GUARD
+  # From `/`, with nothing that names the folder (eleventh audit, D11a: a
+  # `cd -` of the start-up files followed the `OLDPWD` the `cd /` left).
+  orig=$PWD
   cd / || exit 126
+  unset OLDPWD SUBROSA_ORIG_PWD SUBROSA_GUARD
+  PWD=/
+  export PWD
   SUBROSA_PROFILE_ENV=
   import=
   if { [ "$kind" = bash ] || [ "$kind" = zsh ]; } && { [ "$login" = 1 ] || [ "$kind" = zsh ]; }; then
@@ -788,7 +817,9 @@ if [ "$c" = 1 ] && [ "$at" -gt 0 ]; then
       import="${import}case \${BASH_VERSION-} in ?*) set -o posix ;; esac$nl"
     fi
   fi
-  export SUBROSA_PROFILE_ENV
+  SUBROSA_ORIG_PWD=$orig
+  SUBROSA_GUARD=$guard
+  export SUBROSA_ORIG_PWD SUBROSA_GUARD SUBROSA_PROFILE_ENV
   # The second shell: none of the caller's options that read start-up
   # files (`-l`, `-i`, `--login`, `--rcfile`...), the others kept.
   i=0
@@ -942,14 +973,18 @@ if [ "$login" = 1 ]; then
     echo "Sub Rosa: in a folder you have not trusted, a login bash runs only the terminal's snapshot" >&2
     exit 126
   fi
-  SUBROSA_ORIG_PWD=$PWD
-  SUBROSA_GUARD=$here/../untrusted_path.sh
-  export SUBROSA_ORIG_PWD SUBROSA_GUARD
+  # From `/`, with nothing that names the folder (eleventh audit, D11a).
+  orig=$PWD
   cd / || exit 126
+  unset OLDPWD SUBROSA_ORIG_PWD SUBROSA_GUARD
+  PWD=/
+  export PWD
   SUBROSA_PROFILE_ENV=$("$real" -l -c "$head$DUMP" </dev/null)
   SUBROSA_PROFILE_ENV=${SUBROSA_PROFILE_ENV#*SUBROSA-ENV:}
   SUBROSA_PROFILE_ENV=${SUBROSA_PROFILE_ENV%%:SUBROSA-ENV*}
-  export SUBROSA_PROFILE_ENV
+  SUBROSA_ORIG_PWD=$orig
+  SUBROSA_GUARD=$here/../untrusted_path.sh
+  export SUBROSA_ORIG_PWD SUBROSA_GUARD SUBROSA_PROFILE_ENV
   exec "$real" --noprofile --norc -c "set +e$nl$IMPORT$BACK$tail"
 fi
 exec "$real" "$@"
@@ -993,6 +1028,14 @@ fn shell_phases() -> String {
     SHELL_PHASES
         .replace("@KEEP@", &kept.join("|"))
         .replace("@SPECIAL@", &SHELL_SPECIAL_NAMES.join("|"))
+        .replace(
+            "@RESERVED@",
+            &SHELL_RESERVED_PREFIXES
+                .iter()
+                .map(|prefix| format!("{prefix}*"))
+                .collect::<Vec<_>>()
+                .join("|"),
+        )
 }
 
 /// The terminal's `bash` (`TERMINAL_BASH`), with its two shells.
