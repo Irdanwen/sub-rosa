@@ -1,6 +1,7 @@
+import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { relativeTo, treeOf } from "../lib/code/files";
-import { nextMode } from "../lib/code/modes";
+import { nextMode, useRunMode } from "../lib/code/modes";
 import {
   codeCommands,
   codeShortcutMap,
@@ -28,6 +29,11 @@ describe("the run's mode (lot C2.5)", () => {
     expect(nextMode("plan")).toBe("build");
     expect(nextMode("build")).toBe("plan");
     expect(nextMode("auto")).toBe("plan");
+  });
+
+  it("shows Plan until Rust answers, as the service holds a run it does not know", () => {
+    const { result } = renderHook(() => useRunMode("never-answered", false));
+    expect(result.current.mode.mode).toBe("plan");
   });
 });
 
