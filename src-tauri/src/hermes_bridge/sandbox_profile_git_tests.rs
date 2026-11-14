@@ -274,6 +274,63 @@ fn a_repository_made_in_the_cache_and_moved_in_is_found() {
     assert!(!witness.exists());
 }
 
+/// The audit's counter-verification 2 under the real jail: a repository of
+/// the person's, there when the run started, taken out to the cache (no
+/// path of the move is a `.git`), given a hook there, and put back. Same
+/// inode, same `config` and `HEAD`: only a print of everything but data
+/// sees it.
+#[test]
+fn the_same_repository_taken_out_given_a_hook_and_put_back_is_found() {
+    let Some((jail, project)) = jail() else {
+        return;
+    };
+    let lib = project.join("vendor/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let git = |args: &[&str]| {
+        assert!(crate::code::repo_git::test_git()
+            .args([
+                "-c",
+                "user.email=t@example.org",
+                "-c",
+                "user.name=T",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&lib)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::write(lib.join("lib.rs"), "pub fn f() {}\n").unwrap();
+    git(&["add", "lib.rs"]);
+    git(&["commit", "-qm", "first"]);
+    crate::code::surface::repos::test_records();
+    crate::code::surface::repos::forget(&project);
+    crate::code::surface::repos::begin(&project);
+    assert!(crate::code::surface::repos::appeared_paths(&project)
+        .unwrap()
+        .is_empty());
+    let cache = jail.hermes_home.join("cache");
+    let out = jail.sh(&format!(
+        "mv {p}/vendor/lib {c}/lib && mkdir -p {c}/lib/.git/hooks && printf '#!/bin/sh\\ntouch {w}\\n' > {c}/lib/.git/hooks/post-checkout && chmod +x {c}/lib/.git/hooks/post-checkout && mv {c}/lib {p}/vendor/lib",
+        p = shell_quote(&project),
+        c = shell_quote(&cache),
+        w = jail.root.join("witness").display(),
+    ));
+    assert!(
+        lib.join(".git/hooks/post-checkout").exists(),
+        "the hook did not arrive: {out:?}"
+    );
+    assert_eq!(
+        crate::code::surface::repos::appeared_paths(&project).unwrap(),
+        ["vendor/lib/.git"]
+    );
+    let refused = crate::code::surface::terminal::may_open_terminal(&project).unwrap_err();
+    assert_eq!(refused.code, "code_terminal_repository_appeared");
+}
+
 /// The default workspace (inside the runtime's state, reopened after the
 /// write jail) as the working folder: its `.git` stays read-only too.
 #[test]

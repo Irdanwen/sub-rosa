@@ -5330,7 +5330,12 @@ reste fermé tant qu'il n'est pas revu. « Forme seule » devient une règle
 fermée : jamais un espace au milieu d'une ligne, jamais une ligne jointe ou
 coupée ; indentation, espaces de fin et lignes vides seulement pour Rust,
 C/C++, Java, C#, CSS et JSON (Kotlin et Swift retirés). Le « pas de run »
-qu'une session a reçu ne vaut que pour son tour (`_turn_ended`).
+qu'une session a reçu ne vaut que pour son tour (`_turn_ended`). Passe 4 :
+l'identité d'un dépôt est l'empreinte de tout son dossier git sauf une liste
+fermée de données (`objects/` hors `objects/info/`, `index`, `logs/`,
+`refs/`, `packed-refs`, les `*_HEAD` de passage, `COMMIT_EDITMSG`,
+`description`), par dossier git (`modules/*`, `worktrees/*` compris), bornée
+en entrées, octets et temps.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|

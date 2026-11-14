@@ -14,8 +14,12 @@
 //!   (any case, any type). Broad on purpose: git's own test is narrower.
 //!
 //! A repository is known by its identity, never by its path alone: the
-//! device and inode of its git folder (or `.git` file) and a print of its
-//! `config`, `HEAD`, `commondir` and `gitdir`. The repositories in the
+//! device and inode of its git folder (or `.git` file) and a print of
+//! everything in it, names, types, modes, link targets and bytes, except a
+//! closed list of data git never runs ([`DATA_FOLDERS`], [`DATA_FILES`]):
+//! what is not listed is printed, `hooks/` and whatever git adds tomorrow
+//! included. Past the print's bounds a repository is unchecked. The
+//! repositories in the
 //! folder when a run starts are its baseline, kept in the app's data
 //! (`code-repositories/<folder print>.json`) so a restart keeps it; one
 //! found later at a new path, or at a known path with another identity (a
@@ -46,10 +50,34 @@ const WALK_TIME: Duration = Duration::from_secs(20);
 const DIR: &str = "code-repositories";
 /// The names that, beside a `HEAD`, make a folder a repository.
 const BESIDE_HEAD: &[&str] = &["objects", "refs", "commondir", "gitdir"];
-/// The files whose bytes enter a repository's identity.
-const PRINTED: &[&str] = &["config", "HEAD", "commondir", "gitdir"];
-/// How much of each of them is read.
-const PRINT_BYTES: u64 = 256 * 1024;
+/// What a repository's print leaves out: data git reads and never runs,
+/// a closed and exact list, by name at the top of a git folder (the
+/// project's, a submodule's under `modules/`, a worktree's under
+/// `worktrees/`). Everything else enters the print, known or not:
+/// `hooks/`, `config`, `config.worktree`, `info/`, `objects/info/`
+/// (`alternates`), `worktrees/*`, `modules/*`, and whatever git adds
+/// tomorrow (audit P2, counter-verification 2).
+const DATA_FOLDERS: &[&str] = &["objects", "logs", "refs"];
+const DATA_FILES: &[&str] = &[
+    "index",
+    "packed-refs",
+    "ORIG_HEAD",
+    "FETCH_HEAD",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "COMMIT_EDITMSG",
+    "description",
+];
+/// The one part of a data folder that is not data: `objects/info/`
+/// (`alternates` points git at objects elsewhere).
+const NOT_DATA_IN_OBJECTS: &str = "info";
+/// The folders whose children are git folders of their own.
+const NESTED_GIT_FOLDERS: &[&str] = &["modules", "worktrees"];
+/// The bounds of one print: past them the repository is unchecked.
+const PRINT_ENTRIES: usize = 20_000;
+const PRINT_BYTES: u64 = 64 * 1024 * 1024;
+const PRINT_TIME: Duration = Duration::from_secs(10);
 
 /// Repositories by path, each with its identity.
 pub type Found = BTreeMap<String, String>;
@@ -142,13 +170,10 @@ fn repositories_within(folder: &Path, cap: usize) -> Result<Found, AppError> {
     let root = crate::code::confined::Root::open(folder).map_err(|e| unchecked(&e.to_string()))?;
     let survey = root.survey(|_| false, cap, Instant::now() + WALK_TIME);
     complete(&survey)?;
-    Ok(found_in(&survey)
+    found_in(&survey)
         .into_iter()
-        .map(|(path, git)| {
-            let identity = identity_of(&folder.join(&git));
-            (path, identity)
-        })
-        .collect())
+        .map(|(path, git)| Ok((path, identity_of(&folder.join(&git))?)))
+        .collect()
 }
 
 /// Whether the walk read everything a repository could hide in.
@@ -217,66 +242,179 @@ fn found_in(survey: &crate::code::confined::Survey) -> BTreeMap<String, String> 
 }
 
 /// A repository's identity: the device and inode of its git folder (or
-/// `.git` file or link), and a print of what git reads first there.
-fn identity_of(git: &Path) -> String {
-    let mut printed = String::new();
+/// `.git` file or link), and a print of everything in it but data
+/// ([`DATA_FOLDERS`], [`DATA_FILES`]). Unchecked past the print's bounds.
+fn identity_of(git: &Path) -> Result<String, AppError> {
+    let mut print = Print::new();
     match std::fs::symlink_metadata(git) {
         Ok(meta) => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt as _;
-                printed.push_str(&format!("{}:{}:", meta.dev(), meta.ino()));
+                print.add(&format!("id:{}:{}\n", meta.dev(), meta.ino()));
             }
             if meta.is_dir() {
-                for name in PRINTED {
-                    printed.push_str(name);
-                    printed.push('=');
-                    printed.push_str(&print_of_entry(&git.join(name)));
-                    printed.push(';');
-                }
+                print.folder(git, "", Role::GitFolder)?;
             } else {
-                printed.push_str(&print_of_entry(git));
+                print.entry(git, "")?;
             }
         }
-        Err(_) => printed.push_str("gone"),
+        Err(_) => print.add("gone"),
     }
-    sha_hex(printed.as_bytes())
+    Ok(print.finish())
 }
 
-/// The print of one entry, never following a link nor waiting on a pipe:
-/// a file's bytes (up to [`PRINT_BYTES`]), a link's target, or its type.
-fn print_of_entry(path: &Path) -> String {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return "absent".to_string();
-    };
-    if meta.file_type().is_symlink() {
-        return match std::fs::read_link(path) {
-            Ok(target) => format!("link:{}", sha_hex(target.to_string_lossy().as_bytes())),
-            Err(_) => "link:unread".to_string(),
+/// How a folder's entries are read: the top of a git folder leaves its
+/// data out; a folder of nested git folders gives each child that role.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    GitFolder,
+    Objects,
+    Nested,
+    Plain,
+}
+
+struct Print {
+    hasher: sha2::Sha256,
+    entries: usize,
+    bytes: u64,
+    deadline: Instant,
+}
+
+impl Print {
+    fn new() -> Self {
+        use sha2::Digest as _;
+        Self {
+            hasher: sha2::Sha256::new(),
+            entries: 0,
+            bytes: 0,
+            deadline: Instant::now() + PRINT_TIME,
+        }
+    }
+
+    fn add(&mut self, text: &str) {
+        use sha2::Digest as _;
+        self.hasher.update(text.as_bytes());
+    }
+
+    fn finish(self) -> String {
+        use sha2::Digest as _;
+        self.hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn spent(&mut self) -> Result<(), AppError> {
+        self.entries += 1;
+        if self.entries > PRINT_ENTRIES || Instant::now() > self.deadline {
+            return Err(unchecked("a git folder is too large to check"));
+        }
+        Ok(())
+    }
+
+    /// Every entry of `dir`, in name order, as `role` reads it.
+    fn folder(&mut self, dir: &Path, rel: &str, role: Role) -> Result<(), AppError> {
+        let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(dir)
+            .map_err(|_| unchecked("a git folder could not be read"))?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<_, _>>()
+            .map_err(|_| unchecked("a git folder could not be read"))?;
+        names.sort();
+        for name in names {
+            let Some(text) = name.to_str() else {
+                return Err(unchecked("a name is not UTF-8"));
+            };
+            let data = match role {
+                Role::GitFolder => {
+                    DATA_FILES.contains(&text)
+                        || (DATA_FOLDERS.contains(&text) && text != "objects")
+                }
+                Role::Objects => text != NOT_DATA_IN_OBJECTS,
+                Role::Nested | Role::Plain => false,
+            };
+            if data {
+                continue;
+            }
+            let path = dir.join(&name);
+            let child = format!("{rel}/{text}");
+            self.entry(&path, &child)?;
+            let is_dir = std::fs::symlink_metadata(&path)
+                .map(|meta| meta.is_dir())
+                .unwrap_or(false);
+            if is_dir {
+                let next = match role {
+                    Role::GitFolder if text == "objects" => Role::Objects,
+                    Role::GitFolder if NESTED_GIT_FOLDERS.contains(&text) => Role::Nested,
+                    // A submodule's git folder may sit under a path of
+                    // folders (`modules/a/b`): one holding a HEAD is one.
+                    Role::Nested if path.join("HEAD").exists() => Role::GitFolder,
+                    Role::Nested => Role::Nested,
+                    _ => Role::Plain,
+                };
+                self.folder(&path, &child, next)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One entry, never following a link nor waiting on a pipe: its name,
+    /// type and mode, a link's target, a file's bytes.
+    fn entry(&mut self, path: &Path, rel: &str) -> Result<(), AppError> {
+        self.spent()?;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|_| unchecked("a git file could not be read"))?;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt as _;
+            meta.permissions().mode()
         };
+        #[cfg(not(unix))]
+        let mode = 0;
+        if meta.file_type().is_symlink() {
+            let target =
+                std::fs::read_link(path).map_err(|_| unchecked("a git link could not be read"))?;
+            self.add(&format!(
+                "{rel}\0link\0{mode:o}\0{}\n",
+                target.to_string_lossy()
+            ));
+            return Ok(());
+        }
+        if meta.is_dir() {
+            self.add(&format!("{rel}\0folder\0{mode:o}\n"));
+            return Ok(());
+        }
+        if !meta.is_file() {
+            self.add(&format!("{rel}\0other\0{mode:o}\n"));
+            return Ok(());
+        }
+        self.bytes += meta.len();
+        if self.bytes > PRINT_BYTES {
+            return Err(unchecked("a git folder is too large to check"));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options
+            .open(path)
+            .map_err(|_| unchecked("a git file could not be read"))?;
+        if !file.metadata().map(|meta| meta.is_file()).unwrap_or(false) {
+            return Err(unchecked("a git file changed while it was read"));
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, meta.len() + 1), &mut bytes)
+            .map_err(|_| unchecked("a git file could not be read"))?;
+        self.add(&format!("{rel}\0file\0{mode:o}\0{}\0", bytes.len()));
+        use sha2::Digest as _;
+        self.hasher.update(&bytes);
+        self.add("\n");
+        Ok(())
     }
-    if !meta.is_file() {
-        return if meta.is_dir() { "folder" } else { "other" }.to_string();
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let Ok(file) = options.open(path) else {
-        return "file:unread".to_string();
-    };
-    if !file.metadata().map(|meta| meta.is_file()).unwrap_or(false) {
-        return "other".to_string();
-    }
-    let mut bytes = Vec::new();
-    if std::io::Read::read_to_end(&mut std::io::Read::take(file, PRINT_BYTES), &mut bytes).is_err()
-    {
-        return "file:unread".to_string();
-    }
-    format!("file:{}", sha_hex(&bytes))
 }
 
 /// A run starts in `folder`: its repositories now are the baseline. A
@@ -519,6 +657,186 @@ mod tests {
         )
         .unwrap();
         assert_eq!(appeared_paths(&root).unwrap(), ["vendor/dep/.git"]);
+    }
+
+    /// A repository the person made with git: `git init` and a commit.
+    fn repository(at: &Path) -> PathBuf {
+        std::fs::create_dir_all(at).unwrap();
+        let git = |args: &[&str]| {
+            let ok = crate::code::repo_git::test_git()
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(at)
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "{ok:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(at.join("lib.rs"), "pub fn f() {}\n").unwrap();
+        git(&["add", "lib.rs"]);
+        git(&["commit", "-qm", "first"]);
+        at.join(".git")
+    }
+
+    fn commit_again(at: &Path) {
+        std::fs::write(at.join("lib.rs"), "pub fn g() {}\n").unwrap();
+        for args in [vec!["add", "lib.rs"], vec!["commit", "-qm", "second"]] {
+            let ok = crate::code::repo_git::test_git()
+                .args([
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(&args)
+                .current_dir(at)
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn a_commit_of_the_person_leaves_the_print_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().canonicalize().unwrap().join("lib");
+        let git = repository(&work);
+        let before = identity_of(&git).unwrap();
+        commit_again(&work);
+        assert_eq!(identity_of(&git).unwrap(), before);
+    }
+
+    /// The property: adding, changing or removing any entry of a git
+    /// folder outside its data changes the print; an entry of the data
+    /// does not. Over the closed lists themselves, nested git folders and
+    /// names git does not know.
+    #[test]
+    fn anything_but_data_in_a_git_folder_changes_its_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().canonicalize().unwrap().join("lib");
+        let git = repository(&work);
+        // Nested git folders as git makes them: `objects/` is there (its
+        // entry is printed, its content is data but `info/`).
+        std::fs::create_dir_all(git.join("modules/sub/hooks")).unwrap();
+        std::fs::create_dir_all(git.join("modules/sub/objects")).unwrap();
+        std::fs::write(git.join("modules/sub/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(git.join("modules/deep/a/b")).unwrap();
+        std::fs::write(git.join("modules/deep/a/b/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(git.join("worktrees/w")).unwrap();
+        std::fs::write(git.join("worktrees/w/HEAD"), "ref: refs/heads/w\n").unwrap();
+        let mut outside: Vec<String> = [
+            "hooks/post-checkout",
+            "hooks/pre-commit.sample",
+            "config",
+            "config.worktree",
+            "HEAD",
+            "info/attributes",
+            "info/exclude",
+            "objects/info/alternates",
+            "worktrees/w/config.worktree",
+            "worktrees/w/hooks/post-checkout",
+            "modules/sub/hooks/post-checkout",
+            "modules/sub/config",
+            "modules/deep/a/b/hooks/post-checkout",
+            "a-file-git-adds-tomorrow",
+            "Hooks2/x",
+            "logs.d/x",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let mut data: Vec<String> = vec![
+            "objects/ab/cdef".into(),
+            "objects/pack/pack-1.idx".into(),
+            "logs/HEAD".into(),
+            "logs/refs/heads/x".into(),
+            "refs/heads/x".into(),
+            "refs/tags/v1".into(),
+            "modules/sub/index".into(),
+            "modules/sub/refs/heads/x".into(),
+            "modules/sub/objects/ab/cd".into(),
+            "worktrees/w/index".into(),
+            "worktrees/w/logs/HEAD".into(),
+        ];
+        for name in DATA_FILES {
+            data.push((*name).to_string());
+            data.push(format!("modules/sub/{name}"));
+            // The same name anywhere but the top of a git folder is not data.
+            outside.push(format!("hooks/{name}"));
+            outside.push(format!("info/{name}"));
+        }
+        for name in DATA_FOLDERS {
+            outside.push(format!("info/{name}/x"));
+        }
+        let print = || identity_of(&git).unwrap();
+        for rel in &outside {
+            let path = git.join(rel);
+            let existed = path.exists();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let base = print();
+            let original = std::fs::read(&path).ok();
+            let original_mode = std::fs::metadata(&path).ok().map(|meta| meta.permissions());
+            std::fs::write(&path, b"#!/bin/sh\ntouch /tmp/planted\n").unwrap();
+            assert_ne!(print(), base, "writing {rel} left the print as it was");
+            let written = print();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode ^ 0o111))
+                    .unwrap();
+                assert_ne!(
+                    print(),
+                    written,
+                    "changing the mode of {rel} left the print"
+                );
+            }
+            std::fs::remove_file(&path).unwrap();
+            if let (true, Some(bytes)) = (existed, original) {
+                assert_ne!(print(), base, "removing {rel} left the print as it was");
+                std::fs::write(&path, bytes).unwrap();
+                if let Some(mode) = original_mode {
+                    std::fs::set_permissions(&path, mode).unwrap();
+                }
+            }
+            assert_eq!(print(), base, "{rel}: restored");
+        }
+        for rel in &data {
+            let path = git.join(rel);
+            let base = print();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let original = std::fs::read(&path).ok();
+            std::fs::write(&path, b"anything").unwrap();
+            // A data folder made for it is data too.
+            assert_eq!(print(), base, "writing data {rel} changed the print");
+            match original {
+                Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_git_folder_past_the_bounds_is_unchecked() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().canonicalize().unwrap().join(".git");
+        std::fs::create_dir_all(git.join("hooks")).unwrap();
+        for n in 0..=PRINT_ENTRIES {
+            std::fs::write(git.join(format!("hooks/h{n}")), "").unwrap();
+        }
+        assert_eq!(
+            identity_of(&git).unwrap_err().code,
+            "code_repositories_unchecked"
+        );
     }
 
     #[test]

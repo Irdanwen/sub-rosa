@@ -1187,8 +1187,20 @@ its content, whatever path it took (`code::surface::repos`): an entry named
 `HEAD` of any type beside one of `objects`, `refs`, `commondir` or `gitdir`
 of any type, under any name (broader than git's own test, on purpose). A
 repository is known by its identity, never by its path alone: the device
-and inode of its git folder and a print of its `config`, `HEAD`,
-`commondir` and `gitdir`. The repositories in the folder when a run starts
+and inode of its git folder and a print of everything in it (names, types,
+modes, link targets, bytes, recursively), except a closed and exact list of
+data git reads and never runs: `objects/` but not `objects/info/`, `index`,
+`logs/`, `refs/`, `packed-refs`, `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`,
+`CHERRY_PICK_HEAD`, `REVERT_HEAD`, `COMMIT_EDITMSG` and `description`, at
+the top of each git folder (the project's, a submodule's under `modules/`,
+a worktree's under `worktrees/`). A first version printed four named files;
+a second counter-verification took a repository of the person's out to the
+cache, gave it a hook there and put it back, same inode, same `config`:
+unseen. The list is now of what is left out, so a file nobody thought of
+is printed. A commit of the person's changes only data and leaves the
+print as it was; a checkout changes `HEAD` and asks for a review again.
+Past the print's bounds (entries, bytes, time) the repository is
+unchecked. The repositories in the folder when a run starts
 are its baseline, kept in the app's data across a restart; one found later
 at a new path, or at a known path with another identity (replaced in place,
 its configuration rewritten), appeared, and a review keeps the identity it
