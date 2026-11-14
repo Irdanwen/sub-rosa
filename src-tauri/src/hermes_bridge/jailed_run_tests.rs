@@ -101,11 +101,39 @@ impl Drop for Harness {
                     libc::kill(*pid as libc::pid_t, libc::SIGKILL);
                 }
             }
+            // Registered until it is gone from the process table, a zombie
+            // reaped by launchd included: another test's sweep, which takes
+            // an orphan whose run has ended, may still meet it until then.
+            let until = Instant::now() + Duration::from_secs(10);
+            while !gone(*pid) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             super::super::jail_reaper_gate::forget_session(*pid);
             super::super::jail_reaper_gate::forget_process(*pid);
         }
     }
 }
+
+/// Whether `pid` is gone from the process table (not even a zombie).
+fn gone(pid: u32) -> bool {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the buffer is one `proc_bsdinfo`.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    read != size
+}
+
+/// These tests one at a time: what one leaves (a zombie of a run that
+/// ended) is never met by another's sweep in this file.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Whether `pid` runs (a zombie does not).
 fn alive(pid: u32) -> bool {
@@ -150,6 +178,7 @@ fn peak_memory() -> i64 {
 /// (by its run's mark), and writes nothing later.
 #[test]
 fn what_a_command_leaves_is_stopped_at_its_end() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(place) = place() else {
         return;
     };
@@ -184,6 +213,7 @@ fn what_a_command_leaves_is_stopped_at_its_end() {
 /// M3: past its deadline the command is stopped, and counts as killed.
 #[test]
 fn a_command_past_its_deadline_is_stopped() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(place) = place() else {
         return;
     };
@@ -217,6 +247,7 @@ fn a_command_past_its_deadline_is_stopped() {
 /// kept.
 #[test]
 fn what_a_command_writes_is_bounded() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(place) = place() else {
         return;
     };
@@ -259,6 +290,7 @@ fn what_a_command_writes_is_bounded() {
 /// Nothing runs without the runtime's jail.
 #[test]
 fn nothing_runs_without_a_jail() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(place) = place() else {
         return;
     };
@@ -283,6 +315,7 @@ fn nothing_runs_without_a_jail() {
 /// like a credential.
 #[test]
 fn the_runtimes_secrets_are_withheld() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut place) = place() else {
         return;
     };

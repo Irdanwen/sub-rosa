@@ -803,7 +803,8 @@ fn a_copy_reads_no_global_configuration_and_makes_no_link() {
     std::fs::write(
         home.join(".gitconfig"),
         format!(
-            "[filter \"trap\"]\n\tsmudge = sh -c 'touch {}; cat'\n\tclean = cat\n",
+            // No `;` in the value: git's configuration reads it as a comment.
+            "[filter \"trap\"]\n\tsmudge = touch {} && cat\n\tclean = cat\n",
             witness.display()
         ),
     )

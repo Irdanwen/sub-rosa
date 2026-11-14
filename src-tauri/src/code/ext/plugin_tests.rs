@@ -733,6 +733,23 @@ fn stop_runs_only_at_a_top_level_turns_end() {
         return;
     };
     toy.trust();
+    // The child's row, as the runtime writes it: its lineage leads to the
+    // session the run follows, so its hooks would run if anything let them.
+    let db = toy.home.join("state.db");
+    let made = Command::new("sqlite3")
+        .arg(&db)
+        .arg(format!(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT);\
+             CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT);\
+             INSERT INTO sessions VALUES ('{}', 'tui', NULL), ('child-s', 'subagent', '{}');",
+            toy.session, toy.session
+        ))
+        .stdin(std::process::Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        eprintln!("no sqlite3: skipped");
+        return;
+    }
     toy.python(
         "plugin._child_began(parent_session_id=SESSION, child_session_id='child-s', child_goal='plain')\n\
          plugin._stop_verify(session_id='child-s', attempt=0, final_response='x', platform='subagent')\n\

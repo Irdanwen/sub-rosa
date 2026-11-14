@@ -474,3 +474,61 @@ fn every_name_of_the_checks_tool_is_bash() {
     }
     assert_eq!(seen, 8);
 }
+
+/// The scripts a hook names are read by the code rules' one reader of the
+/// shell (security review of the second pass): quotes and escapes decoded
+/// as bash decodes them, an `sh -c` script followed; any word that is not
+/// a plain literal (a variable, a pattern, a tilde), or a line that does not
+/// read in full, is unresolved, and nothing of it is claimed watched.
+#[test]
+fn the_scripts_a_hook_names_are_read_as_bash_reads_them() {
+    use crate::code::trust::inventory::named_scripts;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let resolved = |paths: &[&str]| {
+        (
+            paths.iter().map(|p| (*p).to_string()).collect::<Vec<_>>(),
+            false,
+        )
+    };
+    let unresolved_nothing = (Vec::<String>::new(), true);
+    for (line, want) in [
+        ("sh sc\"ri\"pts/x.sh", resolved(&["scripts/x.sh"])),
+        ("sh scripts\\/x.sh", resolved(&["scripts/x.sh"])),
+        ("sh 'scripts/x.sh'", resolved(&["scripts/x.sh"])),
+        ("./tools/check.py --fast", resolved(&["tools/check.py"])),
+        ("bash -c \"sh scripts/y.sh\"", resolved(&["scripts/y.sh"])),
+        ("cd sub && ./run.sh", resolved(&["sub/run.sh"])),
+        ("sh 'scripts/x.sh", unresolved_nothing.clone()),
+    ] {
+        assert_eq!(named_scripts(line, &root), want, "{line}");
+    }
+    for line in [
+        "sh $DIR/x.sh",
+        "sh scripts/*.sh",
+        "sh ~/x.sh",
+        "sh ../outside.sh",
+        "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/a.sh",
+        "bash -c \"$X\"",
+        "eval sh x.sh",
+    ] {
+        let (_, unresolved) = named_scripts(line, &root);
+        assert!(unresolved, "{line} was said resolved");
+    }
+    // The operands of another program are data, not scripts: a hook that
+    // reads or writes a file it names does not put it in the fingerprint.
+    assert_eq!(
+        named_scripts("grep -q x 'w/data' && cat > out/log.txt", &root),
+        (Vec::new(), false)
+    );
+    assert_eq!(
+        named_scripts("python3 -c 'print(1)' x.py", &root),
+        (Vec::new(), false)
+    );
+    // A program of the system, or a plain name, names no script.
+    assert_eq!(
+        named_scripts("/usr/bin/env node --version", &root),
+        (Vec::new(), false)
+    );
+    assert_eq!(named_scripts("make lint", &root), (Vec::new(), false));
+}

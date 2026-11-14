@@ -2718,11 +2718,21 @@ macOS, where there is no jail.
 
 **The reservation of the gate.** The fingerprint now covers the scripts a
 hook's or a command's line names statically (`sh scripts/check.sh`,
-`./x.py`, `"$CLAUDE_PROJECT_DIR"/.claude/hooks/a.sh`): their bytes, or
-their absence (one that appears later asks again). A line that names files
-Sub Rosa cannot tell (a variable, a pattern, a path above the folder or out
-of it) says so on the card; what a script runs in turn is not watched, and
-the card says that too. `subrosa-project-trust-v3`: every answer is asked
+`./x.py`, `bash -c "sh y.sh"`): their bytes, or their absence (one that
+appears later asks again). The line is read by the code rules' one reader
+of the shell (`code::rules::shell::analyze`, tree-sitter-bash; a security
+review of this pass refused a second, hand-written reader, which hashed
+`sc"ri"pts/x.sh` as another file than bash runs): quotes and escapes are
+decoded as bash decodes them, wrappers and `sh -c` scripts followed, and
+the words that name a file the command runs are its program and the
+script a closed list of interpreters is given (never one given inline,
+`-c`, `-e`, `-m`); another program's operands are data. Such a word is
+resolved only when the reader gives it as a plain literal, in the folder;
+a variable (`"$CLAUDE_PROJECT_DIR"/x.sh` included), a pattern, a tilde, a
+path above or out of the folder, a command the reader cannot judge, or a
+line that does not read in full, is unresolved, nothing of it is claimed
+watched, and the card says so; what a script runs in turn is not watched,
+and the card says that too. `subrosa-project-trust-v3`: every answer is asked
 again once.
 
 **The lower findings.**
@@ -2755,3 +2765,19 @@ again once.
 - B11: the dialog no longer says "outside this folder"; a hook's card puts
   the hook's own words in a translated sentence; the unused sentence is
   gone; the interface reads marks as the plugin does.
+
+**Mutations of the second pass.** On a copy of the tree, the reaper's
+barrier compared by `cmp` before and after each mutant and never mutated
+(`_pilot/p3-ext/mutations.txt`): the audit's MA2 to MA5 and one mutant for
+each correction (the combination answering an approval first, hooks run on
+a refused call, the whole output kept, no bound on what is read, the run's
+end stopping nothing, the deadline not ending the leader, a process left
+behind allowing, an unknown session or a malformed mark left free,
+`general` read only, a hard link or `.envrc` not asked, references off the
+card, a name of the checks' tool not `Bash`, `Stop` run for a child, a
+named script not watched, a word that is not a plain literal taken as
+resolved). Two survived the first run, each a weak test, not a gap of the
+code: MA5 (the trap's filter was written with a `;`, which git's
+configuration reads as a comment, so it could never run) and `Stop` for a
+child (the child had no lineage, so its hooks could not run either way);
+both tests were fixed and both mutants replayed.
