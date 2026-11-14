@@ -24,9 +24,10 @@ macro_rules! piece_kinds {
             $($(#[$doc])* $variant,)*
         }
 
+        #[cfg(test)]
         impl PieceKind {
             /// Every position, written by the same macro as the enum: none
-            /// can be left out.
+            /// can be left out. The property and the coverage test read it.
             pub(crate) const ALL: &'static [PieceKind] = &[$(PieceKind::$variant,)*];
         }
     };

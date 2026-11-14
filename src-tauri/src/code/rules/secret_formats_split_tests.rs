@@ -776,7 +776,7 @@ pub(super) fn at_position(kind: PieceKind, n: u64) -> String {
         PieceKind::Password => {
             // A quote at the password's start, now and then: a quoted piece
             // is no syntax to leave out under a secret's name (Z4).
-            let quote = if n % 3 == 0 { "\"" } else { "" };
+            let quote = if n.is_multiple_of(3) { "\"" } else { "" };
             format!("https://{word}:{quote}{token}@h.example.test/{word}")
         }
         PieceKind::Host => format!("https://{word}{n}.example.test:8443/{word}"),
@@ -800,7 +800,7 @@ pub(super) fn at_position(kind: PieceKind, n: u64) -> String {
         PieceKind::PairValue => format!("{name}={token};{other}={word}"),
         PieceKind::MapEntry => format!("{{ {name} = \"{token}\", {other} = \"{word}\" }}"),
         PieceKind::JsonField => {
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 format!("{{\"{name}\":\"{token}\",\"{other}\":1}}")
             } else {
                 format!("{{\"type\": \"service_account\", \"{name}\": \"{token}\", \"{other}\": \"{word}\"}}")
