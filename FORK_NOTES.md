@@ -5279,10 +5279,13 @@ git nu planté sous la prison ne s'exécute plus chez la personne : votre
 terminal part d'une liste fermée de variables et force
 `safe.bareRepository=explicit` et `core.fsmonitor=false` ; tous les git de
 l'app portent les deux clés (et `GIT_CEILING_DIRECTORIES` pour le git emprisonné) ;
-la prison refuse tout fichier nommé `HEAD`. Le mode ne s'applique qu'aux
-sessions que l'app suit comme exécutions de code (`_followed` dans
-`_subrosa_code_state`) : une conversation ordinaire n'est plus bloquée quand
-le service se tait, une exécution suivie l'est toujours. Plan est utilisable :
+la prison refuse tout fichier nommé `HEAD`, dossiers d'état compris, refus
+écrit après la dernière autorisation d'écriture du profil (comme celui de
+`.git`, `push_last_denies`). Quand le service se tait, seule une session
+qu'il a dite sans exécution (`tracked: false`, gardé dans `_followed` de
+`_subrosa_code_state`) passe : une exécution suivie, une session pas encore
+répondue et une lignée illisible sont bloquées (« Sub Rosa's code service is
+not answering »). Plan est utilisable :
 liste fermée d'outils sans effet (`PLAN_READ_ONLY_TOOLS`), une nouvelle
 conversation peut démarrer en Plan (« Plan d'abord », `mode` de
 `code_review_start`), le plan est approuvé par son empreinte

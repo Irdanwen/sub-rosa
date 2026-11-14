@@ -1151,11 +1151,22 @@ changes:
   (`GIT_CEILING_DIRECTORIES`), and the review's and the timeline's gits
   always name their `GIT_DIR`.
 - The jail refuses a file named `HEAD`, in any case, anywhere it lets the
-  agent write. Seatbelt matches one path at a time and cannot say "a `HEAD`
-  next to an `objects/`", so the rule is the name alone. Its cost: under the
-  jail, `git init` and `git clone` fail; a repository is made by the person.
+  agent write, the runtime's state folders (`workspace`, `cache`...)
+  included, and by a rename as by a write. Seatbelt matches one path at a
+  time and cannot say "a `HEAD` next to an `objects/`", so the rule is the
+  name alone. This refusal and the `.git` one are written after the last
+  write grant of the profile: in SBPL the later rule wins, and the state
+  folders are reopened after the write jail, so a refusal written before
+  them did not hold there (a review of this pass found it; the `.git`
+  refusal of lot C2.5 had the same flaw in the default workspace). A test
+  checks the order. Its cost: under the jail, `git init` and `git clone`
+  fail, and so does a tool that fetches a git dependency into the cache; a
+  repository is made by the person.
 
-**What this does not cover, said plainly.** A `HEAD` already in the project
+**What this does not cover, said plainly.** Seatbelt sees a rename of a
+folder as the folder's two paths, never its contents: a folder that already
+holds a `HEAD` written outside the jail (a git checkout a package manager
+left in the cache) can be moved into the project whole. A `HEAD` already in the project
 before the run (a vendored bare repository, a test fixture) is not removed,
 and the agent may still write the `objects/`, `refs/` and `config` beside
 it: the forced keys above are what keep that one from running. The forced keys hold in the
@@ -1169,15 +1180,17 @@ for them: it is their configuration.
 **The mode is for the runs the app follows.** The previous rule (silence
 blocks unless the session was last heard in Build) stopped every
 conversation, Code mode or not, whenever the service was slow to answer. Now
-the plugin keeps, for each session, what the service said of it: followed as
-a code run (`tracked`) or not, and its mode. A session it never heard as
-followed has no mode: the mode gate lets it be, and the code rules keep
-their old answer to silence (a command asked). A followed session whose
-service is silent is blocked, every tool, whatever mode it was last in: the
-plugin cannot tell Plan from Build without the service, so it does not
-guess. The one gap: right after the runtime starts, before the service has
-answered once for a session, its first call is treated as a conversation's;
-the jail and the rules still bound it.
+the plugin keeps, for each session, what the service said of it explicitly:
+followed as a code run (`tracked: true`, for it or a session it came from),
+or not (`tracked: false`), and its mode, with the coordinates, so a reload
+of the plugin keeps it. While the service is silent, only a session it said
+has no run goes on (the mode gate lets it be, the code rules keep their old
+answer: a command asked). A followed session, a session it has not
+answered for yet, and a session whose lineage cannot be read are blocked,
+every tool, with "Sub Rosa's code service is not answering", not a word
+about Plan: the plugin cannot tell Plan from Build, or a run from a
+conversation, without the service, so it does not guess. The cost: the
+first call of a new session waits for the service to answer once.
 
 **Plan is usable, and what is approved is what was read.** Plan's tools
 stay a closed list, which now names, beside the reads and the plan's own
