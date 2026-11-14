@@ -1127,3 +1127,67 @@ bounds that write to the project, `.git` excluded.
 step of it is a link, and the `.git` and secret checks run on the path as
 given and as resolved; the file is read with `O_NOFOLLOW`, written to a
 new file of its own, looked at once more, then renamed in place.
+
+## Addendum 2026-11-14: a bare repository anywhere, and the mode for the runs the app follows (audit P2)
+
+An audit of P2 found that the previous addendum closed `.git` and left git
+itself open, that its silence rule blocked every conversation, and that Plan
+could neither be started nor approved safely.
+
+**A repository needs no `.git`.** Git takes any folder holding `HEAD`,
+`objects/` and `refs/` for a bare repository, and runs what its `config`
+names (`core.fsmonitor` first, on a mere `git status`). Keeping `.git`
+read-only under the jail did not stop the agent from writing `meta/HEAD`,
+`meta/objects/`, `meta/refs/` and a `meta/config` naming a program: the
+person's prompt, entering `meta/` in their terminal, ran it as them. What
+changes:
+- The person's terminal starts from a closed list of variables (`HOME`,
+  `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TERM`, the system
+  `PATH`), nothing else of the app's environment, and git's command-line
+  scope forces `safe.bareRepository=explicit` and `core.fsmonitor=false`
+  there (`GIT_CONFIG_*`): a bare repository is used only when named.
+- Every git the app runs carries the same two keys; the jailed git also
+  stops looking for a repository above the project
+  (`GIT_CEILING_DIRECTORIES`), and the review's and the timeline's gits
+  always name their `GIT_DIR`.
+- The jail refuses a file named `HEAD`, in any case, anywhere it lets the
+  agent write. Seatbelt matches one path at a time and cannot say "a `HEAD`
+  next to an `objects/`", so the rule is the name alone. Its cost: under the
+  jail, `git init` and `git clone` fail; a repository is made by the person.
+
+**What this does not cover, said plainly.** A `HEAD` already in the project
+before the run (a vendored bare repository, a test fixture) is not removed,
+and the agent may still write the `objects/`, `refs/` and `config` beside
+it: the forced keys above are what keep that one from running. The forced keys hold in the
+app's gits and in the terminal it opens; the person's other terminals and
+editors run git with the person's own configuration, and an agent with the
+jail off (Full access) writes what it likes. One line closes the bare
+repository case for every git the person runs, on git 2.38 or later:
+`git config --global safe.bareRepository explicit`. The app does not set it
+for them: it is their configuration.
+
+**The mode is for the runs the app follows.** The previous rule (silence
+blocks unless the session was last heard in Build) stopped every
+conversation, Code mode or not, whenever the service was slow to answer. Now
+the plugin keeps, for each session, what the service said of it: followed as
+a code run (`tracked`) or not, and its mode. A session it never heard as
+followed has no mode: the mode gate lets it be, and the code rules keep
+their old answer to silence (a command asked). A followed session whose
+service is silent is blocked, every tool, whatever mode it was last in: the
+plugin cannot tell Plan from Build without the service, so it does not
+guess. The one gap: right after the runtime starts, before the service has
+answered once for a session, its first call is treated as a conversation's;
+the jail and the rules still bound it.
+
+**Plan is usable, and what is approved is what was read.** Plan's tools
+stay a closed list, which now names, beside the reads and the plan's own
+file, the tools that change nothing: `clarify`, `todo`, `web_search` and the
+three code-structure reads of the code MCP, each by its exact name. A new
+chat can start in Plan: its run row is written in Plan and the service told
+before the run is followed, so its first call is already held to reading. The
+plan is approved by its print: the window reads the plan and its sha-256
+(`code_plan_read`), and `code_plan_approve` switches to Build only if the
+file still has that print, else refuses (`code_plan_changed`) and the window
+shows the new plan. The assistant is then sent the approved text itself, not
+the file's name, so a plan rewritten after the click changes nothing of
+what it is told to do.

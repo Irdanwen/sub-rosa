@@ -5273,3 +5273,41 @@ désormais aussi les commandes, plus strict qu'avant.
 | `src-tauri/src/code/rules/mod.rs` | `Ask.patch_mode`, `Ask.mode_only` | Réappliquer |
 | `src-tauri/src/code/service/mod.rs` | La réponse porte `mode` ; une question `mode_only` hors Plan est permise ; `register` (tests seulement) range en Build un run sans ligne | Réappliquer |
 | `src-tauri/src/code/commands.rs` | `ensure_live` apprend au service le mode lu sur la ligne | Réappliquer |
+
+**Seconde passe de P2 (2026-11-14, audit P2, addendum ADR-0126).** Un dépôt
+git nu planté sous la prison ne s'exécute plus chez la personne : votre
+terminal part d'une liste fermée de variables et force
+`safe.bareRepository=explicit` et `core.fsmonitor=false` ; tous les git de
+l'app portent les deux clés (et `GIT_CEILING_DIRECTORIES` pour le git emprisonné) ;
+la prison refuse tout fichier nommé `HEAD`. Le mode ne s'applique qu'aux
+sessions que l'app suit comme exécutions de code (`_followed` dans
+`_subrosa_code_state`) : une conversation ordinaire n'est plus bloquée quand
+le service se tait, une exécution suivie l'est toujours. Plan est utilisable :
+liste fermée d'outils sans effet (`PLAN_READ_ONLY_TOOLS`), une nouvelle
+conversation peut démarrer en Plan (« Plan d'abord », `mode` de
+`code_review_start`), le plan est approuvé par son empreinte
+(`code_plan_read` / `code_plan_approve`, refus `code_plan_changed`) et son
+texte est envoyé à l'assistant. « Forme seule » dépend du langage du fichier
+(`layoutOf` dans `src/lib/code/hunks.ts`) : l'indentation et les sauts de
+ligne ne sont de la forme que pour une liste fermée (Rust, C/C++, Java, C#,
+Kotlin, CSS, JSON), jamais en Python, YAML, Makefile, JS/TS ni Go, et rien
+n'est de la forme dans un langage inconnu. La revue est dans le panneau
+latéral droit (`ReviewSidePanel`, sans ligne de plus dans
+`AgentWorkspace.tsx`) ; le dock remonte le composeur
+(`body[data-code-dock]`) et suit `--sidebar-w-current` ; le rail montre tout
+le rapport de retour, avec « Remettre cette version » et « Mettre de côté
+les journaux illisibles » ; une action sur un hunk à la fois. Poids réel de
+P2 au démarrage (mesure rejouée contre `7c5dc04aa`, gzip) : +21,3 Kio dans
+`i18n.js` (les six catalogues, chargés au démarrage, ADR-0047), et +44,2 Kio
+en comptant le chunk App (App.js +19,9, App.css +2,2) ; xterm et CodeMirror
+restent à la demande. Les catalogues du Code mode ne sont pas sortis du
+démarrage : il faudrait un second catalogue par langue et une porte i18n qui
+le vérifie.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/code/surface/terminal.rs` | Environnement en liste fermée, clés git forcées, `open_terminal` testable | Réappliquer |
+| `src-tauri/src/hermes_bridge/{jailed_git,sandbox_profile}.rs`, `src-tauri/src/code/{repo_git,git_env}.rs` | `safe.bareRepository`, plafond de recherche, refus de `HEAD` sous la prison | Réappliquer |
+| `src-tauri/src/hermes/subrosa_code.py` | `_followed`, `_is_followed`, silence bloquant pour les seules sessions suivies | Réappliquer |
+| `src-tauri/src/code/surface/modes.rs`, `src-tauri/src/code_review/mod.rs`, `src-tauri/src/code/commands.rs` | Outils de Plan en lecture, plan approuvé par empreinte, run créé en Plan | Réappliquer |
+| `src/components/code/review/ReviewSidePanel.tsx`, `src/styles/code-review.css`, `code-dock.css` | Revue en panneau latéral, composeur au-dessus du dock | Réappliquer |
