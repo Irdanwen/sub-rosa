@@ -2465,5 +2465,21 @@ equivalent because aliases and functions were removed before the `\eval`;
 the second shell has none. M8 (`galiases` not checked) was equivalent
 because `unalias` was in the list the check refused on; the check is gone.
 
-**Mutations.** On the final head, in a copy compiled in its own target
-folder (`_pilot/trust/mutations13.log`): see the lot's report.
+**Mutations.** On the head (`384017c97`), in a copy compiled in its own
+target folder (`_pilot/trust/mutations13.log`): 76 mutants (the guard, the
+shims, the terminal's `bash`, the plugin's files, every sieve and
+end-to-end one, and 10 new ones: the second zsh reading its start-up
+files, the second shell keeping `-l`, the terminal's second bash reading
+the profile, the runtime's own or a special variable taken from the
+start-up files, the rule of form removed, a name dropped from the list,
+the list not applied). 65 proven at the first run. Seven are equivalent by
+construction and said so in the log: the guard's clearing of hooks,
+functions, aliases and the zsh trap (it now runs only in shells that read
+no start-up file, kept as depth), a login `ksh` not refused (it reaches no
+first shell and its second drops `-l`), and the second shell keeping `-l`
+(its own `--noprofile --norc` and `-f` win). H1e and H3e are, as before,
+not observable by the end-to-end run. Two were holes in the tests: a
+nested bash that lost the start-up files' environment, which the test did
+not check, and the generated test of special names, which read its names
+from the list under test; it now has its own copy of the documentation's,
+and both mutants fail on the next head.

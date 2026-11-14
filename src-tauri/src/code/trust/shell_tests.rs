@@ -223,7 +223,7 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
     // And an alias of `cd` (zoxide's `alias cd=z` is common): zsh expands it
     // in the shim's whole command string before running a line of it, so
     // the shim's own words are quoted.
-    let profile = "export PATH=\"node_modules/.bin:.:$PATH\"\nstarship --version >/dev/null 2>&1\npwd > \"$HOME/profile-pwd\"\nalias cd='echo hijacked; builtin cd'\n";
+    let profile = "export PATH=\"node_modules/.bin:.:$PATH\" FROM_PROFILE=yes\nstarship --version >/dev/null 2>&1\npwd > \"$HOME/profile-pwd\"\nalias cd='echo hijacked; builtin cd'\n";
     for file in [
         ".zshenv",
         ".zprofile",
@@ -337,15 +337,16 @@ fn the_start_up_files_are_read_from_a_neutral_folder() {
     );
     let (_, out) = run_bounded_on(
         &shims.join("zsh"),
-        &["-c", &format!("bash -lc {}", shell_quote(print))],
+        &[
+            "-c",
+            "bash -lc 'printf \"\\n__PWD__%s|%s\\n\" \"$PWD\" \"$FROM_PROFILE\"'",
+        ],
         &home,
         &folder,
         &runtime_path,
     );
-    assert!(
-        pwd_of(&out).starts_with(&format!("{}|", folder.display())),
-        "{out}"
-    );
+    // Its start-up files' environment reached it too.
+    assert_eq!(pwd_of(&out), format!("{}|yes", folder.display()), "{out}");
     assert!(!witness.exists());
     // A login bash whose command does not source the guard is refused: it
     // would read the start-up files and never come back, or come back with
@@ -1138,6 +1139,183 @@ fn the_second_shell_takes_back_only_the_harmless_environment() {
     }
 }
 
+/// The parameters bash and zsh treat specially, copied here from their
+/// documentation (bash(1) "Shell Variables", zshparam(1) "PARAMETERS SET BY
+/// THE SHELL" and "PARAMETERS USED BY THE SHELL") as the test's own oracle,
+/// never read from the code it tests: a name dropped from
+/// `runtime::SHELL_SPECIAL_NAMES` is still exported here, and taken.
+const DOCUMENTED_SPECIAL_NAMES: &[&str] = &[
+    "ARGC",
+    "ARGV0",
+    "BASH",
+    "BASHOPTS",
+    "BASHPID",
+    "BASH_ALIASES",
+    "BASH_ARGC",
+    "BASH_ARGV",
+    "BASH_ARGV0",
+    "BASH_CMDS",
+    "BASH_COMMAND",
+    "BASH_COMPAT",
+    "BASH_ENV",
+    "BASH_EXECUTION_STRING",
+    "BASH_LINENO",
+    "BASH_LOADABLES_PATH",
+    "BASH_MONOSECONDS",
+    "BASH_REMATCH",
+    "BASH_SOURCE",
+    "BASH_SUBSHELL",
+    "BASH_TRAPSIG",
+    "BASH_VERSINFO",
+    "BASH_VERSION",
+    "BASH_XTRACEFD",
+    "BAUD",
+    "CDPATH",
+    "CHILD_MAX",
+    "COLUMNS",
+    "COMPREPLY",
+    "COMP_CWORD",
+    "COMP_KEY",
+    "COMP_LINE",
+    "COMP_POINT",
+    "COMP_TYPE",
+    "COMP_WORDBREAKS",
+    "COMP_WORDS",
+    "COPROC",
+    "CORRECT_IGNORE",
+    "CORRECT_IGNORE_FILE",
+    "CPUTYPE",
+    "DIRSTACK",
+    "DIRSTACKSIZE",
+    "EGID",
+    "EMACS",
+    "ENV",
+    "EPOCHREALTIME",
+    "EPOCHSECONDS",
+    "ERRNO",
+    "EUID",
+    "EXECIGNORE",
+    "FCEDIT",
+    "FIGNORE",
+    "FPATH",
+    "FUNCNAME",
+    "FUNCNEST",
+    "GID",
+    "GLOBIGNORE",
+    "GLOBSORT",
+    "GROUPS",
+    "HISTCHARS",
+    "HISTCMD",
+    "HISTCONTROL",
+    "HISTFILE",
+    "HISTFILESIZE",
+    "HISTIGNORE",
+    "HISTORY_IGNORE",
+    "HISTSIZE",
+    "HISTTIMEFORMAT",
+    "HOME",
+    "HOST",
+    "HOSTFILE",
+    "HOSTNAME",
+    "HOSTTYPE",
+    "IFS",
+    "IGNOREEOF",
+    "INPUTRC",
+    "INSIDE_EMACS",
+    "KEYBOARD_HACK",
+    "KEYTIMEOUT",
+    "LINENO",
+    "LINES",
+    "LISTMAX",
+    "LOGNAME",
+    "MACHTYPE",
+    "MAIL",
+    "MAILCHECK",
+    "MAILPATH",
+    "MANPATH",
+    "MAPFILE",
+    "MATCH",
+    "MBEGIN",
+    "MEND",
+    "MODULE_PATH",
+    "NULLCMD",
+    "OLDPWD",
+    "OPTARG",
+    "OPTERR",
+    "OPTIND",
+    "OSTYPE",
+    "PIPESTATUS",
+    "POSIXLY_CORRECT",
+    "POSTEDIT",
+    "PPID",
+    "PROMPT",
+    "PROMPT2",
+    "PROMPT3",
+    "PROMPT4",
+    "PROMPT_COMMAND",
+    "PROMPT_DIRTRIM",
+    "PROMPT_EOL_MARK",
+    "PS0",
+    "PS1",
+    "PS2",
+    "PS3",
+    "PS4",
+    "PSVAR",
+    "PWD",
+    "RANDOM",
+    "READLINE_ARGUMENT",
+    "READLINE_LINE",
+    "READLINE_MARK",
+    "READLINE_POINT",
+    "READNULLCMD",
+    "REPLY",
+    "REPORTMEMORY",
+    "REPORTTIME",
+    "RPROMPT",
+    "RPROMPT2",
+    "RPS1",
+    "RPS2",
+    "SAVEHIST",
+    "SECONDS",
+    "SHELL",
+    "SHELLOPTS",
+    "SHLVL",
+    "SPROMPT",
+    "SRANDOM",
+    "STTY",
+    "TERM",
+    "TERMINFO",
+    "TERMINFO_DIRS",
+    "TIMEFMT",
+    "TIMEFORMAT",
+    "TMOUT",
+    "TMPDIR",
+    "TMPPREFIX",
+    "TMPSUFFIX",
+    "TRY_BLOCK_ERROR",
+    "TRY_BLOCK_INTERRUPT",
+    "TTY",
+    "TTYIDLE",
+    "UID",
+    "USERNAME",
+    "VENDOR",
+    "WORDCHARS",
+    "ZBEEP",
+    "ZDOTDIR",
+    "ZLE_LINE_ABORTED",
+    "ZLE_REMOVE_SUFFIX_CHARS",
+    "ZLE_RPROMPT_INDENT",
+    "ZLE_SPACE_SUFFIX_CHARS",
+    "ZSH_ARGZERO",
+    "ZSH_EXECUTION_STRING",
+    "ZSH_NAME",
+    "ZSH_PATCHLEVEL",
+    "ZSH_SCRIPT",
+    "ZSH_SUBSHELL",
+    "ZSH_VERSION",
+    "_",
+];
+
 /// The security review of the tenth pass, generated: the second shell's
 /// import of the start-up files' environment fails closed. For every name of
 /// `SHELL_SPECIAL_NAMES`, every lower case parameter zsh ties to one
@@ -1186,7 +1364,13 @@ fn the_second_shell_takes_no_parameter_the_shells_treat_specially() {
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    let names: Vec<&str> = super::runtime::SHELL_SPECIAL_NAMES
+    for name in DOCUMENTED_SPECIAL_NAMES {
+        assert!(
+            super::runtime::SHELL_SPECIAL_NAMES.contains(name),
+            "{name} is not in the list"
+        );
+    }
+    let names: Vec<&str> = DOCUMENTED_SPECIAL_NAMES
         .iter()
         .copied()
         .chain(tied)
