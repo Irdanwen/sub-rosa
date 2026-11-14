@@ -2486,3 +2486,7 @@ Both mutants now fail: the special names on the next head (`5b8c0772f`),
 the nested bash on the one after (`c751d7857`), because the first fix
 checked a variable the outer shell had already exported; the test now
 counts each read of a start-up file.
+
+## Addendum 2026-11-15: the eleventh audit's three follow-ups
+
+The first shell starts from `/` with no `OLDPWD` (D11a), the second takes back no translation catalog (`TEXTDOMAIN`, `TEXTDOMAINDIR`, `LANGUAGE` listed, a locale with `/` or `..` dropped, D11b) and no name under the closed reserved prefixes `SUBROSA_` and `TERMINAL_` (D11c), each tested and its mutants (8 of 8, the auditor's P1 among them, `_pilot/trust/mutations14.log`) failing on `077f2781d`.
