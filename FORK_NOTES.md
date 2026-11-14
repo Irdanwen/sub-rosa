@@ -5236,3 +5236,17 @@ enregistreur : aucune application ne s'ouvre sur le bureau.
 |---|---|---|
 | `src-tauri/src/lib.rs` | `code::surface::files::*` dans la liste desktop | Réappliquer |
 | `package.json`, `pnpm-lock.yaml` | `@codemirror/commands` 6.11.1 | Réappliquer |
+
+**C2.7, les raccourcis.** La carte de la section 6 (`src/lib/code/shortcuts.ts`)
+est offerte à la palette ⌘K comme commandes de l'écran
+(`contextual-commands`), chaque raccourci avec son équivalent visible :
+J K A R C (la revue), ⇧Tab (Plan ou Build, seulement quand rien n'a le
+focus, pour ne pas voler le retour du focus), ⌘↵ (la carte d'approbation en
+attente, « Approuver une fois »), Échap (déjà « Arrêter »), ⌃` (votre
+terminal), ⌘Z (le rail ouvert sur l'étape d'avant la dernière, hors champ
+de saisie : le reste de C2.3) et ⌘O (votre éditeur). Le banc a une surface
+`session` (barre de session, panneau, palette) et quatre parcours de plus :
+quatorze en tout. La surface à trois volets du plan n'est pas construite :
+elle demande de recomposer la mise en page d'`AgentWorkspace.tsx`, ce que le
+cliquet de taille interdit ici ; le panneau du bas en tient lieu (rail en
+bas, terminal, fichiers, plan), sans la colonne des runs à gauche.

@@ -21,6 +21,7 @@ import { CodeDock } from "../code/dock/CodeDock";
 import { FilesPanel } from "../code/files/FilesPanel";
 import { ModeSwitch } from "../code/modes/ModeSwitch";
 import { PlanPanel } from "../code/modes/PlanPanel";
+import { useCodeShortcuts } from "../code/shortcuts/useCodeShortcuts";
 import { CodeReviewPanel } from "./CodeReviewPanel";
 
 /**
@@ -46,6 +47,8 @@ export function CodeModeControls({
   const on = status.active && status.folder === workingDir;
   // Chosen for the new chat but refused when its first message started it.
   const failure = on ? undefined : (error ?? codeModeStartFailure(sessionId) ?? null);
+  // The keyboard of section 6 and its palette commands (lot C2.7).
+  useCodeShortcuts({ sessionId, on, openReview: () => setReviewOpen(true) });
   // The tool rows open the files they name inside this folder (lot C2.1).
   useEffect(() => {
     if (!on) return;

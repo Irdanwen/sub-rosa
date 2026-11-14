@@ -3,19 +3,23 @@
  * Playwright journeys under `e2e/code/` and for screenshots. Not shipped:
  * `code-lab.html` is not a build input.
  *
- * `?surface=tools|review|rail` picks the surface, `&theme=dark` the theme. */
+ * `?surface=tools|review|rail|session` picks the surface, `&theme=dark` the
+ * theme. */
 import { createRoot } from "react-dom/client";
 import { AgentToolPartRow } from "../components/agent/AgentToolRow";
+import { CodeModeControls } from "../components/agent/CodeModeControls";
 import { CodeReviewPanel } from "../components/agent/CodeReviewPanel";
 import { StepRail } from "../components/code/timeline/StepRail";
 import { Dialog } from "../components/ui/Dialog";
 import { rememberChatSeams } from "../lib/code/chat-seams";
 import { setActiveCodeFolder } from "../lib/code/tool-rows";
+import { useContextualCommands } from "../lib/contextual-commands";
 import "../styles/app.css";
 import "../styles/code-review.css";
 import { installLabBridge } from "./code-lab-bridge";
 import { createLabRail, railHandlers, railSeams } from "./code-lab-rail";
 import { createLabReview, reviewHandlers } from "./code-lab-review";
+import { createLabSession, sessionHandlers } from "./code-lab-session";
 import { LAB_FILES, LAB_FOLDER, LAB_TOOL_PARTS } from "./code-lab-tools";
 
 const params = new URLSearchParams(window.location.search);
@@ -24,13 +28,18 @@ document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark"
 
 const review = createLabReview();
 const rail = createLabRail();
+const session = createLabSession(LAB_FILES);
+const approved: string[] = [];
 const sent: { sessionId: string; text: string }[] = [];
+const emit = (event: string, payload: unknown) => window.__codeLab?.emit(event, payload);
 const lab = installLabBridge({
-  hermes_bridge_file_text: ({ request }) => LAB_FILES[(request as { path: string }).path] ?? null,
+  ...sessionHandlers(session, emit),
+  hermes_bridge_file_text: ({ request }) =>
+    session.files[(request as { path: string }).path] ?? null,
   ...reviewHandlers(review, LAB_FOLDER),
   ...railHandlers(rail),
 });
-Object.assign(lab, { review, rail, sent });
+Object.assign(lab, { review, rail, sent, session, approved });
 setActiveCodeFolder(LAB_FOLDER);
 // The chat's seams, as the workspace hands them over: a send is recorded.
 rememberChatSeams(railSeams(rail, sent));
@@ -68,7 +77,43 @@ function RailSurface() {
   );
 }
 
+/** The palette's commands of this screen, as the ⌘K palette lists them. */
+function PaletteCommands() {
+  const commands = useContextualCommands();
+  return (
+    <ul className="code-lab-palette" aria-label="Palette">
+      {commands.map((command) => (
+        <li key={command.id}>
+          <button type="button" onClick={command.run}>
+            {command.label}
+          </button>{" "}
+          <kbd>{command.shortcut}</kbd>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SessionSurface() {
+  return (
+    <main className="code-lab" data-surface="session">
+      <div className="agent-session-bar code-lab-bar">
+        <CodeModeControls sessionId="lab-session" workingDir={LAB_FOLDER} />
+      </div>
+      <article className="agent-approval-card">
+        <div className="agent-approval-actions">
+          <button type="button" className="btn btn-secondary" onClick={() => approved.push("once")}>
+            Approve once
+          </button>
+        </div>
+      </article>
+      <PaletteCommands />
+    </main>
+  );
+}
+
 const SURFACES: Record<string, () => JSX.Element> = {
+  session: SessionSurface,
   tools: ToolsSurface,
   review: ReviewSurface,
   rail: RailSurface,
