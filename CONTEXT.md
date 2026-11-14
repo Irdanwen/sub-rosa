@@ -1659,6 +1659,17 @@ _Avoid:_ "job", "task" (the tasks are the run's todo list).
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.
 
+**Attempt** — one execution of the same run in a worktree of its own, with
+another model or engine (lot C5.3), so several can be compared and one
+kept. Each has its own timeline.
+_Avoid:_ "branch" (git's branch), "try".
+
+**Tool row** — one tool call of a run in the chat, drawn from its code
+events (lot C2.1): a read with its file and lines, a search with its count
+and hits, a modification with its compact diff, strategy (an **approximate
+edit** when its text was not found exactly), formatter and diagnostics, a
+command with its exit code and its output in a terminal that only reads.
+
 **Run budget** — a run's ceiling in dollars, counted from what Carpe Diem
 metered on its completions, earlier invocations included (in the app, the
 completions' tokens priced with Carpe Diem's table, estimated from

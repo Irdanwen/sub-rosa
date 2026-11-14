@@ -1,7 +1,7 @@
 import "../../styles/code-review.css";
 import { IconCode } from "central-icons/IconCode";
 import { IconFiles } from "central-icons/IconFiles";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   codeModeStartFailure,
   setCodeModeDraft,
@@ -9,6 +9,7 @@ import {
   useCodeMode,
   useCodeModeDraft,
 } from "../../lib/code-mode";
+import { setActiveCodeFolder } from "../../lib/code/tool-rows";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { RunGuards } from "../code/RunGuards";
@@ -37,6 +38,12 @@ export function CodeModeControls({
   const on = status.active && status.folder === workingDir;
   // Chosen for the new chat but refused when its first message started it.
   const failure = on ? undefined : (error ?? codeModeStartFailure(sessionId) ?? null);
+  // The tool rows open the files they name inside this folder (lot C2.1).
+  useEffect(() => {
+    if (!on) return;
+    setActiveCodeFolder(workingDir);
+    return () => setActiveCodeFolder(null);
+  }, [on, workingDir]);
 
   const start = () => {
     setStarting(true);

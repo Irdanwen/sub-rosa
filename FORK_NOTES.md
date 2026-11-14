@@ -5086,3 +5086,42 @@ reçu un test déterministe) (une première campagne avait fait retirer la remis
 Les tests des gardes (liens, témoin, zombie, pause, B3) vivent dans
 `jail_reaper_guard_tests.rs` (`tests::guards`), sous le plafond de taille.
 Bancs, mesures et journaux : `_pilot/reaper/`.
+
+## La surface faite pour relire (2026-11-14, palier P2 du plan Code, lots C2.1 à C2.3)
+
+Le palier que la personne voit. Tout est additif, sous `src/components/code/`
+et `src/lib/code/` ; `AgentWorkspace.tsx` ne grossit pas. Le banc navigateur
+est `code-lab.html` (pas une entrée de build, comme `note-lab.html`) :
+`src/dev/code-lab.tsx` monte chaque surface derrière un faux pont Tauri
+(`src/dev/code-lab-bridge.ts`) qui note chaque commande envoyée, et
+`pnpm test:e2e` (`playwright.config.ts`, `e2e/code/`) y joue les parcours.
+
+**C2.1, les lignes d'outil.** Un appel de run se lit comme des événements de
+code (ADR-0123) : `src/lib/code/tool-events.ts` porte la moitié « outils » de
+l'adaptateur Hermes de Rust (`tool.start`, `tool.progress`, `tool.complete`,
+`agent.terminal.output`) et `src/test/code-tool-events.test.ts` exige la sortie
+dorée de Rust sur la course enregistrée (point 4 de l'ADR-0123).
+`src/lib/code/tool-rows.ts` plie un appel en une ligne, depuis ce que le chat
+garde de lui (nom d'outil, arguments, résultat, en direct ou relu), et
+`src/components/code/tool-rows/` la dessine : lecture (fichier, lignes,
+ouverture), recherche (nombre, résultats qui ouvrent le fichier à la ligne),
+modification (diff compact, stratégie, « modification approximative » quand
+elle n'est pas `exact`, formateur, diagnostics), commande (code de sortie,
+sortie dans un xterm en lecture seule, chargé à la demande). Le corps d'une
+ligne n'est construit qu'à son ouverture : un run en a des dizaines.
+
+Dépendances (versions exactes, licences lues) : `@xterm/xterm` 6.0.0 (MIT),
+`@playwright/test` 1.64.1 (Apache-2.0, dev ; même révision de Chromium que
+le cache local, 1248). Taille du bundle mesurée avant et après dans
+`_pilot/p2/`.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/lib/agent-chat-runtime.ts` | `AgentChatToolPart.raw` (nom d'outil, arguments, résultat, charges des trames) rempli sur les trois chemins (appel stocké, ligne `tool`, trame vivante) et fusionné par `upsertToolPart` ; `liveToolRaw`, `mergeToolRaw` | Réappliquer |
+| `src/components/agent/AgentToolRow.tsx` | Une ligne lisible en événements de code (lecture, recherche, modification, commande) montre ses faits sur la ligne et son corps à l'ouverture ; glyphe pris du genre d'appel | Réappliquer |
+| `package.json`, `pnpm-lock.yaml` | `@xterm/xterm`, `@playwright/test`, script `test:e2e` | Réappliquer |
+| `biome.json` | `e2e/**` inclus | Réappliquer |
+| `.gitignore` | `e2e/.results/`, `playwright-report/` | Réappliquer |
+| `src/test/agent-workspace.test.tsx` | « keeps saying a background task is running » cherche la commande dans l'avis du composer : la ligne d'outil la nomme aussi | Réappliquer |

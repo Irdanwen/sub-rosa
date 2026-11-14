@@ -65,3 +65,7 @@ __pycache__/
 
 # Tauri config overlay written by scripts/connector-clients.mjs in the release workflows
 connector-clients.conf.json
+
+# Playwright journeys of the Code mode surfaces (e2e/)
+e2e/.results/
+playwright-report/

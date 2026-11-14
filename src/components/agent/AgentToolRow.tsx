@@ -9,13 +9,15 @@ import { IconGlobe } from "central-icons/IconGlobe";
 import { IconHammer } from "central-icons/IconHammer";
 import { IconImages1 } from "central-icons/IconImages1";
 import { IconMagnifyingGlass } from "central-icons/IconMagnifyingGlass";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toolRowLabel } from "../../lib/agent-tool-label-text";
 import { type ToolActivityKind, toolActivityKind } from "../../lib/agent-tool-labels";
 import type { AgentChatPart } from "../../lib/agent-chat-runtime";
 import { isKeptOutput, useKeptOutput } from "../../lib/code/guards";
+import { type ToolRow, toolRowOf } from "../../lib/code/tool-rows";
 import { t } from "../../lib/i18n";
 import { FullOutputLink } from "../code/FullOutput";
+import { CodeToolBody, CodeToolMeta, hasCodeToolRow } from "../code/tool-rows/CodeToolRow";
 import { DotSpinner } from "../DotSpinner";
 
 /*
@@ -41,6 +43,14 @@ const TOOL_ACTIVITY_ICONS: Record<ToolActivityKind, typeof IconConsoleSimple> = 
   build: IconHammer,
   check: IconCode,
   tool: IconConsoleSimple,
+};
+
+// A code row's glyph follows what the call did, not its label's words.
+const CODE_KIND_ACTIVITY: Record<string, ToolActivityKind> = {
+  read: "read",
+  edit: "edit",
+  shell: "command",
+  search: "search",
 };
 
 // A running row shows how long the step has been going, so a slow command reads
@@ -75,8 +85,12 @@ function AgentToolDisclosure({
   text,
   redacted,
   callId,
+  codeRow,
 }: {
   callId?: string;
+  /** The call as code events read it (lot C2.1): its facts on the line, and
+   * its diff, output or file instead of the raw text when opened. */
+  codeRow?: ToolRow | null;
   name: string;
   status: string;
   statusNode: ReactNode;
@@ -89,8 +103,13 @@ function AgentToolDisclosure({
   const heardKept = useKeptOutput(callId);
   const fullOutput = Boolean(callId) && (heardKept || isKeptOutput(body));
   const running = status === "running";
-  const Glyph = TOOL_ACTIVITY_ICONS[toolActivityKind(name)];
+  const Glyph =
+    TOOL_ACTIVITY_ICONS[CODE_KIND_ACTIVITY[codeRow?.kind ?? ""] ?? toolActivityKind(name)];
   const elapsed = useRunningElapsedLabel(running);
+  const code = hasCodeToolRow(codeRow ?? null) ? (codeRow as ToolRow) : null;
+  // A code row's body (a terminal, a diff) is built only once it is opened:
+  // a run has dozens of rows, most never opened.
+  const [opened, setOpened] = useState(false);
   const summary = (expandable: boolean) => (
     <>
       {/* On hover the tool glyph cross-fades to a plain-text affordance —
@@ -113,10 +132,25 @@ function AgentToolDisclosure({
         {toolRowLabel(name, running)}
       </span>
       {elapsed ? <span className="agent-tool-elapsed">{elapsed}</span> : null}
+      {code ? <CodeToolMeta row={code} /> : null}
       {statusNode}
       {redacted ? <span className="agent-redacted">{t("Redacted")}</span> : null}
     </>
   );
+  if (code) {
+    return (
+      <details
+        className="agent-tool-disclosure"
+        data-status={status}
+        data-code-kind={code.kind}
+        onToggle={(event) => setOpened(event.currentTarget.open)}
+      >
+        <summary>{summary(true)}</summary>
+        {opened ? <CodeToolBody row={code} /> : null}
+        {callId && fullOutput ? <FullOutputLink toolCallId={callId} /> : null}
+      </details>
+    );
+  }
   if (!body && !fullOutput) {
     return (
       <div className="agent-tool-disclosure agent-tool-disclosure-static" data-status={status}>
@@ -134,9 +168,14 @@ function AgentToolDisclosure({
 }
 
 export function AgentToolPartRow({ part }: { part: Extract<AgentChatPart, { type: "tool" }> }) {
+  const codeRow = useMemo(
+    () => toolRowOf(part.id, part.raw, part.status),
+    [part.id, part.raw, part.status],
+  );
   return (
     <AgentToolDisclosure
       callId={part.id}
+      codeRow={codeRow}
       name={part.name}
       status={part.status}
       text={part.text}
