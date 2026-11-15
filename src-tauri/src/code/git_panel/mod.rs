@@ -19,6 +19,7 @@
 //! - [`github`]: pull requests, their comments and checks, through the
 //!   GitHub connector and its rules (lot C5.2).
 
+pub mod baseline;
 pub mod gate;
 pub mod git;
 pub mod github;
@@ -33,6 +34,22 @@ use tauri::AppHandle;
 
 use crate::code::repo_git::Hooks;
 use crate::domain::types::AppError;
+
+/// Whether the panel's git is confined (git's Seatbelt profile, macOS).
+pub const SANDBOXED: bool = cfg!(target_os = "macos");
+
+/// Without a sandbox, a gesture that can make git start a program the
+/// repository's configuration names (a merge driver on a stash put back,
+/// a checkout's) asks the person to confirm it first.
+fn unsandboxed_confirmation(confirmed: bool) -> Result<(), AppError> {
+    if SANDBOXED || confirmed {
+        return Ok(());
+    }
+    Err(AppError::new(
+        "code_git_unsandboxed",
+        "Without a sandbox on this system, git may run a program your repository's configuration names (a merge driver, a signature check). Confirm to go on.",
+    ))
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +109,10 @@ pub struct PanelStatus {
     pub notice: Option<String>,
     /// The folder's place in its repository (`""` at the top).
     pub prefix: String,
+    /// Whether the panel's git runs under its profile, which starts no
+    /// program a configuration names (macOS). Elsewhere nothing confines
+    /// it, and the panel says so (audit of P5, D2).
+    pub sandboxed: bool,
     /// Whether a commit may go now (with the status, so the panel never
     /// shows one without the other).
     pub readiness: Option<Readiness>,
@@ -116,6 +137,7 @@ pub async fn code_git_status(
                 status: None,
                 notice: Some(error.code),
                 prefix: String::new(),
+                sandboxed: SANDBOXED,
                 readiness: None,
                 github: None,
             })
@@ -164,6 +186,7 @@ pub async fn code_git_status(
             status: Some(status),
             notice: None,
             prefix: repo.prefix.clone(),
+            sandboxed: SANDBOXED,
             readiness: Some(readiness),
             github: Some(github),
         })
@@ -292,6 +315,7 @@ async fn commit_with_their_hooks(
     let session = request.session_id.clone();
     blocking(move || {
         let repo = git::Repo::open(&folder, Some(&data))?;
+        let baseline = baseline::load(&data, &session)?;
         let recheck = || -> Result<(), AppError> {
             gate::run_stopped(
                 crate::code::service::run_for(&session).as_deref(),
@@ -303,7 +327,7 @@ async fn commit_with_their_hooks(
             }
             gate::hooks_allowed(&folder, trust.as_deref())
         };
-        git::commit_with_their_hooks(&repo, &request.message, recheck)
+        git::commit_with_their_hooks(&repo, &request.message, &baseline, recheck)
             .map(|commit| Committed { commit })
     })
     .await
@@ -318,11 +342,17 @@ pub struct BranchRequest {
     /// switch to a branch the repository has.
     #[serde(default)]
     pub create: bool,
+    /// Without a sandbox: the person confirmed the switch.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[tauri::command]
 pub async fn code_git_branch(app: AppHandle, request: BranchRequest) -> Result<(), AppError> {
     let repo = repo_of(&app, &request.session_id).await?;
+    if !request.create {
+        unsandboxed_confirmation(request.confirmed)?;
+    }
     blocking(move || {
         if request.create {
             git::create_branch(&repo, &request.name, true)
@@ -346,10 +376,19 @@ pub struct StashRequest {
     /// `push` only: untracked files too.
     #[serde(default)]
     pub untracked: bool,
+    /// Without a sandbox: the person confirmed putting a stash back.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[tauri::command]
 pub async fn code_git_stash(app: AppHandle, request: StashRequest) -> Result<(), AppError> {
+    if matches!(
+        request.action,
+        git::StashAction::Pop | git::StashAction::Apply
+    ) {
+        unsandboxed_confirmation(request.confirmed)?;
+    }
     let repo = repo_of(&app, &request.session_id).await?;
     blocking(move || match (request.action, request.index) {
         (git::StashAction::Push, _) => git::stash_push(&repo, &request.message, request.untracked),

@@ -170,3 +170,11 @@
   font-size: var(--fs-sm);
   white-space: pre-wrap;
 }
+
+.code-git-unsandboxed {
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--destructive);
+  border-radius: var(--r-sm);
+  color: var(--destructive);
+  font-size: var(--fs-sm);
+}

@@ -5878,3 +5878,28 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
 | `src/components/agent/CodeModeControls.tsx` | Bouton et onglet « Git » | Réappliquer |
 | `src/components/code/review/HunkReview.tsx`, `src/lib/code/hunk-review.ts` | « Stage what I keep » | Réappliquer |
 | `src/lib/code/dock.ts` | Onglet `git` | Réappliquer |
+
+## Le panneau git, passe 2 (audit de P5, 2026-11-15)
+
+- **D1** : `git_panel/baseline.rs`, empreinte de tout ce que la revue ne
+  montre pas (fichiers ignorés, dossier git hors données), prise au début
+  du run (`code_review_start`) et exigée identique pour un commit avec
+  hooks, bornée (400 000 entrées, 30 s). Mise en garde à côté de la case.
+- **D2** : profil Seatbelt de git, `process-exec` limité au binaire et à
+  `libexec/git-core` (`repo_git_jail::exec_list`) ; `NEUTRAL` complété en
+  profondeur ; « Not sandboxed » et double clic hors macOS.
+- **D3** : commentaire de PR en bloc JSON à délimiteur aléatoire, auteur et
+  association, brouillon pour un auteur sans droit d'écriture.
+- **D4 à D8** : écritures de la table toujours demandées ; runbook
+  `docs/runbooks/code-p5-gate.md` ; une seule liste blanche
+  (`child_env::closed`, aussi pour le terminal et tout git de l'app hors
+  Windows) ; hooks avec la configuration git de la personne
+  (`repo_git::their_commit_git`) ; tests des branches fermées M3, M4, M6.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/code/repo_git.rs` | `NEUTRAL` complété, liste blanche dans `base_with`, `their_commit_git`, `filtered_answer` | Réappliquer |
+| `src-tauri/src/code/repo_git_jail.rs` | `exec_list` (liste fermée de programmes) | Réappliquer |
+| `src-tauri/src/code/surface/terminal.rs` | Environnement par `child_env::closed`, `SYSTEM_PATH` réexporté | Réappliquer |
+| `src-tauri/src/child_env.rs` | `passes_shell`, `closed_name` | Réappliquer |
+| `src-tauri/src/code_review/mod.rs` | Empreinte de départ enregistrée au démarrage du mode Code | Réappliquer |

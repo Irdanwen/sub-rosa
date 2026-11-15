@@ -337,10 +337,25 @@ fn quoted(path: &Path) -> String {
 #[cfg(target_os = "macos")]
 pub(crate) fn profile(jail: &Jail) -> String {
     let (binary, prefix) = git().unwrap_or_else(|| (super::no_git_dir().join("git"), None));
-    let mut exec: Vec<PathBuf> = vec![binary];
-    exec.extend(prefix.clone());
+    let exec = exec_list(&binary, prefix.as_deref());
     let reads: Vec<PathBuf> = prefix.into_iter().collect();
     render_profile(jail, &exec, &reads)
+}
+
+/// What a git under its profile may start, a closed list (audit of P5,
+/// D2): its own binary and its helpers in `<prefix>/libexec/git-core`,
+/// nothing else of the prefix (a developer folder holds python, perl and
+/// more), and no shell. So no program a configuration names starts, a
+/// merge driver, a signature verifier, a pager, an editor, a credential
+/// helper or a hook alike, whatever key names it: by construction, not by
+/// a list of keys.
+#[cfg(target_os = "macos")]
+pub(crate) fn exec_list(binary: &Path, prefix: Option<&Path>) -> Vec<PathBuf> {
+    let mut exec = vec![binary.to_path_buf()];
+    if let Some(prefix) = prefix {
+        exec.push(prefix.join("libexec").join("git-core"));
+    }
+    exec
 }
 
 /// [`profile`] with what may run (`exec`: a file or a folder of programs)

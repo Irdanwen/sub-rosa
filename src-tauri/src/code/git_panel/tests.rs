@@ -435,7 +435,27 @@ fn every_git_of_the_panel_carries_the_forced_keys() {
         };
         assert_eq!(last("safe.bareRepository"), Some("explicit"), "{hooks:?}");
         assert_eq!(last("core.fsmonitor"), Some("false"), "{hooks:?}");
-        assert_eq!(last("core.attributesFile"), Some("/dev/null"), "{hooks:?}");
+        // The person's own commit gets their configuration (audit D7): no
+        // attribute or filter of theirs cut, no identity file, no `C`.
+        assert_eq!(
+            last("core.attributesFile"),
+            match hooks {
+                Hooks::Off => Some("/dev/null"),
+                Hooks::Theirs => None,
+            },
+            "{hooks:?}"
+        );
+        if hooks == Hooks::Theirs {
+            assert_eq!(count, 2, "{config:?}");
+            for absent in [
+                "GIT_ATTR_SOURCE",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_NOSYSTEM",
+            ] {
+                assert!(!envs.contains_key(absent), "{absent}");
+            }
+            assert_ne!(envs.get("LC_ALL").map(String::as_str), Some("C"));
+        }
         assert_eq!(
             last("core.hooksPath"),
             match hooks {
@@ -450,7 +470,7 @@ fn every_git_of_the_panel_carries_the_forced_keys() {
         );
         assert_eq!(envs["GIT_DIR"], location.git_dir.to_string_lossy());
         assert_eq!(envs["GIT_WORK_TREE"], location.toplevel.to_string_lossy());
-        assert!(envs.contains_key("GIT_ATTR_SOURCE"));
+        assert_eq!(envs.contains_key("GIT_ATTR_SOURCE"), hooks == Hooks::Off);
     }
 }
 
@@ -654,11 +674,14 @@ fn a_file_changed_while_checking_refuses_the_commit_with_hooks() {
         "pre-commit",
         &bench.marks.join("pre-commit"),
     );
+    // Their hooks, whatever a global `core.hooksPath` of the machine says.
+    sh(&bench.repo, &["config", "core.hooksPath", ".git/hooks"]);
     std::fs::write(bench.repo.join("a.txt"), "two\n").unwrap();
     let repo = open(&bench);
     git::stage(&repo, &["a.txt".to_string()], true).unwrap();
     let head = out(&bench.repo, &["rev-parse", "HEAD"]);
-    let refused = git::commit_with_their_hooks(&repo, "x", || {
+    let baseline = super::baseline::tree_print(&repo).unwrap();
+    let refused = git::commit_with_their_hooks(&repo, "x", &baseline, || {
         std::fs::write(bench.repo.join("b.txt"), "written meanwhile\n").unwrap();
         Ok(())
     });
@@ -670,13 +693,386 @@ fn a_file_changed_while_checking_refuses_the_commit_with_hooks() {
         marked(&bench)
     );
     // A refusing check refuses too; a quiet one commits, hooks and all.
-    let refused = git::commit_with_their_hooks(&repo, "x", || {
+    let refused = git::commit_with_their_hooks(&repo, "x", &baseline, || {
         Err(crate::domain::types::AppError::new(
             "code_git_run_active",
             "busy",
         ))
     });
     assert_eq!(refused.unwrap_err().code, "code_git_run_active");
-    git::commit_with_their_hooks(&repo, "x", || Ok(())).unwrap();
+    git::commit_with_their_hooks(&repo, "x", &baseline, || Ok(())).unwrap();
     assert_eq!(marked(&bench), ["pre-commit"]);
+}
+
+/// Audit of P5, D1 (the auditor's e3): the hook runs `node_modules/.bin/lint`,
+/// a file git ignores. Rewritten after the run started, or while the commit
+/// is being checked, it refuses the commit and never runs; untouched, it
+/// runs, as the person's own tool.
+#[test]
+fn a_tool_git_ignores_rewritten_by_the_agent_never_runs_in_their_hooks() {
+    let bench = bench();
+    std::fs::write(bench.repo.join(".gitignore"), "node_modules/\n").unwrap();
+    sh(&bench.repo, &["add", ".gitignore"]);
+    sh(
+        &bench.repo,
+        &["commit", "-q", "--no-verify", "-m", "ignore"],
+    );
+    let lint = bench.repo.join("node_modules/.bin/lint");
+    let tool = |mark: &str| {
+        hook(
+            &bench.repo.join("node_modules/.bin"),
+            "lint",
+            &bench.marks.join(mark),
+        )
+    };
+    tool("lint-as-installed");
+    std::fs::write(
+        bench.repo.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\n./node_modules/.bin/lint\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            bench.repo.join(".git/hooks/pre-commit"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    sh(&bench.repo, &["config", "core.hooksPath", ".git/hooks"]);
+    let repo = open(&bench);
+    // The run starts here.
+    let baseline = super::baseline::tree_print(&repo).unwrap();
+    std::fs::write(bench.repo.join("a.txt"), "two\n").unwrap();
+    git::stage(&repo, &["a.txt".to_string()], true).unwrap();
+    // Rewritten by the agent after the start, its times put back.
+    let before = std::fs::metadata(&lint).unwrap().modified().unwrap();
+    tool("lint-rewritten");
+    std::fs::File::options()
+        .write(true)
+        .open(&lint)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+    assert_eq!(
+        git::commit_with_their_hooks(&repo, "x", &baseline, || Ok(()))
+            .unwrap_err()
+            .code,
+        "code_git_changed_since_start"
+    );
+    assert!(
+        marked(&bench).iter().all(|mark| mark == "bin"),
+        "{:?}",
+        marked(&bench)
+    );
+    // Rewritten while the commit is checked.
+    tool("lint-as-installed");
+    let baseline = super::baseline::tree_print(&repo).unwrap();
+    let refused = git::commit_with_their_hooks(&repo, "x", &baseline, || {
+        tool("lint-during-check");
+        Ok(())
+    });
+    assert_eq!(refused.unwrap_err().code, "code_git_changed_while_checking");
+    assert!(
+        marked(&bench).iter().all(|mark| mark == "bin"),
+        "{:?}",
+        marked(&bench)
+    );
+    // Untouched since the start: the hook runs the person's tool.
+    tool("lint-as-installed");
+    let baseline = super::baseline::tree_print(&repo).unwrap();
+    git::commit_with_their_hooks(&repo, "x", &baseline, || Ok(())).unwrap();
+    assert!(marked(&bench).contains(&"lint-as-installed".to_string()));
+}
+
+/// The git folder is in the print too: a hook or the configuration changed
+/// since the start refuses; what the panel's own gestures rewrite (the
+/// index, objects, refs, `HEAD`) does not.
+#[test]
+fn the_git_folder_changed_since_the_start_refuses_their_hooks() {
+    let bench = bench();
+    let repo = open(&bench);
+    let baseline = super::baseline::tree_print(&repo).unwrap();
+    std::fs::write(bench.repo.join("a.txt"), "two\n").unwrap();
+    git::stage(&repo, &["a.txt".to_string()], true).unwrap();
+    git::commit(&repo, "panel commit", Hooks::Off).unwrap();
+    git::create_branch(&repo, "side", true).unwrap();
+    assert_eq!(super::baseline::tree_print(&repo).unwrap(), baseline);
+    hook(
+        &bench.repo.join(".git/hooks"),
+        "pre-commit",
+        &bench.marks.join("x"),
+    );
+    assert_ne!(super::baseline::tree_print(&repo).unwrap(), baseline);
+    std::fs::remove_file(bench.repo.join(".git/hooks/pre-commit")).unwrap();
+    sh(&bench.repo, &["config", "core.pager", "less"]);
+    assert_ne!(super::baseline::tree_print(&repo).unwrap(), baseline);
+}
+
+/// Past its bounds the print refuses rather than guess.
+#[test]
+fn a_print_past_its_bounds_refuses() {
+    let bench = bench();
+    std::fs::write(bench.repo.join(".gitignore"), "build/\n").unwrap();
+    std::fs::create_dir_all(bench.repo.join("build")).unwrap();
+    for n in 0..20 {
+        std::fs::write(bench.repo.join(format!("build/{n}.o")), "x").unwrap();
+    }
+    let repo = open(&bench);
+    assert_eq!(
+        super::baseline::tree_print_within(&repo, 5, std::time::Duration::from_secs(30))
+            .unwrap_err()
+            .code,
+        "code_git_tree_too_large"
+    );
+    assert_eq!(
+        super::baseline::tree_print_within(&repo, 1000, std::time::Duration::ZERO)
+            .unwrap_err()
+            .code,
+        "code_git_tree_too_large"
+    );
+    let data = bench.data.clone();
+    assert_eq!(
+        super::baseline::load(&data, "never-started")
+            .unwrap_err()
+            .code,
+        "code_git_no_baseline"
+    );
+    super::baseline::record(&data, "s1", &bench.repo);
+    assert_eq!(
+        super::baseline::load(&data, "s1").unwrap(),
+        super::baseline::tree_print(&repo).unwrap()
+    );
+}
+
+/// Audit of P5, D2: every key of the audit that names a program, set in
+/// the repository, and the panel's every gesture (status, the stash and
+/// putting it back over a conflict, the diff of the proposed message, a
+/// switch, a commit): nothing starts. By construction: the profile lets
+/// git start its own binary and helpers only (`exec_list`).
+#[cfg(target_os = "macos")]
+#[test]
+fn no_program_a_configuration_names_starts() {
+    let bench = bench();
+    let marks = bench.marks.clone();
+    let program = |name: &str| {
+        let path = marks.join(format!("{name}.sh"));
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ntouch '{}'\ncat >/dev/null 2>&1\nexit 0\n",
+                marks.join(name).display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.display().to_string()
+    };
+    // A stash commit signed with SSH, which `stash list` reads every
+    // refresh.
+    let head = out(&bench.repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let tree = out(&bench.repo, &["rev-parse", "HEAD^{tree}"])
+        .trim()
+        .to_string();
+    let signed = format!(
+        "tree {tree}\nparent {head}\nauthor P <p@e.org> 1 +0000\ncommitter P <p@e.org> 1 +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lHAAAAAQ==\n -----END SSH SIGNATURE-----\n\nWIP on main: x\n"
+    );
+    let mut child = test_git()
+        .current_dir(&bench.repo)
+        .args([
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+            "--literally",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(signed.as_bytes())
+            .unwrap();
+    }
+    let commit = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    sh(
+        &bench.repo,
+        &[
+            "update-ref",
+            "--create-reflog",
+            "-m",
+            "WIP on main: x",
+            "refs/stash",
+            commit.trim(),
+        ],
+    );
+    std::fs::create_dir_all(bench.repo.join(".git/info")).unwrap();
+    std::fs::write(
+        bench.repo.join(".git/info/attributes"),
+        "a.txt merge=evil diff=evil\n*.bin filter=evil\n",
+    )
+    .unwrap();
+    for (key, name) in [
+        ("merge.evil.driver", "mergedrv"),
+        ("diff.evil.command", "diffcmd"),
+        ("diff.evil.textconv", "textconv"),
+        ("diff.external", "extdiff"),
+        ("filter.evil.clean", "clean"),
+        ("filter.evil.smudge", "smudge"),
+        ("filter.evil.process", "process"),
+        ("gpg.ssh.program", "sshprog"),
+        ("gpg.x509.program", "x509prog"),
+        ("gpg.program", "gpgprog"),
+        ("core.pager", "pager"),
+        ("core.editor", "editor"),
+        ("sequence.editor", "seqeditor"),
+        ("core.fsmonitor", "fsmonitor"),
+        ("core.sshCommand", "sshcmd"),
+        ("core.askPass", "askpass"),
+        ("credential.helper", "credential"),
+        ("gpg.ssh.defaultKeyCommand", "keycmd"),
+    ] {
+        sh(&bench.repo, &["config", key, &program(name)]);
+    }
+    sh(&bench.repo, &["config", "log.showSignature", "true"]);
+    sh(&bench.repo, &["config", "core.hooksPath", ".git/hooks"]);
+    hook(
+        &bench.repo.join(".git/hooks"),
+        "pre-commit",
+        &marks.join("hook"),
+    );
+    let repo = open(&bench);
+    let _ = git::status(&repo);
+    let _ = git::stashes(&repo);
+    // A stash put back over a conflicting commit: the merge driver's turn.
+    std::fs::write(bench.repo.join("a.txt"), "stash\n").unwrap();
+    let _ = git::stash_push(&repo, "wip", false);
+    std::fs::write(bench.repo.join("a.txt"), "head\n").unwrap();
+    let _ = git::stage(&repo, &["a.txt".to_string()], true);
+    let _ = git::commit(&repo, "head", Hooks::Off);
+    let _ = git::stash_act(&repo, 0, StashAction::Pop);
+    std::fs::write(bench.repo.join("a.txt"), "again\n").unwrap();
+    let _ = git::stage(&repo, &["a.txt".to_string()], true);
+    let _ = git::staged_diff(&repo, 64 * 1024);
+    let _ = git::create_branch(&repo, "side", true);
+    let _ = git::commit(&repo, "on side", Hooks::Off);
+    let _ = git::signs(&repo);
+    let started: Vec<String> = marked(&bench)
+        .into_iter()
+        .filter(|name| !name.ends_with(".sh") && name != "bin")
+        .collect();
+    assert!(
+        started.is_empty(),
+        "a configured program started: {started:?}"
+    );
+    // The closed list itself: git's binary and its helpers, nothing more.
+    let profile = crate::code::repo_git::jail_profile_for_tests();
+    let exec: Vec<&str> = profile
+        .split("(allow process-exec\n")
+        .nth(1)
+        .unwrap()
+        .split(")\n(deny mach-lookup)")
+        .next()
+        .unwrap()
+        .lines()
+        .collect();
+    assert_eq!(exec.len(), 2, "{exec:?}");
+    assert!(exec[1].ends_with("/libexec/git-core\")"), "{exec:?}");
+}
+
+/// Audit of P5, D8 (M3): a signing setting git cannot read is taken as
+/// signing, and the commit refused.
+#[test]
+fn an_unreadable_signing_setting_refuses_the_commit() {
+    let bench = bench();
+    sh(&bench.repo, &["config", "commit.gpgsign", "maybe"]);
+    std::fs::write(bench.repo.join("a.txt"), "two\n").unwrap();
+    let repo = open(&bench);
+    git::stage(&repo, &["a.txt".to_string()], true).unwrap();
+    assert!(git::signs(&repo));
+    assert_eq!(
+        git::commit(&repo, "x", Hooks::Off).unwrap_err().code,
+        "code_git_signing"
+    );
+}
+
+/// Audit of P5, D8 (M4): an answer of `check-attr` that leaves a path out
+/// counts every path as filtered.
+#[test]
+fn a_partial_answer_of_check_attr_counts_every_path() {
+    let paths = vec!["a.txt".to_string(), "b.bin".to_string()];
+    let full = b"a.txt\0filter\0unspecified\0b.bin\0filter\0lfs\0";
+    assert_eq!(
+        crate::code::repo_git::filtered_answer(full, &paths),
+        ["b.bin"]
+    );
+    let partial = b"a.txt\0filter\0unspecified\0";
+    assert_eq!(
+        crate::code::repo_git::filtered_answer(partial, &paths),
+        paths
+    );
+    assert_eq!(crate::code::repo_git::filtered_answer(b"", &paths), paths);
+}
+
+/// Audit of P5, D8 (M6): an index that names a file inside a `.git`
+/// (written by hand, as the agent could outside the jail) is refused
+/// before anything uses it.
+#[test]
+fn an_index_that_names_a_file_inside_git_is_refused() {
+    let bench = bench();
+    let blob = out(&bench.repo, &["rev-parse", "HEAD:a.txt"])
+        .trim()
+        .to_string();
+    for name in ["sub/.git/config", "sub/.GIT/hooks/pre-commit", ".git/x"] {
+        write_index(&bench.repo.join(".git/index"), &blob, &["a.txt", name]);
+        let repo = open(&bench);
+        assert_eq!(
+            repo.index_is_plain().unwrap_err().code,
+            "code_git_index_unsafe",
+            "{name}"
+        );
+    }
+    write_index(&bench.repo.join(".git/index"), &blob, &["a.txt"]);
+    assert!(open(&bench).index_is_plain().is_ok());
+}
+
+/// An index (version 2) naming `names`, each the blob `oid`, with its
+/// checksum: what git reads without checking the names.
+fn write_index(path: &Path, oid: &str, names: &[&str]) {
+    let mut names: Vec<&str> = names.to_vec();
+    names.sort_unstable();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"DIRC");
+    bytes.extend_from_slice(&2_u32.to_be_bytes());
+    bytes.extend_from_slice(&(names.len() as u32).to_be_bytes());
+    let oid: Vec<u8> = (0..oid.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&oid[i..i + 2], 16).unwrap())
+        .collect();
+    for name in names {
+        let start = bytes.len();
+        bytes.extend_from_slice(&[0_u8; 24]);
+        bytes.extend_from_slice(&0o100644_u32.to_be_bytes());
+        bytes.extend_from_slice(&[0_u8; 12]);
+        bytes.extend_from_slice(&oid);
+        bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        let length = bytes.len() - start;
+        let padded = (length + 8) / 8 * 8;
+        bytes.resize(start + padded, 0);
+    }
+    let digest = sha1_smol::Sha1::from(&bytes).digest().bytes();
+    bytes.extend_from_slice(&digest);
+    std::fs::write(path, bytes).unwrap();
 }

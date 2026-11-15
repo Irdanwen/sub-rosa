@@ -16,6 +16,7 @@ import {
   readComments,
   readPullRequest,
   readPullRequests,
+  TRUSTED_ASSOCIATIONS,
 } from "../../../lib/code/git";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
@@ -120,7 +121,9 @@ export function GithubSection({
       return;
     }
     const text = commentRequest(comment, pr.number);
-    if (seams.isBusy(sessionId)) {
+    // A comment from someone without write access is only drafted: the
+    // person reads it in the composer before it goes.
+    if (seams.isBusy(sessionId) || !TRUSTED_ASSOCIATIONS.includes(comment.association)) {
       seams.restoreDraft(sessionId, text);
       setNote(t("The comment is in the composer, to send once the assistant is done."));
     } else {
@@ -188,7 +191,9 @@ export function GithubSection({
               <ul className="code-git-list">
                 {(comments ?? []).map((comment) => (
                   <li key={comment.id} className="code-git-comment">
-                    <p className="code-git-muted">{comment.author}</p>
+                    <p className="code-git-muted">
+                      {comment.author} ({comment.association.toLowerCase()})
+                    </p>
                     <p>{comment.body}</p>
                     <button
                       type="button"

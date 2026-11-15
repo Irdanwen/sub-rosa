@@ -117,8 +117,11 @@ impl Repo {
             hooks,
             writes_tree,
         );
-        // A name is a name, never a pattern.
-        command.env("GIT_LITERAL_PATHSPECS", "1");
+        // A name is a name, never a pattern; not for the person's own
+        // commit (their hooks inherit what git has, `Hooks::Theirs`).
+        if hooks == Hooks::Off {
+            command.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         command
     }
 
@@ -147,7 +150,7 @@ impl Repo {
         Ok(output.stdout)
     }
 
-    fn read(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
+    pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
         self.run_with(args, None, Hooks::Off, false)
     }
 
@@ -761,21 +764,33 @@ pub fn worktree_print(repo: &Repo) -> Result<String, AppError> {
         .collect())
 }
 
-/// Commits what is staged with the person's hooks, the check that allows
-/// them (`recheck`: the run stopped, the review empty and complete, the
-/// project trusted, all read again now) bracketed by two prints of the
-/// working tree: a file written while it ran, by the agent or anything
-/// else, refuses the commit rather than run hooks on what nobody checked.
+/// Commits what is staged with the person's hooks. Everything git does not
+/// show (the files it ignores, its own folder: `baseline::tree_print`) must
+/// be as it was when the run started (`baseline`, recorded then), and the
+/// check that allows them (`recheck`: the run stopped, the review empty and
+/// complete, the project trusted, all read again now) is bracketed by two
+/// prints of the whole project: a file written while it ran, by the agent
+/// or anything else, refuses the commit rather than run hooks on what
+/// nobody checked (audit of P5, D1).
 pub fn commit_with_their_hooks(
     repo: &Repo,
     message: &str,
+    baseline: &str,
     recheck: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<String, AppError> {
     checked_message(message)?;
+    let before_tree = super::baseline::tree_print(repo)?;
     let before = worktree_print(repo)?;
+    if before_tree != baseline {
+        return Err(AppError::new(
+            "code_git_changed_since_start",
+            "Something changed since the run started in files git ignores or in the repository's git folder (node_modules, a hook, the configuration). Your hooks do not run: commit without them.",
+        ));
+    }
     recheck()?;
     let after = worktree_print(repo)?;
-    if before != after {
+    let after_tree = super::baseline::tree_print(repo)?;
+    if before != after || before_tree != after_tree {
         return Err(AppError::new(
             "code_git_changed_while_checking",
             "A file changed while Sub Rosa checked the project. Nothing was committed: look at the review again.",

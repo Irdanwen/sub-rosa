@@ -42,6 +42,16 @@ const NEUTRAL: &[(&str, &str)] = &[
     // Never needed (every command names its git folder, `GIT_DIR`), and
     // kept in depth: no folder is ever a bare repository by itself.
     ("safe.bareRepository", "explicit"),
+    // A signature check names a program by the signature's own format
+    // (audit of P5, D2): never shown, and every verifier off. In depth
+    // only: on macOS the profile's closed list of programs (`repo_git_jail`)
+    // is what keeps any program a configuration names from starting.
+    ("log.showSignature", "false"),
+    ("gpg.ssh.program", "false"),
+    ("gpg.x509.program", "false"),
+    ("gpg.ssh.defaultKeyCommand", "false"),
+    ("core.askPass", ""),
+    ("sequence.editor", "false"),
 ];
 
 fn null_device() -> &'static str {
@@ -108,6 +118,13 @@ fn base_with(
         Some(jail) => jail::git_program(jail),
         None => jail::git_program_unjailed(),
     };
+    // The app's one closed list of variables (`child_env::closed`), never
+    // its environment minus a denylist (audit of P5, D6). Windows needs its
+    // system variables to start a process at all: there, the denylists.
+    #[cfg(unix)]
+    crate::child_env::closed(&mut command);
+    #[cfg(not(unix))]
+    crate::child_env::scrub(&mut command);
     for name in SCRUBBED_ENV {
         command.env_remove(name);
     }
@@ -931,11 +948,13 @@ pub enum Hooks {
 ///   `safe.bareRepository=explicit` among them), `core.hooksPath` on the
 ///   null device unless `hooks` is [`Hooks::Theirs`], and every filter
 ///   driver the repository or `identity` defines switched off by name;
-/// - read an attribute: `GIT_ATTR_SOURCE` on the empty tree and
-///   `core.attributesFile` on the null device, so no attribute names a
-///   driver, a merge program or a conversion (a file a filter routes is
-///   refused by the caller before it is staged, from the real attributes,
-///   [`filtered_paths`]);
+/// - read the working tree's attributes: `GIT_ATTR_SOURCE` on the empty
+///   tree and `core.attributesFile` on the null device. Git still reads
+///   `$GIT_DIR/info/attributes` (no setting stops it), so an attribute
+///   there may name a driver: what keeps it from starting is the profile's
+///   closed list of programs (`repo_git_jail::exec_list`), not this. A file
+///   a filter routes is refused by the caller before it is staged, from
+///   the real attributes, [`filtered_paths`];
 /// - look for a repository: `GIT_DIR` is the git folder [`locate`] found,
 ///   `GIT_WORK_TREE` its working tree, and `GIT_CEILING_DIRECTORIES` the
 ///   folder above it, so even a git that dropped `GIT_DIR` would stop there;
@@ -951,6 +970,9 @@ pub fn on_repository(
     hooks: Hooks,
     writes_tree: bool,
 ) -> Command {
+    if hooks == Hooks::Theirs {
+        return their_commit_git(location);
+    }
     let mut jail = Jail::none()
         .reading(&location.toplevel)
         .writing(&location.git_dir)
@@ -973,10 +995,7 @@ pub fn on_repository(
             .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
     );
     all.extend(switched_off(drivers_listed(listing)));
-    let mut command = match hooks {
-        Hooks::Off => base(identity, &all, &jail),
-        Hooks::Theirs => base_with(identity, &all, None),
-    };
+    let mut command = base(identity, &all, &jail);
     let empty_tree = if is_sha256(location, resolve_head(location).as_deref()) {
         EMPTY_TREE_SHA256
     } else {
@@ -991,6 +1010,38 @@ pub fn on_repository(
         )
         .env("GIT_ATTR_SOURCE", empty_tree)
         .current_dir(&location.toplevel);
+    command
+}
+
+/// The git of a commit that runs the person's hooks (`Hooks::Theirs`):
+/// their own configuration, as their git reads it (system, global, the
+/// repository's), so their hooks and the tools they call get what they
+/// expect (audit of P5, D7): no setting of the app's that cuts attributes
+/// or filters, no `C` locale, no identity file of the app's. Only the two
+/// keys every git of the app carries (`safe.bareRepository=explicit`,
+/// `core.fsmonitor=false`), the closed list of variables, the git folder
+/// and working tree the app located, and the ceiling above it. It runs only
+/// after the whole project was checked unchanged since the run started,
+/// its configuration and hooks included (`git_panel::baseline`): what it
+/// reads is the person's, not the agent's.
+fn their_commit_git(location: &Location) -> Command {
+    let mut command = jail::git_program_unjailed();
+    command
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+        .env("GIT_CONFIG_VALUE_0", "explicit")
+        .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_1", "false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_DIR", &location.git_dir)
+        .env("GIT_WORK_TREE", &location.toplevel)
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            location.toplevel.parent().unwrap_or(&location.toplevel),
+        )
+        .stdin(Stdio::null())
+        .current_dir(&location.toplevel);
+    crate::win_console::hide_console(&mut command);
     command
 }
 
@@ -1017,7 +1068,13 @@ pub fn filtered_paths(location: &Location, paths: &[String]) -> Vec<String> {
     if !output.status.success() {
         return paths.to_vec();
     }
-    let fields: Vec<&[u8]> = output.stdout.split(|byte| *byte == 0).collect();
+    filtered_answer(&output.stdout, paths)
+}
+
+/// `check-attr -z filter` output read for `paths`: the filtered ones, or
+/// every path when git did not answer for each of them (fails closed).
+pub(crate) fn filtered_answer(stdout: &[u8], paths: &[String]) -> Vec<String> {
+    let fields: Vec<&[u8]> = stdout.split(|byte| *byte == 0).collect();
     let mut out = Vec::new();
     let mut answered = 0;
     for triple in fields.chunks(3) {
@@ -1031,6 +1088,13 @@ pub fn filtered_paths(location: &Location, paths: &[String]) -> Vec<String> {
         return paths.to_vec();
     }
     out
+}
+
+/// The profile a git of the app runs under, for a test that reads its
+/// closed list of programs.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn jail_profile_for_tests() -> String {
+    jail::profile(&Jail::none())
 }
 
 /// The person's identity and signing, as the app reads their global

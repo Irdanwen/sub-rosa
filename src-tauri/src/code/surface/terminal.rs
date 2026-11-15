@@ -34,26 +34,21 @@ pub const MAIN_WINDOW: &str = "main";
 /// The most terminals open at once.
 const MAX_OPEN: usize = 8;
 
-/// The variables the person's shell starts with, a closed list: who they
-/// are, their shell and their language. Everything else of the app's
-/// process stays out (its own coordinates, a provider's key, a tool's
-/// settings): the login shell builds the rest from the person's profile.
-/// `PATH` is the system's, which the profile extends.
-pub const ALLOWED: &[&str] = &["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"];
-/// The prefix of the locale variables (`LC_ALL`, `LC_CTYPE`...).
-const LOCALE_PREFIX: &str = "LC_";
-/// The system's `PATH`.
-pub const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// The variables the person's shell starts with: the one closed list of
+/// the app (`child_env::closed`: who they are, their temporary folder,
+/// their language, values checked), plus their `SHELL` (an absolute path).
+/// Everything else of the app's process stays out (its own coordinates, a
+/// provider's key, a tool's settings): the login shell builds the rest from
+/// the person's profile. `PATH` is the system's, which the profile extends.
+pub const ALLOWED: &[&str] = &["SHELL"];
+/// The system's `PATH`, defined once (`child_env`).
+pub use crate::child_env::SYSTEM_PATH;
 
-/// Whether the person's shell starts with this variable of the app's.
+/// Whether the person's shell may start with this variable of the app's
+/// (its value is checked too when the shell starts, `command_in`).
 #[must_use]
 pub fn is_allowed(name: &str) -> bool {
-    ALLOWED.contains(&name)
-        || (name.starts_with(LOCALE_PREFIX)
-            && name.len() > LOCALE_PREFIX.len()
-            && name[LOCALE_PREFIX.len()..]
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c == '_'))
+    ALLOWED.contains(&name) || crate::child_env::closed_name(name)
 }
 
 struct Open {
@@ -158,12 +153,14 @@ fn command_in(folder: &std::path::Path, program: &str, args: &[String]) -> Comma
     command.args(args);
     command.cwd(folder);
     command.env_clear();
-    for (name, value) in std::env::vars_os() {
-        if is_allowed(&name.to_string_lossy()) {
-            command.env(name, value);
-        }
+    // The app's one closed list (`PATH` the system's among it), then the
+    // person's shell when it is a plain absolute path.
+    for (name, value) in crate::child_env::closed_from(std::env::vars_os()) {
+        command.env(name, value);
     }
-    command.env("PATH", SYSTEM_PATH);
+    if let Some(shell) = std::env::var_os("SHELL").filter(|v| crate::child_env::passes_shell(v)) {
+        command.env("SHELL", shell);
+    }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     for (name, value) in git_overrides() {

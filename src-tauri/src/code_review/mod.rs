@@ -322,6 +322,17 @@ pub async fn code_review_start(
     let review =
         blocking(move || timeline_review::begin(&store, &timeline, &session_id, &run_id, &base))
             .await?;
+    // What the git panel's hooks check against: everything the review does
+    // not show, as it is before the agent acts (audit of P5, D1).
+    if let Ok(data) = crate::app_paths::app_data_dir(&app) {
+        let session_id = review.session_id.clone();
+        let folder = review.folder.clone();
+        blocking(move || {
+            crate::code::git_panel::baseline::record(&data, &session_id, &folder);
+            Ok(())
+        })
+        .await?;
+    }
     Ok(status_of(&Record::Timeline(review)))
 }
 

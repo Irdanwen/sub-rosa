@@ -328,7 +328,56 @@ pub fn decide(
             "The GitHub connector is turned off. Turn it on in Settings, under Connectors.",
         ));
     }
-    match policy::effective(&connector.tool_policy, tool) {
+    decide_rule(
+        connector,
+        tool,
+        arguments,
+        confirmed,
+        policy::effective(&connector.tool_policy, tool),
+    )
+}
+
+/// Whether an action writes, by the panel's closed table, whatever the
+/// server says of its tool (audit of P5, D4).
+#[must_use]
+pub fn writes(action: Action) -> bool {
+    matches!(action, Action::Create | Action::Reply)
+}
+
+/// [`decide`] for `action`: a write of the table asks unless the person
+/// allowed that tool explicitly, even when the server calls it read only.
+pub fn decide_for(
+    connector: &Connector,
+    action: Action,
+    tool: &ToolInfo,
+    arguments: &Value,
+    confirmed: Option<&str>,
+) -> Result<Option<Outcome>, AppError> {
+    if !connector.enabled {
+        return Err(AppError::new(
+            "code_github_off",
+            "The GitHub connector is turned off. Turn it on in Settings, under Connectors.",
+        ));
+    }
+    let mut rule = policy::effective(&connector.tool_policy, tool);
+    let explicit = connector
+        .tool_policy
+        .get(&tool.name)
+        .and_then(|rule| policy::Rule::parse(rule));
+    if writes(action) && rule == policy::Rule::Allow && explicit != Some(policy::Rule::Allow) {
+        rule = policy::Rule::Ask;
+    }
+    decide_rule(connector, tool, arguments, confirmed, rule)
+}
+
+fn decide_rule(
+    _connector: &Connector,
+    tool: &ToolInfo,
+    arguments: &Value,
+    confirmed: Option<&str>,
+    rule: policy::Rule,
+) -> Result<Option<Outcome>, AppError> {
+    match rule {
         policy::Rule::Deny => Err(AppError::new(
             "code_github_denied",
             "Your rules for the GitHub connector refuse this action. Change them in Settings, under Connectors.",
@@ -385,7 +434,7 @@ pub async fn act(
         )
     })?;
     let arguments = arguments(route, repo, branch, ask)?;
-    if let Some(confirm) = decide(&connector, tool, &arguments, confirmed)? {
+    if let Some(confirm) = decide_for(&connector, action, tool, &arguments, confirmed)? {
         return Ok(confirm);
     }
     let value = connectors::runtime::call_tool(pool, &connector, &tool.name, &arguments).await?;
@@ -590,5 +639,75 @@ mod tests {
         .unwrap();
         assert_eq!(args["pullNumber"], 7);
         assert_eq!(args["method"], "get_status");
+    }
+}
+
+/// Audit of P5, D4: a write of the closed table asks first even when the
+/// server says its tool only reads, unless the person allowed it.
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    fn tool(name: &str, read_only: bool) -> ToolInfo {
+        ToolInfo {
+            name: name.into(),
+            title: None,
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            read_only,
+            destructive: false,
+            ui_resource: None,
+        }
+    }
+
+    fn github(policy: &[(&str, &str)]) -> Connector {
+        Connector {
+            id: "github".into(),
+            name: "GitHub".into(),
+            url: connectors::github::MCP_URL.into(),
+            catalog_id: "github".into(),
+            auth: "github".into(),
+            enabled: true,
+            tool_policy: policy
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_write_of_the_table_always_asks_by_default() {
+        let args = json!({"owner": "o"});
+        for (action, name) in [
+            (Action::Create, "create_pull_request"),
+            (Action::Reply, "add_issue_comment"),
+        ] {
+            // The server calls it read only: the table knows better.
+            let lying = tool(name, true);
+            assert!(
+                matches!(
+                    decide_for(&github(&[]), action, &lying, &args, None).unwrap(),
+                    Some(Outcome::Confirm { .. })
+                ),
+                "{name}"
+            );
+            // The person's explicit allow is the one way past the question.
+            assert_eq!(
+                decide_for(&github(&[(name, "allow")]), action, &lying, &args, None).unwrap(),
+                None
+            );
+            assert_eq!(
+                decide_for(&github(&[(name, "deny")]), action, &lying, &args, None)
+                    .unwrap_err()
+                    .code,
+                "code_github_denied"
+            );
+        }
+        // A read of the table follows the server's hint and the rules.
+        let read = tool("pull_request_read", true);
+        assert_eq!(
+            decide_for(&github(&[]), Action::Checks, &read, &args, None).unwrap(),
+            None
+        );
     }
 }

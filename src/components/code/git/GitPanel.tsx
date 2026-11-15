@@ -42,6 +42,9 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
   const [runHooks, setRunHooks] = useState(false);
   const [branchName, setBranchName] = useState("");
   const [stashMessage, setStashMessage] = useState("");
+  // Without a sandbox, a gesture that may run a program of the repository's
+  // configuration takes a second click that says so (audit of P5, D2).
+  const [confirming, setConfirming] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -123,6 +126,16 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
         <strong>
           {status?.branch ?? (status?.detached ? t("No branch (detached)") : t("Loading"))}
         </strong>
+        {panel && !panel.sandboxed ? (
+          <span
+            className="code-git-unsandboxed"
+            title={t(
+              "On this system nothing confines the panel's git: a program your repository's configuration names may run.",
+            )}
+          >
+            {t("Not sandboxed")}
+          </span>
+        ) : null}
         {status && status.ahead > 0 ? (
           <span className="code-git-muted">
             {status.ahead === 1
@@ -254,6 +267,9 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
             />
             {t("Run my hooks for this commit")}
           </label>
+          <p className="code-git-muted">
+            {t("Your hooks run code of the project, including files git ignores.")}
+          </p>
           <button
             type="button"
             className="btn btn-secondary"
@@ -311,9 +327,19 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
                   type="button"
                   className="btn btn-ghost"
                   disabled={busy}
-                  onClick={() => void run(() => gitBranch(sessionId, branch.name, false))}
+                  onClick={() => {
+                    const key = `switch:${branch.name}`;
+                    if (panel && !panel.sandboxed && confirming !== key) {
+                      setConfirming(key);
+                      return;
+                    }
+                    setConfirming(null);
+                    void run(() => gitBranch(sessionId, branch.name, false, true));
+                  }}
                 >
-                  {t("Switch")}
+                  {confirming === `switch:${branch.name}`
+                    ? t("Switch? git may run a program of the repository")
+                    : t("Switch")}
                 </button>
               )}
             </li>
@@ -353,9 +379,21 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
                 type="button"
                 className="btn btn-ghost"
                 disabled={busy}
-                onClick={() => void run(() => gitStash(sessionId, "pop", { index: stash.index }))}
+                onClick={() => {
+                  const key = `pop:${stash.index}`;
+                  if (panel && !panel.sandboxed && confirming !== key) {
+                    setConfirming(key);
+                    return;
+                  }
+                  setConfirming(null);
+                  void run(() =>
+                    gitStash(sessionId, "pop", { index: stash.index, confirmed: true }),
+                  );
+                }}
               >
-                {t("Put back")}
+                {confirming === `pop:${stash.index}`
+                  ? t("Put back? git may run a program of the repository")
+                  : t("Put back")}
               </button>
               <button
                 type="button"

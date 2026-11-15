@@ -5596,9 +5596,10 @@ repository whose layout points outside itself is refused), and
 `core.fsmonitor=false`, the pager, the editor, `credential.helper`,
 `gpg.program` and `protocol.allow=never`; `core.hooksPath` on the null
 device; every filter driver the repository defines switched off by name;
-no attribute read (`GIT_ATTR_SOURCE` on the empty tree, `core.attributesFile`
-on the null device), so no attribute selects a driver, a merge program or a
-conversion; no global configuration of the person's, only a file the app
+no attribute of the working tree read (`GIT_ATTR_SOURCE` on the empty tree,
+`core.attributesFile` on the null device; git still reads
+`$GIT_DIR/info/attributes`, see the pass-2 addendum: what keeps a driver it
+names from starting is the profile's closed list of programs); no global configuration of the person's, only a file the app
 writes with their name, address and ignore file, read as the global one so
 the repository's own `user.*` still wins; and git's own Seatbelt profile
 (`repo_git_jail`), which starts no program but git. A file the repository's
@@ -5721,3 +5722,80 @@ outside every jail, as their terminal does. Branches are switched and
 stashes put back with the working tree's attributes unread, so a
 `text=auto` or `eol` rule is not applied to what they write (`core.autocrlf`
 still is).
+
+## Addendum 2026-11-15: the git panel, pass 2 (audit of P5)
+
+An independent audit of P5 scored it 7.2/10: the `/sr` workflow held
+against every attack, the panel had three medium flaws. Each is closed at
+its cause.
+
+**Their hooks run only on a project unchanged in everything the review
+does not show (D1).** The print that allowed them covered the working tree
+git shows, not the files it ignores nor its own folder: a hook that runs
+`node_modules/.bin/lint` (husky puts that folder first on the `PATH`) ran
+what the agent wrote there, outside every jail. When a run starts, the app
+now records a print of every path git ignores (folders whole) and of every
+entry of the repository's git folders but the data git reads and never
+runs (objects but `objects/info/`, refs, logs, the index, `HEAD`'s bytes,
+the `*_HEAD` files, `COMMIT_EDITMSG`, `description`), each by name, type,
+mode, size, modification and change times, device and inode, a link's
+target, and the content's hash for an executable or a script; the change
+time cannot be set back by a process (`git_panel::baseline`). A commit
+with the person's hooks is refused unless the print now is that one, and
+the check is bracketed by two such prints. Past 400,000 entries or 30
+seconds, or a folder that cannot be read, there is no print and the hooks
+are refused, said in a sentence. What the review shows and the person kept
+is the review's business (an empty, complete review is required, as
+before); the print covers the rest. The panel says next to the checkbox:
+"Your hooks run code of the project, including files git ignores."
+
+**What starts a program is closed by construction (D2).** The previous
+addendum said no attribute was read: false, git always reads
+`$GIT_DIR/info/attributes`, which may name a merge or diff driver, and keys
+like `log.showSignature` with `gpg.ssh.program` started a verifier on a
+mere `stash list`. A list of keys to neutralize is always incomplete. On
+macOS, every git of the panel already ran under git's Seatbelt profile;
+its list of what may start was git's whole installation prefix (a
+developer folder holds python, perl and more). It is now a closed list:
+git's binary and `<prefix>/libexec/git-core`, nothing else, no shell
+(`repo_git_jail::exec_list`). A test sets every key of the audit (merge and
+diff drivers through `info/attributes`, `diff.external`, the filters, the
+three signature programs with `log.showSignature`, pager, editors,
+`core.fsmonitor`, `core.sshCommand`, `core.askPass`, `credential.helper`,
+a hook) and runs every gesture of the panel: nothing starts; it also
+reads the profile and finds those two entries only. The known keys stay
+neutralized in depth (`NEUTRAL` gains the signature programs,
+`log.showSignature`, `core.askPass`, `sequence.editor`). On Windows nothing
+confines git: the panel shows "Not sandboxed", and putting a stash back or
+switching branches (where a configured program may start) takes a second
+click that says so. What a configuration names may run there; the only
+protection is the person's look at the repository.
+
+**A pull request comment is a third party's data (D3).** It went to the
+agent as the person's message, quoted with `> `, and a file name with line
+breaks left the quote. It is now one JSON line (`author`, `association`,
+`path`, `line`, `body`) in a block whose delimiter is random for each
+message and drawn again when the data holds it, after a sentence saying it
+is a third party's data and gives no order. A comment whose author has no
+write access (`association` outside `OWNER`, `MEMBER`, `COLLABORATOR`) is
+put in the composer, never sent by itself.
+
+**Lower.** A write of the panel's closed table (create, reply) asks unless
+the person allowed that tool explicitly, whatever the server says of it
+(D4). The gate's procedure is a runbook (`docs/runbooks/code-p5-gate.md`,
+D5). One closed list of variables (`child_env::closed`, `SYSTEM_PATH` once)
+serves every git of the app on macOS and Linux, the terminal (which adds a
+checked `SHELL`) and their hooks (D6). Their hooks get the person's own git
+configuration (system, global, the repository's), with only
+`safe.bareRepository=explicit` and `core.fsmonitor=false` of the app's: no
+attribute or filter cut, no `C` locale, no identity file of the app's
+(D7); they run only after the checks above, so that configuration is the
+person's. And three closed branches gain a test: a signing setting git
+cannot read refuses the commit, a partial answer of `check-attr` counts
+every path as filtered, an index naming a file inside a `.git` is refused
+(D8).
+
+What it still does not cover: a print takes time on a large project
+(`node_modules` is walked whole at each run's start and each commit with
+hooks); a file the person changed by hand in an ignored folder during the
+run refuses their hooks too, until a new run starts; Windows, as above.
