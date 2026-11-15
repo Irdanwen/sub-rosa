@@ -118,7 +118,6 @@ export function RunNetwork({ sessionId }: { sessionId: string }) {
                         className="code-guards-budget-input code-network-input"
                         type="text"
                         value={draft}
-                        placeholder="registry.npmjs.org"
                         aria-invalid={error ? true : undefined}
                         onChange={(event) => setDraft(event.target.value)}
                       />
