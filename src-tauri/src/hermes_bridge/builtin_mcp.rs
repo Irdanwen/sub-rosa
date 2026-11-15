@@ -73,6 +73,10 @@ pub(super) struct JuneContextMcpConfig {
     /// the notes, but it lives in EventKit rather than SQLite, so that one
     /// tool round-trips through the app instead of reading the database.
     pub(super) coordinates_path: PathBuf,
+    /// Lot C4.1b: in the jail, the server is reached through the app's
+    /// loopback relay (`context_relay`), which runs it outside the jail;
+    /// `None` runs it as a child of the runtime (no jail).
+    pub(super) relay: Option<super::context_relay::Entry>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +156,9 @@ pub(super) fn render_mcp_servers_config(
 }
 
 pub(super) fn render_context_mcp_entry(config: &JuneContextMcpConfig) -> String {
+    if let Some(relay) = &config.relay {
+        return render_relayed_context_entry(config, relay);
+    }
     let memory_arg = crate::memory::past_chats::context_mcp_args(config.memory_enabled);
     format!(
         r#"  {server_name}:
@@ -174,6 +181,36 @@ pub(super) fn render_context_mcp_entry(config: &JuneContextMcpConfig) -> String 
             "--proxy={}",
             config.coordinates_path.to_string_lossy()
         )),
+    )
+}
+
+/// The context server through the app's relay (lot C4.1b): the jail runs
+/// only the relay's script, which names the server; what runs for it, the
+/// database included, is the app's to decide (`context_relay`).
+fn render_relayed_context_entry(
+    config: &JuneContextMcpConfig,
+    relay: &super::context_relay::Entry,
+) -> String {
+    format!(
+        r#"  {server_name}:
+    enabled: true
+    command: {command}
+    args:
+      - {script_path}
+      - "{port}"
+      - {server_name}
+    env:
+      PYTHONUNBUFFERED: "1"
+      {token_env}: {token}
+    timeout: 30
+    connect_timeout: 10
+"#,
+        server_name = JUNE_CONTEXT_MCP_SERVER_NAME,
+        command = yaml_string(&config.command),
+        script_path = yaml_string(&relay.script.to_string_lossy()),
+        port = relay.port,
+        token_env = super::context_relay::TOKEN_ENV,
+        token = yaml_string(&relay.token),
     )
 }
 
@@ -386,6 +423,7 @@ mod tests {
             database_path: PathBuf::from("/data/notes.sqlite3"),
             memory_enabled: true,
             coordinates_path: PathBuf::from("/data/hermes-mcp/coords.json"),
+            relay: None,
         };
         let studio = JuneStudioMcpConfig {
             command: "/venv/bin/python".to_string(),

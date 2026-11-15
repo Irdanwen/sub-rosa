@@ -1,0 +1,333 @@
+//! The app's data folder, closed to the jail but for a closed list (lot
+//! C4.1b, ADR-0140 addendum 2026-11-15): the profile's text, and the
+//! profile run by the kernel over a data folder laid out as the app's,
+//! with a real SQLite notes database in it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::*;
+use crate::hermes_bridge::SANDBOX_EXEC_PATH;
+
+const HOME: &str = "/Users/test";
+const DATA: &str = "/Users/test/Library/Application Support/xyz.carpediem.subrosa";
+
+fn fixed() -> String {
+    let data = Path::new(DATA);
+    app_jail_profile(&AppJail {
+        person: Path::new(HOME),
+        app_data: data,
+        hermes_home: &data.join("hermes-sandboxed"),
+        runtime_dir: &data.join("hermes-runtime"),
+        agent_cli_access: false,
+        working_dir: Some(Path::new("/Users/test/code/project")),
+        result_dir: None,
+        jail_tmp: Some(Path::new("/private/var/folders/xy/T/sr-jail")),
+        loopback_ports: &[4242],
+        listen_ports: &[4243],
+        media_gallery: false,
+    })
+}
+
+/// Every path the profile allows to read in `(allow file-read*` blocks,
+/// and any other read grant; the metadata block's paths apart.
+fn read_grants(profile: &str) -> Vec<String> {
+    read_and_metadata(profile).0
+}
+
+/// The read grants, and the paths whose metadata alone is allowed (each a
+/// `literal`: anything else there is returned as a read grant).
+fn read_and_metadata(profile: &str) -> (Vec<String>, Vec<String>) {
+    let (mut grants, mut metadata) = (Vec::new(), Vec::new());
+    let mut block = None;
+    for line in profile.lines().map(str::trim) {
+        match (block, line) {
+            (None, "(allow file-read*") => block = Some(false),
+            (None, "(allow file-read-metadata") => block = Some(true),
+            (Some(_), ")") => block = None,
+            (Some(true), path) if path.starts_with("(literal ") => metadata.push(path.to_string()),
+            (Some(_), path) => grants.push(path.to_string()),
+            (None, other) if other.starts_with("(allow file-read") => {
+                grants.push(other.to_string())
+            }
+            _ => {}
+        }
+    }
+    (grants, metadata)
+}
+
+/// The closed list, exactly: the runtime's home, its installation, the
+/// built-in servers' scripts, the shared home's skills and the projects'
+/// references' read-only copies. Never the
+/// notes' database, the app's settings, the shared home itself.
+#[test]
+fn the_data_folder_is_read_only_through_its_closed_list() {
+    let profile = fixed();
+    let data = Path::new(DATA);
+    let expected: Vec<String> = [
+        data.join("hermes-sandboxed"),
+        data.join("hermes-runtime"),
+        data.join("hermes-mcp"),
+        data.join("hermes/skills"),
+        data.join("code-references"),
+    ]
+    .iter()
+    .map(|path| format!("(subpath {})", sbpl_quote(&path.to_string_lossy())))
+    .collect();
+    let (grants, metadata) = read_and_metadata(&profile);
+    assert_eq!(grants, expected);
+    // The folder's own metadata only, and that of the folder on the way to
+    // the shared skills, never a listing.
+    assert_eq!(
+        metadata,
+        vec![
+            format!("(literal {})", sbpl_quote(DATA)),
+            format!(
+                "(literal {})",
+                sbpl_quote(&data.join("hermes").to_string_lossy())
+            ),
+        ]
+    );
+}
+
+/// The refusal comes before the closed list and before every write grant
+/// inside the data folder (the state the runtime writes), and nothing
+/// after it allows a read: the last matching rule wins.
+#[test]
+fn the_data_folder_is_refused_before_its_closed_list_and_its_state() {
+    let profile = fixed();
+    let deny = format!(
+        "(deny file-read* file-write* (subpath {}))",
+        sbpl_quote(DATA)
+    );
+    // A rule, at the start of its line (never a comment that names it).
+    let at = profile
+        .find(&format!("\n{deny}"))
+        .expect("the data folder's refusal");
+    let reads = profile
+        .find("(allow file-read*\n")
+        .expect("the closed list");
+    assert!(at < reads, "the refusal must come before the closed list");
+    let state = profile
+        .find(";; ...and re-opened only where the runtime keeps its working state.")
+        .expect("the state grant");
+    assert!(at < state, "the refusal must come before the state grant");
+    // Only the base write jail and the temp folder come before it.
+    let before = &profile[..at];
+    assert_eq!(before.matches("(allow file-write*").count(), 1);
+    assert!(!before.contains("(allow file-read"));
+}
+
+/// The shared runtime's jail reads the Studio gallery too (the chat's media
+/// tools take back the paths they gave); a Code mode runtime's does not.
+#[test]
+fn only_the_shared_runtime_reads_the_gallery() {
+    let data = Path::new(DATA);
+    let profile = |media_gallery| {
+        app_jail_profile(&AppJail {
+            person: Path::new(HOME),
+            app_data: data,
+            hermes_home: &data.join("hermes-sandboxed"),
+            runtime_dir: &data.join("hermes-runtime"),
+            agent_cli_access: false,
+            working_dir: None,
+            result_dir: None,
+            jail_tmp: None,
+            loopback_ports: &[],
+            listen_ports: &[],
+            media_gallery,
+        })
+    };
+    let gallery = format!(
+        "(subpath {})",
+        sbpl_quote(&data.join("studio-media").to_string_lossy())
+    );
+    assert!(read_grants(&profile(true)).contains(&gallery));
+    assert!(!read_grants(&profile(false)).contains(&gallery));
+}
+
+/// Without a data folder (tests of other lots), nothing of it is written.
+#[test]
+fn no_data_folder_no_rule() {
+    let temp = jail_write_temp_roots(Some(Path::new("/tmp/sr-jail")));
+    let profile = build_sandbox_profile(&SandboxGrants {
+        home: Path::new(HOME),
+        hermes_home: Path::new("/x/hermes-sandboxed"),
+        runtime_dir: Path::new("/x/hermes-runtime"),
+        closed_homes: &[],
+        temp_roots: &temp,
+        agent_cli_access: false,
+        working_dir: None,
+        result_dir: None,
+        jail_tmp: None,
+        loopback_ports: &[],
+        listen_ports: &[],
+        app_data: None,
+        data_reads: &[],
+    });
+    assert!(!profile.contains("lot C4.1b"));
+}
+
+/// The closed list keeps what lies inside the data folder only, once.
+#[test]
+fn the_closed_list_is_built_inside_the_data_folder_only() {
+    let data = Path::new("/d");
+    let reads = data_reads(
+        data,
+        Path::new("/d/home"),
+        Path::new("/elsewhere/runtime"),
+        Some(Path::new("/d/mcp")),
+        Some(Path::new("/d/home")),
+        Some(Path::new("/d")),
+    );
+    assert_eq!(
+        reads,
+        vec![
+            PathBuf::from("/d/home"),
+            PathBuf::from("/d/mcp"),
+            PathBuf::from("/d/code-references"),
+        ]
+    );
+}
+
+/// A data folder laid out as the app's, the real profile over it, run by
+/// the kernel.
+struct DataJail {
+    _dir: tempfile::TempDir,
+    data: PathBuf,
+    profile: PathBuf,
+}
+
+impl DataJail {
+    fn new() -> Option<DataJail> {
+        if !Path::new(SANDBOX_EXEC_PATH).exists() {
+            eprintln!("sandbox-exec is not available; skipped");
+            return None;
+        }
+        let dir = super::tests::short_dir();
+        let root = std::fs::canonicalize(dir.path()).ok()?;
+        let data = root.join("data");
+        let home = data.join("hermes-sandboxed");
+        let runtime = data.join("hermes-runtime");
+        for folder in [
+            home.join("workspace"),
+            runtime.join("hermes-agent"),
+            data.join("hermes-mcp"),
+            data.join("hermes/skills/probe"),
+            data.join("logs"),
+        ] {
+            std::fs::create_dir_all(folder).ok()?;
+        }
+        std::fs::write(home.join("config.yaml"), "model: x\n").ok()?;
+        std::fs::write(runtime.join("hermes-agent/run.py"), "print(1)\n").ok()?;
+        std::fs::write(data.join("hermes-mcp/server.py"), "print(1)\n").ok()?;
+        std::fs::write(data.join("hermes/skills/probe/SKILL.md"), "skill\n").ok()?;
+        std::fs::write(data.join("hermes/config.yaml"), "shared\n").ok()?;
+        std::fs::write(data.join("provider-settings.json"), "{}\n").ok()?;
+        std::fs::write(data.join("logs/app.log"), "log\n").ok()?;
+        let made = Command::new("/usr/bin/sqlite3")
+            .arg(data.join("notes.sqlite3"))
+            .arg("CREATE TABLE notes(id TEXT, title TEXT); INSERT INTO notes VALUES('n1', 'Secret plan');")
+            .status()
+            .ok()?;
+        assert!(made.success(), "the notes' database was not made");
+        let jail_tmp = root.join("jt");
+        std::fs::create_dir_all(&jail_tmp).ok()?;
+        let profile = app_jail_profile(&AppJail {
+            person: &root,
+            app_data: &data,
+            hermes_home: &home,
+            runtime_dir: &runtime,
+            agent_cli_access: false,
+            working_dir: None,
+            result_dir: None,
+            jail_tmp: Some(&jail_tmp),
+            loopback_ports: &[],
+            listen_ports: &[],
+            media_gallery: false,
+        });
+        let path = root.join("profile.sb");
+        std::fs::write(&path, profile).ok()?;
+        Some(DataJail {
+            _dir: dir,
+            data,
+            profile: path,
+        })
+    }
+
+    fn run(&self, program: &str, args: &[&str]) -> std::process::Output {
+        Command::new(SANDBOX_EXEC_PATH)
+            .arg("-f")
+            .arg(&self.profile)
+            .arg(program)
+            .args(args)
+            .current_dir(self.data.join("hermes-sandboxed/workspace"))
+            .output()
+            .expect("run sandbox-exec")
+    }
+
+    fn path(&self, relative: &str) -> String {
+        self.data.join(relative).to_string_lossy().into_owned()
+    }
+}
+
+/// From the jail, `cat`, `sqlite3` and a Python `open()` of the notes'
+/// database are refused by the kernel, as is the rest of the data folder
+/// outside the closed list (its settings, its logs, its listing, the
+/// shared home); what the runtime runs from is read.
+#[test]
+fn the_jail_cannot_read_the_notes_or_the_apps_data() {
+    let Some(jail) = DataJail::new() else {
+        return;
+    };
+    let notes = jail.path("notes.sqlite3");
+    let cat = jail.run("/bin/cat", &[&notes]);
+    assert!(!cat.status.success());
+    assert!(String::from_utf8_lossy(&cat.stderr).contains("Operation not permitted"));
+    let sql = jail.run("/usr/bin/sqlite3", &[&notes, "SELECT title FROM notes"]);
+    assert!(
+        !String::from_utf8_lossy(&sql.stdout).contains("Secret plan"),
+        "sqlite3 read the notes from the jail"
+    );
+    assert!(!sql.status.success());
+    if Path::new("/usr/bin/python3").exists() {
+        let python = jail.run(
+            "/usr/bin/python3",
+            &["-c", &format!("open({notes:?}, 'rb').read(16)")],
+        );
+        assert!(!python.status.success(), "Python opened the notes");
+        assert!(String::from_utf8_lossy(&python.stderr).contains("PermissionError"));
+    }
+    for refused in [
+        "provider-settings.json",
+        "logs/app.log",
+        "hermes/config.yaml",
+    ] {
+        assert!(
+            !jail
+                .run("/bin/cat", &[&jail.path(refused)])
+                .status
+                .success(),
+            "{refused} was read from the jail"
+        );
+    }
+    assert!(!jail.run("/bin/ls", &[&jail.path("")]).status.success());
+    for read in [
+        "hermes-sandboxed/config.yaml",
+        "hermes-runtime/hermes-agent/run.py",
+        "hermes-mcp/server.py",
+        "hermes/skills/probe/SKILL.md",
+    ] {
+        let out = jail.run("/bin/cat", &[&jail.path(read)]);
+        assert!(out.status.success(), "{read} could not be read: {out:?}");
+    }
+    // Nor written, nor replaced.
+    let write = jail.run("/bin/sh", &["-c", &format!("printf x >> '{notes}'")]);
+    assert!(!write.status.success());
+    let sql = Command::new("/usr/bin/sqlite3")
+        .arg(&notes)
+        .arg("SELECT title FROM notes")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&sql.stdout).trim(), "Secret plan");
+}

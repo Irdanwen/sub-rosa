@@ -214,6 +214,24 @@ async fn timeline_store(
     blocking(move || crate::code::timeline::Store::open(&root, &folder)).await
 }
 
+/// The chat's Code mode run, followed (lot C4.1b): its id and its folder,
+/// when the chat is in Code mode on a run of the step timeline and the code
+/// service follows it now. What a Code mode runtime of its own serves.
+pub(crate) async fn followed_run(
+    app: &AppHandle,
+    session_id: &str,
+) -> Result<Option<(String, PathBuf)>, AppError> {
+    let store = store(app, session_id)?;
+    let record = blocking(move || load_record(&store)).await?;
+    let Some(Record::Timeline(review)) = record else {
+        return Ok(None);
+    };
+    follow(app, &review).await;
+    let followed = crate::code::service::run_for(session_id.trim())
+        .is_some_and(|run| run.run_id == review.run_id);
+    Ok(followed.then(|| (review.run_id.clone(), review.folder.clone())))
+}
+
 /// A timeline review's run, followed by the code service again: after a
 /// restart, or after the app let it go for being idle, the chat's next
 /// message in Code mode brings it back.

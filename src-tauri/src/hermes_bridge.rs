@@ -6741,6 +6741,7 @@ fn sync_june_context_mcp(
         database_path: paths.database_path,
         memory_enabled: crate::memory::settings().enabled,
         coordinates_path: coordinates_path.to_path_buf(),
+        relay: None,
     })
 }
 
@@ -6896,6 +6897,7 @@ async fn sync_hermes_config(
     june_media_mcp: &JuneMediaMcpConfig,
     june_studio_mcp: &JuneStudioMcpConfig,
 ) -> Result<(), AppError> {
+    let june_context_mcp = &context_relay::for_home(hermes_home, june_context_mcp);
     let model = crate::providers::generation_model();
     let base_url = format!("http://127.0.0.1:{provider_proxy_port}/v1");
     // ADR-0140: the settings a person made in Settings, kept by the app.
@@ -8027,7 +8029,9 @@ async fn wait_for_hermes(base_url: &str, token: &str) -> Result<(), AppError> {
 mod admin_once;
 mod admin_settings;
 mod builtin_mcp;
+pub(crate) mod code_runtime;
 mod connectors_mcp;
+mod context_relay;
 mod gateway_label;
 mod gateway_start;
 pub(crate) mod headless;
@@ -8842,6 +8846,7 @@ mod tests {
             database_path: PathBuf::from("/tmp/june/notes.sqlite3"),
             memory_enabled: true,
             coordinates_path: PathBuf::from("/tmp/june/hermes-mcp/june_web_proxy.json"),
+            relay: None,
         }
     }
 

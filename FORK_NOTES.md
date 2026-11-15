@@ -5867,3 +5867,68 @@ vont dans `egress_ledger`, migration 021).
 - **Tests de non-régression** : `egress_proxy/audit_tests.rs` reprend les
   essais de l'audit (`_pilot/audit-c41/essais/audit_c41.rs`).
 
+
+## Le runtime propre au mode Code et le dossier de données fermé (lot C4.1b, 2026-11-15, addenda d'ADR-0127 et ADR-0140)
+
+Deux constats de l'audit de C4.1 : un programme emprisonné lisait la base de
+l'app (`notes.sqlite3` : notes et mémoires), et le mode Code d'un chat
+tournait dans le runtime partagé, sans le proxy d'egress de son run. Rien
+dans `june-api/`, aucun patch Hermes géré, aucune migration.
+
+- **Le dossier de données fermé** : `sandbox_profile.rs` refuse lecture et
+  écriture de tout `<app data>` (`push_app_data`), juste après la base de la
+  prison d'écriture, puis rouvre en lecture une liste fermée construite par
+  `data_reads` seule : la maison du runtime, son installation, `hermes-mcp/`
+  (scripts des serveurs intégrés et coordonnées du proxy), les skills de la
+  maison partagée, le dossier de réponses du lecteur ponctuel, les copies en
+  lecture seule des références d'un projet (`code-references`), et la galerie
+  du Studio (`studio-media`) pour le seul runtime partagé (les outils média
+  du chat rendent et reprennent ces chemins). Les profils de
+  l'app passent par `app_jail_profile` (un seul constructeur pour le runtime
+  partagé, le runtime du mode Code, le lecteur et leurs tests) ; le CLI
+  ferme son `--data-dir` de la même façon.
+- **Le relais des notes** (`hermes_bridge/context_relay.rs`,
+  `hermes/june_context_relay.py`) : le serveur `june_context` tourne hors de
+  la prison, lancé par l'app sous son propre profil
+  (`hermes-context-mcp.sb`), et la prison le joint par la boucle locale avec
+  un jeton ; un profil ne peut pas être resserré depuis la prison
+  (`sandbox_apply` refusé, mesuré).
+- **Le runtime propre** (`hermes_bridge/code_runtime.rs`, commande
+  `code_runtime_connect`) : un processus par chat en mode Code, lancé par
+  `spawn_in_run`, avec son profil (réseau du run en dernier), son proxy
+  d'egress (registre dans la base de l'app), un environnement fermé, les trois
+  hôtes du runtime coupés (`TIRITH_ENABLED=0`, `.update_check`, et ses deux
+  caches de modèles écrits par l'app : `context_length_cache.yaml` et
+  `cache/openrouter_model_metadata.json`, `model.context_length` étant
+  impossible dans une config partagée) ; arrêté par le reaper à l'arrêt du mode Code et à
+  la sortie de l'app. Deux au plus.
+- **Le front** : `src/lib/code/runtime.ts`, `useHermesGateways`
+  (`gatewayForSession`, `hasOwnRuntime`, `resolveRuntimeSession` qui reprend
+  le chat sur son runtime, `session.active_list` demandé aussi aux runtimes
+  propres), `useSessionActivity` (`unreachableSessions`).
+- **La config partagée** : les deux runtimes lisent le même `config.yaml`
+  (rechargé quand il change) ; `code::trust::runtime::home_trusted` ne le
+  façonne « de confiance » que si tous les runtimes de la maison le sont.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge.rs` | `pub(crate) mod code_runtime;`, `mod context_relay;`, `relay: None` dans `sync_june_context_mcp` et le constructeur de test, `context_relay::for_home` en tête de `sync_hermes_config` | Réappliquer les cinq lignes |
+| `src-tauri/src/lib.rs` | `code_runtime_connect` dans la liste desktop de `generate_handler!`, `code_runtime::stop_all()` dans `RunEvent::Exit` | Réappliquer les deux lignes |
+| `src/components/agent/AgentWorkspace.tsx` | `gatewayForSession` aux quatre appels par session (reprise des abonnements, envoi, compression), `hasOwnRuntime` sur le chemin d'une session créée, un commentaire resserré (cliquet de taille) | Réappliquer les appels ; garder le fichier sous son plafond |
+| `src/locales/{en,fr,de,it,es,pt-BR}.json`, `backend-messages.json` | 2 phrases d'erreur (`pnpm i18n:extract`, traduites) | Relancer l'extraction |
+
+### Pièges
+
+- **L'ordre** : le refus du dossier de données vient avant toute autorisation
+  d'écriture qui le traverse (l'état du runtime), sinon il l'emporterait sur
+  elles ; aucune règle après lui n'autorise une lecture. Testé
+  (`sandbox_profile_data_tests.rs`).
+- **Le jeton du relais** est dans `config.yaml`, que les commandes de l'agent
+  peuvent lire : elles peuvent interroger les outils du serveur des notes
+  (comme elles pouvaient déjà le proxy du fournisseur), jamais lire le
+  fichier.
+- **Ne jamais réécrire `config.yaml` de la maison bac à sable avec la
+  confiance d'un seul dossier** : passer par `shape_config` (donc
+  `home_trusted`).

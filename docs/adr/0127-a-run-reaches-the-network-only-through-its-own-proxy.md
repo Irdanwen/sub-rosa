@@ -324,3 +324,119 @@ by the secret files' own list of words (lot C3.5,
 `--mask-env`, which gives the run a stand-in swapped for the value only
 toward the hosts it may reach.
 
+
+## Addendum 2026-11-15: a chat in Code mode runs in a runtime of its own (lot C4.1b)
+
+Point 8 left the app's shared runtime out: one process for every chat, its
+profile fixed at its spawn, so a chat in Code mode ran unfiltered and its
+card said "Network not filtered". It is now given a runtime of its own.
+
+**Decision.**
+
+1. **A runtime per chat in Code mode** (`hermes_bridge/code_runtime.rs`,
+   command `code_runtime_connect`). The webview asks for it before every
+   RPC of a stored conversation (`useHermesGateways.gatewayForSession`,
+   `resolveRuntimeSession`); the app answers with the chat's own runtime
+   when the chat is in Code mode on a run of the step timeline, its
+   conversation is the sandboxed home's, and the jail engages; otherwise
+   with nothing, and the chat keeps the shared runtime. The conversation is
+   the same row of the same `state.db`: the runtime of its own shares the
+   sandboxed home and resumes it there (`session.resume`), the shared one
+   picks it up again when Code mode stops. A chat without Code mode is
+   never routed to it; an unrestricted chat never is.
+2. **How it is launched**: `jail_reaper::spawn_in_run` with a mark of its
+   own, `sandbox-exec -f hermes-sandbox-code-<hash>.sb` (the sandboxed
+   runtime's profile over the same home through
+   `sandbox_profile::app_jail_profile`, the run's folder granted, a temp
+   folder of its own `sr-jc<hash>`, the app's data folder closed (ADR-0140
+   addendum of the same date), then `egress_proxy::profile::network_section`
+   last: every connection refused but its loopback ports, the resolver
+   closed); its run's `RunProxy` (ledger: the app's database, `PoolLedger`;
+   the run's list empty, "Allow for this run" adds to it); the environment
+   a closed list (`headless::close_the_environment_from`, the CLI's), the
+   run's proxy variables after it. The run's next step is claimed by this
+   runtime's plugin (`service::forget_run_spawn` before the spawn).
+3. **Stopped by the reaper** (`kill_process_group`: its group, what
+   descends from it, shares its session or carries its mark), then its
+   proxy closed (its last rows written): when Code mode stops
+   (`code::commands::stop_app_run`), when the chat's run or folder changes,
+   when it is found dead at the next message, and when the app quits
+   (`RunEvent::Exit`). A crash of the app leaves it to the reaper's sweep of
+   the jail's orphans at the next start, as any jailed runtime.
+4. **Its three hosts, without a patch, for a home it shares.**
+   `TIRITH_ENABLED=0` (its environment); `.update_check` written before its
+   start; the model windows: `model.context_length` cannot go in the shared
+   `config.yaml` (it applies to every chat's model in the shared runtime),
+   so the app writes the runtime's own two caches instead, both read before
+   any probe: `context_length_cache.yaml` (`model@base_url`, every model of
+   the operator's catalog and each of its reasoning-effort aliases, at its
+   window, else 64,000) and `cache/openrouter_model_metadata.json` (the
+   operator's models, dated now, rewritten at every message in Code mode;
+   the runtime reads it instead of asking for an hour). Measured: with the
+   first alone the runtime still asked `openrouter.ai` twice (the
+   tool-search gate of `model_tools` looks the default model up with no
+   endpoint, which skips the first cache, at every agent it builds, a
+   delegated one included); with both, not at all. Both caches are shared
+   by the shared runtime too, which therefore stops asking for that hour.
+5. **One `config.yaml`, the strictest trust.** Both runtimes read the home's
+   config again whenever it changes, and its shape depends on the folder's
+   trust (ADR-0126, C3.2: the terminal's guarded `PATH`, no language
+   server, no coding snapshot). `code::trust::runtime::home_trusted` shapes
+   it as trusted only when every runtime of the home serves a trusted
+   folder (`also_serving`, `no_longer_serving`): a Code mode chat on a
+   folder not trusted holds the shared runtime back too, never the reverse.
+6. **A bound.** At most two Code mode runtimes at once
+   (`MAX_CODE_RUNTIMES`); a third chat's message is refused with a sentence
+   ("Two chats in Code mode already run. Turn Code mode off in one of
+   them..."), never sent through the shared runtime unfiltered. A refusal
+   of the app is thrown to the send (`src/lib/code/runtime.ts`); only an
+   answer without an error code (a shell without the command) falls back.
+7. **The card** reads the run's proxy as before (`network_of`): a chat in
+   Code mode on a machine that jails now shows "filtered", the hosts, the
+   refusals and "Allow for this run".
+8. **The webview** asks each Code mode runtime too whether a turn still
+   runs (`session.active_list`); one that does not answer leaves its chat
+   to its transcript (`unreachableSessions`), as an unreachable mode does.
+
+**Measured (2026-11-15, offline, free).**
+`code_runtime_tests::a_code_mode_runtime_contacts_no_undeclared_host`: the
+pinned runtime under the Code mode profile, its run's proxy and ledger, its
+closed environment, the app's own `config.yaml` (its model pointed at a
+played one), the caches written by the app's functions, one turn of
+terminal, background process, files, patch, search, todo, skills, session
+search, delegation, a program that ignores the proxy (stopped by the
+kernel, `EPERM`), and `cat`, `sqlite3` and Python `open()` of the notes'
+database from the terminal (refused). **0 ledger rows: 0 undeclared host, opened or tried**; every tool step held. The P4 gate is met on this measure for a chat's Code mode runtime too.
+
+**Cost of a runtime of its own**, measured on that run (an M-series Mac of
+16 GiB): ready in about 1.2 s after its spawn (the dashboard answering);
+its process group about 130 MiB resident at start, 210 to 230 MiB after a
+turn with a delegation. Two at once cost about half a GiB more than the
+shared runtime alone, which is why the bound is two.
+
+**The targeted mutation campaign** (on a copy of the tree, the reaper's
+barrier checked by `cmp` before and after each mutant; 10 of 10 killed):
+the data folder's refusal removed (the kernel test reads the notes); the
+closed list widened to the whole folder; the refusal written after the
+runtime's state; the gallery given to every jail; the relay without its
+token; the relay serving any server name; the notes' server reading all of
+the app's data; a Code mode runtime's environment not closed; its scanner
+switched back on; the home's config shaped on one runtime's trust.
+
+**Residual.**
+- The equivalent tested is the launch the app performs (its profile
+  builder, its environment, its caches, its proxy) driven by a played
+  model; a pass through the app's own window, and a paid one on the real
+  bench, remain to be run.
+- `start` itself (the AppHandle glue: config writes, `prepare_code`,
+  registration) is exercised by no automated test; the pieces it calls
+  are.
+- A Code mode runtime lives as long as Code mode (or its run) does, not
+  only while its run is followed: the idle let-go of the timeline does not
+  stop it.
+- The catalog cache is dated by its file: a Code mode runtime that builds
+  an agent more than an hour after the chat's last message would ask
+  `openrouter.ai` again, refused and recorded.
+- The two runtimes share the home's `config.yaml`: a Code mode chat on a
+  folder not trusted holds the shared runtime's language servers back for
+  as long as it runs.

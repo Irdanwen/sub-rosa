@@ -15,6 +15,7 @@ import {
   rememberSessionMode,
   sessionUnrestricted,
 } from "../agent-session-modes";
+import { codeRuntimeConnection } from "../code/runtime";
 import { messageFromError } from "../errors";
 import { hermesConnectionForMode } from "../hermes-connection";
 import { HermesGatewayClient } from "../hermes-gateway";
@@ -28,8 +29,14 @@ export type HermesRuntimeSessionResponse = {
   stored_session_id?: string;
 };
 
-/** The runtime's `session.active_list`, unioned over the modes that answered. */
-export type RuntimeSnapshot = { live: Set<string>; reachableModes: Set<boolean> };
+/** The runtime's `session.active_list`, unioned over the modes that answered,
+ * and over the Code mode chats' own runtimes (`unreachableSessions`: the
+ * chats whose own runtime did not answer, judged by their transcript). */
+export type RuntimeSnapshot = {
+  live: Set<string>;
+  reachableModes: Set<boolean>;
+  unreachableSessions?: Set<string>;
+};
 
 export type HermesGatewaysOptions = {
   /** The bridge status of this render: which runtime processes are up. */
@@ -57,6 +64,14 @@ export function useHermesGateways({
     () => initialRuntimeSessionIds ?? {},
   );
   const runtimeSessionIdsRef = useRef(runtimeSessionIds);
+  // A Code mode chat's own runtime (lot C4.1b): one gateway client per chat,
+  // by stored session id, with the socket it was opened on.
+  const codeGatewaysRef = useRef<Map<string, { url: string; gateway: HermesGatewayClient }>>(
+    new Map(),
+  );
+  // The gateway each memoized runtime id was minted on, when a resolve did
+  // it: a chat that moved to (or from) its own runtime is resumed again.
+  const memoGatewaysRef = useRef<Map<string, HermesGatewayClient>>(new Map());
 
   useEffect(() => {
     runtimeSessionIdsRef.current = runtimeSessionIds;
@@ -107,9 +122,57 @@ export function useHermesGateways({
     return gateway;
   }
 
+  /** The gateway of a Code mode chat's own runtime, started by the app if it
+   * must be; `undefined` when the chat has none (its socket, if one was
+   * open, is closed). A refusal of the app is thrown, never routed through
+   * the shared runtime. */
+  async function ownCodeGateway(storedSessionId: string) {
+    const connection = await codeRuntimeConnection(storedSessionId);
+    const known = codeGatewaysRef.current.get(storedSessionId);
+    if (!connection?.wsUrl) {
+      if (known) {
+        codeGatewaysRef.current.delete(storedSessionId);
+        known.gateway.close();
+      }
+      return undefined;
+    }
+    if (known && known.url === connection.wsUrl) {
+      await known.gateway.connect(connection.wsUrl);
+      return known.gateway;
+    }
+    known?.gateway.close();
+    const gateway = new HermesGatewayClient();
+    codeGatewaysRef.current.set(storedSessionId, { url: connection.wsUrl, gateway });
+    // An unexpected drop recovers the sandboxed side's sessions, this chat
+    // among them: its resolve asks the app for its own runtime again.
+    gateway.onClose(() => gatewayCloseHandlerRef.current(false));
+    await gateway.connect(connection.wsUrl);
+    return gateway;
+  }
+
+  /** The gateway a stored session's RPCs go through: its own runtime in Code
+   * mode, else the runtime of its write-access mode (`ensureHermesGateway`). */
+  async function gatewayForSession(
+    storedSessionId: string | undefined,
+    fullMode = false,
+    workingDir?: string | null,
+  ) {
+    if (storedSessionId && !fullMode) {
+      const own = await ownCodeGateway(storedSessionId);
+      if (own) return own;
+    }
+    return ensureHermesGateway(fullMode, workingDir);
+  }
+
+  /** Whether a stored session runs in a runtime of its own now. */
+  async function hasOwnRuntime(storedSessionId: string) {
+    return Boolean(await ownCodeGateway(storedSessionId));
+  }
+
   /** Drops a stored session's memo of its live runtime id, so the next resolve
    * asks the gateway for a fresh one instead of reusing a dead process. */
   function forgetRuntimeSessionId(storedSessionId: string) {
+    memoGatewaysRef.current.delete(storedSessionId);
     if (!(storedSessionId in runtimeSessionIdsRef.current)) return;
     const next = { ...runtimeSessionIdsRef.current };
     delete next[storedSessionId];
@@ -149,15 +212,24 @@ export function useHermesGateways({
    */
   async function resolveRuntimeSession(
     storedSessionId: string,
-    gateway: HermesGatewayClient,
+    requested: HermesGatewayClient,
     options: {
       forceRefresh?: boolean;
       acquireGateway?: (unrestricted: boolean) => Promise<HermesGatewayClient>;
     } = {},
   ): Promise<{ gateway: HermesGatewayClient; runtimeSessionId: string }> {
+    // A chat in Code mode runs in its own runtime (lot C4.1b): resumed
+    // there, whatever gateway the caller held.
+    const own = sessionUnrestricted(storedSessionId)
+      ? undefined
+      : await ownCodeGateway(storedSessionId);
+    const gateway = own ?? requested;
+    const memoGateway = memoGatewaysRef.current.get(storedSessionId);
     if (!options.forceRefresh) {
       const cached = runtimeSessionIdsRef.current[storedSessionId];
-      if (cached) return { gateway, runtimeSessionId: cached };
+      if (cached && (own ? memoGateway === own : !memoGateway || memoGateway === requested)) {
+        return { gateway, runtimeSessionId: cached };
+      }
     }
     const resume = async (target: HermesGatewayClient) =>
       (
@@ -171,6 +243,7 @@ export function useHermesGateways({
     try {
       const resumed = await resume(gateway);
       if (resumed) {
+        memoGatewaysRef.current.set(storedSessionId, gateway);
         // The home it was resumed in owns it from now on (ADR-0140).
         recordSessionHomeInBackground(storedSessionId, sessionUnrestricted(storedSessionId));
         return { gateway, runtimeSessionId: rememberRuntimeSessionId(storedSessionId, resumed) };
@@ -232,6 +305,21 @@ export function useHermesGateways({
         // than guess, while the reachable mode still reconciles below.
       }
     }
+    // The Code mode chats' own runtimes, each asked too; one that does not
+    // answer leaves its chat to the transcript, as an unreachable mode does.
+    const unreachableSessions = new Set<string>();
+    if (modes.includes(false)) {
+      for (const [sessionId, { gateway }] of codeGatewaysRef.current) {
+        try {
+          const response = await gateway.request<{
+            sessions?: Array<{ id?: string; session_key?: string; status?: string }>;
+          }>("session.active_list", {});
+          rows = rows.concat(Array.isArray(response?.sessions) ? response.sessions : []);
+        } catch {
+          unreachableSessions.add(sessionId);
+        }
+      }
+    }
     const live = new Set<string>();
     for (const row of rows) {
       // "idle" means the runtime session exists but isn't processing a turn.
@@ -239,7 +327,7 @@ export function useHermesGateways({
       if (row.session_key) live.add(String(row.session_key));
       if (row.id) live.add(String(row.id));
     }
-    return { live, reachableModes };
+    return { live, reachableModes, unreachableSessions };
   }
 
   function runtimeSnapshotHasSession(snapshot: { live: Set<string> }, sessionId: string) {
@@ -255,6 +343,9 @@ export function useHermesGateways({
     for (const gateway of gatewaysRef.current.values()) {
       gateway.close();
     }
+    for (const { gateway } of codeGatewaysRef.current.values()) {
+      gateway.close();
+    }
   }
 
   return {
@@ -263,6 +354,8 @@ export function useHermesGateways({
     runtimeSessionIds,
     runtimeSessionIdsRef,
     ensureHermesGateway,
+    gatewayForSession,
+    hasOwnRuntime,
     forgetRuntimeSessionId,
     rememberRuntimeSessionId,
     resolveRuntimeSession,

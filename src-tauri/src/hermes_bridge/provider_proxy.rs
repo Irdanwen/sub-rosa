@@ -5,12 +5,13 @@
 /// The marker the desktop appends to a model id to carry a reasoning effort
 /// (`src/lib/reasoning-effort.ts`). Venice and Carpe Diem ids never
 /// contain `@`, so a real id cannot be mistaken for an alias.
-const REASONING_EFFORT_ALIAS_MARKER: &str = "@reasoning-effort=";
+pub(super) const REASONING_EFFORT_ALIAS_MARKER: &str = "@reasoning-effort=";
 
 /// The efforts Carpe Diem accepts on `reasoning_effort`. The desktop offers
 /// only some of them; the proxy forwards any of these so a newer frontend
 /// does not need a newer shell.
-const REASONING_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(super) const REASONING_EFFORTS: &[&str] =
+    &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 pub(super) fn provider_models_body(
     model: String,

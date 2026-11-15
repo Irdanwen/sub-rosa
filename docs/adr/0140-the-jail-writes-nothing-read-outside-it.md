@@ -1818,3 +1818,103 @@ configuration now also sets `maintenance.auto=false`, and
 store, traced (`GIT_TRACE2_EVENT`), starts no maintenance, while the same
 commit with maintenance switched back on (in the foreground) shows the
 trace sees one.
+
+## Addendum 2026-11-15: the jail reads nothing of the app's data but what its runtime runs from (lot C4.1b)
+
+The audit of lot C4.1 found that a jailed program could READ the app's
+database, `notes.sqlite3`: the notes, their transcripts, the memories. The
+profile denied writes almost everywhere and reads only of credential
+stores, so the whole data folder was readable: the database, the app's
+settings, its logs, the recordings, Studio's media, the code runs' stores,
+the shared home. The reason it stayed open is the `june_context` MCP
+server, which reads the database read only and ran inside the jail as a
+child of the runtime; every command of the agent (the terminal,
+`execute_code`, hooks, `!cmd`, checks) inherited the same right, since a
+process tree under `sandbox-exec` shares one profile.
+
+**Decision.**
+
+1. **The data folder is closed to reads and writes**
+   (`sandbox_profile::push_app_data`): `(deny file-read* file-write*
+   (subpath <app data>))`, written right after the write jail's base and
+   before every write grant that lies inside it (the runtime's state, a
+   reader's answers), so those grants still win (the last matching rule
+   wins); then `file-read-metadata` on the folder itself and on each folder
+   between it and a read lying deeper (`hermes/` for the shared skills, the
+   CLI's `code-cli/`), as literals: a `realpath`, and SQLite opening the
+   runtime's `state.db`, stat each of them (measured: without it the CLI's
+   runtime could not open its database), their listing stays refused; then
+   the closed list of reads. No rule after it allows a read.
+2. **The closed list** (`sandbox_profile::data_reads`, the only builder,
+   inside the data folder only): the runtime's own home, its installation
+   (`hermes-runtime/`), the built-in servers' scripts and the provider
+   proxy's coordinates (`hermes-mcp/`), the skills the person installed in
+   the shared home (`hermes/skills`, read only), a one-off reader's answer
+   folder, and, for the shared runtime only, the Studio gallery
+   (`studio-media`): the chat's media tools hand the agent the paths of what
+   they made and take them back (an image to animate). A Code mode runtime
+   and the reader do not read the gallery. Every jail reads the read-only
+   copies of the repositories a trusted project declares as references
+   (`code-references`, lot C3.3): a command cites them for the agent to
+   read (found by the full suite of this lot). The CLI's: its home, the
+   runtime, its `code-cli/mcp`, the references' copies.
+   **The list is not empty, honestly:** the commands of the agent can still
+   read what their runtime reads, because they share its profile: the
+   runtime's home (`config.yaml` with the provider proxy's and the notes
+   relay's tokens, `state.db` with every conversation of the sandboxed
+   home, Hermes's own `memories/`), its installation, the coordinates file.
+   They no longer read the notes' database, the app's settings and logs,
+   the recordings, the code runs' stores and reviews, the shared
+   home's state and config, the account's staging, or anything the app
+   adds there later.
+3. **The notes' server runs outside the jail, through the app's
+   loopback** (`hermes_bridge/context_relay.rs`). Two alternatives failed:
+   a profile of its own inside the jail is impossible (measured on macOS
+   26: `sandbox_apply` from a process already under a non-trivial profile
+   is refused, `sandbox-exec: sandbox_apply: Operation not permitted`), and
+   a nested profile could only narrow the jail's anyway; letting the jail
+   keep the database's file open for the server would leave it to every
+   command. So the jail runs `june_context_relay.py`, which connects to the
+   app's relay on the loopback and greets it with `<token> june_context`;
+   the app checks the token in constant time and the name against a closed
+   list of one, and runs what IT decided for that name (the interpreter,
+   the script, the database, the memory switches, the proxy's
+   coordinates) under a profile of its own (`hermes-context-mcp.sb`: the
+   data folder closed but for the database and its side files, the scripts
+   and the runtime; nothing written but devices; no connection but the
+   provider proxy's port and the system log; credential stores refused),
+   then carries bytes both ways; when either side ends, the server's own
+   group is killed by its pid. At most eight connections at once. The
+   unrestricted runtime and the gateway (no jail) keep the server as their
+   child. **What the relay does not do:** tell the runtime from its
+   commands. They share a sandbox, and the token is in the runtime's
+   `config.yaml`, which it must read: a command can ask the server what the
+   agent's own tools ask it (search the notes, read one, search the
+   memories), as it could already ask the provider proxy's note routes with
+   the token in the coordinates file. It cannot read the database's file.
+4. **One builder of the app's profiles**, `sandbox_profile::app_jail_profile`
+   (`AppJail`): the shared sandboxed runtime, a Code mode runtime of its own
+   (ADR-0127 addendum of the same date), the one-off reader, and the real
+   jail tests render through it.
+
+**Measured** (`sandbox_profile_data_tests.rs`, under the kernel, a data
+folder laid out as the app's with a real SQLite database):
+`cat notes.sqlite3` → `Operation not permitted`; `sqlite3 notes.sqlite3
+'SELECT ...'` fails and prints nothing; Python's `open()` →
+`PermissionError`; the app's settings, its logs, the shared home's
+`config.yaml` and the folder's listing refused; the runtime's config, its
+installation, `hermes-mcp/` and the shared skills read; the database not
+written. `context_relay_tests.rs`: the relay's script, run under the same
+jail, returns the note searched from a server the app started; a wrong
+token, a server off the list, a greeting without its space or too long run
+nothing and get nothing back; a ninth connection is closed at once; the
+server's own profile reads the database and refuses the settings and any
+write. Under the real pinned runtime (`jail_runtime_tests`,
+`the_runtime_lives_with_its_home_read_only`, the data folder closed as the
+app writes it), the runtime lives (dashboard, a session, a turn of every
+tool) and its terminal's `cat`, `sqlite3` and Python `open()` of the notes'
+database are refused. Mutants (ADR-0127 addendum of the same date, its
+campaign): the data folder's refusal removed from `push_app_data`, the
+closed list widened to the whole folder, the refusal written after the
+runtime's state, the relay without its token or serving any name, and the
+notes' server reading all of the app's data are each killed.

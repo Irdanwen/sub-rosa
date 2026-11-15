@@ -392,7 +392,7 @@ fn runtime_version(data_dir: &Path) -> Option<String> {
 /// check that found it up to date, dated now: the runtime reads it instead
 /// of asking PyPI. Without the version, nothing is written (the runtime then
 /// asks, the proxy refuses, and the ledger shows it).
-fn write_update_check(data_dir: &Path, hermes_home: &Path) {
+pub(super) fn write_update_check(data_dir: &Path, hermes_home: &Path) {
     let Some(version) = runtime_version(data_dir) else {
         return;
     };
@@ -777,7 +777,17 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
     let working_dir = canonical(jail.working_dir);
     let jail_tmp = canonical(jail.jail_tmp);
     let temp_roots = super::sandbox_profile::jail_write_temp_roots(Some(&jail_tmp));
-    let closed = [data];
+    // Lot C4.1b: the data folder closed to reads too, but for the CLI's
+    // home, the runtime it runs and its MCP scripts.
+    let reads = super::sandbox_profile::data_reads(
+        &data,
+        &hermes_home,
+        &runtime,
+        Some(&data.join(CODE_CLI_DIR).join("mcp")),
+        None,
+        None,
+    );
+    let closed = [data.clone()];
     let mut profile =
         super::sandbox_profile::build_sandbox_profile(&super::sandbox_profile::SandboxGrants {
             home: jail.home,
@@ -791,6 +801,8 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
             jail_tmp: Some(&jail_tmp),
             loopback_ports,
             listen_ports,
+            app_data: Some(&data),
+            data_reads: &reads,
         });
     if !jail.write_grant {
         profile
