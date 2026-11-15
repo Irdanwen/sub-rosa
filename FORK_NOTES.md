@@ -5968,3 +5968,11 @@ vont dans `egress_ledger`, migration 021).
 | `src-tauri/src/code/repo_git_jail.rs` | `exec_list` (liste fermée de programmes) | Réappliquer |
 | `src-tauri/src/code/surface/terminal.rs` | Environnement par `child_env::closed`, `SYSTEM_PATH` réexporté | Réappliquer |
 | `src-tauri/src/child_env.rs` | `passes_shell`, `closed_name` | Réappliquer |
+
+## Copie d'une référence par la fabrique git (fusion de P5, 2026-11-15)
+
+- `src-tauri/src/code/ext/references.rs` : `clone_command` passe par
+  `repo_git::for_clone` (variante de clone de la fabrique), plus de `git`
+  du `PATH`. `repo_git_jail::Jail::https_out` ouvre au profil de git le
+  seul TCP 443 et le résolveur système, pour un clone `https` seulement.
+

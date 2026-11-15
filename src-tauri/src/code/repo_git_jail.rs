@@ -33,6 +33,17 @@ use std::sync::Mutex;
 pub struct Jail {
     reads: Vec<PathBuf>,
     writes: Vec<PathBuf>,
+    /// HTTPS out, for a reference's shallow copy alone (lot C3.3,
+    /// `repo_git::for_clone`): TCP to port 443 and the system's resolver,
+    /// nothing else of the network. Only Seatbelt reads it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    https: bool,
+    /// `/bin/sh` (and the `/bin/bash` it starts) among the programs, for a
+    /// copy of a LOCAL repository alone
+    /// (tests: git starts its upload program through a shell there). Never
+    /// with `https`, never for any other git.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    local_shell: bool,
 }
 
 impl Jail {
@@ -46,6 +57,24 @@ impl Jail {
     #[must_use]
     pub fn reading(mut self, path: impl AsRef<Path>) -> Self {
         self.reads.push(canonical(path.as_ref()));
+        self
+    }
+
+    /// Also lets git reach HTTPS servers (TCP port 443, names resolved by
+    /// the system): a reference's shallow copy only (`repo_git::for_clone`).
+    #[must_use]
+    pub(crate) fn https_out(mut self) -> Self {
+        self.https = true;
+        self
+    }
+
+    /// Also lets git start `/bin/sh`, which a copy of a local repository
+    /// needs (git starts its upload program through it): `repo_git::for_clone`
+    /// with the `file` protocol only, which no reference uses (they are
+    /// `https`).
+    #[must_use]
+    pub(crate) fn local_shell(mut self) -> Self {
+        self.local_shell = true;
         self
     }
 
@@ -352,9 +381,20 @@ fn render_profile(jail: &Jail, exec: &[PathBuf], reads: &[PathBuf]) -> String {
         .filter(|home| home.is_absolute())
         .map(|home| canonical(&home));
     let mut out = String::from("(version 1)\n(allow default)\n(deny network*)\n");
+    if jail.https {
+        // A reference's copy (lot C3.3): HTTPS servers and the system's
+        // resolver, nothing else (no other port, no listening).
+        out.push_str(
+            "(allow network-outbound\n  (remote tcp \"*:443\")\n  (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))\n",
+        );
+    }
     out.push_str("(deny process-exec)\n(allow process-exec\n");
     for path in exec {
         out.push_str(&format!("  (subpath {})\n", quoted(path)));
+    }
+    if jail.local_shell {
+        // macOS's `/bin/sh` starts `/bin/bash` as its variant (measured).
+        out.push_str("  (literal \"/bin/sh\")\n  (literal \"/bin/bash\")\n");
     }
     out.push_str(")\n(deny mach-lookup)\n(allow mach-lookup\n");
     for name in crate::hermes_bridge::sandbox_profile::ALLOWED_MACH_SERVICES {

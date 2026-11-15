@@ -214,9 +214,13 @@ pub fn sync(references: &[Reference], data_dir: &Path) -> usize {
     failed
 }
 
-/// A shallow copy of `url` (`branch`) into `dest`, by git with no system
-/// or global configuration, no hooks, no links, no prompt, and only the
-/// `protocol` given; then every file and folder of it made read-only.
+/// A shallow copy of `url` (`branch`) into `dest`, by the app's git factory
+/// (`repo_git::for_clone`: no system or global configuration, no hooks, no
+/// fsmonitor, `safe.bareRepository=explicit`, no filter, the closed list of
+/// variables, on macOS git's own profile with its closed list of programs
+/// and HTTPS alone out), no links, no prompt, and only the `protocol` given;
+/// then every file and folder of it made read-only. Never a `git` from the
+/// `PATH` (merge of P5, C3.3's follow-up).
 /// `home` is the `HOME` git sees (the person's when none: tests give one
 /// whose configuration would run something, which must stay unread).
 pub(crate) fn clone_into(
@@ -229,15 +233,7 @@ pub(crate) fn clone_into(
     let parent = dest.parent().ok_or("no cache folder")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let temp = parent.join(format!(".clone-{}", uuid::Uuid::new_v4().simple()));
-    let mut command = std::process::Command::new("git");
-    command
-        .args(["-c", "core.hooksPath=/dev/null"])
-        .args(["-c", "core.fsmonitor=false"])
-        .args(["-c", "core.symlinks=false"])
-        .args(["-c", "protocol.allow=never"])
-        .arg("-c")
-        .arg(format!("protocol.{protocol}.allow=always"))
-        .args(["clone", "--depth", "1", "--single-branch", "--no-tags"]);
+    let mut command = clone_command(url, parent, protocol);
     if let Some(branch) = branch {
         command.args(["--branch", branch]);
     }
@@ -245,12 +241,7 @@ pub(crate) fn clone_into(
         .arg("--")
         .arg(url)
         .arg(&temp)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "/usr/bin/false")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         // Never read: a talkative server must not fill a pipe nobody empties.
@@ -273,6 +264,17 @@ pub(crate) fn clone_into(
         let _ = std::fs::remove_dir_all(&temp);
         error.to_string()
     })
+}
+
+/// The command of a copy of `url` into `parent`: the app's git factory
+/// (`repo_git::for_clone`), never a `git` from the `PATH`. A local source
+/// (tests copy one by `file`) is the one other path git may read.
+pub(crate) fn clone_command(url: &str, parent: &Path, protocol: &str) -> std::process::Command {
+    let source = (protocol == "file")
+        .then(|| std::path::PathBuf::from(url.strip_prefix("file://").unwrap_or(url)));
+    let mut command = crate::code::repo_git::for_clone(parent, protocol, source.as_deref());
+    command.args(["clone", "--depth", "1", "--single-branch", "--no-tags"]);
+    command
 }
 
 /// Waits for the app's own `child`, stopping it past `limit`. Whether it
@@ -323,5 +325,113 @@ fn read_only(dir: &Path) {
     #[cfg(not(unix))]
     {
         let _ = dir;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Merge of P5 (C3.3's follow-up): a reference's copy is built by the
+    /// app's git factory, never a `git` from the `PATH`: on macOS under
+    /// git's own profile (its closed list of programs, HTTPS alone out for
+    /// `https`), the closed list of variables (the system's `PATH`, no
+    /// `GIT_DIR`), and the factory's configuration (hooks on the null
+    /// device, fsmonitor off, `safe.bareRepository=explicit`, every other
+    /// protocol refused).
+    #[test]
+    fn a_references_copy_is_built_by_the_git_factory() {
+        let parent = tempfile::tempdir().unwrap();
+        let command = super::clone_command("https://example.org/r.git", parent.path(), "https");
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(command.get_program(), "/usr/bin/sandbox-exec");
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let profile = &args[1];
+            assert!(profile.contains("(deny process-exec)"), "{profile}");
+            assert!(profile.contains("(remote tcp \"*:443\")"), "{profile}");
+            // No shell for a copy over HTTPS: git's own programs alone.
+            assert!(!profile.contains("/bin/sh"), "{profile}");
+            // The trusted git, by its absolute path, never a name the
+            // `PATH` resolves.
+            assert!(args[2].starts_with('/'), "{}", args[2]);
+        }
+        let env: std::collections::BTreeMap<String, Option<String>> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        let config: std::collections::BTreeMap<String, String> = (0..env
+            .get("GIT_CONFIG_COUNT")
+            .and_then(|count| count.as_deref())
+            .and_then(|count| count.parse::<usize>().ok())
+            .unwrap_or(0))
+            .filter_map(|index| {
+                let key = env.get(&format!("GIT_CONFIG_KEY_{index}"))?.clone()?;
+                let value = env.get(&format!("GIT_CONFIG_VALUE_{index}"))?.clone()?;
+                Some((key, value))
+            })
+            .collect();
+        for (key, value) in [
+            ("core.hooksPath", crate::code::repo_git::null_device()),
+            ("core.fsmonitor", "false"),
+            ("safe.bareRepository", "explicit"),
+            ("protocol.allow", "never"),
+            ("protocol.https.allow", "always"),
+            ("core.symlinks", "false"),
+        ] {
+            assert_eq!(config.get(key).map(String::as_str), Some(value), "{key}");
+        }
+        assert_eq!(env.get("GIT_CONFIG_NOSYSTEM"), Some(&Some("1".to_string())));
+        assert_eq!(
+            env.get("GIT_CONFIG_GLOBAL"),
+            Some(&Some(crate::code::repo_git::null_device().to_string()))
+        );
+        assert!(
+            !matches!(env.get("GIT_DIR"), Some(Some(_))),
+            "a clone writes its own"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            env.get("PATH"),
+            Some(&Some(crate::child_env::SYSTEM_PATH.to_string()))
+        );
+        // Another protocol than the one asked never opens the network.
+        #[cfg(target_os = "macos")]
+        {
+            let local = super::clone_command("/tmp/source", parent.path(), "file");
+            let profile = local
+                .get_args()
+                .nth(1)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert!(!profile.contains("*:443"), "{profile}");
+            assert!(profile.contains("(literal \"/bin/sh\")"), "{profile}");
+        }
+    }
+
+    /// A real copy over HTTPS under git's own profile (network needed):
+    /// HTTPS out is enough, a public repository is copied and made read
+    /// only. Ignored: it reaches GitHub.
+    #[test]
+    #[ignore = "reaches github.com over HTTPS"]
+    fn a_real_https_copy_works_under_the_profile() {
+        let cache = tempfile::tempdir().unwrap();
+        let dest = cache.path().join("hello");
+        super::clone_into(
+            "https://github.com/octocat/Hello-World.git",
+            None,
+            &dest,
+            "https",
+            None,
+        )
+        .unwrap();
+        assert!(dest.join("README").is_file());
     }
 }

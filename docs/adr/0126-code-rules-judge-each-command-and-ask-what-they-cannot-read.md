@@ -5850,3 +5850,23 @@ gate's runbook (D5), one closed list of variables (D6) and the tests of the
 closed branches (D8). D1 and D7 have no object any more. A test sets every
 hook git knows, in `.git/hooks` and in a folder the repository's
 `core.hooksPath` names, and runs every gesture of the panel: none runs.
+
+## Addendum 2026-11-15: a reference's copy goes through the git factory (merge of P5)
+
+C3.3 copied a repository reference with `git clone` from the `PATH`, its
+own `-c` keys and the app's environment: outside the factory every other
+git of the app goes through since P5. It now does (`repo_git::for_clone`):
+the closed list of variables, no system or global configuration, every
+program of the factory's neutral keys off, `safe.bareRepository=explicit`,
+`core.hooksPath` on the null device, `core.fsmonitor` off, no filter
+driver configured anywhere, and on macOS git's own profile with its closed
+list of programs, writing only the cache. That profile otherwise refuses
+the network; for a copy over `https`, and only then, it opens TCP to port
+443 and the system's resolver, nothing else (`Jail::https_out`). Only the
+asked protocol is allowed (`protocol.allow=never`). A copy of a local
+repository (`file`, tests only: no reference is one) also lets the
+profile start `/bin/sh`, through which git starts its upload program;
+never a copy over `https`. Tested on the command it builds, on local copies under the
+profile, and by one real copy over HTTPS under the profile (ignored, it
+reaches GitHub; it passed on 2026-11-15).
+

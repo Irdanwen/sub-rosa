@@ -54,7 +54,7 @@ const NEUTRAL: &[(&str, &str)] = &[
     ("sequence.editor", "false"),
 ];
 
-fn null_device() -> &'static str {
+pub(crate) fn null_device() -> &'static str {
     if cfg!(windows) {
         "NUL"
     } else {
@@ -903,6 +903,39 @@ pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Comman
     command
         .env("GIT_DIR", git_dir)
         .env("GIT_ATTR_SOURCE", EMPTY_TREE_SHA1);
+    command
+}
+
+/// Git for a shallow copy of a repository reference (lot C3.3) into
+/// `dest_parent`, the app's cache: the factory's every layer (the closed
+/// list of variables, no system or global configuration, every program of
+/// [`NEUTRAL`] off, `safe.bareRepository=explicit`, `core.hooksPath` on the
+/// null device, `core.fsmonitor` off) and, on macOS, git's own profile with
+/// its closed list of programs, writing only `dest_parent`. No filter
+/// driver can run: none is configured (no system, no global, no
+/// repository configuration yet), and the profile starts no program but
+/// git's own. Only `protocol` is allowed (`https` for a reference; tests
+/// copy a local repository by `file`, `source` then read). The network
+/// opens to HTTPS servers only, and only for `https`. No `GIT_DIR`: a
+/// clone writes its own. The caller adds `clone` and its arguments.
+#[must_use]
+pub fn for_clone(dest_parent: &Path, protocol: &str, source: Option<&Path>) -> Command {
+    let mut jail = Jail::none().writing(dest_parent);
+    if protocol == "https" {
+        jail = jail.https_out();
+    }
+    if let Some(source) = source {
+        jail = jail.reading(source);
+    }
+    if protocol == "file" {
+        jail = jail.local_shell();
+    }
+    let overrides = vec![
+        ("core.symlinks".to_string(), "false".to_string()),
+        (format!("protocol.{protocol}.allow"), "always".to_string()),
+    ];
+    let mut command = base(None, &overrides, &jail);
+    command.env_remove("GIT_DIR").current_dir(dest_parent);
     command
 }
 
