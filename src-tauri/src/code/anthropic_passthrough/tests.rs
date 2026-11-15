@@ -1482,6 +1482,9 @@ fn prices_and_the_ceiling() {
 #[path = "audit_tests.rs"]
 mod audit;
 #[cfg(test)]
+#[path = "audit2_tests.rs"]
+mod audit2;
+#[cfg(test)]
 #[path = "pass2_tests.rs"]
 mod pass2;
 #[cfg(test)]

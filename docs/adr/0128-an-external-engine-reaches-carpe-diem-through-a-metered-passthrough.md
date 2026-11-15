@@ -170,8 +170,8 @@ real measure comes with C4.3, on the bench. The procedure:
   field by field, is right for both, since both counts only grow.
 - **Counting a lost answer at zero, or at an estimate.** Either may
   under-count what the operator billed. The ceiling is meant not to; it
-  became a real maximum only once the body was reduced to a closed list
-  (second addendum), and it still rests on the operator's own allowance
+  can be one only once the body is reduced to a closed list (second and
+  fourth addenda), and it still rests on the operator's own allowance
   (8 192 tokens of its prompt, 1 024 output tokens past `max_tokens`),
   measured on two calls, not proved.
 - **A migration for a token column in the ledger.** The ledger is about
@@ -356,8 +356,79 @@ A security review of the second pass found two gates still open:
    they are the same worst case taken on the image as sent, not a measure
    of that family. A request with images reserves far more than it will
    cost (a large screenshot sent to a model that resizes it), which is the
-   price of the ceiling being a maximum.
+   price of a ceiling meant to be a maximum.
 
 Mutants: the newcomer closed when the room is full, an image counted at
 its bytes, a PDF's pages not counted, an unreadable PDF accepted; four
 killed.
+
+## Addendum 2026-11-15: a true refusal, a schema closed at every level
+
+The audit's counter-check of the second pass scored it 9.3/10 with two
+medium faults; this third pass closes them.
+
+1. **A refusal says what it is.** A request whose ceiling does not fit what
+   the budget has left was refused with "This run has reached its budget",
+   nothing spent. It now has its own sentence, with its amounts ("This
+   request may cost up to $X, more than what is left of this run's budget
+   ($Y). Raise the run budget.", through `tr!`), and its own count,
+   `PassStats.ceiling_refused` (also in `refused`). A budget really reached
+   keeps its sentence. The reservation itself does not change.
+
+   What the auditor measured, and what it asks of C4.3: a request of
+   Claude Code's size (500 KB of context, `max_tokens` 32 000, at a
+   Sonnet-class price of $3 and $15 a million) has a ceiling of about
+   $2.40, against about $0.07 of real cost with the prompt cache. Every
+   byte counts as a token at the dearest input price, which is what makes
+   the ceiling a maximum and what makes it about 35 times the real cost
+   here. Under the default $2.00 budget such a request is refused before
+   anything is spent. C4.3 must therefore set `CLAUDE_CODE_MAX_OUTPUT_TOKENS`
+   (at most the model's `max_completion_tokens`, which also keeps Claude
+   Code's default 32 000 from being refused on a model with a smaller
+   limit) and size the default budget of an engine run for this ceiling.
+2. **The closed list holds at every level.** Below the top, every object
+   has its closed list of keys: a message `role` and `content`; `metadata`
+   only `user_id`; `thinking` only `type` and `budget_tokens`;
+   `tool_choice` only `type`, `name`, `disable_parallel_tool_use`; a tool
+   `type`, `name`, `description`, `input_schema` (a schema the model reads,
+   kept whole), `cache_control`; `cache_control` only `type` and `ttl`; a
+   `source` only `type`, `media_type`, `data`, `content`. Content blocks are
+   a closed list of types, each with its keys: `text`, `image`, `document`,
+   `tool_use` (its `input`, the model's own arguments, kept whole),
+   `tool_result` (its `content` closed in turn), `thinking`,
+   `redacted_thinking`. A key off its list is REMOVED and logged by its
+   path; a block of any other type (`image_url`, `video_url`,
+   `input_audio`, a server tool's result) REFUSES the request, as does a
+   part that is not the shape it must be. The rule stays: never a paid
+   extra that is not counted. Which types Claude Code really sends is read
+   at C4.3's bench; a type it needs is added here by name.
+3. **Freshness is held at the call.** A test opens a run, moves the
+   service's clock past 00:00 UTC, and shows the next request read the
+   table again and count at the new day's price: the mutant that never
+   reads the catalog again at the call is killed.
+4. **The waiting room.** The auditor's essay, 64 silent connections without
+   a token, now lets the engine through (third addendum), and is a test.
+5. **A PDF is refused, whatever it says it is.** A security review showed
+   the page count of the third addendum to be no bound: a page tree in a
+   compressed object stream (`/ObjStm`) or written with escaped names
+   (`#`) hides its pages from a reader that looks for them in the clear,
+   and the text of one compressed page has no limit, so 4 600 tokens a
+   page was no maximum. The passthrough now refuses any `document` that is
+   a PDF: declared `application/pdf`, or data that begins with `%PDF`,
+   encoded or not, under any declared type; the engine reads
+   "PDFs do not pass through the external engine. Convert the PDF to
+   text." Claude Code reads a project's files as text, so it does not need
+   them. A document in text passes and counts at its bytes; an image still
+   counts at its worst case. `pdf_pages` and `PDF_PAGE_TOKENS` are gone: no
+   heuristic is left. This supersedes the PDF half of the third addendum.
+
+The auditor's six essays of the counter-check are tests
+(`anthropic_passthrough/audit2_tests.rs`), each fault asserted gone. One
+earlier line of this record said the ceiling "is a real maximum": it rests
+on the closed body and on the allowances measured, not on a proof, and is
+reworded so.
+
+Mutants, one small campaign: the ceiling refusal saying the budget is
+reached, `ceiling_refused` not counted, a nested key kept, a block of an
+unknown type let through, the catalog never read again at the call, the
+PDF refusal removed; six killed.

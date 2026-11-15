@@ -2,7 +2,7 @@
 //! Pure, so every rule is a test.
 //!
 //! The rule the list keeps: nothing the operator bills outside the tokens
-//! it reports may pass, so the request's ceiling is a real maximum. A field
+//! it reports may pass, so the request's ceiling is meant to be a maximum. A field
 //! off the list (`venice_parameters` and its paid web search, scraping and
 //! X search; `mcp_servers`; `container`; `service_tier`; anything new) is
 //! REMOVED, by name, and the removal is logged: an engine update that adds
@@ -13,12 +13,14 @@
 //! removing it would change what the person asked, and its tokens cannot be
 //! bounded from the request's bytes.
 //!
-//! An image or a PDF carried in the request costs tokens its bytes do not
-//! say: a 4 000 by 4 000 PNG of a few kilobytes, a PDF of two hundred empty
-//! pages. Each is counted at its worst case ([`IMAGE_TOKENS_FLOOR`],
-//! [`PDF_PAGE_TOKENS`]), read from the file itself, and the request's
-//! token bound takes the larger of that and its bytes, block by block. A
-//! file whose dimensions or pages cannot be read is refused.
+//! An image carried in the request costs tokens its bytes do not say (a
+//! 4 000 by 4 000 PNG of a few kilobytes): it is counted at its worst case
+//! ([`IMAGE_TOKENS_FLOOR`] or more), its dimensions read from the file
+//! itself, and the request's token bound takes the larger of that and its
+//! bytes. An image whose dimensions cannot be read is refused. A PDF is
+//! refused, whatever its source or its declared type: its pages cannot be
+//! counted safely (compressed object streams, escaped names) and a page's
+//! text has no bound. A document in text is counted at its bytes.
 
 use base64::Engine as _;
 
@@ -29,10 +31,6 @@ pub const IMAGE_PIXELS_PER_TOKEN: u64 = 750;
 /// The least an image is counted: Anthropic's largest image after its own
 /// resizing, "about 1,600 tokens" (same page).
 pub const IMAGE_TOKENS_FLOOR: u64 = 1_600;
-/// The most a PDF page is counted: its text, "1,500-3,000 tokens per page",
-/// plus the page as an image, up to 1 600 tokens (Claude docs, PDF support,
-/// "Estimate your costs").
-pub const PDF_PAGE_TOKENS: u64 = 3_000 + IMAGE_TOKENS_FLOOR;
 
 /// The request fields relayed, Anthropic's own, as Claude Code sends them.
 pub const FIELDS: &[&str] = &[
@@ -70,7 +68,7 @@ pub struct Filtered {
     pub model: String,
     pub max_tokens: u64,
     /// The most input tokens the body can make: its bytes, each image and
-    /// PDF counted at the larger of its bytes and its worst case.
+    /// image counted at the larger of its bytes and its worst case.
     pub input_bound: u64,
     /// A `cache_control` asks for the one-hour cache, whose writes cost
     /// twice the input price.
@@ -87,9 +85,14 @@ pub enum Rejection {
     NoMaxTokens,
     /// A document or image read from an address or a stored file.
     ExternalSource,
-    /// An image whose dimensions, or a PDF whose pages, cannot be read, or
-    /// a document of another kind.
+    /// An image whose dimensions cannot be read, or a document of a kind
+    /// other than text.
     UnreadableMedia,
+    /// A content block of a type off the list, or a part of the request
+    /// that is not the shape it must be.
+    UnknownBlock,
+    /// A PDF, which the passthrough never relays.
+    Pdf,
 }
 
 /// The request reduced to the closed list, or why it cannot be relayed.
@@ -128,6 +131,9 @@ pub fn filter(raw: &[u8]) -> Result<Filtered, Rejection> {
             client
         });
     }
+    // Every level below closed too: a known key at the top could carry
+    // anything otherwise.
+    close_schema(&mut kept, &mut removed)?;
     for part in ["messages", "system"] {
         if kept.get(part).is_some_and(reads_elsewhere) {
             return Err(Rejection::ExternalSource);
@@ -156,6 +162,181 @@ pub fn filter(raw: &[u8]) -> Result<Filtered, Rejection> {
     })
 }
 
+/// The keys each part of a request may carry, below the top level. A key
+/// off its list is removed (logged by its path, never its value); a content
+/// block of a type off the list refuses the request: a block another API
+/// reads from an address (`image_url`, `video_url`, `input_audio`) could be
+/// billed outside the tokens it shows.
+const MESSAGE_KEYS: &[&str] = &["role", "content"];
+const CACHE_CONTROL_KEYS: &[&str] = &["type", "ttl"];
+const METADATA_KEYS: &[&str] = &["user_id"];
+const THINKING_KEYS: &[&str] = &["type", "budget_tokens"];
+const TOOL_CHOICE_KEYS: &[&str] = &["type", "name", "disable_parallel_tool_use"];
+/// A client tool; `input_schema` is a schema the model reads, kept whole.
+const TOOL_KEYS: &[&str] = &[
+    "type",
+    "name",
+    "description",
+    "input_schema",
+    "cache_control",
+];
+const SOURCE_KEYS: &[&str] = &["type", "media_type", "data", "content"];
+
+/// The keys of each content block type relayed. `tool_use.input` is the
+/// model's own arguments, kept whole; `tool_result.content` and a
+/// `content` source hold blocks, closed in turn.
+fn block_keys(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "text" => &["type", "text", "cache_control", "citations"],
+        "image" => &["type", "source", "cache_control"],
+        "document" => &[
+            "type",
+            "source",
+            "title",
+            "context",
+            "citations",
+            "cache_control",
+        ],
+        "tool_use" => &["type", "id", "name", "input", "cache_control"],
+        "tool_result" => &[
+            "type",
+            "tool_use_id",
+            "content",
+            "is_error",
+            "cache_control",
+        ],
+        "thinking" => &["type", "thinking", "signature"],
+        "redacted_thinking" => &["type", "data"],
+        _ => return None,
+    })
+}
+
+/// Keeps the keys of `object` on `allowed`, recording the others under
+/// `path`.
+fn keep_keys(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    allowed: &[&str],
+    path: &str,
+    removed: &mut Vec<String>,
+) {
+    object.retain(|key, _| {
+        let kept = allowed.contains(&key.as_str());
+        if !kept {
+            removed.push(format!("{path}.{key}"));
+        }
+        kept
+    });
+}
+
+/// The whole request below its top level, closed: every object reduced to
+/// its keys, every content block of a known type.
+fn close_schema(
+    kept: &mut serde_json::Map<String, serde_json::Value>,
+    removed: &mut Vec<String>,
+) -> Result<(), Rejection> {
+    let objects: [(&str, &[&str]); 3] = [
+        ("metadata", METADATA_KEYS),
+        ("thinking", THINKING_KEYS),
+        ("tool_choice", TOOL_CHOICE_KEYS),
+    ];
+    for (name, allowed) in objects {
+        match kept.get_mut(name) {
+            None => {}
+            Some(serde_json::Value::Object(object)) => keep_keys(object, allowed, name, removed),
+            Some(_) => return Err(Rejection::UnknownBlock),
+        }
+    }
+    if let Some(tools) = kept.get_mut("tools") {
+        let serde_json::Value::Array(tools) = tools else {
+            return Err(Rejection::UnknownBlock);
+        };
+        for tool in tools.iter_mut() {
+            let serde_json::Value::Object(tool) = tool else {
+                return Err(Rejection::UnknownBlock);
+            };
+            keep_keys(tool, TOOL_KEYS, "tools[]", removed);
+            close_cache_control(tool, removed);
+        }
+    }
+    if let Some(system) = kept.get_mut("system") {
+        close_content(system, "system", removed)?;
+    }
+    if let Some(messages) = kept.get_mut("messages") {
+        let serde_json::Value::Array(messages) = messages else {
+            return Err(Rejection::UnknownBlock);
+        };
+        for message in messages.iter_mut() {
+            let serde_json::Value::Object(message) = message else {
+                return Err(Rejection::UnknownBlock);
+            };
+            keep_keys(message, MESSAGE_KEYS, "messages[]", removed);
+            if let Some(content) = message.get_mut("content") {
+                close_content(content, "messages[].content", removed)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A content: a string, or a list of blocks of known types.
+fn close_content(
+    content: &mut serde_json::Value,
+    path: &str,
+    removed: &mut Vec<String>,
+) -> Result<(), Rejection> {
+    match content {
+        serde_json::Value::String(_) => Ok(()),
+        serde_json::Value::Array(blocks) => blocks
+            .iter_mut()
+            .try_for_each(|block| close_block(block, path, removed)),
+        _ => Err(Rejection::UnknownBlock),
+    }
+}
+
+fn close_block(
+    block: &mut serde_json::Value,
+    path: &str,
+    removed: &mut Vec<String>,
+) -> Result<(), Rejection> {
+    let serde_json::Value::Object(block) = block else {
+        return Err(Rejection::UnknownBlock);
+    };
+    let kind = block
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let keys = block_keys(&kind).ok_or(Rejection::UnknownBlock)?;
+    let path = format!("{path}[{kind}]");
+    keep_keys(block, keys, &path, removed);
+    close_cache_control(block, removed);
+    match block.get_mut("source") {
+        None => {}
+        Some(serde_json::Value::Object(source)) => {
+            keep_keys(source, SOURCE_KEYS, &format!("{path}.source"), removed);
+            if let Some(inner) = source.get_mut("content") {
+                close_content(inner, &format!("{path}.source.content"), removed)?;
+            }
+        }
+        Some(_) => return Err(Rejection::UnknownBlock),
+    }
+    if kind == "tool_result" {
+        if let Some(inner) = block.get_mut("content") {
+            close_content(inner, &format!("{path}.content"), removed)?;
+        }
+    }
+    Ok(())
+}
+
+fn close_cache_control(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    removed: &mut Vec<String>,
+) {
+    if let Some(serde_json::Value::Object(control)) = object.get_mut("cache_control") {
+        keep_keys(control, CACHE_CONTROL_KEYS, "cache_control", removed);
+    }
+}
+
 /// The images and documents a body carries: their bytes, and the larger of
 /// their bytes and their worst case, summed.
 #[derive(Default)]
@@ -181,15 +362,11 @@ impl Media {
                         let tokens = image_tokens(&decode(data)?)?;
                         self.add(data, tokens);
                     }
-                    (Some("document"), Some(data)) => {
-                        let media_type = source
-                            .and_then(|source| source.get("media_type"))
-                            .and_then(serde_json::Value::as_str);
-                        if media_type != Some("application/pdf") {
-                            return Err(Rejection::UnreadableMedia);
+                    (Some("document"), _) => {
+                        check_document(source, encoded)?;
+                        for child in object.values() {
+                            self.count(child)?;
                         }
-                        let pages = pdf_pages(&decode(data)?).ok_or(Rejection::UnreadableMedia)?;
-                        self.add(data, pages.saturating_mul(PDF_PAGE_TOKENS));
                     }
                     // An image block that carries no data of its own.
                     (Some("image"), None) => return Err(Rejection::UnreadableMedia),
@@ -298,38 +475,33 @@ pub(crate) fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// A PDF's page count, the larger of its page objects and the largest
-/// `/Count` it declares; `None` when it is no PDF or names no page (its
-/// page tree compressed away, for one).
-pub(crate) fn pdf_pages(bytes: &[u8]) -> Option<u64> {
-    if !bytes.starts_with(b"%PDF-") {
-        return None;
+/// A document is relayed only as text: never a PDF, whatever it says it is
+/// (a declared `application/pdf`, or data that begins as one, encoded or
+/// not), never another declared kind. Text is counted at its bytes, which
+/// are in the body already.
+fn check_document(
+    source: Option<&serde_json::Value>,
+    encoded: Option<&str>,
+) -> Result<(), Rejection> {
+    let field = |name: &str| {
+        source
+            .and_then(|source| source.get(name))
+            .and_then(serde_json::Value::as_str)
+    };
+    if field("media_type").is_some_and(|kind| kind.to_ascii_lowercase().contains("pdf")) {
+        return Err(Rejection::Pdf);
     }
-    let mut objects: u64 = 0;
-    let mut declared: u64 = 0;
-    for at in 0..bytes.len() {
-        let rest = &bytes[at..];
-        if let Some(after) = rest.strip_prefix(b"/Type") {
-            let skipped = after.iter().take_while(|b| b.is_ascii_whitespace()).count();
-            let after = &after[skipped..];
-            if after.starts_with(b"/Page") && !after.get(5).is_some_and(u8::is_ascii_alphanumeric) {
-                objects += 1;
-            }
-        } else if let Some(after) = rest.strip_prefix(b"/Count") {
-            let skipped = after.iter().take_while(|b| b.is_ascii_whitespace()).count();
-            let digits: String = after[skipped..]
-                .iter()
-                .take_while(|b| b.is_ascii_digit())
-                .take(9)
-                .map(|b| char::from(*b))
-                .collect();
-            if let Ok(count) = digits.parse::<u64>() {
-                declared = declared.max(count);
-            }
+    if let Some(data) = encoded {
+        if decode(data)?.starts_with(b"%PDF") {
+            return Err(Rejection::Pdf);
         }
+        if field("media_type") != Some("text/plain") {
+            return Err(Rejection::UnreadableMedia);
+        }
+    } else if field("data").is_some_and(|data| data.trim_start().starts_with("%PDF")) {
+        return Err(Rejection::Pdf);
     }
-    let pages = objects.max(declared);
-    (pages > 0).then_some(pages)
+    Ok(())
 }
 
 /// Whether some content block reads its data from an address or a stored

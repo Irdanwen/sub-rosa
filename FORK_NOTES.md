@@ -5216,3 +5216,24 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   l'en-tête PNG, JPEG, GIF, WebP), PDF à 4 600 jetons par page (pages lues,
   illisible = refus), chaque bloc au plus grand de ce compte et de ses
   octets. Tests dans `review_tests.rs`.
+- **Passe 3 (2026-11-15, quatrième addendum d'ADR-0128)** : un refus parce
+  que le plafond ne tient pas a sa phrase avec les montants et son compteur
+  (`ceiling_refused`) ; le corps est fermé à tous les niveaux (clés par
+  objet, types de blocs en liste fermée, un type inconnu refuse) ; la
+  fraîcheur du catalogue est testée à l'appel (horloge de test
+  `days_ahead`). C4.3 doit fixer `CLAUDE_CODE_MAX_OUTPUT_TOKENS` et
+  dimensionner le budget d'un run moteur (plafond Claude Code ≈ 2,40 $ pour
+  ≈ 0,07 $ réels). Essais de la contre-vérification dans `audit2_tests.rs`.
+- **PDF refusés (2026-11-15, quatrième addendum d'ADR-0128, point 5)** :
+  le compteur de pages maison était trompé par `/ObjStm` et les noms
+  échappés, et le texte d'une page n'a pas de borne. Tout `document` PDF
+  (déclaré ou commençant par `%PDF`, encodé ou non) est refusé ; les
+  documents en texte passent, comptés à leurs octets. `pdf_pages` et
+  `PDF_PAGE_TOKENS` supprimés.
+- **Campagne de la passe 3** : 6 mutants (phrase du refus, compteur, clé
+  imbriquée gardée, type de bloc inconnu admis, catalogue jamais relu à
+  l'appel, refus des PDF retiré), 6 tués. Suites lourdes sous
+  `_pilot/one-suite.py`, la lib avec `--test-threads=2` (règle du
+  2026-11-15).
+  La salle d'attente vit dans `anthropic_passthrough/room.rs` (le fichier
+  principal restait sous le plafond de 2 000 lignes du cliquet).

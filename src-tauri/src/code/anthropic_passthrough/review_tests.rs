@@ -116,21 +116,49 @@ async fn a_small_file_of_a_large_image_is_counted_at_its_pixels() {
 }
 
 #[tokio::test]
-async fn a_pdf_is_counted_by_its_pages() {
-    let pdf = empty_pdf(200);
-    let body = with_block(serde_json::json!({
-        "type": "document",
-        "source": {"type": "base64", "media_type": "application/pdf", "data": b64(&pdf)}
-    }));
-    let filtered = body::filter(body.as_bytes()).unwrap();
-    assert!(filtered.input_bound >= 200 * body::PDF_PAGE_TOKENS);
+async fn a_pdf_is_refused_whatever_it_says_it_is() {
     let bench = bench().await;
-    // Its bytes fit in $0.50; two hundred pages do not.
-    assert!(HAIKU.ceiling_usd(body.len() as u64, 64, false) < 0.5);
-    let grant = bench.open("run-pdf", Some(0.5)).await;
-    let answer = call(&bench, &grant, &body).await;
-    assert_eq!(answer.status, 402, "{}", answer.body);
+    let grant = bench.open("run-pdf", Some(2.0)).await;
+    let pdf = empty_pdf(200);
+    for block in [
+        // A PDF, as Anthropic documents it.
+        serde_json::json!({"type": "document", "source": {"type": "base64",
+            "media_type": "application/pdf", "data": b64(&pdf)}}),
+        // A PDF in text clothing.
+        serde_json::json!({"type": "document", "source": {"type": "base64",
+            "media_type": "text/plain", "data": b64(&pdf)}}),
+        serde_json::json!({"type": "document", "source": {"type": "text",
+            "media_type": "text/plain", "data": String::from_utf8(pdf.clone()).unwrap()}}),
+        // A text source that says it is a PDF.
+        serde_json::json!({"type": "document", "source": {"type": "text",
+            "media_type": "application/pdf", "data": "hello"}}),
+    ] {
+        let answer = call(&bench, &grant, &with_block(block.clone())).await;
+        assert_eq!(answer.status, 400, "{block}");
+        assert!(answer.body.contains("PDF"), "{}", answer.body);
+    }
     assert!(bench.fake.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_text_document_is_relayed_and_counted_at_its_bytes() {
+    let text = "A plain note, in text.\n".repeat(100);
+    let body = with_block(
+        serde_json::json!({"type": "document", "source": {"type": "text",
+        "media_type": "text/plain", "data": text}}),
+    );
+    let filtered = body::filter(body.as_bytes()).unwrap();
+    assert_eq!(filtered.input_bound, filtered.body.len() as u64);
+    let encoded = with_block(
+        serde_json::json!({"type": "document", "source": {"type": "base64",
+        "media_type": "text/plain", "data": b64(text.as_bytes())}}),
+    );
+    let filtered = body::filter(encoded.as_bytes()).unwrap();
+    assert_eq!(filtered.input_bound, filtered.body.len() as u64);
+    let bench = bench().await;
+    let grant = bench.open("run-text", Some(2.0)).await;
+    bench.script(ok_stream(recorded_stream()));
+    assert_eq!(call(&bench, &grant, &body).await.status, 200);
 }
 
 #[tokio::test]
@@ -138,12 +166,6 @@ async fn a_file_whose_size_cannot_be_read_is_refused() {
     let bench = bench().await;
     let grant = bench.open("run-unreadable", Some(2.0)).await;
     for block in [
-        // A PDF whose page tree is compressed away: no page to count.
-        serde_json::json!({"type": "document", "source": {"type": "base64",
-            "media_type": "application/pdf", "data": b64(b"%PDF-1.7\n1 0 obj << /Filter /FlateDecode >> stream\nxyz\nendstream\n%%EOF")}}),
-        // Not a PDF at all.
-        serde_json::json!({"type": "document", "source": {"type": "base64",
-            "media_type": "application/pdf", "data": b64(b"hello")}}),
         // A document of another kind.
         serde_json::json!({"type": "document", "source": {"type": "base64",
             "media_type": "text/html", "data": b64(b"<p>x</p>")}}),
@@ -179,11 +201,4 @@ fn image_sizes_are_read_from_their_headers() {
     webp.extend_from_slice(&[0xFF, 0x0F, 0x00, 0x7F, 0x07, 0x00]);
     assert_eq!(body::image_size(&webp), Some((4096, 1920)));
     assert_eq!(body::image_size(b"nothing"), None);
-    // Pages: page objects and the declared count, the larger.
-    assert_eq!(body::pdf_pages(&empty_pdf(3)), Some(3));
-    assert_eq!(
-        body::pdf_pages(b"%PDF-1.4 /Type /Pages /Count 50"),
-        Some(50)
-    );
-    assert_eq!(body::pdf_pages(b"%PDF-1.4 nothing"), None);
 }

@@ -20,7 +20,7 @@
 //!   operator's words, so the key cannot go back in any spelling.
 //! - **What.** The body is reduced to a closed list (`body::filter`):
 //!   nothing the operator bills outside tokens passes, so a request's
-//!   ceiling is a real maximum. Only text models of Carpe Diem's catalog
+//!   ceiling is meant to be a maximum. Only text models of Carpe Diem's catalog
 //!   with published prices and limits pass, compared exactly; `max_tokens`
 //!   above the model's output limit is refused. A catalog that cannot be
 //!   read refuses every request.
@@ -42,6 +42,7 @@
 
 mod body;
 mod meter;
+mod room;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +57,7 @@ use tokio::net::TcpStream;
 
 use meter::Meter;
 pub use meter::{Outcome, Rates, Unmetered, Usage};
+use room::{Room, Seat};
 
 use crate::redacted::Redacted;
 
@@ -218,12 +220,41 @@ impl Refusal {
             body::Rejection::UnreadableMedia => crate::tr!(
                 "This request carries an image or a document whose size this run cannot read, so it cannot count it. Attach a PNG, JPEG, GIF, WebP or PDF instead."
             ),
+            body::Rejection::Pdf => crate::tr!(
+                "PDFs do not pass through the external engine. Convert the PDF to text."
+            ),
+            body::Rejection::UnknownBlock => crate::tr!(
+                "This request carries a kind of content this run cannot count. Send text, images and PDF documents only."
+            ),
         })
+    }
+
+    /// A request whose most it can cost does not fit what the budget has
+    /// left: nothing was spent on it, and the sentence says so.
+    fn ceiling(ceiling_usd: f64, left_usd: f64) -> Self {
+        Self::new(
+            402,
+            "billing_error",
+            crate::tr!(
+                "This request may cost up to {cost}, more than what is left of this run's budget ({left}). Raise the run budget.",
+                cost = precise_dollars(ceiling_usd),
+                left = precise_dollars(left_usd.max(0.0))
+            ),
+        )
     }
 }
 
 fn dollars(value: f64) -> String {
     format!("${value:.2}")
+}
+
+/// Dollars with the cents that tell two small amounts apart.
+fn precise_dollars(value: f64) -> String {
+    if value < 1.0 {
+        format!("${value:.4}")
+    } else {
+        format!("${value:.2}")
+    }
 }
 
 /// An operator's error status, as the engine reads it: always a sentence
@@ -372,6 +403,9 @@ pub struct PassStats {
     /// Answers the operator sent no cost header for: counted from their
     /// usage alone.
     pub cost_unreported: u64,
+    /// Of the refused, those whose most they could cost did not fit what
+    /// the budget had left, nothing spent on them.
+    pub ceiling_refused: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -474,9 +508,17 @@ impl PassRun {
             state.stats.refused += 1;
             return Err(Refusal::closed());
         }
-        if !ceiling_usd.is_finite() || state.committed() + ceiling_usd > state.budget_usd {
+        let committed = state.committed();
+        if committed >= state.budget_usd {
             state.stats.refused += 1;
             return Err(Refusal::budget(state.budget_usd));
+        }
+        // Under the budget, but this request's most does not fit what is
+        // left: a refusal of its own, counted apart, its sentence true.
+        if !ceiling_usd.is_finite() || committed + ceiling_usd > state.budget_usd {
+            state.stats.refused += 1;
+            state.stats.ceiling_refused += 1;
+            return Err(Refusal::ceiling(ceiling_usd, state.budget_usd - committed));
         }
         state.next_request += 1;
         let id = state.next_request;
@@ -753,6 +795,9 @@ pub(crate) struct Service {
     /// What every answer under way holds, across runs, for the balance.
     in_flight: Mutex<HashMap<u64, f64>>,
     next: AtomicU64,
+    /// Days added to today's date (tests: a midnight without waiting).
+    #[cfg(test)]
+    pub(crate) days_ahead: std::sync::atomic::AtomicI64,
     /// The egress rows this service wrote (tests: the ledger's buffer is
     /// shared by every test of the process).
     #[cfg(test)]
@@ -782,6 +827,8 @@ impl Service {
             in_flight: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
             #[cfg(test)]
+            days_ahead: std::sync::atomic::AtomicI64::new(0),
+            #[cfg(test)]
             recorded: Mutex::new(Vec::new()),
             #[cfg(test)]
             logged: Mutex::new(Vec::new()),
@@ -804,6 +851,14 @@ impl Service {
         self.in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Today's date in UTC, the day the operator's multiplier holds.
+    fn today(&self) -> chrono::NaiveDate {
+        let today = chrono::Utc::now().date_naive();
+        #[cfg(test)]
+        let today = today + chrono::Duration::days(self.days_ahead.load(Ordering::SeqCst));
+        today
     }
 
     /// One line of the log: what a call counted, never a header or a body.
@@ -864,7 +919,7 @@ impl Service {
     /// `refresh` asks; an error when it cannot be read or comes back empty.
     async fn catalog(&self, root: &str, refresh: bool) -> Result<Arc<Catalog>, Refusal> {
         let mut cached = self.catalog.lock().await;
-        let today = chrono::Utc::now().date_naive();
+        let today = self.today();
         if let Some(entry) = cached.as_ref() {
             if !refresh
                 && entry.root == root
@@ -1273,65 +1328,6 @@ impl Client<'_> {
             body.len()
         );
         self.write(format!("{head}{body}").as_bytes()).await
-    }
-}
-
-/// The connections still sending their head, oldest first. A full room
-/// closes its oldest to let a newcomer in: a flood of silent connections
-/// reopened in a loop only ever evicts itself, and the engine's connection,
-/// whose head comes at once, is read before its turn to go comes. A
-/// connection leaves the room as soon as its head is read, so one that has
-/// presented its token is never evicted.
-#[derive(Default)]
-pub(crate) struct Room {
-    waiting: Mutex<Waiting>,
-}
-
-/// The last id given, and the connections still waiting, oldest first.
-type Waiting = (
-    u64,
-    std::collections::VecDeque<(u64, Arc<tokio::sync::Notify>)>,
-);
-
-/// A connection's place in the [`Room`], given up when dropped.
-pub(crate) struct Seat {
-    room: Arc<Room>,
-    id: u64,
-    evicted: Arc<tokio::sync::Notify>,
-}
-
-impl Room {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
-        self.waiting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// A seat for a newcomer, the oldest waiting connection evicted first
-    /// when the room is full.
-    pub(crate) fn enter(self: &Arc<Self>) -> Seat {
-        let mut room = self.lock();
-        while room.1.len() >= WAITING_CONNECTIONS {
-            if let Some((_, evicted)) = room.1.pop_front() {
-                evicted.notify_one();
-            }
-        }
-        room.0 += 1;
-        let id = room.0;
-        let evicted = Arc::new(tokio::sync::Notify::new());
-        room.1.push_back((id, evicted.clone()));
-        Seat {
-            room: self.clone(),
-            id,
-            evicted,
-        }
-    }
-}
-
-impl Drop for Seat {
-    fn drop(&mut self) {
-        let id = self.id;
-        self.room.lock().1.retain(|(waiting, _)| *waiting != id);
     }
 }
 
