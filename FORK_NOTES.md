@@ -5592,3 +5592,142 @@ en entrées, octets et temps.
 | `src-tauri/src/code_review/mod.rs`, `src/components/code/review/AppearedRepositories.tsx` | Revue : dépôts apparus, garde confirmée | Réappliquer |
 | `src/lib/code/hunks.ts` | Règle de forme fermée | Réappliquer |
 | `src-tauri/src/hermes/subrosa_code.py` | « Pas de run » valable un tour | Réappliquer |
+
+## Le passe-plat `/v1/messages` (lot C4.2, 2026-11-14, ADR-0128)
+
+Une route fork-side sur le loopback pour un moteur externe (Claude Code,
+C4.3, qui pointe `ANTHROPIC_BASE_URL` dessus), relayée vers Carpe Diem avec
+la clé `cdm_` du trousseau, appelée en direct (schéma d'ADR-0008), jamais
+par le sidecar. Rien dans `june-api/`, aucun patch Hermes géré, aucune
+migration, aucune commande Tauri (l'API est côté Rust : `open_run`,
+`close_run`, `set_budget`, `cache_stats` ; le réglage du budget dans la
+barre est C2.5).
+
+- **Fichiers ajoutés** : `src-tauri/src/code/anthropic_passthrough.rs`
+  (registre des runs par jeton, liste fermée, budget et solde, relais),
+  `anthropic_passthrough/meter.rs` (lecture de l'usage au passage, prix,
+  plafond d'une requête, pur), `anthropic_passthrough/tests.rs` (faux
+  Carpe Diem qui rejoue le flux réel du 2026-11-14, coupé, sans usage, en
+  erreur), ADR-0128.
+- **Portes, toutes en échec fermé** : jeton de run (Bearer ou `x-api-key`,
+  temps constant, avant le corps ; `Origin` refusé) ; modèles = texte du
+  catalogue Carpe Diem avec prix d'entrée et de sortie publiés, id exact
+  (liste illisible ou vide : tout est refusé) ; budget (compté + estimations
+  en vol) avant l'appel et à chaque chunk, coupure par une trame d'erreur
+  Anthropic ; solde (lecture rail-aware de l'app, une minute au plus,
+  rafraîchie par `x-carpe-available-credits`) au-dessus de la réserve du
+  run, illisible = refus ; un flux coupé, une trame d'erreur ou un usage
+  absent comptent le plafond de la requête (octets × prix d'entrée le plus
+  cher + 8 192 jetons de l'opérateur + `max_tokens` × prix de sortie).
+- **Journal d'egress** : une ligne par appel, finalité `code run <id>`. La
+  table n'a pas de colonne de jetons (migration 021) : les jetons sont dans
+  `PassStats` du run et dans la ligne de journal de l'appel.
+- **Mesuré au réel (un appel, 2026-11-14)** : `claude-haiku-5-5`, 1 767
+  jetons d'entrée (le prompt système de l'opérateur pour « Say hi. ») et 6
+  de sortie, environ 0,00008 $ ; `message_start` à zéro, tout l'usage dans
+  `message_delta`, `x-carpe-route: tee`, pas d'en-tête de reçu.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/locales/{en,fr,de,it,es,pt-BR}.json`, `backend-messages.json` | 13 phrases `tr!` du passe-plat (`pnpm i18n:extract`, traduites) | Réappliquer (relancer l'extraction) |
+
+`src-tauri/src/code/mod.rs`, `CONTEXT.md` (terme « Passthrough »),
+`docs/index.md` et `docs/parity/code.md` sont des fichiers du fork.
+
+### Pièges
+
+- **Ne pas passer par le port des plugins** : un flux de plusieurs minutes
+  y tiendrait une place ; le passe-plat a son port, son thread et 16
+  places.
+- **Encodage chunked vers le moteur** : sans lui, une coupure en amont
+  ressemblerait à une réponse courte et complète.
+- **`?beta=true`** : Claude Code l'ajoute ; c'est la seule requête relayée.
+- **Porte 1 % (P4)** : procédure dans ADR-0128 (`/buyer/usage` sur
+  `[t0, t1]`, même nombre d'appels, écart ≤ 1 %, aucun appel compté au
+  plafond) ; la mesure réelle vient avec C4.3, au banc.
+- **Le journal se teste par ce qui y est écrit, pas par un abonné** : un
+  abonné `tracing` posé par `set_default` rate des lignes quand d'autres
+  tests du processus touchent les mêmes sites d'appel en parallèle (vu en
+  campagne : test vert seul, rouge en lot). Chaque ligne est donc construite
+  entière (`Service::log`) et, en test, gardée par le service.
+- **Campagne de mutation (2026-11-14, copie hors dépôt, mutants commutables
+  par variable d'environnement, une seule compilation)** : 19 mutants sur
+  les portes (comptage : fin de flux, trame d'erreur, usage sans sortie,
+  entrée nulle, max début/delta, provision de l'opérateur, plafond compté
+  à zéro ; plafond : budget avant l'appel et pendant le flux ; solde : seuil
+  et lecture illisible ; liste : type texte, id exact, ouverture du run ;
+  jeton : comparaison, `Origin`, préfixe `Bearer` ; clé : masquage, préfixe
+  `cdm_`), 19 tués.
+- **Réservation du plafond (2026-11-14, addendum d'ADR-0128, après une
+  revue de sécurité)** : le premier commit réservait 0 à l'entrée, donc N
+  appels concurrents passaient ensemble. Désormais chaque requête réserve
+  son plafond sous le verrou du run et contre le solde avant le relais ;
+  la réservation ne descend jamais tant que la réponse peut grandir ;
+  `max_tokens` n'est jamais abaissé (refus si le plafond ne tient pas,
+  JSON compris) ; une ligne SSE trop longue compte ses octets. 6 mutants,
+  6 tués.
+
+### Passe 2 après l'audit indépendant (2026-11-14, second addendum d'ADR-0128)
+
+L'audit de `b75e837b2` donnait 6,4/10. Ses 23 essais sont des tests de
+non-régression (`anthropic_passthrough/audit_tests.rs`, chaque défaut
+affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
+
+- **Coût de l'opérateur** : `x-carpe-cost-usdc-micro` compte quand il est
+  plus haut que l'usage tarifé. Mesuré (un appel non streamé, environ
+  0,00002 $) : Carpe Diem ne l'envoie pas sur `/v1/messages` ;
+  `PassStats.cost_unreported` le compte ; illisible = plafond. Le même appel
+  a rendu 16 jetons de sortie pour `max_tokens` 5 : le plafond ajoute 1 024.
+- **Corps en liste fermée** (`anthropic_passthrough/body.rs`) : champs hors
+  liste et outils exécutés par l'opérateur RETIRÉS (journalisés par nom),
+  document ou image par adresse ou fichier REFUSÉ, `anthropic-beta` à cinq
+  drapeaux nommés. Le corps est réécrit (clés triées).
+- **Prix** : catalogue relu à chaque ouverture de run, jamais après minuit
+  UTC ni 15 min ni pour une autre adresse ; le run compte au plus cher vu ;
+  doublon = le plus cher ; `max_completion_tokens` et `context_length`
+  requis.
+- **Erreurs fixes** : aucun mot de l'opérateur ne repart ; 451 et 410 →
+  403 non relancé ; le corps reçu ne laisse au journal que son `code`.
+- **Bornes** : `max_tokens` > sortie du modèle refusé ; usage impossible =
+  plafond, estimation bornée au modèle ; la phrase de solde cite le solde
+  rapporté par l'opérateur.
+- **Connexions** : salle d'attente de 64 places (2 s pour l'en-tête), place
+  prise après le jeton, délai d'écriture de 30 s, `Host` vérifié.
+- **Reste** : `close_run` coupe et compte les réponses en cours (C4.3
+  l'appelle à la fin de session du moteur) ; un run id ne s'ouvre pas deux
+  fois ; jeton `Redacted` ; une réponse finie sur le chunk qui dépasse est
+  rendue entière ; le trousseau est lu une fois par run, hors du thread.
+- **Campagne de la passe 2** : 26 mutants (dont les six survivants de
+  l'auditeur), 26 tués. Piège : un mutant « place prise avant le jeton »
+  posé après la lecture de l'en-tête ne change rien ; il doit précéder
+  `read_head`.
+- **Revue de la passe 2 (2026-11-14, troisième addendum d'ADR-0128)** :
+  salle d'attente pleine = la plus ANCIENNE connexion muette évincée, jamais
+  la nouvelle ni une qui a envoyé son en-tête (`Room`, `Seat`) ; images
+  comptées à `max(1 600, l × h / 750)` jetons (dimensions lues dans
+  l'en-tête PNG, JPEG, GIF, WebP), PDF à 4 600 jetons par page (pages lues,
+  illisible = refus), chaque bloc au plus grand de ce compte et de ses
+  octets. Tests dans `review_tests.rs`.
+- **Passe 3 (2026-11-15, quatrième addendum d'ADR-0128)** : un refus parce
+  que le plafond ne tient pas a sa phrase avec les montants et son compteur
+  (`ceiling_refused`) ; le corps est fermé à tous les niveaux (clés par
+  objet, types de blocs en liste fermée, un type inconnu refuse) ; la
+  fraîcheur du catalogue est testée à l'appel (horloge de test
+  `days_ahead`). C4.3 doit fixer `CLAUDE_CODE_MAX_OUTPUT_TOKENS` et
+  dimensionner le budget d'un run moteur (plafond Claude Code ≈ 2,40 $ pour
+  ≈ 0,07 $ réels). Essais de la contre-vérification dans `audit2_tests.rs`.
+- **PDF refusés (2026-11-15, quatrième addendum d'ADR-0128, point 5)** :
+  le compteur de pages maison était trompé par `/ObjStm` et les noms
+  échappés, et le texte d'une page n'a pas de borne. Tout `document` PDF
+  (déclaré ou commençant par `%PDF`, encodé ou non) est refusé ; les
+  documents en texte passent, comptés à leurs octets. `pdf_pages` et
+  `PDF_PAGE_TOKENS` supprimés.
+- **Campagne de la passe 3** : 6 mutants (phrase du refus, compteur, clé
+  imbriquée gardée, type de bloc inconnu admis, catalogue jamais relu à
+  l'appel, refus des PDF retiré), 6 tués. Suites lourdes sous
+  `_pilot/one-suite.py`, la lib avec `--test-threads=2` (règle du
+  2026-11-15).
+  La salle d'attente vit dans `anthropic_passthrough/room.rs` (le fichier
+  principal restait sous le plafond de 2 000 lignes du cliquet).

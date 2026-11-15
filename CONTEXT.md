@@ -1707,6 +1707,16 @@ person sets it). Once it is reached the agent may call no tool and is told to
 conclude with what is left to do, so the run ends on an answer, over the
 budget by that answer's completions (three at most) and what was in flight.
 
+**Passthrough** (of a run) — the loopback address an external engine
+(Claude Code) sends its model requests to instead of Anthropic's: the app
+relays each one to Carpe Diem with the person's key, which the engine never
+holds, refuses a model off Carpe Diem's priced text list, and counts every
+answer against the run budget, an answer whose usage is lost at the most it
+could have cost (lot C4.2, ADR-0128). Not the sidecar, which serves the
+app's own requests.
+_Avoid_: "proxy" (the egress proxy of lot C4.1 is another thing), "relay"
+in copy.
+
 **Run guards** — what refuses a call of a run, apart from the person's
 rules: the third identical call in a row (same tool, same arguments) in a
 turn, and every call once the run budget is reached (lot C1.6, ADR-0124

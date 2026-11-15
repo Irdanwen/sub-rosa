@@ -101,7 +101,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Desktop application | yes | yes | yes | done | ADR-0090 |
 | Following the work from the phone | yes | partial | partial | todo | C6.1 to C6.3 |
 | Headless mode (CI, scripts) | yes | yes | yes | todo | C0.2 |
-| Agent Client Protocol | partial | yes | partial | hidden | C4.3, C8.7 |
+| Agent Client Protocol | partial | yes | partial | hidden | C4.3, C8.7 (the passthrough Claude Code will point `ANTHROPIC_BASE_URL` at is in place, ADR-0128) |
 | GitHub (PR, review, action) | yes | yes | yes | partial | C5.2 |
 | Parallel work in worktrees | yes | partial | partial | todo | C5.3 |
 
@@ -111,5 +111,5 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Frontier coding models | partial | yes | partial | done | ADR-0090 |
 | Confidential inference (TEE) | no | no | no | done | ADR-0017 |
-| Budget ceiling per run | no | no | no | partial | C1.6, C2.5 |
+| Budget ceiling per run | no | no | no | partial | C1.6, C2.5, C4.2 (ADR-0128: an external engine's calls are counted against the run budget in Rust, each request's ceiling reserved before it is relayed and an answer cut during a stream; how closely the count follows Carpe Diem's ledger is the P4 gate, measured with C4.3; the run bar's setting is C2.5) |
 | Measured pass rate on a benchmark | no | no | no | todo | C0.1 |
