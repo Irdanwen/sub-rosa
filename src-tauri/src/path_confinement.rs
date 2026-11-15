@@ -483,17 +483,13 @@ mod tests {
             "infra/prod.auto.tfvars",
             ".htpasswd",
             "site/.htpasswd",
+            // direnv's file runs a shell script and sets the environment
+            // (C3.3, second pass).
+            ".envrc",
         ] {
             assert!(is_secret_file(Path::new(name)), "{name}");
         }
-        for name in [
-            "src/main.rs",
-            "env.ts",
-            ".envrc",
-            "keys.md",
-            "README",
-            "Cargo.lock",
-        ] {
+        for name in ["src/main.rs", "env.ts", "keys.md", "README", "Cargo.lock"] {
             assert!(!is_secret_file(Path::new(name)), "{name}");
         }
         assert!(secret_pathspecs()

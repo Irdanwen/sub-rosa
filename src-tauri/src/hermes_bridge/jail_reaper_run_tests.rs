@@ -978,6 +978,10 @@ const ENTERED_RUNS: &[(&str, usize)] = &[
     ("hermes_bridge/headless.rs", 2),
     // A one-off reader: a guard for the call.
     ("hermes_bridge/admin_once.rs", 1),
+    // A trusted folder's hook or command (ADR-0126, second pass of C3.4):
+    // entered before its spawn, led by its leader, ended by `doomed_with`
+    // at its end, its deadline or its bound.
+    ("hermes_bridge/jailed_run.rs", 2),
     // The guard, the leader, the entering: only `live_run` and `remember`
     // enter one, `spawn_in_run` through `live_run`.
     ("hermes_bridge/jail_reaper.rs", 2),

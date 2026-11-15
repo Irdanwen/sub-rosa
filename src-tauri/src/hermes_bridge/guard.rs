@@ -75,7 +75,16 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<usize> {
         ],
     )?;
     let code = plugins.join(crate::code::plugin::PLUGIN_NAME);
-    foreign += own_plugin_dir(&code, &crate::code::plugin::files())?;
+    // Its shims' and terminal's folders are the app's: made exact below,
+    // never counted as what was not the app's.
+    foreign += own_plugin_dir_keeping(
+        &code,
+        &crate::code::plugin::files(),
+        &[
+            crate::code::trust::runtime::SHIMS_DIR,
+            crate::code::trust::runtime::TERMINAL_DIR,
+        ],
+    )?;
     // Its shims, in a folder of their own: made exactly these too (the
     // plugin's folder was just emptied of it).
     let shims = code.join(crate::code::trust::runtime::SHIMS_DIR);
@@ -104,6 +113,16 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<usize> {
 /// could write here, and the gateway loads these plugins outside it.
 /// Returns how many entries were not the app's.
 fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<usize> {
+    own_plugin_dir_keeping(dir, files, &[])
+}
+
+/// [`own_plugin_dir`], leaving the entries named `kept` (a closed list of
+/// the app's own subfolders, each made exact on its own) where they are.
+fn own_plugin_dir_keeping(
+    dir: &Path,
+    files: &[(&str, &str)],
+    kept: &[&str],
+) -> std::io::Result<usize> {
     let mut foreign = 0;
     if dir
         .symlink_metadata()
@@ -116,6 +135,9 @@ fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<usize> 
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
+        if kept.iter().any(|own| name == std::ffi::OsStr::new(own)) {
+            continue;
+        }
         if let Some((_, contents)) = files
             .iter()
             .find(|(own, _)| name == std::ffi::OsStr::new(own))
