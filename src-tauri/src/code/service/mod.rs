@@ -214,6 +214,21 @@ fn runs_jailed(command: &std::process::Command) -> bool {
     command.get_program() == std::ffi::OsStr::new("/usr/bin/sandbox-exec")
 }
 
+/// How the runtime of the spawn a request's token was handed to was
+/// launched, when the app launched it under the jail; none for the app's
+/// own token, or a runtime outside the jail: then a folder's commands run
+/// nowhere.
+fn spawn_launch(
+    request: &http::Request,
+    own: &str,
+) -> Option<crate::hermes_bridge::jailed_run::Launch> {
+    let spawn = spawn_of(request, own).flatten()?;
+    lock(&SPAWNS)
+        .get(&spawn)
+        .and_then(|known| known.launch.clone())
+        .filter(|launch| launch.profile.is_some())
+}
+
 /// The jail and the folder of the spawn a request's token was handed to;
 /// the app's own token is neither jailed nor bound.
 fn spawn_facts(request: &http::Request, own: &str) -> (bool, Option<PathBuf>) {
@@ -241,6 +256,10 @@ struct Spawn {
     /// is `sandbox-exec`): the code rules allow builds and tests there
     /// only (ADR-0126).
     jailed: bool,
+    /// How the app launched the runtime (its jail profile, the environment
+    /// it set): what a folder's hooks and commands are launched with, by
+    /// the app, as runs of their own (lots C3.4 and C3.3, second pass).
+    launch: Option<crate::hermes_bridge::jailed_run::Launch>,
     /// The runtime's process, as the app spawned it (`spawned`), and when
     /// that process started: a pid the system gave again to another
     /// process is not this runtime.
@@ -378,6 +397,8 @@ pub fn spawned(command: &std::process::Command, pid: u32) {
         return;
     };
     record_spawn(&spawn, pid, process_started(pid));
+    lock(&SPAWNS).entry(spawn.clone()).or_default().launch =
+        Some(crate::hermes_bridge::jailed_run::Launch::of(command));
     #[cfg(unix)]
     lock(&PIPES).retain(|(_, kept, _)| *kept != spawn);
 }
@@ -1295,8 +1316,198 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 }
             }
         }
+        ("POST", "/hooks/count") => {
+            let Ok(ask) = serde_json::from_slice::<crate::code::ext::hooks::RunAsk>(&request.body)
+            else {
+                return (200, json!({"tracked": true, "hooks": 1}));
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let Some(run) = lookup(&lineage) else {
+                return (200, json!({"tracked": false}));
+            };
+            if !may_act(request, own_token, &run, true).await {
+                // Another runtime: what it would run cannot be told; the
+                // run's question refuses then.
+                return (200, json!({"tracked": true, "hooks": 1}));
+            }
+            let root = run.folder().to_path_buf();
+            match tokio::task::spawn_blocking(move || {
+                crate::code::ext::hooks::count_answer(&ask, Some(&root))
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (200, json!({"tracked": true, "hooks": 1})),
+            }
+        }
+        ("POST", "/hooks/run") => {
+            let Ok(ask) = serde_json::from_slice::<crate::code::ext::hooks::RunAsk>(&request.body)
+            else {
+                return (
+                    200,
+                    json!({"action": "deny", "reason": "Sub Rosa could not read the project's hooks."}),
+                );
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let Some(run) = lookup(&lineage) else {
+                // No run follows the session: no folder, nothing to run.
+                return (200, json!({"tracked": false}));
+            };
+            if !may_act(request, own_token, &run, true).await {
+                // Another runtime: its hooks cannot be told, and fail.
+                return (
+                    200,
+                    json!({"tracked": true, "action": "deny", "reason": "Sub Rosa could not check this folder's hooks."}),
+                );
+            }
+            let launch = spawn_launch(request, own_token);
+            let root = run.folder().to_path_buf();
+            match tokio::task::spawn_blocking(move || {
+                crate::code::ext::hooks::run_answer(&ask, Some(&root), launch.as_ref())
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (
+                    200,
+                    json!({"tracked": true, "action": "deny", "reason": "Sub Rosa could not run this folder's hooks."}),
+                ),
+            }
+        }
+        ("POST", "/commands/take") => {
+            let Ok(ask) =
+                serde_json::from_slice::<crate::code::ext::commands::TakeAsk>(&request.body)
+            else {
+                return (400, json!({"error": "a turn's commands name its session"}));
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let Some(run) = lookup(&lineage) else {
+                return (200, json!({"commands": []}));
+            };
+            if !may_act(request, own_token, &run, true).await {
+                return (200, json!({"commands": []}));
+            }
+            let launch = spawn_launch(request, own_token);
+            let jailed = launch.is_some();
+            let root = run.folder().to_path_buf();
+            let session = ask.session_id.clone();
+            match tokio::task::spawn_blocking(move || {
+                let canonical = root.canonicalize().ok();
+                let granted = canonical.as_deref().and_then(crate::code::trust::granted);
+                let rules = |line: &str| {
+                    let question = crate::code::rules::Ask {
+                        session_id: session.clone(),
+                        lineage: Vec::new(),
+                        tool_name: "terminal".to_string(),
+                        command: Some(line.to_string()),
+                        workdir: None,
+                        cwd: canonical
+                            .as_ref()
+                            .map(|root| root.to_string_lossy().into_owned()),
+                        paths: Vec::new(),
+                        paths_unread: false,
+                        text: None,
+                        path: None,
+                        env_changed: Vec::new(),
+                        env_unknown: false,
+                        // No model is known here: a secret file is never read (lot C3.5);
+                        // no mode either, the run's mode answers the assistant's calls.
+                        patch_mode: None,
+                        mode_only: false,
+                        model: None,
+                        target: None,
+                        process_command: None,
+                    };
+                    crate::code::rules::answer(&question, canonical.as_deref(), jailed)
+                        .get("action")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(crate::code::rules::Action::parse)
+                        .unwrap_or(crate::code::rules::Action::Ask)
+                };
+                crate::code::ext::commands::take_and_run(
+                    &root,
+                    &ask.user_message,
+                    launch.as_ref(),
+                    granted.as_ref(),
+                    &rules,
+                )
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the commands were not read"})),
+            }
+        }
+        ("POST", "/session/followed") => {
+            #[derive(Deserialize)]
+            struct Followed {
+                session_id: String,
+            }
+            let Ok(ask) = serde_json::from_slice::<Followed>(&request.body) else {
+                return (400, json!({"error": "a session is named"}));
+            };
+            // The session itself, never a parent: the app's own record.
+            let followed = !ask.session_id.is_empty() && run_for(&ask.session_id).is_some();
+            (200, json!({"followed": followed}))
+        }
+        ("POST", "/agents/profile") => {
+            #[derive(Deserialize)]
+            struct ProfileAsk {
+                session_id: String,
+                #[serde(default)]
+                lineage: Vec<String>,
+                name: String,
+            }
+            let Ok(ask) = serde_json::from_slice::<ProfileAsk>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "a profile's question names its session"}),
+                );
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let folder = match lookup(&lineage) {
+                Some(run) if may_act(request, own_token, &run, true).await => {
+                    Some(run.folder().to_path_buf())
+                }
+                // No run, or another runtime's: the shipped profiles only.
+                _ => None,
+            };
+            match tokio::task::spawn_blocking(move || {
+                let granted = folder
+                    .and_then(|folder| folder.canonicalize().ok())
+                    .and_then(|root| crate::code::trust::granted(&root));
+                crate::code::ext::agents::profile_answer(granted.as_ref(), &ask.name)
+            })
+            .await
+            {
+                Ok(answer) => (200, answer),
+                Err(_) => (500, json!({"error": "the profile was not read"})),
+            }
+        }
         _ => (404, json!({"error": "no such route"})),
     }
+}
+
+/// A coordinates file for spawn `id` (one runtime, its plugin loaded
+/// again by each test process), jailed or not, in `folder` (tests of the
+/// plugins that ask the service).
+#[cfg(test)]
+pub(crate) fn coords_for_tests(
+    home: &Path,
+    folder: &Path,
+    launch: Option<crate::hermes_bridge::jailed_run::Launch>,
+    id: &str,
+) -> PathBuf {
+    let service = ensure_started().expect("the code service");
+    let coords = hand_off_for(home, service, id).expect("coordinates");
+    bind_spawn_folder(id, folder);
+    let mut spawns = lock(&SPAWNS);
+    let entry = spawns.entry(id.to_string()).or_default();
+    entry.jailed = launch
+        .as_ref()
+        .is_some_and(|launch| launch.profile.is_some());
+    entry.launch = launch;
+    coords
 }
 
 #[cfg(test)]

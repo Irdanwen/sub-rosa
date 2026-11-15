@@ -19,6 +19,9 @@
 use std::path::Path;
 
 pub const PLUGIN_NAME: &str = "subrosa_code";
+/// The grammar of a delegation profile's mark (`src/lib/code/profile-mark.json`).
+pub const PROFILE_MARK_NAME: &str = "profile_mark.json";
+pub const PROFILE_MARK: &str = include_str!("../../../src/lib/code/profile-mark.json");
 const PLUGIN_SOURCE: &str = include_str!("../hermes/subrosa_code.py");
 /// The run's guards (lot C1.6), loaded by the plugin from beside it.
 const GUARDS_SOURCE: &str = include_str!("../hermes/subrosa_code_guards.py");
@@ -41,12 +44,15 @@ pub const CONFIG_BLOCK: &str = "checkpoints:\n  enabled: false\n";
 static SECRET_NAMES: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(crate::code::rules::secret_names::table_json);
 
-pub fn files() -> [(&'static str, &'static str); 5] {
+pub fn files() -> [(&'static str, &'static str); 6] {
     [
         ("plugin.yaml", PLUGIN_MANIFEST),
         ("guards.py", GUARDS_SOURCE),
         ("secret_names.json", SECRET_NAMES.as_str()),
         ("__init__.py", PLUGIN_SOURCE),
+        // The grammar of a delegation profile's mark, the one source the
+        // plugin and the interface read (lot C3.3, second pass).
+        (PROFILE_MARK_NAME, PROFILE_MARK),
         // Sourced by the terminal of a runtime in a folder not trusted (lot
         // C3.2, fifth pass): written with the plugin, so an app update and
         // a home the jail once wrote get it new.

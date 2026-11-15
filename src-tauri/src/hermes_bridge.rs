@@ -8041,12 +8041,10 @@ pub mod guard;
 mod home_prep;
 pub(crate) mod home_split;
 mod jail_reaper;
-// Since the merge with the code plan (ADR-0140, addendum 2026-11-06) the
-// review and the council read git through `code::repo_git` (a view of the
-// app's own, the repository's configuration never read), so `jailed_git`
-// and the gate's `killpg_child` serve the tests' planted repositories only.
-// Kept compiled, for the follow-up that puts `repo_git`'s git under
-// `jailed_git`'s deny-by-default profile (FORK_NOTES).
+// Since the merge with the code plan (ADR-0140, addendum 2026-11-06),
+// `jailed_git` serves the tests' planted repositories only, kept compiled
+// for the follow-up in FORK_NOTES; the gate's `killpg_child` also ends a
+// folder's hook at its deadline (`jailed_run`).
 #[cfg_attr(not(test), allow(dead_code))]
 mod jail_reaper_gate;
 #[cfg(test)]
@@ -8054,6 +8052,8 @@ mod jail_reaper_gate;
 mod jail_runtime_tests;
 #[allow(dead_code)]
 pub(crate) mod jailed_git;
+// A trusted folder's hooks and commands, run by the app (ADR-0126).
+pub(crate) mod jailed_run;
 mod local_reads;
 mod mcp_login;
 mod mcp_oauth_origin;

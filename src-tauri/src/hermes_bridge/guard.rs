@@ -339,6 +339,7 @@ mod tests {
                 "guards.py",
                 "plugin.yaml",
                 "secret_names.json",
+                "profile_mark.json",
                 "shims",
                 "terminal",
                 "untrusted_path.sh",

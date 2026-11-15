@@ -31,6 +31,8 @@ import type {
 } from "../../lib/hermes-control-plane";
 import { nonEmpty } from "../../lib/hermes-control-plane";
 import type { AgentActivityPhase, AgentActivityRecord } from "../../lib/hermes-activity-store";
+import { profileOfGoal } from "../../lib/code/project-commands";
+import { SubagentCost } from "./SubagentCost";
 import { toolActivityText } from "../../lib/agent-tool-label-text";
 import type { AgentArtifact, ArtifactAction, ArtifactKind } from "../../lib/hermes-artifact-store";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -511,7 +513,9 @@ function SubagentRow({
   now: number;
   subagentStop: SubagentStopController;
 }) {
-  const task = nonEmpty(subagent.goal) ?? subagent.subagentId;
+  // A delegation profile named at the start of the goal (lot C3.3).
+  const named = profileOfGoal(nonEmpty(subagent.goal));
+  const task = nonEmpty(named.goal) ?? subagent.subagentId;
   const lastEventAt = Date.parse(subagent.lastEventAt);
   const working = subagent.phase === "tool" || subagent.phase === "progress";
   const preview = nonEmpty(subagent.resultPreview);
@@ -547,6 +551,9 @@ function SubagentRow({
       </span>
       <div className="agent-activity-subagent-body">
         <div className="agent-activity-subagent-line">
+          {named.profile ? (
+            <span className="agent-activity-subagent-profile">{named.profile}</span>
+          ) : null}
           <span className="agent-activity-subagent-task">{task}</span>
         </div>
         <div className="agent-activity-subagent-meta">
@@ -568,6 +575,7 @@ function SubagentRow({
               {formatAge(lastEventAt, now)}
             </span>
           ) : null}
+          {subagent.usage ? <SubagentCost usage={subagent.usage} /> : null}
         </div>
         {preview ? <p className="agent-activity-subagent-summary">{preview}</p> : null}
       </div>

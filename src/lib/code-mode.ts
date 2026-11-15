@@ -234,7 +234,7 @@ export function useCodeMode(sessionId: string | null | undefined) {
 
 /** The version of the Code mode prompt; equal to `CODE_PROMPT_VERSION` in
  * `src-tauri/src/code/prompts/mod.rs` (tested). */
-export const CODE_PROMPT_VERSION = "code-prompt-v9";
+export const CODE_PROMPT_VERSION = "code-prompt-v10";
 
 /** What `code_prompt_block` answers: the block, and what it was built for. */
 export type CodePrompt = {

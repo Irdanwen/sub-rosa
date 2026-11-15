@@ -39,8 +39,9 @@ const SENSITIVE_DIRECTORIES: &[&str] = &[".ssh", ".aws", ".azure", ".gnupg", ".k
 /// case, in Unicode's sense, nor normalization). Also the git pathspecs that
 /// keep them out of a diff (`secret_pathspecs`). Meant to be reused (C3.5).
 pub const SECRET_FILE_PATTERNS: &[&str] = &[
-    // Environment files.
+    // Environment files (and direnv's, which runs a shell script).
     ".env",
+    ".envrc",
     ".env.*",
     ".env-*",
     "*.env",
@@ -482,17 +483,13 @@ mod tests {
             "infra/prod.auto.tfvars",
             ".htpasswd",
             "site/.htpasswd",
+            // direnv's file runs a shell script and sets the environment
+            // (C3.3, second pass).
+            ".envrc",
         ] {
             assert!(is_secret_file(Path::new(name)), "{name}");
         }
-        for name in [
-            "src/main.rs",
-            "env.ts",
-            ".envrc",
-            "keys.md",
-            "README",
-            "Cargo.lock",
-        ] {
+        for name in ["src/main.rs", "env.ts", "keys.md", "README", "Cargo.lock"] {
             assert!(!is_secret_file(Path::new(name)), "{name}");
         }
         assert!(secret_pathspecs()

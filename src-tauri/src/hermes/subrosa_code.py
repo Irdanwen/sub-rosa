@@ -989,6 +989,12 @@ def _execution(
             # wrapped once).
             result = _after_edit(name, args, call_id, session, result)
             _note_confirmation(call_id, result)
+            try:
+                result = after_tool_hooks(name, args, session, result)
+            except Exception as error:  # noqa: BLE001 - said to the model
+                _warn("the project's hooks failed after a call (%s)", error)
+                if isinstance(result, str):
+                    result += "\n\n" + HOOK_PREFIX + "Sub Rosa could not check what they say of this call."
             return result
         finally:
             # Always: a beginning that timed out here may still have been
@@ -1023,6 +1029,12 @@ def _turn_ended(session_id: str = "", **_: Any) -> None:
     if not session or _coordinates() is None:
         return
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
+    try:
+        _stop_at_end(session)
+    except Exception as error:  # noqa: BLE001 - said at the next turn
+        _warn("the project's Stop hooks failed (%s)", error)
+        with _hooks_lock:
+            _carried[session] = HOOK_PREFIX + "Sub Rosa could not run them at the end of the last turn."
 
 
 GUARDS_FILE = "guards.py"
@@ -2805,84 +2817,714 @@ def _mode_gate(name: str, body: dict, session: str) -> Optional[dict]:
     return _refusal(answer)
 
 
+
+# The project's hooks (lot C3.4, ADR-0126 addendum "the project's hooks,
+# commands and agents", and its second pass): five events of
+# `.claude/settings.json`. The APP runs them (`POST /hooks/run`): each in the
+# runtime's jail as a run of its own (`hermes_bridge::jailed_run`), its
+# output read as it comes and bounded, its run ended by the reaper at its
+# end or its deadline, whatever left its session included. This side only
+# asks for an event's hooks and reads the verdict.
+HOOKS_TIMEOUT_S = 2.0
+# The longest an event's hooks may take in the app: 16 hooks of 60 s at
+# most (`code::ext::hooks::{MAX_HOOKS, MAX_TIMEOUT_MS}`), and a margin.
+HOOKS_RUN_TIMEOUT_S = 16 * 60.0 + 30.0
+# The most of a call's result handed to a `PostToolUse` hook.
+MAX_HOOK_OUTPUT = 64 * 1024
+# A refusal of the project's hooks the model reads.
+HOOK_PREFIX = "Sub Rosa ran this folder's hooks: "
+# What the plugin knows of sessions lives in a module of its own, so a
+# reload of the plugin (`discover_and_load(force=True)` executes this
+# module again) forgets no child's limits and no session's standing.
+if not hasattr(_state, "hooks"):
+    _state.hooks = {
+        # The sessions whose turn a hook refused (`UserPromptSubmit`,
+        # `SessionStart`): every call of the turn is refused.
+        "blocked": {},
+        # What a `Stop` hook said at a turn's end, told at the next turn.
+        "carried": {},
+        # The sessions whose `Stop` hooks ran for the turn that is ending.
+        "stopped": set(),
+        # The sessions whose `SessionStart` hooks ran.
+        "started": set(),
+        # Sessions seen beginning a turn of their own (not a delegated
+        # child's): top-level sessions.
+        "top": set(),
+        # Each delegated child's tools, by its stored session id (None:
+        # every tool), set when it starts, NEVER removed: a session once a
+        # child keeps its limits for the life of the process.
+        "child_tools": {},
+        "child_names": {},
+        # The children still running (their entry stays in `child_tools`).
+        "live": set(),
+    }
+_hooks = _state.hooks
+_blocked_turns: dict = _hooks["blocked"]
+_carried: dict = _hooks["carried"]
+_stopped: set = _hooks["stopped"]
+_started: set = _hooks["started"]
+_top_sessions: set = _hooks["top"]
+_child_tools: dict = _hooks["child_tools"]
+_child_names: dict = _hooks["child_names"]
+_live_children: set = _hooks["live"]
+_hooks_lock = threading.Lock()
+
+DENIED = {"action": "deny", "reason": "Sub Rosa could not check this folder's hooks."}
+UNANSWERED = {"action": "unanswered"}
+
+
+def run_hooks(event: str, session: str, extra: Optional[dict] = None, tool_name: str = "", floor: Optional[str] = None) -> Optional[dict]:
+    """The hooks of `event` for `session`, run by the app, and their
+    verdict. None when nothing was to run (no run follows the session, the
+    folder is not trusted, it has no hook for this). `UNANSWERED` when the
+    app did not answer; an answer it cannot read refuses (`DENIED`)."""
+    if not session or _coordinates() is None:
+        return None
+    body = {"session_id": session, "lineage": lineage(session), "event": event, "payload": extra or {}}
+    if tool_name:
+        body["tool_name"] = tool_name
+    if floor is not None:
+        body["floor"] = floor
+    # First how many would run, on a short delay: a call never waits on the
+    # long one when there is nothing to run, nor on a port nobody answers.
+    counted = _ask("/hooks/count", body, HOOKS_TIMEOUT_S, "the project's hooks were not counted (%s)")
+    if counted is None:
+        return UNANSWERED
+    if counted.get("tracked") is False:
+        return None
+    if counted.get("hooks") == 0:
+        return None
+    judged = _ask("/hooks/run", body, HOOKS_RUN_TIMEOUT_S, "the project's hooks did not answer (%s)")
+    if judged is None:
+        return UNANSWERED
+    if judged.get("tracked") is False:
+        return None
+    if judged.get("action") not in ("allow", "ask", "deny"):
+        return DENIED
+    if judged.get("action") != "deny" and not judged.get("ran"):
+        return None
+    return judged
+
+
+def _hook_reason(judged: dict) -> str:
+    reason = judged.get("reason")
+    return reason if isinstance(reason, str) and reason else "Sub Rosa could not check this folder's hooks."
+
+
+def _hook_approval(tool_name: str, subject: str, words: str) -> dict:
+    """The approval for a call a hook of the project asks about: the
+    person is asked, keyed by the call, and "always" is not offered. The
+    card carries the hook's own words, put in a translated sentence."""
+    key = hashlib.sha256(f"hook\n{tool_name}\n{subject}".encode("utf-8")).hexdigest()[:16]
+    card = {
+        "tool": tool_name,
+        "command": subject[:MAX_RULE_SHOWN],
+        "subcommands": [{"text": "", "action": "ask", "reasons": [{"code": "project_hook", "detail": words[:MAX_RULE_SHOWN]}]}],
+        "proposals": [],
+        "keepable": False,
+    }
+    return _rule_approval(card, key)
+
+
+def _subject(tool_name: str, args: Any) -> str:
+    args = args if isinstance(args, dict) else {}
+    subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
+    return str(subject) if subject else str(tool_name)
+
+
+def _turn_refusal(session: str) -> Optional[dict]:
+    """A call of a turn a project's hook refused (`UserPromptSubmit`,
+    `SessionStart`): refused, the session's own or a parent's."""
+    with _hooks_lock:
+        if not _blocked_turns:
+            return None
+    for id_ in [session] + lineage(session):
+        with _hooks_lock:
+            reason = _blocked_turns.get(id_)
+        if reason is not None:
+            return {"action": "block", "message": HOOK_PREFIX + reason + " Do not do this turn's work; tell the user why."}
+    return None
+
+
+def _hooks_gate(tool_name: str, floor: str, args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`PreToolUse`: the project's hooks for a call no other gate refused,
+    `floor` the other gates' answer (`allow` or `ask`): the app's judge
+    keeps it as a floor, so a hook's "allow" changes nothing, its "ask"
+    asks about a call the other gates allow, its "deny" (or a hook that
+    failed, timed out, left a process or answered what Sub Rosa cannot
+    read) refuses. Returns this gate's own directive."""
+    name = str(tool_name or "")
+    session = str(session_id or "")
+    judged = run_hooks(
+        "PreToolUse",
+        session,
+        {"tool_input": args if isinstance(args, dict) else {}},
+        tool_name=name,
+        floor=floor,
+    )
+    if judged is None:
+        return None
+    if judged is UNANSWERED:
+        # The app did not answer: what runs something is asked about.
+        return unverified(name, _subject(name, args)) if name in RUNS_TOOLS or CHECKS_TOOL.fullmatch(name) else None
+    action = judged.get("action")
+    if action == "deny":
+        return {"action": "block", "message": HOOK_PREFIX + _hook_reason(judged)}
+    if action == "ask":
+        words = judged.get("detail")
+        return _hook_approval(name, _subject(name, args), words if isinstance(words, str) else "")
+    return None
+
+
+def strictness(verdict: Optional[dict]) -> int:
+    """How strict a gate's directive is: none 0, an approval 1, a block 2.
+    Anything else a gate returned is read as a block."""
+    if verdict is None:
+        return 0
+    action = verdict.get("action") if isinstance(verdict, dict) else None
+    if action == "approve":
+        return 1
+    return 2
+
+
+def combine(verdicts: list) -> Optional[dict]:
+    """The one answer of every gate of a call: the strictest, a refusal
+    before an approval before nothing; among equals, the first gate's. No
+    gate answers before the others have spoken."""
+    strictest = max((strictness(verdict) for verdict in verdicts), default=0)
+    if strictest == 0:
+        return None
+    for verdict in verdicts:
+        if strictness(verdict) == strictest:
+            if strictest == 2 and not (isinstance(verdict, dict) and verdict.get("action") == "block"):
+                return {"action": "block", "message": "Sub Rosa could not read one of its own checks of this call."}
+            return verdict
+    return None
+
+
+def after_tool_hooks(name: str, args: Any, session: str, result: Any) -> Any:
+    """`PostToolUse`: what the project's hooks say of a call that ran is
+    added to its result, for the model. A refusal (or a hook that failed)
+    is said as such: the call already ran, and the model is told."""
+    if not session or not isinstance(result, str):
+        return result
+    judged = run_hooks(
+        "PostToolUse",
+        session,
+        {"tool_input": args if isinstance(args, dict) else {}, "tool_response": result[:MAX_HOOK_OUTPUT]},
+        tool_name=name,
+    )
+    if judged is None or judged is UNANSWERED:
+        return result
+    parts = []
+    if judged.get("action") != "allow":
+        parts.append(HOOK_PREFIX + _hook_reason(judged))
+    context = judged.get("context")
+    if isinstance(context, str) and context:
+        parts.append("This folder's hooks add: " + context)
+    if not parts:
+        return result
+    return result + "\n\n" + "\n\n".join(parts)
+
+
+def _is_child(session: str) -> bool:
+    with _hooks_lock:
+        return session in _child_tools
+
+
+def _turn_began(session_id: str = "", user_message: Any = "", platform: Any = "", **_: Any) -> Optional[dict]:
+    """`pre_llm_call`: a turn begins. `SessionStart` (at a session's first
+    turn in this runtime) and `UserPromptSubmit` run first; a refusal
+    refuses every call of the turn, and then nothing else of the turn runs
+    (not the command's programs either). Otherwise the programs of the
+    command the person used run (the app runs them in the jail), and what
+    all of them add is the turn's context, with what a `Stop` hook said at
+    the end of the last turn."""
+    session = str(session_id or "")
+    if not session:
+        return None
+    # A delegated child's turn is its parent's work, not a person's prompt.
+    if str(platform or "") == "subagent" or _is_child(session):
+        return None
+    with _hooks_lock:
+        _top_sessions.add(session)
+    if _coordinates() is None:
+        return None
+    parts = []
+    with _hooks_lock:
+        _blocked_turns.pop(session, None)
+        _stopped.discard(session)
+        carried = _carried.pop(session, None)
+        first = session not in _started
+        _started.add(session)
+    if carried:
+        parts.append(carried)
+    events = []
+    if first:
+        events.append(("SessionStart", {"source": "startup"}))
+    events.append(("UserPromptSubmit", {"prompt": str(user_message or "")}))
+    refused = False
+    for event, extra in events:
+        judged = run_hooks(event, session, extra)
+        if judged is None or judged is UNANSWERED:
+            continue
+        context = judged.get("context")
+        if isinstance(context, str) and context:
+            parts.append("This folder's hooks add: " + context)
+        if judged.get("action") != "allow":
+            reason = _hook_reason(judged)
+            with _hooks_lock:
+                _blocked_turns[session] = reason
+            parts.append(HOOK_PREFIX + reason + " Do not do this turn's work: every call of this turn is refused. Tell the user why.")
+            refused = True
+            break
+    if not refused:
+        try:
+            parts.extend(_command_outputs(session, str(user_message or "")))
+        except Exception as error:  # noqa: BLE001 - said to the model
+            _warn("the command's programs failed (%s)", error)
+            parts.append("The programs of the command you were given could not run.")
+    return {"context": "\n\n".join(parts)} if parts else None
+
+
+def _stop_hooks(session: str, final_response: Any, again: bool) -> Optional[dict]:
+    with _hooks_lock:
+        _stopped.add(session)
+    return run_hooks(
+        "Stop",
+        session,
+        {"stop_hook_active": bool(again), "last_assistant_message": str(final_response or "")[:MAX_HOOK_OUTPUT]},
+    )
+
+
+def _stop_verify(session_id: str = "", attempt: Any = 0, final_response: Any = "", platform: Any = "", **_: Any) -> Optional[dict]:
+    """`pre_verify` (a turn that edited files is about to end): `Stop`
+    runs, at the end of a top-level turn only (never a delegated
+    child's), and a refusal keeps the turn going with what it said (the
+    runtime bounds how many times)."""
+    session = str(session_id or "")
+    if not session or _coordinates() is None:
+        return None
+    if str(platform or "") == "subagent" or _is_child(session):
+        return None
+    judged = _stop_hooks(session, final_response, bool(attempt))
+    if judged is None or judged is UNANSWERED or judged.get("action") == "allow":
+        return None
+    return {"action": "continue", "message": HOOK_PREFIX + _hook_reason(judged) + " Address this before you finish."}
+
+
+def _stop_at_end(session: str) -> None:
+    """A top-level turn ended without `pre_verify` (it edited nothing):
+    `Stop` runs now, and what a refusal says is told at the next turn. A
+    delegated child's turn runs none."""
+    if _is_child(session):
+        return
+    with _hooks_lock:
+        done = session in _stopped
+        _stopped.discard(session)
+    if done:
+        return
+    judged = _stop_hooks(session, "", False)
+    with _hooks_lock:
+        _stopped.discard(session)
+        if judged is not None and judged is not UNANSWERED and judged.get("action") != "allow":
+            _carried[session] = HOOK_PREFIX + "at the end of the last turn, " + _hook_reason(judged)
+
+
+# The project's commands (lot C3.3): the `!`cmd`` of a command the person
+# used are set aside by the app with the prompt it expanded; when that
+# prompt's turn begins, the app runs those it may (a folder still trusted
+# as it was, the jail, the code rules allowing the command without asking)
+# in the jail as runs of their own, and this side tells the model what
+# they printed.
+MAX_COMMAND_OUTPUT = 16 * 1024
+COMMANDS_RUN_TIMEOUT_S = 8 * 30.0 + 30.0
+
+
+def _command_outputs(session: str, message: str) -> list:
+    """The outputs of the commands set aside for `message`, as context."""
+    if not message:
+        return []
+    taken = _ask(
+        "/commands/take",
+        {"session_id": session, "lineage": lineage(session), "user_message": message},
+        COMMANDS_RUN_TIMEOUT_S,
+        "the command's programs were not run (%s)",
+    )
+    if not isinstance(taken, dict):
+        return []
+    commands = taken.get("commands")
+    if not isinstance(commands, list) or not commands:
+        return []
+    parts = []
+    for entry in commands:
+        entry = entry if isinstance(entry, dict) else {}
+        command = entry.get("command")
+        if not isinstance(command, str):
+            continue
+        if entry.get("runnable") is not True:
+            reason = entry.get("reason") if isinstance(entry.get("reason"), str) else "not allowed"
+            parts.append(f"The output of `{command}`: not run ({reason}).")
+            continue
+        if entry.get("ran") is not True:
+            parts.append(f"The output of `{command}`: it could not run.")
+            continue
+        if entry.get("timed_out"):
+            parts.append(f"The output of `{command}`: stopped at its deadline.")
+            continue
+        if entry.get("overflowed"):
+            parts.append(f"The output of `{command}`: it wrote more than Sub Rosa reads and was stopped.")
+            continue
+        text = str(entry.get("stdout") or "")[:MAX_COMMAND_OUTPUT]
+        code = entry.get("exit")
+        left = " It left a process Sub Rosa could not stop." if entry.get("survived") else ""
+        parts.append(f"The output of `{command}` (exit code {code}):{left}\n```\n{text.rstrip()}\n```")
+    return parts
+
+
+# Delegation profiles (lot C3.3): a goal that starts with `[profile: NAME]`
+# gets the profile's brief, and the child it starts may call only the
+# profile's tools. The app answers what a profile is (`/agents/profile`):
+# `explore` (read only) and `general` (every tool), shipped; a trusted
+# folder's agents. A profile not found, a mark that does not read, or an
+# app that does not answer, is read only. The mark's grammar is the app's
+# one source (`profile_mark.json`, beside this file), read here and by the
+# interface.
+def _profile_patterns() -> tuple:
+    try:
+        source = json.loads((Path(__file__).parent / "profile_mark.json").read_text(encoding="utf-8"))
+        return re.compile(source["mark"]), re.compile(source["prefix"], re.IGNORECASE)
+    except Exception:  # noqa: BLE001 - without it, every bracket is a mark
+        return re.compile(r"(?!)"), re.compile(r"^\s*\[")
+
+
+PROFILE_MARK, PROFILE_PREFIX = _profile_patterns()
+EXPLORE_TOOLS = frozenset(
+    {
+        "read_file",
+        "search_files",
+        "mcp__subrosa_code__find_symbol",
+        "mcp__subrosa_code__symbols",
+        "mcp__subrosa_code__structural_search",
+        "mcp__subrosa_code__git_read",
+    }
+)
+MAX_CHILDREN = 1024
+# Sessions read in `state.db` as not delegated children (bounded; dropping
+# one only means reading it again).
+_not_children: set = set()
+MAX_NOT_CHILDREN = 4096
+
+
+def profile_of(goal: Any) -> Optional[str]:
+    """The profile a goal names: its name; `explore` for a goal that starts
+    like a mark and does not read as one (`[Profile: a b]`), the strictest;
+    None for a goal that names none."""
+    if not isinstance(goal, str):
+        return "explore"
+    match = PROFILE_MARK.match(goal)
+    if match is not None:
+        return match.group(1)
+    if PROFILE_PREFIX.match(goal):
+        return "explore"
+    return None
+
+
+def _profile(session: str, name: str) -> dict:
+    answer = _ask(
+        "/agents/profile",
+        {"session_id": session, "lineage": lineage(session), "name": name},
+        HOOKS_TIMEOUT_S,
+        "the delegation profile was not read (%s)",
+    )
+    if not isinstance(answer, dict) or answer.get("name") != name:
+        return {"name": name, "prompt": "", "tools": sorted(EXPLORE_TOOLS)}
+    tools = answer.get("tools")
+    if tools is not None and not (isinstance(tools, list) and all(isinstance(t, str) for t in tools)):
+        tools = sorted(EXPLORE_TOOLS)
+    prompt = answer.get("prompt") if isinstance(answer.get("prompt"), str) else ""
+    return {"name": name, "prompt": prompt, "tools": tools}
+
+
+def _with_profile(session: str, goal: Any) -> Any:
+    if not isinstance(goal, str):
+        return goal
+    match = PROFILE_MARK.match(goal)
+    if match is None:
+        return goal
+    name = match.group(1)
+    profile = _profile(session, name)
+    rest = goal[match.end():].strip()
+    brief = profile.get("prompt") or ""
+    return f"[profile: {name}]\n{brief}\n\nTask: {rest}" if brief else goal
+
+
+def _delegate_request(args: Any, session: str) -> Optional[dict]:
+    """`tool_request` of `delegate_task`: each goal that names a profile
+    gets its brief."""
+    if not isinstance(args, dict) or _coordinates() is None:
+        return None
+    new_args = dict(args)
+    new_args["goal"] = _with_profile(session, args.get("goal"))
+    tasks = args.get("tasks")
+    if isinstance(tasks, list):
+        new_args["tasks"] = [
+            dict(task, goal=_with_profile(session, task.get("goal"))) if isinstance(task, dict) else task
+            for task in tasks
+        ]
+    return {"args": new_args}
+
+
+def _tool_request(tool_name: str = "", args: Any = None, session_id: str = "", **kwargs: Any):
+    """The plugin's `tool_request` middleware: a delegation's profiles, a
+    check's resolution."""
+    if str(tool_name or "") == "delegate_task":
+        return _delegate_request(args, str(session_id or ""))
+    return _checks_request(tool_name=tool_name, args=args, session_id=session_id, **kwargs)
+
+
+def _child_began(parent_session_id: Any = None, child_session_id: Any = None, child_goal: Any = "", **_: Any) -> None:
+    """`subagent_start` (called before the child runs, in its thread of
+    creation): a child whose goal names a profile may call only the
+    profile's tools, for the life of the process; a child naming none is
+    recorded too (every tool), so that no child is taken for one the
+    plugin did not see start."""
+    child = str(child_session_id or "")
+    if not child:
+        return
+    name = profile_of(child_goal)
+    tools: Any = None
+    if name is not None:
+        tools = sorted(EXPLORE_TOOLS)
+        try:
+            tools = _profile(str(parent_session_id or child), name).get("tools")
+        except Exception as error:  # noqa: BLE001 - the strictest stays
+            _warn("the delegation profile failed (%s)", error)
+    with _hooks_lock:
+        # A session once limited is never widened by a second start.
+        if _child_tools.get(child, None) is None or child not in _child_tools:
+            _child_tools[child] = None if tools is None else frozenset(tools)
+            _child_names[child] = name or ""
+        _live_children.add(child)
+
+
+def _child_ended(child_session_id: Any = None, **_: Any) -> None:
+    """`subagent_stop`: the child no longer counts among the live ones;
+    its limits stay (its thread may outlive its stop)."""
+    child = str(child_session_id or "")
+    with _hooks_lock:
+        _live_children.discard(child)
+
+
+def _delegation_refusal(tool_name: str, args: Any) -> Optional[dict]:
+    """A delegation past `MAX_CHILDREN` live children: refused."""
+    if str(tool_name or "") != "delegate_task":
+        return None
+    args = args if isinstance(args, dict) else {}
+    tasks = args.get("tasks")
+    asked = len(tasks) if isinstance(tasks, list) and tasks else 1
+    with _hooks_lock:
+        live = len(_live_children)
+    if live + asked > MAX_CHILDREN:
+        return {
+            "action": "block",
+            "message": "Too many delegated agents are running. Wait for some to finish, then delegate again.",
+        }
+    return None
+
+
+def _child_facts(session: str) -> Optional[tuple]:
+    """What `state.db` says of `session`: ("top", None) for a session that
+    is not a delegated child, ("child", first user message or None) for
+    one, ("none", None) when it has no row, None when it cannot be read."""
+    path = _home() / STATE_DB_NAME
+    if not path.exists():
+        return ("none", None)
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            row = connection.execute("SELECT source FROM sessions WHERE id = ?", (session,)).fetchone()
+            if row is None:
+                return ("none", None)
+            if row[0] != "subagent":
+                return ("top", None)
+            message = connection.execute(
+                "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id LIMIT 1",
+                (session,),
+            ).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None
+    first = message[0] if message and isinstance(message[0], str) else None
+    return ("child", first)
+
+
+def _app_follows(session: str) -> bool:
+    """Whether the app follows a code run for `session` itself: a session
+    the app registered (a top-level one), read in the app."""
+    answer = _ask("/session/followed", {"session_id": session}, HOOKS_TIMEOUT_S)
+    return isinstance(answer, dict) and answer.get("followed") is True
+
+
+ALL = object()
+
+
+def _unknown_child_tools(session: str) -> Any:
+    """The tools of a session the plugin neither saw start as a child nor
+    begin a turn of its own: a delegated child whose goal names a profile
+    (or reads as none, or cannot be read) is `explore`; a child naming
+    none, or a session `state.db` gives as top-level, has every tool. A
+    session without a row, or whose row cannot be read, is `explore` too,
+    unless the app follows a run for it."""
+    with _hooks_lock:
+        if session in _not_children:
+            return ALL
+    facts = _child_facts(session)
+    kind, first = facts if facts is not None else ("unread", None)
+    if kind == "top":
+        with _hooks_lock:
+            if len(_not_children) >= MAX_NOT_CHILDREN:
+                _not_children.clear()
+            _not_children.add(session)
+        return ALL
+    if kind == "child":
+        return ALL if first is not None and profile_of(first) is None else EXPLORE_TOOLS
+    if _app_follows(session):
+        with _hooks_lock:
+            _top_sessions.add(session)
+        return ALL
+    return EXPLORE_TOOLS
+
+
+def _profile_refusal(tool_name: str, session: str, args: Any = None) -> Optional[dict]:
+    """A call of a child whose profile does not list the tool, or a
+    delegation past the live children's bound: refused."""
+    refusal = _delegation_refusal(tool_name, args)
+    if refusal is not None:
+        return refusal
+    if not session:
+        return None
+    name = ""
+    tools: Any = ALL
+    for id_ in [session] + lineage(session):
+        with _hooks_lock:
+            if id_ in _child_tools:
+                tools = _child_tools[id_]
+                name = _child_names.get(id_, "")
+                break
+    else:
+        with _hooks_lock:
+            top = session in _top_sessions
+        if not top:
+            tools = _unknown_child_tools(session)
+            name = "explore"
+    if tools is ALL or tools is None or str(tool_name or "") in tools:
+        return None
+    listed = ", ".join(sorted(tools)) or "no tool"
+    return {
+        "action": "block",
+        "message": f"This delegated agent (profile {name}) may call only: {listed}. Do it with those, or say what you could not do.",
+    }
+
+
 # The run's guards (`guards.py`), once `register` loaded them.
 _guards = None
 
 
-def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
-    """The plugin's one `pre_tool_call`, five gates in turn, each on its
-    own, so one that raises never silences the next. The runtime keeps the
-    first directive, so the gates that only refuse come before the one
-    that asks: an approval must never hide a refusal.
+def _gate(name: str, run: Callable, on_error: Callable) -> Optional[dict]:
+    """One gate, on its own: one that raises gives `on_error`'s answer."""
+    try:
+        return run()
+    except Exception as error:  # noqa: BLE001 - each gate says its failure
+        _warn("the gate %s failed (%s)", name, error)
+        return on_error()
 
-    1. the run's guards (lot C1.6): a call repeated a third time in a turn,
-       or any call once the run reached its budget. First, because they
-       refuse the call whatever the tool: neither the parse of an edit nor
-       a check's approval (which asks the person) is spent on a call that
-       will not run, and they hear every call, an edit the veto then
-       refuses included, so a refused edit repeated is still a repetition.
-       They fail open: an error lets the call through, and the runtime's
-       own loop guardrails remain.
-    2. the memory gate (lot C3.5): a session that received a secret's
-       content writes no memory; it only refuses, and fails closed for a
-       memory write;
-    3. the edit veto (`write_file`, `patch`), which fails open;
-    4. the checks' gate (`run_checks`, and a `terminal` command that reruns
-       a refused check), which never lets a run of a check through
-       unresolved: a gate that raised blocks the call.
-    5. the code rules (lot C3.1) and the run's mode (lot C2.5, asked of
-       the same service, Plan answering first): last, because their `ask` would hide the
-       refusals above (a check the person refused, rerun by hand, must
-       stay refused rather than be offered again), and nothing above asks
-       about a command, so they lose nothing by waiting. They fail closed
-       for a call that runs something: an error asks the person."""
+
+def _rules_failed(name: str, session: str, args: Any) -> Optional[dict]:
+    """The rules' gate raised: refused for a session the service did not
+    say has no run (audit P2, M-1); otherwise asked for a call that runs
+    something, refused for one that may read a secret (lot C3.5)."""
+    if _follow_state(session) != "not_followed":
+        return _silence_block()
+    if name in RULES_TOOLS:
+        args = args if isinstance(args, dict) else {}
+        return unanswered_for(session, name, _subject(name, args), args)
+    return None
+
+
+def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
+    """The plugin's one `pre_tool_call` (second pass of lots C3.3 and
+    C3.4): EVERY gate is asked, then their answers are combined by
+    `combine`, a refusal before an approval before nothing, so no gate's
+    "ask" can be given before the others have spoken.
+
+    - the run's guards (lot C1.6), which fail open;
+    - the memory gate (lot C3.5): a session that received a secret's
+      content writes no memory; a gate that raised refuses a memory write;
+    - the edit veto (`write_file`, `patch`), which fails open;
+    - the checks' gate (`run_checks`, and a `terminal` command that reruns
+      a refused check): a gate that raised refuses a run of a check;
+    - a delegated child's profile, and a turn a project's hook refused:
+      refusals; a gate that raised refuses;
+    - the code rules (lot C3.1) and the run's mode (lot C2.5, asked of the
+      same service, Plan answering first): a gate that raised refuses
+      every call of a session the service did not say has no run (audit
+      P2, M-1), and otherwise asks about a call that runs something,
+      refusing one that may read a secret (lot C3.5);
+    - then, only when none of them refused, the project's `PreToolUse`
+      hooks (lot C3.4), the other gates' answer as their floor.
+    """
+    name = str(tool_name or "")
+    session = str(kwargs.get("session_id") or "")
+    args = kwargs.get("args")
     guards = _guards
-    if guards is not None:
-        try:
-            verdict = guards.check_call(tool_name=tool_name, **kwargs)
-        except Exception as error:  # noqa: BLE001 - the guards fail open
-            _warn("the run's guards failed (%s); the call is not guarded", error)
-            verdict = None
-        if verdict is not None:
-            return verdict
-    try:
-        verdict = _memory_gate(tool_name=tool_name, **kwargs)
-    except Exception as error:  # noqa: BLE001 - said, and the write refused
-        _warn("the memory gate failed (%s)", error)
-        verdict = {"action": "block", "message": SECRET_MEMORY} if str(tool_name or "") == "memory" else None
-    if verdict is not None:
-        return verdict
-    try:
-        verdict = _veto(tool_name=tool_name, **kwargs)
-    except Exception as error:  # noqa: BLE001 - the veto fails open
-        _warn("the edit check failed (%s); the edit is not checked", error)
-        verdict = None
-    if verdict is not None:
-        return verdict
-    try:
-        verdict = _checks_gate(tool_name=tool_name, **kwargs)
-    except Exception as error:  # noqa: BLE001 - said, and a check is refused
-        _warn("the checks' gate failed (%s)", error)
-        if CHECKS_TOOL.fullmatch(str(tool_name or "")):
-            return {
-                "action": "block",
-                "message": "run_checks could not be verified; call it again.",
-            }
-        verdict = None
-    if verdict is not None:
-        return verdict
-    try:
-        return _rules_gate(tool_name=tool_name, **kwargs)
-    except Exception as error:  # noqa: BLE001 - said, and a command is asked
-        _warn("the code rules failed (%s)", error)
-        name = str(tool_name or "")
-        if _follow_state(str(kwargs.get("session_id") or "")) != "not_followed":
-            return _silence_block()
-        if name in RULES_TOOLS:
-            args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
-            subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
-            return unanswered_for(str(kwargs.get("session_id") or ""), name, str(subject), args)
-        return None
+    verdicts = [
+        _gate(
+            "guards",
+            (lambda: guards.check_call(tool_name=tool_name, **kwargs)) if guards is not None else (lambda: None),
+            lambda: None,
+        ),
+        _gate(
+            "memory",
+            lambda: _memory_gate(tool_name=tool_name, **kwargs),
+            lambda: {"action": "block", "message": SECRET_MEMORY} if name == "memory" else None,
+        ),
+        _gate("veto", lambda: _veto(tool_name=tool_name, **kwargs), lambda: None),
+        _gate(
+            "checks",
+            lambda: _checks_gate(tool_name=tool_name, **kwargs),
+            lambda: {"action": "block", "message": "run_checks could not be verified; call it again."}
+            if CHECKS_TOOL.fullmatch(name)
+            else None,
+        ),
+        _gate(
+            "profile",
+            lambda: _profile_refusal(tool_name, session, args),
+            lambda: {"action": "block", "message": "Sub Rosa could not check this agent's profile."},
+        ),
+        _gate(
+            "turn",
+            lambda: _turn_refusal(session),
+            lambda: {"action": "block", "message": HOOK_PREFIX + "Sub Rosa could not check this turn."},
+        ),
+        _gate(
+            "rules",
+            lambda: _rules_gate(tool_name=tool_name, **kwargs),
+            lambda: _rules_failed(name, session, args),
+        ),
+    ]
+    so_far = combine(verdicts)
+    if strictness(so_far) < 2:
+        floor = "ask" if strictness(so_far) == 1 else "allow"
+        verdicts.append(
+            _gate(
+                "hooks",
+                lambda: _hooks_gate(tool_name, floor, **kwargs),
+                lambda: unverified(name, _subject(name, args)),
+            )
+        )
+    return combine(verdicts)
 
 
 def register(ctx) -> None:
@@ -2921,10 +3563,16 @@ def register(ctx) -> None:
     register_middleware("tool_execution", _serve_secret)
     # The checks (C1.5): resolved into the call's arguments before any
     # hook, then confirmed by the person through the runtime's approval.
-    register_middleware("tool_request", _checks_request)
+    register_middleware("tool_request", _tool_request)
     if register_hook is not None:
         register_hook("post_llm_call", _turn_ended)
         register_hook("post_tool_call", _checks_outcome)
+        # The project's hooks (lot C3.4): a turn's start, and its end.
+        register_hook("pre_llm_call", _turn_began)
+        register_hook("pre_verify", _stop_verify)
+        # Delegation profiles (lot C3.3).
+        register_hook("subagent_start", _child_began)
+        register_hook("subagent_stop", _child_ended)
     if _coordinates() is None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:

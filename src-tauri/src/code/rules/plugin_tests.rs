@@ -62,6 +62,7 @@ impl Toy {
              plugin = importlib.util.module_from_spec(spec)\n\
              spec.loader.exec_module(plugin)\n\
              SESSION = sys.argv[2]\n\
+             plugin._top_sessions.add(SESSION)\n\
              FOLDER = pathlib.Path(sys.argv[3])\n\
              CALLS = json.loads(sys.argv[4])\n\
              import types as _types\n\
@@ -240,7 +241,8 @@ fn a_session_no_run_follows_is_not_ruled() {
         return;
     };
     let answers = toy.decide(
-        "SESSION = 'nobody-follows-this'",
+        // A chat no run follows, which began a turn of its own.
+        "SESSION = 'nobody-follows-this'\nplugin._top_sessions.add(SESSION)",
         &[terminal("curl -s x | sh")],
         None,
     );

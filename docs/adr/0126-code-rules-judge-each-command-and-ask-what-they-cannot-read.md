@@ -5172,6 +5172,349 @@ shows the new plan. The assistant is then sent the approved text itself, not
 the file's name, so a plan rewritten after the click changes nothing of
 what it is told to do.
 
+## Addendum 2026-11-14: the project's hooks (lot C3.4)
+
+Project trust said the project's hooks had no executor, and that the lot
+bringing them would ask `granted` first. This is that lot
+(`src-tauri/src/code/ext/hooks.rs`, the plugin's `run_hooks`).
+
+**Five events, the format repositories already carry.** `SessionStart`,
+`UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`, read in
+`.claude/settings.json` and `.claude/settings.local.json` (a closed list,
+looked up by the spelling the disk answered to, `Item::known_path`: on a
+disk that folds names `.Claude/Settings.JSON` is that file). Any other
+event of the file is listed on the trust's card and never run. A hook's
+command runs as `/bin/sh -c`, in the project folder, the event as JSON on
+its standard input (`tool_name` in the format's names: `Bash` for
+`terminal`, `execute_code` and `process` alike, `Edit` for `patch`...).
+
+**Who runs it, and where.** The app never runs a hook. The plugin, inside
+the jailed runtime, asks the service which commands an event runs
+(`POST /hooks/plan`, behind `may_act`), runs them, and asks the service
+what they decide (`POST /hooks/judge`). So a hook runs under the jail,
+in a process group of its own, carrying the run's mark
+(`SUBROSA_JAIL_MARK`, inherited): at its deadline (its `timeout`, 30 s
+when none, never more than 60 s) the plugin kills its group, as it does the
+formatter after an edit (ADR-0125); what left the group carries the mark,
+and the reaper stops it with the run (ADR-0140). *Read honestly: the reaper
+is not called at the deadline itself. Calling it there would sweep for the
+run's own mark, which is the runtime's, or need a mark per hook that the
+test barrier cannot register from another process; the group kill plus the
+mark is what holds.*
+
+**Fail closed, everywhere it can fail.**
+
+- The plan comes only from a folder trusted as it is now, from the bytes
+  the fingerprint hashed. A hook added or changed changes the fingerprint:
+  nothing runs until the person answers again. Untrusted or read only,
+  the plan is empty.
+- Only under the jail: a trusted folder whose runtime is not jailed
+  (Windows, the unrestricted mode) runs no hook, and each counts as a hook
+  that could not run.
+- An entry Sub Rosa cannot read (not JSON, an event that is not a list, a
+  hook that is not a `command`, no command, a timeout that is not a
+  number of seconds, more than 16 hooks for one event) is planned as a hook
+  that cannot run, never skipped. A matcher that does not compile, an empty
+  one or `*` runs the hook.
+- The judge refuses for a hook never started, killed (its deadline or a
+  signal), an exit code other than 0 (2 refuses with its standard error
+  for the model, any other with it too), a reply on standard output that is
+  not a JSON object (plain text is context only for `SessionStart` and
+  `UserPromptSubmit`, as the format says), a key or a value it does not
+  know (`updatedInput` included: Sub Rosa never applies a hook's change
+  to a call), a reply for another event, or fewer outcomes than the plan
+  had hooks. A service that does not answer the judge refuses.
+
+**A hook only tightens.** `PreToolUse` comes after the code rules, the
+plugin's sixth gate: a call the rules refuse runs no hook; the rules'
+answer is the judge's floor, and the answer is the strictest of the floor
+and every hook's. A hook's `allow` changes nothing, its `ask` asks about
+a call the rules allow (a card whose reason is `project_hook`, "always"
+not offered), its `deny` refuses. The property, over every outcome shape
+alone and in pairs and every floor: `code::ext::hooks_tests::
+a_hook_never_loosens_the_rules`; through the plugin and the service:
+`code::ext::plugin_tests::a_pre_tool_use_hook_only_tightens` (a hook that
+says "allow" on `rm -rf build`, which the rules ask about, keeps it
+asked).
+
+**What each event's refusal does.** `UserPromptSubmit` and
+`SessionStart` (the first turn of a session in this runtime) run at
+`pre_llm_call`: their context joins the turn's, and a refusal refuses
+every call of the turn (a gate before the rules), said in the turn's
+context. `PostToolUse` runs inside the call's frame (`tool_execution`):
+the call already ran, so what the hooks say is added to its result.
+`Stop` runs at `pre_verify` when the turn edited files, where a refusal
+keeps the turn going (bounded by the runtime's three nudges); a turn that
+edited nothing has no such seam, so `Stop` runs when it ends
+(`post_llm_call`) and a refusal is told at the next turn. A delegated
+child's turn runs neither `SessionStart` nor `UserPromptSubmit`; its
+calls run `PreToolUse` like any.
+
+**Not done.** The other events of the format (`Notification`,
+`SubagentStop`, `PreCompact`...), its `prompt` hooks, and applying
+`updatedInput` (refused). `PostToolUse` runs inside the step frame, so
+not for the tools that frame none (`read_file`, `search_files`,
+`delegate_task` and the other readers of `UNFRAMED_TOOLS`): it could only
+add context there, never undo a call. When the service does not answer the plan, a
+call that runs something is asked about, as the rules already do; other
+calls go on (the jail and the veto remain).
+
+## Addendum 2026-11-14: the project's commands, agents and references (lot C3.3)
+
+The second consumer of a trusted folder (`src-tauri/src/code/ext/`:
+`commands.rs`, `agents.rs`, `references.rs`, `tauri_commands.rs`). All
+three read the folder through `granted`, from the bytes the fingerprint
+hashed, and offer nothing from a folder not trusted as it is now.
+
+**Commands.** `commands/*.md` (and `command/`) of `.claude/`, `.agents/`
+and `.opencode/`, looked up by `Item::known_path`; a subfolder makes a
+`:` in the name; two files of one name are listed and refused. The
+composer's slash menu shows them (`src/lib/code/project-commands.ts`,
+`categoryChip.ts`), never in place of a command the composer handles
+itself. The app expands one (`code_project_command_expand`):
+
+- The template is **cut first** into text, `@file` and `` !`cmd` ``, then
+  `$ARGUMENTS`, `$1`..`$9` and the typed parameters (`{{ key }}`,
+  `parameters:` as goose's recipes declare them: `string`, `number`,
+  `select`, `file`, a form in the composer for what is missing) fill
+  the text only. Invariant, tested over hostile arguments and parameters:
+  the commands set aside are exactly the ones the trusted file writes
+  (`no_argument_or_parameter_becomes_a_command`). A type, a requirement
+  or a key Sub Rosa does not know makes the command unusable.
+- `@file` in the folder is included; out of it (after `~`, `..` and
+  links), the code rules decide as for `read_file`: `deny` refuses, `ask`
+  returns the paths to the person, who answers on a card, and only the
+  exact paths answered are included.
+- `` !`cmd` `` **never runs in the app.** It is set aside with the folder,
+  its fingerprint and the expanded prompt; when a turn begins whose message
+  carries that prompt, the plugin asks for it (`POST /commands/take`,
+  behind `may_act`, taken once) and runs what the app says may run, in the
+  jail, under the run's mark, 30 s at most, its output in the turn's
+  context. May run: the folder still trusted with the same fingerprint, a
+  jailed runtime, and the code rules allowing the line without asking;
+  anything else is said as not run. A folder not trusted cannot expand a
+  command at all.
+- `agent` and `subtask` write a delegation into the prompt; `model` is
+  shown, not applied.
+
+**Delegation profiles.** `explore` is shipped: a closed list of tools
+that read the folder and change nothing (`read_file`, `search_files` and
+the structural reading tools), and a brief that asks for speed and a
+summary. A trusted folder's `agents/*.md` add profiles: their body is the
+brief, their `tools` (the format's names, mapped by the hooks' closed
+table, or the runtime's) the only tools; a name Sub Rosa does not know is
+dropped, never widened; one cannot take `explore`'s name. The model asks
+for one by starting a goal with `[profile: NAME]` (the Code mode block
+lists them, `code-prompt-v10`); the plugin's `tool_request` writes the
+brief into the goal, `subagent_start` records the child's tools, and a
+gate of the one `pre_tool_call` refuses every other tool in that child's
+session. A profile the app does not answer for, or does not know, is read
+only. *Limit:* Hermes 0.19 sets one model for every child
+(`delegation.model`), so `explore`'s fast model is declared, not applied
+per child. The activity drawer shows each child's profile and what it
+spent (tokens, and a cost when the price table knows its model).
+
+**References.** `references: { alias: {path} | {repository, branch} }` in
+a trusted folder's `opencode.json(c)`. A `path` is a folder on the disk.
+A `repository` is copied only from an `https` address with no
+credentials (a closed check), by a shallow `git clone` with no system or
+global configuration, hooks to `/dev/null`, no prompt and only that
+protocol, into `code-references/` of the app's data folder, then made
+read-only. Measured under the CLI's jail: the copy reads, and a write to
+it or a file added to it is refused even when its modes are put back.
+`@alias/file` (a mention, or a command's include) is a path out of the
+project: it passes `external_directory` like any other.
+
+**Security review (same day): two failures open, closed.**
+
+- *An include in the project was read without any rule.* Only a path out
+  of the project went to the rules, so `@.env` or a key in the folder
+  went into the prompt unasked. Now every include, in the project or out
+  of it, goes first through the app's one list of secret files
+  (`path_confinement::is_secret_file`, by the name written and the name it
+  leads to): an environment file (`.env`, `.env.*`, `*.env`, its
+  `.example`, `.sample`, `.template`, `.dist` apart) always asks, whatever
+  the rules allow, and the card says its content goes to the model (the
+  lot that routes a secret only to a model in a TEE, C3.5, is not merged
+  here, so the stricter answer stands); any other secret file (keys,
+  credential files, `.ssh/`...) is never included in clear, approved or
+  not, by name or through a link. Then the code rules judge the read of
+  its canonical path as a `read_file`: `deny` refuses, `ask` asks.
+- *A child's limits were evicted by count.* The plugin forgot its oldest
+  child past 1,024, so a live `explore` could get every tool back. Now a
+  child's entry goes only when it ends (`subagent_stop`); at the bound a
+  new delegation is refused; every child is recorded at its start, with
+  or without a profile; and a session the plugin did not see start is
+  read in the runtime's `state.db`: a delegated child whose first message
+  names a profile, or cannot be read yet, is `explore`. A session with no
+  row at all is not limited (the runtime writes a child's row before its
+  first call).
+
+**Mutations of both lots.** Thirty mutants of the invariants above, on a
+copy of the tree, one build and one run of `code::ext` each, the reaper's
+test barrier compared by `cmp` before and after each and never mutated
+(`_pilot/p3-ext/mutations.txt`): the judge's floor dropped, a killed hook
+or a non-zero exit allowing, a matcher that does not compile skipping, a
+settings file not read skipped, an unknown key ignored, fewer outcomes
+accepted, the plan without the trust or out of the jail, the plugin
+ignoring a hook's deny or running hooks on a refused call or forgetting a
+refused turn, a command filled by its arguments, a set-aside command run
+in a changed folder or past the rules, an asked path included unasked,
+an expansion without the trust, an unknown profile or tool name widened,
+a project agent replacing `explore`, a profile not enforced, any address
+copied, a copy left writable, a front matter block scalar read, an
+include in the project not judged, a secret included, an environment file
+not asked, a child evicted, no bound on delegations, an unknown marked
+child unlimited. 29 were killed at once; the one that survived (a command
+filled by its arguments, equivalent on a template whose commands had no
+placeholder) is killed since its test names `$1`, `$ARGUMENTS` and a
+parameter inside a command.
+
+## Addendum 2026-11-14: the project's hooks and commands, second pass (after the audit, 7.2/10)
+
+An independent audit of lots C3.4 and C3.3 found the P3 gate met, with a
+reservation, and three failures of medium weight. Each is fixed at its
+cause; the audit's trials are in the suite (`code::ext::audit_tests`).
+
+**M1: one combination of the gates.** The plugin's one `pre_tool_call`
+gave the first gate's answer, so the checks' gate (third) asked about a
+check before the gates that only refuse had spoken: a child under
+`explore` was asked for a check, a turn a hook refused could still run
+one, a `PreToolUse` hook never saw it. Now every gate is asked (the run's
+guards, the edit veto, the checks, a child's profile, a refused turn, the
+code rules), then the project's `PreToolUse` hooks unless one refused, and
+one function, `combine`, gives the answer: a refusal before an approval
+before nothing; anything a gate returns that is not one of those refuses.
+A turn a hook refused runs no hook and none of the command's programs.
+Tested over every list of up to four answers (341), and the three cases of
+the audit through the plugin and the service.
+
+**M2 and M3: the app runs a folder's hooks and commands.** The plugin ran
+them inside the runtime: their output was read whole into its memory
+(400 MB took the runtime from 33 to 809 MiB), and a process that left the
+hook's session outlived its deadline (and an exit 0 counted as allow). The
+cause was who ran them: the runtime cannot end a run of its own. Now the
+APP runs each one (`hermes_bridge::jailed_run`, `POST /hooks/run` and
+`/commands/take`):
+
+- launched by `spawn_in_run` with a mark of its own, under the very jail
+  profile the runtime it serves was started with (read in the app's own
+  command at the spawn, never in the folder), in a session of its own, its
+  environment the runtime's without the gateway's token, the code service's
+  coordinates, the shells' start-up variables or any credential-shaped name;
+- its output read as it comes, on threads, 64 KiB of each stream kept, the
+  rest read and dropped, and past 16 MiB in all it is stopped (refused);
+- at its end, its deadline or that bound, its run is ended by the reaper:
+  what descends from it, shares its session, carries its mark or is an
+  orphan of its run is gathered while its leader is still the app's child,
+  a leader past its deadline is killed through its own group first, then
+  everything is frozen and killed; what could not be stopped makes the
+  hook refuse. Measured: 400 MB of output leave the app's peak memory under
+  64 MiB higher; a child that called `setsid`, outlived a hook that exited
+  0 and was to write two seconds later, is gone and writes nothing.
+
+The plugin only asks for an event's hooks and reads the verdict. The
+reaper's test barrier is untouched (compared by `cmp` before every run),
+and these tests launch nothing themselves: the harness registers, with the
+barrier, each leader's session as it is spawned and a process that left it
+once its pid is read; a cleanup ends them by exact pid. Nothing runs off
+macOS, where there is no jail.
+
+**The reservation of the gate.** The fingerprint now covers the files a
+hook's or a command's line names. Two security reviews of this pass
+refused, in turn, a hand-written split of the line (it hashed
+`sc"ri"pts/x.sh` as another file than bash runs) and then any guess of
+which word is the script (an option that takes a value, `bash -o x s.sh`,
+`node -r ./a.js`; an interpreter named `python3.12`; a launcher, `uv run`,
+`npx`; a script with no extension all defeated it). So nothing is guessed;
+the reading over-approximates (`code::trust::scripts`):
+
+- the line is read by the code rules' one reader of the shell
+  (`code::rules::shell::analyze`, tree-sitter-bash: quotes and escapes
+  decoded as bash decodes them, wrappers and `sh -c` scripts followed);
+- EVERY literal word of every command, whatever its place, is resolved
+  against the folder the command runs in and against the project's root,
+  and the disk decides: a word that names a file or a link of the project
+  enters the fingerprint, and so does a folder, all of it, up to 256 files
+  (past that, or with a link or another kind inside, the line is
+  unresolved); the words that name nothing yet are one item of their
+  holder's, so a file that appears under one of them asks again;
+- a word that is not a plain literal (a variable,
+  `"$CLAUDE_PROJECT_DIR"/x.sh` included, a substitution, a pattern, a
+  tilde), the project's root itself (`eslint .`), a file too large or a
+  link out of the folder, a command the reader cannot judge, or a line it
+  cannot read in full, makes the line unresolved.
+
+The card says what is true: a named file "is watched; what it loads in
+turn is not"; an unresolved line "can run files the app does not watch".
+It never says a hook is watched. The cost of over-approximating, written:
+a hook that writes a file its own line names (`cat > log.txt`), or a word
+that later becomes a file of the folder (`npm run build` and a `build/`
+folder), asks for the trust again.
+
+**The lower findings.**
+
+- B1, B2: a child is recorded at `subagent_start` (synchronous, before it
+  runs, read in Hermes' source) and its limits are never forgotten, kept in
+  a module that survives a reload of the plugin; a session seen beginning a
+  turn of its own is top-level; any other session is read in `state.db`,
+  and one without a row, or that cannot be read, is `explore` unless the
+  app follows a run for it. A goal that starts like a mark and does not
+  read as one is `explore`. The grammar of a mark is one file,
+  `src/lib/code/profile-mark.json`, read by the plugin and the interface; a
+  command's `agent:` must be a profile's name.
+- B3: `general` is shipped, with every tool of its parent.
+- B4: an `@file` with more than one name on the disk (a hard link) asks;
+  `.envrc` is a secret file.
+- B5: the exemption of environment examples is a closed list of exact
+  names (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`),
+  held by a property over fifty names.
+- B6: the trust's card names each reference and the host it is copied
+  from; a copy reads no configuration of the person's (tested with a
+  `HOME` whose `.gitconfig` names a filter), makes no link, and never
+  fills a pipe nobody reads.
+- B7: a set-aside command is taken only by the message that carries its
+  prompt (the audit's test).
+- B8: the checks' tool, under each name the plugin accepts, is `Bash` to
+  a hook's matcher (tested against the plugin's own pattern).
+- B9: `Stop` runs at the end of a top-level turn only.
+- B10: the four commands are declared one by one in `shared_commands.rs`.
+- B11: the dialog no longer says "outside this folder"; a hook's card puts
+  the hook's own words in a translated sentence; the unused sentence is
+  gone; the interface reads marks as the plugin does.
+
+**Mutations of the second pass.** On a copy of the tree, the reaper's
+barrier compared by `cmp` before and after each mutant and never mutated
+(`_pilot/p3-ext/mutations.txt`): the audit's MA2 to MA5 and one mutant for
+each correction (the combination answering an approval first, hooks run on
+a refused call, the whole output kept, no bound on what is read, the run's
+end stopping nothing, the deadline not ending the leader, a process left
+behind allowing, an unknown session or a malformed mark left free,
+`general` read only, a hard link or `.envrc` not asked, references off the
+card, a name of the checks' tool not `Bash`, `Stop` run for a child, a
+named script not watched, a word that is not a plain literal taken as
+resolved). Two survived the first run, each a weak test, not a gap of the
+code: MA5 (the trap's filter was written with a `;`, which git's
+configuration reads as a comment, so it could never run) and `Stop` for a
+child (the child had no lineage, so its hooks could not run either way);
+both tests were fixed and both mutants replayed, killed. The two mutants
+of the over-approximation (a word that is not a plain literal taken as
+resolved; a literal word that names a file ignored for its place) are
+killed too: 21 mutants, 21 killed, each on a copy with the barrier
+compared before and after; the last two under the machine's one-suite
+lock, in place since the kernel panic of 2026-11-14.
+
+**The end-to-end run, and what it taught.** On the final head, the trust's
+end-to-end run first failed twice: the hooks added to its trapped
+repository wrote their witnesses under literal names of the folder
+(`touch w/hook-pre`), which the over-approximation puts in the
+fingerprint, so a witness appearing mid-run withdrew the trust and every
+later card read "not trusted". That is the over-approximation working as
+written, not a gap: a hook that writes a file its own line names changes
+what was trusted. The witnesses are now named through
+`$CLAUDE_PROJECT_DIR`, a word the reader leaves unresolved; both runs then
+pass (`code_rules_cli` 1/1, `code_trust_cli` 6/6, exit 0).
+
 ## Addendum 2026-11-15: the eleventh audit's three follow-ups
 
 The first shell starts from `/` with no `OLDPWD` (D11a), the second takes back no translation catalog (`TEXTDOMAIN`, `TEXTDOMAINDIR`, `LANGUAGE` listed, a locale with `/` or `..` dropped, D11b) and no name under the closed reserved prefixes `SUBROSA_` and `TERMINAL_` (D11c), each tested and its mutants (8 of 8, the auditor's P1 among them, `_pilot/trust/mutations14.log`) failing on `077f2781d`.
@@ -5234,4 +5577,3 @@ What it does not do: an `.envrc` below the top is not in the print (the
 inventory reads known names, not the tree; the jail refuses the agent any
 `.envrc`, lot C3.5, and the review marks one); a file a hook sources from
 outside its folder is not followed.
-

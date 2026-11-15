@@ -124,6 +124,41 @@ export function visible(text: string): string {
   );
 }
 
+/** The sentences the inventory writes itself (`code::trust::inventory`,
+ * `UNWATCHED`, `SCRIPT_NAMED`, `SCRIPT_MISSING`, and each reference), said
+ * in the person's language; null for a detail read from the folder (a
+ * command, a path), shown as written. */
+export function detailSentence(detail: string): string | null {
+  switch (detail) {
+    case "this command can run files the app does not watch":
+      return t("This command can run files the app does not watch.");
+    case "named by a hook or a command: watched; what it loads in turn is not":
+      return t("This file is watched. What it loads in turn is not.");
+    case "words of its commands that name no file of the folder yet: a file that appears under one asks again":
+      return t(
+        "Words of its commands that name no file of this folder yet: a file that appears under one asks you again.",
+      );
+    default:
+      break;
+  }
+  const copied = /^reference (\S+): copied from (\S+) \((.*)\) once trusted$/.exec(detail);
+  if (copied) {
+    return t("Reference {alias}: copied from {host} ({source}) once you trust this folder.", {
+      alias: copied[1],
+      host: copied[2],
+      source: copied[3],
+    });
+  }
+  const folder = /^reference (\S+): the folder (.*)$/.exec(detail);
+  if (folder) {
+    return t("Reference {alias}: the folder {path}, read only.", {
+      alias: folder[1],
+      path: folder[2],
+    });
+  }
+  return null;
+}
+
 /** Whether a detail of the project's rules allows everything. */
 export function isBroadRule(detail: string): boolean {
   const match = /^allow (\S+) "(.*)"$/.exec(detail);
@@ -208,15 +243,15 @@ export function itemEffect(kind: ProjectTrustKind): string {
       );
     case "hooks":
       return t(
-        "Runs commands at moments of a run. Sub Rosa does not run hooks yet; when it does, only in a trusted folder.",
+        "Runs commands at five moments of a run, in the sandbox, only in a trusted folder. The files its commands name are watched; what they load in turn is not. A hook can refuse a call or ask you about it, never allow one your rules hold back.",
       );
     case "command":
       return t(
-        "A command you can call from the chat. The commands it runs are run only in a trusted folder, once Sub Rosa supports commands.",
+        "A command you can call from the chat's slash menu, only in a trusted folder. The commands it names run in the sandbox when the turn starts.",
       );
     case "agent":
       return t(
-        "An agent the assistant can hand work to, once Sub Rosa supports them, only in a trusted folder.",
+        "A profile the assistant can hand work to, with its own instructions and tools, only in a trusted folder.",
       );
     case "skill":
       return t(

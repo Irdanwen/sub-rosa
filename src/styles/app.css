@@ -3689,6 +3689,20 @@ input:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
+/* A delegated agent's profile and what it spent (lot C3.3). */
+.agent-activity-subagent-profile {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--muted-foreground);
+}
+
+.agent-activity-subagent-cost {
+  font-variant-numeric: tabular-nums;
+}
+
 .agent-activity-subagent-summary {
   margin: 0;
   font-size: var(--fs-xs);

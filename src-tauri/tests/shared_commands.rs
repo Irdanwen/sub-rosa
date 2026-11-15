@@ -92,6 +92,12 @@ fn platform_specific(name: &str) -> bool {
         "ios_background::",
     ];
     const NAMES: &[&str] = &[
+        // A trusted folder's commands and references (C3.3): Code mode's,
+        // named one by one (a new one there is a new decision).
+        "code::ext::tauri_commands::code_project_commands",
+        "code::ext::tauri_commands::code_project_command_expand",
+        "code::ext::tauri_commands::code_references_list",
+        "code::ext::tauri_commands::code_references_sync",
         // The Shortcuts app is an iPhone app; the command only exists in the
         // phone's list.
         "open_url::open_shortcuts_app",

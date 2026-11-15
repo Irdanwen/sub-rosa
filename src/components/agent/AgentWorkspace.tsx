@@ -209,6 +209,10 @@ import {
   promptWithMentions,
 } from "../../lib/agent-mentions";
 import {
+  type PreparedComposerSubmission,
+  projectCommandSubmission,
+} from "../../lib/code/project-commands";
+import {
   attachImageToSession,
   attachmentStateFrom,
   imageAttachByteBudget,
@@ -721,13 +725,6 @@ class AttachBlockedError extends Error {
     this.name = "AttachBlockedError";
   }
 }
-
-type PreparedComposerSubmission = {
-  displayContent: string;
-  runtimeContent: string;
-  titleContent: string;
-  typedMessage: string;
-};
 
 type ComposerInputSizeWarning = {
   inputSignature: string;
@@ -3142,6 +3139,9 @@ export function AgentWorkspace({
     // when the transcript renders it.
     const withDocuments = (text: string) =>
       promptWithMentions(promptWithAttachments(text, messageAttachments), mentions);
+    // A trusted folder's own command (lot C3.3), prepared by Rust.
+    const project = await projectCommandSubmission(message, withDocuments);
+    if (project) return project;
     const parsed = parseSkillSlashCommands(message);
     const commandTokens = commandTokensForResolutions(
       parsed.commandNames,

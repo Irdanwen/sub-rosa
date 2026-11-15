@@ -27,7 +27,7 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | Shell with streamed output | yes | yes | yes | hidden | C2.1, C2.4 |
 | Background processes that wake the turn | yes | partial | partial | done | ADR-0016 |
-| Subagents | yes | yes | yes | hidden | C3.3 |
+| Subagents | yes | yes | yes | partial | C3.3, ADR-0126 (addendum "the project's commands, agents and references": shipped profiles `explore` (read only) and `general` (every tool), and a trusted folder's `agents/*.md`, their tools enforced in the child's session by the plugin; each child's profile and spend in the activity drawer. Open: Hermes 0.19 has one model for every child, so a profile's model is declared, not applied) |
 | A team of roles (lead, builder, checks) | partial | no | no | partial | C7.1 to C7.7 |
 | Visible task list | yes | yes | yes | hidden | C2.1 |
 | Plan and build modes | yes | yes | partial | todo | C2.5 |
@@ -67,7 +67,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Network sandbox (host list) | yes | no | yes | todo | C4.1 |
 | Credential masking | yes | no | no | partial | C4.1 |
 | Secret files (`.env`, keys) | partial | yes | no | done | C3.5, ADR-0126 and ADR-0140 (addenda of 2026-11-09 and 2026-11-10, six passes: under the jail the kernel refuses every read, write, link, clone, rename and removal of the agent's secret files wherever the jail may write, the renaming of a credential folder, and the other names of a secret made before the run; an approved read goes through read_file, served by the app for a model in a TEE; without the jail the engine judges each command, a moved folder or a read it cannot resolve counting as a read of its secrets, said on the card; git's objects held by the engine; every model request names its session and its home, and the provider proxy refuses outside a TEE a marked conversation, what it received, its home's side requests (bounded: forgotten with the conversation or from Settings), and any request that carries a value the app served (each format's secret fields read as written, keyed prints, encoded and normalized forms, forgettable from Settings), from what it reads itself, failing closed; the runtime's memory and the search of past chats keep nothing from one; open: running a project's command with its `.env` (S4, next lot), a name not in the table, Settings for the rule waits for C2.x) |
-| Trust granted to the project | yes | no | yes | partial | C3.2, ADR-0126 (addendum "project trust": what a folder brings that can run or steer the agent is listed without running anything, by the confined reader, and fingerprinted; the answer, trusted or read only, is kept by the app outside the folder, by folder and fingerprint, and asked again when the content changes; the project's rules file is read only through it, from the bytes hashed; gate: a trapped repository runs nothing before the answer, its rules count after, and a change asks again. Second addendum after an independent audit (3/10): the gate holds for what the runtime runs by itself (it starts outside the folder, given it by `TERMINAL_CWD`; its Python probe off; git disarmed by the environment and the language servers off until the trust; restarted when the trust changes), builds, tests and scripts ask until the trust, the inventory asks the disk for names and follows links inside the folder, reads above it (a parent's `.hermes.md`, the repository git uses), shows every allow, hides nothing; proved with the real runtime and a model that obeys `AGENTS.md`. Open: instruction files are shown marked "not approved" rather than withheld (the runtime reads them from the folder); the card sits in the session bar until the run bar of C2.x; the project's commands, hooks and MCP servers have no executor yet and must go through the trust when C3.3 and C3.4 bring them) |
+| Trust granted to the project | yes | no | yes | partial | C3.2, ADR-0126 (addendum "project trust": what a folder brings that can run or steer the agent is listed without running anything, by the confined reader, and fingerprinted; the answer, trusted or read only, is kept by the app outside the folder, by folder and fingerprint, and asked again when the content changes; the project's rules file is read only through it, from the bytes hashed; gate: a trapped repository runs nothing before the answer, its rules count after, and a change asks again. Second addendum after an independent audit (3/10): the gate holds for what the runtime runs by itself (it starts outside the folder, given it by `TERMINAL_CWD`; its Python probe off; git disarmed by the environment and the language servers off until the trust; restarted when the trust changes), builds, tests and scripts ask until the trust, the inventory asks the disk for names and follows links inside the folder, reads above it (a parent's `.hermes.md`, the repository git uses), shows every allow, hides nothing; proved with the real runtime and a model that obeys `AGENTS.md`. Open: instruction files are shown marked "not approved" rather than withheld (the runtime reads them from the folder); the card sits in the session bar until the run bar of C2.x; the project's MCP servers have no executor yet; its hooks (C3.4) and commands (C3.3) run only through the trust) |
 | Injection analysis on tool results | partial | no | no | hidden | C8.1 |
 
 ## Context
@@ -79,7 +79,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Large outputs kept out of context | yes | yes | yes | partial | C1.6, C2.4 |
 | Repository map or index | no | no | no | todo | C8.3 |
 | Memory across sessions | yes | no | partial | done | ADR-0009 |
-| Other repositories as references | partial | yes | no | todo | C3.3 |
+| Other repositories as references | partial | yes | no | partial | C3.3, ADR-0126 (addendum of the same name: `references` of a trusted folder's `opencode.json`, a path or an `https` repository copied read-only into the app's cache, `@alias/file` passing `external_directory`. Open: no button to copy again or remove a copy) |
 
 ## Extensions
 
@@ -87,9 +87,9 @@ Competitor cells: `yes`, `partial`, `no`.
 |---|---|---|---|---|---|
 | MCP with OAuth | yes | yes | yes | done | ADR-0092 |
 | Skills (agentskills.io format) | yes | yes | yes | done | ADR-0006 |
-| Project commands in files | yes | yes | yes | todo | C3.3 |
-| User-defined hooks | yes | yes | partial | todo | C3.4 |
-| Agents defined in files | yes | yes | yes | todo | C3.3 |
+| Project commands in files | yes | yes | yes | partial | C3.3, ADR-0126 (addendum of the same name: `commands/*.md` of `.claude/`, `.agents/`, `.opencode/` in the slash menu of a trusted folder; `$ARGUMENTS`, `$1`, typed parameters with a form, `@file` through the rules, `!`cmd`` run in the jail at the turn's start only while trusted as it was. Open: a command's `model` is not applied) |
+| User-defined hooks | yes | yes | partial | partial | C3.4, ADR-0126 (addendum "the project's hooks": `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` read in `.claude/settings.json` and `.claude/settings.local.json` only once the folder is trusted as it is now, run by the app in the runtime's jail as runs of their own (`spawn_in_run`, output bounded as it is read, the run ended by the reaper at its end or deadline), judged by the app; `PreToolUse` only tightens the other gates, combined in one answer; every failure refuses; the scripts a hook names are in the fingerprint (second pass). Open: the format's other events and its `prompt` hooks; a hook's `updatedInput` is refused, not applied) |
+| Agents defined in files | yes | yes | yes | partial | C3.3, ADR-0126 (addendum of the same name: `agents/*.md` as delegation profiles of a trusted folder, their `tools` enforced. Open: their `model`, as for subagents) |
 
 ## Surfaces
 

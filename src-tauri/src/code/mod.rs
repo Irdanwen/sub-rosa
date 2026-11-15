@@ -29,6 +29,9 @@
 //! - `trust` (desktop): what a folder brings that can run or steer the
 //!   agent, listed without running anything, and the person's trust in it,
 //!   tied to a fingerprint of that content (lot C3.2, ADR-0126 addendum).
+//! - `ext` (desktop): what a trusted folder brings, put to work: its hooks
+//!   (lot C3.4), commands, agents and references (lot C3.3), each read
+//!   through `trust::granted`.
 //! - `checks` (desktop): the tests, lints and formatters a working folder
 //!   declares, detected for the `subrosa_checks` MCP server and the
 //!   formatter the plugin runs after an edit (lots C1.3 and C1.5).
@@ -50,6 +53,8 @@ pub mod cli;
 pub mod commands;
 #[cfg(desktop)]
 pub mod confined;
+#[cfg(desktop)]
+pub mod ext;
 #[cfg(desktop)]
 pub mod git_env;
 #[cfg(desktop)]

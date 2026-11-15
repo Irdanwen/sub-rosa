@@ -55,7 +55,7 @@ use crate::domain::types::AppError;
 
 /// The version of every text in this module. `src/lib/code-mode.ts` holds the
 /// same string, and `src/test/code-prompts.test.ts` keeps the two equal.
-pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v9";
+pub(crate) const CODE_PROMPT_VERSION: &str = "code-prompt-v10";
 
 /// The notes every family gets.
 const CODE_MD: &str = include_str!("code.md");
@@ -234,9 +234,27 @@ pub fn with_note(block: &str, note: &str) -> String {
     }
 }
 
+#[cfg(test)]
 fn prompt_for(model: String, folder: &str, untrusted: Option<String>) -> CodePrompt {
+    prompt_with(
+        model,
+        folder,
+        untrusted,
+        &crate::code::ext::agents::note(None),
+    )
+}
+
+/// The block with the note on a folder not trusted, and the delegation
+/// profiles (lot C3.3: `explore`, and a trusted folder's agents).
+fn prompt_with(
+    model: String,
+    folder: &str,
+    untrusted: Option<String>,
+    profiles: &str,
+) -> CodePrompt {
     let family = family_for_model(&model);
     let mut block = code_block(&model, Surface::App { folder });
+    block = with_note(&block, profiles);
     if let Some(note) = untrusted {
         block = with_note(&block, &note);
     }
@@ -278,13 +296,27 @@ pub async fn code_prompt_block(
     // Failing closed: whatever cannot be read adds the note anyway.
     let folder = request.folder.clone();
     let session = request.session_id.clone();
-    let untrusted = tokio::task::spawn_blocking(move || {
+    let (untrusted, profiles) = tokio::task::spawn_blocking(move || {
         let data = crate::app_paths::app_data_dir(&app).ok();
-        untrusted_note(&folder, data.as_deref(), session.as_deref())
+        let note = untrusted_note(&folder, data.as_deref(), session.as_deref());
+        // A trusted folder's agents join the shipped profiles.
+        let granted = data.as_deref().and_then(|dir| {
+            let root = std::path::Path::new(&folder).canonicalize().ok()?;
+            crate::code::trust::granted_with(
+                &root,
+                Some(&dir.join(crate::code::trust::store::FILE_NAME)),
+            )
+        });
+        (note, crate::code::ext::agents::note(granted.as_ref()))
     })
     .await
-    .unwrap_or_else(|_| Some(crate::code::trust::fallback_note()));
-    Ok(prompt_for(model, &request.folder, untrusted))
+    .unwrap_or_else(|_| {
+        (
+            Some(crate::code::trust::fallback_note()),
+            crate::code::ext::agents::note(None),
+        )
+    });
+    Ok(prompt_with(model, &request.folder, untrusted, &profiles))
 }
 
 /// The note on the folder's instruction files (`code::trust`), failing

@@ -45,6 +45,8 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
+pub use super::scripts::named_files;
+
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -67,7 +69,7 @@ pub const MAX_DETAIL: usize = 1000;
 pub const MAX_DETAILS: usize = 64;
 /// The most links followed to resolve one.
 const MAX_HOPS: usize = 40;
-const VERSION: &str = "subrosa-project-trust-v2";
+const VERSION: &str = "subrosa-project-trust-v3";
 
 /// The instruction files the runtime (or another agent) reads at the top of
 /// the folder.
@@ -218,6 +220,14 @@ pub struct Item {
     /// The known name this entry answered to (an instruction file).
     #[serde(skip)]
     pub(super) known: Option<&'static str>,
+    /// In `.claude/`, `.agents/`, `.opencode/`: the path spelled with the
+    /// known names the disk answered to (`.Claude/Settings.JSON` is
+    /// `.claude/settings.json` on a disk that folds them), the rest as on
+    /// the disk. What the consumers of a trusted folder (its hooks,
+    /// commands and agents, lots C3.3 and C3.4) look items up by: the
+    /// disk's own answer, never a guess at how it folds names.
+    #[serde(skip)]
+    pub known_path: Option<String>,
 }
 
 /// What git will do in the folder, as far as its configuration says.
@@ -630,7 +640,16 @@ impl Reader {
             broad: false,
             digest: got.digest(),
             known,
+            known_path: None,
         });
+    }
+
+    /// Spells the item just pushed at `path` with known names (see
+    /// `Item::known_path`); nothing when the push was refused.
+    fn spell_last(&mut self, path: &str, known_path: String) {
+        if let Some(item) = self.items.last_mut().filter(|item| item.path == path) {
+            item.known_path = Some(known_path);
+        }
     }
 
     /// The names in the folder `rel` (`""`: the root), sorted, with what
@@ -746,7 +765,7 @@ impl Reader {
             }
             match known {
                 ".subrosa" => self.subrosa(&name, kind),
-                ".claude" | ".agents" | ".opencode" => self.agent_folder(&name, kind),
+                ".claude" | ".agents" | ".opencode" => self.agent_folder(&name, kind, known),
                 ".cursor" => self.tool_folder(&name, kind, &["mcp.json", "rules"]),
                 ".vscode" => self.tool_folder(&name, kind, &["mcp.json"]),
                 ".gemini" => self.tool_folder(&name, kind, &["settings.json"]),
@@ -807,7 +826,7 @@ impl Reader {
     }
 
     /// `.claude/`, `.agents/`, `.opencode/`: one item a file, one a skill.
-    fn agent_folder(&mut self, name: &str, kind: Disk) {
+    fn agent_folder(&mut self, name: &str, kind: Disk, known_folder: &'static str) {
         if kind != Disk::Folder {
             self.linked_folder(Kind::Other, name);
             return;
@@ -817,9 +836,10 @@ impl Reader {
         let settings = self.known(name, &entries, SETTINGS);
         for (entry, entry_kind) in entries {
             let path = join(name, &entry);
-            if let Some((_, _, _)) = settings.iter().find(|(seen, _, _)| *seen == entry) {
+            if let Some((_, _, known)) = settings.iter().find(|(seen, _, _)| *seen == entry) {
                 let got = self.get(&path);
                 self.settings_file(&path, &got);
+                self.spell_last(&path, format!("{known_folder}/{known}"));
                 continue;
             }
             let section = sections
@@ -858,11 +878,24 @@ impl Reader {
             }
             for (file, got) in files {
                 let text = got.text();
-                let details = match (&text, kind) {
+                let mut details = match (&text, kind) {
                     (Some(text), Kind::Command) => bang_commands(text),
                     _ => Vec::new(),
                 };
+                if kind == Kind::Command {
+                    let commands: Vec<String> = details
+                        .iter()
+                        .filter_map(|detail| detail.strip_prefix("runs: ").map(str::to_string))
+                        .collect();
+                    if self.watch_scripts(&file, &commands) {
+                        details.push(UNWATCHED.to_string());
+                    }
+                }
                 self.push(kind, file.clone(), &got, details);
+                if let Some(known) = section {
+                    let rest = file.strip_prefix(&path).unwrap_or("");
+                    self.spell_last(&file, format!("{known_folder}/{known}{rest}"));
+                }
                 if let (Some(text), Kind::Command | Kind::Agent) = (text, kind) {
                     self.imports(&file, &text);
                 }
@@ -921,9 +954,19 @@ impl Reader {
             );
             return;
         };
-        let hooks = hook_details(&value);
+        let mut hooks = hook_details(&value);
         let servers = mcp_details(&value);
         let plugins = plugin_details(&value);
+        let references = reference_details(&value);
+        // The scripts a hook names (lot C3.4, second pass): in the
+        // fingerprint, so a change of one asks again.
+        let mut commands = Vec::new();
+        if let Some(all) = value.get("hooks") {
+            collect_commands(all, &mut commands);
+        }
+        if self.watch_scripts(path, &commands) {
+            hooks.push(UNWATCHED.to_string());
+        }
         let kind = if !hooks.is_empty() {
             Kind::Hooks
         } else if !servers.is_empty() {
@@ -933,8 +976,76 @@ impl Reader {
         } else {
             Kind::Settings
         };
-        let details = hooks.into_iter().chain(servers).chain(plugins).collect();
+        let details = hooks
+            .into_iter()
+            .chain(servers)
+            .chain(plugins)
+            .chain(references)
+            .collect();
         self.push(kind, path.to_string(), got, details);
+    }
+
+    /// Lists, and hashes, every file, link or small folder of the project
+    /// that a literal word of `commands` names, wherever the word stands
+    /// (`scripts::named_files`): a change of one asks again. The words that
+    /// name nothing yet are one item of `owner`'s, so a file that appears
+    /// under one asks again too. Whether some of it cannot be watched (a
+    /// word that is not a literal, a line the reader cannot read in full, a
+    /// file too large or a link out of the folder, a folder past the bound).
+    fn watch_scripts(&mut self, owner: &str, commands: &[String]) -> bool {
+        let mut unwatched = false;
+        let mut absent: Vec<String> = Vec::new();
+        for command in commands {
+            let (candidates, unresolved) = named_files(command, &self.root);
+            unwatched |= unresolved;
+            for path in candidates {
+                if self.items.iter().any(|item| item.path == path) {
+                    continue;
+                }
+                match self.disk.kind(&path) {
+                    Ok(Disk::Missing) => {
+                        if !absent.contains(&path) {
+                            absent.push(path);
+                        }
+                    }
+                    Ok(Disk::Folder) => {
+                        if !small_folder(&self.disk, &path, 2, &mut 0) {
+                            unwatched = true;
+                            continue;
+                        }
+                        let got = self.tree(&path, 2);
+                        self.push(Kind::Hooks, path, &got, vec![NAMED_FILE.to_string()]);
+                    }
+                    Ok(_) => {
+                        let got = self.get(&path);
+                        if got.complete().is_err() || matches!(got, Got::NotAFile) {
+                            unwatched = true;
+                            continue;
+                        }
+                        self.push(Kind::Hooks, path, &got, vec![NAMED_FILE.to_string()]);
+                    }
+                    Err(_) => unwatched = true,
+                }
+            }
+        }
+        if !absent.is_empty() {
+            absent.sort();
+            if self.items.len() < MAX_ITEMS {
+                self.items.push(Item {
+                    kind: Kind::Hooks,
+                    path: format!("{owner} (names)"),
+                    entry: Entry::Named,
+                    details: vec![NAMES_ABSENT.to_string()],
+                    broad: false,
+                    digest: sha(absent.join("\0").as_bytes()),
+                    known: None,
+                    known_path: None,
+                });
+            } else {
+                self.cut("too_many_items");
+            }
+        }
+        unwatched
     }
 
     /// `.husky/` or a hooks path in the folder: one item a file.
@@ -1179,6 +1290,7 @@ impl Reader {
                         details,
                         broad: false,
                         known: None,
+                        known_path: None,
                     });
                 }
             }
@@ -1353,6 +1465,7 @@ impl Reader {
                 entry: Entry::Named,
                 broad: false,
                 known: None,
+                known_path: None,
             });
         }
     }
@@ -1569,6 +1682,90 @@ fn import_targets(text: &str) -> Vec<String> {
     targets
 }
 
+/// What a command holder's item says when its commands may run files the
+/// app does not watch (a word that is not a literal, a line not read in
+/// full, a file too large, a link out of the folder, a folder past the
+/// bound).
+pub const UNWATCHED: &str = "this command can run files the app does not watch";
+/// What a file a hook or a command names says.
+pub const NAMED_FILE: &str = "named by a hook or a command: watched; what it loads in turn is not";
+/// What the item of the names that are no file yet says.
+pub const NAMES_ABSENT: &str =
+    "words of its commands that name no file of the folder yet: a file that appears under one asks again";
+/// The most files a folder named by a hook may hold to be watched.
+pub const NAMED_FOLDER_FILES: usize = 256;
+
+/// Whether the folder `rel` holds at most `NAMED_FOLDER_FILES` files, all
+/// regular ones or folders (a link or another kind is not watched), within
+/// `MAX_DEPTH`, each no larger than `MAX_FILE`.
+fn small_folder(disk: &ReadRoot, rel: &str, depth: usize, seen: &mut usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let Ok(Some(folder)) = disk.folder(rel) else {
+        return false;
+    };
+    let Ok(entries) = folder.entries() else {
+        return false;
+    };
+    for (name, kind) in entries {
+        let path = join(rel, &name);
+        match kind {
+            Disk::Folder => {
+                if !small_folder(disk, &path, depth + 1, seen) {
+                    return false;
+                }
+            }
+            Disk::File => {
+                *seen += 1;
+                if *seen > NAMED_FOLDER_FILES
+                    || disk.stat(&path).is_none_or(|found| found.size > MAX_FILE)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The references a settings file declares (`references`, lot C3.3): what
+/// the app will read or copy once the folder is trusted, the host of each
+/// copy named.
+fn reference_details(value: &serde_json::Value) -> Vec<String> {
+    let Some(map) = value
+        .get("references")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+    map.iter()
+        .map(|(alias, entry)| {
+            let path = entry.get("path").and_then(serde_json::Value::as_str);
+            let repository = entry.get("repository").and_then(serde_json::Value::as_str);
+            let branch = entry.get("branch").and_then(serde_json::Value::as_str);
+            let text = match (path, repository) {
+                (Some(path), _) => format!("reference {alias}: the folder {path}"),
+                (None, Some(url)) => {
+                    let host = url::Url::parse(url)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_string))
+                        .unwrap_or_else(|| url.to_string());
+                    match branch {
+                        Some(branch) => format!(
+                            "reference {alias}: copied from {host} ({url}, branch {branch}) once trusted"
+                        ),
+                        None => format!("reference {alias}: copied from {host} ({url}) once trusted"),
+                    }
+                }
+                (None, None) => format!("reference {alias}: not one Sub Rosa reads"),
+            };
+            detail(&text)
+        })
+        .collect()
+}
+
 /// The commands a command file runs when it is used: its `!`cmd``.
 fn bang_commands(text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -1684,7 +1881,7 @@ fn plugin_details(value: &serde_json::Value) -> Vec<String> {
 
 /// JSON with `//` and `/* */` comments (`.jsonc`, VS Code's files), as
 /// JSON: the comments become spaces, strings are left alone.
-fn strip_json_comments(text: &str) -> String {
+pub(crate) fn strip_json_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;

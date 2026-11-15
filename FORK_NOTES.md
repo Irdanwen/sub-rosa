@@ -5752,3 +5752,49 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   code (exemption fermée `CODE_PLUGIN_SUBFOLDERS`) ; `jailed_git.rs` n'a plus
   qu'un lecteur plafonné, avec l'entrée standard de C3.5.
 
+
+## Hooks, commandes, agents et références du projet (lots C3.4 et C3.3, addenda d'ADR-0126)
+
+- **Module** : `src-tauri/src/code/ext/` (nouveau, desktop) : `hooks.rs`
+  (cinq événements de `.claude/settings.json`, plan et jugement, échec
+  fermé), `commands.rs` (commandes du projet, `!cmd` mis de côté),
+  `agents.rs` (profil `explore` livré, agents du dossier), `references.rs`
+  (copie `https` en lecture seule), `tauri_commands.rs`. Tout passe par
+  `code::trust::granted`. L'inventaire de confiance gagne `known_path`.
+- **Plugin** `src-tauri/src/hermes/subrosa_code.py` (fork) : `run_hook` (prison,
+  groupe à soi, délai), gates du `_pre_tool_call` unique (profil, tour refusé,
+  hooks `PreToolUse` après les règles), `pre_llm_call`, `pre_verify`,
+  `subagent_start`, `tool_request` pour `delegate_task`.
+- **Service** : routes `/hooks/plan`, `/hooks/judge`, `/commands/take`,
+  `/agents/profile` derrière `may_act` (`code/service/mod.rs`).
+- **Fichiers amont touchés** (à re-fusionner) :
+  - `src-tauri/src/lib.rs` : quatre commandes desktop
+    `code::ext::tauri_commands::*` dans la liste desktop seulement
+    (`tests/shared_commands.rs` les déclare desktop).
+  - `src/components/agent/AgentWorkspace.tsx` : appel de
+    `projectCommandSubmission` en tête de `prepareComposerSubmission` ; le
+    type `PreparedComposerSubmission` déplacé dans
+    `src/lib/code/project-commands.ts` (taille inchangée, cliquet).
+  - `src/components/agent/composer/categoryChip.ts` et
+    `CategorySuggestionList.tsx` : section des commandes du dossier.
+  - `src/lib/agent-mentions.ts` : mentions `@alias/`.
+  - `src/components/agent/AgentActivityDrawer.tsx`,
+    `src/lib/hermes-activity-store.ts`,
+    `src/lib/hermes-control-plane/event-classifier.ts` et `events.ts` :
+    profil et dépense des sous-agents (`usage` de `subagent.complete`).
+  - `src/styles/app.css` : styles du menu et de la dépense.
+- **Passe 2 (audit 7,2/10, même jour)** : fusion de `feat/code-plan` (pour
+  `spawn_in_run`) ; l'APP exécute les hooks et les `!cmd`
+  (`src-tauri/src/hermes_bridge/jailed_run.rs`, nouveau : marque propre, profil
+  de prison du runtime lu à son lancement, sortie bornée en flux, fin de run
+  par le reaper), routes `/hooks/run`, `/commands/take` (exécution),
+  `/session/followed` ; le plugin combine toutes ses portes (`combine`).
+  Fichiers amont touchés en plus :
+  - `src-tauri/src/hermes_bridge.rs` : la ligne `pub(crate) mod jailed_run;`.
+  - `src-tauri/src/hermes_bridge/guard.rs` : résolution de conflit de la
+    fusion (les dossiers de plugins comptent ce qui n'était pas à l'app,
+    les cales de la confiance comprises).
+  Fichiers du fork : `path_confinement.rs` (`.envrc` secret),
+  `src/lib/code/profile-mark.json` (grammaire unique de la marque de profil,
+  installée à côté du plugin), `code/trust/inventory.rs` (scripts nommés par
+  un hook dans l'empreinte, références sur la carte, `v3`).
