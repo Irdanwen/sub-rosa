@@ -5882,9 +5882,12 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
 ## Le panneau git, passe 2 (audit de P5, 2026-11-15)
 
 - **D1** : `git_panel/baseline.rs`, empreinte de tout ce que la revue ne
-  montre pas (fichiers ignorés, dossier git hors données), prise au début
-  du run (`code_review_start`) et exigée identique pour un commit avec
-  hooks, bornée (400 000 entrées, 30 s). Mise en garde à côté de la case.
+  montre pas (fichiers ignorés, dossier git hors données), prise par un
+  acte de la personne (confiance du projet, ou garde qui vide la revue
+  d'un run arrêté), jamais au début d'un run, gardée d'un run à l'autre,
+  exigée identique pour un commit avec hooks, bornée (400 000 entrées,
+  30 s, 16 Mio par fichier haché). Hooks refusés sous Windows. Mise en
+  garde à côté de la case.
 - **D2** : profil Seatbelt de git, `process-exec` limité au binaire et à
   `libexec/git-core` (`repo_git_jail::exec_list`) ; `NEUTRAL` complété en
   profondeur ; « Not sandboxed » et double clic hors macOS.
@@ -5902,4 +5905,5 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
 | `src-tauri/src/code/repo_git_jail.rs` | `exec_list` (liste fermée de programmes) | Réappliquer |
 | `src-tauri/src/code/surface/terminal.rs` | Environnement par `child_env::closed`, `SYSTEM_PATH` réexporté | Réappliquer |
 | `src-tauri/src/child_env.rs` | `passes_shell`, `closed_name` | Réappliquer |
-| `src-tauri/src/code_review/mod.rs` | Empreinte de départ enregistrée au démarrage du mode Code | Réappliquer |
+| `src-tauri/src/code_review/mod.rs` | Référence des hooks prise quand une garde de la personne vide la revue d'un run arrêté (`record_if_all_reviewed`), jamais au démarrage | Réappliquer |
+| `src-tauri/src/code/trust/commands.rs` | Référence des hooks prise quand la personne fait confiance au projet | Réappliquer |

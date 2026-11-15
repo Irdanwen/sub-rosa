@@ -69,8 +69,18 @@ pub async fn code_project_trust_decide(
     } else {
         crate::code_review::session_folder(&app, &session).await?
     };
+    let data = crate::app_paths::app_data_dir(&app).ok();
     tokio::task::spawn_blocking(move || {
-        decide_in_session(&received, project.as_deref(), &file, &fingerprint, choice)
+        let status = decide_in_session(&received, project.as_deref(), &file, &fingerprint, choice)?;
+        // The person trusts the project as it is: its state now is the git
+        // panel's reference for their hooks (`git_panel::baseline`, audit
+        // of P5), an explicit act of theirs.
+        if status.state == super::State::Trusted {
+            if let Some(data) = data {
+                crate::code::git_panel::baseline::record(&data, Path::new(&status.folder));
+            }
+        }
+        Ok(status)
     })
     .await
     .map_err(|error| AppError::new("code_project_trust_failed", error.to_string()))?

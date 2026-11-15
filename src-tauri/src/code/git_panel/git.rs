@@ -779,6 +779,14 @@ pub fn commit_with_their_hooks(
     recheck: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<String, AppError> {
     checked_message(message)?;
+    // Without a change time to trust or modes to read, nothing tells that
+    // nothing changed (the pilot's decision, second review).
+    if !cfg!(unix) {
+        return Err(AppError::new(
+            "code_git_hooks_unsupported",
+            "On Windows, Sub Rosa cannot check that nothing changed: run your hooks yourself.",
+        ));
+    }
     let before_tree = super::baseline::tree_print(repo)?;
     let before = worktree_print(repo)?;
     if before_tree != baseline {

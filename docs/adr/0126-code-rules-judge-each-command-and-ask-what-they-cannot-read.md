@@ -5733,14 +5733,26 @@ its cause.
 does not show (D1).** The print that allowed them covered the working tree
 git shows, not the files it ignores nor its own folder: a hook that runs
 `node_modules/.bin/lint` (husky puts that folder first on the `PATH`) ran
-what the agent wrote there, outside every jail. When a run starts, the app
-now records a print of every path git ignores (folders whole) and of every
+what the agent wrote there, outside every jail. The app now keeps, per
+project, a reference print of every path git ignores (folders whole) and of every
 entry of the repository's git folders but the data git reads and never
 runs (objects but `objects/info/`, refs, logs, the index, `HEAD`'s bytes,
 the `*_HEAD` files, `COMMIT_EDITMSG`, `description`), each by name, type,
 mode, size, modification and change times, device and inode, a link's
 target, and the content's hash for an executable or a script; the change
-time cannot be set back by a process (`git_panel::baseline`). A commit
+time cannot be set back by a process (`git_panel::baseline`). The
+reference is a known, clean point set by an explicit act of the person's:
+when they trust the project (lot C3.2), or when a keep of theirs leaves a
+stopped run's review empty and complete; never at a run's start (the agent
+could write before the picture), and a new run never replaces it, so what
+one run planted still differs for the next (second review of the pass; a
+test reads the sources and finds no other caller). No reference, or one
+that cannot be read, refuses the hooks with a sentence that says how to
+make one. On Unix the print also hashes, whatever its mode, every file
+with no extension and every file under a folder named `hooks` or `.bin`;
+a file it must hash past 16 MiB refuses it. On Windows, with no change
+time to trust and no mode to read, a commit with the person's hooks is
+refused: they run them themselves. A commit
 with the person's hooks is refused unless the print now is that one, and
 the check is bracketed by two such prints. Past 400,000 entries or 30
 seconds, or a folder that cannot be read, there is no print and the hooks

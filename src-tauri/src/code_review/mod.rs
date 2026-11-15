@@ -322,17 +322,6 @@ pub async fn code_review_start(
     let review =
         blocking(move || timeline_review::begin(&store, &timeline, &session_id, &run_id, &base))
             .await?;
-    // What the git panel's hooks check against: everything the review does
-    // not show, as it is before the agent acts (audit of P5, D1).
-    if let Ok(data) = crate::app_paths::app_data_dir(&app) {
-        let session_id = review.session_id.clone();
-        let folder = review.folder.clone();
-        blocking(move || {
-            crate::code::git_panel::baseline::record(&data, &session_id, &folder);
-            Ok(())
-        })
-        .await?;
-    }
     Ok(status_of(&Record::Timeline(review)))
 }
 
@@ -541,7 +530,52 @@ async fn with_review(
 
 #[tauri::command]
 pub async fn code_review_keep(app: AppHandle, request: CodeReviewRequest) -> Result<(), AppError> {
-    with_review(&app, request, Act::Keep).await
+    let session_id = request.session_id.clone();
+    with_review(&app, request, Act::Keep).await?;
+    record_if_all_reviewed(&app, &session_id).await;
+    Ok(())
+}
+
+/// The person's keep left the review empty and complete, its run stopped:
+/// what everything the review does not show holds now becomes the git
+/// panel's reference for their hooks (`git_panel::baseline`, audit of P5).
+/// An explicit act of theirs, never a run's start. Anything short of that
+/// records nothing.
+async fn record_if_all_reviewed(app: &AppHandle, session_id: &str) {
+    let stopped = crate::code::git_panel::gate::run_stopped(
+        crate::code::service::run_for(session_id).as_deref(),
+        crate::code::git_panel::gate::HOOKS_QUIET,
+    )
+    .is_ok();
+    if !stopped {
+        return;
+    }
+    let Ok(review) = code_review_changes(
+        app.clone(),
+        CodeReviewRequest {
+            session_id: session_id.to_string(),
+            folder: None,
+            path: None,
+            follow: false,
+            mode: None,
+        },
+    )
+    .await
+    else {
+        return;
+    };
+    if !crate::code::git_panel::gate::hooks_blockers(&review).is_empty() {
+        return;
+    }
+    let (Some(folder), Ok(data)) = (review.status.folder, crate::app_paths::app_data_dir(app))
+    else {
+        return;
+    };
+    let _ = blocking(move || {
+        crate::code::git_panel::baseline::record(&data, std::path::Path::new(&folder));
+        Ok(())
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -593,6 +627,8 @@ pub async fn code_review_hunk(
         ));
     };
     let timeline = timeline_store(&app, &review.folder).await?;
+    let session_id = request.session_id.clone();
+    let kept = request.action == hunks::HunkAction::Keep;
     blocking(move || {
         hunks::act_with(
             &store,
@@ -604,7 +640,11 @@ pub async fn code_review_hunk(
             request.stage,
         )
     })
-    .await
+    .await?;
+    if kept {
+        record_if_all_reviewed(&app, &session_id).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -315,7 +315,7 @@ async fn commit_with_their_hooks(
     let session = request.session_id.clone();
     blocking(move || {
         let repo = git::Repo::open(&folder, Some(&data))?;
-        let baseline = baseline::load(&data, &session)?;
+        let baseline = baseline::load(&data, &folder)?;
         let recheck = || -> Result<(), AppError> {
             gate::run_stopped(
                 crate::code::service::run_for(&session).as_deref(),

@@ -245,6 +245,12 @@ pub fn hooks_allowed(
             "Your hooks run only in a project you trust as it is now. Trust it, or commit without your hooks.",
         )
     };
+    if !cfg!(unix) {
+        return Err(AppError::new(
+            "code_git_hooks_unsupported",
+            "On Windows, Sub Rosa cannot check that nothing changed: run your hooks yourself.",
+        ));
+    }
     let root = folder.canonicalize().map_err(|_| refused())?;
     match crate::code::trust::status_with(&root, trust).state {
         crate::code::trust::State::Trusted => Ok(()),
