@@ -290,3 +290,31 @@ rows), `exfil.example.org` refused, nothing else; no `pypi.org`,
 undeclared hosts to none, and a lost row fails it. The P4 gate is met for
 the Hermes engine on this measure; a paid pass on the real bench remains to
 be run with a real model id, at a cost written beforehand.
+
+## Addendum 2026-11-15: a busy ledger is waited for, a secret's name is never passed as it is
+
+The counter-verification (9.5/10) left two low defects; both are closed
+at the merge into the plan.
+
+**A reader held a few seconds no longer fails the run.** The ledger's
+database was in `delete` mode: a read transaction held past the pool's
+5 s busy timeout (the app, a backup, the person inspecting the database)
+made the row count lost and closed the run's network for good. Now a
+batch whose write fails because the database is busy (`database is
+locked`) is written again, whole (a failed batch is rolled back), with a
+growing delay, for 20 s at most (`LEDGER_RETRY_FOR`); past that, and at
+once for any other failure, the rows are lost and the run fails, closed,
+as before. The CLI also puts the database in WAL mode when it is not
+(`prefer_wal`, best effort: the switch needs the database alone for a
+moment), where a reader no longer holds a commit back. WAL is a property
+of the file: the app's own connections then use it too. Tested on a real
+SQLite file with a reader held 6 s (`ledger_retry_tests`).
+
+**`--pass-env` refuses a secret's name.** It gave the run a variable's
+value as it is, whatever its name. A name a secret wears is now refused,
+by the secret files' own list of words (lot C3.5,
+`secret_formats::sensitive_key`: `token`, `key`, `secret`, `password`,
+`auth`, `credential` and their roots), and the refusal says to use
+`--mask-env`, which gives the run a stand-in swapped for the value only
+toward the hosts it may reach.
+

@@ -77,7 +77,8 @@ Options:
                         loopback and private addresses stay refused.
   --pass-env <NAME>     Under the sandbox the run sees only a closed list of
                         your environment (who you are, locale, terminal, temp
-                        folder): this variable too, as it is (repeat).
+                        folder): this variable too, as it is (repeat). A
+                        name a secret wears is refused: use --mask-env.
   --mask-env <NAME>     This variable too, but only as a stand-in that
                         authenticates nothing: its value never enters the
                         sandbox (repeat).
@@ -414,6 +415,14 @@ where
                 if !crate::code::egress_proxy::masking::maskable(&name) {
                     return Err("`--pass-env` takes a variable name, for example RUST_LOG.".into());
                 }
+                // A name a secret wears (the secret files' list of words,
+                // lot C3.5): its value would enter the sandbox as it is
+                // (audit of C4.1).
+                if crate::code::rules::secret_formats::sensitive_key(&name) {
+                    return Err(format!(
+                        "`--pass-env {name}` would give the run this variable's value as it is, and {name} is named like a secret. Use `--mask-env {name}`: the run then sees only a stand-in, swapped for the value only toward the hosts the run may reach."
+                    ));
+                }
                 pass_env.push(name);
             }
             "--mask-env" => {
@@ -735,5 +744,36 @@ mod tests {
         assert!(!ApprovalPolicy::Deny.offers_checks());
         assert!(ApprovalPolicy::Checks.offers_checks());
         assert!(ApprovalPolicy::Once.offers_checks());
+    }
+
+    /// Audit of C4.1: `--pass-env` refuses a name a secret wears (the
+    /// secret files' list of words, lot C3.5) and says to use `--mask-env`;
+    /// an ordinary name passes, and the same secret's name is masked.
+    #[test]
+    fn pass_env_refuses_a_secrets_name_and_points_to_mask_env() {
+        let run = |extra: &[&str]| {
+            let mut args = vec![
+                "--dir", "/w", "--model", "m", "--budget", "1", "--prompt", "p",
+            ];
+            args.extend_from_slice(extra);
+            run(&args)
+        };
+        for name in [
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "DB_PASSWORD",
+            "NPM_AUTH",
+            "GCP_CREDENTIALS",
+            "github_token",
+        ] {
+            let refused = run(&["--pass-env", name]).unwrap_err();
+            assert!(refused.contains(&format!("--mask-env {name}")), "{refused}");
+            assert!(refused.contains("named like a secret"), "{refused}");
+            assert!(run(&["--mask-env", name]).is_ok(), "{name}");
+        }
+        for name in ["RUST_LOG", "NODE_OPTIONS", "LANG", "CI"] {
+            assert!(run(&["--pass-env", name]).is_ok(), "{name}");
+        }
     }
 }

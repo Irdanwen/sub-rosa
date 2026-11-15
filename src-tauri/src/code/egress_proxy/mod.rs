@@ -39,6 +39,8 @@ mod audit_tests;
 #[cfg(target_os = "macos")]
 mod jail_tests;
 #[cfg(test)]
+mod ledger_retry_tests;
+#[cfg(test)]
 mod server_tests;
 #[cfg(test)]
 mod tests;
@@ -264,6 +266,66 @@ impl RunState {
     }
 }
 
+/// How long a batch of rows waits for a busy database before the rows count
+/// lost and the run's network closes (audit of C4.1, a reader held a few
+/// seconds): each try is itself bounded by the pool's busy timeout (5 s).
+pub(crate) const LEDGER_RETRY_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether a ledger write failed because the database was busy (another
+/// connection's lock): worth another try. Any other failure is final.
+pub(crate) fn busy(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("database is locked")
+        || error.contains("database table is locked")
+        || error.contains("database is busy")
+}
+
+/// Stores `rows`, trying again with a growing delay while the database is
+/// busy, until `retry_for` has gone by: `false` then (the rows are lost
+/// and the run fails closed), or at once for any other failure. A batch
+/// is one transaction, rolled back when it fails: a new try writes it
+/// whole, never twice.
+pub(crate) async fn write_with_retry(
+    sink: &dyn LedgerSink,
+    rows: &[EgressEntry],
+    retry_for: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + retry_for;
+    let mut delay = std::time::Duration::from_millis(50);
+    loop {
+        match sink.write(rows).await {
+            Ok(()) => return true,
+            Err(error) if busy(&error) && std::time::Instant::now() + delay < deadline => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(2));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+/// The ledger's database in WAL mode, when it is not already: a reader
+/// (the app, a backup, the person inspecting it) then no longer holds the
+/// row's commit back. Best effort: the switch needs the database alone
+/// for a moment, and a database another process holds stays as it is
+/// (the writes then try again while it is busy).
+pub(crate) async fn prefer_wal(pool: &sqlx_sqlite::SqlitePool) {
+    let mode: Result<(String,), _> = sqlx::query_as::query_as("PRAGMA journal_mode")
+        .fetch_one(pool)
+        .await;
+    if mode.is_ok_and(|(mode,)| mode.eq_ignore_ascii_case("wal")) {
+        return;
+    }
+    let switched: Result<(String,), _> = sqlx::query_as::query_as("PRAGMA journal_mode = WAL")
+        .fetch_one(pool)
+        .await;
+    match switched {
+        Ok((mode,)) if mode.eq_ignore_ascii_case("wal") => {}
+        Ok((mode,)) => eprintln!("the egress ledger's database stays in {mode} mode"),
+        Err(error) => eprintln!("the egress ledger's database stays as it is: {error}"),
+    }
+}
+
 /// The writer: takes the waiting rows in batches, stores them, and tells
 /// each connection whether its row is stored.
 async fn write_rows(mut queue: tokio::sync::mpsc::Receiver<Pending>, sink: Arc<dyn LedgerSink>) {
@@ -276,7 +338,7 @@ async fn write_rows(mut queue: tokio::sync::mpsc::Receiver<Pending>, sink: Arc<d
             }
         }
         let rows: Vec<EgressEntry> = batch.iter().map(|(row, _)| row.clone()).collect();
-        let stored = sink.write(&rows).await.is_ok();
+        let stored = write_with_retry(&*sink, &rows, LEDGER_RETRY_FOR).await;
         for (_, done) in batch {
             let _ = done.send(stored);
         }
