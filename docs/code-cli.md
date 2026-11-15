@@ -241,6 +241,47 @@ run gets a plan ending instead. Their first line names the version and the
 family, `<!-- Sub Rosa code-prompt-v9, family kimi, edits replace -->`, so a
 bench result can be traced to the prompt that produced it.
 
+## On a pull request (`/sr`)
+
+`docs/templates/subrosa-code-on-comment.yml` is a GitHub workflow to copy
+into **your** repository (`.github/workflows/subrosa-code.yml`); it is not
+one of Sub Rosa's own workflows (lot C5.2). A comment that is `/sr` or starts
+with `/sr ` on a pull request runs `subrosa-code run` on the pull request's
+branch, with the rest of the comment as the request, then commits what the
+run changed to that branch and answers on the pull request with the run's
+last message.
+
+- **Who may start it** is a closed list, checked twice: the comment's
+  `author_association` is exactly `OWNER`, `MEMBER` or `COLLABORATOR`, and
+  GitHub's permission API says the author has `admin` or `write` access now.
+  Anyone else starts nothing.
+- **A fork's branch is refused** in a first job that reads no secret; only
+  then does the second job, on your runner, read the `cdm_` key.
+- **The key never reaches the agent.** The repository secret
+  `SUBROSA_CDM_KEY` is written to a file only the runner's user reads; the
+  run step reads it, deletes the file, and hands it to the CLI alone as
+  `SUBROSA_DEV_API_KEY`, which the CLI wipes at its start (see "The key").
+  No child of the CLI inherits a variable whose name or value holds a key.
+  The push token is in the push step only, and the checkout keeps no token
+  in `.git/config`.
+- **Nothing that holds the key goes out.** Before anything is published,
+  the answer and every commit to push (patches and messages) are searched
+  for the key's value and for `cdm_` followed by eight letters or digits.
+  On a match, or when that check did not run, nothing is pushed, a fixed
+  sentence is posted instead of the answer, and the job fails.
+- **A fork's pull request never receives the secrets**: the workflow runs
+  on `issue_comment` only, never `pull_request_target`.
+- **The comment is data**: written to a file the CLI reads with
+  `--prompt-file`, never put into a script. A change under `.github/` is
+  not pushed. The workflow's commit runs no hook.
+- **The runner** is a self-hosted macOS runner labelled `subrosa` where Sub
+  Rosa ran once (its agent runtime is installed) and `subrosa-code` is built:
+  a GitHub-hosted runner has neither. The variables `SUBROSA_CODE_BIN`,
+  `SUBROSA_CODE_MODEL` and `SUBROSA_CODE_BUDGET` set the program, the model
+  and the run budget.
+
+`src/test/subrosa-code-workflow.test.ts` holds these rules on the template.
+
 ## What it does not do yet
 
 - It runs Hermes only; Claude Code and opencode come with the ACP adapter (P4).

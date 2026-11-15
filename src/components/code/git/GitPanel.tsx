@@ -20,6 +20,7 @@ import {
 } from "../../../lib/code/git";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
+import { GithubSection } from "./GithubSection";
 
 /**
  * Code mode's git panel (lot C5.1), a tab of the dock. The status, staging
@@ -390,6 +391,8 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
           </button>
         </div>
       </section>
+
+      <GithubSection sessionId={sessionId} context={panel?.github ?? null} disabled={busy} />
     </div>
   );
 }

@@ -5827,11 +5827,40 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   le dire (pas de revue, dossier non vérifié, liste coupée).
 - **Message proposé** : `git_panel/message.rs` par le sidecar
   (`COMMIT_MESSAGE_PROMPT_VERSION`), fichiers secrets nommés sans contenu.
+- **GitHub (C5.2)** : `git_panel/github.rs` par le connecteur GitHub et ses
+  règles (Ask par défaut pour l'écriture, empreinte de l'appel confirmé
+  revérifiée), table fermée des outils du serveur MCP. Pas de push par
+  l'app. Modèle de workflow `/sr` : `docs/templates/subrosa-code-on-comment.yml`
+  (auteurs `OWNER`/`MEMBER`/`COLLABORATOR` + droit d'écriture, forks refusés
+  avant tout secret), tenu par `src/test/subrosa-code-workflow.test.ts`.
+  Les hôtes GitHub étaient déjà déclarés (`egress.rs`).
+- **La clé `cdm_` n'atteint jamais l'agent, et ne sort jamais (revue de
+  sécurité du modèle, 2026-11-15)** : couche 1, `child_env::scrub` retire
+  aussi toute variable dont la VALEUR contient `cdm_` suivi d'au moins huit
+  lettres ou chiffres (`holds_provider_key`), quel que soit son nom ; le
+  modèle passe la clé par un fichier 0600 lu puis effacé avant le run, et
+  seulement dans l'environnement du CLI, qui l'efface à son démarrage.
+  Couche 2, l'étape « Check what goes out » cherche la valeur de la clé et
+  `cdm_[A-Za-z0-9]{8,}` dans la réponse, les patchs et les messages des
+  commits à pousser ; au moindre doute, rien n'est poussé, une phrase fixe
+  est postée et le job échoue (verdict absent = retenu).
+
+- **Campagne de mutation (2026-11-15)** : 18 mutants Rust (`hooksPath`
+  rétabli, git sans prison, dépôt apparu et « Runs on your side » ignorés,
+  hooks sans confiance, clé par valeur, Ask sans confirmation, plafond
+  absent, nom non listé, indexation du hunk sautée, liste noire remise,
+  hooks sans revue complète, `left_out` et dépôt imbriqué ignorés, run actif
+  ignoré, empreinte ignorée, revérification sautée), 18 tués ; 14 mutants du
+  modèle de workflow (auteurs, fork, secret au mauvais pas, jeton gardé,
+  `pull_request_target`, commentaire dans un script, droit en lecture, motif
+  et valeur de la clé non cherchés, push ou réponse sans verdict, fichier de
+  clé laissé, clé dans l'étape du run), 14 tués. Journaux dans
+  `.worktrees/_pilot/p5/`.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
-| `src-tauri/src/lib.rs` | `code::git_panel::*` (six commandes) dans la liste desktop | Réappliquer |
-| `src-tauri/tests/shared_commands.rs` | Les six commandes déclarées une par une (`NAMES`) | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::git_panel::*` (sept commandes) dans la liste desktop | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Les sept commandes déclarées une par une (`NAMES`) | Réappliquer |
 | `src-tauri/src/code/repo_git.rs` | `base_with`, `Hooks`, `on_repository`, `filtered_paths`, `person_identity` | Réappliquer |
 | `src-tauri/src/code/repo_git_global.rs` | `user.name`, `user.email`, `commit.gpgSign` lus | Réappliquer |
 | `src-tauri/src/code/repo_git_jail.rs` | `git_program_unjailed` | Réappliquer |

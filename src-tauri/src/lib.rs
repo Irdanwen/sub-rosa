@@ -742,6 +742,7 @@ pub fn run() {
             code::git_panel::code_git_commit,
             code::git_panel::code_git_branch,
             code::git_panel::code_git_stash,
+            code::git_panel::code_github_act,
             code_review::code_review_stop,
             code::commands::code_timeline_list,
             code::commands::code_timeline_restore,

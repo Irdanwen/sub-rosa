@@ -197,6 +197,7 @@ feature specs). Full index: [spec/index.md](../spec/index.md).
 - [hermes-tui-debug.md](hermes-tui-debug.md) — dev-only raw-TUI debug fallback
 - [code-eval.md](code-eval.md) — the code bench: tasks, running it, the two engines, reading the report, what a pass costs (ADR-0122)
 - [code-cli.md](code-cli.md) — `subrosa-code run`: a code run without a window, its events as JSON lines (ADR-0123)
+- [templates/subrosa-code-on-comment.yml](templates/subrosa-code-on-comment.yml) — the GitHub workflow template that runs `subrosa-code run` on a `/sr` comment of a pull request (lot C5.2; docs/code-cli.md, "On a pull request")
 
 ## Release & ops runbooks
 

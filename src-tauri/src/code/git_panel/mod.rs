@@ -16,9 +16,12 @@
 //! - [`gate`]: what keeps a commit back (the review's appeared repositories
 //!   and files that run on the person's side, not reviewed yet).
 //! - [`message`]: the proposed message, through the sidecar.
+//! - [`github`]: pull requests, their comments and checks, through the
+//!   GitHub connector and its rules (lot C5.2).
 
 pub mod gate;
 pub mod git;
+pub mod github;
 pub mod message;
 #[cfg(test)]
 mod tests;
@@ -92,6 +95,8 @@ pub struct PanelStatus {
     /// Whether a commit may go now (with the status, so the panel never
     /// shows one without the other).
     pub readiness: Option<Readiness>,
+    /// The branch's pull request side (lot C5.2).
+    pub github: Option<GithubContext>,
 }
 
 #[tauri::command]
@@ -112,6 +117,7 @@ pub async fn code_git_status(
                 notice: Some(error.code),
                 prefix: String::new(),
                 readiness: None,
+                github: None,
             })
         }
         Err(error) => return Err(error),
@@ -131,6 +137,12 @@ pub async fn code_git_status(
         });
     }
     let trust = crate::code::trust::runtime::app_store(&app);
+    let pool = crate::connectors::pool(&app).await?;
+    let connector = match github::connector(&pool).await {
+        Ok(connector) if connector.enabled => "ready",
+        Ok(_) => "off",
+        Err(_) => "missing",
+    };
     blocking(move || {
         let status = git::status(&repo)?;
         let readiness = Readiness {
@@ -139,11 +151,21 @@ pub async fn code_git_status(
             hooks_allowed: gate::hooks_allowed(&folder, trust.as_deref()).is_ok(),
             signs: git::signs(&repo),
         };
+        let (_, repository, base, pushed) = remote_facts(&repo, status.branch.as_deref());
+        let github = GithubContext {
+            repository,
+            branch: status.branch.clone(),
+            base,
+            pushed,
+            ahead: status.ahead,
+            connector,
+        };
         Ok(PanelStatus {
             status: Some(status),
             notice: None,
             prefix: repo.prefix.clone(),
             readiness: Some(readiness),
+            github: Some(github),
         })
     })
     .await
@@ -337,6 +359,91 @@ pub async fn code_git_stash(app: AppHandle, request: StashRequest) -> Result<(),
             "This stash is no longer there. Refresh the panel.",
         )),
     })
+    .await
+}
+
+/// The branch the pull request would come from, and the repository on
+/// GitHub, as the person's git names them.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubContext {
+    pub repository: Option<github::GithubRepo>,
+    pub branch: Option<String>,
+    /// The branch the remote's `HEAD` names, as a first base.
+    pub base: Option<String>,
+    /// The branch has a remote-tracking ref: it was pushed at least once.
+    pub pushed: bool,
+    /// Commits on the branch the remote has not seen yet.
+    pub ahead: u32,
+    /// `missing`, `off` or `ready`.
+    pub connector: &'static str,
+}
+
+/// The remote the current branch follows (`origin` otherwise) and what it
+/// says: `(remote, repository, base, pushed)`.
+fn remote_facts(
+    repo: &git::Repo,
+    branch: Option<&str>,
+) -> (String, Option<github::GithubRepo>, Option<String>, bool) {
+    let remote = branch
+        .and_then(|branch| git::config_value(repo, &format!("branch.{branch}.remote")))
+        .filter(|remote| {
+            !remote.is_empty()
+                && remote
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        })
+        .unwrap_or_else(|| "origin".to_string());
+    let repository = git::config_value(repo, &format!("remote.{remote}.url"))
+        .and_then(|url| github::parse_remote(&url));
+    let base = git::symbolic_ref(repo, &format!("refs/remotes/{remote}/HEAD")).and_then(|full| {
+        full.strip_prefix(&format!("refs/remotes/{remote}/"))
+            .map(str::to_string)
+    });
+    let pushed =
+        branch.is_some_and(|branch| git::has_ref(repo, &format!("refs/remotes/{remote}/{branch}")));
+    (remote, repository, base, pushed)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRequest {
+    pub session_id: String,
+    pub action: github::Action,
+    #[serde(default)]
+    pub ask: github::Ask,
+    /// The print of the call the person confirmed (`Outcome::Confirm`).
+    #[serde(default)]
+    pub confirmed: Option<String>,
+}
+
+#[tauri::command]
+pub async fn code_github_act(
+    app: AppHandle,
+    request: GithubRequest,
+) -> Result<github::Outcome, AppError> {
+    let repo = repo_of(&app, &request.session_id).await?;
+    let (repository, branch) = blocking(move || {
+        let status = git::status(&repo)?;
+        let (_, repository, _, _) = remote_facts(&repo, status.branch.as_deref());
+        Ok((repository, status.branch))
+    })
+    .await?;
+    let repository = repository.ok_or_else(|| {
+        AppError::new(
+            "code_github_no_remote",
+            "This repository has no remote on github.com.",
+        )
+    })?;
+    let pool = crate::connectors::pool(&app).await?;
+    github::act(
+        &pool,
+        &repository,
+        branch.as_deref(),
+        request.action,
+        &request.ask,
+        request.confirmed.as_deref(),
+    )
     .await
 }
 

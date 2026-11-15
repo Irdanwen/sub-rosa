@@ -1,0 +1,239 @@
+# Sub Rosa: a code run on a pull request, asked by a comment `/sr <request>`
+# (lot C5.2 of the Code plan, docs/code-cli.md, "On a pull request").
+#
+# A TEMPLATE. Copy it into YOUR repository as
+# `.github/workflows/subrosa-code.yml`; it is not one of Sub Rosa's own
+# workflows. It needs:
+#   - a self-hosted macOS runner labelled `subrosa`, where Sub Rosa ran once
+#     (its agent runtime is installed) and `subrosa-code` is built
+#     (docs/code-cli.md, "Build");
+#   - the repository secret `SUBROSA_CDM_KEY`: your Carpe Diem `cdm_` key;
+#   - optionally the repository variables `SUBROSA_CODE_BIN` (the program,
+#     default `subrosa-code`), `SUBROSA_CODE_MODEL` (default
+#     `kimi-k2-7-code`) and `SUBROSA_CODE_BUDGET` (dollars, default `0.50`).
+#
+# Who may start it, a closed list, checked twice:
+#   1. the comment's `author_association` is exactly OWNER, MEMBER or
+#      COLLABORATOR (anything else, CONTRIBUTOR and NONE included, never
+#      starts a job);
+#   2. GitHub says the author has write access to the repository now
+#      (`permission` is `admin` or `write`, which covers `maintain`).
+#
+# A pull request from a fork never receives the secrets. This workflow
+# runs on `issue_comment` only, never on `pull_request_target` (which would
+# hand a fork's code the base repository's secrets: do not add it), and a
+# pull request whose branch lives in a fork is refused by the first job,
+# which reads no secret, so the key never meets a fork's code.
+#
+# The key never reaches the agent, and what the agent writes never carries
+# the key out. Two layers:
+#   1. The key goes to a file only the runner's user reads (0600), read and
+#      deleted by the run step before `subrosa-code` starts, and handed to it
+#      for its own start only: the CLI wipes it from its environment before
+#      any thread or child, gives it to its backend on stdin, and strips
+#      every variable whose name or value holds a key (`cdm_` and 8 letters
+#      or digits) from the agent's runtime. No step's shell keeps it in its
+#      environment while the agent runs.
+#   2. A gate on what goes out, that fails closed: before anything is
+#      published, the answer, every commit to push and their messages are
+#      searched for the key's value and for any `cdm_[A-Za-z0-9]{8,}`. On a
+#      match, nothing is pushed, a fixed sentence is posted instead of the
+#      answer, and the job fails. A missing or unreadable verdict is a match.
+#
+# The run's changes are committed by this workflow (never by the agent),
+# only to the pull request's own branch, never when they touch `.github/`,
+# and the key and the push token never share a step.
+
+name: Sub Rosa code run
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: subrosa-code-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      github.event.issue.pull_request &&
+      (github.event.comment.body == '/sr' || startsWith(github.event.comment.body, '/sr ')) &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head_sha: ${{ steps.check.outputs.head_sha }}
+      head_ref: ${{ steps.check.outputs.head_ref }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+        run: |
+          set -euo pipefail
+          # Write access, as GitHub says it now: never read from the comment.
+          # `permission` is admin, write (maintain included), read or none.
+          permission=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq '.permission')
+          case "$permission" in
+            admin|write) ;;
+            *)
+              echo "::error::$AUTHOR has no write access to $REPO: refused."
+              exit 1
+              ;;
+          esac
+          pr=$(gh api "repos/$REPO/pulls/$NUMBER")
+          head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr")
+          if [ "$head_repo" != "$REPO" ]; then
+            echo "::error::This pull request's branch is in a fork ($head_repo): refused."
+            exit 1
+          fi
+          echo "head_sha=$(jq -r '.head.sha' <<<"$pr")" >> "$GITHUB_OUTPUT"
+          echo "head_ref=$(jq -r '.head.ref' <<<"$pr")" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: gate
+    runs-on: [self-hosted, macOS, subrosa]
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.head_sha }}
+          # No token left in .git/config for the agent to read.
+          persist-credentials: false
+
+      - name: Write the request and hand over the key
+        env:
+          COMMENT: ${{ github.event.comment.body }}
+          KEY: ${{ secrets.SUBROSA_CDM_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          rm -rf "$RUNNER_TEMP/subrosa"
+          mkdir -p "$RUNNER_TEMP/subrosa"
+          # The comment is data: written to a file, never into a script.
+          printf '%s\n' "${COMMENT#/sr}" > "$RUNNER_TEMP/subrosa/request.txt"
+          # The key, in a file only this user reads; this step ends before
+          # the agent starts, and its shell with it.
+          printf '%s' "$KEY" > "$RUNNER_TEMP/subrosa/key"
+
+      - name: Run Sub Rosa
+        env:
+          BIN: ${{ vars.SUBROSA_CODE_BIN || 'subrosa-code' }}
+          MODEL: ${{ vars.SUBROSA_CODE_MODEL || 'kimi-k2-7-code' }}
+          BUDGET: ${{ vars.SUBROSA_CODE_BUDGET || '0.50' }}
+        run: |
+          set -uo pipefail
+          key_file="$RUNNER_TEMP/subrosa/key"
+          key=$(cat "$key_file")
+          # Deleted before the agent starts: it never sees the file.
+          rm -f "$key_file"
+          # In the CLI's environment only, which it wipes at its start: this
+          # shell's own environment never holds the key.
+          SUBROSA_DEV_API_KEY="$key" "$BIN" run --dir "$GITHUB_WORKSPACE" --model "$MODEL" \
+            --budget "$BUDGET" --approvals checks \
+            --prompt-file "$RUNNER_TEMP/subrosa/request.txt" \
+            > "$RUNNER_TEMP/subrosa/events.jsonl"
+          echo "exit=$?" > "$RUNNER_TEMP/subrosa/exit.txt"
+          unset key
+
+      - name: Check what goes out
+        if: always()
+        env:
+          KEY: ${{ secrets.SUBROSA_CDM_KEY }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/subrosa"
+          rm -f "$out/verdict" "$out/key"
+          events="$out/events.jsonl"
+          jq -rs '[.[] | select(.type == "message.completed" and (.interim | not))] | last | .text // "The run gave no answer."' "$events" > "$out/answer.txt" 2>/dev/null || echo "The run gave no answer." > "$out/answer.txt"
+          # The run's changes, committed here (the agent commits nothing).
+          git add --all
+          if ! git diff --cached --quiet; then
+            git -c user.name="Sub Rosa" -c user.email="subrosa@users.noreply.github.com" \
+              -c core.hooksPath=/dev/null commit --no-verify -q -m "Sub Rosa: changes after /sr"
+          fi
+          git rev-parse HEAD > "$out/scanned"
+          # Everything that would leave: the answer, every commit's patch and
+          # message since the pull request's head.
+          {
+            cat "$out/answer.txt"
+            git log -p --format=%B "$HEAD_SHA..HEAD"
+          } > "$out/outgoing.txt"
+          leaked=no
+          # The key's value read from a builtin, never put on a command line.
+          if [ -n "$KEY" ] && grep -qF -f <(printf '%s\n' "$KEY") "$out/outgoing.txt"; then leaked=yes; fi
+          if grep -qE 'cdm_[A-Za-z0-9]{8,}' "$out/outgoing.txt"; then leaked=yes; fi
+          if [ "$leaked" = yes ]; then
+            echo withheld > "$out/verdict"
+            echo "::error::What the run would publish contains a secret: nothing is pushed or posted."
+            exit 1
+          fi
+          if git diff --name-only "$HEAD_SHA" HEAD | grep -q '^\.github/'; then
+            echo withheld-github > "$out/verdict"
+            echo "::error::The run changed .github/: nothing is pushed. Review it locally."
+            exit 1
+          fi
+          echo clean > "$out/verdict"
+
+      - name: Push the run's changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ needs.gate.outputs.head_ref }}
+          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/subrosa"
+          # Only what was checked, and only when it was found clean.
+          [ "$(cat "$out/verdict")" = clean ]
+          scanned=$(cat "$out/scanned")
+          if [ "$scanned" = "$HEAD_SHA" ]; then
+            echo "No change to push."
+            exit 0
+          fi
+          git -c core.hooksPath=/dev/null \
+            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64)" \
+            push "https://github.com/$REPO.git" "$scanned:refs/heads/$HEAD_REF"
+
+      - name: Answer on the pull request
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/subrosa"
+          verdict=$(cat "$out/verdict" 2>/dev/null || echo missing)
+          status=$(jq -rs '[.[] | select(.type == "run.finished")] | last | .status // "unknown"' "$out/events.jsonl" 2>/dev/null || echo unknown)
+          case "$verdict" in
+            clean)
+              # Searched again here, for the pattern: fails closed.
+              if grep -qE 'cdm_[A-Za-z0-9]{8,}' "$out/answer.txt"; then
+                verdict=withheld
+              fi
+              ;;
+          esac
+          if [ "$verdict" = clean ]; then
+            printf '**Sub Rosa** (%s)\n\n' "$status" > "$out/answer.md"
+            cat "$out/answer.txt" >> "$out/answer.md"
+          elif [ "$verdict" = missing ]; then
+            printf '**Sub Rosa**: the answer could not be checked, so it is not posted. See the workflow run.\n' > "$out/answer.md"
+          elif [ "$verdict" = withheld-github ]; then
+            printf '**Sub Rosa**: the run changed .github/, so nothing was pushed. Review its changes locally.\n' > "$out/answer.md"
+          else
+            printf '**Sub Rosa**: the answer was withheld: it contained a secret.\n' > "$out/answer.md"
+          fi
+          gh pr comment "$NUMBER" --repo "$REPO" --body-file "$out/answer.md"
+          [ "$verdict" = clean ]

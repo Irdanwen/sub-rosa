@@ -5657,6 +5657,39 @@ the review cannot tell: no review, a folder that could not be checked for
 repositories, a list cut short (a closed list of blockers,
 `git_panel::gate`).
 
+**GitHub (lot C5.2)** goes through the GitHub connector the person signed
+in to, never a token of the panel's: the repository is the remote of the
+current branch, accepted only in the three forms git writes for github.com;
+which tool does what is a closed table (`github::ROUTES`), a tool the server
+does not list is refused; the connector's rule decides each call, a denied
+tool is refused, and a tool that asks (every write by default) runs only
+once the person confirmed that exact call, its print (the tool and its
+arguments' text) checked again. The app does not push: the person pushes
+the branch with their own git. The workflow template that runs
+`subrosa-code run` on a `/sr` comment (`docs/templates/`, not one of Sub
+Rosa's own workflows) starts only for an author whose association is
+exactly `OWNER`, `MEMBER` or `COLLABORATOR` and whom GitHub says has write
+access now, refuses a fork's branch before any secret is read, and keeps
+the key and the push token in separate steps.
+
+**The key never reaches the agent, and never goes out (security review of
+the template, same day).** Two layers, each failing closed. First, the key
+reaches only the CLI, which wipes it from its environment at its start and
+hands it to its backend on stdin; every child of the app and the CLI loses
+any variable whose name carries a credential or whose value holds a Carpe
+Diem key (`cdm_` and eight letters or digits, `child_env::holds_provider_key`),
+whatever it is called. The template writes the key to a file only the
+runner's user reads, which the run step reads and deletes before the CLI
+starts, so no shell around the run keeps it in its environment (the jail
+cannot stop a process from reading another's environment block). Second,
+before anything is published, the answer, every commit to push and their
+messages are searched for the key's value and for `cdm_[A-Za-z0-9]{8,}`: on
+a match, or when that check did not run, nothing is pushed, a fixed
+sentence is posted instead of the answer, and the job fails. What this does
+not catch: a key the agent never had cannot leak; an encoded copy of one it
+had would pass the second layer, which is why the first is the one that
+holds.
+
 **Alternatives rejected.** Staging in an index of the app's own, as the
 review's views do: the person's own git would not see what they staged, and
 a commit would leave their index behind. Pushing from the app: git's
