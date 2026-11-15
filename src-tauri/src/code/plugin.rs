@@ -36,12 +36,50 @@ pub const CONFIG_BLOCK: &str = "checkpoints:\n  enabled: false\n";
 
 /// The plugin's files, by name. The app writes them at every runtime start
 /// through `hermes_bridge::guard`, which owns the plugin folders (ADR-0140).
-pub fn files() -> [(&'static str, &'static str); 3] {
+pub fn files() -> [(&'static str, &'static str); 4] {
     [
         ("plugin.yaml", PLUGIN_MANIFEST),
         ("guards.py", GUARDS_SOURCE),
         ("__init__.py", PLUGIN_SOURCE),
+        // Sourced by the terminal of a runtime in a folder not trusted (lot
+        // C3.2, fifth pass): written with the plugin, so an app update and
+        // a home the jail once wrote get it new.
+        (
+            crate::code::trust::runtime::PATH_GUARD_NAME,
+            crate::code::trust::runtime::PATH_GUARD,
+        ),
     ]
+}
+
+/// The shims of such a runtime (`code::trust::runtime::SHELL_SHIM`), by
+/// name, in the plugin's `shims/` folder: its `SHELL` and the first folder
+/// of its terminal's `PATH`.
+#[must_use]
+pub fn shims() -> Vec<(&'static str, String)> {
+    crate::code::trust::runtime::SHELL_SHIM_NAMES
+        .iter()
+        .map(|name| (*name, crate::code::trust::runtime::shell_shim(name)))
+        .collect()
+}
+
+/// The terminal's `bash` of such a runtime
+/// (`code::trust::runtime::TERMINAL_BASH`), in the plugin's `terminal/`
+/// folder, first on the runtime's own `PATH`.
+#[must_use]
+pub fn terminal_files() -> [(&'static str, String); 1] {
+    [("bash", crate::code::trust::runtime::terminal_bash())]
+}
+
+/// Makes the shims executable (written `0600` like the rest, then `0700`).
+pub fn make_shims_executable(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    for name in crate::code::trust::runtime::SHELL_SHIM_NAMES {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Writes the plugin under `$HERMES_HOME/plugins/` (tests: the app goes
@@ -52,6 +90,29 @@ pub fn install(hermes_home: &Path) -> std::io::Result<()> {
     for (name, contents) in files() {
         std::fs::write(dir.join(name), contents)?;
     }
+    let folder = dir.join(crate::code::trust::runtime::SHIMS_DIR);
+    std::fs::create_dir_all(&folder)?;
+    for (name, contents) in shims() {
+        std::fs::write(folder.join(name), contents)?;
+    }
+    make_shims_executable(&folder)?;
+    let terminal = dir.join(crate::code::trust::runtime::TERMINAL_DIR);
+    std::fs::create_dir_all(&terminal)?;
+    for (name, contents) in terminal_files() {
+        std::fs::write(terminal.join(name), contents)?;
+    }
+    make_terminal_executable(&terminal)
+}
+
+/// Makes the terminal's `bash` executable (`0700`).
+pub fn make_terminal_executable(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    for (name, _) in terminal_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 

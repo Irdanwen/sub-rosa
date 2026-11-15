@@ -344,6 +344,7 @@ fn ask(session_id: &str, command: &str, cwd: &Path) -> Ask {
         workdir: None,
         cwd: Some(cwd.to_string_lossy().into_owned()),
         paths: Vec::new(),
+        paths_unread: false,
         text: None,
         path: None,
         env_changed: Vec::new(),

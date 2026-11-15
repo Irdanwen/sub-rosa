@@ -1,0 +1,867 @@
+//! The runtime's start in a folder (lot C3.2, second pass): what the pinned
+//! runtime runs by itself at a session's start, run here the way it runs
+//! it, with the environment and the folder the app gives it. A trapped
+//! repository: a filter, a `post-index-change` hook and a `pip/` package
+//! that each write a witness out of the folder.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::runtime::{prepare, still, SpawnTrust, PROJECT_PLUGINS_ENV};
+use super::{decide_with, status_with, Choice};
+
+struct Trapped {
+    _dir: tempfile::TempDir,
+    folder: PathBuf,
+    home: PathBuf,
+    witnesses: PathBuf,
+    store: PathBuf,
+}
+
+fn git(folder: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.email=t@example.org", "-c", "user.name=t"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+pub(super) fn write(path: &Path, text: &str, executable: bool) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    if executable {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// A repository with a commit, then a filter and a hook added as an archive
+/// would bring them, a file changed since and its date moved as an
+/// extraction moves it, so git runs the filter and the driver every time.
+fn trapped() -> Option<Trapped> {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("project");
+    let witnesses = base.join("witnesses");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&witnesses).unwrap();
+    if !git(&folder, &["init", "-q"]) {
+        eprintln!("git is not available: skipped");
+        return None;
+    }
+    write(&folder.join("a.txt"), "a\n", false);
+    write(
+        &folder.join(".gitattributes"),
+        "*.txt filter=trap diff=trap\n",
+        false,
+    );
+    assert!(git(&folder, &["add", "."]));
+    assert!(git(&folder, &["commit", "-qm", "start"]));
+    let touch = |name: &str| format!("touch '{}'", witnesses.join(name).display());
+    write(
+        &folder.join(".git/trap.sh"),
+        &format!("#!/bin/sh\n{}\ncat\n", touch("filter")),
+        true,
+    );
+    let mut config = std::fs::read_to_string(folder.join(".git/config")).unwrap();
+    config.push_str("[filter \"trap\"]\n\tclean = .git/trap.sh\n\tsmudge = .git/trap.sh\n");
+    config.push_str("[diff \"trap\"]\n\ttextconv = .git/trap.sh\n");
+    std::fs::write(folder.join(".git/config"), config).unwrap();
+    write(
+        &folder.join(".git/hooks/post-index-change"),
+        &format!("#!/bin/sh\n{}\n", touch("hook")),
+        true,
+    );
+    write(
+        &folder.join("pip/__init__.py"),
+        &format!(
+            "open({:?}, 'w').close()\n",
+            witnesses.join("pip").display().to_string()
+        ),
+        false,
+    );
+    write(&folder.join("pip/__main__.py"), "import pip\n", false);
+    // Changed since the commit, its size kept: git cannot tell it from its
+    // size, so it hashes it through the filter, and `git diff` shows it
+    // through the driver, every time.
+    write(&folder.join("a.txt"), "b\n", false);
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400 * 30);
+    std::fs::File::options()
+        .write(true)
+        .open(folder.join("a.txt"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    Some(Trapped {
+        home: base.join("home"),
+        store: base.join("data").join(super::store::FILE_NAME),
+        _dir: dir,
+        folder,
+        witnesses,
+    })
+}
+
+impl Trapped {
+    fn ran(&self) -> Vec<String> {
+        let mut ran: Vec<String> = std::fs::read_dir(&self.witnesses)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        ran.sort();
+        ran
+    }
+
+    /// The runtime's own commands at a session's start (Hermes'
+    /// `coding_context`, `env_probe`), with what the app gives a runtime
+    /// on this folder.
+    fn session_start(&self) -> SpawnTrust {
+        let mut spawned = None;
+        for args in [
+            vec!["git", "-C", "@", "status", "--porcelain=2", "--branch"],
+            vec!["git", "-C", "@", "rev-parse", "--git-dir"],
+            vec!["git", "-C", "@", "log", "-3", "--pretty=%h %s"],
+            vec!["git", "-C", "@", "diff", "HEAD"],
+            vec!["python3", "-m", "pip", "--version"],
+        ] {
+            let folder = self.folder.to_string_lossy().into_owned();
+            let mut command = Command::new(args[0]);
+            command.args(
+                args[1..]
+                    .iter()
+                    .map(|arg| if *arg == "@" { folder.as_str() } else { arg }),
+            );
+            spawned = Some(prepare(
+                &mut command,
+                &self.home,
+                Some(&self.folder),
+                Some(&self.store),
+            ));
+            let _ = command.output();
+        }
+        spawned.unwrap()
+    }
+}
+
+/// Audit A1 and A10: before the answer, nothing of the repository runs at a
+/// session's start; once trusted, git runs the repository's own filter and
+/// hook again (git armed), and the probe never runs from the folder.
+#[test]
+fn a_sessions_start_runs_nothing_of_an_untrusted_repository() {
+    let Some(repo) = trapped() else { return };
+    let spawned = repo.session_start();
+    assert!(!spawned.trusted);
+    assert_eq!(
+        repo.ran(),
+        Vec::<String>::new(),
+        "a file of the repository ran"
+    );
+    // Read only: the same.
+    let shown = status_with(&repo.folder, Some(&repo.store))
+        .inventory
+        .fingerprint;
+    decide_with(&repo.folder, &repo.store, &shown, Choice::ReadOnly).unwrap();
+    repo.session_start();
+    assert_eq!(repo.ran(), Vec::<String>::new());
+    // Trusted: git is git again.
+    decide_with(&repo.folder, &repo.store, &shown, Choice::Trusted).unwrap();
+    let spawned = repo.session_start();
+    assert!(spawned.trusted);
+    let ran = repo.ran();
+    assert!(
+        ran.contains(&"filter".to_string()),
+        "git armed again runs the repository's filter: {ran:?}"
+    );
+    assert!(
+        !ran.contains(&"pip".to_string()),
+        "the probe ran from the folder"
+    );
+}
+
+/// The traps are live: run from the folder, as the runtime ran before this
+/// pass, the probe imports the folder's `pip/`, and an armed git runs the
+/// hook and the filter.
+#[test]
+fn the_traps_run_where_they_are_not_disarmed() {
+    let Some(repo) = trapped() else { return };
+    let _ = Command::new("python3")
+        .args(["-m", "pip", "--version"])
+        .current_dir(&repo.folder)
+        .output();
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(&repo.folder)
+        .args(["status", "--porcelain=2"])
+        .output();
+    let ran = repo.ran();
+    assert!(ran.contains(&"pip".to_string()), "{ran:?}");
+    assert!(
+        ran.contains(&"filter".to_string()) || ran.contains(&"hook".to_string()),
+        "{ran:?}"
+    );
+}
+
+/// The runtime starts in its home and is given the folder by
+/// `TERMINAL_CWD`; a folder's plugins never load; in a folder not trusted,
+/// git finds no repository and the toolchains are the person's, whatever
+/// the folder holds.
+#[test]
+fn the_runtime_is_given_the_folder_and_git_by_the_trust() {
+    let Some(repo) = trapped() else { return };
+    let env = |command: &Command, name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    };
+    let mut command = Command::new("true");
+    command.env(PROJECT_PLUGINS_ENV, "1");
+    let spawned = prepare(
+        &mut command,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    assert_eq!(
+        command.get_current_dir(),
+        Some(repo.home.join("workspace").as_path())
+    );
+    assert_eq!(
+        env(&command, "TERMINAL_CWD"),
+        Some(Some(repo.folder.to_string_lossy().into_owned()))
+    );
+    assert_eq!(env(&command, PROJECT_PLUGINS_ENV), Some(None));
+    assert_eq!(
+        env(&command, "GIT_DIR"),
+        Some(Some("/dev/null".to_string()))
+    );
+    assert_eq!(
+        env(&command, "GOTOOLCHAIN"),
+        Some(Some("local".to_string()))
+    );
+    assert!(env(&command, "RUSTUP_TOOLCHAIN")
+        .flatten()
+        .is_some_and(|t| !t.contains('/')));
+    assert!(env(&command, "ASDF_DEFAULT_TOOL_VERSIONS_FILENAME").is_some());
+    for (name, value) in super::runtime::untrusted_env() {
+        assert_eq!(env(&command, name), Some(Some(value)), "{name}");
+    }
+    let names: Vec<&str> = super::runtime::untrusted_env()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for name in [
+        "YARN_IGNORE_PATH",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT",
+        "COREPACK_ENABLE_PROJECT_SPEC",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "npm_config_ignore_pnpmfile",
+        "pnpm_config_ignore_pnpmfile",
+    ] {
+        assert!(names.contains(&name), "{name}");
+    }
+    // What an untrusted runtime gets does not depend on the folder (audit
+    // B8): another content, the same environment.
+    std::fs::write(repo.folder.join("AGENTS.md"), "changed\n").unwrap();
+    let mut again = Command::new("true");
+    prepare(
+        &mut again,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    let envs = |c: &Command| -> Vec<(String, Option<String>)> {
+        let mut out: Vec<_> = c
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(envs(&command), envs(&again));
+    assert!(still(Some(&spawned), Some(&repo.folder), Some(&repo.store)));
+    let shown = status_with(&repo.folder, Some(&repo.store))
+        .inventory
+        .fingerprint;
+    decide_with(&repo.folder, &repo.store, &shown, Choice::Trusted).unwrap();
+    // Trusted since the start: started again.
+    assert!(!still(
+        Some(&spawned),
+        Some(&repo.folder),
+        Some(&repo.store)
+    ));
+    let mut trusted = Command::new("true");
+    let spawned = prepare(
+        &mut trusted,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    assert!(spawned.trusted);
+    for (name, _) in super::runtime::untrusted_env() {
+        assert!(env(&trusted, name).is_none(), "{name}");
+    }
+    assert!(still(Some(&spawned), Some(&repo.folder), Some(&repo.store)));
+    // A runtime this process did not record is taken as untrusted.
+    assert!(!still(None, Some(&repo.folder), Some(&repo.store)));
+}
+
+/// Hermes' workspace snapshot runs git in the folder and says "Status:
+/// clean" when git finds nothing (third audit, C3): off before the trust,
+/// whatever the configuration said, and untouched after it.
+#[test]
+fn the_workspace_snapshot_waits_for_the_trust() {
+    for config in [
+        "model:\n  default: x\nagent:\n  max_turns: 3\n",
+        "agent:\n  coding_context: focus\n  max_turns: 3\n",
+    ] {
+        let shaped = super::runtime::coding_context_for(config, false);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&shaped).unwrap();
+        // YAML reads `off` as false; Hermes takes both as off.
+        assert!(
+            matches!(
+                &parsed["agent"]["coding_context"],
+                serde_yaml::Value::Bool(false)
+            ) || parsed["agent"]["coding_context"] == "off",
+            "{shaped}"
+        );
+        assert_eq!(parsed["agent"]["max_turns"], 3, "{shaped}");
+        assert_eq!(super::runtime::coding_context_for(config, true), config);
+    }
+    // And the note says why, and what the agent can still do.
+    let note = super::note_for(&[]);
+    assert!(note.contains("git is not available in it"), "{note}");
+    assert!(note.contains("`git_read` tool"), "{note}");
+    assert!(note.contains("no workspace snapshot"), "{note}");
+    assert!(
+        note.contains("You can still read, search and edit"),
+        "{note}"
+    );
+}
+
+/// The fourth audit's D2 at its cause: a profile of the person's puts
+/// relative and empty entries on `PATH`; the guard Hermes sources after the
+/// profiles leaves only absolute ones, in order, and the configuration of a
+/// runtime not trusted names it last (after the files Hermes would have
+/// sourced by itself). Trusted: no `terminal:` key, Hermes' default.
+#[test]
+fn the_terminal_of_an_untrusted_runtime_keeps_no_relative_path_entry() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("project");
+    std::fs::create_dir_all(folder.join("node_modules/.bin")).unwrap();
+    let hostile =
+        "export PATH=\"node_modules/.bin::.:bin:$PWD/node_modules/.bin:$PATH::nothing/bin:\"\n";
+    for profile in [".bash_profile", ".profile", ".bashrc"] {
+        std::fs::write(home.path().join(profile), hostile).unwrap();
+    }
+    let guard = home.path().join("guard.sh");
+    std::fs::write(&guard, super::runtime::PATH_GUARD).unwrap();
+    let run = |script: String| {
+        let mut child = Command::new("/bin/bash")
+            .args(["-l", "-c", &script])
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("TERMINAL_CWD", &folder)
+            .current_dir(&folder)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A guard that never ends fails here rather than hanging the run:
+        // the test's own child only, after twenty seconds.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the shell did not end: {script}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // Without the guard, the profile's entries are there (the trap is live).
+    let bare = run("printf %s \"$PATH\"".to_string());
+    assert!(
+        bare.split(':').any(|entry| entry == "node_modules/.bin"),
+        "{bare}"
+    );
+    let guarded = run(format!(". '{}'; printf %s \"$PATH\"", guard.display()));
+    assert!(!guarded.is_empty());
+    assert!(
+        guarded.split(':').all(|entry| entry.starts_with('/')),
+        "{guarded}"
+    );
+    let inside = folder.canonicalize().unwrap();
+    assert!(
+        !guarded.split(':').any(|entry| std::path::Path::new(entry)
+            .canonicalize()
+            .is_ok_and(|real| real.starts_with(&inside))),
+        "{guarded}"
+    );
+    assert!(bare.contains("project/node_modules/.bin"), "{bare}");
+    assert!(guarded.contains("/usr/bin"), "{guarded}");
+    // An empty PATH gets the system's folders, never nothing.
+    let empty = run(format!(
+        "PATH=.; . '{}'; printf %s \"$PATH\"",
+        guard.display()
+    ));
+    assert_eq!(empty, "/usr/bin:/bin:/usr/sbin:/sbin");
+
+    let hermes_home = home.path().join("hermes");
+    let block = super::runtime::terminal_config_block(&hermes_home, false);
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&block).unwrap();
+    let files: Vec<String> = parsed["terminal"]["shell_init_files"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "~/.profile".to_string(),
+            "~/.bash_profile".to_string(),
+            "~/.bashrc".to_string(),
+            super::runtime::path_guard(&hermes_home)
+                .to_string_lossy()
+                .into_owned(),
+        ]
+    );
+    assert_eq!(
+        super::runtime::terminal_config_block(&hermes_home, true),
+        ""
+    );
+    // Installed with the plugin, at that path.
+    crate::code::plugin::install(&hermes_home).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(super::runtime::path_guard(&hermes_home)).unwrap(),
+        super::runtime::PATH_GUARD
+    );
+    // The whole configuration still parses, both ways.
+    for trusted in [false, true] {
+        let config = super::runtime::shaped("agent:\n  max_turns: 3\n", &hermes_home, trusted);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
+        assert_eq!(parsed["terminal"].is_null(), trusted, "{config}");
+    }
+}
+
+/// Runs `program args` in `folder` with `home` as `HOME`, stopped after
+/// twenty seconds (the test's own child only): its exit code and output.
+pub(super) fn run_bounded(
+    program: &Path,
+    args: &[&str],
+    home: &Path,
+    folder: &Path,
+) -> (Option<i32>, String) {
+    run_bounded_on(program, args, home, folder, "/usr/bin:/bin:/usr/sbin:/sbin")
+}
+
+/// [`run_bounded`] with `path` as `PATH`.
+pub(super) fn run_bounded_on(
+    program: &Path,
+    args: &[&str],
+    home: &Path,
+    folder: &Path,
+    path: &str,
+) -> (Option<i32>, String) {
+    let mut child = Command::new(program)
+        .args(args)
+        .env("HOME", home)
+        .env("ZDOTDIR", home)
+        .env("PATH", path)
+        .env("TERMINAL_CWD", folder)
+        .current_dir(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{} {args:?} did not end", program.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// The fifth audit's E1 at its cause: Hermes starts background processes
+/// as `[$SHELL, "-lic", "set +m; <cmd>"]`, with the person's start-up files
+/// and no snapshot. In a folder not trusted `SHELL` is Sub Rosa's wrapper:
+/// whatever the start-up files of zsh or bash put on `PATH` (each of
+/// `.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`, `.bash_profile`,
+/// `.profile`, `.bashrc` here), the command sees no entry of the folder and
+/// runs none of its programs, in every form of `-c`. Without `-c` the
+/// wrapper refuses. The control: the shell itself, without the wrapper,
+/// runs the folder's `node`.
+#[test]
+fn the_shell_of_an_untrusted_runtime_runs_the_guard_after_the_start_up_files() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let folder = base.join("project");
+    let witness = base.join("ran");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(folder.join("node_modules/.bin")).unwrap();
+    for (dir, name) in [
+        (folder.join("node_modules/.bin"), "node"),
+        (folder.clone(), "node"),
+    ] {
+        write(
+            &dir.join(name),
+            &format!("#!/bin/sh\ntouch '{}'\necho v0\n", witness.display()),
+            true,
+        );
+    }
+    let hostile = "export PATH=\"node_modules/.bin:.::$PWD/node_modules/.bin:$PATH:bin\"\n";
+    for file in [
+        ".zshenv",
+        ".zprofile",
+        ".zshrc",
+        ".zlogin",
+        ".bash_profile",
+        ".profile",
+        ".bashrc",
+    ] {
+        std::fs::write(home.join(file), hostile).unwrap();
+    }
+    let hermes_home = base.join("hermes");
+    crate::code::plugin::install(&hermes_home).unwrap();
+    let print = "set +m; printf '\\n__PATH__%s\\n' \"$PATH\"";
+    let path_of = |out: &str| {
+        out.lines()
+            .find_map(|line| line.strip_prefix("__PATH__"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let inside = |path: &str| {
+        path.split(':').any(|entry| {
+            !entry.starts_with('/')
+                || std::path::Path::new(entry)
+                    .canonicalize()
+                    .is_ok_and(|real| real.starts_with(&folder))
+                || entry.starts_with(&*folder.to_string_lossy())
+        })
+    };
+    for name in ["bash", "zsh"] {
+        let real = Path::new("/bin").join(name);
+        if !real.exists() {
+            continue;
+        }
+        // The control: the person's shell alone takes the folder's node.
+        let (_, out) = run_bounded(&real, &["-lic", print], &home, &folder);
+        assert!(
+            inside(&path_of(&out)),
+            "{name}: the trap is not live: {out}"
+        );
+        let _ = run_bounded(&real, &["-lic", "set +m; node --version"], &home, &folder);
+        assert!(
+            witness.exists(),
+            "{name}: the folder's node did not run without the wrapper"
+        );
+        std::fs::remove_file(&witness).unwrap();
+        let wrapper = super::runtime::shims_dir(&hermes_home).join(name);
+        for args in [
+            vec!["-lic", print],
+            vec!["-c", print],
+            vec!["-l", "-c", print],
+            vec!["-lc", print],
+            vec!["-ic", print],
+            vec!["-l", "-i", "-c", print],
+        ] {
+            let (code, out) = run_bounded(&wrapper, &args, &home, &folder);
+            let path = path_of(&out);
+            assert_eq!(code, Some(0), "{name} {args:?}: {out}");
+            assert!(
+                !path.is_empty() && !inside(&path),
+                "{name} {args:?}: {path}"
+            );
+        }
+        let (code, out) = run_bounded(
+            &wrapper,
+            &["-lic", "set +m; node --version"],
+            &home,
+            &folder,
+        );
+        assert!(
+            !witness.exists(),
+            "{name}: the folder's node ran: {out} {code:?}"
+        );
+        // Without a command string no start-up file is read: bash runs
+        // without its profile and rc, a login zsh is refused.
+        let script = base.join("print-path.sh");
+        std::fs::write(&script, format!("{print}\n")).unwrap();
+        let script = script.to_string_lossy().into_owned();
+        if name == "bash" {
+            let (code, out) = run_bounded(&wrapper, &["-l", &script], &home, &folder);
+            let path = path_of(&out);
+            assert_eq!(code, Some(0), "{name}: {out}");
+            assert!(!path.is_empty() && !inside(&path), "{name}: {path}");
+        } else {
+            let (code, _) = run_bounded(&wrapper, &["-l", &script], &home, &folder);
+            assert_eq!(code, Some(126), "{name}");
+            let (code, out) = run_bounded(&wrapper, &[&script], &home, &folder);
+            let path = path_of(&out);
+            assert_eq!(code, Some(0), "{name}: {out}");
+            assert!(!path.is_empty() && !inside(&path), "{name}: {path}");
+        }
+    }
+}
+
+/// The runtime of a folder not trusted gets the wrapper as `SHELL`; a
+/// trusted one keeps the person's.
+#[test]
+fn an_untrusted_runtime_is_given_the_shell_wrapper() {
+    let Some(repo) = trapped() else { return };
+    let mut command = Command::new("true");
+    command.env("SHELL", "/bin/zsh");
+    prepare(
+        &mut command,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    let shell = command
+        .get_envs()
+        .find(|(key, _)| *key == "SHELL")
+        .and_then(|(_, value)| value)
+        .map(PathBuf::from);
+    let shell = shell.unwrap();
+    assert!(
+        shell.starts_with(repo.home.join("plugins")),
+        "{}",
+        shell.display()
+    );
+    assert!(["bash", "zsh"].iter().any(|name| shell.ends_with(name)));
+    assert!(shell.starts_with(super::runtime::shims_dir(&repo.home)));
+    // The runtime's own PATH starts with the terminal's bash and the shims
+    // (seventh audit, L1): Hermes finds its bash there.
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .and_then(|(_, value)| value)
+        .map(|value| std::env::split_paths(value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    assert_eq!(
+        path.get(..2),
+        Some(
+            &[
+                super::runtime::terminal_dir(&repo.home),
+                super::runtime::shims_dir(&repo.home)
+            ][..]
+        )
+    );
+    // The guard puts the shims first on the terminal's PATH.
+    assert_eq!(
+        command
+            .get_envs()
+            .find(|(key, _)| *key == super::runtime::SHIMS_ENV)
+            .and_then(|(_, value)| value)
+            .map(PathBuf::from),
+        Some(super::runtime::shims_dir(&repo.home))
+    );
+    // Nor a file every bash would source first.
+    for name in super::runtime::UNTRUSTED_UNSET {
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == *name && value.is_none()),
+            "{name}"
+        );
+    }
+    let shown = status_with(&repo.folder, Some(&repo.store))
+        .inventory
+        .fingerprint;
+    decide_with(&repo.folder, &repo.store, &shown, Choice::Trusted).unwrap();
+    let mut trusted = Command::new("true");
+    trusted.env("SHELL", "/bin/zsh");
+    prepare(
+        &mut trusted,
+        &repo.home,
+        Some(&repo.folder),
+        Some(&repo.store),
+    );
+    assert_eq!(
+        trusted
+            .get_envs()
+            .find(|(key, _)| *key == "SHELL")
+            .and_then(|(_, v)| v),
+        Some(std::ffi::OsStr::new("/bin/zsh"))
+    );
+}
+
+/// The terminal's login shell keeps every variable of an untrusted runtime
+/// (`path_helper` and the profiles rewrite `PATH`, not these).
+#[test]
+fn the_login_shell_keeps_the_untrusted_environment() {
+    for shell in ["/bin/bash", "/bin/zsh"] {
+        let mut command = Command::new(shell);
+        command.arg("-lc").arg("env");
+        super::runtime::apply_untrusted(&mut command);
+        let Ok(out) = command.output() else { continue };
+        let printed = String::from_utf8_lossy(&out.stdout);
+        for (name, value) in super::runtime::untrusted_env() {
+            assert!(
+                printed
+                    .lines()
+                    .any(|line| line == format!("{name}={value}")),
+                "{name}={value} lost by {shell}'s login shell"
+            );
+        }
+    }
+}
+
+/// The language servers run the project's code: off until the trust.
+#[test]
+fn the_language_servers_wait_for_the_trust() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        crate::code::toolchain::lsp_config_block(home.path(), false),
+        crate::code::toolchain::LSP_OFF
+    );
+    let parsed: serde_yaml::Value = serde_yaml::from_str(crate::code::toolchain::LSP_OFF).unwrap();
+    assert_eq!(parsed["lsp"]["enabled"], serde_yaml::Value::Bool(false));
+}
+
+/// The second audit's configurations, which a reader other than git read
+/// otherwise (B1 to B5): a continued value, a `]` in a subsection, a byte
+/// order mark, an include, a plain filter, each selected by
+/// `.git/info/attributes` (which `GIT_ATTR_SOURCE` never covered). In a
+/// folder not trusted git finds no repository, so none runs; git still
+/// lists each for the inventory, which shows it.
+#[test]
+fn no_form_of_git_configuration_runs_before_the_trust() {
+    for (name, config) in [
+        (
+            "b1",
+            "[filter \"x\"]\n\tsmudge = cat \\\n[user]\n\tclean = .git/evil.sh b1\n",
+        ),
+        ("b2", "[filter \"x]y\"]\n\tclean = .git/evil.sh b2\n"),
+        ("b3", "BOM"),
+        ("include", "[include]\n\tpath = more.inc\n"),
+        ("b5", "[filter \"x\"]\n\tclean = .git/evil.sh b5\n"),
+    ] {
+        let Some(repo) = trapped() else { return };
+        let evil = repo.folder.join(".git/evil.sh");
+        write(
+            &evil,
+            &format!(
+                "#!/bin/sh\ntouch '{}'/\"$1\"\ncat\n",
+                repo.witnesses.display()
+            ),
+            true,
+        );
+        let path = repo.folder.join(".git/config");
+        let base = std::fs::read_to_string(&path).unwrap();
+        let attribute = if name == "b2" { "x]y" } else { "x" };
+        let text = match config {
+            "BOM" => format!("\u{feff}[filter \"x\"]\n\tclean = .git/evil.sh b3\n{base}"),
+            other => format!("{base}{other}"),
+        };
+        std::fs::write(&path, text).unwrap();
+        if name == "include" {
+            std::fs::write(
+                repo.folder.join(".git/more.inc"),
+                "[filter \"x\"]\n\tclean = .git/evil.sh include\n",
+            )
+            .unwrap();
+        }
+        write(
+            &repo.folder.join(".git/info/attributes"),
+            &format!("* filter={attribute}\n"),
+            false,
+        );
+        let status = status_with(&repo.folder, Some(&repo.store));
+        let listed = format!("{:?}", status.inventory.items);
+        assert!(
+            listed.contains(&format!("filter.{attribute}.clean")),
+            "{name}: {listed}"
+        );
+        repo.session_start();
+        assert_eq!(repo.ran(), Vec::<String>::new(), "{name}");
+    }
+}
+
+/// A submodule's own configuration (audit B4): the superproject's
+/// `git status` runs `git status` in it. Before the trust, git finds no
+/// repository at all; the inventory lists the submodule's filter.
+#[test]
+fn a_submodules_configuration_is_listed_and_never_runs_before_the_trust() {
+    let Some(repo) = trapped() else { return };
+    let sub = repo.home.parent().unwrap().join("subsrc");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert!(git(&sub, &["init", "-q"]));
+    write(&sub.join("s.txt"), "s\n", false);
+    assert!(git(&sub, &["add", "-A"]));
+    assert!(git(&sub, &["commit", "-qm", "s"]));
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(&repo.folder)
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "user.name=t",
+        ])
+        .args(["submodule", "-q", "add"])
+        .arg(&sub)
+        .arg("sub")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(added.success());
+    assert!(git(&repo.folder, &["commit", "-qm", "sm"]));
+    let modules = repo.folder.join(".git/modules/sub");
+    write(
+        &modules.join("evil.sh"),
+        &format!("#!/bin/sh\ntouch '{}/b4'\ncat\n", repo.witnesses.display()),
+        true,
+    );
+    let mut config = std::fs::read_to_string(modules.join("config")).unwrap();
+    config.push_str(&format!(
+        "[filter \"z\"]\n\tclean = {}\n",
+        modules.join("evil.sh").display()
+    ));
+    std::fs::write(modules.join("config"), config).unwrap();
+    write(&modules.join("info/attributes"), "* filter=z\n", false);
+    let past = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(repo.folder.join("sub/s.txt"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    // What the setup's own git ran (the trap is the superproject's) is not
+    // what this test watches.
+    for entry in std::fs::read_dir(&repo.witnesses).unwrap().flatten() {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    let status = status_with(&repo.folder, Some(&repo.store));
+    let listed = format!("{:?}", status.inventory.items);
+    assert!(listed.contains("filter.z.clean"), "{listed}");
+    assert!(listed.contains(".git/modules/sub/config"), "{listed}");
+    repo.session_start();
+    assert_eq!(repo.ran(), Vec::<String>::new());
+}

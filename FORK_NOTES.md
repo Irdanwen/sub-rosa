@@ -4733,6 +4733,152 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::rules::commands::code_rules_keep` (desktop seulement) | Réappliquer |
 | `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` | `tree-sitter = "0.27"`, `tree-sitter-bash = "0.25"` (section desktop) | Réappliquer |
 
+## Confiance du projet (lot C3.2, 2026-11-06, addendum d'ADR-0126)
+
+- **Module** : `src-tauri/src/code/trust/` (nouveau, desktop) :
+  `inventory.rs` (ce qu'un dossier apporte, lu par `code::confined::ReadRoot`
+  sans suivre de lien, fichier ordinaire, 256 Kio, bornes de fichiers,
+  d'octets et d'éléments ; empreinte SHA-256 du contenu ; seuls les réglages
+  de `.git/config` qui exécutent comptent), `store.rs`
+  (`code-project-trust.json` dans le dossier de données, à côté de
+  `code-rules.json`, refus d'écrire dans le dossier concerné), `mod.rs`
+  (`granted`, la seule question ; `instructions_note`), `commands.rs`
+  (`code_project_trust_status`, `code_project_trust_decide`, desktop
+  seulement), `tests.rs` (gardes), `gate_tests.rs` (porte P3, dépôt piégé).
+- **Règles** : `RuleSet::assemble` lit `.subrosa/rules.json` seulement par
+  `trust::granted`, depuis les octets hachés (`assemble_trusting`,
+  `answer_trusting` pour les tests) ; la carte porte `project_rules_read`.
+- **Instructions** : affichées, marquées « non approuvées »
+  (`prompts/untrusted.md`, ajoutée au bloc Code mode avant la règle d'arrêt ;
+  `CODE_PROMPT_VERSION` passe à `code-prompt-v4`). Hermes les injecte depuis
+  le dossier de travail ; `HERMES_IGNORE_RULES` retirerait aussi `SOUL.md`.
+- **Carte** : `src/components/code/ProjectTrust.tsx`,
+  `src/lib/code/project-trust.ts`, `src/styles/code-trust.css`, à côté des
+  boutons du mode Code (en attendant la barre de run de C2.x).
+- **Revue de sécurité (même jour)** : aucun nom lu sur le disque n'entre
+  dans le prompt (noms fixes, fichiers de `.cursor/rules` comptés) ; un nom
+  avec un caractère de contrôle rend l'inventaire incomplet ; les noms sont
+  comparés comme APFS les compare (`inventory::fold`, Unicode normalisé puis
+  minuscules) sur toutes les plateformes, chaque variante listée sous son
+  genre.
+- **Passe 2 (audit indépendant 3/10, 2026-11-07, addendum du jour)** : la
+  porte vaut pour ce que le runtime exécute de lui-même. Le runtime démarre
+  dans `hermes_home/workspace` et reçoit le dossier par `TERMINAL_CWD`
+  (`code/trust/runtime.rs`, pour l'app et le CLI) ; `agent.environment_probe:
+  false` rendu ; git désarmé par l'environnement dans un dossier non approuvé
+  (`code/git_env.rs::apply_untrusted` : hooks, filtres, pilotes,
+  `GIT_ATTR_SOURCE` à l'arbre vide du bon format) ; LSP coupé hors confiance ;
+  `HERMES_ENABLE_PROJECT_PLUGINS` retiré ; runtime relancé quand la confiance
+  du dossier change. Règles `sandboxed` (décision 9) seulement après l'accord,
+  carte « untrusted ». Inventaire : noms demandés au disque (identité), liens
+  suivis dans le dossier et hachés, dossiers de config en lien et `include`
+  git = incomplet, `.hermes.md` des parents et `.git` parent/worktree lus,
+  toutes les règles `allow` montrées (la plus large d'abord), rien coupé,
+  caractères Cc/Cf = incomplet. Note : dans tout dossier non approuvé, échec
+  fermé (Rust et TS), liée à l'empreinte du début de la conversation.
+  `granted` rend les octets hachés. CLI `--trust-folder` (le banc le passe).
+  Essais : `code/trust/runtime_tests.rs`, `tests/code_trust_cli.rs` (vrai
+  runtime, modèle joué `obey`, ignoré). `code-prompt-v5`.
+- **Passe 3 (second audit 4/10, 2026-11-09, addendum du jour)** : dans un
+  dossier non approuvé, le runtime reçoit `GIT_DIR=/dev/null` (git ne trouve
+  aucun dépôt, ne lit rien de sa config) ; le désarmement clé par clé et
+  l'analyseur de `.git/config` écrit à la main sont supprimés ; la config est
+  listée par git lui-même (`jailed_git::list_config`, `--includes`, sous-modules,
+  `config.worktree`) pour l'inventaire et la carte. Linter après écriture de
+  Hermes : écrire un `.ts` demande avant l'accord (`folder_linter`), toolchains
+  épinglées (`RUSTUP_TOOLCHAIN`, `GOTOOLCHAIN=local`, nom de fichier asdf).
+  `git --attr-source` demande ; un `PATH` de terminal avec une entrée relative
+  fait demander ; `compose_path` ne garde aucune entrée relative (tous modes).
+  `code-prompt-v6`. E2E : variantes B1, B4 et `tsc` piégé.
+- **Passe 4 (troisième audit 5/10, 2026-11-09, addendum du jour)** : le
+  crible `code/trust/sieve_tests.rs` (ignoré) dérive de `rules/defaults.rs`
+  chaque exemple `allow` valable avant l'accord, le lance sous la prison du
+  CLI dans un dossier qui arme tous les vecteurs connus, et échoue si un
+  témoin apparaît. Mis derrière l'accord : `yarn --version`, `pnpm --version`,
+  `pnpm -v`, `pnpm ls`, `cargo tree`, `cargo metadata` avec dépendances
+  (`--no-deps` reste permis). Environnement non approuvé (en profondeur) :
+  wrappers cargo vides, `YARN_IGNORE_PATH`, `*_config_ignore_pnpmfile`,
+  corepack sans `packageManager` ni URL. `agent.coding_context: off` avant
+  l'accord (plus de « Status: clean ») ; la note dit que git n'est pas
+  disponible ; le CLI, qui ne la donnait pas, l'écrit dans le `SOUL.md` du
+  run (`--trust-folder`). `code-prompt-v7`.
+- **Passe 5 (quatrième audit 7/10, 2026-11-10, addendum du jour)** : le
+  terminal d'un runtime non approuvé source en dernier une garde
+  (`plugins/subrosa_code/untrusted_path.sh`, écrite avec le plugin, nommée par
+  `terminal.shell_init_files`) qui ne garde du `PATH` que les entrées absolues
+  hors du dossier ; `decide::SHELL_LINTERS` remplace la liste `.ts` à la main,
+  comparée par test à `LINTERS` de Hermes épinglé ; une écriture `.js`/`.rs`/
+  `.go` demande si le `PATH` envoyé trouve un programme du dossier ;
+  `cargo --version` et `rustc --version` derrière l'accord ; crible avec
+  profil hostile et vrai `write_file` de Hermes ; « Trust this folder » sur la
+  carte de demande, pour le seul dossier du mode Code de la conversation
+  (jamais un chemin de la carte ; `code_project_trust_decide` vérifie le
+  `sessionId` contre `code_review::session_folder`, chemins canonisés) ; workflow `trust-sieve.yml` (à la demande, sans artefact,
+  jamais lancé).
+- **Passe 6 (cinquième audit 7,5/10, 2026-11-10, addendum du jour)** :
+  inventaire de tous les lanceurs de Hermes épinglé dans l'addendum ; le
+  runtime non approuvé reçoit un `SHELL` qui est une enveloppe de Sub Rosa
+  (`plugins/subrosa_code/zsh` et `bash`) : le vrai shell, ses fichiers de
+  démarrage, puis la garde, puis la commande `-c` ; avant l'accord, une
+  commande d'arrière-plan dont le `SHELL` n'est pas l'enveloppe a un `PATH`
+  inconnu et demande (aucune sonde ne lance le shell) ;
+  crible de l'arrière-plan par le vrai `spawn_local` ; outil `git_read` du
+  MCP `subrosa_code` servi par `jailed_git` (`code/structure/git_view.rs`,
+  route `/structure/git`), qui ne montre jamais le contenu d'un fichier
+  secret (table `path_confinement`, pathspecs `:(exclude)`, filtrage de la
+  sortie, révisions limitées aux commits) ; note `code-prompt-v8` ; CI
+  épinglée.
+- **Passe 7 (sixième audit 7,5/10, 2026-11-11, addendum du jour)** : la
+  garde vaut pour chaque shell : elle vide d'abord ce que les fichiers de
+  démarrage laissent agir (pièges, fonctions, alias, crochets `chpwd`,
+  `PROMPT_COMMAND`, `BASH_ENV`), puis rend `PATH` en lecture seule ; le
+  `PATH` gardé commence par des cales de Sub Rosa
+  (`plugins/subrosa_code/shims/` : `bash zsh sh dash ksh mksh yash`, le nom
+  écrit dans chaque cale), qui relancent la garde après les fichiers de
+  démarrage d'un shell imbriqué ; `SHELL` est la cale du shell de la
+  personne ; avant l'accord, les règles demandent pour un shell nommé par son
+  chemin, `busybox`, `exec -a/-l/-c` (`BEFORE_TRUST_FLOORS`). Table des
+  secrets repliée comme le disque (`path_confinement::fold_name`) ;
+  `git_read` borné au dossier (`.`, `rev:./chemin`) et lu en flux
+  (`jailed_git::run_capped`) ; l'inventaire des lanceurs est un test
+  (`code::trust::launchers_tests`) ; note `code-prompt-v9`.
+- **Passe 8 (septième audit 8,5/10, 2026-11-12, addendum du jour)** : les
+  fichiers de démarrage sont lus depuis `/` (cales et `bash` du terminal,
+  `plugins/subrosa_code/terminal/bash`, en tête du `PATH` du runtime non
+  approuvé, que Hermes trouve par `shutil.which("bash")`) ; la garde revient
+  au dossier après eux (`SUBROSA_ORIG_PWD`).
+- **Passe 9 (huitième audit 9,5/10, 2026-11-12, addendum du soir)** : la
+  garde ne change plus de dossier ; la cale (dans sa chaîne de commande) et
+  le `bash` du terminal (juste après la ligne de la garde dans la photo de
+  Hermes) vident les pièges au niveau le plus haut puis reviennent au
+  dossier ; mots de contrôle de la cale protégés des alias ; les e2e
+  prennent leurs dossiers sous `~/Library/Caches/subrosa-e2e/`.
+- **Passe 10 (neuvième audit 9,5/10, 2026-11-13)** : après la ligne de la
+  garde, la chaîne de la cale ne contient qu'un `\eval` et un mot entre
+  apostrophes ; la garde réactive les commandes du shell et le mot vérifie
+  qu'elles sont les siennes (sinon rien ne s'exécute) ; le `bash` du
+  terminal arrête la photo si le retour n'a pas eu lieu ; prélude de Hermes
+  épinglé par un test ; garde `Drop` des dossiers e2e.
+- **Passe 11 (dixième audit 9,5/10, 2026-11-13)** : deux shells au lieu
+  d'une vérification : le premier lit les fichiers de démarrage depuis `/`
+  et ne lance que des programmes nommés par leur chemin
+  (`/usr/bin/env -0 | /usr/bin/base64`), le second, sans fichier de
+  démarrage, reprend l'environnement exporté, la garde, le dossier et la
+  commande ; les vérifications de builtins sont retirées.
+- Pas de migration : 084 reste inutilisée. Rien dans `june-api/`, aucun
+  patch Hermes.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/lib.rs`, `src-tauri/tests/shared_commands.rs` | `code::trust::commands::code_project_trust_status` et `code_project_trust_decide` (desktop seulement) | Réappliquer |
+| `src/components/agent/CodeModeControls.tsx` | `<ProjectTrust folder sessionId>` à côté de `RunGuards` quand le mode Code est actif | Réappliquer |
+| `src/lib/code-mode.ts`, `src/test/code-mode.test.tsx`, `docs/code-cli.md` | `code-prompt-v7` ; `UNTRUSTED_FALLBACK` (note à échec fermé, lue dans `prompts/untrusted.md`) ; `--trust-folder` documenté | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | Pas plus de lignes (cliquet de taille) : `agent.environment_probe: false` dans `render_hermes_config` ; `folder_trust::checked` (confiance lue une fois au démarrage), `folder_trust::shape_config` (instantané et LSP selon la confiance, passe 4), `folder_trust::prepare_app` à la place de `cmd.current_dir(&cwd)`, `folder_trust::holds` dans la réutilisation (relance quand la confiance a changé) ; tout le reste dans `code/trust/runtime.rs` | Réappliquer |
+| `src-tauri/src/hermes_bridge/headless.rs`, `src-tauri/src/code/cli/{args,run}.rs`, `scripts/code-eval/` | `--trust-folder`, même préparation du runtime que l'app ; `shaped` (instantané, LSP, garde du `PATH`), la note dans `SOUL.md` (`cli_note`) et les aides de test du crible (passes 4 et 5) | Réappliquer |
+| `src-tauri/src/hermes_bridge/jailed_git.rs` | `list_config` et `list_config_cached` : la config que git lit, listée par git sous les couches existantes (passe 3) | Réappliquer |
+| `src-tauri/src/code/toolchain.rs` | `compose_path` ne garde que des entrées absolues (correctif de sûreté, tous modes) | Réappliquer |
+| `src/locales/*.json`, `src/locales/backend-messages.json` | Textes de la carte de confiance dans les six langues | `pnpm i18n:extract` puis traduire |
+
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)
 
 Correctif de sécurité de 1.97.0, sorti seul. Le profil Seatbelt ferme le home

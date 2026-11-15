@@ -36,6 +36,9 @@ type RuleCard = {
   card_id?: unknown;
   sandboxed?: unknown;
   project_rules?: unknown;
+  project_rules_read?: unknown;
+  untrusted?: unknown;
+  offer_trust?: unknown;
   set_aside?: unknown;
 };
 
@@ -124,6 +127,15 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t(
         "It changes git's settings for this command, which can make git run another program.",
       );
+    case "patch_paths_unread":
+      return t(
+        "Sub Rosa could not tell every file this patch writes, and you have not trusted this folder yet.",
+      );
+    case "folder_linter":
+      return t(
+        "After this write, the assistant's runtime checks the file with this folder's own {program}, which runs the folder's code. You have not trusted this folder yet.",
+        { program: detail },
+      );
     case "sed_exec":
       return t("Its sed script can write files or run commands.");
     case "awk_exec":
@@ -201,6 +213,20 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("It lets this program run another one.");
     case "other_shell":
       return t("It runs {shell}, whose commands Sub Rosa does not read.", { shell: detail });
+    case "shell_rcfile":
+      return t(
+        "It starts a shell that first runs {file}, named on the command line. You have not trusted this folder yet.",
+        { file: detail },
+      );
+    case "shell_by_path":
+      return t(
+        "It starts {shell}, which reads your start-up files without Sub Rosa's guard. You have not trusted this folder yet.",
+        { shell: detail },
+      );
+    case "exec_options":
+      return t(
+        "It runs a command under another name or with an emptied environment (exec), which Sub Rosa cannot follow. You have not trusted this folder yet.",
+      );
     case "option_danger":
       return t("Its option {option} runs another program or writes a file.", { option: detail });
     case "option_unknown":
@@ -286,6 +312,16 @@ export function ruleApprovalDescription(description: unknown): string | null {
   if (typeof card.project_rules === "string") {
     sentences.push(t("This project's own rules file is not read until you trust the project."));
   }
+  if (card.untrusted === true) {
+    sentences.push(
+      t(
+        "You have not trusted this folder yet, so its builds, tests and scripts ask before they run.",
+      ),
+    );
+  }
+  if (typeof card.project_rules_read === "string") {
+    sentences.push(t("You trust this project, so its own rules file counts after yours."));
+  }
   if (typeof card.set_aside === "number" && card.set_aside > 0) {
     sentences.push(
       card.set_aside === 1
@@ -313,6 +349,10 @@ type Pending = {
   session: boolean;
   /** The card's own identifier, used once to answer "this session". */
   cardId: string;
+  /** Whether the card offers to trust the chat's folder. Which folder is
+   * the app's own record of the chat's Code mode, never a path in the card
+   * (the runtime relays it). */
+  offerTrust: boolean;
 };
 
 /** Rule approvals by session and request: what the card proposes, and the
@@ -340,6 +380,7 @@ export function rememberRuleApproval(
     keepable: keepable(card),
     session: card.session === true,
     cardId: text(card.card_id),
+    offerTrust: card.offer_trust === true,
   });
   if (pending.size > 256) {
     const first = pending.keys().next().value;

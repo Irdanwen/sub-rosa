@@ -65,14 +65,30 @@ pub fn variables(existing: Option<&str>) -> Vec<(String, OsString)> {
 
 /// Sets git's forced configuration on a runtime about to be spawned.
 pub fn apply(command: &mut Command) {
+    append(
+        command,
+        FORCED
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect(),
+    );
+}
+
+/// `GIT_CONFIG_*` keys appended after those `command` already carries.
+fn append(command: &mut Command, keys: Vec<(String, String)>) {
     let existing = command
         .get_envs()
         .find(|(name, _)| *name == "GIT_CONFIG_COUNT")
         .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
         .unwrap_or_else(|| std::env::var("GIT_CONFIG_COUNT").ok());
-    for (name, value) in variables(existing.as_deref()) {
-        command.env(name, value);
+    let count = existing
+        .and_then(|count| count.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    for (n, (key, value)) in keys.iter().enumerate() {
+        command.env(format!("GIT_CONFIG_KEY_{}", count + n), key);
+        command.env(format!("GIT_CONFIG_VALUE_{}", count + n), value);
     }
+    command.env("GIT_CONFIG_COUNT", (count + keys.len()).to_string());
 }
 
 #[cfg(test)]

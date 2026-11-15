@@ -145,6 +145,38 @@ TOOLS: list = [
             "required": ["name"],
         },
     },
+    {
+        "name": "git_read",
+        "description": (
+            "Read the working folder's git without running anything of the repository: "
+            "`status`, `log` (max_count commits, optionally from a revision), `diff` "
+            "(the working tree, the index with cached, or against a revision; stat or "
+            "name_only for a summary), `show` (a revision, HEAD by default, or rev:path), "
+            "`branch`, `tag`, `ls-files`, `blame` (a path) or `grep` (a fixed string in "
+            "the tracked files), optionally limited to one path. Sub Rosa runs it with its own "
+            "confined git. It works even when the folder is not trusted yet and the "
+            "terminal's own git finds no repository. If it says it cannot read this "
+            "repository, tell the user: trusting the folder gives the terminal's git back."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "enum": ["status", "log", "diff", "show", "branch", "blame", "ls-files", "grep", "tag"],
+                },
+                "rev": {"type": "string", "description": "A branch, tag, hash, HEAD~n or a..b; for show, also rev:path."},
+                "path": {"type": "string", "description": "A path inside the working folder (blame needs one)."},
+                "max_count": {"type": "integer", "minimum": 1, "maximum": 200, "default": 30},
+                "cached": {"type": "boolean", "description": "diff: against the index."},
+                "stat": {"type": "boolean", "description": "diff: the summary of changes only."},
+                "name_only": {"type": "boolean", "description": "diff: the changed files' names only."},
+                "all": {"type": "boolean", "description": "log and branch: every branch."},
+                "pattern": {"type": "string", "description": "grep: the text to find (fixed string)."},
+            },
+            "required": ["command"],
+        },
+    },
 ]
 
 ROUTES = {
@@ -153,6 +185,7 @@ ROUTES = {
     "structural_rewrite_apply": "/structure/rewrite/apply",
     "symbols": "/structure/symbols",
     "find_symbol": "/structure/find_symbol",
+    "git_read": "/structure/git",
 }
 
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

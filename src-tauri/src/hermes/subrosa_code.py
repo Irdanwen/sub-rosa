@@ -172,8 +172,16 @@ UNFRAMED_MCP = {
     "june_studio": ("bible", "shots", "workflows"),
     # The structural tools (ADR-0125 addendum) read the folder; only
     # `structural_rewrite_apply` writes it, and it stays framed: the app
-    # applies a rewrite only inside that call's step.
-    "subrosa_code": ("find_symbol", "structural_rewrite", "structural_search", "symbols"),
+    # applies a rewrite only inside that call's step. `git_read` (lot C3.2,
+    # sixth pass) reads git through the app's confined git, and writes
+    # nothing.
+    "subrosa_code": (
+        "find_symbol",
+        "git_read",
+        "structural_rewrite",
+        "structural_search",
+        "symbols",
+    ),
 }
 UNFRAMED_MCP["june_personal"] = UNFRAMED_MCP["june_context"]
 UNFRAMED_TOOLS = UNFRAMED_TOOLS | frozenset(
@@ -191,7 +199,9 @@ STRATEGY_ORDER = (
     "block_anchor",
     "context_aware",
 )
-V4A_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete|Move) File: (.+?)(?: -> (.+))?\s*$", re.M)
+# The most files a call's paths list carries; past it the call's files are
+# not all told (`paths_complete`).
+MAX_CALL_PATHS = 64
 
 _active: set = set()
 _active_lock = threading.Lock()
@@ -374,18 +384,54 @@ def _resolve(path: str) -> Path:
     return candidate if candidate.is_absolute() else _working_dir() / candidate
 
 
-def paths_of(tool_name: str, args: Any) -> list:
-    """The files a call's arguments name, as given."""
+def _patch_targets(patch: str) -> Optional[list]:
+    """The files a V4A patch touches, read by the runtime's own parser
+    (`tools.patch_parser.parse_v4a_patch`, the one `patch_v4a` applies it
+    with): no second reader of the format here. None when it cannot be told
+    (the parser missing, failing, or reporting an error)."""
+    try:
+        from tools.patch_parser import parse_v4a_patch
+    except Exception:
+        return None
+    try:
+        operations, error = parse_v4a_patch(patch)
+    except Exception:
+        return None
+    if error:
+        return None
+    names = []
+    for operation in operations:
+        for name in (getattr(operation, "file_path", None), getattr(operation, "new_path", None)):
+            if isinstance(name, str) and name.strip():
+                names.append(name.strip())
+    return names
+
+
+def paths_complete(tool_name: str, args: Any) -> tuple:
+    """The files a call's arguments name, resolved, and whether that is all
+    of them: a patch whose files the runtime's parser cannot tell, one that
+    names none, or more than `MAX_CALL_PATHS` files, is not."""
     if not isinstance(args, dict):
-        return []
+        return [], True
     found = []
+    complete = True
     if tool_name in ("write_file", "patch") and isinstance(args.get("path"), str):
         found.append(args["path"])
     patch = args.get("patch")
-    if tool_name == "patch" and isinstance(patch, str):
-        for match in V4A_FILE.finditer(patch):
-            found.extend(name.strip() for name in match.groups() if name)
-    return [str(_resolve(name)) for name in found[:64]]
+    if tool_name == "patch" and isinstance(patch, str) and patch.strip():
+        targets = _patch_targets(patch)
+        if targets is None or not targets:
+            complete = False
+        else:
+            found.extend(targets)
+    if len(found) > MAX_CALL_PATHS:
+        complete = False
+    return [str(_resolve(name)) for name in found[:MAX_CALL_PATHS]], complete
+
+
+def paths_of(tool_name: str, args: Any) -> list:
+    """The files a call's arguments name, resolved (`paths_complete`)."""
+    return paths_complete(tool_name, args)[0]
 
 
 _UTF8_BOM = "\ufeff"
@@ -1917,6 +1963,15 @@ def terminal_env(task_id: str) -> tuple:
         return None, [], True
     if env is None:
         return None, [], False
+    if not getattr(env, "_snapshot_ready", False) and os.environ.get("GIT_DIR") == "/dev/null":
+        # Before the trust the terminal's bash takes only Hermes' own
+        # prelude, the PATH guard last; refused (a runtime that writes it
+        # otherwise), or failing, the terminal goes on without a login
+        # snapshot: no start-up file read, no guard. Said, never silent:
+        # here, and on every command's card (`env_unknown`).
+        _warn(
+            "the terminal of a folder not trusted took no login snapshot (its bash refused the prelude, or the start-up files failed): it runs without the person's start-up files and without the PATH guard, so every command asks"
+        )
     path = getattr(env, "_snapshot_path", None)
     values = _read_snapshot(env)
     baseline = _env_baselines.get(path) if isinstance(path, str) else None
@@ -1933,6 +1988,38 @@ def terminal_env(task_id: str) -> tuple:
     return (found if isinstance(found, str) else None), changed, False
 
 
+SHELL_WRAPPER_NAMES = ("bash", "zsh")
+# The folder Sub Rosa writes this plugin in, and its shims in it.
+PLUGIN_DIR_NAME = "subrosa_code"
+SHIMS_DIR_NAME = "shims"
+
+
+def background_shell_guarded() -> bool:
+    """Whether a `terminal(background=true)` command runs the PATH guard.
+    Hermes starts it as `[$SHELL, "-lic", "set +m; <cmd>"]`
+    (`tools/process_registry.py`), not from the terminal's snapshot. In a
+    folder not trusted (`GIT_DIR=/dev/null`, set only then) `SHELL` is Sub
+    Rosa's wrapper, which runs the guard after the start-up files: the
+    command's PATH is then guarded like the snapshot's (fifth audit, E1).
+    The shell is never run to find out: that would run the person's
+    start-up files, and their hooks, in the folder before the trust."""
+    if os.environ.get("GIT_DIR") != "/dev/null":
+        return True
+    try:
+        from tools.environments.local import _find_shell
+
+        shell = _find_shell()
+    except Exception:
+        shell = os.environ.get("SHELL") or ""
+    path = Path(shell)
+    return (
+        path.name in SHELL_WRAPPER_NAMES
+        and path.parent.name == SHIMS_DIR_NAME
+        and path.parent.parent.name == PLUGIN_DIR_NAME
+        and path.parent.parent.parent.name == "plugins"
+    )
+
+
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
     """What `/rules/decide` is asked about this call; None when no rule
     speaks about it (`process` only when it writes to a process)."""
@@ -1946,6 +2033,10 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
     # environment changed: from the terminal's snapshot, never from this
     # process, whose environment is not the terminal's.
     path, changed, unknown = terminal_env(task_id)
+    if name == "terminal" and args.get("background") and not background_shell_guarded():
+        # Before the trust, a background command whose shell is not Sub
+        # Rosa's wrapper would run with a PATH nobody guarded: unknown.
+        unknown = True
     if path is not None:
         body["path"] = path
     body["env_changed"] = changed
@@ -1967,8 +2058,12 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         path = path if isinstance(path, str) and path.strip() else "."
         body["paths"] = [str(_resolve(path))]
     elif name in ("write_file", "patch"):
-        body["paths"] = paths_of(name, args)
-        if not body["paths"]:
+        paths, complete = paths_complete(name, args)
+        body["paths"] = paths
+        if not complete:
+            # The engine asks about it in a folder not trusted.
+            body["paths_unread"] = True
+        elif not paths:
             return None
     else:
         return None

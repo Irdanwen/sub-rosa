@@ -148,6 +148,20 @@ fn folder_of(record: &Record) -> &std::path::Path {
     }
 }
 
+/// The folder a chat works on in Code mode, as the app recorded it when the
+/// mode started: what the folder's trust may be given for from that chat
+/// (lot C3.2), never a path the runtime sends.
+pub(crate) async fn session_folder(
+    app: &AppHandle,
+    session_id: &str,
+) -> Result<Option<PathBuf>, AppError> {
+    let store = store(app, session_id)?;
+    let record = blocking(move || load_record(&store)).await?;
+    Ok(record
+        .as_ref()
+        .map(|record| folder_of(record).to_path_buf()))
+}
+
 fn load_record(store: &std::path::Path) -> Result<Option<Record>, AppError> {
     let bytes = match std::fs::read(store.join("review.json")) {
         Ok(bytes) => bytes,

@@ -81,12 +81,34 @@ pub(crate) fn run(folder: &Path, args: &[&str]) -> Result<Output, AppError> {
     run_within(folder, args, GIT_TIMEOUT)
 }
 
+/// The same, reading at most `cap` bytes of each of git's outputs (lot
+/// C3.2, seventh pass, after the sixth audit, J): past them git's group is
+/// stopped and what was read is returned, with `true`. The memory a call
+/// takes is bounded by the cap, whatever the repository holds.
+pub(crate) fn run_capped(
+    folder: &Path,
+    args: &[&str],
+    cap: usize,
+) -> Result<(Output, bool), AppError> {
+    output_capped(prepared(folder, args, GIT_TIMEOUT)?, GIT_TIMEOUT, Some(cap))
+}
+
 /// The same, within `timeout`.
 pub(crate) fn run_within(
     folder: &Path,
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Result<Output, AppError> {
+    output_within(prepared(folder, args, timeout)?, timeout)
+}
+
+/// The command for git `args` on `folder`, every layer applied, once the
+/// folder's configuration is checked.
+fn prepared(
+    folder: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<Command, AppError> {
     let sandbox = if super::sandbox_profile::jail_engages() {
         Some(sandbox_for(folder).map_err(|error| {
             AppError::new(
@@ -102,7 +124,7 @@ pub(crate) fn run_within(
     AFTER_THE_CHECK.with(|hook| hook.take().map(|hook| hook()));
     let mut cmd = build(folder, sandbox.as_ref(), true);
     cmd.args(confined_args(args));
-    output_within(cmd, timeout)
+    Ok(cmd)
 }
 
 // Tests only: what happens between the check and the command (the jail
@@ -150,7 +172,18 @@ pub(crate) fn confined_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// for the process and for its pipes (a process it started may hold them
 /// open after it ended). Past it, git's whole process group is killed (git
 /// starts its helpers in it) and the pipes are not waited on any longer.
-fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Output, AppError> {
+fn output_within(cmd: Command, timeout: std::time::Duration) -> Result<Output, AppError> {
+    output_capped(cmd, timeout, None).map(|(output, _)| output)
+}
+
+/// [`output_within`], each output read up to `cap` bytes when given: the
+/// pipe is read in chunks and left at the cap, and git's group is stopped
+/// by its exact id (the child's own group) as soon as one output is full.
+fn output_capped(
+    mut cmd: Command,
+    timeout: std::time::Duration,
+    cap: Option<usize>,
+) -> Result<(Output, bool), AppError> {
     use std::io::Read as _;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -162,12 +195,27 @@ fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Outpu
         .spawn()
         .map_err(|error| AppError::new("git_unavailable", error.to_string()))?;
     let (sender, received) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
+    let full = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>, is_out: bool| {
         let sender = sender.clone();
+        let full = std::sync::Arc::clone(&full);
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+                let mut chunk = vec![0u8; 64 * 1024];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                    if let Some(cap) = cap.filter(|cap| bytes.len() >= *cap) {
+                        bytes.truncate(cap);
+                        full.store(true, std::sync::atomic::Ordering::SeqCst);
+                        break;
+                    }
+                }
             }
             let _ = sender.send((is_out, bytes));
         });
@@ -204,6 +252,18 @@ fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Outpu
             Ok(None) => {}
             Err(error) => return Err(AppError::new("git_unavailable", error.to_string())),
         }
+        // An output at its cap: git and its helpers are stopped, by the
+        // child's own group.
+        if full.load(std::sync::atomic::Ordering::SeqCst) {
+            #[cfg(unix)]
+            super::jail_reaper_gate::killpg_child(&child, libc::SIGKILL);
+            #[cfg(not(unix))]
+            let _ = child.kill();
+            match child.wait() {
+                Ok(status) => break status,
+                Err(error) => return Err(AppError::new("git_unavailable", error.to_string())),
+            }
+        }
         if std::time::Instant::now() >= deadline {
             return Err(timed_out(&mut child));
         }
@@ -223,11 +283,14 @@ fn output_within(mut cmd: Command, timeout: std::time::Duration) -> Result<Outpu
         }
         open -= 1;
     }
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok((
+        Output {
+            status,
+            stdout,
+            stderr,
+        },
+        full.load(std::sync::atomic::Ordering::SeqCst),
+    ))
 }
 
 /// The options that keep git from any maintenance of the repository.
@@ -487,6 +550,140 @@ pub(crate) fn refuse_planted_programs(
     Ok(())
 }
 
+/// The configuration git reads in `folder`'s repository (`--local` and
+/// `--worktree`), or in a submodule's `file`, as git itself lists it, with
+/// includes followed and their conditions evaluated by git: the one reader
+/// of the format. Under the same layers as every git the app runs, so
+/// listing runs nothing (a planted program is not refused here: listing it
+/// is the point). `(key, value)` pairs, keys as git prints them.
+pub(crate) fn list_config(
+    folder: &Path,
+    file: Option<&Path>,
+) -> Result<Vec<(String, String)>, AppError> {
+    let sandbox = if super::sandbox_profile::jail_engages() {
+        Some(sandbox_for(folder).map_err(|error| {
+            AppError::new(
+                "git_unavailable",
+                format!("Git cannot be run safely here: {error}"),
+            )
+        })?)
+    } else {
+        None
+    };
+    // The repository's own file; a worktree's own file (`config.worktree`,
+    // read by git only with `extensions.worktreeConfig`) is listed by the
+    // caller as a file of its own.
+    let scopes: Vec<Vec<std::ffi::OsString>> = match file {
+        Some(file) => vec![vec!["--file".into(), file.as_os_str().to_owned()]],
+        None => vec![vec!["--local".into()]],
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for scope in scopes {
+        let mut cmd = build(folder, sandbox.as_ref(), true);
+        cmd.arg("config")
+            .args(&scope)
+            .args(["--includes", "--list", "-z"]);
+        let output = output_within(cmd, GIT_TIMEOUT)?;
+        if !output.status.success() {
+            return Err(AppError::new(
+                "git_unavailable",
+                "Git could not list this folder's configuration.",
+            ));
+        }
+        for entry in output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|e| !e.is_empty())
+        {
+            let mut lines = entry.splitn(2, |byte| *byte == b'\n');
+            let key = String::from_utf8_lossy(lines.next().unwrap_or_default()).into_owned();
+            let value = String::from_utf8_lossy(lines.next().unwrap_or_default()).into_owned();
+            if !out.iter().any(|(k, v)| *k == key && *v == value) {
+                out.push((key, value));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`list_config`], kept while the files it read are unchanged: the
+/// configuration files named, by identity, size and times. A listing that
+/// follows an include is never kept (the included file is not watched).
+pub(crate) fn list_config_cached(
+    folder: &Path,
+    file: Option<&Path>,
+) -> Result<Vec<(String, String)>, AppError> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    type Cache = HashMap<String, Vec<(String, String)>>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = places(folder).map(|found| {
+        let mut key = format!("{}\0{:?}", folder.display(), file);
+        let mut stamp = |path: &Path| {
+            if let Ok(meta) = std::fs::symlink_metadata(path) {
+                key.push_str(&format!(
+                    "\0{}:{:?}:{:?}:{:?}",
+                    path.display(),
+                    meta.len(),
+                    meta.modified().ok(),
+                    meta.created().ok()
+                ));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    key.push_str(&format!(
+                        ":{}:{}:{}",
+                        meta.ino(),
+                        meta.ctime(),
+                        meta.ctime_nsec()
+                    ));
+                }
+            }
+        };
+        match file {
+            Some(file) => stamp(file),
+            None => {
+                // The folder's own `.git` when it is a folder, else the
+                // stores a linked worktree names.
+                let own = [found.tree.join(".git")];
+                let stores = if found.stores.is_empty() {
+                    &own[..]
+                } else {
+                    &found.stores[..]
+                };
+                for store in stores {
+                    stamp(&store.join("config"));
+                    stamp(&store.join("config.worktree"));
+                }
+            }
+        }
+        key
+    });
+    if let Some(key) = &key {
+        let cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = cache.get(key) {
+            return Ok(hit.clone());
+        }
+    }
+    let listed = list_config(folder, file)?;
+    let includes = listed.iter().any(|(k, _)| {
+        let k = k.to_ascii_lowercase();
+        k.starts_with("include.") || k.starts_with("includeif.")
+    });
+    if let (Some(key), false) = (key, includes) {
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(key, listed.clone());
+    }
+    Ok(listed)
+}
+
 /// Whether `named` (as the configuration wrote it) is the folder `tree`.
 fn same_folder(tree: &Path, named: &Path) -> bool {
     std::fs::canonicalize(named).is_ok_and(|named| named == tree)
@@ -705,6 +902,11 @@ pub(crate) mod planted {
         pub(crate) fn leaked(&self, output: &[u8]) -> bool {
             let text = String::from_utf8_lossy(output);
             text.contains(TOKEN) || text.contains(&self.secret)
+        }
+
+        /// The planted script, to plant it elsewhere (a hook, an include).
+        pub(crate) fn script(&self) -> &std::path::Path {
+            &self.script
         }
 
         /// Whether the planted script reached the network: a connection
@@ -1262,6 +1464,25 @@ mod tests {
         let took = started.elapsed();
         assert_eq!(result.expect_err("returned").code, "git_timed_out");
         assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
+    }
+
+    /// An output at its cap stops the process by its group, whether or not
+    /// it would die of the closed pipe: one that ignores `SIGPIPE` and keeps
+    /// going returns at once, cut, never at the deadline (sixth audit, J).
+    #[test]
+    fn a_process_past_the_cap_is_stopped_not_waited_for() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "trap '' PIPE; while :; do echo xxxxxxxxxxxxxxxx || :; done",
+        ]);
+        let started = std::time::Instant::now();
+        let (output, cut) =
+            output_capped(cmd, std::time::Duration::from_secs(20), Some(1000)).unwrap();
+        let took = started.elapsed();
+        assert!(cut);
+        assert_eq!(output.stdout.len(), 1000);
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
     }
 
     /// The check and git run off the async runtime: a task beside them

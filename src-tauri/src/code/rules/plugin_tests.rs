@@ -438,6 +438,36 @@ fn an_unreadable_terminal_environment_fails_closed() {
     assert_eq!(answers[0], Value::Null, "{answers:?}");
 }
 
+/// Before the trust, a terminal that took no login snapshot (the terminal's
+/// `bash` refused Hermes' prelude, ninth audit) is said: a line in the
+/// runtime's log, and every command asks (`env_unknown`).
+#[test]
+fn a_terminal_without_its_snapshot_is_said_and_asks() {
+    let Some(toy) = Toy::new("rules-plugin-no-snapshot") else {
+        return;
+    };
+    let log = toy.home.join("no-snapshot.log");
+    let prelude = format!(
+        "{FAKE_TERMINAL}\
+        import logging, os\n\
+        os.environ['GIT_DIR'] = '/dev/null'\n\
+        handler = logging.FileHandler({log:?})\n\
+        plugin.logger.addHandler(handler)\n\
+        plugin.logger.setLevel(logging.WARNING)\n\
+        env = BaseEnvironment({snap:?}, '')\n\
+        TERMINALS['t'] = env",
+        log = log.to_string_lossy(),
+        snap = toy.home.join("never.sh").to_string_lossy()
+    );
+    let answers = toy.decide(&prelude, &[terminal("ls src")], None);
+    assert_eq!(answers[0]["action"], "approve", "{answers:?}");
+    assert!(card(&answers[0])["subcommands"]
+        .to_string()
+        .contains("env_unknown"));
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(logged.contains("took no login snapshot"), "{logged}");
+}
+
 /// A baseline is never evicted while its terminal's snapshot exists.
 #[test]
 fn a_live_terminal_keeps_its_baseline() {
@@ -460,4 +490,66 @@ fn a_live_terminal_keeps_its_baseline() {
     );
     let answers = toy.decide(&prelude, &[], None);
     assert!(answers.is_empty());
+}
+
+/// The fifth audit's E1, and the security review of the sixth pass: before
+/// the trust (`GIT_DIR=/dev/null`, set only then) a `terminal(background=
+/// true)` command runs through `$SHELL -lic`, not the snapshot. When that
+/// shell is Sub Rosa's wrapper (which runs the PATH guard after the
+/// start-up files) the command is judged as in the foreground; when it is
+/// not, its PATH is unknown and it asks. The shell itself is never run to
+/// find out (it would run the person's start-up files, and their hooks, in
+/// the folder before the trust): a shell that leaves a mark when run
+/// leaves none.
+#[test]
+fn a_background_command_runs_the_guard_or_asks_and_no_shell_is_probed() {
+    let Some(toy) = Toy::new("rules-plugin-background") else {
+        return;
+    };
+    let mark = toy.home.join("shell-ran");
+    let plain = toy.home.join("plain-shell");
+    let wrappers = toy.home.join("plugins/subrosa_code/shims");
+    let wrapper = wrappers.join("zsh");
+    std::fs::create_dir_all(&wrappers).unwrap();
+    for script in [&plain, &wrapper] {
+        std::fs::write(script, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let background = |command: &str| {
+        (
+            "terminal",
+            serde_json::json!({ "command": command, "background": true }),
+        )
+    };
+    let untrusted = |shell: &std::path::Path| {
+        format!(
+            "import os\nos.environ['GIT_DIR'] = '/dev/null'\nos.environ['SHELL'] = {:?}",
+            shell.to_string_lossy()
+        )
+    };
+    let unguarded = toy.decide(
+        &untrusted(&plain),
+        &[background("node --version"), terminal("node --version")],
+        None,
+    );
+    assert_eq!(unguarded[0]["action"], "approve", "{unguarded:?}");
+    assert!(
+        unguarded[0].to_string().contains("env_unknown"),
+        "{unguarded:?}"
+    );
+    assert_eq!(unguarded[1], Value::Null, "{unguarded:?}");
+    let guarded = toy.decide(&untrusted(&wrapper), &[background("node --version")], None);
+    assert_eq!(guarded[0], Value::Null, "{guarded:?}");
+    // Trusted (no `GIT_DIR`): the person's shell, judged as the foreground.
+    let trusted = toy.decide(
+        &format!(
+            "import os\nos.environ['SHELL'] = {:?}",
+            plain.to_string_lossy()
+        ),
+        &[background("node --version")],
+        None,
+    );
+    assert_eq!(trusted[0], Value::Null, "{trusted:?}");
+    assert!(!mark.exists(), "the plugin ran a shell to read its PATH");
 }

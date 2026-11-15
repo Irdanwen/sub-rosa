@@ -323,8 +323,12 @@ pub(crate) fn compose_path(
     hermes_node: &Path,
 ) -> OsString {
     let mut entries: Vec<PathBuf> = Vec::new();
+    // A relative or empty entry finds a program in whatever folder a
+    // command runs in (`node_modules/.bin`, `.`): a program of the folder
+    // under a known name. Never kept, in any mode (a safety fix of lot
+    // C3.2, third pass).
     let mut push = |entry: PathBuf| {
-        if !entry.as_os_str().is_empty() && !entries.contains(&entry) {
+        if entry.is_absolute() && !entries.contains(&entry) {
             entries.push(entry);
         }
     };
@@ -564,9 +568,19 @@ pub(crate) struct LspSetup {
 }
 
 /// Writes the launcher, finds rust-analyzer, and renders the `lsp:` key.
-pub(crate) fn lsp_config_block(hermes_home: &Path) -> String {
+/// In a working folder the person has not trusted, the language servers are
+/// off: a server runs the project's code (build scripts, procedural macros,
+/// a `tsconfig`'s plugins) as soon as an edit asks for its diagnostics (lot
+/// C3.2, second pass).
+pub(crate) fn lsp_config_block(hermes_home: &Path, folder_trusted: bool) -> String {
+    if !folder_trusted {
+        return LSP_OFF.to_string();
+    }
     render_lsp_config(&prepare_lsp(hermes_home))
 }
+
+/// The `lsp:` key for a folder not trusted.
+pub(crate) const LSP_OFF: &str = "lsp:\n  enabled: false\n";
 
 /// What [`render_lsp_config`] needs, resolved on this machine.
 pub(crate) fn prepare_lsp(hermes_home: &Path) -> LspSetup {
@@ -1206,6 +1220,25 @@ mod tests {
             .filter(|entry| *entry == Path::new("/opt/homebrew/bin"))
             .count();
         assert_eq!(homebrew, 1, "no duplicates");
+    }
+
+    /// A relative or empty entry finds a program by the folder a command
+    /// runs in: never on the runtime's `PATH` (lot C3.2, third pass).
+    #[test]
+    fn the_runtime_path_keeps_no_relative_entry() {
+        let joined = compose_path(
+            Some("node_modules/.bin::/opt/homebrew/bin:."),
+            Some(OsStr::new("bin:/usr/bin")),
+            &[],
+            Path::new("/data/hermes/node/bin"),
+        );
+        let entries: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert!(!entries.is_empty());
+        assert!(
+            entries.iter().all(|entry| entry.is_absolute()),
+            "{entries:?}"
+        );
+        assert!(entries.contains(&PathBuf::from("/opt/homebrew/bin")));
     }
 
     #[test]

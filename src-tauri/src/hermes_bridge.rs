@@ -1,4 +1,4 @@
-use crate::domain::types::AppError;
+use crate::{code::trust::runtime as folder_trust, domain::types::AppError};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use rand::{distr::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
@@ -1108,7 +1108,7 @@ async fn start_hermes_bridge_inner(
                         .as_deref()
             }
         };
-        if working_dir_matches {
+        if working_dir_matches && folder_trust::holds(app, connection) {
             return Ok(status_for(connections, Some(full_mode)));
         }
         // The mode's process serves a different working folder. The cwd and
@@ -1144,10 +1144,9 @@ async fn start_hermes_bridge_inner(
     let default_cwd = hermes_home.join("workspace");
     std::fs::create_dir_all(&default_cwd)
         .map_err(|error| AppError::new("hermes_bridge_workspace_failed", error.to_string()))?;
-    // Only a validated requirement can move the cwd off the default
-    // workspace: `working_dir_requirement` is the single source for both the
-    // spawn cwd and (below) the Seatbelt grant, so they can never disagree.
-    let custom_working_dir: Option<PathBuf> = working_dir_requirement.flatten();
+    // The single source of the folder for the TERMINAL_CWD and the Seatbelt grant, so they never
+    // disagree; its trust is read once here (lot C3.2, `code::trust::runtime`).
+    let custom_working_dir = folder_trust::checked(app, &hermes_home, &working_dir_requirement);
     let cwd = custom_working_dir.clone().unwrap_or(default_cwd);
     let cwd_display = Some(cwd.to_string_lossy().into_owned());
     // Before the config: the bundled skills the jailed runtime can no longer
@@ -1275,7 +1274,9 @@ async fn start_hermes_bridge_inner(
         &hermes_home,
         custom_working_dir.as_deref(),
     );
-    cmd.current_dir(&cwd);
+    // C3.2: the runtime starts in its home's workspace and is given the
+    // folder by TERMINAL_CWD (no `current_dir(&cwd)` any more).
+    folder_trust::prepare_app(&mut cmd, &hermes_home);
     // Its own session, so teardown reaps the whole tree (JUN-338, see
     // `shutdown_hermes_process`) and the jail cannot join the app's group.
     sandbox_profile::own_session(&mut cmd);
@@ -6921,8 +6922,7 @@ async fn sync_hermes_config(
     );
     let guard = guard::config_block(crate::protected_mode::restrictions().memory_off);
     // ADR-0125: the language servers, named explicitly (headless does the same).
-    let lsp = crate::code::toolchain::lsp_config_block(hermes_home);
-    let base = config + &guard + &lsp;
+    let base = folder_trust::shape_config(hermes_home, &config) + &guard;
     // Kept so a settings change can write this home's file again (ADR-0140).
     std::fs::write(admin_settings::base_path(hermes_home), &base)
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
@@ -6993,6 +6993,7 @@ fn render_hermes_config(
   gateway_timeout: 7200
   gateway_timeout_warning: 3600
   gateway_auto_continue_freshness: 1
+  environment_probe: false
 {RUNTIME_DISABLED_TOOLSETS}approvals:
   mode: manual
   cron_mode: deny

@@ -1768,6 +1768,31 @@ that, once `..`, `~` and links are followed, lies outside the working
 folder; it is asked about, the path named, unless a code rule allows its
 folder.
 
+**Project trust** — the person's answer to what a working folder brings
+that can run something or steer the agent (instruction files, the
+project's code rules, hooks, commands, agents, skills, plugins, MCP
+servers, imports out of the folder, git's hooks and the settings that run
+a program): **trusted** or **read only** (lot C3.2, ADR-0126 addendum).
+It is tied to a **fingerprint** of that content (what its consumers read,
+links followed inside the folder, a parent's `.hermes.md` and git's
+configuration included), kept by the app outside the folder, and asked
+again when the fingerprint changes. Until the folder is trusted, none of it
+runs or counts, the runtime included: the project's code rules are not
+read, its builds, tests and scripts ask, a TypeScript write (which the
+runtime then checks with the folder's own `tsc`) asks, so do the package
+managers' version and list commands that load the folder's own files, git
+finds no repository there (and the runtime gives no workspace snapshot),
+its terminal, its background processes and every shell they start keep no
+entry of `PATH` that finds a program of the folder (the person's shell
+hooks and functions are cleared there and `PATH` is read-only, so `nvm use`
+or a virtual environment's `activate` fail), the agent reads git through
+Sub Rosa's confined `git_read` only,
+the language servers are off, and its instruction files
+reach the agent marked "not approved". The agent can always read the code. A folder
+whose content cannot be checked in full stays read only.
+_Avoid:_ "workspace trust", "allowlist", "permission" in copy; "approved"
+for the folder (a rule or a card is approved, a folder is trusted).
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote

@@ -1426,8 +1426,15 @@ fn the_rules_answer_the_runtime_that_serves_the_run_and_ask_any_other() {
         )
         .1
     };
+    // The spawn that serves the run is answered from the rules: reading is
+    // allowed; a build, which the jail allows only in a folder the person
+    // trusts (lot C3.2), is asked about here, the folder not trusted.
+    let read = ask(&token_jailed, "session-rules-j", "ls");
+    assert_eq!(read["action"], "allow", "{read}");
     let jailed = ask(&token_jailed, "session-rules-j", "cargo test");
-    assert_eq!(jailed["action"], "allow", "{jailed}");
+    assert_eq!(jailed["action"], "ask", "{jailed}");
+    assert_eq!(jailed["card"]["sandboxed"], true);
+    assert_eq!(jailed["card"]["untrusted"], true);
     let open = ask(&token_open, "session-rules-u", "cargo test");
     assert_eq!(open["action"], "ask", "{open}");
     assert_eq!(open["card"]["sandboxed"], false);

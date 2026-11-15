@@ -41,6 +41,56 @@ pub struct Context {
     /// for sure, and judge with `false`: bash 3.2's `.` and `..` are
     /// judged too, the union of both; the oracle sets the bash it runs.
     pub glob_skips_dots: bool,
+    /// Whether the person trusts the project folder (lot C3.2): until then,
+    /// a write the runtime follows with the folder's own linter asks
+    /// ([`folder_linter`]).
+    pub trusted: bool,
+}
+
+/// Hermes' shell linters, by extension: what the runtime runs to check a
+/// file it just wrote (`tools/file_operations.py`, `LINTERS` without the
+/// extensions `LINTERS_INPROC` checks inside the runtime), and whether the
+/// program it runs is the folder's own whatever the `PATH` (`npx` looks in
+/// `node_modules/.bin` first). The others are found on the terminal's
+/// `PATH`. Compared with the pinned source by
+/// `the_shell_linters_are_hermes_own` (lot C3.2, fifth pass): a linter
+/// Hermes adds fails that test.
+pub const SHELL_LINTERS: &[(&str, &str, bool)] = &[
+    ("js", "node --check", false),
+    ("ts", "npx tsc --noEmit", true),
+    ("go", "go vet", false),
+    ("rs", "rustfmt --check", false),
+];
+
+/// The program of the folder the runtime would run to check a file it
+/// just wrote, in a folder not trusted: `npx tsc` for a `.ts` always (the
+/// folder's own `node_modules/.bin/tsc`); for the others only when the
+/// terminal's `PATH` finds programs by the folder (`path_in_folder`: a
+/// relative or empty entry, a `PATH` changed since the snapshot, or an
+/// environment that could not be read). A runtime not trusted keeps no
+/// relative entry (`code::trust::runtime::PATH_GUARD`), so the second case
+/// is the depth. Their toolchains are pinned
+/// (`code::trust::runtime::apply_untrusted`).
+#[must_use]
+pub fn folder_linter(path: &str, path_in_folder: bool) -> Option<&'static str> {
+    let ext = Path::new(path)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())?;
+    SHELL_LINTERS
+        .iter()
+        .find(|(known, _, _)| *known == ext)
+        .filter(|(_, _, always)| *always || path_in_folder)
+        .map(|(_, program, _)| *program)
+}
+
+/// Floors that hold only before the trust (lot C3.2, seventh pass): what
+/// reaches a shell past Sub Rosa's shims, which a folder not trusted has
+/// and a trusted one does not.
+pub const BEFORE_TRUST_FLOORS: &[&str] = &["shell_by_path", "shell_rcfile", "exec_options"];
+
+/// Whether `code` holds in `ctx`.
+fn floor_holds(ctx: &Context, code: &str) -> bool {
+    !(ctx.trusted && BEFORE_TRUST_FLOORS.contains(&code))
 }
 
 /// What is asked about.
@@ -49,8 +99,14 @@ pub enum Call<'a> {
     Terminal { command: &'a str },
     /// `execute_code`'s code, or what `process` writes to a process.
     Text { tool: &'a str, text: &'a str },
-    /// A file tool and the paths it names.
-    Paths { tool: &'a str, paths: &'a [String] },
+    /// A file tool and the paths it names; `unread` when the plugin could
+    /// not tell them all (a patch the runtime's own parser does not read, or
+    /// that names more files than it sends).
+    Paths {
+        tool: &'a str,
+        paths: &'a [String],
+        unread: bool,
+    },
 }
 
 /// Why one command is not simply allowed.
@@ -504,7 +560,11 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
         verdict.floor(code, detail);
     }
     let sub = &expanded;
-    for floor in &sub.floors {
+    for floor in sub
+        .floors
+        .iter()
+        .filter(|floor| floor_holds(ctx, floor.code))
+    {
         verdict.floor(floor.code, floor.detail.clone());
     }
     if !sub.words.is_empty() {
@@ -968,7 +1028,11 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                 }
                 record(String::new(), verdict);
             }
-            for floor in &analysis.floors {
+            for floor in analysis
+                .floors
+                .iter()
+                .filter(|floor| floor_holds(ctx, floor.code))
+            {
                 let mut verdict = Verdict::new();
                 verdict.floor(floor.code, floor.detail.clone());
                 record(String::new(), verdict);
@@ -996,10 +1060,31 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             record(shown, verdict);
             (*tool, (*text).to_string())
         }
-        Call::Paths { tool, paths } => {
+        Call::Paths {
+            tool,
+            paths,
+            unread,
+        } => {
             let writes = matches!(*tool, "write_file" | "patch");
+            // A write whose files cannot all be told, in a folder not
+            // trusted: one of them may be what the runtime lints with the
+            // folder's own program (lot C3.2, third pass).
+            if writes && *unread && !ctx.trusted {
+                let mut verdict = Verdict::new();
+                verdict.floor("patch_paths_unread", "");
+                record((*tool).to_string(), verdict);
+            }
             for raw in *paths {
                 let mut verdict = Verdict::new();
+                if writes && !ctx.trusted {
+                    let path_in_folder = ctx
+                        .env_changed
+                        .iter()
+                        .any(|name| name == "PATH" || name == super::ENV_UNKNOWN);
+                    if let Some(linter) = folder_linter(raw, path_in_folder) {
+                        verdict.floor("folder_linter", linter);
+                    }
+                }
                 let relative = ctx
                     .root
                     .as_deref()

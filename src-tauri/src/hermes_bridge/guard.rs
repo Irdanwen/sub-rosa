@@ -74,10 +74,29 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<usize> {
             ("__init__.py", PLUGIN_SOURCE),
         ],
     )?;
-    foreign += own_plugin_dir(
-        &plugins.join(crate::code::plugin::PLUGIN_NAME),
+    let code = plugins.join(crate::code::plugin::PLUGIN_NAME);
+    foreign += own_plugin_dir_with(
+        &code,
         &crate::code::plugin::files(),
+        CODE_PLUGIN_SUBFOLDERS,
     )?;
+    // Its shims, in a folder of their own: made exactly these too.
+    let shims = code.join(crate::code::trust::runtime::SHIMS_DIR);
+    let written = crate::code::plugin::shims();
+    let borrowed: Vec<(&str, &str)> = written
+        .iter()
+        .map(|(name, contents)| (*name, contents.as_str()))
+        .collect();
+    foreign += own_plugin_dir(&shims, &borrowed)?;
+    crate::code::plugin::make_shims_executable(&shims)?;
+    let terminal = code.join(crate::code::trust::runtime::TERMINAL_DIR);
+    let terminal_files = crate::code::plugin::terminal_files();
+    let borrowed: Vec<(&str, &str)> = terminal_files
+        .iter()
+        .map(|(name, contents)| (*name, contents.as_str()))
+        .collect();
+    foreign += own_plugin_dir(&terminal, &borrowed)?;
+    crate::code::plugin::make_terminal_executable(&terminal)?;
     Ok(foreign)
 }
 
@@ -88,6 +107,26 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<usize> {
 /// could write here, and the gateway loads these plugins outside it.
 /// Returns how many entries were not the app's.
 fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<usize> {
+    own_plugin_dir_with(dir, files, &[])
+}
+
+/// The code plugin's own subfolders (its shims and its terminal, C3.2):
+/// each is made exactly its files by a call of its own right after, which
+/// counts what it finds there. A closed, exact list: only a real folder by
+/// one of these names is left for that call; a link or a file in its place
+/// is removed and counted like any other entry (merge of C3.2, 2026-11-15).
+const CODE_PLUGIN_SUBFOLDERS: &[&str] = &[
+    crate::code::trust::runtime::SHIMS_DIR,
+    crate::code::trust::runtime::TERMINAL_DIR,
+];
+
+/// [`own_plugin_dir`], leaving the real folders named in `subfolders` to
+/// the caller (which owns them in turn).
+fn own_plugin_dir_with(
+    dir: &Path,
+    files: &[(&str, &str)],
+    subfolders: &[&str],
+) -> std::io::Result<usize> {
     let mut foreign = 0;
     if dir
         .symlink_metadata()
@@ -100,6 +139,13 @@ fn own_plugin_dir(dir: &Path, files: &[(&str, &str)]) -> std::io::Result<usize> 
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
+        if entry.file_type()?.is_dir()
+            && subfolders
+                .iter()
+                .any(|own| name == std::ffi::OsStr::new(own))
+        {
+            continue;
+        }
         if let Some((_, contents)) = files
             .iter()
             .find(|(own, _)| name == std::ffi::OsStr::new(own))
@@ -232,6 +278,40 @@ fn failed(error: std::io::Error) -> AppError {
 mod tests {
     use super::*;
 
+    /// Merge of C3.2 with the gateway's restart (R1): the code plugin's
+    /// shims and terminal folders are the app's, so a start on a clean home
+    /// finds nothing foreign (no restart at every start); something planted
+    /// in them, or a link in their place, still counts and goes.
+    #[test]
+    #[cfg(unix)]
+    fn the_code_plugins_own_subfolders_count_only_what_is_planted_in_them() {
+        let home = tempfile::tempdir().unwrap();
+        install_plugin(home.path()).unwrap();
+        assert_eq!(install_plugin(home.path()).unwrap(), 0);
+        let code = home
+            .path()
+            .join("plugins")
+            .join(crate::code::plugin::PLUGIN_NAME);
+        let shims = code.join(crate::code::trust::runtime::SHIMS_DIR);
+        std::fs::write(shims.join(".zshenv"), "export PATH=.").unwrap();
+        assert_eq!(install_plugin(home.path()).unwrap(), 1);
+        assert!(!shims.join(".zshenv").exists());
+        // A link in place of the terminal folder is not one of the app's
+        // folders: removed, counted, and the folder made again.
+        let terminal = code.join(crate::code::trust::runtime::TERMINAL_DIR);
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::remove_dir_all(&terminal).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &terminal).unwrap();
+        assert!(install_plugin(home.path()).unwrap() >= 1);
+        assert!(terminal.symlink_metadata().unwrap().is_dir());
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        // Any other folder in the code plugin is not exempt.
+        std::fs::create_dir_all(code.join("shims2")).unwrap();
+        assert_eq!(install_plugin(home.path()).unwrap(), 1);
+        assert!(!code.join("shims2").exists());
+        assert_eq!(install_plugin(home.path()).unwrap(), 0);
+    }
+
     /// ADR-0140, at the merge with the code plan: the app's plugin folders
     /// are exactly their files at each start; a bytecode cache or a module
     /// planted beside them (when the jail could write there) goes.
@@ -258,8 +338,35 @@ mod tests {
         assert_eq!(names(PLUGIN_NAME), vec!["__init__.py", "plugin.yaml"]);
         assert_eq!(
             names(crate::code::plugin::PLUGIN_NAME),
-            vec!["__init__.py", "guards.py", "plugin.yaml"]
+            vec![
+                "__init__.py",
+                "guards.py",
+                "plugin.yaml",
+                "shims",
+                "terminal",
+                "untrusted_path.sh",
+            ]
         );
+        // A file planted among the shims (a `.zshenv` the empty `ZDOTDIR`
+        // would read) is gone at the next start.
+        let shims = home
+            .path()
+            .join("plugins")
+            .join(crate::code::plugin::PLUGIN_NAME)
+            .join("shims");
+        std::fs::write(shims.join(".zshenv"), "export PATH=.").unwrap();
+        install_plugin(home.path()).unwrap();
+        let mut shim_names: Vec<String> = std::fs::read_dir(&shims)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        shim_names.sort();
+        let mut expected: Vec<String> = crate::code::trust::runtime::SHELL_SHIM_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(shim_names, expected);
         let source = std::fs::read_to_string(
             home.path()
                 .join("plugins")

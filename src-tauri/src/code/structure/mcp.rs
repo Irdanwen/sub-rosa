@@ -19,6 +19,7 @@ pub const TOOLS: &[&str] = &[
     "structural_rewrite_apply",
     "symbols",
     "find_symbol",
+    "git_read",
 ];
 
 /// Writes the script into `dir`, a folder the runtime's jail cannot write

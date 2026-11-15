@@ -216,25 +216,50 @@ pub const DEFAULTS: &[Default] = &[
     read("git --version", &["git --version"], &[]),
     read("git help *", &["git help log"], &[]),
     // Versions of the usual tools.
-    read("cargo --version", &["cargo --version"], &[]),
-    read("rustc --version *", &["rustc --version"], &[]),
+    // `cargo` and `rustc` through rustup run the toolchain a
+    // `rust-toolchain.toml` names, a `path` of the folder's choosing
+    // included (fourth audit, D3): only in a folder the person trusts.
+    // Before it, `RUSTUP_TOOLCHAIN` pins the person's toolchain for what
+    // the runtime runs by itself (the linter after a `.rs` write).
+    jailed("cargo --version", &["cargo --version"], &[]),
+    jailed("rustc --version *", &["rustc --version"], &[]),
     read("rustup show *", &["rustup show"], &[]),
     read("node --version", &["node --version"], &[]),
     read("node -v", &["node -v"], &[]),
     read("npm --version", &["npm --version"], &[]),
     read("npm -v", &["npm -v"], &[]),
-    read("pnpm --version", &["pnpm --version"], &[]),
-    read("pnpm -v", &["pnpm -v"], &[]),
-    read("yarn --version", &["yarn --version"], &[]),
+    // `yarn` runs the folder's own `yarnPath` (`.yarnrc`, `.yarnrc.yml`)
+    // and `pnpm` its `.pnpmfile.cjs`, even to print their version or list
+    // the packages: only in a folder the person trusts (lot C3.2, fourth
+    // pass; measured by the sieve of `code::trust::sieve_tests`).
+    jailed("pnpm --version", &["pnpm --version"], &[]),
+    jailed("pnpm -v", &["pnpm -v"], &[]),
+    jailed("yarn --version", &["yarn --version"], &[]),
     read("python --version", &["python --version"], &[]),
     read("python3 --version", &["python3 --version"], &[]),
     read("go version", &["go version"], &[]),
     read("tsc --version", &["tsc --version"], &[]),
     read("make --version", &["make --version"], &[]),
     read("npm ls *", &["npm ls"], &[]),
-    read("pnpm ls *", &["pnpm ls"], &[]),
-    read("cargo tree *", &["cargo tree -d"], &[]),
-    read("cargo metadata *", &["cargo metadata --no-deps"], &[]),
+    jailed("pnpm ls *", &["pnpm ls"], &[]),
+    // `cargo tree` and `cargo metadata` with dependencies run the folder's
+    // `build.rustc-wrapper` (`.cargo/config.toml`) to learn the target:
+    // only in a folder the person trusts. `--no-deps` runs no program
+    // (measured): everywhere.
+    jailed("cargo tree *", &["cargo tree -d"], &[]),
+    read(
+        "cargo metadata --no-deps *",
+        &[
+            "cargo metadata --no-deps",
+            "cargo metadata --no-deps --format-version 1",
+        ],
+        &["cargo metadata"],
+    ),
+    jailed(
+        "cargo metadata *",
+        &["cargo metadata --format-version 1"],
+        &[],
+    ),
     // --- Files in the project, everywhere ------------------------------------
     read("mkdir *", &["mkdir -p src/a"], &[]),
     read("touch *", &["touch x"], &[]),

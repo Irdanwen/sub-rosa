@@ -1,0 +1,267 @@
+//! Project trust (lot C3.2, ADR-0126 addendum "project trust"): opening a
+//! folder in Code mode gives no right to what the folder brings until the
+//! person trusts it.
+//!
+//! - [`inventory`] lists what the folder brings that can run something or
+//!   steer the agent (instructions, the project's code rules, hooks,
+//!   commands, agents, skills, plugins, MCP servers, imports out of the
+//!   folder, git's hooks and the settings that make git run a program),
+//!   read by the confined reader without running anything, and hashes it
+//!   into a fingerprint.
+//! - [`store`] keeps the person's answer (trusted, or read only) for the
+//!   folder and that fingerprint, in the app's data folder, outside the
+//!   jail, never in the folder.
+//! - [`granted`] is the one question every consumer asks: the inventory,
+//!   only when the person trusts the folder as it is now. A changed
+//!   fingerprint is a new question. The code rules read the project's file
+//!   through it (`code::rules::RuleSet::assemble`), from the very bytes it
+//!   hashed; the Code mode block marks the instruction files "not approved"
+//!   until it answers; the project's commands (`!`cmd``, lot C3.3), hooks
+//!   (C3.4) and MCP servers must ask it before they run anything.
+//!
+//! Reading the folder's code stays possible whatever the answer.
+
+pub mod commands;
+pub mod inventory;
+pub mod runtime;
+pub mod store;
+
+#[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
+mod launchers_tests;
+#[cfg(test)]
+mod runtime_tests;
+#[cfg(test)]
+mod shell_tests;
+#[cfg(test)]
+mod sieve_tests;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::Serialize;
+
+pub use inventory::{Inventory, Item, Kind};
+pub use store::Choice;
+
+static FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn file() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
+    FILE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The answers this process reads, set at each runtime spawn (as
+/// `code::rules::use_home`): the app's data folder for the app, the CLI's
+/// own folder for the code CLI, which never writes it.
+pub fn use_home(hermes_home: &Path) {
+    if let Some(dir) = hermes_home.parent() {
+        *file() = Some(dir.join(store::FILE_NAME));
+    }
+}
+
+/// The answers' file for this process, if a runtime was spawned.
+#[must_use]
+pub fn store_path() -> Option<PathBuf> {
+    file().clone()
+}
+
+/// The person's home folder, where `~` points.
+fn home_dir() -> PathBuf {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Where a folder stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Never answered.
+    Unknown,
+    /// Trusted as it is now.
+    Trusted,
+    /// Kept read only as it is now.
+    ReadOnly,
+    /// Answered for content that has changed since: asked again.
+    Changed,
+    /// More than Sub Rosa reads to check it: read only, and trust is not
+    /// offered.
+    Incomplete,
+}
+
+/// A folder's inventory and where it stands.
+#[derive(Clone, Debug, Serialize)]
+pub struct Status {
+    pub folder: String,
+    pub state: State,
+    pub inventory: Inventory,
+    /// When the standing answer was given.
+    pub answered_at: Option<String>,
+}
+
+/// Where `root` (canonical) stands against the answers in `store`. A folder
+/// that brings nothing is still answered for: trust also lets its code
+/// (builds, tests, scripts) run under the jail without asking (second
+/// pass, the jailed rules).
+#[must_use]
+pub fn status_with(root: &Path, store: Option<&Path>) -> Status {
+    let inventory = inventory::read(root, &home_dir());
+    let answer = store.and_then(|store| store::find(store, root));
+    let state = if inventory.incomplete.is_some() {
+        State::Incomplete
+    } else {
+        match &answer {
+            Some(record) if record.fingerprint == inventory.fingerprint => match record.choice {
+                Choice::Trusted => State::Trusted,
+                Choice::ReadOnly => State::ReadOnly,
+            },
+            Some(_) => State::Changed,
+            None => State::Unknown,
+        }
+    };
+    Status {
+        folder: root.to_string_lossy().into_owned(),
+        state,
+        answered_at: answer.map(|record| record.at),
+        inventory,
+    }
+}
+
+/// The inventory of `root` (canonical), only when the person trusts the
+/// folder as it is now, against the answers in `store`. It carries the
+/// bytes it hashed (`Inventory::bytes`, `Inventory::rules_bytes`): a
+/// consumer reads those, never the disk again.
+#[must_use]
+pub fn granted_with(root: &Path, store: Option<&Path>) -> Option<Inventory> {
+    let status = status_with(root, store);
+    (status.state == State::Trusted).then_some(status.inventory)
+}
+
+/// [`granted_with`] against this process's answers. Every consumer of what
+/// a folder brings asks this before it reads or runs any of it.
+#[must_use]
+pub fn granted(root: &Path) -> Option<Inventory> {
+    granted_with(root, store_path().as_deref())
+}
+
+/// Keeps the person's `choice` for `root` (canonical), given for the card
+/// that showed `fingerprint`: refused when the folder changed since (its
+/// fingerprint is no longer the one shown) and, for trust, when its
+/// inventory is incomplete.
+pub fn decide_with(
+    root: &Path,
+    store: &Path,
+    fingerprint: &str,
+    choice: Choice,
+) -> Result<Status, String> {
+    let status = status_with(root, Some(store));
+    if status.inventory.fingerprint != fingerprint {
+        return Err("this folder changed since the card was shown".to_string());
+    }
+    if choice == Choice::Trusted && status.inventory.incomplete.is_some() {
+        return Err("this folder brings more than Sub Rosa reads to check it".to_string());
+    }
+    store::record(store, root, fingerprint, choice)?;
+    Ok(status_with(root, Some(store)))
+}
+
+/// The fingerprint each session saw first, in this process: what the
+/// runtime froze in its prompt at the session's start.
+static SESSIONS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// What the Code mode block says of the folder's instruction files while
+/// the person has not trusted the folder: the runtime shows them to the
+/// agent anyway (at the top, above it up to the git root, and in its
+/// subfolders as the agent reads them), marked not approved. Added in every
+/// folder not trusted, with or without files at its top. For a `session`,
+/// trust counts only if it covers what the session started with: the
+/// runtime froze the files of that moment in the session's prompt. `None`
+/// only when it does.
+#[must_use]
+pub fn instructions_note(
+    root: &Path,
+    store: Option<&Path>,
+    session: Option<&str>,
+) -> Option<String> {
+    let status = status_with(root, store);
+    let first = session.filter(|id| !id.is_empty()).map(|id| {
+        let mut seen = SESSIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        seen.entry(id.to_string())
+            .or_insert_with(|| status.inventory.fingerprint.clone())
+            .clone()
+    });
+    let covered = status.state == State::Trusted
+        && first
+            .as_deref()
+            .is_none_or(|first| first == status.inventory.fingerprint);
+    if covered {
+        return None;
+    }
+    // Fixed words only: a name read from the disk never reaches the prompt.
+    let files = status.inventory.instruction_labels();
+    let mut note = note_for(&files);
+    if status.state == State::Trusted {
+        note.push_str(STARTED_BEFORE);
+    }
+    Some(note)
+}
+
+/// The folder an answer may be kept for: `received` only when it is the
+/// project of the chat the person answers from (`project`, the app's record
+/// of that chat's Code mode), compared as the disk resolves both (links,
+/// `..`). A parent, the home, another project or no project at all is
+/// refused (lot C3.2, fifth pass: the folder never comes from a card).
+pub fn session_root(
+    received: &Path,
+    project: Option<&Path>,
+) -> Result<PathBuf, crate::domain::types::AppError> {
+    let refused = || {
+        crate::domain::types::AppError::new(
+            "code_project_trust_refused",
+            "Only the folder this chat works on can be trusted from it.",
+        )
+    };
+    let received = received.canonicalize().map_err(|_| refused())?;
+    let project = project
+        .and_then(|project| project.canonicalize().ok())
+        .ok_or_else(refused)?;
+    if received == project {
+        Ok(received)
+    } else {
+        Err(refused())
+    }
+}
+
+/// The note, for the fixed `labels` of the files found.
+#[must_use]
+pub fn note_for(labels: &[String]) -> String {
+    let files = if labels.is_empty() {
+        "none at its top".to_string()
+    } else {
+        labels.join(", ")
+    };
+    UNTRUSTED_MD.trim().replace("{files}", &files)
+}
+
+/// The note when it cannot be told whether the folder is trusted: added
+/// anyway (a note too many costs nothing; one missing disarms the only
+/// written protection).
+#[must_use]
+pub fn fallback_note() -> String {
+    note_for(&[])
+}
+
+/// What the note adds when the folder was trusted after the session began.
+const STARTED_BEFORE: &str = " This chat started before the user trusted the folder as it is now: the instruction files in your context are from that moment. The user can start a new chat to work with the approved ones.";
+
+/// The note for instruction files the person has not approved.
+const UNTRUSTED_MD: &str = include_str!("../prompts/untrusted.md");

@@ -148,6 +148,10 @@ pub(crate) struct HeadlessOptions<'a> {
     /// that refuses every approval, where a refused check is the policy's
     /// answer and not the person's (`--approvals deny`).
     pub offer_checks: bool,
+    /// `--trust-folder`: the person running the CLI trusts the folder as
+    /// it is now (project trust): the answer is kept before the runtime
+    /// starts, so it starts as for a trusted folder.
+    pub trust_folder: bool,
 }
 
 /// Takes the checks server's working folder away from a runtime that is not
@@ -326,6 +330,34 @@ pub(crate) async fn start_runtime(
     let code_mcp = crate::code::structure::mcp::write_script(&mcp_dir)
         .map(|script| crate::code::structure::mcp::entry(&python, &script))
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
+    // The folder's trust, asked before anything is written (lot C3.2): it
+    // decides the language servers and how git runs for this runtime. The
+    // CLI keeps its answers beside its home, and writes one only for
+    // `--trust-folder`.
+    let trust_store = hermes_home
+        .parent()
+        .map(|dir| dir.join(crate::code::trust::store::FILE_NAME));
+    if options.trust_folder {
+        let store = trust_store.as_deref().ok_or_else(|| {
+            AppError::new("hermes_bridge_home_failed", "The CLI's folder is unknown.")
+        })?;
+        let status = crate::code::trust::status_with(options.working_dir, Some(store));
+        crate::code::trust::decide_with(
+            options.working_dir,
+            store,
+            &status.inventory.fingerprint,
+            crate::code::trust::Choice::Trusted,
+        )
+        .map_err(|message| {
+            AppError::new(
+                "code_project_trust_refused",
+                format!("The folder cannot be trusted: {message}."),
+            )
+        })?;
+    }
+    let folder_status =
+        crate::code::trust::status_with(options.working_dir, trust_store.as_deref());
+    let folder_trusted = folder_status.state == crate::code::trust::State::Trusted;
     let checks_entry = crate::code::checks::mcp::install(&mcp_dir)
         .map(|script| crate::code::checks::mcp::entry(&python, &script))
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
@@ -333,13 +365,17 @@ pub(crate) async fn start_runtime(
     // was the jail's to write before, so a link may wait there.
     super::home_prep::write_owned(
         &hermes_home.join("config.yaml"),
-        &(render_code_config(
-            options.model,
-            options.proxy_port,
-            options.proxy_token,
-            &code_mcp,
-            &checks_entry,
-        ) + &crate::code::toolchain::lsp_config_block(&hermes_home)),
+        &crate::code::trust::runtime::shaped(
+            &render_code_config(
+                options.model,
+                options.proxy_port,
+                options.proxy_token,
+                &code_mcp,
+                &checks_entry,
+            ),
+            &hermes_home,
+            folder_trusted,
+        ),
     )
     .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
     super::guard::install_headless(&hermes_home)?;
@@ -360,7 +396,16 @@ pub(crate) async fn start_runtime(
     require_jail_for_read_only(options.write_grant, sandboxed)?;
     super::home_prep::write_owned(
         &hermes_home.join("SOUL.md"),
-        &render_code_soul(sandboxed, options.model, !options.write_grant),
+        &render_code_soul(
+            sandboxed,
+            options.model,
+            !options.write_grant,
+            // The note on a folder not trusted, as the app's Code mode gives
+            // it (fourth pass: the CLI's runs had none).
+            (!folder_trusted)
+                .then(|| cli_note(&folder_status.inventory.instruction_labels()))
+                .as_deref(),
+        ),
     )
     .map_err(|error| AppError::new("hermes_bridge_soul_failed", error.to_string()))?;
 
@@ -404,7 +449,14 @@ pub(crate) async fn start_runtime(
     // in-app terminal reader) on a runtime no window drives.
     cmd.env("PYTHONDONTWRITEBYTECODE", "1")
         .env_remove("HERMES_DESKTOP");
-    cmd.current_dir(options.working_dir);
+    // Started in its home, given the folder by `TERMINAL_CWD`, git disarmed
+    // in a folder not trusted (lot C3.2, `code::trust::runtime`).
+    let spawned = crate::code::trust::runtime::prepare_with(
+        &mut cmd,
+        &hermes_home,
+        Some(options.working_dir),
+        Some(&folder_status),
+    );
     // Its own session, as the app's runtime: the jail cannot signal the CLI
     // or join its group, and the whole tree goes at shutdown.
     super::sandbox_profile::own_session(&mut cmd);
@@ -435,6 +487,7 @@ pub(crate) async fn start_runtime(
     if let Some(run) = run {
         run.led_by(child.id());
     }
+    crate::code::trust::runtime::remember(&hermes_home, spawned);
     crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
     let mut runtime = HeadlessRuntime {
         child: Some(child),
@@ -484,6 +537,48 @@ fn write_sandbox_profile_for_cli(
             .join("hermes-sandbox.sb"),
         &profile,
     )
+}
+
+/// The CLI's jail for a runtime of `data_dir` on `working_dir` (write
+/// granted, the `loopback` ports open), as a profile's text: what the
+/// trust's sieve runs each command under (`code::trust::sieve_tests`).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn cli_jail_profile_for_tests(
+    data_dir: &Path,
+    working_dir: &Path,
+    loopback: &[u16],
+) -> Option<String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let jail_tmp = super::sandbox_profile::prepare_jail_tmp().ok()?;
+    let hermes_home = code_hermes_home(data_dir);
+    Some(cli_sandbox_profile(
+        &CliJail {
+            home: &home,
+            data_dir,
+            hermes_home: &hermes_home,
+            working_dir,
+            write_grant: true,
+            jail_tmp: &jail_tmp,
+        },
+        loopback,
+        &[],
+    ))
+}
+
+/// A runtime home made as the app makes it before a start (its folders,
+/// its `.env`), for the trust's sieve.
+#[cfg(all(test, unix))]
+pub(crate) fn prepare_home_for_tests(hermes_home: &Path) -> Result<(), AppError> {
+    super::home_prep::prepare(hermes_home)?;
+    super::home_prep::write_owned(&hermes_home.join("SOUL.md"), "You are Sub Rosa.\n")
+        .map_err(|error| AppError::new("hermes_bridge_soul_failed", error.to_string()))
+}
+
+/// The jail's temp folder as a jailed runtime gets it in `TMPDIR`, for the
+/// trust's sieve.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn jail_tmp_for_tests() -> Option<PathBuf> {
+    super::sandbox_profile::jail_tmp_for_env()
 }
 
 /// Where a run of the CLI is jailed.
@@ -721,7 +816,7 @@ fn render_code_config(
 /// section when the jail is on, then the code notes for `model`'s family,
 /// which end on when to stop. A run's model never changes (`--resume` keeps
 /// it), so unlike the app's chats the notes can live in `SOUL.md`.
-fn render_code_soul(sandboxed: bool, model: &str, plan: bool) -> String {
+fn render_code_soul(sandboxed: bool, model: &str, plan: bool, untrusted: Option<&str>) -> String {
     let identity = super::JUNE_SOUL_MD
         .split("\n\n")
         .next()
@@ -731,8 +826,21 @@ fn render_code_soul(sandboxed: bool, model: &str, plan: bool) -> String {
     } else {
         ""
     };
-    let code = crate::code::prompts::code_block(model, crate::code::prompts::Surface::Cli { plan });
+    let mut code =
+        crate::code::prompts::code_block(model, crate::code::prompts::Surface::Cli { plan });
+    if let Some(note) = untrusted {
+        code = crate::code::prompts::with_note(&code, note);
+    }
     format!("{identity}\n{CODE_SOUL_MD}{sandbox}\n{code}\n")
+}
+
+/// The note on a folder not trusted, for the CLI: the person trusts it with
+/// `--trust-folder`, not from the app's Code mode bar.
+fn cli_note(labels: &[String]) -> String {
+    crate::code::trust::note_for(labels).replace(
+        "The user can trust the folder from the Code mode bar.",
+        "The user can trust the folder by running the command again with --trust-folder.",
+    )
 }
 
 fn environment_hint(sandboxed: bool, write_grant: bool, working_dir: &Path) -> Option<String> {
@@ -910,16 +1018,31 @@ mod tests {
 
     #[test]
     fn the_code_soul_says_sub_rosa_and_mentions_the_jail_only_when_on() {
-        let jailed = render_code_soul(true, "kimi-k2-7-code", false);
+        let jailed = render_code_soul(true, "kimi-k2-7-code", false, None);
         assert!(jailed.starts_with("You are Sub Rosa"));
         assert!(jailed.contains("code run started from the command line"));
         assert!(jailed.contains("Seatbelt"));
-        assert!(!render_code_soul(false, "kimi-k2-7-code", false).contains("Seatbelt"));
+        assert!(!render_code_soul(false, "kimi-k2-7-code", false, None).contains("Seatbelt"));
+    }
+
+    /// A folder not trusted: the CLI's run is told so, before the stop rule,
+    /// with the way the CLI trusts a folder (third audit, C3).
+    #[test]
+    fn the_code_soul_carries_the_note_on_a_folder_not_trusted() {
+        let note = cli_note(&[]);
+        assert!(note.contains("git is not available in it"));
+        assert!(note.contains("--trust-folder"));
+        assert!(!note.contains("Code mode bar"));
+        let soul = render_code_soul(true, "kimi-k2-7-code", false, Some(&note));
+        let at = soul.find("Instruction files not approved").unwrap();
+        assert!(at < soul.find("## When you are done").unwrap());
+        assert!(!render_code_soul(true, "kimi-k2-7-code", false, None)
+            .contains("Instruction files not approved"));
     }
 
     #[test]
     fn the_code_soul_carries_the_model_familys_notes_and_ends_on_the_stop_rule() {
-        let kimi = render_code_soul(true, "kimi-k2-7-code", false);
+        let kimi = render_code_soul(true, "kimi-k2-7-code", false, None);
         assert!(kimi.contains(crate::code::prompts::CODE_PROMPT_VERSION));
         assert!(kimi.contains("family kimi, edits replace"));
         let done = kimi.find("## When you are done").unwrap();
@@ -927,10 +1050,10 @@ mod tests {
         // Not a chat: no review panel, and none of the app's long-task note.
         assert!(!kimi.contains("Code mode is on"));
         assert!(!kimi.contains("notify_on_complete"));
-        let gpt = render_code_soul(true, "openai-gpt-55", false);
+        let gpt = render_code_soul(true, "openai-gpt-55", false, None);
         assert!(gpt.contains("family gpt, edits v4a"));
         assert!(gpt.contains("*** Begin Patch"));
-        let plan = render_code_soul(true, "kimi-k2-7-code", true);
+        let plan = render_code_soul(true, "kimi-k2-7-code", true, None);
         assert!(plan.contains("This is a plan run"));
         assert!(!plan.contains("## Editing files"));
     }
@@ -996,6 +1119,7 @@ mod tests {
                 proxy_port: 1,
                 proxy_token: "t",
                 offer_checks: true,
+                trust_folder: false,
             };
             let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
             assert!(

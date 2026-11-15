@@ -40,6 +40,7 @@ impl Toy {
             sed_bsd: false,
             env_changed: Vec::new(),
             glob_skips_dots: false,
+            trusted: true,
         }
     }
 
@@ -517,7 +518,18 @@ fn the_file_tools_ask_for_a_path_out_of_the_project() {
     let inside = [toy.root.join("src/main.rs").to_string_lossy().into_owned()];
     let outside = [toy.home.join(".ssh/id_rsa").to_string_lossy().into_owned()];
     let git = [toy.root.join(".git/config").to_string_lossy().into_owned()];
-    let at = |tool: &str, paths: &[String]| decide(&set, &ctx, &Call::Paths { tool, paths }).action;
+    let at = |tool: &str, paths: &[String]| {
+        decide(
+            &set,
+            &ctx,
+            &Call::Paths {
+                tool,
+                paths,
+                unread: false,
+            },
+        )
+        .action
+    };
     assert_eq!(at("write_file", &inside), Action::Allow);
     assert_eq!(at("read_file", &outside), Action::Ask);
     assert_eq!(at("write_file", &git), Action::Ask);

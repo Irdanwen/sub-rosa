@@ -33,6 +33,7 @@
 //! never through a link, never `.git`, never a credential file, `.gitignore`
 //! honoured.
 
+pub mod git_view;
 pub mod lang;
 pub mod mcp;
 pub mod parse;
@@ -390,6 +391,10 @@ pub async fn route(
             Ok(r) => blocking(move || search::apply(&walk::Folder::open(&root)?, &r.id)).await,
             Err(answer) => answer,
         },
+        "/structure/git" => match body::<git_view::GitRead>(raw) {
+            Ok(r) => blocking(move || git_view::read(&root, &r)).await,
+            Err(answer) => answer,
+        },
         "/structure/symbols" => match body::<SymbolsBody>(raw) {
             Ok(r) => blocking(move || symbols::symbols(&walk::Folder::open(&root)?, &r.path)).await,
             Err(answer) => answer,
@@ -415,5 +420,9 @@ pub async fn route(
 
 #[cfg(test)]
 mod bounds_tests;
+#[cfg(test)]
+mod git_view_audit6_tests;
+#[cfg(test)]
+mod git_view_tests;
 #[cfg(test)]
 mod tests;

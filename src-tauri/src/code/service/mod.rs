@@ -546,6 +546,9 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
     crate::code::checks::trust::use_home(hermes_home);
     // The person's code rules, beside them (`code::rules`).
     crate::code::rules::use_home(hermes_home);
+    // The person's answers about a folder's trust, beside them
+    // (`code::trust`, lot C3.2): the rules read a project's file through it.
+    crate::code::trust::use_home(hermes_home);
     command
         .env_remove(COORDS_ENV)
         .env_remove(COORDS_FD_ENV)

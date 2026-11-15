@@ -11,6 +11,7 @@ import {
 } from "../../lib/code-mode";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
+import { ProjectTrust } from "../code/ProjectTrust";
 import { RunGuards } from "../code/RunGuards";
 import { CodeReviewPanel } from "./CodeReviewPanel";
 
@@ -19,8 +20,8 @@ import { CodeReviewPanel } from "./CodeReviewPanel";
  * chat has a working folder: "Code" turns the mode on (recording where the
  * folder starts), and "Review changes" opens the panel where each changed
  * file is kept or reverted. Turning the mode off lives in the panel. While
- * the mode is on, the run's budget and its guards' cards sit beside them
- * (lot C1.6).
+ * the mode is on, the folder's trust (lot C3.2), the run's budget and its
+ * guards' cards sit beside them (lot C1.6).
  */
 export function CodeModeControls({
   sessionId,
@@ -76,6 +77,7 @@ export function CodeModeControls({
           {t("Review changes")}
         </button>
       ) : null}
+      {on ? <ProjectTrust folder={workingDir} sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
       {reviewOpen ? (
         <CodeReviewPanel

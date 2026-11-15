@@ -64,6 +64,12 @@ Options:
                         is there to answer (default: deny). checks allows
                         the folder's detected checks and formatters
                         (run_checks) once each and denies the rest.
+  --trust-folder        You trust the folder as it is now (project trust):
+                        its code rules count, and its builds, tests and
+                        scripts run in the sandbox without asking. Without
+                        it they ask, and git runs none of the repository's
+                        hooks or filters. Refused for a folder that brings
+                        more than Sub Rosa can check.
   -h, --help            Show this help.
   -V, --version         Show the version.
 ";
@@ -210,6 +216,8 @@ pub struct RunArgs {
     pub prompt: PromptSource,
     pub data_dir: Option<PathBuf>,
     pub approvals: ApprovalPolicy,
+    /// `--trust-folder`: the person trusts the folder as it is now.
+    pub trust_folder: bool,
 }
 
 /// What a run without anyone to answer does with what the runtime asks.
@@ -306,10 +314,15 @@ where
     let mut prompt = None;
     let mut data_dir = None;
     let mut approvals = ApprovalPolicy::Deny;
+    let mut trust_folder = false;
 
     while let Some(flag) = args.next() {
         if matches!(flag.as_str(), "-h" | "--help") {
             return Ok(Invocation::Help);
+        }
+        if flag == "--trust-folder" {
+            trust_folder = true;
+            continue;
         }
         let (name, inline) = match flag.split_once('=') {
             Some((name, value)) if name.starts_with("--") => {
@@ -407,6 +420,7 @@ where
         prompt,
         data_dir,
         approvals,
+        trust_folder,
     }))
 }
 

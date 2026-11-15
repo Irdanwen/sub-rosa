@@ -26,6 +26,9 @@
 //! - `rules` (desktop): what a call may do without asking, by tool and
 //!   pattern, a shell command judged command by command (lot C3.1,
 //!   ADR-0126).
+//! - `trust` (desktop): what a folder brings that can run or steer the
+//!   agent, listed without running anything, and the person's trust in it,
+//!   tied to a fingerprint of that content (lot C3.2, ADR-0126 addendum).
 //! - `checks` (desktop): the tests, lints and formatters a working folder
 //!   declares, detected for the `subrosa_checks` MCP server and the
 //!   formatter the plugin runs after an edit (lots C1.3 and C1.5).
@@ -65,3 +68,5 @@ pub mod structure;
 pub mod timeline;
 #[cfg(desktop)]
 pub mod toolchain;
+#[cfg(desktop)]
+pub mod trust;

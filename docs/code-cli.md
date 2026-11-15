@@ -46,6 +46,7 @@ subrosa-code run --dir ~/src/project --model kimi-k2-7-code --budget 0.50 \
 | `--prompt <text>` / `--prompt-file <path>` | What to do. `--prompt-file -` reads stdin. |
 | `--data-dir <folder>` | The app's data folder, when not this build's default. |
 | `--approvals deny\|once\|checks` | What a command the runtime flags gets, since no one is there to answer: `deny` (default), `once`, or `checks`, which allows the folder's detected checks and project formatters (`run_checks`, rules `plugin_rule:subrosa_checks:` and `plugin_rule:subrosa_format:`) once each and denies everything else like `deny`. Under `deny` the run is not offered `run_checks` at all (its server gets no working folder): a check refused by the policy must not read to the agent as refused by a person, whose refusal it never works around. The bench runs with `checks`. |
+| `--trust-folder` | You trust the folder as it is now (project trust, ADR-0126 addendum of 2026-11-07): the answer is kept beside the CLI's home before the runtime starts, so the project's code rules count, its builds, tests and scripts run in the sandbox without asking, and git and the language servers run as usual. Without it, those ask, git runs none of the repository's hooks, filters or drivers, and the language servers are off. Refused for a folder that brings more than Sub Rosa can check. The bench passes it: its tasks' folders are trusted by construction. |
 
 Exit codes: `0` completed, `1` failed, `2` usage, `3` budget reached, `130`
 interrupted. A first Ctrl-C or SIGTERM interrupts the turn and gives it up to
@@ -237,7 +238,7 @@ the code notes for the run's model family from `src-tauri/src/code/prompts/`
 the edit format the family was trained on (V4A `patch` for the GPT and Codex
 models, search and replace for the others) and end on when to stop; a plan
 run gets a plan ending instead. Their first line names the version and the
-family, `<!-- Sub Rosa code-prompt-v3, family kimi, edits replace -->`, so a
+family, `<!-- Sub Rosa code-prompt-v9, family kimi, edits replace -->`, so a
 bench result can be traced to the prompt that produced it.
 
 ## What it does not do yet

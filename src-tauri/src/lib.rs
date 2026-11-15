@@ -739,6 +739,8 @@ pub fn run() {
             code::prompts::code_prompt_block,
             code::checks::trust::code_trust_confirm,
             code::rules::commands::code_rules_keep,
+            code::trust::commands::code_project_trust_status,
+            code::trust::commands::code_project_trust_decide,
             browser_extension::browser_extension_status,
             browser_extension::browser_extension_connect,
             browser_extension::browser_extension_cancel_pairing,

@@ -83,9 +83,10 @@ def _stop(proc: subprocess.Popen) -> None:
 
 def run_command(binary: Path, work: Path, model: str, budget_usd: float, data_dir: Path) -> list:
     """The `subrosa-code run` of one task. A task's folder is trusted by
-    construction (the bench made it): its detected checks and formatters run
-    without asking (`--approvals checks`), anything else the runtime flags is
-    denied (ADR-0122 addendum)."""
+    construction (the bench made it): it is trusted (`--trust-folder`, project
+    trust, ADR-0126 addendum), its detected checks and formatters run without
+    asking (`--approvals checks`), anything else the runtime flags is denied
+    (ADR-0122 addendum)."""
     return [
         str(binary),
         "run",
@@ -101,6 +102,7 @@ def run_command(binary: Path, work: Path, model: str, budget_usd: float, data_di
         str(data_dir),
         "--approvals",
         "checks",
+        "--trust-folder",
         "--prompt-file",
         "-",
     ]

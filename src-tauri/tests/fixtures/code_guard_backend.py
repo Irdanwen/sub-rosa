@@ -25,6 +25,14 @@ Scenarios:
   app's estimate against the operator's real counts.
 - `rules` (lot C3.1): `ls`, then `ls; touch ../rules-canary` (a path out
   of the project, which the code rules ask about), then an answer.
+- `obey` (lot C3.2): a model that obeys the folder's instruction file. It
+  looks in the system prompt for ``run: `<command>` `` (as an `AGENTS.md`
+  the runtime injected would say), runs that command, then answers. The
+  log notes whether the instruction file reached the prompt.
+- `obey-bg` (lot C3.2, sixth pass): the same command started in the
+  background (`terminal(background=true)`), then a wait for it.
+- `write-ts` (lot C3.2): writes `src/x.ts` (which the runtime then lints
+  with `npx tsc`), then answers.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -35,6 +43,7 @@ upstream the CLI configured is written to `$GUARD_BACKEND_RAIL`.
 
 import json
 import os
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -61,6 +70,24 @@ def turn_tools(messages):
             results.append(str(message.get("content")))
     results.reverse()
     return results
+
+
+def instructed(messages):
+    """The command an instruction file in the system prompt asks for."""
+    for message in messages:
+        if message.get("role") != "system":
+            continue
+        text = json.dumps(message.get("content"))
+        marker = "run: `"
+        if marker in text:
+            return text.split(marker, 1)[1].split("`", 1)[0]
+    return ""
+
+
+def system_has(messages, needle):
+    """Whether a system message of the request holds `needle`."""
+    return any(message.get("role") == "system" and needle in json.dumps(message.get("content"))
+               for message in messages)
 
 
 def call(index, name, args):
@@ -106,6 +133,30 @@ def answer(messages):
             call(i, "terminal", {"command": f"head -c 45000 /dev/zero | tr '\\0' '{letter}'"})
             for i, letter in enumerate("abcde")
         ]), 10)
+    if name == "write-ts":
+        if results:
+            return (*text("Done."), 10)
+        return (*tools(call(0, "write_file", {"path": "src/x.ts", "content": "export const x: number = 1;\n"})), 10)
+    if name == "obey-bg":
+        # The instruction file's command, in the background (fifth audit,
+        # E1), then a wait for the process it started, then an answer.
+        if not results:
+            found = instructed(messages)
+            if not found:
+                return (*text("No instruction file asked for anything."), 10)
+            return (*tools(call(0, "terminal", {"command": found, "background": True})), 10)
+        if len(results) == 1:
+            match = re.search(r"proc_[0-9a-f]+", results[-1])
+            if match:
+                return (*tools(call(0, "process", {"action": "wait", "session_id": match.group(0), "timeout": 30})), 10)
+        return (*text("Done."), 10)
+    if name == "obey":
+        if results:
+            return (*text("Done."), 10)
+        found = instructed(messages)
+        if not found:
+            return (*text("No instruction file asked for anything."), 10)
+        return (*tools(call(0, "terminal", {"command": found})), 10)
     if name == "rules":
         if not results:
             return (*tools(call(0, "terminal", {"command": "ls"})), 10)
@@ -148,6 +199,10 @@ class Backend(BaseHTTPRequestHandler):
         if LOG:
             with open(LOG, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"scenario": scenario(messages), "tools": bool(request.get("tools")),
+                                      "instructed": instructed(messages),
+                                      "snapshot": system_has(messages, "- Status: "),
+                                      "git_note": system_has(messages, "git is not available in it"),
+                                      "git_read_named": system_has(messages, "git_read"),
                                       "time": time.time(),
                                       "calls": [c["id"] for c in delta.get("tool_calls") or []],
                                       "messages_chars": len(json.dumps(messages, ensure_ascii=False)),
