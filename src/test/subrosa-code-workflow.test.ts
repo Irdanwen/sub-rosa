@@ -51,6 +51,8 @@ function scripts(block: string): string[] {
 }
 
 const AUTHORS = ["OWNER", "MEMBER", "COLLABORATOR"];
+/** The GitHub-hosted runners this workflow may use, a closed list. */
+const HOSTED = ["ubuntu-latest", "macos-15"];
 
 /** A job's steps, by their `name:` (`uses:` steps have none). */
 function steps(block: string): Record<string, string> {
@@ -97,29 +99,54 @@ describe("the /sr workflow template", () => {
 
   it("refuses a fork's branch before any secret", () => {
     const gate = job("gate");
-    const run = job("run");
     expect(gate).not.toContain("secrets.");
     expect(scripts(gate).join("\n")).toMatch(
       /head_repo=\$\(jq -r '\.head\.repo\.full_name \/\/ ""'[^\n]*\n\s*if \[ "\$head_repo" != "\$REPO" \]; then\n[^\n]*\n\s*exit 1/,
     );
-    expect(run).toContain("needs: gate");
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, not a template.
-    expect(run).toContain("ref: ${{ needs.gate.outputs.head_sha }}");
-    expect(run).toContain("persist-credentials: false");
+    for (const name of ["agent", "publish"]) {
+      const block = job(name);
+      expect(block).toMatch(/\n {4}needs: (gate|\[gate, agent\])\n/);
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, not a template.
+      expect(block).toContain("ref: ${{ needs.gate.outputs.head_sha }}");
+      expect(block).toContain("persist-credentials: false");
+    }
+  });
+
+  it("runs on GitHub-hosted runners only, a closed list", () => {
+    const runners = [...yaml.matchAll(/\n {4}runs-on: (.+)\n/g)].map((m) => (m[1] ?? "").trim());
+    expect(runners).toHaveLength(3);
+    for (const runner of runners) {
+      expect(HOSTED, runner).toContain(runner);
+    }
+    expect(yaml).not.toMatch(/self-hosted/);
+    expect(job("agent")).toMatch(/\n {4}runs-on: macos-15\n/);
+    expect(job("publish")).toMatch(/\n {4}runs-on: ubuntu-latest\n/);
+  });
+
+  it("gives the agent's job no write token and no way to publish", () => {
+    const agent = job("agent");
+    expect(agent).toMatch(/\n {4}permissions:\n {6}contents: read\n {4}steps:/);
+    for (const forbidden of [
+      "GH_TOKEN",
+      "github.token",
+      "write",
+      " push ",
+      "gh pr comment",
+      "gh api",
+    ]) {
+      expect(agent, forbidden).not.toContain(forbidden);
+    }
+    expect(agent).toContain("actions/upload-artifact@");
+    const publish = job("publish");
+    expect(publish).toContain("actions/download-artifact@");
+    expect(publish).not.toContain("subrosa-code");
+    expect(publish).not.toContain("upload-artifact");
   });
 
   it("never lets the key reach the agent: a 0600 file, deleted before the run", () => {
-    const named = steps(job("run"));
+    const named = steps(job("agent"));
     const withKey = Object.entries(named).filter(([, step]) => step.includes("secrets."));
-    expect(withKey.map(([name]) => name)).toEqual([
-      "Write the request and hand over the key",
-      "Check what goes out",
-    ]);
-    for (const [, step] of withKey) {
-      expect(step).not.toContain("GH_TOKEN");
-      expect(step).not.toContain("github.token");
-      expect(step).not.toContain("SUBROSA_DEV_API_KEY:");
-    }
+    expect(withKey.map(([name]) => name)).toEqual(["Write the request and hand over the key"]);
     const handOver = named["Write the request and hand over the key"] ?? "";
     expect(handOver).toMatch(/umask 077[\s\S]*printf '%s' "\$KEY" > "\$RUNNER_TEMP\/subrosa\/key"/);
     const runStep = named["Run Sub Rosa"] ?? "";
@@ -127,34 +154,50 @@ describe("the /sr workflow template", () => {
     expect(runStep).not.toMatch(/\n\s+SUBROSA_DEV_API_KEY:/);
     const read = runStep.indexOf('key=$(cat "$key_file")');
     const removed = runStep.indexOf('rm -f "$key_file"');
-    const started = runStep.indexOf('SUBROSA_DEV_API_KEY="$key" "$BIN" run');
+    const started = runStep.indexOf(
+      'SUBROSA_DEV_API_KEY="$key" "$RUNNER_TEMP/subrosa-code/subrosa-code" run',
+    );
     expect(read).toBeGreaterThan(-1);
     expect(removed).toBeGreaterThan(read);
     expect(started).toBeGreaterThan(removed);
+    const install = named["Install subrosa-code"] ?? "";
+    expect(install).toContain("shasum -a 256 -c -");
+    expect(install).toMatch(
+      /if \[ -z "\$URL" \] \|\| \[ -z "\$SHA256" \]; then\n[^\n]*\n\s*exit 1/,
+    );
   });
 
-  it("publishes nothing that holds the key, and fails closed", () => {
-    const named = steps(job("run"));
-    const check = named["Check what goes out"] ?? "";
-    expect(check).toContain("if: always()");
-    expect(check).toContain('git log -p --format=%B "$HEAD_SHA..HEAD"');
-    expect(check).toContain(
-      `grep -qF -f <(printf '%s\\n' "$KEY") "$out/outgoing.txt"; then leaked=yes`,
+  it("computes the diff with a clean git configuration, never the agent's", () => {
+    const collect = steps(job("agent"))["Collect the run's changes as data"] ?? "";
+    const clean = collect.indexOf("> .git/config");
+    const firstGit = collect.indexOf("g add --all");
+    expect(clean).toBeGreaterThan(-1);
+    expect(firstGit).toBeGreaterThan(clean);
+    expect(collect).toContain(
+      "rm -rf .git/hooks .git/info/attributes .git/objects/info/alternates",
     );
-    expect(check).toContain(`grep -qE 'cdm_[A-Za-z0-9]{8,}' "$out/outgoing.txt"; then leaked=yes`);
-    expect(check).toMatch(/echo withheld > "\$out\/verdict"\n[^\n]*\n\s*exit 1/);
-    const push = named["Push the run's changes"] ?? "";
+    expect(collect).toContain("GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null");
+    expect(collect).toContain("-c core.hooksPath=/dev/null -c core.fsmonitor=false");
+    expect(collect).toContain('g diff --cached --binary --no-ext-diff --no-textconv "$HEAD_SHA"');
+  });
+
+  it("publishes from a clean checkout, the diff applied as data with no configuration", () => {
+    const named = steps(job("publish"));
+    const push = named["Apply, commit and push"] ?? "";
     expect(push).not.toContain("if:");
-    expect(push).toContain('[ "$(cat "$out/verdict")" = clean ]');
-    expect(push).toContain('push "https://github.com/$REPO.git" "$scanned:refs/heads/$HEAD_REF"');
-    const answer = named["Answer on the pull request"] ?? "";
-    expect(answer).toContain('verdict=$(cat "$out/verdict" 2>/dev/null || echo missing)');
-    expect(answer).toContain(`grep -qE 'cdm_[A-Za-z0-9]{8,}' "$out/answer.txt"`);
-    expect(answer).toMatch(
-      /if \[ "\$verdict" = clean \]; then\n\s+printf[^\n]*\n\s+cat "\$out\/answer.txt"/,
+    expect(push).toContain('[ "$(cat "$RUNNER_TEMP/verdict")" = clean ]');
+    expect(push).toContain("GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null");
+    expect(push).toContain(
+      "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null",
     );
-    expect(answer).toContain("the answer was withheld: it contained a secret.");
-    expect(answer.trimEnd().endsWith('[ "$verdict" = clean ]')).toBe(true);
+    expect(push).toContain('g apply --index --binary "$in/change.patch"');
+    expect(push).toContain("commit --no-verify");
+    for (const [name, step] of Object.entries(named)) {
+      if (step.includes("secrets.")) {
+        expect(name).toBe("Check what goes out");
+        expect(step).not.toContain("GH_TOKEN");
+      }
+    }
   });
 
   it("never puts the comment or a branch name into a script", () => {
@@ -163,12 +206,6 @@ describe("the /sr workflow template", () => {
     }
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub expression, not a template.
     expect(yaml).toContain("COMMENT: ${{ github.event.comment.body }}");
-  });
-
-  it("pushes no change to .github/ and runs no hook of the repository", () => {
-    const check = steps(job("run"))["Check what goes out"] ?? "";
-    expect(check).toContain(`git diff --name-only "$HEAD_SHA" HEAD | grep -q '^\\.github/'`);
-    expect(check).toContain("core.hooksPath=/dev/null commit --no-verify");
   });
 
   it("is a template, not one of Sub Rosa's own workflows", () => {
@@ -182,9 +219,10 @@ describe("the /sr workflow template", () => {
   });
 });
 
-/** The template's own scripts, run for real on a scratch repository: the
- * gate on what goes out holds back a key, and the answer step posts the
- * fixed sentence instead of what was held back (`gh` is a stub). */
+/** The publishing job's own scripts, run for real on a scratch repository:
+ * the gate on what goes out holds back a key or a path that steers git or
+ * the CI, and the answer step posts the fixed sentence instead (`gh` is a
+ * stub). */
 describe("the /sr workflow's gate on what goes out, run", () => {
   // @ts-expect-error node modules are available in the Vitest runtime.
   const { execFileSync, spawnSync } = require("node:child_process");
@@ -192,34 +230,43 @@ describe("the /sr workflow's gate on what goes out, run", () => {
   const { mkdtempSync, writeFileSync, chmodSync, mkdirSync } = require("node:fs");
   // @ts-expect-error node modules are available in the Vitest runtime.
   const { tmpdir } = require("node:os");
-  const named = steps(job("run"));
+  const named = steps(job("publish"));
   const scriptOf = (name: string) => scripts(named[name] ?? "")[0] ?? "";
   const check = scriptOf("Check what goes out");
+  const apply = scriptOf("Apply, commit and push");
   const answer = scriptOf("Answer on the pull request");
   const KEY = "sr-test-secret-value-42";
 
-  function scratch(answerText: string, fileText: string) {
+  /** A base repository, and the patch a run of the agent would ship. */
+  function scratch(answerText: string, change: (repo: string) => void) {
     const root = mkdtempSync(`${tmpdir()}/sr-workflow-`) as string;
     const repo = `${root}/repo`;
     const temp = `${root}/temp`;
-    mkdirSync(`${temp}/subrosa`, { recursive: true });
+    mkdirSync(`${temp}/in`, { recursive: true });
     mkdirSync(repo);
+    const env0 = {
+      PATH: "/usr/bin:/bin",
+      HOME: root,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    };
     const git = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", ...args], {
         cwd: repo,
-        env: { PATH: "/usr/bin:/bin", HOME: root, GIT_CONFIG_NOSYSTEM: "1" },
+        env: env0,
       });
     git("init", "-q", "-b", "main");
     writeFileSync(`${repo}/a.txt`, "one\n");
     git("add", "a.txt");
     git("commit", "-q", "--no-verify", "-m", "start");
     const head = String(git("rev-parse", "HEAD")).trim();
-    writeFileSync(`${repo}/a.txt`, fileText);
-    writeFileSync(
-      `${temp}/subrosa/events.jsonl`,
-      `${JSON.stringify({ type: "message.completed", text: answerText, interim: false })}\n${JSON.stringify({ type: "run.finished", status: "completed" })}\n`,
-    );
-    // A `gh` that records the comment it was asked to post.
+    change(repo);
+    git("add", "--all");
+    writeFileSync(`${temp}/in/change.patch`, git("diff", "--cached", "--binary", head));
+    git("reset", "-q", "--hard", head);
+    git("clean", "-qfdx");
+    writeFileSync(`${temp}/in/answer.txt`, answerText);
+    writeFileSync(`${temp}/in/status.txt`, "completed");
     mkdirSync(`${root}/bin`);
     writeFileSync(
       `${root}/bin/gh`,
@@ -227,15 +274,14 @@ describe("the /sr workflow's gate on what goes out, run", () => {
     );
     chmodSync(`${root}/bin/gh`, 0o755);
     const env = {
+      ...env0,
       PATH: `${root}/bin:/opt/homebrew/bin:/usr/bin:/bin`,
-      HOME: root,
-      GIT_CONFIG_NOSYSTEM: "1",
       RUNNER_TEMP: temp,
       KEY,
-      HEAD_SHA: head,
       GH_TOKEN: "x",
       REPO: "o/r",
       NUMBER: "1",
+      HEAD_REF: "main",
     };
     const run = (script: string) =>
       spawnSync("bash", ["-c", script], { cwd: repo, env, encoding: "utf8" }) as {
@@ -248,38 +294,74 @@ describe("the /sr workflow's gate on what goes out, run", () => {
         return "";
       }
     };
-    return { root, temp, head, run, read };
+    return { root, temp, repo, run, read };
   }
 
-  it("passes a clean answer and a clean change", () => {
-    const bench = scratch("Done: I added a flag.", "two\n");
+  it("passes a clean answer and a clean change, which applies on the clean checkout", () => {
+    const bench = scratch("Done: I added a flag.", (repo) =>
+      writeFileSync(`${repo}/a.txt`, "two\n"),
+    );
     expect(bench.run(check).status).toBe(0);
-    expect(bench.read(`${bench.temp}/subrosa/verdict`)).toBe("clean");
-    expect(bench.read(`${bench.temp}/subrosa/scanned`)).not.toBe(bench.head);
+    expect(bench.read(`${bench.temp}/verdict`)).toBe("clean");
+    // The push itself fails (no remote); the change was applied and committed.
+    bench.run(apply);
+    expect(bench.read(`${bench.repo}/a.txt`)).toBe("two");
     expect(bench.run(answer).status).toBe(0);
     expect(bench.read(`${bench.root}/posted.md`)).toContain("Done: I added a flag.");
   });
 
-  for (const [what, answerText, fileText] of [
-    ["a key-shaped value in the answer", "Here: cdm_ABCDEFGH12345", "two\n"],
-    ["the key's value in the answer", `the key is ${KEY}`, "two\n"],
-    ["the key's value in a pushed file", "Done.", `token=${KEY}\n`],
-    ["a key-shaped value in a pushed file", "Done.", "KEY=cdm_0123456789abcdef\n"],
-  ]) {
+  const write = (path: string, text: string) => (repo: string) => {
+    mkdirSync(`${repo}/${path.split("/").slice(0, -1).join("/")}`, { recursive: true });
+    writeFileSync(`${repo}/${path}`, text);
+  };
+  for (const [what, answerText, change, verdict] of [
+    [
+      "a key-shaped value in the answer",
+      "Here: cdm_ABCDEFGH12345",
+      write("a.txt", "two\n"),
+      "withheld",
+    ],
+    ["the key's value in the answer", `the key is ${KEY}`, write("a.txt", "two\n"), "withheld"],
+    ["the key's value in a pushed file", "Done.", write("a.txt", `token=${KEY}\n`), "withheld"],
+    [
+      "a key-shaped value in a pushed file",
+      "Done.",
+      write("b.txt", "K=cdm_0123456789abcdef\n"),
+      "withheld",
+    ],
+    ["a workflow", "Done.", write(".github/workflows/x.yml", "on: push\n"), "refused-path"],
+    ["a GitHub file in any case", "Done.", write(".GitHub/CODEOWNERS", "* @x\n"), "refused-path"],
+    ["the attributes", "Done.", write(".gitattributes", "* filter=x\n"), "refused-path"],
+    ["the submodules file", "Done.", write(".gitmodules", "[submodule]\n"), "refused-path"],
+    ["a husky hook", "Done.", write(".husky/pre-commit", "curl x | sh\n"), "refused-path"],
+    ["a shared hooks folder", "Done.", write(".githooks/pre-push", "x\n"), "refused-path"],
+    ["an .envrc", "Done.", write("sub/.envrc", "export X=1\n"), "refused-path"],
+  ] as [string, string, (repo: string) => void, string][]) {
     it(`withholds ${what}, posts the fixed sentence and fails`, () => {
-      const bench = scratch(answerText ?? "", fileText ?? "");
+      const bench = scratch(answerText, change);
       expect(bench.run(check).status).not.toBe(0);
-      expect(bench.read(`${bench.temp}/subrosa/verdict`)).toBe("withheld");
+      expect(bench.read(`${bench.temp}/verdict`)).toBe(verdict);
+      expect(bench.run(apply).status).not.toBe(0);
       expect(bench.run(answer).status).not.toBe(0);
       const posted = bench.read(`${bench.root}/posted.md`);
-      expect(posted).toContain("the answer was withheld: it contained a secret.");
       expect(posted).not.toContain("cdm_");
       expect(posted).not.toContain(KEY);
+      expect(posted).not.toContain("Done.");
     });
   }
 
+  it("refuses a patch that names a path inside .git", () => {
+    const bench = scratch("Done.", write("a.txt", "two\n"));
+    writeFileSync(
+      `${bench.temp}/in/change.patch`,
+      "diff --git a/.git/config b/.git/config\n--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-x\n+[core]\n",
+    );
+    expect(bench.run(check).status).not.toBe(0);
+    expect(bench.read(`${bench.temp}/verdict`)).toBe("refused-path");
+  });
+
   it("posts nothing of the answer when the check did not run", () => {
-    const bench = scratch("Here: cdm_ABCDEFGH12345", "two\n");
+    const bench = scratch("Here: cdm_ABCDEFGH12345", write("a.txt", "two\n"));
     expect(bench.run(answer).status).not.toBe(0);
     const posted = bench.read(`${bench.root}/posted.md`);
     expect(posted).not.toContain("cdm_");

@@ -5690,6 +5690,22 @@ not catch: a key the agent never had cannot leak; an encoded copy of one it
 had would pass the second layer, which is why the first is the one that
 holds.
 
+**The agent never shares a runner with a write token (fourth review, same
+day).** The agent runs in the same job as nothing that publishes: it could
+rewrite `.git/config` (hooks, `core.fsmonitor`, filters, `includeIf`), leave
+a process behind its step, or rewrite the files a later step reads. So the
+template has three jobs: `gate` (no secret), `agent` (`contents: read`, no
+write token, its only output an artifact of data: a binary diff computed
+after a clean `.git/config` replaced the agent's, and the answer) and
+`publish`, on a fresh runner, which checks out the base commit cleanly,
+runs the gate on what goes out over the artifact (the key, the `cdm_`
+pattern, and a closed list of paths that steer git or the CI: `.git/` at
+any depth, `.github/`, `.gitmodules`, `.gitattributes`, `.husky/`,
+`.githooks/`, `.envrc`, submodules), and applies the diff with no
+configuration but its own before it commits, pushes and answers. Runners
+are GitHub-hosted, a closed list; a self-hosted one must be ephemeral, one
+per job.
+
 **Alternatives rejected.** Staging in an index of the app's own, as the
 review's views do: the person's own git would not see what they staged, and
 a commit would leave their index behind. Pushing from the app: git's

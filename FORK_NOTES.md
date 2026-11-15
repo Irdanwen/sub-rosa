@@ -5844,6 +5844,15 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   `cdm_[A-Za-z0-9]{8,}` dans la réponse, les patchs et les messages des
   commits à pousser ; au moindre doute, rien n'est poussé, une phrase fixe
   est postée et le job échoue (verdict absent = retenu).
+- **Trois jobs (quatrième revue, 2026-11-15)** : `gate` sans secret,
+  `agent` en `contents: read` sans jeton d'écriture qui ne produit qu'un
+  artefact de données (diff binaire calculé après un `.git/config` propre,
+  réponse), `publish` sur un runner neuf, checkout propre de la base,
+  barrière de sortie sur l'artefact (clé, motif `cdm_`, liste fermée de
+  chemins : `.git/`, `.github/`, `.gitmodules`, `.gitattributes`, `.husky/`,
+  `.githooks/`, `.envrc`, sous-modules), `git apply` sans configuration.
+  Runners hébergés par GitHub seulement (liste fermée), sinon éphémères.
+  13 mutants du modèle, 13 tués.
 
 - **Campagne de mutation (2026-11-15)** : 18 mutants Rust (`hooksPath`
   rétabli, git sans prison, dépôt apparu et « Runs on your side » ignorés,

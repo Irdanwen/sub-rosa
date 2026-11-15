@@ -255,32 +255,45 @@ last message.
   `author_association` is exactly `OWNER`, `MEMBER` or `COLLABORATOR`, and
   GitHub's permission API says the author has `admin` or `write` access now.
   Anyone else starts nothing.
-- **A fork's branch is refused** in a first job that reads no secret; only
-  then does the second job, on your runner, read the `cdm_` key.
+- **A fork's pull request never receives the secrets**: the workflow runs
+  on `issue_comment` only, never `pull_request_target`, and a fork's branch
+  is refused in a first job (`gate`) that reads no secret.
+- **The agent never shares a runner with a write token.** The `agent` job
+  has `contents: read` only: it runs the CLI and produces data, the run's
+  changes as a binary diff against the base commit (computed after a clean
+  `.git/config` replaced whatever the agent left, with no hook, monitor,
+  filter or attribute) and its answer, as an artifact. It pushes and
+  comments nothing. The `publish` job, on a fresh runner, checks out the
+  base commit cleanly, never the agent's tree, takes the artifact as data,
+  applies the diff with no configuration but its own, commits, pushes and
+  answers.
 - **The key never reaches the agent.** The repository secret
   `SUBROSA_CDM_KEY` is written to a file only the runner's user reads; the
   run step reads it, deletes the file, and hands it to the CLI alone as
   `SUBROSA_DEV_API_KEY`, which the CLI wipes at its start (see "The key").
   No child of the CLI inherits a variable whose name or value holds a key.
-  The push token is in the push step only, and the checkout keeps no token
-  in `.git/config`.
-- **Nothing that holds the key goes out.** Before anything is published,
-  the answer and every commit to push (patches and messages) are searched
-  for the key's value and for `cdm_` followed by eight letters or digits.
-  On a match, or when that check did not run, nothing is pushed, a fixed
-  sentence is posted instead of the answer, and the job fails.
-- **A fork's pull request never receives the secrets**: the workflow runs
-  on `issue_comment` only, never `pull_request_target`.
+- **Nothing that holds the key, or steers git or the CI, goes out.** In
+  `publish`, the answer and the diff are searched for the key's value and
+  for `cdm_` followed by eight letters or digits, and the diff's paths
+  against a closed list (`.git/` at any depth, `.github/`, `.gitmodules`,
+  `.gitattributes`, `.husky/`, `.githooks/`, `.envrc`, in any case, and
+  submodules). On a match, or when that check did not run, nothing is
+  pushed, a fixed sentence is posted instead of the answer, and the job
+  fails.
 - **The comment is data**: written to a file the CLI reads with
-  `--prompt-file`, never put into a script. A change under `.github/` is
-  not pushed. The workflow's commit runs no hook.
-- **The runner** is a self-hosted macOS runner labelled `subrosa` where Sub
-  Rosa ran once (its agent runtime is installed) and `subrosa-code` is built:
-  a GitHub-hosted runner has neither. The variables `SUBROSA_CODE_BIN`,
-  `SUBROSA_CODE_MODEL` and `SUBROSA_CODE_BUDGET` set the program, the model
+  `--prompt-file`, never put into a script.
+- **Runners are GitHub-hosted only** (`ubuntu-latest` and `macos-15`, a
+  closed list): a self-hosted runner keeps what the agent left for the next
+  job. One that must be self-hosted has to be ephemeral, one per job
+  (`./config.sh --ephemeral`). The `agent` job installs `subrosa-code` from
+  `SUBROSA_CODE_URL`, checked against `SUBROSA_CODE_SHA256`, and refuses to
+  run without both: no bundle of the CLI and its agent runtime is published
+  yet, so until one is, the person builds it (docs/code-cli.md, "Build")
+  and hosts it. `SUBROSA_CODE_MODEL` and `SUBROSA_CODE_BUDGET` set the model
   and the run budget.
 
-`src/test/subrosa-code-workflow.test.ts` holds these rules on the template.
+`src/test/subrosa-code-workflow.test.ts` holds these rules on the template,
+and runs the publishing job's own scripts on a scratch repository.
 
 ## What it does not do yet
 

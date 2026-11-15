@@ -3,14 +3,24 @@
 #
 # A TEMPLATE. Copy it into YOUR repository as
 # `.github/workflows/subrosa-code.yml`; it is not one of Sub Rosa's own
-# workflows. It needs:
-#   - a self-hosted macOS runner labelled `subrosa`, where Sub Rosa ran once
-#     (its agent runtime is installed) and `subrosa-code` is built
-#     (docs/code-cli.md, "Build");
+# workflows.
+#
+# RUNNERS: GitHub-hosted only. Every `runs-on` below is one of a closed list
+# (`ubuntu-latest`, `macos-15`). Self-hosted runners are FORBIDDEN for this
+# workflow: the agent is not trusted, and a runner that outlives its job
+# keeps whatever it left (a process, a hook, a changed tool) for the next
+# job, the one holding the push token included. If you must use one, it has
+# to be an ephemeral runner, one per job (`./config.sh --ephemeral`), never
+# shared by the agent and the publishing job.
+#
+# It needs:
 #   - the repository secret `SUBROSA_CDM_KEY`: your Carpe Diem `cdm_` key;
-#   - optionally the repository variables `SUBROSA_CODE_BIN` (the program,
-#     default `subrosa-code`), `SUBROSA_CODE_MODEL` (default
-#     `kimi-k2-7-code`) and `SUBROSA_CODE_BUDGET` (dollars, default `0.50`).
+#   - the repository variables `SUBROSA_CODE_URL` and `SUBROSA_CODE_SHA256`:
+#     where to download a `subrosa-code` bundle (the CLI and the agent
+#     runtime it needs, docs/code-cli.md) and its SHA-256; the job refuses
+#     to run without both, or when the download does not match;
+#   - optionally `SUBROSA_CODE_MODEL` (default `kimi-k2-7-code`) and
+#     `SUBROSA_CODE_BUDGET` (dollars, default `0.50`).
 #
 # Who may start it, a closed list, checked twice:
 #   1. the comment's `author_association` is exactly OWNER, MEMBER or
@@ -25,24 +35,29 @@
 # pull request whose branch lives in a fork is refused by the first job,
 # which reads no secret, so the key never meets a fork's code.
 #
-# The key never reaches the agent, and what the agent writes never carries
-# the key out. Two layers:
-#   1. The key goes to a file only the runner's user reads (0600), read and
-#      deleted by the run step before `subrosa-code` starts, and handed to it
-#      for its own start only: the CLI wipes it from its environment before
-#      any thread or child, gives it to its backend on stdin, and strips
-#      every variable whose name or value holds a key (`cdm_` and 8 letters
-#      or digits) from the agent's runtime. No step's shell keeps it in its
-#      environment while the agent runs.
-#   2. A gate on what goes out, that fails closed: before anything is
-#      published, the answer, every commit to push and their messages are
-#      searched for the key's value and for any `cdm_[A-Za-z0-9]{8,}`. On a
-#      match, nothing is pushed, a fixed sentence is posted instead of the
-#      answer, and the job fails. A missing or unreadable verdict is a match.
-#
-# The run's changes are committed by this workflow (never by the agent),
-# only to the pull request's own branch, never when they touch `.github/`,
-# and the key and the push token never share a step.
+# Three jobs, so the agent never shares a runner with a write token:
+#   - `gate` reads no secret: who asked, and from which branch.
+#   - `agent` has `contents: read` and no write token. The key goes to a
+#     file only the runner's user reads (0600), read and deleted before
+#     `subrosa-code` starts, which wipes it from its environment and hands
+#     it to its backend on stdin; no child keeps a variable whose name or
+#     value holds a key. The job only produces DATA: the run's changes as a
+#     binary diff against the base commit (computed after a clean
+#     `.git/config` replaced whatever the agent left there, with no hook,
+#     no monitor, no filter, no attribute) and the run's answer. It pushes
+#     nothing and comments nothing.
+#   - `publish`, on a fresh GitHub-hosted runner, checks out the base commit
+#     cleanly, never the agent's tree, and takes the artifact as data. A
+#     gate on what goes out fails closed: the key's value or any
+#     `cdm_[A-Za-z0-9]{8,}` in the answer or the diff, a path of the diff
+#     under `.git/`, `.github/`, `.gitmodules`, `.gitattributes`, `.husky/`,
+#     `.githooks/` or `.envrc` (a closed list, any case, any depth for
+#     `.git`), or a submodule, and nothing is pushed: a fixed sentence is
+#     posted instead of the answer and the job fails. A missing verdict is a
+#     refusal. Otherwise the diff is applied with no configuration but the
+#     app's (`GIT_CONFIG_NOSYSTEM`, no global, no hook, no monitor, no
+#     attribute), committed and pushed to the pull request's own branch,
+#     and the answer is posted.
 
 name: Sub Rosa code run
 
@@ -97,19 +112,33 @@ jobs:
           echo "head_sha=$(jq -r '.head.sha' <<<"$pr")" >> "$GITHUB_OUTPUT"
           echo "head_ref=$(jq -r '.head.ref' <<<"$pr")" >> "$GITHUB_OUTPUT"
 
-  run:
+  agent:
     needs: gate
-    runs-on: [self-hosted, macOS, subrosa]
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.head_sha }}
           # No token left in .git/config for the agent to read.
           persist-credentials: false
+
+      - name: Install subrosa-code
+        env:
+          URL: ${{ vars.SUBROSA_CODE_URL }}
+          SHA256: ${{ vars.SUBROSA_CODE_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$URL" ] || [ -z "$SHA256" ]; then
+            echo "::error::Set SUBROSA_CODE_URL and SUBROSA_CODE_SHA256: nothing runs without them."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/subrosa-code"
+          curl -fsSL --proto '=https' "$URL" -o "$RUNNER_TEMP/subrosa-code.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/subrosa-code.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/subrosa-code.tar.gz" -C "$RUNNER_TEMP/subrosa-code"
 
       - name: Write the request and hand over the key
         env:
@@ -128,7 +157,6 @@ jobs:
 
       - name: Run Sub Rosa
         env:
-          BIN: ${{ vars.SUBROSA_CODE_BIN || 'subrosa-code' }}
           MODEL: ${{ vars.SUBROSA_CODE_MODEL || 'kimi-k2-7-code' }}
           BUDGET: ${{ vars.SUBROSA_CODE_BUDGET || '0.50' }}
         run: |
@@ -139,72 +167,120 @@ jobs:
           rm -f "$key_file"
           # In the CLI's environment only, which it wipes at its start: this
           # shell's own environment never holds the key.
-          SUBROSA_DEV_API_KEY="$key" "$BIN" run --dir "$GITHUB_WORKSPACE" --model "$MODEL" \
+          SUBROSA_DEV_API_KEY="$key" "$RUNNER_TEMP/subrosa-code/subrosa-code" run \
+            --dir "$GITHUB_WORKSPACE" --model "$MODEL" \
             --budget "$BUDGET" --approvals checks \
             --prompt-file "$RUNNER_TEMP/subrosa/request.txt" \
             > "$RUNNER_TEMP/subrosa/events.jsonl"
           echo "exit=$?" > "$RUNNER_TEMP/subrosa/exit.txt"
           unset key
 
-      - name: Check what goes out
+      - name: Collect the run's changes as data
         if: always()
         env:
-          KEY: ${{ secrets.SUBROSA_CDM_KEY }}
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/subrosa"
-          rm -f "$out/verdict" "$out/key"
-          events="$out/events.jsonl"
-          jq -rs '[.[] | select(.type == "message.completed" and (.interim | not))] | last | .text // "The run gave no answer."' "$events" > "$out/answer.txt" 2>/dev/null || echo "The run gave no answer." > "$out/answer.txt"
-          # The run's changes, committed here (the agent commits nothing).
-          git add --all
-          if ! git diff --cached --quiet; then
-            git -c user.name="Sub Rosa" -c user.email="subrosa@users.noreply.github.com" \
-              -c core.hooksPath=/dev/null commit --no-verify -q -m "Sub Rosa: changes after /sr"
-          fi
-          git rev-parse HEAD > "$out/scanned"
-          # Everything that would leave: the answer, every commit's patch and
-          # message since the pull request's head.
-          {
-            cat "$out/answer.txt"
-            git log -p --format=%B "$HEAD_SHA..HEAD"
-          } > "$out/outgoing.txt"
+          out="$RUNNER_TEMP/out"
+          rm -rf "$out"
+          mkdir -p "$out"
+          rm -f "$RUNNER_TEMP/subrosa/key"
+          jq -rs '[.[] | select(.type == "message.completed" and (.interim | not))] | last | .text // "The run gave no answer."' "$RUNNER_TEMP/subrosa/events.jsonl" > "$out/answer.txt" 2>/dev/null || echo "The run gave no answer." > "$out/answer.txt"
+          jq -rs '[.[] | select(.type == "run.finished")] | last | .status // "unknown"' "$RUNNER_TEMP/subrosa/events.jsonl" > "$out/status.txt" 2>/dev/null || echo unknown > "$out/status.txt"
+          # Nothing the agent left in the repository's git folder is read:
+          # a clean configuration first, no hook, no attribute, no borrowed
+          # objects, then git with no other configuration at all.
+          printf '[core]\n\trepositoryformatversion = 0\n\tbare = false\n' > .git/config
+          rm -rf .git/hooks .git/info/attributes .git/objects/info/alternates
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          export GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+          g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null "$@"; }
+          g add --all
+          g diff --cached --binary --no-ext-diff --no-textconv "$HEAD_SHA" > "$out/change.patch"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: subrosa-run
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+
+  publish:
+    needs: [gate, agent]
+    if: always() && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base commit, checked out cleanly: never the agent's tree.
+          ref: ${{ needs.gate.outputs.head_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: subrosa-run
+          path: ${{ runner.temp }}/in
+
+      - name: Check what goes out
+        env:
+          KEY: ${{ secrets.SUBROSA_CDM_KEY }}
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/in"
+          rm -f "$RUNNER_TEMP/verdict"
+          touch "$in/answer.txt" "$in/change.patch"
+          cat "$in/answer.txt" "$in/change.patch" > "$RUNNER_TEMP/outgoing.txt"
           leaked=no
           # The key's value read from a builtin, never put on a command line.
-          if [ -n "$KEY" ] && grep -qF -f <(printf '%s\n' "$KEY") "$out/outgoing.txt"; then leaked=yes; fi
-          if grep -qE 'cdm_[A-Za-z0-9]{8,}' "$out/outgoing.txt"; then leaked=yes; fi
+          if [ -n "$KEY" ] && grep -qF -f <(printf '%s\n' "$KEY") "$RUNNER_TEMP/outgoing.txt"; then leaked=yes; fi
+          if grep -qE 'cdm_[A-Za-z0-9]{8,}' "$RUNNER_TEMP/outgoing.txt"; then leaked=yes; fi
           if [ "$leaked" = yes ]; then
-            echo withheld > "$out/verdict"
+            echo withheld > "$RUNNER_TEMP/verdict"
             echo "::error::What the run would publish contains a secret: nothing is pushed or posted."
             exit 1
           fi
-          if git diff --name-only "$HEAD_SHA" HEAD | grep -q '^\.github/'; then
-            echo withheld-github > "$out/verdict"
-            echo "::error::The run changed .github/: nothing is pushed. Review it locally."
+          # Every path the diff names, both sides, as git reads them.
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          paths=$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false apply --numstat -z "$in/change.patch" 2>/dev/null | tr '\0' '\n' | cut -f3- ; grep -E '^(diff --git|rename (from|to)|copy (from|to)) ' "$in/change.patch" || true)
+          # A closed list of what a run may never change, in any case.
+          if printf '%s\n' "$paths" | tr '[:upper:]' '[:lower:]' | grep -qE '(^|[ /])(\.git(/|$)|\.github/|\.gitmodules($| )|\.gitattributes($| )|\.husky/|\.githooks/|\.envrc($| ))'; then
+            echo refused-path > "$RUNNER_TEMP/verdict"
+            echo "::error::The run changed a file that steers git or the CI: nothing is pushed."
             exit 1
           fi
-          echo clean > "$out/verdict"
+          if grep -qE '^(new file mode|new mode|old mode|deleted file mode|index [0-9a-f]+\.\.[0-9a-f]+) 160000' "$in/change.patch"; then
+            echo refused-path > "$RUNNER_TEMP/verdict"
+            echo "::error::The run changed a submodule: nothing is pushed."
+            exit 1
+          fi
+          echo clean > "$RUNNER_TEMP/verdict"
 
-      - name: Push the run's changes
+      - name: Apply, commit and push
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_REF: ${{ needs.gate.outputs.head_ref }}
-          HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/subrosa"
-          # Only what was checked, and only when it was found clean.
-          [ "$(cat "$out/verdict")" = clean ]
-          scanned=$(cat "$out/scanned")
-          if [ "$scanned" = "$HEAD_SHA" ]; then
+          [ "$(cat "$RUNNER_TEMP/verdict")" = clean ]
+          in="$RUNNER_TEMP/in"
+          if [ ! -s "$in/change.patch" ]; then
             echo "No change to push."
             exit 0
           fi
-          git -c core.hooksPath=/dev/null \
-            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64)" \
-            push "https://github.com/$REPO.git" "$scanned:refs/heads/$HEAD_REF"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          export GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+          g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null "$@"; }
+          g apply --index --binary "$in/change.patch"
+          g -c user.name="Sub Rosa" -c user.email="subrosa@users.noreply.github.com" \
+            commit --no-verify -q -m "Sub Rosa: changes after /sr"
+          g -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64)" \
+            push "https://github.com/$REPO.git" "HEAD:refs/heads/$HEAD_REF"
 
       - name: Answer on the pull request
         if: always()
@@ -214,24 +290,25 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/subrosa"
+          in="$RUNNER_TEMP/in"
+          out="$RUNNER_TEMP"
           verdict=$(cat "$out/verdict" 2>/dev/null || echo missing)
-          status=$(jq -rs '[.[] | select(.type == "run.finished")] | last | .status // "unknown"' "$out/events.jsonl" 2>/dev/null || echo unknown)
+          status=$(head -c 40 "$in/status.txt" 2>/dev/null | tr -cd 'a-z_' || true)
           case "$verdict" in
             clean)
               # Searched again here, for the pattern: fails closed.
-              if grep -qE 'cdm_[A-Za-z0-9]{8,}' "$out/answer.txt"; then
+              if grep -qE 'cdm_[A-Za-z0-9]{8,}' "$in/answer.txt"; then
                 verdict=withheld
               fi
               ;;
           esac
           if [ "$verdict" = clean ]; then
-            printf '**Sub Rosa** (%s)\n\n' "$status" > "$out/answer.md"
-            cat "$out/answer.txt" >> "$out/answer.md"
+            printf '**Sub Rosa** (%s)\n\n' "${status:-unknown}" > "$out/answer.md"
+            cat "$in/answer.txt" >> "$out/answer.md"
           elif [ "$verdict" = missing ]; then
             printf '**Sub Rosa**: the answer could not be checked, so it is not posted. See the workflow run.\n' > "$out/answer.md"
-          elif [ "$verdict" = withheld-github ]; then
-            printf '**Sub Rosa**: the run changed .github/, so nothing was pushed. Review its changes locally.\n' > "$out/answer.md"
+          elif [ "$verdict" = refused-path ]; then
+            printf '**Sub Rosa**: the run changed a file that steers git or the CI, so nothing was pushed. Review its changes locally.\n' > "$out/answer.md"
           else
             printf '**Sub Rosa**: the answer was withheld: it contained a secret.\n' > "$out/answer.md"
           fi
