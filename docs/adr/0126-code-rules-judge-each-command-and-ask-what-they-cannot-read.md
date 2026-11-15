@@ -2799,3 +2799,14 @@ resolved; a literal word that names a file ignored for its place) are
 killed too: 21 mutants, 21 killed, each on a copy with the barrier
 compared before and after; the last two under the machine's one-suite
 lock, in place since the kernel panic of 2026-11-14.
+
+**The end-to-end run, and what it taught.** On the final head, the trust's
+end-to-end run first failed twice: the hooks added to its trapped
+repository wrote their witnesses under literal names of the folder
+(`touch w/hook-pre`), which the over-approximation puts in the
+fingerprint, so a witness appearing mid-run withdrew the trust and every
+later card read "not trusted". That is the over-approximation working as
+written, not a gap: a hook that writes a file its own line names changes
+what was trusted. The witnesses are now named through
+`$CLAUDE_PROJECT_DIR`, a word the reader leaves unresolved; both runs then
+pass (`code_rules_cli` 1/1, `code_trust_cli` 6/6, exit 0).
