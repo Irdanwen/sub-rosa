@@ -7,8 +7,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
 /** `filtered`: the run has a proxy of its own, the only way out of its
- * jail. `unfiltered`: jailed, but its network is the app runtime's, not
- * filtered by run. `noSandbox`: no jail at all (Windows, unrestricted). */
+ * jail. `unfiltered`: the session runs in the app's sandboxed runtime, whose
+ * network is not filtered by run. `noSandbox`: the session runs without the
+ * jail (the unrestricted mode, Windows, or a session whose runtime is not
+ * known). Rust decides it from the session's mode, never from what the
+ * machine could do. */
 export type RunNetworkState = "filtered" | "unfiltered" | "noSandbox";
 
 export type RunNetworkRefusal = { at: string; host: string; port: number; reason: string };
@@ -19,13 +22,22 @@ export type RunNetwork = {
   hosts: string[];
   opened: [string, number][];
   refusals: RunNetworkRefusal[];
+  /** The run's ledger cannot be written: every connection is refused. */
+  ledgerUnavailable: boolean;
+  /** Rows that could not be written. */
+  lost: number;
 };
 
 export function codeRunNetwork(sessionId: string): Promise<RunNetwork> {
   return invoke<RunNetwork>("code_run_network", { request: { sessionId } });
 }
 
-/** Allows `host` for this run only, never beyond it. */
-export function allowHostForRun(sessionId: string, host: string): Promise<RunNetwork> {
-  return invoke<RunNetwork>("code_run_allow_host", { request: { sessionId, host } });
+/** Allows `host` for the run `runId` (the one the card shows) only, never
+ * beyond it; refused when that run is no longer the chat's. */
+export function allowHostForRun(
+  sessionId: string,
+  runId: string,
+  host: string,
+): Promise<RunNetwork> {
+  return invoke<RunNetwork>("code_run_allow_host", { request: { sessionId, runId, host } });
 }

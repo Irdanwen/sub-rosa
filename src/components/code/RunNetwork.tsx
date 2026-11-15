@@ -1,8 +1,9 @@
 import "../../styles/code-guards.css";
 import { IconGlobe } from "central-icons/IconGlobe";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
+import { useModalFocus } from "../../lib/modal-focus";
 import {
   allowHostForRun,
   codeRunNetwork,
@@ -24,6 +25,8 @@ export function RunNetwork({ sessionId }: { sessionId: string }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const card = useRef<HTMLSpanElement>(null);
+  useModalFocus(card, { open, onClose: () => setOpen(false) });
 
   const load = useCallback(() => {
     codeRunNetwork(sessionId)
@@ -42,7 +45,10 @@ export function RunNetwork({ sessionId }: { sessionId: string }) {
 
   const allow = (host: string) => {
     setError(null);
-    allowHostForRun(sessionId, host)
+    // The run the card shows: Rust refuses if it is no longer the chat's.
+    const runId = network.runId;
+    if (!runId) return;
+    allowHostForRun(sessionId, runId, host)
       .then((next) => {
         setNetwork(next);
         setDraft("");
@@ -70,6 +76,7 @@ export function RunNetwork({ sessionId }: { sessionId: string }) {
       {open ? (
         <span className="code-guards-cards">
           <span
+            ref={card}
             className="code-guards-card code-network-card"
             role="dialog"
             aria-label={t("Run network")}
@@ -77,6 +84,20 @@ export function RunNetwork({ sessionId }: { sessionId: string }) {
             <span className="code-guards-card-text">
               <span className="code-guards-card-title">{t("Run network")}</span>
               <span className="code-guards-card-body">{titleOf(network)}</span>
+              {network.ledgerUnavailable ? (
+                <span className="code-guards-error" role="alert">
+                  {network.lost === 1
+                    ? t(
+                        "The run's egress ledger cannot be written: every connection is refused, and 1 row was lost.",
+                      )
+                    : t(
+                        "The run's egress ledger cannot be written: every connection is refused, and {count} rows were lost.",
+                        {
+                          count: network.lost,
+                        },
+                      )}
+                </span>
+              ) : null}
               {network.state === "filtered" ? (
                 <>
                   <span className="code-network-heading">{t("Hosts this run may open")}</span>
@@ -143,7 +164,8 @@ export function RunNetwork({ sessionId }: { sessionId: string }) {
 
 function openedCount(network: Network, host: string): string {
   const found = network.opened.find(([name]) => name === host);
-  return found ? ` · ${t("{count} connections", { count: found[1] })}` : "";
+  if (!found) return "";
+  return ` · ${found[1] === 1 ? t("1 connection") : t("{count} connections", { count: found[1] })}`;
 }
 
 function Refusal({ refusal, onAllow }: { refusal: RunNetworkRefusal; onAllow: () => void }) {
@@ -165,7 +187,9 @@ function Refusal({ refusal, onAllow }: { refusal: RunNetworkRefusal; onAllow: ()
 function labelOf(network: Network): string {
   switch (network.state) {
     case "filtered":
-      return t("Network: {count} hosts", { count: network.hosts.length });
+      return network.hosts.length === 1
+        ? t("Network: 1 host")
+        : t("Network: {count} hosts", { count: network.hosts.length });
     case "unfiltered":
       return t("Network not filtered");
     default:
@@ -181,10 +205,10 @@ function titleOf(network: Network): string {
       );
     case "unfiltered":
       return t(
-        "This run shares the network of the app's assistant: the sandbox limits what it writes, not where it connects.",
+        "This run shares the network of the app's assistant: the sandbox limits what it writes, not where it connects. A runtime of its own for Code mode comes in a later lot.",
       );
     default:
-      return t("Without sandbox: nothing limits where the assistant connects.");
+      return t("Without sandbox: nothing limits what the assistant writes or where it connects.");
   }
 }
 
@@ -217,6 +241,19 @@ function reasonText(reason: string): string {
       return t("The secure connection did not name the host it asked for.");
     case "this machine's networks cannot be read":
       return t("This machine's networks could not be read, so nothing is opened.");
+    case "too many connections":
+      return t("Too many connections at once: try again.");
+    case "egress ledger unavailable":
+      return t("The run's egress ledger cannot be written, so nothing is opened.");
+    case "masked credential, encoded":
+      return t("A masked credential was in the request.");
+    case "malformed host":
+    case "unreadable request":
+    case "not a proxy request":
+    case "a body the proxy cannot bound":
+      return t("The request could not be read as one, so it was refused.");
+    case "run closed":
+      return t("The run had ended.");
     case "no valid run token":
       return t("The request did not carry this run's token.");
     default:

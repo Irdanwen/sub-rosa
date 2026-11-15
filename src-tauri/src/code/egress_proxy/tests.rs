@@ -239,15 +239,41 @@ fn a_stand_in_is_found_across_chunks_and_in_basic_values() {
     let mut scanner = masking::Scanner::default();
     assert!(!scanner.feed(first));
     assert!(scanner.feed(second));
-    let seen = scanner.found().unwrap().to_vec();
+    let seen = scanner.found().cloned();
     assert_eq!(
-        masking::refusal(&masked, &seen, "evil.example.org"),
+        masking::refusal(&masked, seen.as_ref(), "evil.example.org"),
         "masked credential to a host not approved for it"
     );
     assert_eq!(
-        masking::refusal(&masked, &seen, "registry.npmjs.org"),
+        masking::refusal(&masked, seen.as_ref(), "registry.npmjs.org"),
         "masked credential in clear text"
     );
+    // In capitals, percent-encoded, in base64 at every alignment and in
+    // both alphabets, across chunks: seen too (D7).
+    let upper = stand_in.to_ascii_uppercase();
+    let percent: String = stand_in.bytes().map(|b| format!("%{b:02X}")).collect();
+    let partial = stand_in.replace('-', "%2d");
+    let mut spellings = vec![upper, percent, partial];
+    {
+        use base64::Engine as _;
+        for lead in ["", "a", "ab"] {
+            let text = format!("{lead}{stand_in}");
+            spellings.push(base64::engine::general_purpose::STANDARD.encode(&text));
+            spellings.push(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&text));
+        }
+    }
+    for spelled in spellings {
+        let body = format!("data={spelled}&x=1");
+        let (first, second) = body.as_bytes().split_at(body.len() / 2);
+        let mut scanner = masking::Scanner::default();
+        let seen = scanner.feed(first) || scanner.feed(second);
+        assert!(seen, "{spelled} must be seen");
+        assert_eq!(
+            masking::refusal(&masked, scanner.found(), "evil.example.org"),
+            "masked credential, encoded"
+        );
+    }
+    assert!(!masking::Scanner::default().feed(b"subrosa masked nothing here %7E"));
     use base64::Engine as _;
     let basic = base64::engine::general_purpose::STANDARD.encode(format!("me:{stand_in}"));
     let decoded = masking::decoded_basic(&format!(
@@ -258,6 +284,7 @@ fn a_stand_in_is_found_across_chunks_and_in_basic_values() {
     // never masked.
     assert!(masking::stand_ins(&[("GH_TOKEN".into(), vec![])], |_| false).is_empty());
     assert!(!masking::maskable("HTTPS_PROXY"));
+    assert!(!masking::maskable("HERMES_HOME"));
     assert!(!masking::maskable("A-B"));
 }
 
@@ -292,6 +319,7 @@ fn the_cli_profile_ends_on_the_runs_network() {
     let work = tempfile::tempdir().unwrap();
     let proxy = super::RunProxy::open(super::RunEgress {
         run_id: "run-profile".into(),
+        ledger: Some(memory()),
         ..Default::default()
     })
     .unwrap();
@@ -308,16 +336,32 @@ fn the_cli_profile_ends_on_the_runs_network() {
     );
 }
 
+/// A ledger in memory, for a proxy the test opens.
+pub(super) fn memory() -> std::sync::Arc<dyn super::LedgerSink> {
+    std::sync::Arc::new(super::MemoryLedger::default())
+}
+
 #[test]
-fn the_runtime_gets_the_proxy_with_its_token_and_stand_ins() {
+fn the_runtime_gets_the_proxy_with_its_token_and_the_declared_variables_only() {
+    let person = |name: &str| -> Option<std::ffi::OsString> {
+        match name {
+            "NPM_TOKEN" => Some("npm_real_secret".into()),
+            "MY_SECRET" => Some("real-secret".into()),
+            "RUST_LOG" => Some("debug".into()),
+            "LEAKY" => Some("cdm_abcdefghijklmnop".into()),
+            _ => None,
+        }
+    };
     let proxy = super::RunProxy::open_with(
         super::RunEgress {
             run_id: "run-env".into(),
-            masked: vec![("MY_SECRET".into(), vec!["api.example.org".into()])],
+            pass_env: vec!["RUST_LOG".into(), "LEAKY".into(), "ABSENT".into()],
+            secret_env: vec!["MY_SECRET".into(), "NPM_TOKEN".into()],
+            ledger: Some(memory()),
             ..Default::default()
         },
         std::sync::Arc::new(super::SystemNet),
-        |name| matches!(name, "NPM_TOKEN" | "MY_SECRET"),
+        person,
     )
     .unwrap();
     let env: std::collections::HashMap<String, String> = proxy.env().into_iter().collect();
@@ -335,23 +379,38 @@ fn the_runtime_gets_the_proxy_with_its_token_and_stand_ins() {
         assert_eq!(&env[name], url);
     }
     assert_eq!(env["NO_PROXY"], "127.0.0.1,localhost,::1");
+    // Declared plain: as it is. Declared secret: a stand-in, never the
+    // value. A provider key under any name, or a variable not set: absent.
+    assert_eq!(env["RUST_LOG"], "debug");
     assert!(env["NPM_TOKEN"].starts_with(masking::PREFIX));
     assert!(env["MY_SECRET"].starts_with(masking::PREFIX));
+    assert!(!env.values().any(|value| value.contains("real")));
+    assert!(!env.contains_key("LEAKY"));
+    assert!(!env.contains_key("ABSENT"));
     assert!(!env.contains_key("GH_TOKEN"));
-    // Opening refuses what the run cannot hold.
-    for (declared, added) in [
-        (vec!["not-declared.example.org"], vec![]),
-        (vec![], vec!["localhost".to_string()]),
-        (vec![], vec!["*.npmjs.org".to_string()]),
+    // Opening refuses what the run cannot hold, and a run with no ledger.
+    for (declared, added, ledger) in [
+        (vec!["not-declared.example.org"], vec![], Some(memory())),
+        (vec![], vec!["localhost".to_string()], Some(memory())),
+        (vec![], vec!["*.npmjs.org".to_string()], Some(memory())),
+        (vec![], vec![], None),
     ] {
         assert!(super::RunProxy::open(super::RunEgress {
             run_id: "run-refused".into(),
             declared,
             added,
+            ledger,
             ..Default::default()
         })
         .is_err());
     }
+    assert!(super::RunProxy::open(super::RunEgress {
+        run_id: "run-refused".into(),
+        pass_env: vec!["HTTPS_PROXY".into()],
+        ledger: Some(memory()),
+        ..Default::default()
+    })
+    .is_err());
 }
 
 #[test]
@@ -401,4 +460,63 @@ fn this_machines_networks_refuse_even_a_public_range() {
         policy::judge_local(&[ip("2606:4700:4700::1111")], None),
         Err("this machine's networks cannot be read")
     );
+}
+
+/// The run's environment is a closed list (D8): the audit's three names,
+/// an unknown one and a provider key are absent; who the person is, the
+/// locale and the shell pass; what the app set on the command stays.
+#[test]
+fn the_runs_environment_is_a_closed_list() {
+    let person: Vec<(std::ffi::OsString, std::ffi::OsString)> = [
+        ("HOME", "/Users/me"),
+        ("USER", "me"),
+        ("LANG", "fr_FR.UTF-8"),
+        ("LC_ALL", "/etc/evil"),
+        ("SHELL", "/bin/zsh"),
+        ("TERM", "xterm-256color"),
+        ("HOMEBREW_GITHUB_API_TOKEN", "ghp_real"),
+        ("GH_ENTERPRISE_TOKEN", "ghe_real"),
+        ("npm_config__authToken", "npm_real"),
+        ("CARGO_REGISTRY_TOKEN", "cargo_real"),
+        ("AWS_SECRET_ACCESS_KEY", "aws_real"),
+        ("SOMETHING_NOBODY_PLANNED", "x"),
+        ("SSH_AUTH_SOCK", "/private/tmp/ssh"),
+        ("PATH", "/Users/me/bin:/usr/bin"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.into(), value.into()))
+    .collect();
+    let mut command = std::process::Command::new("/usr/bin/true");
+    command.env("HERMES_HOME", "/data/code-cli/hermes");
+    command.env("PATH", "/toolchain/bin:/usr/bin");
+    command.env("HTTPS_PROXY", "http://run:t@127.0.0.1:1");
+    command.env_remove("OPENAI_API_KEY");
+    crate::hermes_bridge::headless::close_the_environment_from(&mut command, person.into_iter());
+    let env: std::collections::HashMap<String, String> = command
+        .get_envs()
+        .filter_map(|(name, value)| {
+            Some((name.to_str()?.to_string(), value?.to_str()?.to_string()))
+        })
+        .collect();
+    for absent in [
+        "HOMEBREW_GITHUB_API_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "npm_config__authToken",
+        "CARGO_REGISTRY_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "SOMETHING_NOBODY_PLANNED",
+        "SSH_AUTH_SOCK",
+        "LC_ALL",
+    ] {
+        assert!(!env.contains_key(absent), "{absent} entered the run");
+    }
+    assert!(!env.values().any(|value| value.contains("_real")));
+    assert_eq!(env["HOME"], "/Users/me");
+    assert_eq!(env["USER"], "me");
+    assert_eq!(env["LANG"], "fr_FR.UTF-8");
+    assert_eq!(env["SHELL"], "/bin/zsh");
+    assert_eq!(env["HERMES_HOME"], "/data/code-cli/hermes");
+    assert_eq!(env["PATH"], "/toolchain/bin:/usr/bin");
+    assert!(env["HTTPS_PROXY"].starts_with("http://run:"));
+    assert_eq!(env[crate::hermes_bridge::headless::ENV_CLOSED_MARK], "1");
 }

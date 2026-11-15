@@ -65,8 +65,18 @@ fn refused_v6(ip: Ipv6Addr) -> Option<&'static str> {
     if segments[0] == 0x2001 && segments[1] == 0 {
         return Some("ipv4-in-ipv6");
     }
-    // Documentation (`2001:db8::/32`).
+    // The special-purpose blocks inside `2000::/3` (IANA IPv6
+    // Special-Purpose Address Registry): the IETF protocol assignments
+    // (`2001::/23`: benchmarking, ORCHID, AMT and the rest), documentation
+    // (`2001:db8::/32`, `3fff::/20`, RFC 9637) and SRv6 SIDs (`5f00::/16`,
+    // RFC 9602). Refused whole, over-approximating (D13).
+    if segments[0] == 0x2001 && segments[1] < 0x0200 {
+        return Some("reserved");
+    }
     if segments[0] == 0x2001 && segments[1] == 0x0db8 {
+        return Some("reserved");
+    }
+    if (segments[0] == 0x3fff && segments[1] < 0x1000) || segments[0] == 0x5f00 {
         return Some("reserved");
     }
     // Global unicast only: link-local (`fe80::/10`), unique local

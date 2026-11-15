@@ -48,6 +48,9 @@ pub(crate) struct Launch {
     pub(crate) profile: Option<PathBuf>,
     /// The environment the app set or removed for the runtime.
     pub(crate) envs: Vec<(OsString, Option<OsString>)>,
+    /// The runtime's environment is a closed list (a code run's, ADR-0127
+    /// addendum): a command it serves starts from nothing but `envs`.
+    pub(crate) closed: bool,
 }
 
 impl Launch {
@@ -65,6 +68,10 @@ impl Launch {
         }
         Self {
             profile: profile.filter(|_| jailed),
+            closed: command.get_envs().any(|(key, value)| {
+                key == std::ffi::OsStr::new(super::headless::ENV_CLOSED_MARK)
+                    && value == Some(std::ffi::OsStr::new("1"))
+            }),
             envs: command
                 .get_envs()
                 .map(|(key, value)| (key.to_os_string(), value.map(std::ffi::OsStr::to_os_string)))
@@ -230,6 +237,10 @@ pub(crate) fn run(request: &Request<'_>, watch: &dyn Watch) -> Ran {
         .arg("-f")
         .arg(profile)
         .args(["/bin/sh", "-c", request.command]);
+    // A closed environment stays closed: nothing of this process's.
+    if request.launch.closed {
+        command.env_clear();
+    }
     for (key, value) in &request.launch.envs {
         match value {
             Some(value) => command.env(key, value),

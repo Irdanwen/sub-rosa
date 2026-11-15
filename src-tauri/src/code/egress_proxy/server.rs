@@ -1,15 +1,18 @@
 //! One run's proxy on the loopback: a `CONNECT` tunnel to port 443, or a
-//! plain HTTP request to port 80, each judged before a byte leaves.
+//! plain HTTP request to port 80, each judged before a byte leaves, and
+//! none opened before its ledger row is written.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 
 use super::host::{self, Target};
-use super::{masking, policy, tls, Net, Row, RunState};
+use super::{masking, policy, tls, Decision, Net, Row, RunState};
 
 /// The longest request head read.
 const MAX_HEAD: usize = 16 * 1024;
@@ -19,35 +22,68 @@ const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const NET_DEADLINE: Duration = Duration::from_secs(10);
 /// A tunnel that carries nothing either way for this long is closed.
 const IDLE: Duration = Duration::from_secs(300);
-/// Connections served at once; past it, refused.
+/// Connections served at once; past it, refused (with their row).
 const CONNECTIONS: usize = 64;
 
-pub(super) async fn serve(listener: std::net::TcpListener, run: Arc<RunState>, net: Arc<dyn Net>) {
+pub(super) async fn serve(
+    listener: std::net::TcpListener,
+    run: Arc<RunState>,
+    net: Arc<dyn Net>,
+    mut stopping: watch::Receiver<bool>,
+) {
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
     let places = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
+    let mut tasks = tokio::task::JoinSet::new();
     loop {
-        match listener.accept().await {
-            Ok((stream, peer)) => {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let Ok((stream, peer)) = accepted else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
                 if !peer.ip().is_loopback() {
                     continue;
                 }
-                let (run, net) = (run.clone(), net.clone());
-                let Ok(place) = places.clone().try_acquire_owned() else {
-                    tokio::spawn(async move {
-                        let mut stream = stream;
-                        let _ = reply(&mut stream, 503, "too many connections").await;
-                    });
-                    continue;
-                };
-                tokio::spawn(async move {
-                    handle(stream, &run, net.as_ref()).await;
-                    drop(place);
-                });
+                let (run, net, stopping) = (run.clone(), net.clone(), stopping.clone());
+                match places.clone().try_acquire_owned() {
+                    Ok(place) => {
+                        tasks.spawn(async move {
+                            handle(stream, &run, net.as_ref(), stopping).await;
+                            drop(place);
+                        });
+                    }
+                    // Past the places: refused, and that refusal has its row.
+                    Err(_) => {
+                        tasks.spawn(async move {
+                            let mut stream = stream;
+                            let ledger = Ledger::new(&run);
+                            ledger.refuse(&mut stream, 503, "too many connections").await;
+                        });
+                    }
+                }
+                // What ended is let go as the run goes, so the set stays small.
+                while tasks.try_join_next().is_some() {}
             }
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            changed = stopping.changed() => {
+                if changed.is_err() || *stopping.borrow() {
+                    break;
+                }
+            }
         }
+    }
+    drop(listener);
+    // The run ends: every connection still open ends now and writes its
+    // last row; one that cannot within the grace is cut, and counted lost.
+    let drained = tokio::time::timeout(super::CLOSE_GRACE, async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        run.lost.fetch_add(tasks.len() as u64, Ordering::SeqCst);
+        run.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        tasks.abort_all();
     }
 }
 
@@ -58,6 +94,48 @@ struct Head {
     target: String,
     text: String,
     rest: Vec<u8>,
+}
+
+/// Whether a head is written strictly: every line ends in CRLF, no other
+/// control byte (a bare CR, a NUL, a lone LF), no folded line, and every
+/// header line is `name: value` with a name of token characters. A head a
+/// lax server could read differently is refused (ADR-0127 addendum, D5).
+fn strict(head: &[u8]) -> bool {
+    let mut previous = 0u8;
+    for (index, byte) in head.iter().enumerate() {
+        match *byte {
+            b'\r' => {
+                if head.get(index + 1) != Some(&b'\n') {
+                    return false;
+                }
+            }
+            b'\n' => {
+                if previous != b'\r' {
+                    return false;
+                }
+            }
+            b'\t' => {}
+            byte if byte < 0x20 || byte == 0x7f => return false,
+            _ => {}
+        }
+        previous = *byte;
+    }
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let token = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    };
+    text.split("\r\n")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .all(|line| {
+            !line.starts_with([' ', '\t'])
+                && line.split_once(':').is_some_and(|(name, _)| token(name))
+        })
 }
 
 async fn read_head(stream: &mut TcpStream) -> Option<Head> {
@@ -76,8 +154,11 @@ async fn read_head(stream: &mut TcpStream) -> Option<Head> {
         }
         bytes.extend_from_slice(&chunk[..read]);
     };
+    if !strict(&bytes[..end]) {
+        return None;
+    }
     let text = std::str::from_utf8(&bytes[..end]).ok()?.to_string();
-    let first = text.lines().next()?;
+    let first = text.split("\r\n").next()?;
     let mut words = first.split(' ');
     let method = words.next()?.to_string();
     let target = words.next()?.to_string();
@@ -95,7 +176,7 @@ async fn read_head(stream: &mut TcpStream) -> Option<Head> {
 
 /// The header values named `name` (case folded).
 fn headers<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-    text.lines().skip(1).filter_map(move |line| {
+    text.split("\r\n").skip(1).filter_map(move |line| {
         let (key, value) = line.split_once(':')?;
         key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
     })
@@ -151,7 +232,7 @@ async fn reply(stream: &mut TcpStream, status: u16, reason: &str) -> std::io::Re
     stream.flush().await
 }
 
-/// A connection's row in the making.
+/// A connection's rows in the making.
 struct Ledger<'a> {
     run: &'a RunState,
     started: Instant,
@@ -161,42 +242,84 @@ struct Ledger<'a> {
     method: &'static str,
 }
 
-impl Ledger<'_> {
-    fn write(&self, allowed: bool, reason: &'static str, status: u16, sent: u64, received: u64) {
-        self.run.note(&Row {
-            at: self.at.clone(),
-            host: self.host.clone(),
-            port: self.port,
-            method: self.method,
-            allowed,
-            reason,
-            status,
-            sent,
-            received,
-            duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        });
+impl<'a> Ledger<'a> {
+    fn new(run: &'a RunState) -> Self {
+        Self {
+            run,
+            started: Instant::now(),
+            at: chrono::Utc::now().to_rfc3339(),
+            host: "-".into(),
+            port: 0,
+            method: "?",
+        }
     }
 
+    /// Writes one row and waits until it is stored (`true`).
+    async fn write(
+        &self,
+        decision: Decision,
+        reason: &'static str,
+        status: u16,
+        sent: u64,
+        received: u64,
+    ) -> bool {
+        let closing = decision == Decision::Closed;
+        self.run
+            .record(&Row {
+                at: if closing {
+                    chrono::Utc::now().to_rfc3339()
+                } else {
+                    self.at.clone()
+                },
+                host: self.host.clone(),
+                port: self.port,
+                method: self.method,
+                decision,
+                reason,
+                status,
+                sent,
+                received,
+                duration_ms: if closing {
+                    u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+                } else {
+                    0
+                },
+            })
+            .await
+    }
+
+    /// A refusal: its row first, then the answer.
     async fn refuse(&self, stream: &mut TcpStream, status: u16, reason: &'static str) {
-        self.write(false, reason, status, 0, 0);
+        self.write(Decision::Refused, reason, status, 0, 0).await;
         let _ = reply(stream, status, reason).await;
+    }
+
+    /// The decision to open: its row is written, or nothing opens.
+    async fn open(&self, reason: &'static str) -> bool {
+        self.write(Decision::Allowed, reason, 200, 0, 0).await
     }
 }
 
-async fn handle(mut stream: TcpStream, run: &RunState, net: &dyn Net) {
-    let started = Instant::now();
-    let at = chrono::Utc::now().to_rfc3339();
-    let head = tokio::time::timeout(HEAD_DEADLINE, read_head(&mut stream))
-        .await
-        .ok()
-        .flatten();
-    let mut ledger = Ledger {
-        run,
-        started,
-        at,
-        host: "-".into(),
-        port: 0,
-        method: "?",
+/// What the ledger says of a run whose ledger cannot be written.
+const LEDGER_DOWN: &str = "egress ledger unavailable";
+
+async fn handle(
+    mut stream: TcpStream,
+    run: &RunState,
+    net: &dyn Net,
+    mut stopping: watch::Receiver<bool>,
+) {
+    let mut ledger = Ledger::new(run);
+    if *stopping.borrow() {
+        ledger.refuse(&mut stream, 403, "run closed").await;
+        return;
+    }
+    let head = tokio::select! {
+        head = tokio::time::timeout(HEAD_DEADLINE, read_head(&mut stream)) => head.ok().flatten(),
+        _ = stopping.changed() => {
+            ledger.refuse(&mut stream, 403, "run closed").await;
+            return;
+        }
     };
     let Some(head) = head else {
         ledger.refuse(&mut stream, 400, "unreadable request").await;
@@ -208,7 +331,6 @@ async fn handle(mut stream: TcpStream, run: &RunState, net: &dyn Net) {
     } else {
         known_method(&head.method)
     };
-    // Where it wants to go, read before anything else so the row names it.
     let parsed = if tunnel {
         host::split_authority(&head.target).map(|(host, port)| (host.to_string(), port))
     } else {
@@ -220,7 +342,7 @@ async fn handle(mut stream: TcpStream, run: &RunState, net: &dyn Net) {
     };
     ledger.port = port;
     let Some(target) = host::normalize(&raw_host) else {
-        ledger.host = raw_host.chars().take(80).collect();
+        // Never the client's bytes in the ledger (D4).
         ledger.refuse(&mut stream, 400, "malformed host").await;
         return;
     };
@@ -231,6 +353,10 @@ async fn handle(mut stream: TcpStream, run: &RunState, net: &dyn Net) {
     }
     if run.is_closed() {
         ledger.refuse(&mut stream, 403, "run closed").await;
+        return;
+    }
+    if run.ledger_broken() {
+        ledger.refuse(&mut stream, 503, LEDGER_DOWN).await;
         return;
     }
     let judged = super::lock(&run.list).judge(&target, port, tunnel);
@@ -254,11 +380,7 @@ async fn handle(mut stream: TcpStream, run: &RunState, net: &dyn Net) {
             }
         }
         if seen {
-            let why = masking::refusal(
-                &run.masked,
-                scanner.found().unwrap_or_default(),
-                &ledger.host,
-            );
+            let why = masking::refusal(&run.masked, scanner.found(), &ledger.host);
             ledger.refuse(&mut stream, 403, why).await;
             return;
         }
@@ -286,9 +408,12 @@ async fn handle(mut stream: TcpStream, run: &RunState, net: &dyn Net) {
         return;
     }
     if tunnel {
-        tunnel_to(stream, &ledger, &target, &addresses, head.rest, net, reason).await;
+        tunnel_to(
+            stream, &ledger, &target, &addresses, head.rest, net, reason, stopping,
+        )
+        .await;
     } else {
-        forward(stream, &ledger, &head, &addresses, net, reason).await;
+        forward(stream, &ledger, &head, &addresses, net, reason, stopping).await;
     }
 }
 
@@ -331,6 +456,7 @@ async fn connect_judged(net: &dyn Net, addresses: &[IpAddr], port: u16) -> Optio
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn tunnel_to(
     mut client: TcpStream,
     ledger: &Ledger<'_>,
@@ -339,8 +465,12 @@ async fn tunnel_to(
     early: Vec<u8>,
     net: &dyn Net,
     reason: &'static str,
+    stopping: watch::Receiver<bool>,
 ) {
     if reply(&mut client, 200, "").await.is_err() {
+        ledger
+            .write(Decision::Refused, "client gone", 499, 0, 0)
+            .await;
         return;
     }
     // The greeting, read before the host is contacted: a tunnel opened for
@@ -366,24 +496,55 @@ async fn tunnel_to(
     match (named.as_deref(), expected) {
         (Some(named), Some(expected)) if named == expected => {}
         (None, _) => {
-            ledger.write(false, "no readable TLS name", 403, 0, 0);
+            ledger
+                .write(Decision::Refused, "no readable TLS name", 403, 0, 0)
+                .await;
             return;
         }
         _ => {
-            ledger.write(false, "TLS name differs from the host", 403, 0, 0);
+            ledger
+                .write(
+                    Decision::Refused,
+                    "TLS name differs from the host",
+                    403,
+                    0,
+                    0,
+                )
+                .await;
             return;
         }
     }
+    // Its row before the host is contacted.
+    if !ledger.open(reason).await {
+        return;
+    }
     let Some(mut upstream) = connect_judged(net, addresses, ledger.port).await else {
-        ledger.write(false, "unreachable", 502, 0, 0);
+        ledger
+            .write(Decision::Closed, "unreachable", 502, 0, 0)
+            .await;
         return;
     };
     if upstream.write_all(&hello).await.is_err() {
-        ledger.write(false, "unreachable", 502, 0, 0);
+        ledger
+            .write(Decision::Closed, "unreachable", 502, 0, 0)
+            .await;
         return;
     }
-    let (sent, received, _) = pump(client, upstream, None, None).await;
-    ledger.write(true, reason, 200, sent + hello.len() as u64, received);
+    let pumped = pump(client, upstream, None, None, stopping).await;
+    let why = if pumped.run_ended {
+        "ended by the run's end"
+    } else {
+        "ended"
+    };
+    ledger
+        .write(
+            Decision::Closed,
+            why,
+            200,
+            pumped.sent + hello.len() as u64,
+            pumped.received,
+        )
+        .await;
 }
 
 /// The head of a plain request as it leaves: the path alone on its first
@@ -397,7 +558,7 @@ fn outgoing_head(head: &Head) -> Option<String> {
         path.push_str(query);
     }
     let mut out = format!("{} {path} HTTP/1.1\r\n", head.method);
-    for line in head.text.lines().skip(1) {
+    for line in head.text.split("\r\n").skip(1) {
         let Some((name, _)) = line.split_once(':') else {
             continue;
         };
@@ -447,6 +608,7 @@ async fn forward(
     addresses: &[IpAddr],
     net: &dyn Net,
     reason: &'static str,
+    stopping: watch::Receiver<bool>,
 ) {
     let Some(outgoing) = outgoing_head(head) else {
         ledger.refuse(&mut client, 400, "not a proxy request").await;
@@ -466,48 +628,85 @@ async fn forward(
     let early = &head.rest[..early_len];
     let mut scanner = masking::Scanner::default();
     if scanner.feed(early) {
-        let why = masking::refusal(
-            &ledger.run.masked,
-            scanner.found().unwrap_or_default(),
-            &ledger.host,
-        );
+        let why = masking::refusal(&ledger.run.masked, scanner.found(), &ledger.host);
         ledger.refuse(&mut client, 403, why).await;
         return;
     }
+    if !ledger.open(reason).await {
+        let _ = reply(&mut client, 503, LEDGER_DOWN).await;
+        return;
+    }
     let Some(mut upstream) = connect_judged(net, addresses, ledger.port).await else {
-        ledger.refuse(&mut client, 502, "unreachable").await;
+        ledger
+            .write(Decision::Closed, "unreachable", 502, 0, 0)
+            .await;
+        let _ = reply(&mut client, 502, "unreachable").await;
         return;
     };
     if upstream.write_all(outgoing.as_bytes()).await.is_err()
         || upstream.write_all(early).await.is_err()
     {
-        ledger.write(false, "unreachable", 502, 0, 0);
+        ledger
+            .write(Decision::Closed, "unreachable", 502, 0, 0)
+            .await;
         return;
     }
     let base = (outgoing.len() + early.len()) as u64;
     let left = length - early.len() as u64;
-    let (sent, received, found) = pump(client, upstream, Some(scanner), Some(left)).await;
-    match found {
+    let pumped = pump(client, upstream, Some(scanner), Some(left), stopping).await;
+    match pumped.found {
         Some(seen) => {
-            let why = masking::refusal(&ledger.run.masked, &seen, &ledger.host);
-            ledger.write(false, why, 403, base + sent, received);
+            let why = masking::refusal(&ledger.run.masked, Some(&seen), &ledger.host);
+            ledger
+                .write(
+                    Decision::Refused,
+                    why,
+                    403,
+                    base + pumped.sent,
+                    pumped.received,
+                )
+                .await;
         }
-        None => ledger.write(true, reason, 200, base + sent, received),
+        None => {
+            let why = if pumped.run_ended {
+                "ended by the run's end"
+            } else {
+                "ended"
+            };
+            ledger
+                .write(
+                    Decision::Closed,
+                    why,
+                    200,
+                    base + pumped.sent,
+                    pumped.received,
+                )
+                .await;
+        }
     }
 }
 
-/// The copy itself, both ways until the far side ends or nothing moves for
-/// `IDLE`. With a scanner, what the client sends is read for a stand-in,
-/// and the connection is cut, both ways, the moment one is seen. Returns
-/// the bytes each way and the stand-in seen, if any.
+/// What a copy did.
+struct Pumped {
+    sent: u64,
+    received: u64,
+    found: Option<masking::Seen>,
+    run_ended: bool,
+}
+
+/// The copy itself, both ways until the far side ends, nothing moves for
+/// `IDLE`, or the run ends. With a scanner, what the client sends is read
+/// for a stand-in, and the connection is cut, both ways, the moment one is
+/// seen. A plain request's body is bounded by `left`.
 async fn pump(
     client: TcpStream,
     upstream: TcpStream,
     mut scanner: Option<masking::Scanner>,
     mut left: Option<u64>,
-) -> (u64, u64, Option<Vec<u8>>) {
-    let sent = std::sync::atomic::AtomicU64::new(0);
-    let received = std::sync::atomic::AtomicU64::new(0);
+    mut stopping: watch::Receiver<bool>,
+) -> Pumped {
+    let sent = AtomicU64::new(0);
+    let received = AtomicU64::new(0);
     let (mut client_read, mut client_write) = client.into_split();
     let (mut upstream_read, mut upstream_write) = upstream.into_split();
     let outbound = async {
@@ -532,13 +731,13 @@ async fn pump(
             }
             if let Some(scanner) = scanner.as_mut() {
                 if scanner.feed(&buffer[..read]) {
-                    return scanner.found().map(<[u8]>::to_vec);
+                    return scanner.found().cloned();
                 }
             }
             if upstream_write.write_all(&buffer[..read]).await.is_err() {
                 break;
             }
-            sent.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+            sent.fetch_add(read as u64, Ordering::Relaxed);
         }
         let _ = upstream_write.shutdown().await;
         None
@@ -553,29 +752,40 @@ async fn pump(
             if client_write.write_all(&buffer[..read]).await.is_err() {
                 break;
             }
-            received.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+            received.fetch_add(read as u64, Ordering::Relaxed);
         }
         let _ = client_write.shutdown().await;
     };
     tokio::pin!(outbound);
     tokio::pin!(inbound);
     // The far side's end ends the connection; the client's end of what it
-    // sends only half-closes it (the answer still comes).
+    // sends only half-closes it (the answer still comes). The run's end
+    // ends it at once.
     let mut client_done = false;
-    loop {
+    let mut found = None;
+    let mut run_ended = *stopping.borrow();
+    while !run_ended {
         tokio::select! {
-            found = &mut outbound, if !client_done => {
-                if found.is_some() {
-                    return (sent.load(std::sync::atomic::Ordering::Relaxed), received.load(std::sync::atomic::Ordering::Relaxed), found);
+            seen = &mut outbound, if !client_done => {
+                if seen.is_some() {
+                    found = seen;
+                    break;
                 }
                 client_done = true;
             }
             () = &mut inbound => break,
+            changed = stopping.changed() => {
+                if changed.is_err() || *stopping.borrow() {
+                    run_ended = true;
+                    break;
+                }
+            }
         }
     }
-    (
-        sent.load(std::sync::atomic::Ordering::Relaxed),
-        received.load(std::sync::atomic::Ordering::Relaxed),
-        None,
-    )
+    Pumped {
+        sent: sent.load(Ordering::Relaxed),
+        received: received.load(Ordering::Relaxed),
+        found,
+        run_ended,
+    }
 }

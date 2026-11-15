@@ -243,7 +243,16 @@ class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/livez"):
             return self._json({"ok": True})
-        return self._json({"object": "list", "data": [{"id": "fake-model", "object": "model"}]})
+        # The backend's envelope with one model; its context window only when
+        # `GUARD_BACKEND_CONTEXT` says one (lot C4.1: the runtime then has it
+        # from the catalog, never from a third party).
+        model = {"id": "fake-model", "object": "model", "provider": "played", "name": "fake-model",
+                 "modelType": "text", "traits": [], "capabilities": [], "priceUnit": "token",
+                 "priceDescription": ""}
+        window = os.environ.get("GUARD_BACKEND_CONTEXT")
+        if window:
+            model["contextTokens"] = int(window)
+        return self._json({"success": True, "object": "list", "data": [model]})
 
     def do_POST(self):
         length = int(self.headers.get("content-length", 0))

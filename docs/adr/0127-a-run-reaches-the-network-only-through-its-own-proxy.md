@@ -194,3 +194,99 @@ holds.
   undeclared hosts (the gate); bytes inside an allowed tunnel are the
   host's to judge (an allowed host that accepts uploads is a way out, which
   is why the default list of a Hermes run is empty).
+
+## Addendum 2026-11-15: the ledger is complete by construction, the environment is closed
+
+An independent audit (7.1/10) found the kernel and the proxy sound, and the
+ledger and the masking not. Its essays are kept as tests
+(`egress_proxy/audit_tests.rs`), each defect turned into what must hold.
+
+**The ledger (D1, D2, D3, D4, D10).** The ledger is the P4 gate's measure,
+so it may not lose a row, and nothing may open without one.
+- A connection opens only once its decision row (host, port, run, decision,
+  reason) is **stored**: the proxy hands the row to its writer and waits for
+  the answer before it contacts the host (`RunState::record`, a bounded
+  queue of 1,024 rows, so a flood waits for its turn rather than pushing
+  anything out). A second row at the end adds the bytes and the duration
+  (`closed, ended`). Every refusal has its row before its answer, the 503
+  past 64 connections included. Ten thousand empty connections are ten
+  thousand rows (test).
+- The ledger is a `LedgerSink` the run is opened with; without one, the
+  run's proxy does not open. The code CLI's is the app's database
+  (`PoolLedger`, one transaction per batch); a database that cannot be
+  opened and the run does not start. A write that fails breaks the run's
+  ledger: from then on every connection is refused (`egress ledger
+  unavailable`, said on the card), the rows not written are counted
+  (`lost`), and at the run's end a row says how many were lost and the run
+  fails. No shared buffer, no eviction, no silent loss.
+- The end of a run closes every connection still open, waits up to five
+  seconds for their last row (`closed, ended by the run's end`), then stops
+  the listener; a connection that could not write in time is cut and
+  counted lost. The CLI closes the proxy after the runtime is stopped.
+- A malformed host is written `-`, never the client's bytes.
+
+**The environment (D7, D8).** A jailed run's environment is a closed list,
+by construction (`headless::close_the_environment_from`, built on
+`child_env::closed` shared with lot C5.1): who the person is, their locale
+(`LANG`, `LC_*` without a `/`), terminal and temp folder, `SHELL` (the one
+thing of theirs the runtime needs, named), and what the app sets itself
+(its home, the toolchain's `PATH`, the run's proxy). Nothing else enters,
+whatever its name: `HOMEBREW_GITHUB_API_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+`npm_config__authToken` and anything nobody planned are absent (test). The
+person may declare a variable for the run (`--pass-env`, passed as it is,
+never a value that holds a provider key) or declare it secret
+(`--mask-env`, passed as a stand-in). Nothing is masked by default any
+more: the defaults are absent, which is stronger. The folder's commands
+the runtime runs (`jailed_run`) start from the same closed list. A
+stand-in is found as written, in capitals, percent-encoded, and in base64
+at every alignment in both alphabets.
+
+**The card (D9, D11, D12).** Its state comes from the session's runtime as
+the app recorded it (`session_owner`), never from what the machine could
+do: the sandboxed runtime on a machine that jails is "Network not
+filtered"; the unrestricted runtime, or a session whose runtime is not
+known, is "Without sandbox: nothing limits what the assistant writes or
+where it connects". "Allow for this run" carries the run the card shows,
+and is refused once that run is no longer the chat's. The card takes its
+keyboard and focus from `useModalFocus`; its counts have their singular.
+The app's shared runtime stays out of this lot: the card says so, and a
+runtime of its own for Code mode is a later lot.
+
+**The proxy (D5, D6, D13).** A request head is read strictly: every line
+ends in CRLF, no other control byte, no folded line, header names are
+tokens; anything else is refused before it is judged. A ClientHello with
+`encrypted_client_hello` (or its outer extensions) is refused: the name
+the server acts on is hidden. The address rule refuses the special blocks
+inside `2000::/3`: `2001::/23` whole, `2001:db8::/32`, `3fff::/20`,
+`5f00::/16`.
+
+**The runtime's own three hosts, without a patch.** The gate's finding
+(`openrouter.ai`, `pypi.org`, `github.com`) is closed by what the app
+writes, not by changing the runtime:
+- `pypi.org`: before each start the app writes the runtime's own update
+  check cache, `$HERMES_HOME/.update_check`, dated now, with the pinned
+  version read from its source: the runtime reads it instead of asking,
+  for six hours, longer than a run. The jail cannot write that file;
+- `openrouter.ai`: the run's config holds `model.context_length`, the
+  model's window from the operator's catalog (read through the run's
+  backend, and announced in the provider proxy's `/v1/models` too), else
+  the runtime's own minimum, 64,000 tokens, which only makes it compress
+  sooner. With a window in its config the runtime never looks one up;
+- the command scanner (`tirith`): the pinned runtime ships no binary, so
+  it would download one from GitHub's releases at every session, its
+  checksum from the same release. `TIRITH_ENABLED=0` is set for the run:
+  the code rules (ADR-0126) already judge every command before it runs,
+  and a download the app does not pin is what this lot keeps out.
+
+Measured on 2026-11-15, offline and free (`tests/code_egress_cli.rs`, the
+code CLI with its pinned runtime under its real jail and proxy, a played
+model): three tasks, two with a model whose window the catalog does not say
+(config `context_length: 64000`) and one with a window announced
+(`131072`, in the config and the provider proxy's listing): **0 ledger
+rows, 0 undeclared host, opened or tried**. The runtime contacted nothing.
+The scenario run with `--allow-host github.com`: github.com opened (its two
+rows), `exfil.example.org` refused, nothing else; no `pypi.org`,
+`openrouter.ai` nor release download. The bench test holds the list of
+undeclared hosts to none, and a lost row fails it. The P4 gate is met for
+the Hermes engine on this measure; a paid pass on the real bench remains to
+be run with a real model id, at a cost written beforehand.

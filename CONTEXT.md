@@ -1727,8 +1727,9 @@ itself, and writes one ledger row per connection (lot C4.1, ADR-0127).
 _Avoid_: "firewall", "allowlist" in copy ("hosts this run may open").
 
 **Stand-in** (of a credential) — what a run's commands see in place of a
-credential variable the app masks (`NPM_TOKEN`, `GH_TOKEN`...): a value made
-for the run that authenticates nothing. The proxy refuses it wherever it can
+variable the person declares secret for the run (`--mask-env`): a value made
+for the run that authenticates nothing. Undeclared credentials are not
+masked: they are absent, the run's environment being a closed list. The proxy refuses it wherever it can
 read it; it never puts the real value back (ADR-0127).
 _Avoid_: "placeholder token", "fake token" in copy ("masked credential").
 

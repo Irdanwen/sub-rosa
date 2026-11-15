@@ -1,17 +1,26 @@
 //! The run's network card (lot C4.1): what the run may open, what it
 //! opened, what was refused, and "Allow for this run".
+//!
+//! Its state is read from what is true of the session, never from what the
+//! machine could do (ADR-0127 addendum, D9): a run with a proxy of its own
+//! in this process is `filtered`; a session the app runs in its sandboxed
+//! runtime, on a machine that jails, is `unfiltered` (the jail bounds what
+//! it writes, not where it connects); anything else, the unrestricted
+//! runtime and a session whose home is not known included, is `noSandbox`.
 
 use serde::Deserialize;
 use tauri::AppHandle;
 
 use super::RunNetwork;
 use crate::domain::types::AppError;
+use crate::hermes_bridge::session_owner::{self, Owner};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeRunNetworkRequest {
     pub session_id: String,
-    /// For "Allow for this run": the host to allow.
+    /// For "Allow for this run": the run the card shows, and the host.
+    pub run_id: Option<String>,
     pub host: Option<String>,
 }
 
@@ -26,14 +35,27 @@ async fn run_of(app: &AppHandle, session_id: &str) -> Result<Option<String>, App
         .map(|run| run.id))
 }
 
-/// The network of `run_id` as this process knows it: its proxy's when one
-/// lives here; otherwise the run shares the network of the app's runtime,
-/// jailed or not.
-pub(crate) fn network_of(run_id: Option<String>) -> RunNetwork {
+/// The runtime the session runs in, as the app recorded it: the sandboxed
+/// one only when the record says so (an unknown session is the shared
+/// home's, `session_owner::owner_of`).
+async fn jailed_session(app: &AppHandle, session_id: &str) -> bool {
+    let Ok(data_dir) = crate::app_paths::app_data_dir(app) else {
+        return false;
+    };
+    if session_owner::valid_session_id(session_id).is_err() {
+        return false;
+    }
+    let shared_home = data_dir.join(Owner::Shared.dir_name());
+    session_owner::owner_of(&shared_home, session_id).await == Owner::Sandboxed
+}
+
+/// The network of `run_id`: its proxy's when one lives here; otherwise the
+/// session's runtime decides, `jailed` saying it runs in the sandboxed one.
+pub(crate) fn network_of(run_id: Option<String>, jailed: bool) -> RunNetwork {
     if let Some(state) = run_id.as_deref().and_then(super::live) {
         return state.network();
     }
-    let state = if crate::hermes_bridge::headless::sandbox_available() {
+    let state = if jailed && crate::hermes_bridge::headless::sandbox_available() {
         "unfiltered"
     } else {
         "noSandbox"
@@ -44,6 +66,8 @@ pub(crate) fn network_of(run_id: Option<String>) -> RunNetwork {
         hosts: Vec::new(),
         opened: Vec::new(),
         refusals: Vec::new(),
+        ledger_unavailable: false,
+        lost: 0,
     }
 }
 
@@ -53,18 +77,27 @@ pub async fn code_run_network(
     app: AppHandle,
     request: CodeRunNetworkRequest,
 ) -> Result<RunNetwork, AppError> {
-    Ok(network_of(run_of(&app, &request.session_id).await?))
+    let run_id = run_of(&app, &request.session_id).await?;
+    let jailed = jailed_session(&app, &request.session_id).await;
+    Ok(network_of(run_id, jailed))
 }
 
-/// Allows a host for the chat's run only, never beyond it.
+/// Allows a host for the run the card shows, only while it is still the
+/// chat's run, never beyond it.
 #[tauri::command]
 pub async fn code_run_allow_host(
     app: AppHandle,
     request: CodeRunNetworkRequest,
 ) -> Result<RunNetwork, AppError> {
     let host = request.host.unwrap_or_default();
-    let run_id = run_of(&app, &request.session_id).await?;
-    let Some(state) = run_id.as_deref().and_then(super::live) else {
+    let current = run_of(&app, &request.session_id).await?;
+    if request.run_id.is_none() || request.run_id != current {
+        return Err(AppError::new(
+            "code_egress_other_run",
+            "This card shows a run that is no longer the chat's run, so nothing was allowed.",
+        ));
+    }
+    let Some(state) = current.as_deref().and_then(super::live) else {
         return Err(AppError::new(
             "code_egress_unfiltered",
             "This run has no network filter of its own, so there is nothing to allow.",

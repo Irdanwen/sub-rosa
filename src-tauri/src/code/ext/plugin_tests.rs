@@ -85,6 +85,7 @@ impl Toy {
             crate::hermes_bridge::jailed_run::Launch {
                 profile: Some(profile),
                 envs: Vec::new(),
+                closed: false,
             }
         });
         Some(Self {

@@ -1272,6 +1272,7 @@ fn a_real_runtime_offers_the_structural_tools() {
             offer_checks: true,
             trust_folder: true,
             egress: None,
+            context_length: None,
         })
         .await
         .unwrap();

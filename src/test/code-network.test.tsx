@@ -24,6 +24,8 @@ const FILTERED: Network = {
     },
     { at: "2026-11-15T10:00:01Z", host: "169.254.169.254", port: 443, reason: "link-local" },
   ],
+  ledgerUnavailable: false,
+  lost: 0,
 };
 
 beforeEach(() => {
@@ -67,7 +69,7 @@ describe("the run's network card", () => {
       },
     );
     render(<RunNetwork sessionId="s1" />);
-    fireEvent.click(await screen.findByText("Network: 1 hosts"));
+    fireEvent.click(await screen.findByText("Network: 1 host"));
     expect(screen.getByText("github.com · 3 connections")).toBeTruthy();
     expect(screen.getByText("registry.npmjs.org:443")).toBeTruthy();
     expect(
@@ -79,7 +81,7 @@ describe("the run's network card", () => {
     fireEvent.click(allows[0]);
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("code_run_allow_host", {
-        request: { sessionId: "s1", host: "registry.npmjs.org" },
+        request: { sessionId: "s1", runId: "run_1", host: "registry.npmjs.org" },
       }),
     );
     expect(await screen.findByText("registry.npmjs.org")).toBeTruthy();
@@ -96,9 +98,43 @@ describe("the run's network card", () => {
       return FILTERED;
     });
     render(<RunNetwork sessionId="s1" />);
-    fireEvent.click(await screen.findByText("Network: 1 hosts"));
+    fireEvent.click(await screen.findByText("Network: 1 host"));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "*.npmjs.org" } });
     fireEvent.click(screen.getAllByText("Allow for this run").at(-1) as HTMLElement);
     expect(await screen.findByRole("alert")).toBeTruthy();
+  });
+});
+
+describe("the run's network card, what it says", () => {
+  it("counts in the singular and the plural", async () => {
+    mocks.invoke.mockResolvedValue({
+      ...FILTERED,
+      hosts: ["github.com", "pypi.org"],
+      opened: [["github.com", 1]],
+    });
+    render(<RunNetwork sessionId="s1" />);
+    fireEvent.click(await screen.findByText("Network: 2 hosts"));
+    expect(screen.getByText("github.com · 1 connection")).toBeTruthy();
+  });
+
+  it("says when the run's ledger cannot be written", async () => {
+    mocks.invoke.mockResolvedValue({ ...FILTERED, ledgerUnavailable: true, lost: 3 });
+    render(<RunNetwork sessionId="s1" />);
+    fireEvent.click(await screen.findByText("Network: 1 host"));
+    expect(
+      screen.getByText(
+        "The run's egress ledger cannot be written: every connection is refused, and 3 rows were lost.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("closes on Escape and gives focus back", async () => {
+    mocks.invoke.mockResolvedValue(FILTERED);
+    render(<RunNetwork sessionId="s1" />);
+    const opener = await screen.findByText("Network: 1 host");
+    fireEvent.click(opener);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });

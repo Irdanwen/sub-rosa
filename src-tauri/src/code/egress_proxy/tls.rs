@@ -43,6 +43,11 @@ pub(crate) fn read(bytes: &[u8]) -> Hello {
     server_name(&bytes[5..5 + length]).map_or(Hello::Unreadable, Hello::Names)
 }
 
+/// `encrypted_client_hello` and `ech_outer_extensions`
+/// (draft-ietf-tls-esni).
+const ECH: usize = 0xfe0d;
+const ECH_OUTER_EXTENSIONS: usize = 0xfd00;
+
 /// A cursor over a byte slice that refuses to read past it.
 struct Cursor<'a>(&'a [u8]);
 
@@ -91,6 +96,11 @@ fn server_name(record: &[u8]) -> Option<String> {
         let kind = extensions.u16()?;
         let size = extensions.u16()?;
         let data = extensions.take(size)?;
+        // An encrypted ClientHello hides the real name behind the outer
+        // one: the proxy cannot judge it, so it refuses it (D6).
+        if kind == ECH || kind == ECH_OUTER_EXTENSIONS {
+            return None;
+        }
         if kind != 0 {
             continue;
         }

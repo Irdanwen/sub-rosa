@@ -120,8 +120,30 @@ async fn upstream(answer: &'static [u8]) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     (address, received)
 }
 
-fn proxy(run: RunEgress, net: Arc<Played>) -> RunProxy {
-    RunProxy::open_with(run, net, |name| name == "NPM_TOKEN").unwrap()
+/// Each run's ledger, by run id, for `rows_of`.
+static LEDGERS: std::sync::LazyLock<Mutex<HashMap<String, Arc<super::MemoryLedger>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A proxy over `net`, its ledger in memory, `NPM_TOKEN` declared secret.
+fn proxy(mut run: RunEgress, net: Arc<Played>) -> RunProxy {
+    let ledger = Arc::new(super::MemoryLedger::default());
+    LEDGERS
+        .lock()
+        .unwrap()
+        .insert(run.run_id.clone(), ledger.clone());
+    run.ledger = Some(ledger);
+    if !run.secret_env.iter().any(|name| name == "NPM_TOKEN") {
+        run.secret_env.push("NPM_TOKEN".into());
+    }
+    RunProxy::open_with(run, net, |name| {
+        (name == "NPM_TOKEN").then(|| std::ffi::OsString::from("npm_real_value"))
+    })
+    .unwrap()
+}
+
+/// The ledger of `run`.
+fn ledger_of(run: &str) -> Arc<super::MemoryLedger> {
+    LEDGERS.lock().unwrap()[run].clone()
 }
 
 fn token(proxy: &RunProxy) -> String {
@@ -183,14 +205,7 @@ fn connect_head(target: &str, token: &str) -> String {
 /// The proxy's rows for `run`, drained from the ledger's buffer (other
 /// tests' rows are put back).
 fn rows_of(run: &str) -> Vec<crate::egress_ledger::EgressEntry> {
-    let (all, _) = crate::egress_ledger::drain();
-    let (ours, others): (Vec<_>, Vec<_>) = all
-        .into_iter()
-        .partition(|row| row.purpose.starts_with(&format!("code egress {run} ")));
-    for row in others {
-        crate::egress_ledger::record(row);
-    }
-    ours
+    ledger_of(run).rows.lock().unwrap().clone()
 }
 
 async fn settle() {
@@ -224,16 +239,23 @@ async fn a_tunnel_to_a_listed_host_opens_and_is_one_allowed_row() {
     assert_eq!(net.connected(), vec!["140.82.112.3:443".parse().unwrap()]);
     settle().await;
     let rows = rows_of("run-tunnel");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].host, "github.com");
-    assert_eq!(rows[0].status, Some(200));
-    assert_eq!(rows[0].method, "CONNECT");
+    // Its decision, written before the host was contacted, then its end.
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert!(rows
+        .iter()
+        .all(|row| row.host == "github.com" && row.method == "CONNECT"));
     assert_eq!(
         rows[0].purpose,
         "code egress run-tunnel port 443: allowed, declared"
     );
-    assert_eq!(rows[0].request_bytes, hello.len() as u64);
-    assert_eq!(rows[0].response_bytes, 12);
+    assert_eq!(rows[0].request_bytes, 0);
+    assert_eq!(
+        rows[1].purpose,
+        "code egress run-tunnel port 443: closed, ended"
+    );
+    assert_eq!(rows[1].status, Some(200));
+    assert_eq!(rows[1].request_bytes, hello.len() as u64);
+    assert_eq!(rows[1].response_bytes, 12);
     let network = proxy.network();
     assert_eq!(network.opened, vec![("github.com".into(), 1)]);
 }

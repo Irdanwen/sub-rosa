@@ -69,15 +69,24 @@ fn jailed(profile: &Path, proxy: &RunProxy, program: &str, args: &[&str]) -> (Op
     )
 }
 
+/// Each run's ledger, in memory.
+static LEDGERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<super::MemoryLedger>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Opens `run` with a ledger in memory.
+fn open(mut run: RunEgress) -> RunProxy {
+    let ledger = std::sync::Arc::new(super::MemoryLedger::default());
+    LEDGERS
+        .lock()
+        .unwrap()
+        .insert(run.run_id.clone(), ledger.clone());
+    run.ledger = Some(ledger);
+    RunProxy::open(run).unwrap()
+}
+
 fn rows_of(run: &str) -> Vec<crate::egress_ledger::EgressEntry> {
-    let (all, _) = crate::egress_ledger::drain();
-    let (ours, others): (Vec<_>, Vec<_>) = all
-        .into_iter()
-        .partition(|row| row.purpose.starts_with(&format!("code egress {run} ")));
-    for row in others {
-        crate::egress_ledger::record(row);
-    }
-    ours
+    LEDGERS.lock().unwrap()[run].rows.lock().unwrap().clone()
 }
 
 const PROBE: &str = r#"
@@ -95,12 +104,11 @@ except OSError as error:
 #[ignore = "runs sandbox-exec"]
 fn a_program_that_ignores_the_proxy_is_stopped_by_the_kernel() {
     let dir = tempfile::tempdir().unwrap();
-    let proxy = RunProxy::open(RunEgress {
+    let proxy = open(RunEgress {
         run_id: "jail-direct".into(),
         declared: vec!["github.com"],
         ..Default::default()
-    })
-    .unwrap();
+    });
     let profile = profile_for(&proxy, dir.path());
     // curl told to ignore the proxy, to an address (no name to resolve).
     let (code, output) = jailed(
@@ -172,12 +180,11 @@ fn a_program_that_ignores_the_proxy_is_stopped_by_the_kernel() {
 #[ignore = "runs sandbox-exec and one HTTPS request to github.com"]
 fn curl_through_the_proxy_reaches_a_declared_host() {
     let dir = tempfile::tempdir().unwrap();
-    let proxy = RunProxy::open(RunEgress {
+    let proxy = open(RunEgress {
         run_id: "jail-declared".into(),
         declared: vec!["github.com"],
         ..Default::default()
-    })
-    .unwrap();
+    });
     let profile = profile_for(&proxy, dir.path());
     let (code, output) = jailed(
         &profile,
@@ -201,24 +208,27 @@ fn curl_through_the_proxy_reaches_a_declared_host() {
     );
     std::thread::sleep(Duration::from_millis(300));
     let rows = rows_of("jail-declared");
-    assert_eq!(rows.len(), 1, "{rows:#?}");
-    assert_eq!(rows[0].host, "github.com");
-    assert_eq!(rows[0].status, Some(200));
-    assert!(rows[0].response_bytes > 0);
+    // Its decision before the connection, then its end with the bytes.
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert!(rows
+        .iter()
+        .all(|row| row.host == "github.com" && row.status == Some(200)));
+    assert!(rows[0].purpose.ends_with("allowed, declared"), "{rows:#?}");
+    assert!(rows[1].purpose.ends_with("closed, ended"), "{rows:#?}");
+    assert!(rows[1].response_bytes > 0);
 }
 
 #[test]
 #[ignore = "runs sandbox-exec; one name resolution"]
 fn the_proxy_refuses_the_machine_its_network_and_the_cloud_metadata() {
     let dir = tempfile::tempdir().unwrap();
-    let proxy = RunProxy::open(RunEgress {
+    let proxy = open(RunEgress {
         run_id: "jail-refused".into(),
         declared: vec!["github.com"],
         // A public name whose address is the loopback.
         added: vec!["localtest.me".into()],
         ..Default::default()
-    })
-    .unwrap();
+    });
     let profile = profile_for(&proxy, dir.path());
     for url in [
         "https://127.0.0.1/",

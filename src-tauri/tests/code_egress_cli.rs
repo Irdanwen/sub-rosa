@@ -40,6 +40,17 @@ impl Drop for Remove {
 /// One run of `scenario` in a fresh folder: its events and the ledger
 /// rows of its proxy (host, status, purpose).
 fn run(name: &str, scenario: &str, extra: &[&str]) -> (Vec<Value>, Vec<(String, i64, String)>) {
+    run_with(name, scenario, extra, None)
+}
+
+/// The same, the played catalog announcing `window` as the model's context
+/// window when given.
+fn run_with(
+    name: &str,
+    scenario: &str,
+    extra: &[&str],
+    window: Option<u32>,
+) -> (Vec<Value>, Vec<(String, i64, String)>) {
     let data = data_dir().unwrap();
     let base = PathBuf::from(std::env::var_os("HOME").unwrap())
         .join("Library/Caches/subrosa-e2e")
@@ -49,7 +60,11 @@ fn run(name: &str, scenario: &str, extra: &[&str]) -> (Vec<Value>, Vec<(String, 
     std::fs::create_dir_all(&work).unwrap();
     let backend =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
-    let output = Command::new(env!("CARGO_BIN_EXE_subrosa-code"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_subrosa-code"));
+    if let Some(window) = window {
+        command.env("GUARD_BACKEND_CONTEXT", window.to_string());
+    }
+    let output = command
         .args(["run", "--dir"])
         .arg(&work)
         .args([
@@ -107,10 +122,6 @@ fn ledger(data: &Path, run_id: &str) -> Vec<(String, i64, String)> {
         .collect()
 }
 
-/// The pinned runtime's own calls, refused by the run's proxy: the gate's
-/// open finding (ADR-0127). Exact names; a test, never a grant.
-const RUNTIME_BACKGROUND: &[&str] = &["openrouter.ai", "pypi.org"];
-
 fn declared(host: &str) -> bool {
     DECLARED_EGRESS.iter().any(|row| row.host == host)
 }
@@ -124,19 +135,41 @@ fn outputs(events: &[Value]) -> String {
         .join("\n")
 }
 
+/// The context window the runtime's config holds after a run.
+fn configured_window(data: &Path) -> Option<String> {
+    let config = std::fs::read_to_string(data.join("code-cli/hermes/config.yaml")).ok()?;
+    config
+        .lines()
+        .find(|line| line.trim_start().starts_with("context_length:"))
+        .map(|line| line.trim().to_string())
+}
+
 #[test]
 #[ignore = "drives the installed runtime with a played model; free"]
 fn a_played_bench_pass_leaves_no_undeclared_host_in_the_ledger() {
-    if data_dir().is_none() {
+    let Some(data) = data_dir() else {
         eprintln!("no installed runtime in the debug data folder: skipped");
         return;
-    }
+    };
     let mut undeclared = Vec::new();
     let mut rows_seen = 0;
-    for (name, scenario) in [("egress-bench-1", "calibrate"), ("egress-bench-2", "rules")] {
-        let (events, rows) = run(name, scenario, &[]);
+    // Two tasks with a model whose window the catalog does not say, then
+    // one whose window it does (the runtime's two ways to its window,
+    // ADR-0127 addendum).
+    for (name, scenario, window) in [
+        ("egress-bench-1", "calibrate", None),
+        ("egress-bench-2", "rules", None),
+        ("egress-bench-3", "calibrate", Some(131_072)),
+    ] {
+        let (events, rows) = run_with(name, scenario, &[], window);
         let started = events.iter().find(|e| e["type"] == "run.started").unwrap();
         assert_eq!(started["sandboxed"], true, "{started}");
+        let configured = configured_window(&data);
+        println!("{name}: {} rows, {configured:?}", rows.len());
+        match window {
+            Some(window) => assert_eq!(configured, Some(format!("context_length: {window}"))),
+            None => assert_eq!(configured.as_deref(), Some("context_length: 64000")),
+        }
         rows_seen += rows.len();
         undeclared.extend(rows.into_iter().filter(|(host, _, _)| !declared(host)));
     }
@@ -144,21 +177,12 @@ fn a_played_bench_pass_leaves_no_undeclared_host_in_the_ledger() {
         "bench pass: {rows_seen} egress rows, {} undeclared: {undeclared:?}",
         undeclared.len()
     );
-    // Nothing undeclared was ever opened.
-    let opened: Vec<_> = undeclared
-        .iter()
-        .filter(|(_, status, _)| *status == 200)
-        .collect();
-    assert!(opened.is_empty(), "undeclared hosts opened: {opened:#?}");
-    // What was refused is the runtime's own background traffic, measured
-    // on 2026-11-15 (ADR-0127, "What the gate measured"): its model
-    // metadata (openrouter.ai) and its update check (pypi.org). Any other
-    // host is a new finding, and fails here.
-    let unknown: Vec<_> = undeclared
-        .iter()
-        .filter(|(host, _, _)| !RUNTIME_BACKGROUND.contains(&host.as_str()))
-        .collect();
-    assert!(unknown.is_empty(), "a new undeclared host: {unknown:#?}");
+    // The P4 gate's measure: no host the list does not declare, opened or
+    // only tried, and no row lost.
+    assert!(
+        undeclared.is_empty(),
+        "undeclared hosts in the ledger: {undeclared:#?}"
+    );
 }
 
 #[test]

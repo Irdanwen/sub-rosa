@@ -5850,3 +5850,20 @@ vont dans `egress_ledger`, migration 021).
   du run). Pour tester un refus du proxy vers le loopback, `curl --noproxy ""`.
 - **Le résolveur fermé** : dans la prison d'un run, seul `localhost` se
   résout ; le proxy résout hors de la prison.
+
+### Passe 2 (2026-11-15, après l'audit indépendant, 7,1/10)
+
+- **Journal complet par construction** : `LedgerSink` (`PoolLedger` pour la
+  CLI), une ligne de décision écrite avant l'ouverture, une ligne de
+  clôture, tout refus journalisé, journal illisible = refus et run en échec ;
+  plus aucun passage par le tampon global `egress_ledger`.
+- **Environnement fermé** : `headless::close_the_environment_from` sur
+  `child_env::closed` ; `src-tauri/src/child_env.rs` est repris **à
+  l'identique** de la branche C5.1 (`feat/code-p5-git`) pour que les deux
+  fusions ne se contredisent pas. `jailed_run::Launch.closed` passe la liste
+  fermée aux commandes du dossier. `--pass-env` et `--mask-env` déclarent.
+- **Les trois hôtes du runtime coupés sans patch** : `.update_check` écrit
+  par l'app, `model.context_length` dans la config, `TIRITH_ENABLED=0`.
+- **Tests de non-régression** : `egress_proxy/audit_tests.rs` reprend les
+  essais de l'audit (`_pilot/audit-c41/essais/audit_c41.rs`).
+
