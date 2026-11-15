@@ -304,11 +304,17 @@ batch whose write fails because the database is busy (`database is
 locked`) is written again, whole (a failed batch is rolled back), with a
 growing delay, for 20 s at most (`LEDGER_RETRY_FOR`); past that, and at
 once for any other failure, the rows are lost and the run fails, closed,
-as before. The CLI also puts the database in WAL mode when it is not
-(`prefer_wal`, best effort: the switch needs the database alone for a
-moment), where a reader no longer holds a commit back. WAL is a property
-of the file: the app's own connections then use it too. Tested on a real
-SQLite file with a reader held 6 s (`ledger_retry_tests`).
+as before. Tested on a real SQLite file with a reader held 6 s
+(`ledger_retry_tests`).
+
+The CLI does not change the database's journal mode (the pilot's
+decision, the same day). WAL would be a property of the file, so of the
+whole app's `notes.sqlite3`: its `june_context` MCP reads it read only,
+under the jail at times, and a read-only reader of a WAL file must write
+its `-shm` or fail; the account's synchronisation and backups read the
+file too. The bounded retry closes the defect on its own. A test holds
+it: after the CLI's opening of the database and rows written, the file
+is in the mode it had, and no source of the proxy or of the CLI sets one.
 
 **`--pass-env` refuses a secret's name.** It gave the run a variable's
 value as it is, whatever its name. A name a secret wears is now refused,

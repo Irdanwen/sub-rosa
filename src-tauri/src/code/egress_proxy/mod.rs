@@ -304,28 +304,6 @@ pub(crate) async fn write_with_retry(
     }
 }
 
-/// The ledger's database in WAL mode, when it is not already: a reader
-/// (the app, a backup, the person inspecting it) then no longer holds the
-/// row's commit back. Best effort: the switch needs the database alone
-/// for a moment, and a database another process holds stays as it is
-/// (the writes then try again while it is busy).
-pub(crate) async fn prefer_wal(pool: &sqlx_sqlite::SqlitePool) {
-    let mode: Result<(String,), _> = sqlx::query_as::query_as("PRAGMA journal_mode")
-        .fetch_one(pool)
-        .await;
-    if mode.is_ok_and(|(mode,)| mode.eq_ignore_ascii_case("wal")) {
-        return;
-    }
-    let switched: Result<(String,), _> = sqlx::query_as::query_as("PRAGMA journal_mode = WAL")
-        .fetch_one(pool)
-        .await;
-    match switched {
-        Ok((mode,)) if mode.eq_ignore_ascii_case("wal") => {}
-        Ok((mode,)) => eprintln!("the egress ledger's database stays in {mode} mode"),
-        Err(error) => eprintln!("the egress ledger's database stays as it is: {error}"),
-    }
-}
-
 /// The writer: takes the waiting rows in batches, stores them, and tells
 /// each connection whether its row is stored.
 async fn write_rows(mut queue: tokio::sync::mpsc::Receiver<Pending>, sink: Arc<dyn LedgerSink>) {

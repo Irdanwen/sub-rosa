@@ -1,12 +1,13 @@
 //! The ledger's writes against a busy database (audit of C4.1): a reader
-//! held a few seconds no longer fails the run, the database is put in WAL
-//! mode when it is not, and a database busy past the bound still fails the
-//! run, closed.
+//! held a few seconds no longer fails the run, a database busy past the
+//! bound still fails the run, closed, and the database's journal mode is
+//! never changed (it is the app's file, which other readers open read
+//! only: a WAL file would need them to write its `-shm`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::{busy, prefer_wal, write_with_retry, BoxFuture, LedgerSink, PoolLedger};
+use super::{busy, write_with_retry, BoxFuture, LedgerSink, PoolLedger};
 use crate::egress_ledger::EgressEntry;
 
 fn row(host: &str) -> EgressEntry {
@@ -127,27 +128,46 @@ async fn a_reader_held_for_a_few_seconds_no_longer_fails_the_run() {
     assert_eq!(rows, 1, "stored once");
 }
 
-/// The ledger's database is put in WAL mode when it is not.
+/// The ledger never changes the database's journal mode: after the CLI's
+/// own opening of it (`runs::open_pool`, migrations included) and rows
+/// written behind a reader, the file is in the mode it had. And no source
+/// of the egress proxy or of the CLI sets one (the pilot's decision of
+/// 2026-11-15).
 #[tokio::test]
-async fn the_ledgers_database_is_put_in_wal_mode() {
+async fn the_ledger_never_changes_the_databases_journal_mode() {
     let dir = tempfile::tempdir().unwrap();
-    let pool = file_pool(&dir.path().join("notes.sqlite3")).await;
-    // A database with its tables, as the CLI's is (an empty file keeps no
-    // mode: it has no header yet).
-    crate::db::migrations::run_migrations(&pool).await.unwrap();
-    let (before,): (String,) = sqlx::query_as::query_as("PRAGMA journal_mode")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(before.to_ascii_lowercase(), "delete");
-    prefer_wal(&pool).await;
-    // The mode is the file's: a connection opened after it is in WAL (a
-    // connection already open reads the new header at its next
-    // transaction).
-    let fresh = file_pool(&dir.path().join("notes.sqlite3")).await;
-    let (fresh_mode,): (String,) = sqlx::query_as::query_as("PRAGMA journal_mode")
-        .fetch_one(&fresh)
-        .await
-        .unwrap();
-    assert_eq!(fresh_mode.to_ascii_lowercase(), "wal");
+    let pool = crate::code::runs::open_pool(dir.path()).await.unwrap();
+    let mode = |pool: sqlx_sqlite::SqlitePool| async move {
+        let (mode,): (String,) = sqlx::query_as::query_as("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        mode.to_ascii_lowercase()
+    };
+    let before = mode(pool.clone()).await;
+    assert_eq!(before, "delete");
+    let ledger = PoolLedger(pool.clone());
+    assert!(write_with_retry(&ledger, &[row("mode.example")], super::LEDGER_RETRY_FOR).await);
+    let database = crate::app_paths::AppPaths::from_data_dir(dir.path().to_path_buf())
+        .unwrap()
+        .database_path;
+    let fresh = file_pool(&database).await;
+    assert_eq!(mode(fresh).await, before, "the file's journal mode changed");
+    assert!(!database.with_extension("sqlite3-wal").exists());
+    for source in [
+        include_str!("mod.rs"),
+        include_str!("server.rs"),
+        include_str!("../cli/run.rs"),
+        include_str!("../runs.rs"),
+    ] {
+        let code: String = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code.to_ascii_lowercase().contains("journal_mode"),
+            "a source sets a journal mode"
+        );
+    }
 }

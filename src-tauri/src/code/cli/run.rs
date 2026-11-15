@@ -591,9 +591,9 @@ async fn drive<W: Write>(
                 ))
             }
         };
-        // A reader of the database then no longer holds a row's commit
-        // back (audit of C4.1); the writes also try again while it is busy.
-        crate::code::egress_proxy::prefer_wal(&pool).await;
+        // Its journal mode is never changed: it is the app's file, which
+        // other readers open read only (the writes try again while it is
+        // busy instead, audit of C4.1).
         ctx.session.ledger = Some(pool.clone());
         let ledger: std::sync::Arc<dyn crate::code::egress_proxy::LedgerSink> =
             std::sync::Arc::new(crate::code::egress_proxy::PoolLedger(pool));
