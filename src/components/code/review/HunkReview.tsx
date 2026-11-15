@@ -50,6 +50,11 @@ function riskLabel(risk: HunkRisk): string {
 }
 
 function riskTitle(hunk: ReviewedHunk): string {
+  if (hunk.runs) {
+    return t(
+      "This file runs on your side, outside the sandbox: your shell runs it when you enter the folder, or git when you commit.",
+    );
+  }
   if (hunk.risk === "shape") {
     return t("Only spaces and line breaks moved: the code reads the same.");
   }
@@ -107,7 +112,9 @@ export function useHunkReview({
     for (const change of changes) {
       map.set(
         change.path,
-        reviewableByHunk(change) ? reviewHunks(change.path, change.diff, change.truncated) : [],
+        reviewableByHunk(change)
+          ? reviewHunks(change.path, change.diff, change.truncated, change.runs === true)
+          : [],
       );
     }
     return map;

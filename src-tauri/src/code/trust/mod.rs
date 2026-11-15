@@ -31,6 +31,8 @@ mod gate_tests;
 #[cfg(test)]
 mod launchers_tests;
 #[cfg(test)]
+mod runs_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod shell_tests;
@@ -148,6 +150,76 @@ pub fn granted_with(root: &Path, store: Option<&Path>) -> Option<Inventory> {
 #[must_use]
 pub fn granted(root: &Path) -> Option<Inventory> {
     granted_with(root, store_path().as_deref())
+}
+
+/// The files at the top of a project that a tool of the person's runs on
+/// its own, outside the jail: direnv's `.envrc`, at any depth, when the
+/// person enters its folder (merge of P2 and C3.2). A closed, exact list,
+/// compared as the volume compares names.
+pub const RUNS_FILES: &[&str] = &[".envrc"];
+
+/// The folders at the top of a project that hold git hooks by convention
+/// (husky, a shared `.githooks`), which the person's git runs once a
+/// `core.hooksPath` names them: taken as running code even before one
+/// does. A closed, exact list; the folders a configuration names come from
+/// the inventory ([`inventory::GitFacts::hook_folders`]).
+pub const RUNS_FOLDERS: &[&str] = &[".husky", ".githooks"];
+
+/// What git does in `root` as far as the inventory tells (its hook
+/// folders, its settings that run a program); where git's hooks are is
+/// unknown when the folder cannot be read.
+#[must_use]
+pub fn git_facts(root: &Path) -> inventory::GitFacts {
+    match root.canonicalize() {
+        Ok(root) => inventory::read(&root, &home_dir()).git,
+        Err(_) => inventory::GitFacts {
+            hooks_unknown: true,
+            ..inventory::GitFacts::default()
+        },
+    }
+}
+
+/// Whether a change at `rel` (relative to the project, `/`-separated) is
+/// code that runs on the person's side, outside the jail, without being a
+/// program they start: a [`RUNS_FILES`] name at any depth, anything in a
+/// git folder (`.git` at any depth: its configuration, its hooks), in a
+/// [`RUNS_FOLDERS`] folder at the top, or in a folder a `core.hooksPath`
+/// names. Fails closed: when where git's hooks are is unknown, every
+/// change runs.
+#[must_use]
+pub fn runs_outside(rel: &str, git: &inventory::GitFacts) -> bool {
+    if git.hooks_unknown {
+        return true;
+    }
+    let fold = crate::path_confinement::fold_name;
+    let parts: Vec<String> = rel
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(fold)
+        .collect();
+    let Some(last) = parts.last() else {
+        return false;
+    };
+    if RUNS_FILES.iter().any(|name| *last == fold(name)) {
+        return true;
+    }
+    if parts.iter().any(|part| *part == fold(".git")) {
+        return true;
+    }
+    if RUNS_FOLDERS
+        .iter()
+        .any(|folder| parts.len() > 1 && parts[0] == fold(folder))
+    {
+        return true;
+    }
+    git.hook_folders.iter().any(|folder| {
+        let folder: Vec<String> = folder
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .map(fold)
+            .collect();
+        !folder.is_empty() && parts.len() > folder.len() && parts[..folder.len()] == folder[..]
+    })
 }
 
 /// Keeps the person's `choice` for `root` (canonical), given for the card

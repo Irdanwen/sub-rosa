@@ -101,6 +101,8 @@ const TOP_NAMES: &[&str] = &[
     "opencode.json",
     "opencode.jsonc",
     ".husky",
+    ".githooks",
+    ".envrc",
 ];
 
 /// The sections of `.claude/`, `.agents/`, `.opencode/`.
@@ -132,6 +134,9 @@ pub enum Kind {
     GitHook,
     GitConfig,
     GitElsewhere,
+    /// A script a tool of the person's runs on entering the folder
+    /// (direnv's `.envrc`), outside the jail (merge of P2 and C3.2).
+    Environment,
     Other,
 }
 
@@ -151,6 +156,7 @@ impl Kind {
             Self::GitHook => "git_hook",
             Self::GitConfig => "git_config",
             Self::GitElsewhere => "git_elsewhere",
+            Self::Environment => "environment",
             Self::Other => "other",
         }
     }
@@ -222,6 +228,14 @@ pub struct GitFacts {
     /// Every setting that runs a program, from every configuration file of
     /// the repository read here (`section.key`, lowercase, and its value).
     pub settings: Vec<(String, String)>,
+    /// The folders inside the project a `core.hooksPath` names, relative to
+    /// it, whether they exist yet or not: git runs what they hold when the
+    /// person commits, outside the jail (merge of P2 and C3.2).
+    pub hook_folders: Vec<String>,
+    /// Where git's hooks are could not be told (a configuration not
+    /// listed, a hooks path not resolved, or the project itself): every
+    /// file is then taken as one that runs.
+    pub hooks_unknown: bool,
 }
 
 /// Everything a folder brings, and its fingerprint.
@@ -428,6 +442,9 @@ struct Reader {
     rules: Option<Vec<u8>>,
     read: BTreeMap<String, Vec<u8>>,
     git: GitFacts,
+    /// The hook folders already listed whole: one inside them is not read
+    /// twice.
+    hooks_listed: Vec<String>,
 }
 
 impl Reader {
@@ -737,7 +754,13 @@ impl Reader {
                     let got = self.get(&name);
                     self.settings_file(&name, &got);
                 }
-                ".husky" => self.hook_folder(&name, kind),
+                ".husky" | ".githooks" => self.hook_folder(&name, kind),
+                ".envrc" => {
+                    // Its content is never shown (a secret's name): hashed
+                    // and listed only.
+                    let got = self.get(&name);
+                    self.push(Kind::Environment, name.clone(), &got, Vec::new());
+                }
                 _ => {}
             }
         }
@@ -920,6 +943,14 @@ impl Reader {
             self.linked_folder(Kind::GitHook, name);
             return;
         }
+        if self
+            .hooks_listed
+            .iter()
+            .any(|done| name == done || name.starts_with(&format!("{done}/")))
+        {
+            return;
+        }
+        self.hooks_listed.push(name.to_string());
         let mut files = Vec::new();
         self.files_under(name, 1, &mut files);
         for (path, got) in files {
@@ -1107,6 +1138,7 @@ impl Reader {
             let Some(entries) = listed else {
                 // What git would read could not be listed: unknown.
                 self.cut("git_config_unread");
+                self.git.hooks_unknown = true;
                 let got = Got::Unreadable;
                 self.push(Kind::GitConfig, shown, &got, Vec::new());
                 continue;
@@ -1160,21 +1192,36 @@ impl Reader {
         // that configuration's working tree.
         for (value, base) in hooks_paths {
             let at = resolve(&value, "", &base, &self.home);
+            let Some(at) = at else {
+                // A hooks path that cannot be told: where git's hooks are
+                // is unknown (merge of P2 and C3.2, failing closed).
+                self.cut("hooks_path_unread");
+                self.git.hooks_unknown = true;
+                continue;
+            };
             if let Some(rel) = at
-                .as_deref()
-                .and_then(|at| at.strip_prefix(&self.root).ok())
+                .strip_prefix(&self.root)
+                .ok()
                 .map(|rel| rel.to_string_lossy().into_owned())
             {
-                let listed = rel.is_empty()
-                    || self
-                        .items
-                        .iter()
-                        .any(|item| item.path == rel || item.path.starts_with(&format!("{rel}/")));
-                if !listed {
-                    let kind = self.disk.kind(&rel).unwrap_or(Disk::Missing);
-                    if kind != Disk::Missing {
-                        self.hook_folder(&rel, kind);
-                    }
+                if rel.is_empty() {
+                    // The project itself is the hooks folder: any file at
+                    // its top may be one git runs. Not listed: the trust is
+                    // not offered, and every change counts as one that runs.
+                    self.cut("hooks_path_is_the_folder");
+                    self.git.hooks_unknown = true;
+                    continue;
+                }
+                if !self.git.hook_folders.contains(&rel) {
+                    self.git.hook_folders.push(rel.clone());
+                }
+                // Every file of it, whatever else listed some of them
+                // (`hook_folder` skips a path already listed): a folder the
+                // tools' configuration also uses (`.vscode`, whose
+                // `mcp.json` alone is listed) holds hooks beside it.
+                let kind = self.disk.kind(&rel).unwrap_or(Disk::Missing);
+                if kind != Disk::Missing {
+                    self.hook_folder(&rel, kind);
                 }
             }
         }
@@ -1693,7 +1740,11 @@ pub fn read(root: &Path, home: &Path) -> Inventory {
         incomplete: Some("unreadable"),
         rules: None,
         files: BTreeMap::new(),
-        git: GitFacts::default(),
+        // Nothing read: where git's hooks are is unknown too.
+        git: GitFacts {
+            hooks_unknown: true,
+            ..GitFacts::default()
+        },
     };
     let Ok(disk) = ReadRoot::open(root) else {
         return empty();
@@ -1709,6 +1760,7 @@ pub fn read(root: &Path, home: &Path) -> Inventory {
         rules: None,
         read: BTreeMap::new(),
         git: GitFacts::default(),
+        hooks_listed: Vec::new(),
     };
     reader.read_all();
     let mut items = reader.items;

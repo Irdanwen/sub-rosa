@@ -438,6 +438,7 @@ impl World {
             env_changed: Vec::new(),
             // The bash the oracle runs: its `.*`, measured.
             glob_skips_dots: self.skips_dots,
+            jailed: false,
             trusted: true,
         }
     }

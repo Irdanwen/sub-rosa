@@ -5731,3 +5731,24 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   2026-11-15).
   La salle d'attente vit dans `anthropic_passthrough/room.rs` (le fichier
   principal restait sous le plafond de 2 000 lignes du cliquet).
+
+## Fusion de P2 et P3 (2026-11-15, addendum d'ADR-0126)
+
+- **Terminal** : `code/surface/terminal.rs::may_open_terminal(folder, trust)`
+  est la seule garde ; elle lit la confiance du projet dans les réponses de
+  l'app (`trust::runtime::app_store`) et n'ouvre que pour un projet approuvé
+  dont l'empreinte n'a pas changé, sans dépôt apparu non revu.
+- **Inventaire** (`code/trust/inventory.rs`) : `.envrc` (genre
+  `environment`), `.githooks/` à côté de `.husky/`, les dossiers nommés par
+  `core.hooksPath` listés entiers et nommés dans `GitFacts::hook_folders` ;
+  `hooks_unknown` quand on ne sait pas où sont les hooks (inventaire
+  incomplet).
+- **Revue** : `trust::runs_outside` (liste fermée) marque `FileChange::runs`
+  (`code_review/mod.rs::mark_what_runs`) ; `src/lib/code/hunks.ts` met tout
+  hunk d'un tel fichier en risque élevé, `CodeReviewPanel.tsx` affiche
+  « Runs on your side ».
+- **Fusions** : `hermes_bridge/guard.rs` compte toujours ce qui n'est pas à
+  l'app (R1) et possède les dossiers `shims/` et `terminal/` du plugin de
+  code (exemption fermée `CODE_PLUGIN_SUBFOLDERS`) ; `jailed_git.rs` n'a plus
+  qu'un lecteur plafonné, avec l'entrée standard de C3.5.
+

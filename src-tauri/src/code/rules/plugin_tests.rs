@@ -793,8 +793,10 @@ fn an_unanswered_call_that_may_read_a_secret_is_refused() {
     drop(dead);
     let key = toy.folder.join("server.key").to_string_lossy().into_owned();
     let plain = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    // A session the service said has no run (P2: one it never answered
+    // for is refused outright while it is silent).
     let answers = toy.decide(
-        "",
+        "plugin._followed[SESSION] = False",
         &[
             ("read_file", serde_json::json!({ "path": key })),
             ("read_file", serde_json::json!({ "path": plain })),

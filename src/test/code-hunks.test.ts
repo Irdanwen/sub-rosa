@@ -328,3 +328,20 @@ describe("shape never hides a change of meaning (counter-verification)", () => {
     });
   }
 });
+
+// Merge of P2 and C3.2: a file that runs on the person's side (`.envrc`, a
+// git hook) is a high risk whatever changed, never shape, never hidden.
+describe("a file that runs on the person's side", () => {
+  it("is a high risk for every hunk, even a shape-only one", () => {
+    const shape = single(["fn a() {", "x();", "}"], ["fn a() {", "    x();", "}"]);
+    expect(measureHunk(shape, "src/a.rs").risk).toBe("shape");
+    expect(measureHunk(shape, "src/a.rs", true)).toMatchObject({ risk: "high", runs: true });
+    const small = single(["a"], ["b"]);
+    expect(measureHunk(small, ".envrc", true).risk).toBe("high");
+    expect(measureHunk(small, ".envrc").runs).toBe(false);
+    const hunks = reviewHunks("src/a.rs", DIFF, false, true);
+    expect(hunks.length).toBeGreaterThan(0);
+    expect(hunks.every((hunk) => hunk.risk === "high" && hunk.runs)).toBe(true);
+    expect(visibleHunks(hunks, true)).toHaveLength(hunks.length);
+  });
+});

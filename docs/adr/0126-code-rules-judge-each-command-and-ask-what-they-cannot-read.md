@@ -5175,3 +5175,63 @@ what it is told to do.
 ## Addendum 2026-11-15: the eleventh audit's three follow-ups
 
 The first shell starts from `/` with no `OLDPWD` (D11a), the second takes back no translation catalog (`TEXTDOMAIN`, `TEXTDOMAINDIR`, `LANGUAGE` listed, a locale with `/` or `..` dropped, D11b) and no name under the closed reserved prefixes `SUBROSA_` and `TERMINAL_` (D11c), each tested and its mutants (8 of 8, the auditor's P1 among them, `_pilot/trust/mutations14.log`) failing on `077f2781d`.
+
+## Addendum 2026-11-15: the merge of P2 and P3 (the terminal's one gate on the trust, and what runs on the person's side)
+
+P2 (lot C2.4) left the person's terminal shut behind one gate,
+`code::surface::terminal::may_open_terminal`, to be wired to the project's
+trust at the merge with C3.2. It is, and C3.2's inventory now lists what
+runs on the person's side as code.
+
+**One gate.** `may_open_terminal(folder, trust)` opens only when no
+repository appeared during a run that was not reviewed (P2, first), and the
+project's trust, read from the app's own answers (`trust::runtime::app_store`,
+never the process' last runtime), is `Trusted` for the print the folder has
+now. Everything else is refused: no answers, a folder that cannot be read, a
+project kept read only, an inventory that is not complete, and a print that
+changed since the answer (`code_terminal_trust_changed`, which says so).
+Tested in `the_terminal_opens_only_for_a_trusted_project_as_it_was_trusted`.
+
+**What runs on the person's side is code.** The agent may write files that
+a tool of the person's runs outside the jail without them starting it:
+direnv's `.envrc` when they enter the folder, and git's hooks when they
+commit (the agent cannot write `.git` under the jail, lot C2.5, but a
+`core.hooksPath` names ordinary folders). The inventory lists:
+- `.envrc` at the top (kind `environment`, its content hashed, never shown:
+  it is a secret's name, lot C3.5);
+- every file of `.husky/` and `.githooks/` at the top, whatever git's
+  configuration says (a closed, exact list);
+- every file of each folder inside the project a `core.hooksPath` names, in
+  any configuration git reads there, even a folder a tool's configuration
+  also uses (`.vscode`: it used to be skipped once one file under it was
+  listed), and the folder's name even before it exists
+  (`GitFacts::hook_folders`);
+- git's keys that run a program, and `.git/hooks`, as before.
+They are in the print, so writing one asks the trust again, and the
+terminal stays shut until the person has seen it on the card and trusts the
+project again. Where git's hooks are cannot be told (a configuration git
+cannot list, a hooks path not resolved, the project itself as the hooks
+folder, a folder that cannot be read), the inventory is incomplete (the
+trust is not offered) and `GitFacts::hooks_unknown` is set.
+
+**The review shows them at the highest risk.** `trust::runs_outside` (closed
+and exact: `.envrc` at any depth, anything under a `.git` at any depth, a
+file under `.husky/` or `.githooks/` at the top, a file under a folder a
+hooks path names, names folded as the volume folds them; every file when the
+hooks are unknown) marks each change (`FileChange::runs`); the review shows
+"Runs on your side" on the file and makes every hunk of it a high risk,
+never shape-only, never hidden.
+
+**The jail's kernel is the jail's, trusted or not.** C3.2 made the engine's
+`sandboxed` mean "under the jail and trusted" (the jailed rules count only
+then); C3.5 read the same field as "the kernel holds the secret files". In a
+folder not trusted that made a jailed `cat .env` an approval for a TEE
+model, which the kernel would then refuse, instead of the refusal that says
+to use `read_file`. The context now carries both: `sandboxed` for the jailed
+rules, `jailed` for the kernel (the card's `kernel` already said the jail).
+
+What it does not do: an `.envrc` below the top is not in the print (the
+inventory reads known names, not the tree; the jail refuses the agent any
+`.envrc`, lot C3.5, and the review marks one); a file a hook sources from
+outside its folder is not followed.
+

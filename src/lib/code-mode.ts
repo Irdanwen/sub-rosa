@@ -56,6 +56,9 @@ export type FileChange = {
   notRevertible?: "filtered" | "too_large" | "git_too_old" | null;
   /** A secret file (`.env`, a key...): named, its content never shown. */
   sensitive?: boolean;
+  /** Code that runs on the person's side, outside the sandbox (`.envrc`, a
+   * git hook, git's own folder): shown at the highest risk. */
+  runs?: boolean;
 };
 
 export type CodeReviewChanges = {

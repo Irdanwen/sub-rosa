@@ -1857,7 +1857,10 @@ folder.
 that can run something or steer the agent (instruction files, the
 project's code rules, hooks, commands, agents, skills, plugins, MCP
 servers, imports out of the folder, git's hooks and the settings that run
-a program): **trusted** or **read only** (lot C3.2, ADR-0126 addendum).
+a program, the hook folders a `core.hooksPath` names, `.husky/`,
+`.githooks/` and direnv's `.envrc`): **trusted** or **read only** (lot
+C3.2, ADR-0126 addenda). The person's terminal opens only for a project
+trusted as it is now.
 It is tied to a **fingerprint** of that content (what its consumers read,
 links followed inside the folder, a parent's `.hermes.md` and git's
 configuration included), kept by the app outside the folder, and asked

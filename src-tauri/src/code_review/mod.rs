@@ -400,6 +400,15 @@ pub async fn code_review_changes(
     let global_config_unread = !blocking(|| Ok(crate::code::repo_git::global_problems()))
         .await?
         .is_empty();
+    // What runs on the person's side (merge of P2 and C3.2): `.envrc`, a
+    // git hook, git's own folder, at the highest risk.
+    let mut changes = changes;
+    if let Some(folder) = status.folder.clone() {
+        let facts =
+            blocking(move || Ok(crate::code::trust::git_facts(std::path::Path::new(&folder))))
+                .await?;
+        mark_what_runs(&mut changes, &facts);
+    }
     let (appeared_repositories, repositories_unchecked) = match status.folder.clone() {
         Some(folder) => {
             if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
@@ -429,6 +438,17 @@ pub async fn code_review_changes(
         appeared_repositories,
         repositories_unchecked,
     })
+}
+
+/// Marks each change that is code the person's side runs
+/// (`code::trust::runs_outside`).
+pub(crate) fn mark_what_runs(
+    changes: &mut [review::FileChange],
+    facts: &crate::code::trust::inventory::GitFacts,
+) {
+    for change in changes {
+        change.runs = crate::code::trust::runs_outside(&change.path, facts);
+    }
 }
 
 /// The person keeps a repository that appeared during the run, after the

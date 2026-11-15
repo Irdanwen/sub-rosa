@@ -78,10 +78,14 @@ fn run(scenario: &str, budget: &str, work: &Path) -> Run {
     }
 }
 
-/// Cargo's scratch folder for integration tests, inside the target folder.
+/// Where the end-to-end runs make their working folders: a folder of the
+/// person's caches, whatever `TMPDIR` or the build's target folder is, as
+/// the other code CLI tests do (`code_rules_cli`, `code_trust_cli`): the app
+/// refuses a system folder (`/tmp`, `/private/...`) as a working folder, so
+/// a target folder under `/tmp` (a mutation copy) made every run fail.
 fn work_dir(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("code-guards-e2e")
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Caches/subrosa-e2e/code-guards-e2e")
         .join(name)
 }
 

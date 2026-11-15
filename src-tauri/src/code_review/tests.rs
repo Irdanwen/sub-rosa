@@ -917,3 +917,28 @@ fn a_run_starts_in_build_or_in_plan_and_nothing_else() {
         );
     }
 }
+
+/// The review marks each change that runs on the person's side (merge of P2
+/// and C3.2), and only those.
+#[test]
+fn the_review_marks_what_runs_on_the_persons_side() {
+    let facts = crate::code::trust::inventory::GitFacts {
+        hook_folders: vec!["tools/hooks".to_string()],
+        ..Default::default()
+    };
+    let mut changes: Vec<_> = [".envrc", "src/main.rs", "tools/hooks/pre-push"]
+        .iter()
+        .map(|path| {
+            super::review::describe(
+                path,
+                super::review::ChangeStatus::Modified,
+                b"a\n",
+                b"b\n",
+                true,
+            )
+        })
+        .collect();
+    super::mark_what_runs(&mut changes, &facts);
+    let runs: Vec<bool> = changes.iter().map(|change| change.runs).collect();
+    assert_eq!(runs, vec![true, false, true]);
+}

@@ -269,7 +269,7 @@ fn a_repository_made_in_the_cache_and_moved_in_is_found() {
         crate::code::surface::repos::appeared_paths(&project).unwrap(),
         ["Docs", "nested/.git"]
     );
-    let refused = crate::code::surface::terminal::may_open_terminal(&project).unwrap_err();
+    let refused = crate::code::surface::terminal::may_open_terminal(&project, None).unwrap_err();
     assert_eq!(refused.code, "code_terminal_repository_appeared");
     assert!(!witness.exists());
 }
@@ -327,7 +327,7 @@ fn the_same_repository_taken_out_given_a_hook_and_put_back_is_found() {
         crate::code::surface::repos::appeared_paths(&project).unwrap(),
         ["vendor/lib/.git"]
     );
-    let refused = crate::code::surface::terminal::may_open_terminal(&project).unwrap_err();
+    let refused = crate::code::surface::terminal::may_open_terminal(&project, None).unwrap_err();
     assert_eq!(refused.code, "code_terminal_repository_appeared");
 }
 

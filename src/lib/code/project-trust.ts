@@ -26,6 +26,7 @@ export type ProjectTrustKind =
   | "git_hook"
   | "git_config"
   | "git_elsewhere"
+  | "environment"
   | "other";
 
 export type ProjectTrustEntry =
@@ -187,6 +188,8 @@ export function itemTitle(kind: ProjectTrustKind): string {
       return t("Git settings that run programs");
     case "git_elsewhere":
       return t("Git repository stored elsewhere");
+    case "environment":
+      return t("Folder environment script");
     default:
       return t("Other file for coding tools");
   }
@@ -237,6 +240,10 @@ export function itemEffect(kind: ProjectTrustKind): string {
       return t("Git runs these programs during some commands. Sub Rosa's own git never runs them.");
     case "git_elsewhere":
       return t("Its hooks and settings are outside this folder and are not listed here.");
+    case "environment":
+      return t(
+        "A tool like direnv runs it in your shell when you enter the folder. Sub Rosa never runs it, and its content is not shown.",
+      );
     case "settings":
       return t("Read by other coding tools. Sub Rosa does not use it.");
     default:

@@ -84,6 +84,11 @@ pub struct FileChange {
     /// A secret file (`path_confinement::is_secret_file`): named, its
     /// content never shown (ADR-0140).
     pub sensitive: bool,
+    /// Code that runs on the person's side, outside the jail, without
+    /// being a program they start (`code::trust::runs_outside`: `.envrc`,
+    /// a git hook, git's own folder): shown at the highest risk. Set by
+    /// the review's command, which knows the project.
+    pub runs: bool,
 }
 
 /// What a file held at the start.
@@ -348,6 +353,7 @@ pub(super) fn describe(
         truncated: false,
         not_revertible: None,
         sensitive,
+        runs: false,
     };
     if !binary && !sensitive {
         let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));

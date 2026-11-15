@@ -459,6 +459,7 @@ fn verdict(set: &RuleSet, root: &Path, command: &str) -> Action {
         sed_bsd: false,
         env_changed: Vec::new(),
         glob_skips_dots: false,
+        jailed: true,
         trusted: true,
     };
     decide(set, &context, &Call::Terminal { command }).action

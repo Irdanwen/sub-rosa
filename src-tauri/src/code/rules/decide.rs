@@ -26,8 +26,14 @@ pub struct Context {
     /// The folder the command starts in; `None` when it cannot be told.
     pub cwd: Option<PathBuf>,
     pub home: PathBuf,
-    /// Whether the runtime runs under the write jail.
+    /// Whether the runtime runs under the write jail and the folder is
+    /// trusted: the jailed rules (`sandboxed` rules) count only then (lot
+    /// C3.2).
     pub sandboxed: bool,
+    /// Whether the runtime runs under the jail, trusted or not: its kernel
+    /// holds the agent's secret files (lot C3.5) whatever the trust (merge
+    /// of C3.2 and C3.5).
+    pub jailed: bool,
     /// Whether `sed` is `/usr/bin/sed` in the run's `PATH` (BSD's, which
     /// reads a separate `-i`'s next word as its suffix).
     pub sed_bsd: bool,
@@ -1461,7 +1467,7 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     INDEX.with(|slot| *slot.borrow_mut() = None);
     KERNEL.with(|kernel| {
         kernel.set(
-            ctx.sandboxed
+            ctx.jailed
                 && !matches!(
                     call,
                     Call::Paths {

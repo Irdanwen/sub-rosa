@@ -359,7 +359,19 @@ export function CodeReviewPanel({
                   >
                     <span className="code-review-status">{statusLabel(change.status)}</span>
                     <span className="code-review-path">{change.path}</span>
-                    {(hunks.byPath.get(change.path) ?? []).length > 0 &&
+                    {change.runs ? (
+                      <span
+                        className="code-hunk-risk"
+                        data-risk="high"
+                        title={t(
+                          "This file runs on your side, outside the sandbox: your shell runs it when you enter the folder, or git when you commit.",
+                        )}
+                      >
+                        {t("Runs on your side")}
+                      </span>
+                    ) : null}
+                    {!change.runs &&
+                    (hunks.byPath.get(change.path) ?? []).length > 0 &&
                     (hunks.byPath.get(change.path) ?? []).every((hunk) => hunk.risk === "shape") ? (
                       <span className="code-hunk-risk" data-risk="shape">
                         {t("Shape only")}

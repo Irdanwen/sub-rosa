@@ -7,6 +7,40 @@ use super::secrets_tests::with_secrets;
 use super::tests::Toy;
 use super::{answer_with, Action, Ask, Call, Decision, Rule, RuleSet, Source};
 
+/// [`answer_with`] for a folder the person trusts (lot C3.2): the jailed
+/// rules, which let the project's code run under the jail, count only then.
+/// The trust's answers live in a folder of their own, removed with it.
+fn answer_trusted(
+    ask: &Ask,
+    root: &std::path::Path,
+    sandboxed: bool,
+    facts: &dyn Fn(&str) -> super::secrets::ModelFacts,
+) -> serde_json::Value {
+    let answers = tempfile::tempdir().unwrap();
+    let store = answers.path().join("code-project-trust.json");
+    let root = root.canonicalize().unwrap();
+    // The toy's `.git` is an empty folder: a repository git can read, with
+    // nothing tracked, so its configuration can be listed for the trust.
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(&root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let status = crate::code::trust::status_with(&root, Some(&store));
+    assert_eq!(
+        status.inventory.incomplete, None,
+        "{:#?}",
+        status.inventory.items
+    );
+    let shown = status.inventory.fingerprint;
+    crate::code::trust::decide_with(&root, &store, &shown, crate::code::trust::Choice::Trusted)
+        .unwrap();
+    super::answer_trusting_with(ask, Some(&root), sandboxed, Some(&store), facts)
+}
+
 /// The audit's project: the toy's secrets, and what it added.
 fn audit_toy() -> Toy {
     let toy = Toy::new();
@@ -454,7 +488,7 @@ fn what_code_or_a_shell_may_read_is_every_secret() {
             target: None,
             process_command: command.map(str::to_string),
         };
-        answer_with(&question, Some(&toy.root), sandboxed, &|model: &str| {
+        answer_trusted(&question, &toy.root, sandboxed, &|model: &str| {
             ModelFacts::unknown(model)
         })
     };
@@ -708,6 +742,7 @@ fn the_real_worktree_measured() {
         sed_bsd: false,
         env_changed: Vec::new(),
         glob_skips_dots: false,
+        jailed: true,
         trusted: true,
     };
     let started = std::time::Instant::now();
@@ -1322,10 +1357,11 @@ fn refusals_for_a_model_outside_a_tee_are_measured() {
             eprintln!("  refused ({label}): {command}");
         }
     }
-    // The goal of the kernel: code runs for any model under the jail.
-    let code = answer_with(
+    // The goal of the kernel: code runs for any model under the jail, in
+    // a folder the person trusts (lot C3.2).
+    let code = answer_trusted(
         &ask_for("execute_code", None, Some("print(1)")),
-        Some(&toy.root),
+        &toy.root,
         true,
         &outside,
     );
@@ -1367,6 +1403,7 @@ fn the_documented_commands_measured() {
         sed_bsd: false,
         env_changed: Vec::new(),
         glob_skips_dots: false,
+        jailed: true,
         trusted: true,
     };
     let corpus = include_str!("../../../tests/fixtures/documented_commands.txt");

@@ -153,6 +153,9 @@ export type HunkRisk = "shape" | "low" | "medium" | "high";
 
 export type HunkMeasure = {
   risk: HunkRisk;
+  /** In a file that runs on the person's side (`.envrc`, a git hook):
+   * always high, whatever changed. */
+  runs: boolean;
   /** Tokens of code the hunk changes. */
   codeTokens: number;
   /** Tokens of comments it changes. */
@@ -250,8 +253,9 @@ function onlyShape(hunk: DiffHunk, path: string | undefined, sameTokens: boolean
 }
 
 /** What a hunk does to the code, measured on tokens; whether it is shape
- * only depends on the language of `path` (see above). */
-export function measureHunk(hunk: DiffHunk, path?: string): HunkMeasure {
+ * only depends on the language of `path` (see above). In a file that `runs`
+ * on the person's side, every hunk is a high risk, never shape. */
+export function measureHunk(hunk: DiffHunk, path?: string, runs = false): HunkMeasure {
   const { removed, added } = changedSides(hunk);
   const before = tokens(removed);
   const after = tokens(added);
@@ -261,11 +265,12 @@ export function measureHunk(hunk: DiffHunk, path?: string): HunkMeasure {
   const commentTokens = tokenDistance(comments(before), comments(after));
   const sameTokens = codeTokens === 0 && commentTokens === 0;
   let risk: HunkRisk;
-  if (onlyShape(hunk, path, sameTokens)) risk = "shape";
+  if (runs) risk = "high";
+  else if (onlyShape(hunk, path, sameTokens)) risk = "shape";
   else if (codeTokens <= LOW_AT_MOST) risk = "low";
   else if (codeTokens <= MEDIUM_AT_MOST) risk = "medium";
   else risk = "high";
-  return { risk, codeTokens, commentTokens };
+  return { risk, runs, codeTokens, commentTokens };
 }
 
 /** Whether a hunk of the file at `path` only moved whitespace, as its
@@ -277,9 +282,14 @@ export function isShapeOnly(hunk: DiffHunk, path?: string): boolean {
 /** A file's hunks with their measures. */
 export type ReviewedHunk = DiffHunk & HunkMeasure & { path: string };
 
-export function reviewHunks(path: string, diff: string | null | undefined, cut = false) {
+export function reviewHunks(
+  path: string,
+  diff: string | null | undefined,
+  cut = false,
+  runs = false,
+) {
   return parseHunks(diff, cut).map(
-    (hunk): ReviewedHunk => ({ ...hunk, ...measureHunk(hunk, path), path }),
+    (hunk): ReviewedHunk => ({ ...hunk, ...measureHunk(hunk, path, runs), path }),
   );
 }
 

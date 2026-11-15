@@ -708,6 +708,8 @@ pub fn answer_trusting_with(
         // The jailed rules allow the project's own code: only in a folder
         // the person trusts.
         sandboxed: sandboxed && trusted,
+        // The kernel holds the secret files under the jail, trusted or not.
+        jailed: sandboxed,
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
         glob_skips_dots: false,
         trusted,
