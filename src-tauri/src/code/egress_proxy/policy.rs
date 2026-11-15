@@ -65,6 +65,9 @@ impl RunList {
             if !listed {
                 return None;
             }
+            if entry.starts_with("*.") && !PERMITTED_WILDCARDS.contains(entry) {
+                return None;
+            }
             declared.push(Pattern::declared(entry)?);
         }
         Some(Self {
@@ -164,3 +167,30 @@ pub(crate) fn judge_resolved(addresses: &[IpAddr]) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+/// Judges the resolved addresses against this machine's own networks:
+/// one of its addresses, or one on the link of an interface, is refused
+/// even when its range is public (a home network's global IPv6). Networks
+/// that could not be read refuse everything (`None`).
+pub(crate) fn judge_local(
+    addresses: &[IpAddr],
+    networks: Option<&[super::local::Network]>,
+) -> Result<(), &'static str> {
+    let Some(networks) = networks else {
+        return Err("this machine's networks cannot be read");
+    };
+    if addresses
+        .iter()
+        .any(|ip| super::local::on_a_local_link(*ip, networks))
+    {
+        return Err("on this machine's network");
+    }
+    Ok(())
+}
+
+/// The wildcards the declared list may hold, exactly: none. A wildcard
+/// opens every name under a parent, and a parent served by a shared front
+/// (a CDN) lets a tunnel opened for one customer's name reach another's,
+/// which the TLS name check cannot see (ADR-0127). A new one is added here
+/// only with the reason it is not a shared front.
+pub(crate) const PERMITTED_WILDCARDS: &[&str] = &[];

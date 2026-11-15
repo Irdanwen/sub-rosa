@@ -353,3 +353,38 @@ fn the_runtime_gets_the_proxy_with_its_token_and_stand_ins() {
         .is_err());
     }
 }
+
+#[test]
+fn the_declared_list_holds_no_wildcard_but_the_permitted_ones() {
+    // Exactly none permitted today: a wildcard over a shared front (a CDN)
+    // would let a tunnel for one name reach another behind the same front.
+    assert!(policy::PERMITTED_WILDCARDS.is_empty());
+    for row in crate::egress::DECLARED_EGRESS {
+        let wildcard = row.host.contains('*')
+            || matches!(Pattern::declared(row.host), Some(Pattern::OneLabelUnder(_)));
+        assert!(
+            !wildcard || policy::PERMITTED_WILDCARDS.contains(&row.host),
+            "{} is a wildcard the declared list may not hold",
+            row.host
+        );
+    }
+    // And a run cannot be opened on one that is not permitted.
+    assert!(policy::RunList::from_declared(&["*.sharepoint.com"]).is_none());
+}
+
+#[test]
+fn this_machines_networks_refuse_even_a_public_range() {
+    let networks = vec![(ip("2a01:e0a:1:2::5"), 64)];
+    assert_eq!(
+        policy::judge_local(&[ip("2a01:e0a:1:2::77")], Some(&networks)),
+        Err("on this machine's network")
+    );
+    assert_eq!(
+        policy::judge_local(&[ip("2606:4700:4700::1111")], Some(&networks)),
+        Ok(())
+    );
+    assert_eq!(
+        policy::judge_local(&[ip("2606:4700:4700::1111")], None),
+        Err("this machine's networks cannot be read")
+    );
+}

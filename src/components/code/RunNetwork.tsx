@@ -178,7 +178,7 @@ function titleOf(network: Network): string {
   switch (network.state) {
     case "filtered":
       return t(
-        "This run reaches the network only through a proxy of its own, which opens the hosts listed here and refuses everything else.",
+        "This run reaches the network only through a proxy of its own, which opens the hosts listed here and refuses everything else. It filters by name and address: behind a shared front such as a CDN, it does not guarantee the final site.",
       );
     case "unfiltered":
       return t(
@@ -199,6 +199,7 @@ function reasonText(reason: string): string {
       return t("Points at this machine.");
     case "private":
     case "resolves to a private address":
+    case "on this machine's network":
     case "reserved-name":
     case "single-label":
       return t("Points at your local network.");
@@ -215,6 +216,8 @@ function reasonText(reason: string): string {
     case "TLS name differs from the host":
     case "no readable TLS name":
       return t("The secure connection did not name the host it asked for.");
+    case "this machine's networks cannot be read":
+      return t("This machine's networks could not be read, so nothing is opened.");
     case "no valid run token":
       return t("The request did not carry this run's token.");
     default:

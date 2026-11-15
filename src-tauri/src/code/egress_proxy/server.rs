@@ -278,6 +278,13 @@ async fn handle(mut stream: TcpStream, run: &RunState, net: &dyn Net) {
         ledger.refuse(&mut stream, 403, reason).await;
         return;
     }
+    // And never this machine, nor its link, whatever their range: the
+    // interfaces are read now, and unreadable they refuse.
+    let networks = net.local_networks().ok();
+    if let Err(reason) = policy::judge_local(&addresses, networks.as_deref()) {
+        ledger.refuse(&mut stream, 403, reason).await;
+        return;
+    }
     if tunnel {
         tunnel_to(stream, &ledger, &target, &addresses, head.rest, net, reason).await;
     } else {
@@ -375,7 +382,7 @@ async fn tunnel_to(
         ledger.write(false, "unreachable", 502, 0, 0);
         return;
     }
-    let (sent, received, _) = pump(client, upstream, None).await;
+    let (sent, received, _) = pump(client, upstream, None, None).await;
     ledger.write(true, reason, 200, sent + hello.len() as u64, received);
 }
 
@@ -397,15 +404,40 @@ fn outgoing_head(head: &Head) -> Option<String> {
         let name = name.trim().to_ascii_lowercase();
         if matches!(
             name.as_str(),
-            "proxy-authorization" | "proxy-connection" | "connection" | "keep-alive"
+            "proxy-authorization" | "proxy-connection" | "connection" | "keep-alive" | "host"
         ) {
             continue;
         }
         out.push_str(line);
         out.push_str("\r\n");
     }
+    // The host the request was judged for, whatever `Host` the client
+    // wrote: a shared server reached for one name never serves another.
+    let host = url.host_str()?;
+    match url.port() {
+        Some(port) => out.push_str(&format!("Host: {host}:{port}\r\n")),
+        None => out.push_str(&format!("Host: {host}\r\n")),
+    }
     out.push_str("Connection: close\r\n\r\n");
     Some(out)
+}
+
+/// The length of a plain request's body: its one `Content-Length`, or none.
+/// `None` for a body the proxy cannot bound (`Transfer-Encoding`, two
+/// lengths, a length that is not a number): what follows the body would
+/// otherwise reach the host as a second request the proxy never judged.
+fn body_length(head: &Head) -> Option<u64> {
+    if headers(&head.text, "transfer-encoding").next().is_some() {
+        return None;
+    }
+    let mut lengths = headers(&head.text, "content-length");
+    match (lengths.next(), lengths.next()) {
+        (None, _) => Some(0),
+        (Some(value), None) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+            value.parse().ok()
+        }
+        _ => None,
+    }
 }
 
 async fn forward(
@@ -420,8 +452,20 @@ async fn forward(
         ledger.refuse(&mut client, 400, "not a proxy request").await;
         return;
     };
+    let Some(length) = body_length(head) else {
+        ledger
+            .refuse(&mut client, 400, "a body the proxy cannot bound")
+            .await;
+        return;
+    };
+    // Only the body of this one request goes: bytes after it are dropped.
+    let early_len = head
+        .rest
+        .len()
+        .min(usize::try_from(length).unwrap_or(usize::MAX));
+    let early = &head.rest[..early_len];
     let mut scanner = masking::Scanner::default();
-    if scanner.feed(&head.rest) {
+    if scanner.feed(early) {
         let why = masking::refusal(
             &ledger.run.masked,
             scanner.found().unwrap_or_default(),
@@ -435,13 +479,14 @@ async fn forward(
         return;
     };
     if upstream.write_all(outgoing.as_bytes()).await.is_err()
-        || upstream.write_all(&head.rest).await.is_err()
+        || upstream.write_all(early).await.is_err()
     {
         ledger.write(false, "unreachable", 502, 0, 0);
         return;
     }
-    let base = (outgoing.len() + head.rest.len()) as u64;
-    let (sent, received, found) = pump(client, upstream, Some(scanner)).await;
+    let base = (outgoing.len() + early.len()) as u64;
+    let left = length - early.len() as u64;
+    let (sent, received, found) = pump(client, upstream, Some(scanner), Some(left)).await;
     match found {
         Some(seen) => {
             let why = masking::refusal(&ledger.run.masked, &seen, &ledger.host);
@@ -459,6 +504,7 @@ async fn pump(
     client: TcpStream,
     upstream: TcpStream,
     mut scanner: Option<masking::Scanner>,
+    mut left: Option<u64>,
 ) -> (u64, u64, Option<Vec<u8>>) {
     let sent = std::sync::atomic::AtomicU64::new(0);
     let received = std::sync::atomic::AtomicU64::new(0);
@@ -467,10 +513,23 @@ async fn pump(
     let outbound = async {
         let mut buffer = vec![0u8; 16 * 1024];
         loop {
-            let read = match tokio::time::timeout(IDLE, client_read.read(&mut buffer)).await {
+            // A plain request's body is bounded: once it is sent, nothing
+            // more of the client goes (the answer still comes back).
+            let room = match left {
+                Some(0) => return None,
+                Some(left) => buffer
+                    .len()
+                    .min(usize::try_from(left).unwrap_or(usize::MAX)),
+                None => buffer.len(),
+            };
+            let read = match tokio::time::timeout(IDLE, client_read.read(&mut buffer[..room])).await
+            {
                 Ok(Ok(read)) if read > 0 => read,
                 _ => break,
             };
+            if let Some(left) = left.as_mut() {
+                *left -= read as u64;
+            }
             if let Some(scanner) = scanner.as_mut() {
                 if scanner.feed(&buffer[..read]) {
                     return scanner.found().map(<[u8]>::to_vec);

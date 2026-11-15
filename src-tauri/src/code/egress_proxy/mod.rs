@@ -22,6 +22,7 @@
 pub(crate) mod address;
 pub mod commands;
 pub(crate) mod host;
+pub(crate) mod local;
 pub(crate) mod masking;
 pub(crate) mod policy;
 pub(crate) mod profile;
@@ -196,6 +197,8 @@ pub(crate) trait Net: Send + Sync + 'static {
     fn resolve(&self, name: &str, port: u16) -> BoxFuture<'_, std::io::Result<Vec<IpAddr>>>;
     fn connect(&self, address: SocketAddr)
         -> BoxFuture<'_, std::io::Result<tokio::net::TcpStream>>;
+    /// This machine's networks, read again at each judgment.
+    fn local_networks(&self) -> std::io::Result<Vec<local::Network>>;
 }
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -218,6 +221,9 @@ impl Net for SystemNet {
         address: SocketAddr,
     ) -> BoxFuture<'_, std::io::Result<tokio::net::TcpStream>> {
         Box::pin(tokio::net::TcpStream::connect(address))
+    }
+    fn local_networks(&self) -> std::io::Result<Vec<local::Network>> {
+        local::networks()
     }
 }
 

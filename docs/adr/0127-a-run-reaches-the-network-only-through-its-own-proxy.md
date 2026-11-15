@@ -60,12 +60,29 @@ during a bench pass with each engine.
    resolved once by the proxy; every address it resolved to must pass the
    address rule, or the name is refused whole; the connection goes to one of
    those very addresses. A second answer of the resolver (DNS rebinding)
-   reaches nothing.
-4. **A tunnel greets the host it was opened for.** After `CONNECT`, the
-   proxy reads the client's first TLS record before contacting anything: a
-   ClientHello whose single `server_name` equals the target, or the tunnel
-   is refused (no readable name, two names, another name, not TLS). A host on
-   the list cannot then front for one that is not.
+   reaches nothing. Public by its range is not enough: an address of one
+   of this machine's interfaces, or one inside the prefix of an interface's
+   link (a home or office network that hands out global IPv6, or a public
+   IPv4 on the interface), is refused too. The interfaces are read again
+   (`getifaddrs`) at every judgment, since the network changes; when they
+   cannot be read, everything is refused (added after the security review
+   of the same date).
+4. **A tunnel greets the host it was opened for, as defense in depth
+   only.** After `CONNECT`, the proxy reads the client's first TLS record
+   before contacting anything: a ClientHello whose single `server_name`
+   equals the target, or the tunnel is refused (no readable name, two names,
+   another name, not TLS). This stops a client that names one host to the
+   proxy and another to the server in clear. **It does not stop domain
+   fronting behind a shared front**: a CDN serving many customers routes on
+   the `Host` header inside the encrypted connection, so a tunnel opened and
+   greeted for `a.cdn.example` can still ask for `b.cdn.example`, and
+   nothing short of decrypting the connection (refused, point 6) can see it.
+   **The list filters connections by name and by address; it does not
+   guarantee the final site behind a shared front.** The card and the CLI's
+   documentation say so. For the same reason the declared list holds no
+   wildcard but those in a closed, exact list (`policy::PERMITTED_WILDCARDS`,
+   empty today), and a run whose declared entries hold another does not
+   open; a test checks every row of `DECLARED_EGRESS`.
 5. **The kernel enforces it.** The run's Seatbelt profile ends, after every
    other rule, on `(deny network-outbound (remote ip "*:*"))` and the refusal
    of the system resolver's socket (`/private/var/run/mDNSResponder`, so no
@@ -170,7 +187,8 @@ holds.
   still ask before a network command.
 - DNS inside a run's jail answers only `localhost`: a tool that resolves a
   public name itself before connecting fails at once instead of at connect.
-- Residual: the app's shared runtime (point 8); the runtime's own two
+- Residual: domain fronting behind a shared front an allowed host sits on
+  (point 4); the app's shared runtime (point 8); the runtime's own two
   undeclared hosts (the gate); bytes inside an allowed tunnel are the
   host's to judge (an allowed host that accepts uploads is a way out, which
   is why the default list of a Hermes run is empty).

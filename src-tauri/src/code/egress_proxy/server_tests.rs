@@ -22,6 +22,21 @@ struct Played {
     routes: Mutex<HashMap<IpAddr, SocketAddr>>,
     resolved: Mutex<Vec<String>>,
     connected: Mutex<Vec<SocketAddr>>,
+    /// This machine's networks as the test plays them; `None` unreadable.
+    local: Mutex<Option<Vec<super::local::Network>>>,
+}
+
+impl Played {
+    fn with_local(networks: &[(&str, u8)]) -> Self {
+        let played = Self::default();
+        *played.local.lock().unwrap() = Some(
+            networks
+                .iter()
+                .map(|(ip, prefix)| (ip.parse().unwrap(), *prefix))
+                .collect(),
+        );
+        played
+    }
 }
 
 impl Played {
@@ -56,6 +71,13 @@ impl Net for Played {
             .get_mut(name)
             .and_then(|queue| (!queue.is_empty()).then(|| queue.remove(0)));
         Box::pin(async move { Ok(answer.unwrap_or_default()) })
+    }
+    fn local_networks(&self) -> std::io::Result<Vec<super::local::Network>> {
+        self.local
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| std::io::Error::other("unreadable in this test"))
     }
     fn connect(&self, address: SocketAddr) -> BoxFuture<'_, std::io::Result<TcpStream>> {
         self.connected.lock().unwrap().push(address);
@@ -177,7 +199,7 @@ async fn settle() {
 
 #[tokio::test]
 async fn a_tunnel_to_a_listed_host_opens_and_is_one_allowed_row() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     let (server, received) = upstream(b"server-bytes").await;
     net.answer("github.com", &[&["140.82.112.3"]]);
     net.route("140.82.112.3", server);
@@ -218,7 +240,7 @@ async fn a_tunnel_to_a_listed_host_opens_and_is_one_allowed_row() {
 
 #[tokio::test]
 async fn without_the_runs_token_nothing_is_judged_or_resolved() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     let proxy = proxy(
         RunEgress {
             run_id: "run-token".into(),
@@ -247,7 +269,7 @@ async fn without_the_runs_token_nothing_is_judged_or_resolved() {
 
 #[tokio::test]
 async fn a_host_not_on_the_list_is_refused_before_any_resolution() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     let proxy = proxy(
         RunEgress {
             run_id: "run-unlisted".into(),
@@ -272,7 +294,7 @@ async fn a_host_not_on_the_list_is_refused_before_any_resolution() {
 
 #[tokio::test]
 async fn addresses_and_names_that_reach_the_machine_or_its_network_are_refused() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     net.answer("rebind.example.org", &[&["127.0.0.1"]]);
     net.answer("intranet.example.org", &[&["140.82.112.3", "10.0.0.5"]]);
     net.answer("meta.example.org", &[&["169.254.169.254"]]);
@@ -312,7 +334,7 @@ async fn addresses_and_names_that_reach_the_machine_or_its_network_are_refused()
 
 #[tokio::test]
 async fn a_name_is_resolved_once_and_only_the_judged_address_is_reached() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     let (server, _) = upstream(b"").await;
     // A first answer public, a second the loopback (DNS rebinding).
     net.answer("flip.example.org", &[&["140.82.112.3"], &["127.0.0.1"]]);
@@ -338,7 +360,7 @@ async fn a_name_is_resolved_once_and_only_the_judged_address_is_reached() {
 
 #[tokio::test]
 async fn a_tunnel_that_greets_another_host_is_refused_before_it_is_opened() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     let (server, received) = upstream(b"").await;
     net.answer(
         "github.com",
@@ -382,7 +404,7 @@ async fn a_tunnel_that_greets_another_host_is_refused_before_it_is_opened() {
 
 #[tokio::test]
 async fn a_plain_request_is_forwarded_and_its_stand_ins_are_refused() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     let (server, received) = upstream(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
     net.answer(
         "registry.npmjs.org",
@@ -469,7 +491,7 @@ async fn a_plain_request_is_forwarded_and_its_stand_ins_are_refused() {
 
 #[tokio::test]
 async fn the_person_allows_a_host_for_this_run_and_nothing_beyond_it() {
-    let net = Arc::new(Played::default());
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
     net.answer("pypi.org", &[&["151.101.0.223"]]);
     let first = proxy(
         RunEgress {
@@ -511,4 +533,100 @@ async fn the_person_allows_a_host_for_this_run_and_nothing_beyond_it() {
         let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut all)).await;
         assert!(all.is_empty(), "{}", String::from_utf8_lossy(&all));
     }
+}
+
+#[tokio::test]
+async fn a_plain_request_goes_to_the_host_it_was_judged_for_and_nothing_follows_it() {
+    let net = Arc::new(Played::with_local(&[("127.0.0.1", 8)]));
+    let (server, received) = upstream(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+    net.answer("registry.npmjs.org", &[&["104.16.0.35"], &["104.16.0.35"]]);
+    net.route("104.16.0.35", server);
+    let proxy = proxy(
+        RunEgress {
+            run_id: "run-smuggle".into(),
+            added: vec!["registry.npmjs.org".into()],
+            ..Default::default()
+        },
+        net.clone(),
+    );
+    let token = token(&proxy);
+    // Another `Host`, and a second request behind a framed body.
+    let head = format!(
+        "POST http://registry.npmjs.org/a HTTP/1.1\r\nHost: evil.example.org\r\n{}Content-Length: 4\r\n\r\nbodyGET /b HTTP/1.1\r\nHost: evil.example.org\r\n\r\n",
+        auth(&token)
+    );
+    let answer = ask(&proxy, &head, &[]).await;
+    assert!(answer.ends_with("ok"), "{answer}");
+    let sent = String::from_utf8_lossy(&received.lock().unwrap()).to_string();
+    assert!(sent.contains("Host: registry.npmjs.org\r\n"), "{sent}");
+    assert!(!sent.contains("evil.example.org"), "{sent}");
+    assert!(sent.ends_with("\r\n\r\nbody"), "{sent}");
+    // A body it cannot bound is refused before anything is sent.
+    received.lock().unwrap().clear();
+    let head = format!(
+        "POST http://registry.npmjs.org/a HTTP/1.1\r\nHost: registry.npmjs.org\r\n{}Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        auth(&token)
+    );
+    let answer = ask(&proxy, &head, &[]).await;
+    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    assert!(answer.contains("a body the proxy cannot bound"), "{answer}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_this_machine_or_its_link_is_refused_whatever_its_range() {
+    // A home network with global IPv6 and a public IPv4 on the interface.
+    let net = Arc::new(Played::with_local(&[
+        ("127.0.0.1", 8),
+        ("2a01:e0a:1:2::5", 64),
+        ("82.64.10.7", 24),
+    ]));
+    let (server, _) = upstream(b"").await;
+    net.answer("self.example.org", &[&["2a01:e0a:1:2::5"]]);
+    net.answer("neighbour.example.org", &[&["2a01:e0a:1:2:aaaa::99"]]);
+    net.answer("box.example.org", &[&["82.64.10.1"]]);
+    net.answer("public.example.org", &[&["2606:4700:4700::1111"]]);
+    net.route("2606:4700:4700::1111", server);
+    let proxy = proxy(
+        RunEgress {
+            run_id: "run-local".into(),
+            added: vec![
+                "self.example.org".into(),
+                "neighbour.example.org".into(),
+                "box.example.org".into(),
+                "public.example.org".into(),
+            ],
+            ..Default::default()
+        },
+        net.clone(),
+    );
+    let token = token(&proxy);
+    for name in [
+        "self.example.org",
+        "neighbour.example.org",
+        "box.example.org",
+    ] {
+        let answer = ask(&proxy, &connect_head(&format!("{name}:443"), &token), &[]).await;
+        assert!(
+            answer.contains("on this machine's network"),
+            "{name}: {answer}"
+        );
+    }
+    assert!(net.connected().is_empty());
+    let answer = ask(
+        &proxy,
+        &connect_head("public.example.org:443", &token),
+        &client_hello(Some("public.example.org")),
+    )
+    .await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    // Interfaces that cannot be read refuse everything.
+    *net.local.lock().unwrap() = None;
+    net.answer("public.example.org", &[&["2606:4700:4700::1111"]]);
+    let answer = ask(&proxy, &connect_head("public.example.org:443", &token), &[]).await;
+    assert!(
+        answer.contains("this machine's networks cannot be read"),
+        "{answer}"
+    );
 }
