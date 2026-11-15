@@ -1910,9 +1910,9 @@ branch, sets changes aside (the stash) and opens the branch's pull request
 person clicks: in Sandboxed mode the agent cannot write `.git`, so this is
 how a run's work is committed. The change review serves as staging ("Stage
 what I keep"). A commit waits while the review shows a repository that
-appeared or a file that **runs on your side**, not reviewed yet; the
-repository's hooks run only when the person asks for them on one commit,
-in a project they trust.
+appeared or a file that **runs on your side**, not reviewed yet. The app
+never runs the repository's hooks: the person runs them by committing
+from their terminal (the panel copies the command).
 _Avoid:_ "source control", "the agent commits".
 
 ### Connectors and skill packs (fork)

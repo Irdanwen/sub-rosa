@@ -5811,3 +5811,40 @@ What it still does not cover: a print takes time on a large project
 (`node_modules` is walked whole at each run's start and each commit with
 hooks); a file the person changed by hand in an ignored folder during the
 run refuses their hooks too, until a new run starts; Windows, as above.
+
+## Addendum 2026-11-15: the app never runs a repository's hooks (pilot's decision)
+
+This supersedes, in the addenda above, every passage on "their hooks": the
+checkbox that ran the person's hooks on one commit, its trust gate, the
+empty-and-complete review it required, the reference print of what the
+review does not show (D1 of the pass-2 addendum) and the person's own git
+configuration for that commit (D7). They are removed.
+
+**Decision.** The git panel commits always with `core.hooksPath` on the
+null device and `--no-verify`, under git's Seatbelt profile whose list of
+programs is closed (git and its helpers): no path of the panel runs a
+hook, whatever the repository says. The panel says so, in one sentence:
+"Sub Rosa commits without the repository's hooks. To run them, commit
+from your terminal." and offers "Copy the command" (`git commit -m …`,
+the message quoted for a shell), which it never runs.
+
+**Why.** A hook is code of the project, which the agent may have written:
+a file under `.husky/`, a script a hook calls, a tool in `node_modules/.bin`
+the hook puts first on its `PATH`. Running it for the person meant running,
+outside the jail, code nobody checked. Three security reviews of the
+reference that was to prove "nothing changed since a known point" each
+found a new way around it (a keep that took it again, a gate per session
+over a reference per folder, a trust given while a run was writing). Each
+fix opened another path, because the option itself asked the app to run
+unjailed what the agent could write. The plan (C5.1) never asked for it;
+the pilot had added it. The person who wants their hooks runs them
+themselves, in their terminal, as with any git: then it is their act, on
+the files they see.
+
+**What stays from pass 2.** The closed list of programs (D2), honest
+Windows ("Not sandboxed", the second click), the pull request comment as
+structured data (D3), writes of the table that always ask (D4), the
+gate's runbook (D5), one closed list of variables (D6) and the tests of the
+closed branches (D8). D1 and D7 have no object any more. A test sets every
+hook git knows, in `.git/hooks` and in a folder the repository's
+`core.hooksPath` names, and runs every gesture of the panel: none runs.

@@ -5810,15 +5810,10 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   GIT_WORK_TREE trouvés par `locate`, `GIT_CEILING_DIRECTORIES`, `NEUTRAL`
   dont `safe.bareRepository=explicit` et `core.fsmonitor=false`,
   `core.hooksPath=/dev/null`, filtres coupés, aucun attribut lu, profil
-  Seatbelt de git). Les hooks de la personne : case par commit, projet
-  approuvé tel qu'il est maintenant, git hors profil pour ce commit
-  seulement (`Hooks::Theirs`, `git_program_unjailed`), avec un environnement
-  en liste blanche fermée (`child_env::closed`), et seulement quand la revue
-  est vide ET complète (`gate::hooks_blockers`, règle fermée sur chaque
-  champ de la revue, tenue par un test d'exhaustivité), le run arrêté
-  (`gate::run_stopped`), revue, confiance et run relus dans une seule
-  section juste avant le commit, entre deux empreintes de l'arbre
-  (`git::commit_with_their_hooks`).
+  Seatbelt de git). Aucun hook, jamais : l'option « lancer mes hooks »
+  a été retirée par décision du pilote (un hook est du code du projet que
+  l'agent a pu écrire) ; le panneau propose « Copier la commande » pour
+  commiter avec ses hooks depuis son terminal.
 - **La revue sert d'indexation** : `code_review_hunk` prend `stage`
   (« Indexer ce que je garde ») ; `hunks::act_with` indexe le hunk dans
   l'index réel avant de le garder (refus s'il ne s'applique pas à l'index).
@@ -5870,7 +5865,7 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
 |---|---|---|
 | `src-tauri/src/lib.rs` | `code::git_panel::*` (sept commandes) dans la liste desktop | Réappliquer |
 | `src-tauri/tests/shared_commands.rs` | Les sept commandes déclarées une par une (`NAMES`) | Réappliquer |
-| `src-tauri/src/code/repo_git.rs` | `base_with`, `Hooks`, `on_repository`, `filtered_paths`, `person_identity` | Réappliquer |
+| `src-tauri/src/code/repo_git.rs` | `on_repository`, `filtered_paths`, `person_identity` | Réappliquer |
 | `src-tauri/src/code/repo_git_global.rs` | `user.name`, `user.email`, `commit.gpgSign` lus | Réappliquer |
 | `src-tauri/src/code/repo_git_jail.rs` | `git_program_unjailed` | Réappliquer |
 | `src-tauri/src/child_env.rs` | `closed` (liste blanche fermée du git sans prison) ; `holds_provider_key` : une valeur qui contient une clé `cdm_` est retirée de l'environnement des enfants, quel que soit le nom | Réappliquer |
@@ -5881,13 +5876,11 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
 
 ## Le panneau git, passe 2 (audit de P5, 2026-11-15)
 
-- **D1** : `git_panel/baseline.rs`, empreinte de tout ce que la revue ne
-  montre pas (fichiers ignorés, dossier git hors données), prise par un
-  acte de la personne (confiance du projet, ou garde qui vide la revue
-  d'un run arrêté), jamais au début d'un run, gardée d'un run à l'autre,
-  exigée identique pour un commit avec hooks, bornée (400 000 entrées,
-  30 s, 16 Mio par fichier haché). Hooks refusés sous Windows. Mise en
-  garde à côté de la case.
+- **D1 et D7, sans objet** : l'option « lancer mes hooks pour ce commit »
+  est retirée (décision du pilote après trois revues de la référence) ; le
+  panneau commite toujours avec `core.hooksPath=/dev/null` sous le profil
+  de git, et dit « Sub Rosa commite sans les hooks du dépôt. Pour les
+  lancer, commitez depuis votre terminal. », avec « Copier la commande ».
 - **D2** : profil Seatbelt de git, `process-exec` limité au binaire et à
   `libexec/git-core` (`repo_git_jail::exec_list`) ; `NEUTRAL` complété en
   profondeur ; « Not sandboxed » et double clic hors macOS.
@@ -5896,14 +5889,11 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
 - **D4 à D8** : écritures de la table toujours demandées ; runbook
   `docs/runbooks/code-p5-gate.md` ; une seule liste blanche
   (`child_env::closed`, aussi pour le terminal et tout git de l'app hors
-  Windows) ; hooks avec la configuration git de la personne
-  (`repo_git::their_commit_git`) ; tests des branches fermées M3, M4, M6.
+  Windows) ; tests des branches fermées M3, M4, M6.
 
 | Fichier | Changement | Re-merge |
 |---|---|---|
-| `src-tauri/src/code/repo_git.rs` | `NEUTRAL` complété, liste blanche dans `base_with`, `their_commit_git`, `filtered_answer` | Réappliquer |
+| `src-tauri/src/code/repo_git.rs` | `NEUTRAL` complété, liste blanche dans `base`, `filtered_answer` | Réappliquer |
 | `src-tauri/src/code/repo_git_jail.rs` | `exec_list` (liste fermée de programmes) | Réappliquer |
 | `src-tauri/src/code/surface/terminal.rs` | Environnement par `child_env::closed`, `SYSTEM_PATH` réexporté | Réappliquer |
 | `src-tauri/src/child_env.rs` | `passes_shell`, `closed_name` | Réappliquer |
-| `src-tauri/src/code_review/mod.rs` | Référence des hooks prise quand une garde de la personne vide la revue d'un run arrêté (`record_if_all_reviewed`), jamais au démarrage | Réappliquer |
-| `src-tauri/src/code/trust/commands.rs` | Référence des hooks prise quand la personne fait confiance au projet | Réappliquer |

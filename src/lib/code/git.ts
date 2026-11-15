@@ -52,24 +52,11 @@ export type Blocker = {
     | "repositories_unchecked"
     | "repository_appeared"
     | "runs_unreviewed"
-    | "review_cut"
-    | "changes_unreviewed"
-    | "repository_unread"
-    | "left_out"
-    | "nested_repositories"
-    | "attributes_changed"
-    | "global_config_unread"
-    | "run_active";
+    | "review_cut";
   paths: string[];
 };
 
-export type Readiness = {
-  blockers: Blocker[];
-  /** What also holds back a commit with the person's hooks. */
-  hooksBlockers: Blocker[];
-  hooksAllowed: boolean;
-  signs: boolean;
-};
+export type Readiness = { blockers: Blocker[]; signs: boolean };
 
 export function isStaged(entry: GitEntry): boolean {
   return !entry.untracked && entry.index !== ".";
@@ -91,14 +78,19 @@ export function gitProposeMessage(sessionId: string): Promise<string> {
   return invoke<string>("code_git_propose_message", { request: { sessionId } });
 }
 
-export function gitCommit(
-  sessionId: string,
-  message: string,
-  runHooks: boolean,
-): Promise<{ commit: string }> {
-  return invoke<{ commit: string }>("code_git_commit", {
-    request: { sessionId, message, runHooks },
-  });
+/** Commits what is staged. Never with the repository's hooks: the app
+ * runs none (ADR-0126); the person runs theirs from their terminal. */
+export function gitCommit(sessionId: string, message: string): Promise<{ commit: string }> {
+  return invoke<{ commit: string }>("code_git_commit", { request: { sessionId, message } });
+}
+
+/** The command that makes the same commit with the repository's hooks, for
+ * the person to run in their terminal: copied, never run by the app. The
+ * message is quoted for a POSIX shell (single quotes, each `'` closed and
+ * escaped). */
+export function commitCommand(message: string): string {
+  const quoted = `'${message.trim().split("'").join("'\\''")}'`;
+  return `git commit -m ${quoted}`;
 }
 
 /** Makes a branch and switches to it (`create`), or switches to one. */
@@ -146,34 +138,6 @@ export function blockerText(blocker: Blocker): string {
     case "review_cut":
       return t(
         "The review lists too many changes to check them all. Review them in Changes before you commit.",
-      );
-    case "repository_unread":
-      return t(
-        "Sub Rosa does not read this repository, so the review is not complete. Your hooks do not run here.",
-      );
-    case "left_out":
-      return t(
-        "The review could not record some files of the run. Your hooks run only once the review saw everything.",
-      );
-    case "nested_repositories":
-      return t(
-        "This project holds other git repositories, whose content the review does not compare. Your hooks do not run here.",
-      );
-    case "attributes_changed":
-      return t(
-        "The repository's attributes files differ from the start of the run. Your hooks run only once the review is complete.",
-      );
-    case "global_config_unread":
-      return t(
-        "Your global git configuration could not be read in full, so the review may not list everything. Your hooks do not run until it can.",
-      );
-    case "run_active":
-      return t(
-        "The assistant is still working in this project. Stop it, or wait until it is done, before you commit with your hooks.",
-      );
-    case "changes_unreviewed":
-      return t(
-        "Your hooks run the project's code, which the run may have changed. Keep or revert every change of the run in Changes before you commit with your hooks.",
       );
   }
 }

@@ -7,7 +7,7 @@ use super::hunks::{act_with, HunkAction, HunkRef};
 use super::store_in;
 use super::timeline_review::{self, Review};
 use crate::code::git_panel::git;
-use crate::code::repo_git::{test_git, Hooks};
+use crate::code::repo_git::test_git;
 use crate::code::timeline::{RunTimeline, Store};
 
 const LINES: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\n";
@@ -104,7 +104,7 @@ fn each_hunk_kept_and_staged_is_its_own_commit() {
         true,
     )
     .unwrap();
-    git::commit(&repo, "First part", Hooks::Off).unwrap();
+    git::commit(&repo, "First part").unwrap();
     assert_eq!(
         show(&bench.folder, "HEAD:a.txt"),
         LINES.replace("b\n", "B\n")
@@ -130,7 +130,7 @@ fn each_hunk_kept_and_staged_is_its_own_commit() {
         true,
     )
     .unwrap();
-    git::commit(&repo, "Second part", Hooks::Off).unwrap();
+    git::commit(&repo, "Second part").unwrap();
     assert_eq!(show(&bench.folder, "HEAD:a.txt"), edited);
     assert_eq!(
         show(&bench.folder, "HEAD~1:a.txt"),

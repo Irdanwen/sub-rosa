@@ -101,23 +101,7 @@ const SCRUBBED_ENV: &[&str] = &[
 /// git does not read (`repo_git_global`). Without one, git reads none, and
 /// no global ignore file either.
 fn base(global_config: Option<&Path>, overrides: &[(String, String)], jail: &Jail) -> Command {
-    base_with(global_config, overrides, Some(jail))
-}
-
-/// [`base`], with `jail` `None` for the one git that runs outside git's own
-/// Seatbelt profile: a commit for which the person asked for their hooks
-/// ([`on_repository`] with `Hooks::Theirs`), whose hooks are programs the
-/// profile would refuse to start. Only then is `core.hooksPath` left to the
-/// repository; every other setting below holds all the same.
-fn base_with(
-    global_config: Option<&Path>,
-    overrides: &[(String, String)],
-    jail: Option<&Jail>,
-) -> Command {
-    let mut command = match jail {
-        Some(jail) => jail::git_program(jail),
-        None => jail::git_program_unjailed(),
-    };
+    let mut command = jail::git_program(jail);
     // The app's one closed list of variables (`child_env::closed`), never
     // its environment minus a denylist (audit of P5, D6). Windows needs its
     // system variables to start a process at all: there, the denylists.
@@ -149,9 +133,7 @@ fn base_with(
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
         .collect();
-    if jail.is_some() {
-        all.push(("core.hooksPath".to_string(), null_device().to_string()));
-    }
+    all.push(("core.hooksPath".to_string(), null_device().to_string()));
     if global_config.is_none() {
         // Not even git's default global ignore file under the XDG folder:
         // the app reads it itself (`repo_git_global`).
@@ -924,20 +906,6 @@ pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Comman
     command
 }
 
-/// Whose hooks a commit the git panel makes runs (ADR-0126, addendum
-/// 2026-11-15, lot C5.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hooks {
-    /// None: `core.hooksPath` on the null device, git under its profile.
-    /// Every git the panel runs but one.
-    Off,
-    /// The repository's, for one commit the person asked for them, in a
-    /// project they trust as it is now (the caller checks it). Git then
-    /// runs outside its profile, since the profile starts no program but
-    /// git; every other setting of [`base`] holds.
-    Theirs,
-}
-
 /// Git on the person's repository itself, for what the app writes there at
 /// the person's request (the git panel, lot C5.1): their index, their
 /// objects, their refs, and with `writes_tree` their working tree (a stash,
@@ -946,8 +914,10 @@ pub enum Hooks {
 /// - run a program the repository's configuration names: every key of
 ///   [`NEUTRAL`] in the command's scope (`core.fsmonitor` off,
 ///   `safe.bareRepository=explicit` among them), `core.hooksPath` on the
-///   null device unless `hooks` is [`Hooks::Theirs`], and every filter
-///   driver the repository or `identity` defines switched off by name;
+///   null device, always (ADR-0126, addendum 2026-11-15: a hook is code of
+///   the project the agent may have written; the app never runs one, the
+///   person does, from their terminal), and every filter driver the
+///   repository or `identity` defines switched off by name;
 /// - read the working tree's attributes: `GIT_ATTR_SOURCE` on the empty
 ///   tree and `core.attributesFile` on the null device. Git still reads
 ///   `$GIT_DIR/info/attributes` (no setting stops it), so an attribute
@@ -967,12 +937,8 @@ pub fn on_repository(
     location: &Location,
     identity: Option<&Path>,
     overrides: &[(&str, &str)],
-    hooks: Hooks,
     writes_tree: bool,
 ) -> Command {
-    if hooks == Hooks::Theirs {
-        return their_commit_git(location);
-    }
     let mut jail = Jail::none()
         .reading(&location.toplevel)
         .writing(&location.git_dir)
@@ -1013,38 +979,6 @@ pub fn on_repository(
     command
 }
 
-/// The git of a commit that runs the person's hooks (`Hooks::Theirs`):
-/// their own configuration, as their git reads it (system, global, the
-/// repository's), so their hooks and the tools they call get what they
-/// expect (audit of P5, D7): no setting of the app's that cuts attributes
-/// or filters, no `C` locale, no identity file of the app's. Only the two
-/// keys every git of the app carries (`safe.bareRepository=explicit`,
-/// `core.fsmonitor=false`), the closed list of variables, the git folder
-/// and working tree the app located, and the ceiling above it. It runs only
-/// after the whole project was checked unchanged since the run started,
-/// its configuration and hooks included (`git_panel::baseline`): what it
-/// reads is the person's, not the agent's.
-fn their_commit_git(location: &Location) -> Command {
-    let mut command = jail::git_program_unjailed();
-    command
-        .env("GIT_CONFIG_COUNT", "2")
-        .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
-        .env("GIT_CONFIG_VALUE_0", "explicit")
-        .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
-        .env("GIT_CONFIG_VALUE_1", "false")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_DIR", &location.git_dir)
-        .env("GIT_WORK_TREE", &location.toplevel)
-        .env(
-            "GIT_CEILING_DIRECTORIES",
-            location.toplevel.parent().unwrap_or(&location.toplevel),
-        )
-        .stdin(Stdio::null())
-        .current_dir(&location.toplevel);
-    crate::win_console::hide_console(&mut command);
-    command
-}
-
 /// The names among `paths` (relative to the working tree) that the
 /// repository's attributes, as the person's own git would read them (the
 /// working tree's `.gitattributes`, the index's, `info/attributes`), route
@@ -1056,7 +990,7 @@ pub fn filtered_paths(location: &Location, paths: &[String]) -> Vec<String> {
     if paths.is_empty() {
         return Vec::new();
     }
-    let mut command = on_repository(location, None, &[], Hooks::Off, false);
+    let mut command = on_repository(location, None, &[], false);
     command.env_remove("GIT_ATTR_SOURCE");
     command
         .env("GIT_LITERAL_PATHSPECS", "1")

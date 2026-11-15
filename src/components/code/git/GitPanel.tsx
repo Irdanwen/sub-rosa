@@ -6,6 +6,7 @@ import { IconSparkle } from "central-icons/IconSparkle";
 import { useCallback, useEffect, useState } from "react";
 import {
   blockerText,
+  commitCommand,
   type GitEntry,
   gitBranch,
   gitCommit,
@@ -39,7 +40,6 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [runHooks, setRunHooks] = useState(false);
   const [branchName, setBranchName] = useState("");
   const [stashMessage, setStashMessage] = useState("");
   // Without a sandbox, a gesture that may run a program of the repository's
@@ -93,8 +93,7 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
   }
   const staged = status?.entries.filter(isStaged) ?? [];
   const unstaged = status?.entries.filter(isUnstaged) ?? [];
-  // With their hooks, every change of the run not reviewed holds it back.
-  const blockers = (runHooks ? readiness?.hooksBlockers : readiness?.blockers) ?? [];
+  const blockers = readiness?.blockers ?? [];
   const canCommit =
     !busy &&
     staged.length > 0 &&
@@ -155,7 +154,7 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
       </div>
       <p className="code-git-muted">
         {t(
-          "In Sandboxed mode the assistant cannot write the repository's .git: you commit here. Sub Rosa commits only when you click, and runs none of the repository's hooks unless you ask for them on that commit.",
+          "In Sandboxed mode the assistant cannot write the repository's .git: you commit here. Sub Rosa commits only when you click.",
         )}
       </p>
       {error ? (
@@ -251,44 +250,40 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
             <IconSparkle size={14} aria-hidden />
             {t("Propose a message")}
           </button>
-          <label
-            className="code-git-check"
-            title={
-              readiness?.hooksAllowed
-                ? undefined
-                : t("Your hooks run only in a project you trust as it is now.")
-            }
-          >
-            <input
-              type="checkbox"
-              checked={runHooks}
-              disabled={!readiness?.hooksAllowed}
-              onChange={(event) => setRunHooks(event.target.checked)}
-            />
-            {t("Run my hooks for this commit")}
-          </label>
-          <p className="code-git-muted">
-            {t("Your hooks run code of the project, including files git ignores.")}
-          </p>
           <button
             type="button"
             className="btn btn-secondary"
             disabled={!canCommit}
             onClick={() =>
               void run(async () => {
-                const done = await gitCommit(
-                  sessionId,
-                  message,
-                  runHooks && !!readiness?.hooksAllowed,
-                );
+                const done = await gitCommit(sessionId, message);
                 setMessage("");
-                setRunHooks(false);
                 return t("Committed {commit}.", { commit: done.commit.slice(0, 10) });
               })
             }
           >
             <IconCommits size={14} aria-hidden />
             {t("Commit")}
+          </button>
+        </div>
+        <div className="code-git-actions">
+          <p className="code-git-muted">
+            {t(
+              "Sub Rosa commits without the repository's hooks. To run them, commit from your terminal.",
+            )}
+          </p>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={message.trim() === ""}
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(commitCommand(message))
+                .then(() => setNote(t("The command is copied. Run it in your terminal.")))
+                .catch((cause) => setError(messageFromError(cause)))
+            }
+          >
+            {t("Copy the command")}
           </button>
         </div>
         {blockers.length > 0 ? (

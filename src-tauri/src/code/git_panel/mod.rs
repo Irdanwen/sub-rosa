@@ -10,16 +10,16 @@
 //! outside the jail, when the person clicks, never by itself.
 //!
 //! - [`git`]: every git command, through `repo_git::on_repository` (no
-//!   hook unless asked for one commit, no filter, no fsmonitor, no
-//!   attribute, `safe.bareRepository=explicit`, a ceiling above the
-//!   working tree).
+//!   hook, ever: the person runs theirs from their terminal; no filter, no
+//!   fsmonitor, no attribute of the working tree,
+//!   `safe.bareRepository=explicit`, a ceiling above the working tree,
+//!   git's profile that starts no program but git).
 //! - [`gate`]: what keeps a commit back (the review's appeared repositories
 //!   and files that run on the person's side, not reviewed yet).
 //! - [`message`]: the proposed message, through the sidecar.
 //! - [`github`]: pull requests, their comments and checks, through the
 //!   GitHub connector and its rules (lot C5.2).
 
-pub mod baseline;
 pub mod gate;
 pub mod git;
 pub mod github;
@@ -32,7 +32,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::code::repo_git::Hooks;
 use crate::domain::types::AppError;
 
 /// Whether the panel's git is confined (git's Seatbelt profile, macOS).
@@ -144,21 +143,8 @@ pub async fn code_git_status(
         }
         Err(error) => return Err(error),
     };
-    let folder = folder_of(&app, &request.session_id).await?;
     let review = review_of(&app, &request.session_id).await?;
-    let (blockers, mut hooks_blockers) = (gate::blockers(&review), gate::hooks_blockers(&review));
-    if gate::run_stopped(
-        crate::code::service::run_for(&request.session_id).as_deref(),
-        gate::HOOKS_QUIET,
-    )
-    .is_err()
-    {
-        hooks_blockers.push(gate::Blocker {
-            code: "run_active",
-            paths: Vec::new(),
-        });
-    }
-    let trust = crate::code::trust::runtime::app_store(&app);
+    let blockers = gate::blockers(&review);
     let pool = crate::connectors::pool(&app).await?;
     let connector = match github::connector(&pool).await {
         Ok(connector) if connector.enabled => "ready",
@@ -169,8 +155,6 @@ pub async fn code_git_status(
         let status = git::status(&repo)?;
         let readiness = Readiness {
             blockers,
-            hooks_blockers,
-            hooks_allowed: gate::hooks_allowed(&folder, trust.as_deref()).is_ok(),
             signs: git::signs(&repo),
         };
         let (_, repository, base, pushed) = remote_facts(&repo, status.branch.as_deref());
@@ -194,16 +178,11 @@ pub async fn code_git_status(
     .await
 }
 
-/// Whether a commit may go now, and what the person may choose for it.
+/// Whether a commit may go now.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Readiness {
     pub blockers: Vec<gate::Blocker>,
-    /// What keeps back a commit with the person's hooks (every change of
-    /// the run not reviewed, beside `blockers`).
-    pub hooks_blockers: Vec<gate::Blocker>,
-    /// The project is trusted as it is now: the person may run their hooks.
-    pub hooks_allowed: bool,
     /// The repository signs its commits: the panel does not commit.
     pub signs: bool,
 }
@@ -261,9 +240,6 @@ pub async fn code_git_propose_message(
 pub struct CommitRequest {
     pub session_id: String,
     pub message: String,
-    /// The person asked for their hooks on this commit (off by default).
-    #[serde(default)]
-    pub run_hooks: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -273,8 +249,10 @@ pub struct Committed {
 }
 
 /// Commits what is staged, once the review has nothing the person has not
-/// looked at (`gate`), with their hooks only when they asked for them in a
-/// project they trust.
+/// looked at (`gate`), and never with the repository's hooks: a hook is
+/// code of the project the agent may have written, so the app never runs
+/// one; the person runs theirs by committing from their terminal
+/// (ADR-0126, addendum 2026-11-15).
 #[tauri::command]
 pub async fn code_git_commit(
     app: AppHandle,
@@ -282,53 +260,13 @@ pub async fn code_git_commit(
 ) -> Result<Committed, AppError> {
     let folder = folder_of(&app, &request.session_id).await?;
     let data = data_dir(&app)?;
-    if request.run_hooks {
-        return commit_with_their_hooks(app, request, folder, data).await;
-    }
     let review = review_of(&app, &request.session_id).await?;
     if let Some(refused) = gate::refusal(&gate::blockers(&review)) {
         return Err(refused);
     }
     blocking(move || {
         let repo = git::Repo::open(&folder, Some(&data))?;
-        git::commit(&repo, &request.message, Hooks::Off).map(|commit| Committed { commit })
-    })
-    .await
-}
-
-/// One commit with the person's hooks at a time.
-static THEIR_HOOKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// A commit with the person's hooks: in one section that nothing else of
-/// the panel enters, the run is stopped, the review empty and complete and
-/// the project trusted, each read again right before the commit, between
-/// two prints of the working tree (`git::commit_with_their_hooks`).
-async fn commit_with_their_hooks(
-    app: AppHandle,
-    request: CommitRequest,
-    folder: PathBuf,
-    data: PathBuf,
-) -> Result<Committed, AppError> {
-    let _section = THEIR_HOOKS.lock().await;
-    let handle = tokio::runtime::Handle::current();
-    let trust = crate::code::trust::runtime::app_store(&app);
-    let session = request.session_id.clone();
-    blocking(move || {
-        let repo = git::Repo::open(&folder, Some(&data))?;
-        let baseline = baseline::load(&data, &folder)?;
-        let recheck = || -> Result<(), AppError> {
-            gate::run_stopped(
-                crate::code::service::run_for(&session).as_deref(),
-                gate::HOOKS_QUIET,
-            )?;
-            let review = handle.block_on(review_of(&app, &session))?;
-            if let Some(refused) = gate::refusal(&gate::hooks_blockers(&review)) {
-                return Err(refused);
-            }
-            gate::hooks_allowed(&folder, trust.as_deref())
-        };
-        git::commit_with_their_hooks(&repo, &request.message, &baseline, recheck)
-            .map(|commit| Committed { commit })
+        git::commit(&repo, &request.message).map(|commit| Committed { commit })
     })
     .await
 }

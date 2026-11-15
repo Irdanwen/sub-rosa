@@ -66,9 +66,9 @@ pub fn holds_provider_key(value: &str) -> bool {
     false
 }
 
-/// The variables a child that runs the person's own code outside every jail
-/// starts with (their git hooks, lot C5.1), a closed and exact list: who
-/// they are, their temporary folder and terminal. Everything else of the
+/// The app's one closed list of variables (audit of P5, D6), for every git
+/// the app runs (off Windows) and the person's terminal: who they are,
+/// their temporary folder and terminal. Everything else of the
 /// app's environment stays out, whatever its name: an allowlist fails
 /// closed where [`scrub`]'s denylist only knows the names it lists.
 pub const CLOSED_NAMES: &[&str] = &["HOME", "USER", "LOGNAME", "TMPDIR", "TERM"];

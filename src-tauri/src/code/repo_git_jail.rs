@@ -290,21 +290,6 @@ pub(super) fn git_program(jail: &Jail) -> Command {
     }
 }
 
-/// The trusted git binary with no profile around it: only for a commit the
-/// person asked to run their hooks for (`repo_git::Hooks::Theirs`), in a
-/// project they trust; still never the `PATH`'s git. Its environment is a
-/// closed list (`child_env::closed`), never the app's minus a denylist:
-/// what it starts (their hooks) sees no variable of the app's but who the
-/// person is, their language and the system's `PATH`; the caller then adds
-/// the `GIT_*` it forces.
-pub(super) fn git_program_unjailed() -> Command {
-    #[cfg(test)]
-    GIT_COMMANDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut command = Command::new(git_binary());
-    crate::child_env::closed(&mut command);
-    command
-}
-
 /// The binary every command runs: the trusted git (`GIT`), or, when none
 /// was found, a path that cannot run, so each command fails closed rather
 /// than reach for whatever `git` the `PATH` names.

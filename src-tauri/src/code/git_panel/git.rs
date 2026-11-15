@@ -6,11 +6,10 @@
 //! the working tree.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::code::repo_git::{self, Hooks, Location};
+use crate::code::repo_git::{self, Location};
 use crate::domain::types::AppError;
 
 /// Settings the panel adds to `repo_git`'s neutral ones: no background
@@ -22,9 +21,6 @@ const PANEL_OVERRIDES: &[(&str, &str)] = &[
     ("core.quotePath", "false"),
 ];
 
-/// How long a commit that runs the person's hooks may take (their tests,
-/// say); every other command has `repo_git::GIT_LIMIT`.
-const HOOKS_LIMIT: Duration = Duration::from_secs(600);
 /// The most entries the status lists.
 pub const MAX_ENTRIES: usize = 2_000;
 const MAX_BRANCHES: usize = 500;
@@ -109,19 +105,15 @@ impl Repo {
         }
     }
 
-    fn git(&self, hooks: Hooks, writes_tree: bool) -> std::process::Command {
+    fn git(&self, writes_tree: bool) -> std::process::Command {
         let mut command = repo_git::on_repository(
             &self.location,
             self.identity.as_deref(),
             PANEL_OVERRIDES,
-            hooks,
             writes_tree,
         );
-        // A name is a name, never a pattern; not for the person's own
-        // commit (their hooks inherit what git has, `Hooks::Theirs`).
-        if hooks == Hooks::Off {
-            command.env("GIT_LITERAL_PATHSPECS", "1");
-        }
+        // A name is a name, never a pattern.
+        command.env("GIT_LITERAL_PATHSPECS", "1");
         command
     }
 
@@ -130,14 +122,10 @@ impl Repo {
         &self,
         args: &[&str],
         input: Option<&[u8]>,
-        hooks: Hooks,
         writes_tree: bool,
     ) -> Result<Vec<u8>, AppError> {
-        let limit = match hooks {
-            Hooks::Off => repo_git::GIT_LIMIT,
-            Hooks::Theirs => HOOKS_LIMIT,
-        };
-        let mut command = self.git(hooks, writes_tree);
+        let limit = repo_git::GIT_LIMIT;
+        let mut command = self.git(writes_tree);
         command.args(args);
         let output =
             repo_git::output_within(&mut command, input, limit, repo_git::DEFAULT_OUTPUT_BYTES)
@@ -151,13 +139,13 @@ impl Repo {
     }
 
     pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>, AppError> {
-        self.run_with(args, None, Hooks::Off, false)
+        self.run_with(args, None, false)
     }
 
     /// The exit status alone (for `--quiet` questions), `None` when git
     /// could not run.
     fn status_of(&self, args: &[&str]) -> Option<i32> {
-        let mut command = self.git(Hooks::Off, false);
+        let mut command = self.git(false);
         command.args(args);
         repo_git::output(&mut command)
             .ok()
@@ -515,7 +503,7 @@ pub fn stage(repo: &Repo, paths: &[String], staged: bool) -> Result<(), AppError
         args.extend(["rm", "--cached", "--quiet", "--"]);
     }
     args.extend(paths.iter().map(String::as_str));
-    repo.run_with(&args, None, Hooks::Off, false).map(|_| ())
+    repo.run_with(&args, None, false).map(|_| ())
 }
 
 /// Stages one hunk of a file (the review's "Keep", lot C2.2, when the
@@ -565,7 +553,6 @@ pub fn stage_patch(repo: &Repo, name: &str, patch: &str, mode: &str) -> Result<(
     let oid = repo.run_with(
         &["hash-object", "-w", "--no-filters", "--stdin"],
         Some(content.as_bytes()),
-        Hooks::Off,
         false,
     )?;
     let oid = String::from_utf8_lossy(&oid).trim().to_string();
@@ -584,7 +571,6 @@ pub fn stage_patch(repo: &Repo, name: &str, patch: &str, mode: &str) -> Result<(
     repo.run_with(
         &["update-index", "--add", "--cacheinfo", &info],
         None,
-        Hooks::Off,
         false,
     )
     .map(|_| ())
@@ -612,7 +598,7 @@ pub fn signs(repo: &Repo) -> bool {
         return true;
     }
     // Exit 1: not set. 0: printed. Anything else: unreadable, so refused.
-    let mut command = repo.git(Hooks::Off, false);
+    let mut command = repo.git(false);
     command.args(["config", "--bool", "--get", "commit.gpgsign"]);
     match repo_git::output(&mut command) {
         Ok(output) if output.status.code() == Some(1) => false,
@@ -642,10 +628,12 @@ pub fn checked_message(message: &str) -> Result<&str, AppError> {
     Ok(message)
 }
 
-/// Commits what is staged, with `message`, and returns the new commit.
-/// The caller has checked the review's gate (`gate::blockers`) and, for
-/// `Hooks::Theirs`, the project's trust.
-pub fn commit(repo: &Repo, message: &str, hooks: Hooks) -> Result<String, AppError> {
+/// Commits what is staged, with `message`, and returns the new commit,
+/// running no hook of the repository's, ever (`core.hooksPath` on the null
+/// device, `--no-verify`, git under its profile: ADR-0126, addendum
+/// 2026-11-15). The caller has checked the review's gate
+/// (`gate::blockers`).
+pub fn commit(repo: &Repo, message: &str) -> Result<String, AppError> {
     let message = checked_message(message)?;
     repo.index_is_plain()?;
     if signs(repo) {
@@ -676,12 +664,15 @@ pub fn commit(repo: &Repo, message: &str, hooks: Hooks) -> Result<String, AppErr
             ))
         }
     }
-    let mut args = vec!["commit", "--quiet", "--cleanup=strip", "--file=-"];
-    if hooks == Hooks::Off {
-        // `core.hooksPath` is already on the null device: this says it twice.
-        args.push("--no-verify");
-    }
-    repo.run_with(&args, Some(message.as_bytes()), hooks, false)
+    // `core.hooksPath` is already on the null device: this says it twice.
+    let args = [
+        "commit",
+        "--quiet",
+        "--cleanup=strip",
+        "--file=-",
+        "--no-verify",
+    ];
+    repo.run_with(&args, Some(message.as_bytes()), false)
         .map_err(|error| {
             if error.message.contains("Author identity unknown")
                 || error.message.contains("empty ident")
@@ -696,115 +687,6 @@ pub fn commit(repo: &Repo, message: &str, hooks: Hooks) -> Result<String, AppErr
         })?;
     let head = repo.read(&["rev-parse", "--verify", "HEAD"])?;
     Ok(String::from_utf8_lossy(&head).trim().to_string())
-}
-
-/// A print of the working tree and the index as they are now: git's
-/// status, every tracked file's difference from the last commit (or the
-/// index's content without one), and the content of every untracked file
-/// that is not ignored. Two prints differ when a file changed between them.
-pub fn worktree_print(repo: &Repo) -> Result<String, AppError> {
-    use sha2::Digest as _;
-    let mut hasher = sha2::Sha256::new();
-    let mut part = |bytes: &[u8]| {
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    };
-    part(&repo.read(&[
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--untracked-files=all",
-        "--ignore-submodules=all",
-    ])?);
-    let base = if repo.status_of(&["rev-parse", "--verify", "--quiet", "HEAD"]) == Some(0) {
-        "HEAD"
-    } else {
-        // No commit yet: the empty tree.
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-    };
-    part(&repo.read(&[
-        "diff",
-        "--binary",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=all",
-        base,
-    ])?);
-    part(&repo.read(&[
-        "diff",
-        "--cached",
-        "--binary",
-        "--no-ext-diff",
-        "--no-textconv",
-        base,
-    ])?);
-    let untracked = repo.read(&["ls-files", "-z", "--others", "--exclude-standard"])?;
-    let names: Vec<&[u8]> = untracked
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .collect();
-    if !names.is_empty() {
-        let mut input = Vec::new();
-        for name in &names {
-            input.extend_from_slice(name);
-            input.push(b'\n');
-        }
-        part(&untracked);
-        part(&repo.run_with(
-            &["hash-object", "--no-filters", "--stdin-paths"],
-            Some(&input),
-            Hooks::Off,
-            false,
-        )?);
-    }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
-}
-
-/// Commits what is staged with the person's hooks. Everything git does not
-/// show (the files it ignores, its own folder: `baseline::tree_print`) must
-/// be as it was when the run started (`baseline`, recorded then), and the
-/// check that allows them (`recheck`: the run stopped, the review empty and
-/// complete, the project trusted, all read again now) is bracketed by two
-/// prints of the whole project: a file written while it ran, by the agent
-/// or anything else, refuses the commit rather than run hooks on what
-/// nobody checked (audit of P5, D1).
-pub fn commit_with_their_hooks(
-    repo: &Repo,
-    message: &str,
-    baseline: &str,
-    recheck: impl FnOnce() -> Result<(), AppError>,
-) -> Result<String, AppError> {
-    checked_message(message)?;
-    // Without a change time to trust or modes to read, nothing tells that
-    // nothing changed (the pilot's decision, second review).
-    if !cfg!(unix) {
-        return Err(AppError::new(
-            "code_git_hooks_unsupported",
-            "On Windows, Sub Rosa cannot check that nothing changed: run your hooks yourself.",
-        ));
-    }
-    let before_tree = super::baseline::tree_print(repo)?;
-    let before = worktree_print(repo)?;
-    if before_tree != baseline {
-        return Err(AppError::new(
-            "code_git_changed_since_start",
-            "Something changed since the run started in files git ignores or in the repository's git folder (node_modules, a hook, the configuration). Your hooks do not run: commit without them.",
-        ));
-    }
-    recheck()?;
-    let after = worktree_print(repo)?;
-    let after_tree = super::baseline::tree_print(repo)?;
-    if before != after || before_tree != after_tree {
-        return Err(AppError::new(
-            "code_git_changed_while_checking",
-            "A file changed while Sub Rosa checked the project. Nothing was committed: look at the review again.",
-        ));
-    }
-    commit(repo, message, Hooks::Theirs)
 }
 
 /// A branch name the panel accepts: git's own rules
@@ -841,14 +723,9 @@ pub fn create_branch(repo: &Repo, name: &str, switch: bool) -> Result<(), AppErr
     let name = checked_branch(repo, name)?;
     repo.index_is_plain()?;
     if switch {
-        repo.run_with(
-            &["switch", "--no-guess", "-c", &name],
-            None,
-            Hooks::Off,
-            true,
-        )
+        repo.run_with(&["switch", "--no-guess", "-c", &name], None, true)
     } else {
-        repo.run_with(&["branch", "--", &name], None, Hooks::Off, false)
+        repo.run_with(&["branch", "--", &name], None, false)
     }
     .map(|_| ())
 }
@@ -862,7 +739,7 @@ pub fn switch_branch(repo: &Repo, name: &str) -> Result<(), AppError> {
         ));
     }
     repo.index_is_plain()?;
-    repo.run_with(&["switch", "--no-guess", name], None, Hooks::Off, true)
+    repo.run_with(&["switch", "--no-guess", name], None, true)
         .map(|_| ())
 }
 
@@ -883,7 +760,7 @@ pub fn stash_push(repo: &Repo, message: &str, untracked: bool) -> Result<(), App
     if !message.is_empty() {
         args.extend(["--message", message]);
     }
-    repo.run_with(&args, None, Hooks::Off, true).map(|_| ())
+    repo.run_with(&args, None, true).map(|_| ())
 }
 
 /// What the panel does with a stash.
@@ -924,7 +801,6 @@ pub fn stash_act(repo: &Repo, index: u32, action: StashAction) -> Result<(), App
     repo.run_with(
         &["stash", verb, "--quiet", &reference],
         None,
-        Hooks::Off,
         action != StashAction::Drop,
     )
     .map(|_| ())
@@ -959,7 +835,7 @@ pub fn staged_diff(repo: &Repo, max_bytes: u64) -> Result<(Vec<String>, String),
         "--",
     ];
     args.extend(shown);
-    let mut command = repo.git(Hooks::Off, false);
+    let mut command = repo.git(false);
     command.args(&args);
     let text = match repo_git::output_capped(&mut command, max_bytes) {
         Ok(output) if output.status.success() => {
