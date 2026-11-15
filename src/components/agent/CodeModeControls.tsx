@@ -2,6 +2,7 @@ import "../../styles/code-review.css";
 import { IconCode } from "central-icons/IconCode";
 import { IconFiles } from "central-icons/IconFiles";
 import { IconFolderOpen } from "central-icons/IconFolderOpen";
+import { IconBranch } from "central-icons/IconBranch";
 import { IconConsoleSimple } from "central-icons/IconConsoleSimple";
 import { IconHistory } from "central-icons/IconHistory";
 import { useEffect, useState } from "react";
@@ -22,6 +23,7 @@ import { ProjectTrust } from "../code/ProjectTrust";
 import { RunGuards } from "../code/RunGuards";
 import { CodeDock } from "../code/dock/CodeDock";
 import { FilesPanel } from "../code/files/FilesPanel";
+import { GitPanel } from "../code/git/GitPanel";
 import { ModeSwitch } from "../code/modes/ModeSwitch";
 import { PlanPanel } from "../code/modes/PlanPanel";
 import { useCodeShortcuts } from "../code/shortcuts/useCodeShortcuts";
@@ -131,6 +133,17 @@ export function CodeModeControls({
           {t("Files")}
         </button>
       ) : null}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("Your repository: stage, commit, branches, stash and the pull request")}
+          onClick={() => toggleDock("git")}
+        >
+          <IconBranch size={13} aria-hidden />
+          {t("Git")}
+        </button>
+      ) : null}
       {/* The run bar (lot C2.5): its mode, then its budget. */}
       {on ? <ModeSwitch sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
@@ -141,6 +154,7 @@ export function CodeModeControls({
           extraTabs={[
             { id: "files", label: t("Files"), content: <FilesPanel folder={workingDir} /> },
             { id: "plan", label: t("Plan"), content: <PlanPanel sessionId={sessionId} /> },
+            { id: "git", label: t("Git"), content: <GitPanel sessionId={sessionId} /> },
           ]}
         />
       ) : null}

@@ -42,6 +42,83 @@ pub fn is_stripped(key: &str) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
+/// Whether a variable's value holds a Carpe Diem key, whatever the variable
+/// is called: `cdm_` followed by at least eight letters or digits anywhere
+/// in it. A CI runner or a person may hand the key under any name (a
+/// workflow's `env:`, a `.envrc`), and a prefix list only knows the names it
+/// lists; the value is what must never reach a child that runs code (lot
+/// C5.2, the `/sr` workflow). Over-approximates on purpose: a value that
+/// merely looks like a key is stripped too.
+pub fn holds_provider_key(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    while let Some(found) = value[start..].find("cdm_") {
+        let after = start + found + "cdm_".len();
+        let run = bytes[after..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .count();
+        if run >= 8 {
+            return true;
+        }
+        start = after;
+    }
+    false
+}
+
+/// The variables a child that runs the person's own code outside every jail
+/// starts with (their git hooks, lot C5.1), a closed and exact list: who
+/// they are, their temporary folder and terminal. Everything else of the
+/// app's environment stays out, whatever its name: an allowlist fails
+/// closed where [`scrub`]'s denylist only knows the names it lists.
+pub const CLOSED_NAMES: &[&str] = &["HOME", "USER", "LOGNAME", "TMPDIR", "TERM"];
+/// The system's `PATH`, never the app's.
+pub const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// Whether `name=value` of the app's environment may pass to such a child:
+/// a [`CLOSED_NAMES`] entry, or `LANG` or a locale variable (`LC_` and
+/// capitals) whose value names no path (no `/`). A value that is not UTF-8,
+/// or that holds a provider key, never passes.
+#[must_use]
+pub fn passes_closed(name: &str, value: &std::ffi::OsStr) -> bool {
+    let Some(value) = value.to_str() else {
+        return false;
+    };
+    if holds_provider_key(value) {
+        return false;
+    }
+    if CLOSED_NAMES.contains(&name) {
+        return true;
+    }
+    let locale = name == "LANG"
+        || name.strip_prefix("LC_").is_some_and(|rest| {
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        });
+    locale && !value.contains('/')
+}
+
+/// `vars` as such a child gets them: [`passes_closed`] ones, and `PATH` the
+/// system's.
+#[must_use]
+pub fn closed_from(
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut out: Vec<(std::ffi::OsString, std::ffi::OsString)> = vars
+        .filter(|(name, value)| name.to_str().is_some_and(|name| passes_closed(name, value)))
+        .collect();
+    out.push(("PATH".into(), SYSTEM_PATH.into()));
+    out
+}
+
+/// Clears `command`'s environment and gives it the closed list of the
+/// app's ([`closed_from`]). The caller adds what it forces after.
+pub fn closed(command: &mut Command) {
+    command.env_clear();
+    for (name, value) in closed_from(std::env::vars_os()) {
+        command.env(name, value);
+    }
+}
+
 /// Removes every credential-shaped variable from `command`'s environment.
 ///
 /// Call this on any child that outlives a single syscall, before `spawn`.
@@ -53,10 +130,22 @@ pub fn scrub(command: &mut Command) {
     // before reaching here. Scrubbing only the first would leave a variable
     // that an earlier line explicitly added, which is the harder mistake to
     // see and the easier one to make.
+    // By name (a prefix that carries a credential), and by value (a Carpe
+    // Diem key under any name, `holds_provider_key`); a name or a value that
+    // is not UTF-8 cannot be checked, so it goes too.
+    let doomed_pair = |key: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>| {
+        key.to_str().is_none_or(is_stripped)
+            || value.is_some_and(|value| value.to_str().is_none_or(holds_provider_key))
+    };
     let mut doomed: Vec<std::ffi::OsString> = std::env::vars_os()
+        .filter(|(key, value)| doomed_pair(key, Some(value)))
         .map(|(key, _)| key)
-        .chain(command.get_envs().map(|(key, _)| key.to_os_string()))
-        .filter(|key| key.to_str().is_some_and(is_stripped))
+        .chain(
+            command
+                .get_envs()
+                .filter(|(key, value)| doomed_pair(key, *value))
+                .map(|(key, _)| key.to_os_string()),
+        )
         .collect();
     doomed.sort();
     doomed.dedup();
@@ -128,5 +217,89 @@ mod tests {
             "the token must not survive a scrub"
         );
         assert!(inherited.iter().any(|key| key == "PATH"));
+    }
+
+    /// A Carpe Diem key never reaches a child, whatever the variable that
+    /// carries it is called (lot C5.2): the runtime the CLI starts, and so
+    /// every tool the agent runs, sees neither the key nor `cdm_` value.
+    #[test]
+    fn a_provider_key_under_any_name_is_removed() {
+        for value in [
+            "cdm_abcdefgh",
+            "Bearer cdm_0123456789abcdef",
+            "x=1;cdm_ABCDEFGH12;y=2",
+        ] {
+            assert!(holds_provider_key(value), "{value}");
+        }
+        for value in ["cdm_", "cdm_short", "/usr/bin:/opt/cdm_/bin", "decdm"] {
+            assert!(!holds_provider_key(value), "{value}");
+        }
+        let mut command = Command::new("/usr/bin/env");
+        command.env("CI_SECRET_ANYNAME", "cdm_0123456789abcdef");
+        command.env("SUBROSA_DEV_API_KEY", "cdm_0123456789abcdef");
+        command.env("PATH", "/usr/bin");
+        scrub(&mut command);
+        let inherited: Vec<(String, String)> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                value.map(|value| {
+                    (
+                        key.to_string_lossy().into_owned(),
+                        value.to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect();
+        assert!(
+            inherited.iter().all(|(_, value)| !value.contains("cdm_")),
+            "{inherited:?}"
+        );
+        assert!(inherited.iter().any(|(key, _)| key == "PATH"));
+    }
+
+    /// The closed list lets through who the person is and their language,
+    /// and nothing of the app's: its keys and coordinates, whatever their
+    /// name, a locale naming a path, a non-UTF-8 value.
+    #[test]
+    fn the_closed_list_lets_through_only_what_it_names() {
+        let app: Vec<(std::ffi::OsString, std::ffi::OsString)> = [
+            ("HOME", "/Users/p"),
+            ("USER", "p"),
+            ("LANG", "fr_FR.UTF-8"),
+            ("LC_ALL", "fr_FR.UTF-8"),
+            ("LC_CTYPE", "../../evil"),
+            ("TMPDIR", "/tmp/x"),
+            ("CARPE_DIEM_API_KEY", "cdm_0123456789abcdef"),
+            ("SUBROSA_DEV_API_KEY", "anything"),
+            ("JUNE_API_URL", "http://127.0.0.1:1"),
+            ("SHELL", "/bin/zsh"),
+            ("PATH", "/Users/p/project/node_modules/.bin:/usr/bin"),
+            ("TERM", "cdm_0123456789abcdef"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let mut kept: Vec<(String, String)> = closed_from(app.into_iter())
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            [
+                ("HOME", "/Users/p"),
+                ("LANG", "fr_FR.UTF-8"),
+                ("LC_ALL", "fr_FR.UTF-8"),
+                ("PATH", SYSTEM_PATH),
+                ("TMPDIR", "/tmp/x"),
+                ("USER", "p"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+        );
     }
 }

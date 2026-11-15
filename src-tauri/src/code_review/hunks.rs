@@ -116,7 +116,9 @@ fn mode_of(start: Option<&TreeEntry>, now: Option<&TreeEntry>) -> String {
         .map_or_else(|| "100644".to_string(), |entry| entry.mode.clone())
 }
 
-/// Keeps or reverts one hunk of `name`, a file the review lists as changed.
+/// Keeps or reverts one hunk of `name`, a file the review lists as changed
+/// (the command calls [`act_with`], which may also stage it).
+#[cfg(test)]
 pub(super) fn act(
     store_dir: &std::path::Path,
     timeline: &Store,
@@ -125,6 +127,28 @@ pub(super) fn act(
     hunk: &HunkRef,
     action: HunkAction,
 ) -> Result<(), AppError> {
+    act_with(store_dir, timeline, review, name, hunk, action, false)
+}
+
+/// [`act`]. With `stage`, a kept hunk is also staged in the folder's repository (the
+/// review serves as staging, lot C5.1): the same one hunk, applied to what
+/// the index holds for the file, before the review keeps it; a hunk that
+/// cannot be staged is not kept either.
+pub(super) fn act_with(
+    store_dir: &std::path::Path,
+    timeline: &Store,
+    review: &mut Review,
+    name: &str,
+    hunk: &HunkRef,
+    action: HunkAction,
+    stage: bool,
+) -> Result<(), AppError> {
+    if stage && action != HunkAction::Keep {
+        return Err(AppError::new(
+            "code_review_stage_keep_only",
+            "Only a part you keep can be staged.",
+        ));
+    }
     review::place_in(&review.folder, name)?;
     if crate::path_confinement::is_secret_file(std::path::Path::new(name)) {
         return Err(not_text());
@@ -143,6 +167,10 @@ pub(super) fn act(
     match action {
         HunkAction::Keep => {
             let content = kept(&old, &new, hunk)?;
+            if stage {
+                let patch = one_hunk(&old, &new, hunk)?;
+                crate::code::git_panel::stage_kept_hunk(&review.folder, name, &patch, &mode)?;
+            }
             let entry = TreeEntry {
                 mode,
                 sha: timeline.keep_blob(content.as_bytes())?,

@@ -16,9 +16,17 @@ export function actOnHunk(
   path: string,
   hunk: Pick<DiffHunk, "index" | "text">,
   action: HunkAction,
+  /** Also stage the kept part in the repository (lot C5.1). */
+  stage = false,
 ): Promise<void> {
   return invoke<void>("code_review_hunk", {
-    request: { sessionId, path, hunk: { index: hunk.index, text: hunk.text }, action },
+    request: {
+      sessionId,
+      path,
+      hunk: { index: hunk.index, text: hunk.text },
+      action,
+      stage: stage && action === "keep",
+    },
   });
 }
 

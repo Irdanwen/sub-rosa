@@ -92,6 +92,10 @@ export function useHunkReview({
   setError: (message: string | null) => void;
 }) {
   const [hideShape, setHideShape] = useState(false);
+  // The review serves as staging (lot C5.1): what is kept is staged too.
+  const [stageKept, setStageKept] = useState(false);
+  const staging = useRef(stageKept);
+  staging.current = stageKept;
   const [focused, setFocused] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [commenting, setCommenting] = useState<string | null>(null);
@@ -185,7 +189,7 @@ export function useHunkReview({
       setBusy(key);
       setError(null);
       position.current = flat.findIndex((item) => hunkKey(item) === key);
-      void actOnHunk(sessionId, hunk.path, hunk, action)
+      void actOnHunk(sessionId, hunk.path, hunk, action, staging.current)
         .then(() => {
           setComments((current) => {
             if (!current.has(key)) return current;
@@ -301,6 +305,8 @@ export function useHunkReview({
     flat,
     hideShape,
     setHideShape,
+    stageKept,
+    setStageKept,
     focused,
     focus,
     confirming,
@@ -459,6 +465,19 @@ export function HunkReviewBar({ review }: { review: HunkReviewState }) {
           onChange={(event) => review.setHideShape(event.target.checked)}
         />
         {t("Hide shape changes")}
+      </label>
+      <label
+        className="code-hunk-toggle"
+        title={t(
+          "Each part you keep is also staged in the repository, ready to commit from the git panel.",
+        )}
+      >
+        <input
+          type="checkbox"
+          checked={review.stageKept}
+          onChange={(event) => review.setStageKept(event.target.checked)}
+        />
+        {t("Stage what I keep")}
       </label>
       <p className="code-hunk-keys">
         <span>

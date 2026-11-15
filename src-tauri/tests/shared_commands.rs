@@ -119,6 +119,14 @@ fn platform_specific(name: &str) -> bool {
         // Writes a file through the desktop save dialog; the phone has no
         // workflow canvas to export from.
         "studio_workflows::studio_workflow_export",
+        // Code mode's git panel (lots C5.1 and C5.2): the person's repository
+        // in the folder the desktop agent works on. No code run exists on a phone.
+        "code::git_panel::code_git_status",
+        "code::git_panel::code_git_stage",
+        "code::git_panel::code_git_propose_message",
+        "code::git_panel::code_git_commit",
+        "code::git_panel::code_git_branch",
+        "code::git_panel::code_git_stash",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }

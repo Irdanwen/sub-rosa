@@ -5798,3 +5798,45 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   `src/lib/code/profile-mark.json` (grammaire unique de la marque de profil,
   installée à côté du plugin), `code/trust/inventory.rs` (scripts nommés par
   un hook dans l'empreinte, références sur la carte, `v3`).
+
+## Le panneau git et GitHub (lots C5.1 et C5.2, 2026-11-15, addendum d'ADR-0126)
+
+- **Panneau** : `src-tauri/src/code/git_panel/` (statut, indexation par
+  fichier, commit, branches, remise) et un onglet « Git » du panneau du mode
+  Code (`src/components/code/git/`, `src/lib/code/git.ts`,
+  `src/styles/code-git.css`). L'app commite hors prison, au clic seulement ;
+  c'est la seule voie de commit d'un run en mode Sandboxed (C2.5).
+- **Une seule fabrique** : `repo_git::on_repository` (GIT_DIR et
+  GIT_WORK_TREE trouvés par `locate`, `GIT_CEILING_DIRECTORIES`, `NEUTRAL`
+  dont `safe.bareRepository=explicit` et `core.fsmonitor=false`,
+  `core.hooksPath=/dev/null`, filtres coupés, aucun attribut lu, profil
+  Seatbelt de git). Les hooks de la personne : case par commit, projet
+  approuvé tel qu'il est maintenant, git hors profil pour ce commit
+  seulement (`Hooks::Theirs`, `git_program_unjailed`), avec un environnement
+  en liste blanche fermée (`child_env::closed`), et seulement quand la revue
+  est vide ET complète (`gate::hooks_blockers`, règle fermée sur chaque
+  champ de la revue, tenue par un test d'exhaustivité), le run arrêté
+  (`gate::run_stopped`), revue, confiance et run relus dans une seule
+  section juste avant le commit, entre deux empreintes de l'arbre
+  (`git::commit_with_their_hooks`).
+- **La revue sert d'indexation** : `code_review_hunk` prend `stage`
+  (« Indexer ce que je garde ») ; `hunks::act_with` indexe le hunk dans
+  l'index réel avant de le garder (refus s'il ne s'applique pas à l'index).
+- **Garde du commit** : `git_panel::gate` refuse tant que la revue montre
+  un dépôt apparu, un fichier « Runs on your side » non revu, ou ne peut pas
+  le dire (pas de revue, dossier non vérifié, liste coupée).
+- **Message proposé** : `git_panel/message.rs` par le sidecar
+  (`COMMIT_MESSAGE_PROMPT_VERSION`), fichiers secrets nommés sans contenu.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/lib.rs` | `code::git_panel::*` (six commandes) dans la liste desktop | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Les six commandes déclarées une par une (`NAMES`) | Réappliquer |
+| `src-tauri/src/code/repo_git.rs` | `base_with`, `Hooks`, `on_repository`, `filtered_paths`, `person_identity` | Réappliquer |
+| `src-tauri/src/code/repo_git_global.rs` | `user.name`, `user.email`, `commit.gpgSign` lus | Réappliquer |
+| `src-tauri/src/code/repo_git_jail.rs` | `git_program_unjailed` | Réappliquer |
+| `src-tauri/src/child_env.rs` | `closed` (liste blanche fermée du git sans prison) ; `holds_provider_key` : une valeur qui contient une clé `cdm_` est retirée de l'environnement des enfants, quel que soit le nom | Réappliquer |
+| `src-tauri/src/code_review/{mod,hunks}.rs` | `stage` dans la requête de hunk, `act_with`, `stage_tests.rs` | Réappliquer |
+| `src/components/agent/CodeModeControls.tsx` | Bouton et onglet « Git » | Réappliquer |
+| `src/components/code/review/HunkReview.tsx`, `src/lib/code/hunk-review.ts` | « Stage what I keep » | Réappliquer |
+| `src/lib/code/dock.ts` | Onglet `git` | Réappliquer |

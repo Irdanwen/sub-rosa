@@ -5577,3 +5577,98 @@ What it does not do: an `.envrc` below the top is not in the print (the
 inventory reads known names, not the tree; the jail refuses the agent any
 `.envrc`, lot C3.5, and the review marks one); a file a hook sources from
 outside its folder is not followed.
+
+## Addendum 2026-11-15: the git panel commits for the person, and runs none of the repository's code (lots C5.1 and C5.2)
+
+Under the jail the agent cannot write `.git` (lot C2.5), so in Sandboxed
+mode a run's work reaches a commit only through the app. The git panel
+(`code::git_panel`) is that way: the status, staging (whole files, or one
+hunk at a time from the change review, whose "Keep" may stage what it
+keeps), a commit with a message the model proposes through the sidecar and
+the person edits, branches and the stash. The app commits outside the jail,
+when the person clicks, never by itself.
+
+**Every git of the panel is built by one factory**, `repo_git::on_repository`:
+`GIT_DIR` and `GIT_WORK_TREE` the ones `repo_git::locate` found (a
+repository whose layout points outside itself is refused), and
+`GIT_CEILING_DIRECTORIES` the folder above the working tree; every key of
+`NEUTRAL` in the command's scope, among them `safe.bareRepository=explicit`,
+`core.fsmonitor=false`, the pager, the editor, `credential.helper`,
+`gpg.program` and `protocol.allow=never`; `core.hooksPath` on the null
+device; every filter driver the repository defines switched off by name;
+no attribute read (`GIT_ATTR_SOURCE` on the empty tree, `core.attributesFile`
+on the null device), so no attribute selects a driver, a merge program or a
+conversion; no global configuration of the person's, only a file the app
+writes with their name, address and ignore file, read as the global one so
+the repository's own `user.*` still wins; and git's own Seatbelt profile
+(`repo_git_jail`), which starts no program but git. A file the repository's
+real attributes route to a filter (Git LFS) is refused rather than staged
+unfiltered; the index is refused when it names a path outside the working
+tree or inside a `.git`; a repository that signs its commits (its
+configuration, or the person's global one as the app reads it) is refused
+rather than committed unsigned with signing switched off.
+
+**No hook runs on a commit the app makes for a run.** A hook is code of the
+repository, which the agent may have written (`.husky/`, a folder a
+`core.hooksPath` names, `.git/hooks` in Unrestricted mode), and which the
+person did not start. Their hooks run only when they ask for them, by a
+checkbox on that one commit, never a setting that stays, and only in a
+project they trust as it is now (`trust::status_with` is `Trusted` for the
+print the folder has now, the gate of their terminal): the trust card lists
+the hooks and git's settings that run a program, so the person has seen
+what will run. That commit runs outside git's profile (its hooks are
+programs the profile would refuse); every other key above holds, and
+`core.fsmonitor` stays off. Its environment is a closed list
+(`child_env::closed`: `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `TERM`, `LANG`
+and `LC_*` naming no path, the system's `PATH`, then the `GIT_*` the app
+forces), never the app's minus a denylist: a key or a coordinate of the
+app's that a denylist forgot would reach the hooks (second security review,
+same day). And a commit with hooks waits for every change of the run to be
+reviewed, not only the files that run on the person's side: a hook runs the
+project's code (`npm run lint` runs the scripts of a `package.json` the
+agent may have changed), so with hooks any unreviewed change is code that
+would run (`gate::hooks_blockers`, `changes_unreviewed`).
+
+Third review, same day: the hooks run outside every jail, so they run only
+on a review that is empty and complete, a closed rule over every field of
+the review (`gate::HOOKS_RULE_FIELDS`, and the fields it leaves aside on
+purpose, both held by a test that fails when a field is added unclassed):
+no change left, nothing the snapshot could not record (`left_out`), no
+nested repository (the review does not compare its content), none that
+appeared or could not be checked, no repository the app does not read, no
+list cut short, the attributes unchanged, the person's global configuration
+read in full. And never while the agent works: the session's run must be
+stopped (its turn ended, no call open, no background process it left alive,
+quiet for three seconds; `gate::run_stopped`). The run, the review and the
+trust are read again in one section that no other commit with hooks enters,
+right before the commit, between two prints of the working tree (status,
+tracked differences, untracked contents): a file written meanwhile refuses
+the commit (`git::commit_with_their_hooks`). What it does not see: files
+the repository ignores (`node_modules/`, a build folder) are outside the
+review, so a hook that runs one of them runs what is there; a person who
+wants their hooks on a project whose ignored folders the agent could write
+should reinstall them first.
+
+**The commit waits for the review.** `code_git_commit` refuses
+(`code_git_review_first`) while the run's review shows a repository that
+appeared (`surface::repos`) or a change to a file that runs on the person's
+side (`trust::runs_outside`) that they have not kept or reverted, and when
+the review cannot tell: no review, a folder that could not be checked for
+repositories, a list cut short (a closed list of blockers,
+`git_panel::gate`).
+
+**Alternatives rejected.** Staging in an index of the app's own, as the
+review's views do: the person's own git would not see what they staged, and
+a commit would leave their index behind. Pushing from the app: git's
+network, a credential in a git the app starts, and the configuration's
+proxy and TLS keys to neutralize, for a gesture the person's own git
+already makes. Hooks on by default for a trusted project: a hook added
+after the trust changes the print, but a person who trusted a project for
+its builds did not thereby ask for its hooks on every commit.
+
+**What it does not cover.** The person's own git, in their other terminals
+and editors, runs their hooks as it always did. A hook asked for runs
+outside every jail, as their terminal does. Branches are switched and
+stashes put back with the working tree's attributes unread, so a
+`text=auto` or `eol` rule is not applied to what they write (`core.autocrlf`
+still is).

@@ -91,7 +91,23 @@ const SCRUBBED_ENV: &[&str] = &[
 /// git does not read (`repo_git_global`). Without one, git reads none, and
 /// no global ignore file either.
 fn base(global_config: Option<&Path>, overrides: &[(String, String)], jail: &Jail) -> Command {
-    let mut command = jail::git_program(jail);
+    base_with(global_config, overrides, Some(jail))
+}
+
+/// [`base`], with `jail` `None` for the one git that runs outside git's own
+/// Seatbelt profile: a commit for which the person asked for their hooks
+/// ([`on_repository`] with `Hooks::Theirs`), whose hooks are programs the
+/// profile would refuse to start. Only then is `core.hooksPath` left to the
+/// repository; every other setting below holds all the same.
+fn base_with(
+    global_config: Option<&Path>,
+    overrides: &[(String, String)],
+    jail: Option<&Jail>,
+) -> Command {
+    let mut command = match jail {
+        Some(jail) => jail::git_program(jail),
+        None => jail::git_program_unjailed(),
+    };
     for name in SCRUBBED_ENV {
         command.env_remove(name);
     }
@@ -116,7 +132,9 @@ fn base(global_config: Option<&Path>, overrides: &[(String, String)], jail: &Jai
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
         .collect();
-    all.push(("core.hooksPath".to_string(), null_device().to_string()));
+    if jail.is_some() {
+        all.push(("core.hooksPath".to_string(), null_device().to_string()));
+    }
     if global_config.is_none() {
         // Not even git's default global ignore file under the XDG folder:
         // the app reads it itself (`repo_git_global`).
@@ -887,6 +905,144 @@ pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Comman
         .env("GIT_DIR", git_dir)
         .env("GIT_ATTR_SOURCE", EMPTY_TREE_SHA1);
     command
+}
+
+/// Whose hooks a commit the git panel makes runs (ADR-0126, addendum
+/// 2026-11-15, lot C5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hooks {
+    /// None: `core.hooksPath` on the null device, git under its profile.
+    /// Every git the panel runs but one.
+    Off,
+    /// The repository's, for one commit the person asked for them, in a
+    /// project they trust as it is now (the caller checks it). Git then
+    /// runs outside its profile, since the profile starts no program but
+    /// git; every other setting of [`base`] holds.
+    Theirs,
+}
+
+/// Git on the person's repository itself, for what the app writes there at
+/// the person's request (the git panel, lot C5.1): their index, their
+/// objects, their refs, and with `writes_tree` their working tree (a stash,
+/// a switch). Never a view: a commit is theirs. What it still never does:
+///
+/// - run a program the repository's configuration names: every key of
+///   [`NEUTRAL`] in the command's scope (`core.fsmonitor` off,
+///   `safe.bareRepository=explicit` among them), `core.hooksPath` on the
+///   null device unless `hooks` is [`Hooks::Theirs`], and every filter
+///   driver the repository or `identity` defines switched off by name;
+/// - read an attribute: `GIT_ATTR_SOURCE` on the empty tree and
+///   `core.attributesFile` on the null device, so no attribute names a
+///   driver, a merge program or a conversion (a file a filter routes is
+///   refused by the caller before it is staged, from the real attributes,
+///   [`filtered_paths`]);
+/// - look for a repository: `GIT_DIR` is the git folder [`locate`] found,
+///   `GIT_WORK_TREE` its working tree, and `GIT_CEILING_DIRECTORIES` the
+///   folder above it, so even a git that dropped `GIT_DIR` would stop there;
+/// - read the person's global configuration: `identity`, when given, is a
+///   configuration the APP wrote (their name and address, their ignore
+///   file), read as the global one, so the repository's own `user.*` wins
+///   over it as with their git.
+#[must_use]
+pub fn on_repository(
+    location: &Location,
+    identity: Option<&Path>,
+    overrides: &[(&str, &str)],
+    hooks: Hooks,
+    writes_tree: bool,
+) -> Command {
+    let mut jail = Jail::none()
+        .reading(&location.toplevel)
+        .writing(&location.git_dir)
+        .writing(&location.common_dir);
+    if writes_tree {
+        jail = jail.writing(&location.toplevel);
+    }
+    if let Some(identity) = identity.and_then(Path::parent) {
+        jail = jail.reading(identity);
+    }
+    let mut listing = base(identity, &[], &jail);
+    listing
+        .env("GIT_DIR", &location.git_dir)
+        .env("GIT_WORK_TREE", &location.toplevel)
+        .current_dir(&location.toplevel);
+    let mut all = vec![("core.attributesFile".to_string(), null_device().to_string())];
+    all.extend(
+        overrides
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
+    );
+    all.extend(switched_off(drivers_listed(listing)));
+    let mut command = match hooks {
+        Hooks::Off => base(identity, &all, &jail),
+        Hooks::Theirs => base_with(identity, &all, None),
+    };
+    let empty_tree = if is_sha256(location, resolve_head(location).as_deref()) {
+        EMPTY_TREE_SHA256
+    } else {
+        EMPTY_TREE_SHA1
+    };
+    command
+        .env("GIT_DIR", &location.git_dir)
+        .env("GIT_WORK_TREE", &location.toplevel)
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            location.toplevel.parent().unwrap_or(&location.toplevel),
+        )
+        .env("GIT_ATTR_SOURCE", empty_tree)
+        .current_dir(&location.toplevel);
+    command
+}
+
+/// The names among `paths` (relative to the working tree) that the
+/// repository's attributes, as the person's own git would read them (the
+/// working tree's `.gitattributes`, the index's, `info/attributes`), route
+/// to a filter driver. Reading attributes runs nothing; the panel refuses
+/// to stage such a file, since its git would store the bytes unfiltered.
+/// Fails closed: an answer git does not give is every path.
+#[must_use]
+pub fn filtered_paths(location: &Location, paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let mut command = on_repository(location, None, &[], Hooks::Off, false);
+    command.env_remove("GIT_ATTR_SOURCE");
+    command
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["check-attr", "-z", "filter", "--"])
+        .args(paths);
+    let Ok(output) = output(&mut command) else {
+        return paths.to_vec();
+    };
+    if !output.status.success() {
+        return paths.to_vec();
+    }
+    let fields: Vec<&[u8]> = output.stdout.split(|byte| *byte == 0).collect();
+    let mut out = Vec::new();
+    let mut answered = 0;
+    for triple in fields.chunks(3) {
+        let [path, _, value] = triple else { continue };
+        answered += 1;
+        if !matches!(*value, b"unspecified" | b"unset") {
+            out.push(String::from_utf8_lossy(path).into_owned());
+        }
+    }
+    if answered < paths.len() {
+        return paths.to_vec();
+    }
+    out
+}
+
+/// The person's identity and signing, as the app reads their global
+/// configuration (`repo_git_global`): `(name, email, signs)`.
+#[must_use]
+pub fn person_identity() -> (Option<String>, Option<String>, bool) {
+    let global = global::person_global();
+    (
+        global.user_name,
+        global.user_email,
+        global.gpg_sign.unwrap_or(false),
+    )
 }
 
 /// The empty tree, in each object format.
