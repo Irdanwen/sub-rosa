@@ -5,6 +5,7 @@
  * the workspace keeps owning its state.
  */
 
+import { rememberChatSeams } from "./code/chat-seams";
 import { messageFromError } from "./errors";
 import { createHermesMethods } from "./hermes-control-plane";
 import type { HermesGatewayClient } from "./hermes-gateway";
@@ -74,6 +75,13 @@ export type TurnRewriteDeps = {
 };
 
 export class TurnRewriteError extends Error {}
+
+/** (fork) The workspace's seams, also handed to the Code mode surfaces
+ * (lots C2.2 and C2.3: "Ask for a fix", rewinding the conversation). */
+export function seams(deps: TurnRewriteDeps): TurnRewriteDeps {
+  rememberChatSeams(deps);
+  return deps;
+}
 
 function ensureIdle(deps: TurnRewriteDeps, sessionId: string) {
   if (deps.isBusy(sessionId)) {
@@ -262,6 +270,22 @@ export async function editSentMessage(
   const branchId = await branchSession(deps, sessionId, plan.undoTurns);
   await sendAfterRewind(deps, branchId, plan.text, deps.sessionModel(sessionId));
   return branchId;
+}
+
+/** (fork) Rewinds the conversation by `turns` user turns in place (lot
+ * C2.3, the timeline rail's "conversation" return): the runtime's `/undo`,
+ * mirrored locally, and the earliest message it removed put back in the
+ * composer, so going back loses no question. */
+export async function rewindConversation(
+  deps: TurnRewriteDeps,
+  sessionId: string,
+  turns: number,
+): Promise<string | undefined> {
+  ensureIdle(deps, sessionId);
+  if (turns <= 0) return undefined;
+  const text = await undoTurns(deps, sessionId, turns);
+  if (text) deps.restoreDraft(sessionId, text);
+  return text;
 }
 
 /** Branch from a message: a fork that ends with that message's exchange. */

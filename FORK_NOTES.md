@@ -5334,3 +5334,261 @@ reçu un test déterministe) (une première campagne avait fait retirer la remis
 Les tests des gardes (liens, témoin, zombie, pause, B3) vivent dans
 `jail_reaper_guard_tests.rs` (`tests::guards`), sous le plafond de taille.
 Bancs, mesures et journaux : `_pilot/reaper/`.
+
+## La surface faite pour relire (2026-11-14, palier P2 du plan Code, lots C2.1 à C2.3)
+
+Le palier que la personne voit. Tout est additif, sous `src/components/code/`
+et `src/lib/code/` ; `AgentWorkspace.tsx` ne grossit pas. Le banc navigateur
+est `code-lab.html` (pas une entrée de build, comme `note-lab.html`) :
+`src/dev/code-lab.tsx` monte chaque surface derrière un faux pont Tauri
+(`src/dev/code-lab-bridge.ts`) qui note chaque commande envoyée, et
+`pnpm test:e2e` (`playwright.config.ts`, `e2e/code/`) y joue les parcours.
+
+**C2.1, les lignes d'outil.** Un appel de run se lit comme des événements de
+code (ADR-0123) : `src/lib/code/tool-events.ts` porte la moitié « outils » de
+l'adaptateur Hermes de Rust (`tool.start`, `tool.progress`, `tool.complete`,
+`agent.terminal.output`) et `src/test/code-tool-events.test.ts` exige la sortie
+dorée de Rust sur la course enregistrée (point 4 de l'ADR-0123).
+`src/lib/code/tool-rows.ts` plie un appel en une ligne, depuis ce que le chat
+garde de lui (nom d'outil, arguments, résultat, en direct ou relu), et
+`src/components/code/tool-rows/` la dessine : lecture (fichier, lignes,
+ouverture), recherche (nombre, résultats qui ouvrent le fichier à la ligne),
+modification (diff compact, stratégie, « modification approximative » quand
+elle n'est pas `exact`, formateur, diagnostics), commande (code de sortie,
+sortie dans un xterm en lecture seule, chargé à la demande). Le corps d'une
+ligne n'est construit qu'à son ouverture : un run en a des dizaines.
+
+Dépendances (versions exactes, licences lues) : `@xterm/xterm` 6.0.0 (MIT),
+`@playwright/test` 1.64.1 (Apache-2.0, dev ; même révision de Chromium que
+le cache local, 1248). Taille du bundle mesurée avant et après dans
+`_pilot/p2/`.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/lib/agent-chat-runtime.ts` | `AgentChatToolPart.raw` (nom d'outil, arguments, résultat, charges des trames) rempli sur les trois chemins (appel stocké, ligne `tool`, trame vivante) et fusionné par `upsertToolPart` ; `liveToolRaw`, `mergeToolRaw` | Réappliquer |
+| `src/components/agent/AgentToolRow.tsx` | Une ligne lisible en événements de code (lecture, recherche, modification, commande) montre ses faits sur la ligne et son corps à l'ouverture ; glyphe pris du genre d'appel | Réappliquer |
+| `package.json`, `pnpm-lock.yaml` | `@xterm/xterm`, `@playwright/test`, script `test:e2e` | Réappliquer |
+| `biome.json` | `e2e/**` inclus | Réappliquer |
+| `.gitignore` | `.playwright-results/`, `playwright-report/` | Réappliquer |
+| `src/test/agent-workspace.test.tsx` | « keeps saying a background task is running » cherche la commande dans l'avis du composer : la ligne d'outil la nomme aussi | Réappliquer |
+
+**C2.2, la revue par hunk.** Au-dessus de `code_review` (ADR-0090), sans
+toucher aux mots « garder » et « annuler ». Rust : `code_review_hunk`
+(`src-tauri/src/code_review/hunks.rs`, desktop seul, couvert par le préfixe
+`code_review::` de `src-tauri/tests/shared_commands.rs`) recalcule le diff du
+départ au dossier, ne prend le hunk que si celui à cette position a encore le
+texte lu (sinon `code_review_hunk_moved`), puis, pour **garder**, écrit dans le
+départ le fichier avec ce seul hunk appliqué (`diffy::apply` d'un patch d'un
+hunk, blob gardé dans le magasin, `set_base_entry`), pour **annuler**, remet
+sur le disque le fichier sans ce hunk par la même restauration que le fichier
+entier (`Store::restore`). Fichier secret ou binaire refusé ; une revue v1 (sur
+copies) reste fichier par fichier. TypeScript : `src/lib/code/hunks.ts`
+(découpe, « forme seule » = mêmes jetons des deux côtés, risque = jetons de
+code changés au-delà de la plus longue sous-suite commune, commentaires à part),
+`src/components/code/review/` (vue `@codemirror/merge` chargée à la demande,
+clavier J K A R C, « Masquer les changements de forme », commentaires),
+« Demander une correction » envoie les commentaires comme prochain message par
+les coutures du chat (`src/lib/code/chat-seams.ts`, remises par
+`turnRewrites.seams`). Dépendances : `@codemirror/merge` 6.12.3,
+`@codemirror/view` 6.43.15, `@codemirror/state` 6.7.6 (MIT).
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/components/agent/AgentWorkspace.tsx` | `turnRewriteDeps` passe par `turnRewrites.seams({…})` (même nombre de lignes) | Réappliquer |
+| `src/lib/hermes-turn-rewrite-actions.ts` | `seams` (remet les coutures aux surfaces de code) | Réappliquer |
+| `src/components/agent/CodeReviewPanel.tsx` | Un fichier texte se relit par hunk (`FileHunks`), barre « Masquer les changements de forme » et touches, « Demander une correction », pastille « Forme seule » | Réappliquer |
+| `src-tauri/src/code_review/{mod,review,timeline_review,timeline_tests}.rs` | `code_review_hunk`, `is_text` et `changed_now` visibles du module, `set_base_entry` sorti de `keep`, tests sur un vrai magasin | Réappliquer |
+| `src-tauri/src/lib.rs` | `code_review::code_review_hunk` dans la liste desktop | Réappliquer |
+
+**C2.3, le rail et le retour.** Rien de neuf côté Rust : le rail lit
+`code_timeline_list` et revient par `code_timeline_restore` (ADR-0124).
+`src/lib/code/timeline.ts` replie les étapes : les étapes vides de suite (les
+étapes partielles, bruit connu de la timeline, avec `repeats`) font une ligne
+« N appels n'ont rien changé de visible » ; une étape est **annulée** quand
+elle n'est pas sur la chaîne qui mène à la dernière étape (après un retour à
+`m`, le dossier est celui d'après `m`), elle reste repliée et barrée, et la
+rétablir est un retour à la dernière étape de sa série. Le retour de la
+**conversation** passe par le `/undo` du runtime (`rewindConversation`, à côté
+de « Branch here » et « Edit ») : on garde l'échange de l'appel de l'étape
+(`src/lib/code/conversation-rewind.ts`), le premier message retiré revient dans
+le composer. `src/components/code/timeline/StepRail.tsx`, ouvert par le bouton
+« Étapes » du Code mode (`CodeModeControls`), dans un `Dialog`.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/lib/hermes-turn-rewrite-actions.ts` | `rewindConversation` (le `/undo` en place, le message retiré remis au composer) | Réappliquer |
+| `src/components/agent/CodeModeControls.tsx` | Bouton « Étapes » et le rail dans un `Dialog` | Réappliquer |
+| `playwright.config.ts`, `.gitignore` | Sorties de Playwright dans `.playwright-results/`, hors de `e2e/` que Biome lit | Réappliquer |
+
+**C2.4, votre terminal.** `src-tauri/src/code/surface/terminal.rs` lance le
+shell de connexion de la personne dans un pseudo-terminal (`portable-pty`
+=0.9.0, MIT ; ConPTY sous Windows, non essayé sur une machine Windows), dans
+le dossier du run revalidé, hors prison, sans les variables de l'app
+(`JUNE_`, `OS_JUNE_`, `SUBROSA_`, `CARPE_DIEM`, `HERMES_`, `TAURI_`). Sortie
+en base64 sur `subrosa://code-terminal` ; huit terminaux au plus. Commandes
+desktop `code_terminal_{open,write,resize,close}` (préfixe `code::surface::`
+dans `shared_commands.rs`). Côté fenêtre : le **panneau du mode Code**
+(`src/components/code/dock/`), en bas de la fenêtre, non modal, avec le rail
+des étapes (sorti du dialogue de C2.3, donc « en bas » comme dans le plan) et
+le terminal ; un onglet vu reste monté, le shell survit à la fermeture du
+panneau. L'interface dit que ce terminal n'est pas celui de l'assistant. Les
+deux terminaux (celui-ci et celui des lignes d'outil de C2.1) suivent le
+thème clair ou sombre (`src/lib/code/terminal.ts`, `watchTheme`).
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/Cargo.toml`, `Cargo.lock` | `portable-pty = "=0.9.0"` (desktop) | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::surface::terminal::*` dans la liste desktop | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Préfixe desktop `code::surface::` | Réappliquer |
+
+**C2.5, Plan, Build, Auto et le budget.** Le mode est sur la ligne du run
+(`code_runs.mode`, `runs::set_mode`) et en mémoire pour le service de code
+(`code::surface::modes`) ; la route `/rules/decide` répond avant les règles
+quand le run est en Plan : lecture (`read_file`, `search_files`) laissée aux
+règles, écriture seulement sur `.subrosa/plan.md` du dossier, toute commande
+ou code refusé avec la raison. Build = les règles de C3.1. Auto refusé
+(`code_mode_auto_unavailable`) et grisé avec sa raison visible. L'assistant
+est prévenu par une note ajoutée au bloc Code mode (`PLAN_MODE_NOTE`). Le
+plan s'affiche dans le panneau, « Approuver et passer en Build » change de
+mode et envoie le message d'approbation par les coutures du chat. La barre
+du run (mode puis budget) est dans la barre de session. **`.git` en lecture
+seule sous prison** (F11 de l'audit des règles, addendum ADR-0126) : le
+profil Seatbelt refuse toute écriture sous un `.git` du dossier de travail,
+prouvé par `sandbox_profile_git_tests.rs` sous la vraie prison. Limite : les
+outils hors de `RULES_TOOLS` du greffon (`delegate_task`, les MCP comme
+`structural_rewrite_apply`) ne passent pas par la question des règles, donc
+pas par le mode Plan.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge/sandbox_profile.rs` | Refus d'écriture sous tout `.git` du dossier de travail, après toutes les permissions ; module de tests `git_tests` | Réappliquer |
+| `src-tauri/src/code/service/mod.rs` | `/rules/decide` : le mode Plan répond avant les règles | Réappliquer |
+| `src-tauri/src/code/runs.rs` | `set_mode` | Réappliquer |
+| `src-tauri/src/lib.rs` | `code::surface::modes::*` dans la liste desktop | Réappliquer |
+| `src/lib/code-mode.ts` | Note du mode Plan ajoutée au bloc Code mode | Réappliquer |
+
+**C2.6, fichiers, visionneuse et éditeur.** Un arbre léger tiré de
+`hermes_bridge_filesystem_snapshot` (`.git` caché), une visionneuse
+CodeMirror 6 (`@codemirror/commands` =6.11.1, MIT, pour l'historique et ⌘S)
+où une petite modification s'enregistre par `code_file_save` (fichier
+existant, confiné, ni secret ni sous `.git`, et seulement s'il contient encore
+ce qui a été montré ; l'historique le compte « à la main »), et « Ouvrir dans
+votre éditeur » à la ligne du curseur : VS Code, Cursor, Zed et Xcode,
+détectés sur le `PATH` puis à leur place habituelle (`code_editors`,
+`code_open_in_editor`). Dans les tests, le lancement passe par un
+enregistreur : aucune application ne s'ouvre sur le bureau.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/lib.rs` | `code::surface::files::*` dans la liste desktop | Réappliquer |
+| `package.json`, `pnpm-lock.yaml` | `@codemirror/commands` 6.11.1 | Réappliquer |
+
+**C2.7, les raccourcis.** La carte de la section 6 (`src/lib/code/shortcuts.ts`)
+est offerte à la palette ⌘K comme commandes de l'écran
+(`contextual-commands`), chaque raccourci avec son équivalent visible :
+J K A R C (la revue), ⇧Tab (Plan ou Build, seulement quand rien n'a le
+focus, pour ne pas voler le retour du focus), ⌘↵ (la carte d'approbation en
+attente, « Approuver une fois »), Échap (déjà « Arrêter »), ⌃` (votre
+terminal), ⌘Z (le rail ouvert sur l'étape d'avant la dernière, hors champ
+de saisie : le reste de C2.3) et ⌘O (votre éditeur). Le banc a une surface
+`session` (barre de session, panneau, palette) et quatre parcours de plus :
+quatorze en tout. La surface à trois volets du plan n'est pas construite :
+elle demande de recomposer la mise en page d'`AgentWorkspace.tsx`, ce que le
+cliquet de taille interdit ici ; le panneau du bas en tient lieu (rail en
+bas, terminal, fichiers, plan), sans la colonne des runs à gauche.
+
+**Correctifs de sécurité de C2.4 à C2.6 (2026-11-14, addendum ADR-0126).**
+Votre terminal ne s'ouvre que pour un projet approuvé (`may_open_terminal`,
+qui refuse sur cette branche jusqu'à la fusion de C3.2), force
+`core.fsmonitor=false` par `GIT_CONFIG_*`, envoie sa sortie par un
+`tauri::ipc::Channel` à la seule fenêtre qui l'a ouvert, et n'obéit qu'à
+elle (seule la fenêtre `main` en ouvre un). Le mode Plan échoue fermé : mode
+inconnu ou illisible = Plan, mode relu de la ligne du run à la création et au
+suivi, liste fermée d'outils (le greffon demande désormais au service pour
+tout outil, `mode_only`, écritures sans chemin lisible comprises, et garde
+le dernier mode entendu dans `_subrosa_code_state`), seul un `allow`
+explicite passe en Plan, et le silence du service bloque sauf pour une
+session entendue en Build ; le service répond Plan avant le contrôle du
+runtime, plan reconnu par son chemin réel sans lien. La visionneuse refuse tout chemin qui passe par un
+lien et écrit sans suivre de lien. Le mode Plan du CLI (`--mode plan`) refuse
+désormais aussi les commandes, plus strict qu'avant.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes/subrosa_code.py` | `rules_question` envoie `patch_mode` et pose `mode_only` pour tout outil sans règle ; `_mode_gate`, `_LAST_MODE`, blocage si le dernier mode entendu est Plan | Réappliquer |
+| `src-tauri/src/code/rules/mod.rs` | `Ask.patch_mode`, `Ask.mode_only` | Réappliquer |
+| `src-tauri/src/code/service/mod.rs` | La réponse porte `mode` ; une question `mode_only` hors Plan est permise ; `register` (tests seulement) range en Build un run sans ligne | Réappliquer |
+| `src-tauri/src/code/commands.rs` | `ensure_live` apprend au service le mode lu sur la ligne | Réappliquer |
+
+**Seconde passe de P2 (2026-11-14, audit P2, addendum ADR-0126).** Un dépôt
+git nu planté sous la prison ne s'exécute plus chez la personne : votre
+terminal part d'une liste fermée de variables et force
+`safe.bareRepository=explicit` et `core.fsmonitor=false` ; tous les git de
+l'app portent les deux clés (et `GIT_CEILING_DIRECTORIES` pour le git emprisonné) ;
+la prison refuse tout fichier nommé `HEAD` dans le projet seulement (le
+cache garde `git clone` et les dépendances git), refus écrit après la
+dernière autorisation d'écriture du profil (comme celui de `.git`,
+`push_last_denies`) ; un dépôt nu préparé ailleurs puis déplacé est tenu par
+les clés forcées. Quand le service se tait, seule une session
+qu'il a dite sans exécution (`tracked: false`, gardé dans `_followed` de
+`_subrosa_code_state`) passe : une exécution suivie, une session pas encore
+répondue et une lignée illisible sont bloquées (« Sub Rosa's code service is
+not answering »). Plan est utilisable :
+liste fermée d'outils sans effet (`PLAN_READ_ONLY_TOOLS`), une nouvelle
+conversation peut démarrer en Plan (« Plan d'abord », `mode` de
+`code_review_start`), le plan est approuvé par son empreinte
+(`code_plan_read` / `code_plan_approve`, refus `code_plan_changed`) et son
+texte est envoyé à l'assistant. « Forme seule » dépend du langage du fichier
+(`layoutOf` dans `src/lib/code/hunks.ts`) : l'indentation et les sauts de
+ligne ne sont de la forme que pour une liste fermée (Rust, C/C++, Java, C#,
+Kotlin, CSS, JSON), jamais en Python, YAML, Makefile, JS/TS ni Go, et rien
+n'est de la forme dans un langage inconnu. La revue est dans le panneau
+latéral droit (`ReviewSidePanel`, sans ligne de plus dans
+`AgentWorkspace.tsx`) ; le dock remonte le composeur
+(`body[data-code-dock]`) et suit `--sidebar-w-current` ; le rail montre tout
+le rapport de retour, avec « Remettre cette version » et « Mettre de côté
+les journaux illisibles » ; une action sur un hunk à la fois. Poids réel de
+P2 au démarrage (mesure rejouée contre `7c5dc04aa`, gzip) : +21,3 Kio dans
+`i18n.js` (les six catalogues, chargés au démarrage, ADR-0047), et +44,2 Kio
+en comptant le chunk App (App.js +19,9, App.css +2,2) ; xterm et CodeMirror
+restent à la demande. Les catalogues du Code mode ne sont pas sortis du
+démarrage : il faudrait un second catalogue par langue et une porte i18n qui
+le vérifie.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/code/surface/terminal.rs` | Environnement en liste fermée, clés git forcées, `open_terminal` testable | Réappliquer |
+| `src-tauri/src/hermes_bridge/{jailed_git,sandbox_profile}.rs`, `src-tauri/src/code/{repo_git,git_env}.rs` | `safe.bareRepository`, plafond de recherche, refus de `HEAD` sous la prison | Réappliquer |
+| `src-tauri/src/hermes/subrosa_code.py` | `_followed`, `_is_followed`, silence bloquant pour les seules sessions suivies | Réappliquer |
+| `src-tauri/src/code/surface/modes.rs`, `src-tauri/src/code_review/mod.rs`, `src-tauri/src/code/commands.rs` | Outils de Plan en lecture, plan approuvé par empreinte, run créé en Plan | Réappliquer |
+| `src/components/code/review/ReviewSidePanel.tsx`, `src/styles/code-review.css`, `code-dock.css` | Revue en panneau latéral, composeur au-dessus du dock | Réappliquer |
+
+**Troisième passe de P2 (2026-11-14, contre-vérification de l'audit).** Un
+dépôt git complet préparé dans le cache puis déplacé d'un bloc dans le projet
+est reconnu par son contenu (`src-tauri/src/code/surface/repos.rs` : `.git` à
+toute casse, dossier ou fichier, et disposition nue `HEAD` + `objects/` +
+`refs/` sous n'importe quel nom), comparé à la liste prise au départ du run
+(gardée dans `code-repositories/` des données de l'app). Un dépôt apparu est
+en tête de la revue au risque le plus élevé (`AppearedRepositories.tsx`),
+« Garder » demande un second clic et la commande
+`code_review_keep_repository` refuse sans `confirmed` ; `may_open_terminal`
+reste fermé tant qu'il n'est pas revu. « Forme seule » devient une règle
+fermée : jamais un espace au milieu d'une ligne, jamais une ligne jointe ou
+coupée ; indentation, espaces de fin et lignes vides seulement pour Rust,
+C/C++, Java, C#, CSS et JSON (Kotlin et Swift retirés). Le « pas de run »
+qu'une session a reçu ne vaut que pour son tour (`_turn_ended`). Passe 4 :
+l'identité d'un dépôt est l'empreinte de tout son dossier git sauf une liste
+fermée de données (`objects/` hors `objects/info/`, `index`, `logs/`,
+`refs/`, `packed-refs`, les `*_HEAD` de passage, `COMMIT_EDITMSG`,
+`description`, et le contenu de `HEAD`, dont l'entrée reste), par dossier git (`modules/*`, `worktrees/*` compris), bornée
+en entrées, octets et temps.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/code/surface/repos.rs` | Dépôts apparus, par contenu, base au départ du run | Réappliquer |
+| `src-tauri/src/code/surface/terminal.rs` | `may_open_terminal` refuse tant qu'un dépôt apparu n'est pas revu | Réappliquer |
+| `src-tauri/src/code_review/mod.rs`, `src/components/code/review/AppearedRepositories.tsx` | Revue : dépôts apparus, garde confirmée | Réappliquer |
+| `src/lib/code/hunks.ts` | Règle de forme fermée | Réappliquer |
+| `src-tauri/src/hermes/subrosa_code.py` | « Pas de run » valable un tour | Réappliquer |

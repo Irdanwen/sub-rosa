@@ -350,3 +350,171 @@ fn the_review_names_a_git_folder_that_is_no_repository() {
         listed.left_out
     );
 }
+
+/// Keeping or reverting one hunk (lot C2.2), on a real store.
+mod by_hunk {
+    use super::super::hunks::{act, HunkAction, HunkRef};
+    use super::*;
+
+    const LINES: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\n";
+
+    fn hunks_of(store: &Store, review: &Review, name: &str) -> Vec<String> {
+        let changes = timeline_review::changes(store, review).unwrap().changes;
+        let Some(change) = changes.into_iter().find(|change| change.path == name) else {
+            return Vec::new();
+        };
+        let mut hunks: Vec<String> = Vec::new();
+        for line in change.diff.unwrap_or_default().split_inclusive('\n') {
+            if line.starts_with("@@ ") {
+                hunks.push(String::new());
+            }
+            if let Some(current) = hunks.last_mut() {
+                current.push_str(line);
+            }
+        }
+        hunks
+    }
+
+    fn changed_twice(bench: &Bench) -> (Store, Review) {
+        write(&bench.folder, "a.txt", LINES.as_bytes());
+        let (store, review) = start(bench);
+        let edited = LINES.replace("b\n", "B\n").replace("m\n", "M\n");
+        write(&bench.folder, "a.txt", edited.as_bytes());
+        (store, review)
+    }
+
+    #[test]
+    fn keeping_one_hunk_leaves_the_other_to_review_and_the_file_as_it_is() {
+        let bench = bench();
+        let (store, mut review) = changed_twice(&bench);
+        let hunks = hunks_of(&store, &review, "a.txt");
+        assert_eq!(hunks.len(), 2);
+        let first = HunkRef {
+            index: 0,
+            text: hunks[0].clone(),
+        };
+        act(
+            &bench.record,
+            &store,
+            &mut review,
+            "a.txt",
+            &first,
+            HunkAction::Keep,
+        )
+        .unwrap();
+        let left = hunks_of(&store, &review, "a.txt");
+        assert_eq!(left.len(), 1);
+        assert!(left[0].contains("-m\n+M"));
+        // The kept hunk is in the start now: neither side of it is listed.
+        assert!(!left[0].contains('B') && !left[0].contains("-b"));
+        assert_eq!(
+            read(&bench.folder, "a.txt"),
+            LINES.replace("b\n", "B\n").replace("m\n", "M\n")
+        );
+        // The record keeps the new start across a reload.
+        let Some(Record::Timeline(reloaded)) = load_record(&bench.record).unwrap() else {
+            panic!("no timeline record");
+        };
+        assert_eq!(reloaded.base_tree, review.base_tree);
+    }
+
+    #[test]
+    fn reverting_one_hunk_undoes_it_on_disk_and_only_it() {
+        let bench = bench();
+        let (store, mut review) = changed_twice(&bench);
+        let hunks = hunks_of(&store, &review, "a.txt");
+        let second = HunkRef {
+            index: 1,
+            text: hunks[1].clone(),
+        };
+        act(
+            &bench.record,
+            &store,
+            &mut review,
+            "a.txt",
+            &second,
+            HunkAction::Revert,
+        )
+        .unwrap();
+        assert_eq!(read(&bench.folder, "a.txt"), LINES.replace("b\n", "B\n"));
+        let left = hunks_of(&store, &review, "a.txt");
+        assert_eq!(left.len(), 1);
+        assert!(left[0].contains("+B"));
+    }
+
+    #[test]
+    fn a_hunk_changed_since_it_was_read_is_refused_and_nothing_moves() {
+        let bench = bench();
+        let (store, mut review) = changed_twice(&bench);
+        let hunks = hunks_of(&store, &review, "a.txt");
+        let first = HunkRef {
+            index: 0,
+            text: hunks[0].clone(),
+        };
+        let again = LINES.replace("b\n", "BB\n").replace("m\n", "M\n");
+        write(&bench.folder, "a.txt", again.as_bytes());
+        let base = review.base_tree.clone();
+        for action in [HunkAction::Keep, HunkAction::Revert] {
+            let refused = act(&bench.record, &store, &mut review, "a.txt", &first, action);
+            assert_eq!(refused.unwrap_err().code, "code_review_hunk_moved");
+        }
+        assert_eq!(read(&bench.folder, "a.txt"), again);
+        assert_eq!(review.base_tree, base);
+    }
+
+    #[test]
+    fn reverting_the_only_hunk_of_a_created_file_removes_it() {
+        let bench = bench();
+        write(&bench.folder, "keep.txt", b"x\n");
+        let (store, mut review) = start(&bench);
+        write(&bench.folder, "new.txt", b"one\ntwo\n");
+        let hunks = hunks_of(&store, &review, "new.txt");
+        assert_eq!(hunks.len(), 1);
+        let only = HunkRef {
+            index: 0,
+            text: hunks[0].clone(),
+        };
+        act(
+            &bench.record,
+            &store,
+            &mut review,
+            "new.txt",
+            &only,
+            HunkAction::Revert,
+        )
+        .unwrap();
+        assert!(!bench.folder.join("new.txt").exists());
+        assert!(hunks_of(&store, &review, "new.txt").is_empty());
+    }
+
+    #[test]
+    fn a_secret_file_or_a_path_outside_is_refused() {
+        let bench = bench();
+        write(&bench.folder, ".env", b"A=1\n");
+        let (store, mut review) = start(&bench);
+        write(&bench.folder, ".env", b"A=2\n");
+        let any = HunkRef {
+            index: 0,
+            text: "@@ -1 +1 @@\n-A=1\n+A=2\n".to_string(),
+        };
+        let refused = act(
+            &bench.record,
+            &store,
+            &mut review,
+            ".env",
+            &any,
+            HunkAction::Revert,
+        );
+        assert_eq!(refused.unwrap_err().code, "code_review_hunk_not_text");
+        assert_eq!(read(&bench.folder, ".env"), "A=2\n");
+        assert!(act(
+            &bench.record,
+            &store,
+            &mut review,
+            "../x",
+            &any,
+            HunkAction::Keep
+        )
+        .is_err());
+    }
+}

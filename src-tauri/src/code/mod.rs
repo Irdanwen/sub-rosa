@@ -65,6 +65,8 @@ pub mod service;
 #[cfg(desktop)]
 pub mod structure;
 #[cfg(desktop)]
+pub mod surface;
+#[cfg(desktop)]
 pub mod timeline;
 #[cfg(desktop)]
 pub mod toolchain;

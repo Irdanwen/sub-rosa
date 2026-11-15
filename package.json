@@ -41,9 +41,14 @@
     "typecheck": "tsc --noEmit",
     "i18n:extract": "node scripts/i18n/extract.mjs",
     "i18n:check": "node scripts/i18n/extract.mjs --check",
-    "ios:version": "node scripts/sync-ios-version.mjs"
+    "ios:version": "node scripts/sync-ios-version.mjs",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.1",
+    "@codemirror/merge": "6.12.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.15",
     "@subrosa/chat-core": "workspace:*",
     "@subrosa/design": "workspace:*",
     "@tauri-apps/api": "~2.12.4",
@@ -66,6 +71,7 @@
     "@tiptap/react": "^3.32.0",
     "@tiptap/starter-kit": "^3.32.0",
     "@tiptap/suggestion": "3.32.0",
+    "@xterm/xterm": "6.0.0",
     "@xyflow/react": "^12.12.0",
     "border-beam": "^1.4.1",
     "central-icons": "npm:@central-icons-react/round-outlined-radius-3-stroke-2@1.1.233",
@@ -81,6 +87,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.11",
+    "@playwright/test": "1.64.1",
     "@tauri-apps/cli": "^2.12.3",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",

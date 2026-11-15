@@ -352,6 +352,8 @@ fn ask(session_id: &str, command: &str, cwd: &Path) -> Ask {
         model: None,
         target: None,
         process_command: None,
+        patch_mode: None,
+        mode_only: false,
     }
 }
 

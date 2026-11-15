@@ -36,6 +36,7 @@ import {
   ruleApprovalDescription,
 } from "./code/rule-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
+import type { ToolCallSource } from "./code/tool-rows";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
   receivedAt: string;
@@ -66,6 +67,9 @@ export type AgentChatToolPart = {
   name: string;
   text: string;
   status: "running" | "complete" | "failed";
+  /** (fork) What the code tool rows read: the engine's tool name, its
+   * arguments and result, kept as they came (lot C2.1). */
+  raw?: ToolCallSource;
 };
 
 export type AgentApprovalChoice = "once" | "session" | "always" | "deny";
@@ -258,6 +262,7 @@ export function buildHermesSessionChatTurns(
         name: toolActivityLabel(message.tool_name ?? undefined),
         text: textFromHermesContent(message.content) ?? "",
         status: "complete",
+        raw: { tool: message.tool_name ?? undefined, result: message.content },
       });
       turn.status = "complete";
       continue;
@@ -313,6 +318,7 @@ export function buildHermesSessionChatTurns(
           name: toolActivityLabel(call.name, call.arguments),
           text: textFromHermesContent(result?.content) ?? stringifyObject(call.arguments) ?? "",
           status: "complete",
+          raw: { tool: call.name, args: call.arguments, result: result?.content },
         });
       }
 
@@ -845,6 +851,7 @@ function appendLiveHermesEvents(
         name: toolActivityLabel(name, payload),
         text,
         status,
+        raw: liveToolRaw(event.type, name, payload, text),
       });
       continue;
     }
@@ -1200,9 +1207,22 @@ function completeRunningParts(parts: AgentChatPart[]) {
   }
 }
 
+/** (fork) What a live tool frame adds to its call's code row (lot C2.1). */
+function liveToolRaw(
+  type: string,
+  tool: string,
+  payload: Record<string, unknown> | undefined,
+  text: string,
+): ToolCallSource | undefined {
+  if (type === "tool.start") return { tool, start: payload ?? {} };
+  if (type === "tool.complete") return { tool, complete: payload ?? {} };
+  if (type === "tool.progress" && text) return { progress: text };
+  return undefined;
+}
+
 function upsertToolPart(
   parts: AgentChatPart[],
-  next: Pick<AgentChatToolPart, "id" | "name" | "text" | "status">,
+  next: Pick<AgentChatToolPart, "id" | "name" | "text" | "status" | "raw">,
 ) {
   const existing = parts.find(
     (part): part is AgentChatToolPart =>
@@ -1215,6 +1235,7 @@ function upsertToolPart(
     if (next.text && next.text !== existing.text) {
       existing.text = appendLogText(existing.text, next.text);
     }
+    if (next.raw) existing.raw = mergeToolRaw(existing.raw, next.raw);
     return;
   }
   parts.push({
@@ -1223,7 +1244,16 @@ function upsertToolPart(
     name: next.name,
     text: next.text,
     status: next.status,
+    ...(next.raw ? { raw: next.raw } : {}),
   });
+}
+
+function mergeToolRaw(current: ToolCallSource | undefined, next: ToolCallSource): ToolCallSource {
+  const merged: ToolCallSource = { ...current };
+  for (const [key, value] of Object.entries(next) as [keyof ToolCallSource, unknown][]) {
+    if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
+  }
+  return merged;
 }
 
 function upsertApprovalPart(

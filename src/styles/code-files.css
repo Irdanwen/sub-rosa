@@ -1,0 +1,132 @@
+/* The working folder in the dock (lot C2.6). No motion. */
+.code-files {
+  display: grid;
+  grid-template-columns: minmax(180px, 26%) 1fr;
+  gap: var(--sp-3);
+  height: 100%;
+  min-height: 0;
+}
+
+.code-files-tree {
+  overflow: auto;
+  border-right: 1px solid var(--border-subtle);
+  padding-right: var(--sp-2);
+}
+
+.code-files-refresh {
+  margin-bottom: var(--sp-1);
+}
+
+.code-tree {
+  margin: 0;
+  padding: 0 0 0 var(--sp-3);
+  list-style: none;
+}
+
+.code-tree[data-depth="0"] {
+  padding-left: 0;
+}
+
+.code-tree-item {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 2px var(--sp-2);
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.code-tree-item[aria-current="true"] {
+  background: var(--muted);
+}
+
+.code-tree-item:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: -2px;
+}
+
+.code-files-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  min-height: 0;
+}
+
+.code-files-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.code-files-path {
+  margin-inline-end: auto;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-files-editor {
+  min-height: var(--control-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+
+.code-viewer {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+}
+
+.code-viewer .cm-editor {
+  height: 100%;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-viewer .cm-scroller {
+  font-family: var(--font-mono);
+}
+
+.code-viewer .cm-gutters {
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+}
+
+.code-viewer .cm-activeLine {
+  background: var(--surface-subtle);
+}
+
+.code-viewer-plain {
+  width: 100%;
+  height: 100%;
+  min-height: 200px;
+  border: 0;
+  padding: var(--sp-2);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  resize: none;
+}

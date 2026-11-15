@@ -434,7 +434,48 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
         }
         out.push_str(")\n");
     }
+    push_last_denies(&mut out, grants);
     out
+}
+
+/// The refusals no grant may reopen, written after the last
+/// `(allow file-write* …)` of the profile: in SBPL the later rule wins,
+/// and the runtime's state folders (`workspace`, `cache`...) are reopened
+/// above, after the write jail, so a refusal written before them would not
+/// hold there (the default workspace is the working folder of a chat that
+/// picked none). `last_denies_come_after_every_grant` checks the order.
+fn push_last_denies(out: &mut String, grants: &SandboxGrants<'_>) {
+    if let Some(working_dir) = grants.working_dir {
+        // Lot C2.5 (ADR-0126, F11): a program the rules let run (`make`,
+        // `python3 x.py`) could plant a hook or a `core.hooksPath` in a git
+        // folder of the project, which the person's own git then runs
+        // outside the jail. Every `.git` under the working folder, nested
+        // ones and a worktree's `.git` file included, is read-only to the
+        // agent: only the app's git (outside the jail) writes there. After
+        // every grant above, so none of them spans it; the case is folded,
+        // as the volume's names are.
+        out.push_str(";; The project's git folders: read-only to the agent (lot C2.5).\n");
+        out.push_str(&format!(
+            "(deny file-write* (regex #\"^{}/(.+/)?\\.[Gg][Ii][Tt](/.*)?$\"))\n\n",
+            sbpl_regex_escape(&working_dir.to_string_lossy())
+        ));
+        // Audit P2, E-1: git takes any folder holding `HEAD`, `objects/`
+        // and `refs/` for a repository, under any name, and runs what its
+        // `config` names when the person runs git there. Seatbelt cannot
+        // say "a `HEAD` next to an `objects/`", so no file named `HEAD`
+        // (any case: the volume folds it) is written, or renamed to, in the
+        // project, where the person runs git. Elsewhere (the cache, the
+        // state folders, the jail's temp) it is: `git clone` and the git
+        // dependencies of cargo, npm or pip need it there. A repository
+        // made there and moved in whole is what the forced keys hold
+        // (`safe.bareRepository=explicit`, `core.fsmonitor=false` in every
+        // git of the app and in the person's terminal).
+        out.push_str(";; No file named HEAD in the project (audit P2, E-1).\n");
+        out.push_str(&format!(
+            "(deny file-write* (regex #\"^{}/(.+/)?[Hh][Ee][Aa][Dd]$\"))\n\n",
+            sbpl_regex_escape(&working_dir.to_string_lossy())
+        ));
+    }
 }
 
 /// The only system services the jail may reach (ADR-0140): an allowlist
@@ -1234,3 +1275,8 @@ pub(super) fn sbpl_regex_escape(value: &str) -> String {
 #[cfg(target_os = "macos")]
 #[path = "sandbox_profile_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[path = "sandbox_profile_git_tests.rs"]
+mod git_tests;

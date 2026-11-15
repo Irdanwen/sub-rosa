@@ -39,6 +39,7 @@ use tauri::AppHandle;
 
 use crate::domain::types::AppError;
 
+mod hunks;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -62,6 +63,10 @@ pub struct CodeReviewRequest {
     /// no watcher).
     #[serde(default)]
     pub follow: bool,
+    /// The mode a new run starts in: `build` (the default) or `plan`, for
+    /// a chat started in Plan (audit P2, M-4). Anything else is refused.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -95,6 +100,23 @@ pub struct CodeReviewChanges {
     pub global_config_unread: bool,
     /// Repositories nested in the folder: nothing inside them is compared.
     pub nested_repositories: Vec<String>,
+    /// Git repositories that appeared in the folder during the run, by
+    /// their content, not reviewed yet (`code::surface::repos`).
+    pub appeared_repositories: Vec<crate::code::surface::repos::Appeared>,
+    /// The folder could not be checked for them: the terminal stays closed.
+    pub repositories_unchecked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepRepositoryRequest {
+    pub session_id: String,
+    pub path: String,
+    /// The identity the review showed: only that repository is kept.
+    pub identity: String,
+    /// The person confirmed, after being told what git does there.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 const INACTIVE: CodeReviewStatus = CodeReviewStatus {
@@ -250,12 +272,30 @@ fn revalidate(app: &AppHandle, folder: &std::path::Path) -> Result<(), AppError>
     Ok(())
 }
 
+/// The mode a run starts in, from a closed list: Build when none is named,
+/// Plan when asked. Auto and any other word are refused, never read as
+/// Build.
+pub(crate) fn start_mode(
+    asked: Option<&str>,
+) -> Result<crate::code::surface::modes::Mode, AppError> {
+    use crate::code::surface::modes::Mode;
+    match asked {
+        None | Some("build") => Ok(Mode::Build),
+        Some("plan") => Ok(Mode::Plan),
+        Some(_) => Err(AppError::new(
+            "code_mode_unknown",
+            "A code run starts in Plan or Build.",
+        )),
+    }
+}
+
 #[tauri::command]
 pub async fn code_review_start(
     app: AppHandle,
     request: CodeReviewRequest,
 ) -> Result<CodeReviewStatus, AppError> {
     let store = store(&app, &request.session_id)?;
+    let mode = start_mode(request.mode.as_deref())?;
     let folder = request.folder.unwrap_or_default();
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &folder)?;
     let session_id = request.session_id.trim().to_string();
@@ -274,7 +314,7 @@ pub async fn code_review_start(
         stop_record(&app, &store, &session_id, record).await?;
     }
     let (run, base) =
-        crate::code::commands::start_app_run(&app, &session_id, &validated.path).await?;
+        crate::code::commands::start_app_run(&app, &session_id, &validated.path, mode).await?;
     let timeline = run.store().clone();
     let run_id = run.run_id.clone();
     let review =
@@ -332,6 +372,8 @@ pub async fn code_review_changes(
             left_out: Vec::new(),
             global_config_unread: false,
             nested_repositories: Vec::new(),
+            appeared_repositories: Vec::new(),
+            repositories_unchecked: false,
         });
     };
     let status = status_of(&record);
@@ -358,6 +400,24 @@ pub async fn code_review_changes(
     let global_config_unread = !blocking(|| Ok(crate::code::repo_git::global_problems()))
         .await?
         .is_empty();
+    let (appeared_repositories, repositories_unchecked) = match status.folder.clone() {
+        Some(folder) => {
+            if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+                crate::code::surface::repos::note_data_dir(&dir);
+            }
+            match blocking(move || {
+                Ok(crate::code::surface::repos::appeared(std::path::Path::new(
+                    &folder,
+                )))
+            })
+            .await?
+            {
+                Ok(found) => (found, false),
+                Err(_) => (Vec::new(), true),
+            }
+        }
+        None => (Vec::new(), false),
+    };
     Ok(CodeReviewChanges {
         status,
         changes,
@@ -366,7 +426,41 @@ pub async fn code_review_changes(
         left_out,
         global_config_unread,
         nested_repositories,
+        appeared_repositories,
+        repositories_unchecked,
     })
+}
+
+/// The person keeps a repository that appeared during the run, after the
+/// review told them git runs what its configuration names there. Only one
+/// the check names now, and only confirmed.
+#[tauri::command]
+pub async fn code_review_keep_repository(
+    app: AppHandle,
+    request: KeepRepositoryRequest,
+) -> Result<(), AppError> {
+    if !request.confirmed {
+        return Err(AppError::new(
+            "code_review_repository_unconfirmed",
+            "Confirm that you keep this repository.",
+        ));
+    }
+    let store = store(&app, &request.session_id)?;
+    let record = blocking(move || load_record(&store)).await?;
+    let Some(folder) = record.as_ref().and_then(|record| status_of(record).folder) else {
+        return Err(AppError::new(
+            "code_review_inactive",
+            "Code mode is off for this chat.",
+        ));
+    };
+    if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+        crate::code::surface::repos::note_data_dir(&dir);
+    }
+    blocking(move || {
+        let folder = std::path::PathBuf::from(folder);
+        crate::code::surface::repos::keep(&folder, &request.path, &request.identity)
+    })
+    .await
 }
 
 #[derive(Clone, Copy)]
@@ -423,6 +517,56 @@ pub async fn code_review_revert(
     request: CodeReviewRequest,
 ) -> Result<(), AppError> {
     with_review(&app, request, Act::Revert).await
+}
+
+/// Keeps or reverts one hunk of a changed file (lot C2.2): the hunk is
+/// named by its position and its text as the person read it, and refused
+/// when the file has changed since. Only on a review recorded on the
+/// timeline; a review on copies (version 1) keeps or reverts whole files.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeReviewHunkRequest {
+    pub session_id: String,
+    pub path: String,
+    pub hunk: hunks::HunkRef,
+    pub action: hunks::HunkAction,
+}
+
+#[tauri::command]
+pub async fn code_review_hunk(
+    app: AppHandle,
+    request: CodeReviewHunkRequest,
+) -> Result<(), AppError> {
+    let store = store(&app, &request.session_id)?;
+    let loaded = {
+        let store = store.clone();
+        blocking(move || load_record(&store)).await?
+    };
+    let Some(record) = loaded else {
+        return Err(AppError::new(
+            "code_review_inactive",
+            "Code mode is off for this chat.",
+        ));
+    };
+    revalidate(&app, folder_of(&record))?;
+    let Record::Timeline(mut review) = record else {
+        return Err(AppError::new(
+            "code_review_hunk_unsupported",
+            "This review keeps or reverts whole files. Turn Code mode off and on again to review part by part.",
+        ));
+    };
+    let timeline = timeline_store(&app, &review.folder).await?;
+    blocking(move || {
+        hunks::act(
+            &store,
+            &timeline,
+            &mut review,
+            &request.path,
+            &request.hunk,
+            request.action,
+        )
+    })
+    .await
 }
 
 #[tauri::command]

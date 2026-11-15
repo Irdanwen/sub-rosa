@@ -15,9 +15,8 @@ import { t } from "../../lib/i18n";
 /**
  * A Code mode run's guards in the chat's session bar (lot C1.6): the run
  * budget, what the run spent against it and a way to change it, and the cards
- * the guards raise (a repeated call refused, the budget reached). The run bar
- * of lot C2.5 will hold the budget; until then it sits beside Code mode's
- * buttons.
+ * the guards raise (a repeated call refused, the budget reached). It is the
+ * run bar's budget (lot C2.5), right after the run's mode.
  */
 export function RunGuards({ sessionId }: { sessionId: string }) {
   const { status, cards, setBudget, dismiss } = useRunGuard(sessionId, true);

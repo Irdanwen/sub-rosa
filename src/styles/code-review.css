@@ -33,8 +33,62 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
-  max-height: min(64vh, 720px);
+}
+
+/* The review in the right side panel (audit P2), the files panel's place
+ * and look, a little wider for diffs. While it is out it takes the right of
+ * the window as the files panel does (app.css, data-side-panel): the card
+ * and the composer give it room, and the files panel steps aside. The
+ * selectors carry one more class than those rules so they win when both
+ * are open. */
+:root {
+  --code-review-w: clamp(380px, 44vw, 640px);
+}
+
+.code-review-side {
+  width: var(--code-review-w);
+  z-index: 7;
+}
+
+.code-review-side:focus {
+  outline: none;
+}
+
+.code-review-side-description {
+  margin: 0;
+  padding: 0 var(--sp-6) var(--sp-2);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-review-side-body {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
+  padding: var(--sp-2) var(--sp-6) var(--sp-4);
+}
+
+.code-review-side-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-6);
+  border-top: 1px solid var(--border-subtle);
+}
+
+body[data-code-review="open"] .app-shell:has(.main-panel) .main-panel.main-panel {
+  margin-right: calc(var(--code-review-w) + var(--sp-3));
+}
+
+body[data-code-review="open"]
+  .agent-workspace.agent-workspace
+  .agent-composer:not([data-hero="true"]) {
+  right: calc(2 * var(--sp-3) + var(--code-review-w) + var(--sp-8));
+}
+
+body[data-code-review="open"] .agent-artifact-panel:not(.code-review-side) {
+  display: none;
 }
 
 .code-review-note {
@@ -180,4 +234,38 @@
   color: var(--muted-foreground);
   cursor: default;
   opacity: 0.6;
+}
+
+/* Git repositories that appeared during the run (audit P2): the highest
+ * risk, first in the review. */
+.code-review-repos {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--destructive);
+  border-radius: var(--r-md);
+  background: color-mix(in oklch, var(--destructive) 8%, var(--card));
+}
+
+.code-review-repos-title {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-review-repos-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-review-repos-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
 }

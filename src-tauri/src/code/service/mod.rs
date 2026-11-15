@@ -126,6 +126,15 @@ fn runs() -> std::sync::MutexGuard<'static, HashMap<String, Arc<RunTimeline>>> {
 /// Follows `session_id`'s tool calls with `run` until [`unregister`]. A run
 /// that followed the session before is closed.
 pub fn register(session_id: &str, run: Arc<RunTimeline>) {
+    // A run a test registers without a row is in Build unless the test said
+    // otherwise. Never in the app: there the run's row tells the service
+    // its mode (`runs::create`, `commands::ensure_live`), and a mode the
+    // service does not know is Plan.
+    #[cfg(test)]
+    crate::code::surface::modes::remember_if_unknown(
+        &run.run_id,
+        crate::code::surface::modes::Mode::Build,
+    );
     let previous = runs().insert(session_id.to_string(), run.clone());
     if let Some(previous) = previous.filter(|previous| !Arc::ptr_eq(previous, &run)) {
         previous.close();
@@ -1145,28 +1154,54 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 );
             };
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
-            let (allowed, folder) = match lookup(&lineage) {
+            let (allowed, folder, run_id) = match lookup(&lineage) {
                 Some(run) => (
                     may_act(request, own_token, &run, true).await,
                     Some(run.folder().to_path_buf()),
+                    run.run_id.clone(),
                 ),
                 None => match crate::code::guard::run_following(&lineage) {
                     Some(run_id) => (
                         may_act_on(request, own_token, &run_id, None, true).await,
                         None,
+                        run_id,
                     ),
                     // No run follows the session: no code rule applies.
                     None => return (200, json!({"tracked": false})),
                 },
             };
+            // Plan mode answers first (lot C2.5), before anything else: a
+            // closed list of tools, whoever asks.
+            let mode = crate::code::surface::modes::mode_of(&run_id);
+            let call = crate::code::surface::modes::PlanCall {
+                tool: &ask.tool_name,
+                paths: &ask.paths,
+                patch_mode: ask.patch_mode.as_deref(),
+            };
+            if let Some(mut refused) =
+                crate::code::surface::modes::plan_gate(mode, &call, folder.as_deref())
+            {
+                refused["mode"] = json!(mode.as_str());
+                return (200, refused);
+            }
             if !allowed {
+                // A runtime that may not act on the run: a tool no rule
+                // speaks about is refused, a ruled one asked.
+                let action = if ask.mode_only { "deny" } else { "ask" };
                 return (
                     200,
-                    json!({"tracked": true, "action": "ask", "reason": "another runtime"}),
+                    json!({"tracked": true, "action": action, "reason": "another runtime", "mode": mode.as_str()}),
                 );
             }
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
+            // A tool no rule speaks about, asked for the mode alone.
+            if ask.mode_only {
+                return (
+                    200,
+                    json!({"tracked": true, "action": "allow", "mode": mode.as_str()}),
+                );
+            }
             // What the catalog says of the model that would read a secret
             // file (lot C3.5): asked only when the call reads one, from
             // this blocking task, on the runtime the route runs on.
@@ -1178,7 +1213,10 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             })
             .await
             {
-                Ok(answer) => (200, answer),
+                Ok(mut answer) => {
+                    answer["mode"] = json!(mode.as_str());
+                    (200, answer)
+                }
                 Err(_) => (500, json!({"error": "the rules were not read"})),
             }
         }

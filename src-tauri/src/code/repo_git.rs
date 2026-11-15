@@ -39,6 +39,9 @@ const NEUTRAL: &[(&str, &str)] = &[
     ("submodule.recurse", "false"),
     ("diff.ignoreSubmodules", "all"),
     ("status.submoduleSummary", "false"),
+    // Never needed (every command names its git folder, `GIT_DIR`), and
+    // kept in depth: no folder is ever a bare repository by itself.
+    ("safe.bareRepository", "explicit"),
 ];
 
 fn null_device() -> &'static str {

@@ -1,0 +1,81 @@
+/* Plan, Build and Auto, and the plan (lot C2.5). No motion. */
+.code-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.code-modes-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+}
+
+.code-modes-option {
+  min-height: calc(var(--control-md) - 4px);
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 0 var(--sp-3);
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.code-modes-option[aria-checked="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+
+.code-modes-option[aria-disabled="true"] {
+  color: var(--muted-foreground);
+  opacity: 0.6;
+  cursor: help;
+}
+
+.code-modes-option:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+.code-modes-note {
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.code-modes-note[data-tone="danger"] {
+  color: var(--destructive);
+}
+
+.code-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.code-plan-mode {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-plan-text {
+  margin: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+}
+
+.code-plan-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}

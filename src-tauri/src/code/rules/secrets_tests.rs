@@ -101,6 +101,8 @@ fn ask(toy: &Toy, tool: &str, command: Option<&str>, paths: &[&Path]) -> Ask {
         env_changed: Vec::new(),
         env_unknown: false,
         paths_unread: false,
+        patch_mode: None,
+        mode_only: false,
         model: Some("e2ee-glm-5-2-p@reasoning-effort=high".into()),
         target: None,
         process_command: None,

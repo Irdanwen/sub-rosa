@@ -1651,6 +1651,35 @@ its new start, so it leaves the change review; reverting puts back the start (or
 removes a file that did not exist). Only a file listed as changed, inside
 the folder, can be reverted.
 
+**Plan, Build, Auto (run modes)** — when a run asks before it acts (lot
+C2.5). **Plan** reads only: the one file it may write is its plan,
+`.subrosa/plan.md` in the folder, which the person approves to switch to
+**Build**, the code rules as they are. **Auto** is offered and refused,
+with its reason, until the action judge and the egress proxy exist (C8.1).
+Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+
+**Your terminal** — the person's own shell in the run's folder, in Code
+mode's panel (lot C2.4): it runs as them, outside the jail, and the agent
+never reads it. Not the agent's terminal tool, whose output a tool row shows.
+
+**Code mode panel** — the panel along the bottom of the window that holds
+the run's steps (the rail), your terminal, the files with their viewer and
+the plan. Not modal: the chat keeps the keyboard.
+
+**Hunk** — one place of a changed file's diff in the change review, kept or
+reverted on its own (lot C2.2): keeping it writes it into the review's start,
+reverting it puts the file back without it. It is named by its position and
+its text, and refused once the file changed since it was read.
+_Avoid:_ "chunk" in copy ("part" is the word the review uses).
+
+**Shape change** — a hunk that only moved spaces and line breaks: its
+tokens are the same on both sides. "Hide shape changes" hides them.
+_Avoid:_ "formatting diff", "whitespace change".
+
+**Risk (of a hunk)** — how much code a hunk changes, counted in tokens past
+what both sides share (low up to 12, medium up to 60, high above); a hunk
+of comments only is low. A size, never a judgement of correctness.
+
 **Run** — one piece of Code mode work on a folder: a conversation, a mode
 (build or plan), an engine, a model and a run budget. `subrosa-code run`
 starts one without a window and `--resume` adds a turn to it (ADR-0123).
@@ -1658,6 +1687,17 @@ _Avoid:_ "job", "task" (the tasks are the run's todo list).
 
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.
+
+**Attempt** — one execution of the same run in a worktree of its own, with
+another model or engine (lot C5.3), so several can be compared and one
+kept. Each has its own timeline.
+_Avoid:_ "branch" (git's branch), "try".
+
+**Tool row** — one tool call of a run in the chat, drawn from its code
+events (lot C2.1): a read with its file and lines, a search with its count
+and hits, a modification with its compact diff, strategy (an **approximate
+edit** when its text was not found exactly), formatter and diagnostics, a
+command with its exit code and its output in a terminal that only reads.
 
 **Run budget** — a run's ceiling in dollars, counted from what Carpe Diem
 metered on its completions, earlier invocations included (in the app, the
@@ -1713,6 +1753,22 @@ unless asked, the uncertain changes. A rewind is a step too. It never
 removes a **foreign `.git`**.
 _Avoid:_ "restore" in copy for the whole folder (the review's "revert" is one
 file).
+
+**Rail** (of a run) — the run's steps in order in the app, each with its
+files and its cost, and a way back to any of them for the code, the
+conversation or both (lot C2.3). Steps in a row that show no file (the
+timeline's partial steps) are one line, "N calls changed nothing visible".
+_Avoid:_ "history", "checkpoints" in copy.
+
+**Undone step** — a step a rewind took away: the folder after a rewind to
+`m` is the folder after `m`, so every step off the chain that leads to the
+last step is undone. The rail keeps it, folded and struck, and restoring it
+is a rewind to the last step of its run.
+
+**Going back in the conversation** — the runtime's `/undo` by whole
+exchanges: returning to a step keeps the exchange its call belongs to and
+removes every later one, the earliest removed message put back in the
+composer. It cannot be restored; the code can.
 
 **Foreign `.git`** — a `.git` that is no repository of the person's: not
 the folder's own, nor a nested one known when the run started, nor one they

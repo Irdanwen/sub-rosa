@@ -85,6 +85,18 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     .execute(pool)
     .await
     .map_err(failed)?;
+    // The code service learns the run's mode from its row (lot C2.5): a run
+    // resumed keeps the mode it was left in.
+    let mode: Option<String> = query("SELECT mode FROM code_runs WHERE id = ?1")
+        .bind(run.id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?
+        .and_then(|row| row.try_get::<String, _>("mode").ok());
+    crate::code::surface::modes::remember(
+        run.id,
+        crate::code::surface::modes::Mode::parse(mode.as_deref().unwrap_or("plan")),
+    );
     Ok(())
 }
 
@@ -124,6 +136,18 @@ pub async fn set_budget(pool: &SqlitePool, id: &str, budget_usd: f64) -> Result<
     query("UPDATE code_runs SET budget_usd = ?2, updated_at = ?3 WHERE id = ?1")
         .bind(id)
         .bind(budget_usd)
+        .bind(now())
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
+/// The run's mode: `plan` or `build` (lot C2.5).
+pub async fn set_mode(pool: &SqlitePool, id: &str, mode: &str) -> Result<(), AppError> {
+    query("UPDATE code_runs SET mode = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(mode)
         .bind(now())
         .execute(pool)
         .await

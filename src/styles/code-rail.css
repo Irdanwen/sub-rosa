@@ -1,0 +1,184 @@
+/* The run's rail (lot C2.3). No motion: a rail is read, not watched. */
+.code-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: min(64vh, 720px);
+  overflow: auto;
+}
+
+.code-rail-steps,
+.code-rail-undone-steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-rail-steps > li {
+  position: relative;
+  padding-inline-start: var(--sp-8);
+}
+
+/* The rail itself: one line down the steps, a dot on each. */
+.code-rail-steps > li::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 9px;
+  width: 1px;
+  background: var(--border);
+  content: "";
+}
+
+.code-rail-steps > li::after {
+  position: absolute;
+  top: 13px;
+  left: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  background: var(--muted-foreground);
+  content: "";
+}
+
+.code-rail-steps > li[data-kind="quiet"]::after,
+.code-rail-steps > li[data-kind="undone"]::after {
+  border: 1px solid var(--muted-foreground);
+  background: var(--background);
+}
+
+.code-rail-steps > li[data-kind="rewind"]::after {
+  background: var(--warning);
+}
+
+.code-rail-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  min-height: var(--control-md);
+  font-size: var(--fs-sm);
+}
+
+.code-rail-number {
+  min-width: 3ch;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.code-rail-label {
+  color: var(--foreground);
+}
+
+li[data-kind="quiet"] .code-rail-label,
+li[data-kind="rewind"] .code-rail-label {
+  color: var(--muted-foreground);
+}
+
+.code-rail-files,
+.code-rail-cost,
+.code-rail-time {
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.code-rail-time {
+  margin-inline-start: auto;
+}
+
+.code-rail-badge {
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-pill);
+  color: var(--warning);
+  font-size: var(--fs-xs);
+}
+
+.code-rail-undone > summary {
+  min-height: var(--control-md);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  line-height: var(--control-md);
+  text-decoration: line-through;
+  cursor: pointer;
+}
+
+.code-rail-undone .code-rail-label {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+
+.code-rail-chooser {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: var(--sp-1) 0 var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  font-size: var(--fs-sm);
+}
+
+.code-rail-chooser fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.code-rail-chooser legend {
+  margin-bottom: var(--sp-2);
+  padding: 0;
+  color: var(--foreground);
+}
+
+.code-rail-chooser label,
+.code-rail-uncertain {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--foreground);
+}
+
+.code-rail-chooser input:disabled + * {
+  color: var(--muted-foreground);
+}
+
+.code-rail-chooser-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.code-rail-note,
+.code-rail-report p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-rail-note[data-tone="danger"],
+.code-rail-report p[data-tone="danger"] {
+  color: var(--destructive);
+}
+
+.code-rail-report {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+}
+
+.code-rail-refresh {
+  align-self: flex-start;
+}

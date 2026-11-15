@@ -11,6 +11,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import untrustedNote from "../../src-tauri/src/code/prompts/untrusted.md?raw";
+import { codeRunMode, PLAN_MODE_NOTE } from "./code/modes";
 import { messageFromError } from "./errors";
 import { t } from "./i18n";
 
@@ -69,7 +70,14 @@ export type CodeReviewChanges = {
   globalConfigUnread?: boolean;
   /** Repositories nested in the folder: nothing inside them is compared. */
   nestedRepositories?: string[];
+  /** Git repositories that appeared during the run, not reviewed yet, each
+   * with the identity seen (keeping it keeps that one only). */
+  appearedRepositories?: AppearedRepository[];
+  /** The folder could not be checked for them. */
+  repositoriesUnchecked?: boolean;
 };
+
+export type AppearedRepository = { path: string; identity: string };
 
 export type CodeReviewLeftOut = {
   path: string;
@@ -133,7 +141,7 @@ export function useCodeModePreparing(chatId?: string | null): boolean {
 export async function startCodeMode(
   sessionId: string,
   folder: string,
-  options: { fromDraft?: boolean } = {},
+  options: { fromDraft?: boolean; mode?: "plan" | "build" } = {},
 ): Promise<CodeReviewStatus> {
   const slow = setTimeout(() => {
     preparing.set(sessionId, { fromDraft: Boolean(options.fromDraft) });
@@ -141,7 +149,7 @@ export async function startCodeMode(
   }, PREPARING_AFTER_MS);
   try {
     const status = await invoke<CodeReviewStatus>("code_review_start", {
-      request: { sessionId, folder },
+      request: { sessionId, folder, mode: options.mode ?? null },
     });
     changed(sessionId);
     return status;
@@ -184,6 +192,14 @@ export function codeReviewChanges(sessionId: string): Promise<CodeReviewChanges>
 
 export function keepChange(sessionId: string, path: string): Promise<void> {
   return invoke<void>("code_review_keep", { request: { sessionId, path } });
+}
+
+/** Keeps a git repository that appeared during the run, once the person
+ * confirmed it (the review asks twice). */
+export function keepRepository(sessionId: string, found: AppearedRepository): Promise<void> {
+  return invoke<void>("code_review_keep_repository", {
+    request: { sessionId, path: found.path, identity: found.identity, confirmed: true },
+  });
 }
 
 export function revertChange(sessionId: string, path: string): Promise<void> {
@@ -265,7 +281,10 @@ export async function withCodeContext(
   if (!status.active || status.folder !== workingDir) return text;
   try {
     const prompt = await codeModeBlock(workingDir, sessionId);
-    return withBlock(text, prompt.block);
+    // Plan mode (lot C2.5): the assistant is told, and Rust enforces it.
+    const mode = await codeRunMode(sessionId).catch(() => null);
+    const block = mode?.mode === "plan" ? `${prompt.block}\n\n${PLAN_MODE_NOTE}` : prompt.block;
+    return withBlock(text, block);
   } catch {
     // Failing closed: in Code mode, the note on the folder's instruction
     // files goes even when the block could not be had.
@@ -284,6 +303,9 @@ export async function withCodeContext(
  * ------------------------------------------------------------------ */
 
 let draftFolder: string | null = null;
+/** Whether the chat about to start begins in Plan (audit P2, M-4): its run
+ * is created in Plan, so the first call is already held to reading. */
+let draftPlan = false;
 const draftListeners = new Set<() => void>();
 
 function draftChanged() {
@@ -294,7 +316,26 @@ function draftChanged() {
 export function setCodeModeDraft(folder: string | null): void {
   if (draftFolder === folder) return;
   draftFolder = folder;
+  if (!folder) draftPlan = false;
   draftChanged();
+}
+
+/** Starts the new chat's run in Plan (true) or Build (false). */
+export function setCodeModeDraftPlan(plan: boolean): void {
+  if (draftPlan === plan) return;
+  draftPlan = plan;
+  draftChanged();
+}
+
+/** Whether the new chat starts in Plan, kept current. */
+export function useCodeModeDraftPlan(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      draftListeners.add(listener);
+      return () => draftListeners.delete(listener);
+    },
+    () => draftPlan,
+  );
 }
 
 /** Whether the new chat will start in Code mode on `folder`. */
@@ -319,7 +360,7 @@ export async function withCodeDraftContext(text: string, folder?: string | null)
   if (!folder || !codeModeDraftFor(folder)) return text;
   try {
     const prompt = await codeModeBlock(folder);
-    return withBlock(text, prompt.block);
+    return withBlock(text, draftPlan ? `${prompt.block}\n\n${PLAN_MODE_NOTE}` : prompt.block);
   } catch {
     return withBlock(text, UNTRUSTED_FALLBACK);
   }
@@ -344,10 +385,11 @@ export async function adoptCodeModeDraft(
   folder: string | null | undefined,
 ): Promise<void> {
   const chosen = codeModeDraftFor(folder);
+  const mode = draftPlan ? "plan" : "build";
   setCodeModeDraft(null);
   if (!chosen || !folder) return;
   try {
-    await startCodeMode(sessionId, folder, { fromDraft: true });
+    await startCodeMode(sessionId, folder, { fromDraft: true, mode });
   } catch (cause) {
     draftFailures.set(sessionId, messageFromError(cause));
     changed(sessionId);

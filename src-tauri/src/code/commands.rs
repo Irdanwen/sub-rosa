@@ -136,6 +136,7 @@ pub(crate) async fn start_app_run(
     app: &AppHandle,
     session_id: &str,
     folder: &Path,
+    mode: crate::code::surface::modes::Mode,
 ) -> Result<(Arc<RunTimeline>, String), AppError> {
     maintain_in_background(app);
     let store = open_store(app, folder).await?;
@@ -143,6 +144,15 @@ pub(crate) async fn start_app_run(
     // the run: no other process records the folder between the two.
     let probe = store.dir().to_path_buf();
     let held = blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?;
+    // The git repositories in the folder now: any other found later
+    // appeared during the run (audit P2, counter-verification).
+    crate::code::surface::repos::note_data_dir(&data_dir(app)?);
+    let watched = folder.to_path_buf();
+    blocking(move || {
+        crate::code::surface::repos::begin(&watched);
+        Ok(())
+    })
+    .await?;
     let pool = crate::commands::repositories(app).await?.pool.clone();
     let run_id = crate::code::cli::state::new_run_id();
     let model = crate::providers::generation_model();
@@ -153,13 +163,16 @@ pub(crate) async fn start_app_run(
             folder: &folder.to_string_lossy(),
             session_id: Some(session_id),
             engine: "hermes",
-            mode: "build",
+            mode: mode.as_str(),
             model: Some(&model),
             budget_usd: None,
             source: Source::App,
         },
     )
     .await?;
+    // The service knows the mode before the run is followed: a chat started
+    // in Plan is in Plan from its first call.
+    crate::code::surface::modes::remember(&run_id, mode);
     let id = run_id.clone();
     let started = blocking(move || {
         let run = RunTimeline::start(&id, store)?;
@@ -207,7 +220,13 @@ pub(crate) async fn ensure_live(
     }
     let pool = crate::commands::repositories(app).await?.pool.clone();
     match runs::get(&pool, run_id).await? {
-        Some(row) if row.status == "running" => {}
+        Some(row) if row.status == "running" => {
+            // The service learns the run's mode from its row (lot C2.5).
+            crate::code::surface::modes::remember(
+                run_id,
+                crate::code::surface::modes::Mode::parse(&row.mode),
+            );
+        }
         _ => {
             return Err(AppError::new(
                 "code_timeline_not_running",
@@ -216,6 +235,13 @@ pub(crate) async fn ensure_live(
         }
     }
     let store = open_store(app, folder).await?;
+    crate::code::surface::repos::note_data_dir(&data_dir(app)?);
+    let watched = folder.to_path_buf();
+    blocking(move || {
+        crate::code::surface::repos::resume(&watched);
+        Ok(())
+    })
+    .await?;
     let mut steps = runs::steps(&pool, run_id).await?;
     if steps.is_empty() {
         steps.push(Step {

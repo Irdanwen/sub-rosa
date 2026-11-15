@@ -1108,6 +1108,9 @@ class Ctx:
     def register_middleware(self, kind, fn): pass
 plugin.register(Ctx())
 veto = hooks['pre_tool_call']
+# A session the service said has no run: its silence lets the veto fail
+# open as before (audit P2, M-1); an unknown one would be refused.
+plugin._followed['s1'] = False
 def ask(tool, args, session='s1'):
     return veto(tool_name=tool, args=args, session_id=session, tool_call_id='c', task_id='t')
 out = {

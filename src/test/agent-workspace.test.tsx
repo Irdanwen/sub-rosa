@@ -5502,7 +5502,9 @@ describe("AgentWorkspace", () => {
     // The turn is over — and the session still visibly has work in flight.
     await waitFor(() => expect(screen.queryByLabelText("Stop Sub Rosa")).toBeNull());
     expect(screen.getByText("Running in the background")).toBeInTheDocument();
-    expect(screen.getByText("python run_benchmark.py --all")).toBeInTheDocument();
+    // The composer's notice names the command (the tool row names it too).
+    const notice = screen.getByText("Running in the background").parentElement as HTMLElement;
+    expect(within(notice).getByText("python run_benchmark.py --all")).toBeInTheDocument();
 
     // And the app does not claim the turn died: it is waiting, not interrupted.
     expect(screen.queryByText(INTERRUPTED_NOTICE)).toBeNull();

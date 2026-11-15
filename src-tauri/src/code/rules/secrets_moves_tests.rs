@@ -499,6 +499,8 @@ fn a_call_that_ran_keeps_the_values_of_the_files_it_named() {
         env_changed: Vec::new(),
         env_unknown: false,
         paths_unread: false,
+        patch_mode: None,
+        mode_only: false,
         model: Some("e2ee-glm-5-2-p".into()),
         target: None,
         process_command: None,

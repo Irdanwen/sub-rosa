@@ -1,18 +1,30 @@
 import "../../styles/code-review.css";
 import { IconCode } from "central-icons/IconCode";
 import { IconFiles } from "central-icons/IconFiles";
-import { useState } from "react";
+import { IconFolderOpen } from "central-icons/IconFolderOpen";
+import { IconConsoleSimple } from "central-icons/IconConsoleSimple";
+import { IconHistory } from "central-icons/IconHistory";
+import { useEffect, useState } from "react";
 import {
   codeModeStartFailure,
   setCodeModeDraft,
+  setCodeModeDraftPlan,
   startCodeMode,
   useCodeMode,
   useCodeModeDraft,
+  useCodeModeDraftPlan,
 } from "../../lib/code-mode";
+import { toggleDock } from "../../lib/code/dock";
+import { setActiveCodeFolder } from "../../lib/code/tool-rows";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { ProjectTrust } from "../code/ProjectTrust";
 import { RunGuards } from "../code/RunGuards";
+import { CodeDock } from "../code/dock/CodeDock";
+import { FilesPanel } from "../code/files/FilesPanel";
+import { ModeSwitch } from "../code/modes/ModeSwitch";
+import { PlanPanel } from "../code/modes/PlanPanel";
+import { useCodeShortcuts } from "../code/shortcuts/useCodeShortcuts";
 import { CodeReviewPanel } from "./CodeReviewPanel";
 
 /**
@@ -38,6 +50,14 @@ export function CodeModeControls({
   const on = status.active && status.folder === workingDir;
   // Chosen for the new chat but refused when its first message started it.
   const failure = on ? undefined : (error ?? codeModeStartFailure(sessionId) ?? null);
+  // The keyboard of section 6 and its palette commands (lot C2.7).
+  useCodeShortcuts({ sessionId, on, openReview: () => setReviewOpen(true) });
+  // The tool rows open the files they name inside this folder (lot C2.1).
+  useEffect(() => {
+    if (!on) return;
+    setActiveCodeFolder(workingDir);
+    return () => setActiveCodeFolder(null);
+  }, [on, workingDir]);
 
   const start = () => {
     setStarting(true);
@@ -78,7 +98,52 @@ export function CodeModeControls({
         </button>
       ) : null}
       {on ? <ProjectTrust folder={workingDir} sessionId={sessionId} /> : null}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("Each step of the run, and a way back to any of them")}
+          onClick={() => toggleDock("steps")}
+        >
+          <IconHistory size={13} aria-hidden />
+          {t("Steps")}
+        </button>
+      ) : null}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("Your own terminal in the working folder (⌃`)")}
+          onClick={() => toggleDock("terminal")}
+        >
+          <IconConsoleSimple size={13} aria-hidden />
+          {t("Terminal")}
+        </button>
+      ) : null}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("The files of the working folder, and your editor")}
+          onClick={() => toggleDock("files")}
+        >
+          <IconFolderOpen size={13} aria-hidden />
+          {t("Files")}
+        </button>
+      ) : null}
+      {/* The run bar (lot C2.5): its mode, then its budget. */}
+      {on ? <ModeSwitch sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
+      {on ? (
+        <CodeDock
+          sessionId={sessionId}
+          folder={workingDir}
+          extraTabs={[
+            { id: "files", label: t("Files"), content: <FilesPanel folder={workingDir} /> },
+            { id: "plan", label: t("Plan"), content: <PlanPanel sessionId={sessionId} /> },
+          ]}
+        />
+      ) : null}
       {reviewOpen ? (
         <CodeReviewPanel
           sessionId={sessionId}
@@ -98,23 +163,39 @@ export function CodeModeControls({
  */
 export function NewChatCodeModeToggle({ workingDir }: { workingDir: string }) {
   const draft = useCodeModeDraft();
+  const plan = useCodeModeDraftPlan();
   const on = draft === workingDir;
   return (
-    <button
-      type="button"
-      className="agent-sandbox-trigger code-mode-draft-toggle"
-      aria-pressed={on}
-      title={
-        on
-          ? t(
-              "This chat starts in Code mode: every file the assistant changes is listed for review.",
-            )
-          : t("Start this chat in Code mode on the working folder")
-      }
-      onClick={() => setCodeModeDraft(on ? null : workingDir)}
-    >
-      <IconCode size={14} aria-hidden />
-      {t("Code")}
-    </button>
+    <>
+      <button
+        type="button"
+        className="agent-sandbox-trigger code-mode-draft-toggle"
+        aria-pressed={on}
+        title={
+          on
+            ? t(
+                "This chat starts in Code mode: every file the assistant changes is listed for review.",
+              )
+            : t("Start this chat in Code mode on the working folder")
+        }
+        onClick={() => setCodeModeDraft(on ? null : workingDir)}
+      >
+        <IconCode size={14} aria-hidden />
+        {t("Code")}
+      </button>
+      {on ? (
+        <button
+          type="button"
+          className="agent-sandbox-trigger code-mode-draft-plan"
+          aria-pressed={plan}
+          title={t(
+            "The assistant only reads and writes a plan; nothing changes until you approve it.",
+          )}
+          onClick={() => setCodeModeDraftPlan(!plan)}
+        >
+          {t("Plan first")}
+        </button>
+      ) : null}
+    </>
   );
 }

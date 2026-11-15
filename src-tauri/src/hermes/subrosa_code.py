@@ -219,6 +219,20 @@ if _state is None:
     _state.service = {}
     sys.modules[_STATE_MODULE] = _state
 _service: dict = _state.service
+# The run's mode as the service last said it, by session (lot C2.5): kept
+# with the coordinates, so a reload of the plugin does not forget it.
+if not hasattr(_state, "modes"):
+    _state.modes = {}
+_modes: dict = _state.modes
+# What the service said of a session, explicitly (`tracked`): True, a code
+# run it follows; False, a session with no run. Only a session it said
+# False of goes on while the service is silent; a followed one, one it has
+# not answered for yet, and one whose lineage cannot be read are refused
+# (audit P2, M-1, and its review). Kept with the coordinates too, so a
+# reload of the plugin does not forget it.
+if not hasattr(_state, "followed"):
+    _state.followed = {}
+_followed: dict = _state.followed
 
 
 def _read_descriptor(number: str) -> Optional[dict]:
@@ -312,7 +326,9 @@ def _coordinates() -> Optional[tuple]:
     return url, token
 
 
-def _parent(home: Path, session_id: str) -> Optional[str]:
+def _parent(home: Path, session_id: str, strict: bool = False) -> Optional[str]:
+    """The session's parent; `strict` raises when the database cannot be
+    read, where the default reads that as "no parent"."""
     path = home / STATE_DB_NAME
     if not path.exists():
         return None
@@ -325,14 +341,16 @@ def _parent(home: Path, session_id: str) -> Optional[str]:
         finally:
             connection.close()
     except sqlite3.Error:
+        if strict:
+            raise
         return None
     return row[0] if row and isinstance(row[0], str) and row[0] else None
 
 
-def lineage(session_id: str, home: Optional[Path] = None) -> list:
+def lineage(session_id: str, home: Optional[Path] = None, strict: bool = False) -> list:
     """The session's parents, nearest first: a delegated child or a session
     that compression rotated is followed by the run of the session it came
-    from."""
+    from. `strict` raises when the sessions cannot be read."""
     if not session_id:
         return []
     cached = _lineage_cache.get(session_id)
@@ -341,11 +359,11 @@ def lineage(session_id: str, home: Optional[Path] = None) -> list:
     home = home or _home()
     parents = []
     seen = {session_id}
-    current = _parent(home, session_id)
+    current = _parent(home, session_id, strict)
     while current and current not in seen and len(parents) < MAX_LINEAGE:
         parents.append(current)
         seen.add(current)
-        current = _parent(home, current)
+        current = _parent(home, current, strict)
     if parents:
         _lineage_cache[session_id] = parents
     return parents
@@ -994,8 +1012,14 @@ def _execution(
 
 
 def _turn_ended(session_id: str = "", **_: Any) -> None:
-    """A turn's tool loop is over: none of its calls still runs."""
+    """A turn's tool loop is over: none of its calls still runs. What the
+    service said of a session with no run holds for that turn only: Code
+    mode may start before the next one (a run the app starts between two
+    turns), so the next turn asks again, and a silent service then refuses
+    rather than trust a stale "no run" (audit P2, counter-verification)."""
     session = str(session_id or "")
+    if session and _followed.get(session) is False:
+        _followed.pop(session, None)
     if not session or _coordinates() is None:
         return
     _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
@@ -2483,8 +2507,10 @@ def _serve_secret(
 
 
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
-    """What `/rules/decide` is asked about this call; None when no rule
-    speaks about it (`process` only when it writes to a process)."""
+    """What `/rules/decide` is asked about this call. A tool no rule speaks
+    about (and `process` when it does not write to a process) is asked for
+    the run's mode alone (`mode_only`, lot C2.5): Plan refuses every tool off
+    its closed list."""
     name = str(tool_name or "")
     args = args if isinstance(args, dict) else {}
     body: dict = {"session_id": session, "lineage": lineage(session), "tool_name": name}
@@ -2516,7 +2542,8 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         body["text"] = str(args.get("code") or "")
     elif name == "process":
         if args.get("action") not in ("write", "submit"):
-            return None
+            body["mode_only"] = True
+            return body
         body["text"] = str(args.get("data") or "")
         command = process_command(str(args.get("session_id") or ""))
         if command is not None:
@@ -2528,15 +2555,20 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         if name == "search_files" and args.get("target") == "files":
             body["target"] = "files"
     elif name in ("write_file", "patch"):
+        # Asked even when no path could be read from the call: the service
+        # decides (Plan refuses a write it cannot place; the rules ask).
         paths, complete = paths_complete(name, args)
         body["paths"] = paths
         if not complete:
             # The engine asks about it in a folder not trusted.
             body["paths_unread"] = True
-        elif not paths:
-            return None
+        if name == "patch":
+            # `replace` changes text in one file; `patch` is a V4A body that
+            # may name several (Plan allows only the first, on its plan).
+            v4a = args.get("mode") == "patch" or bool(args.get("patch"))
+            body["patch_mode"] = "patch" if v4a else "replace"
     else:
-        return None
+        body["mode_only"] = True
     return body
 
 
@@ -2647,11 +2679,12 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     answer that cannot be read, asks the person for a call that runs
     something."""
     name = str(tool_name or "")
-    if name not in RULES_TOOLS:
-        return None
-    body = rules_question(name, args, str(session_id or ""), str(task_id or ""))
+    session = str(session_id or "")
+    body = rules_question(name, args, session, str(task_id or ""))
     if body is None:
         return None
+    if body.get("mode_only"):
+        return _mode_gate(name, body, session)
     subject = str(body.get("command") or body.get("text") or "\n".join(body.get("paths") or []))
     if _coordinates() is None:
         # A runtime the app meant to follow, whose coordinates could not be
@@ -2660,11 +2693,24 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         return unanswered_for(str(session_id or ""), name, subject, args)
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
-        return unanswered_for(str(session_id or ""), name, subject, args)
-    _note_secret_call(str(session_id or ""), str(kwargs_call_id(_)), answer)
+        # Silent: only a session the service said has no run goes on as
+        # before (a command asked, one that may read a secret refused); any
+        # other is refused.
+        if _follow_state(session) != "not_followed":
+            return _silence_block()
+        return unanswered_for(session, name, subject, args)
+    _note_secret_call(session, str(kwargs_call_id(_)), answer)
+    _note_mode(session, answer)
     if answer.get("tracked") is False:
         return None
     action = answer.get("action")
+    mode = answer.get("mode")
+    if mode not in ("build", "plan", "auto"):
+        # An answer that does not say the run's mode is not read.
+        return _refusal(answer)
+    if _plan_like(mode) and action != "allow":
+        # Plan accepts an explicit allow and nothing else.
+        return _refusal(answer)
     if action == "allow":
         return None
     if action == "deny":
@@ -2679,12 +2725,92 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     return _rule_approval(card, key)
 
 
+def _note_mode(session: str, answer: dict) -> None:
+    if not session:
+        return
+    tracked = answer.get("tracked")
+    if tracked is True:
+        _followed[session] = True
+    elif tracked is False:
+        _followed[session] = False
+    mode = answer.get("mode")
+    if isinstance(mode, str):
+        _modes[session] = mode
+
+
+# What `_follow_state` answers: the closed list of what is known.
+FOLLOW_STATES = ("followed", "not_followed", "unknown")
+
+
+def _follow_state(session: str) -> str:
+    """What the service said of this session: `followed` when it, or a
+    session it came from, is a code run the service follows;
+    `not_followed` only when the service said so of this session and none
+    it came from is followed; `unknown` otherwise: never answered for, or
+    a lineage that cannot be read. A call with no session cannot belong to
+    a run (runs are followed by session), so it is `not_followed`."""
+    if not session:
+        return "not_followed"
+    if _followed.get(session) is True:
+        return "followed"
+    try:
+        parents = list(lineage(session, strict=True))
+    except Exception:  # noqa: BLE001 - an unread lineage is not "no run"
+        return "unknown"
+    if any(_followed.get(parent) is True for parent in parents):
+        return "followed"
+    if _followed.get(session) is False:
+        return "not_followed"
+    return "unknown"
+
+
+def _silence_block() -> dict:
+    return {
+        "action": "block",
+        "message": "Sub Rosa's code service is not answering, so this call does not run. Try again in a moment.",
+    }
+
+
+def _plan_like(mode: Any) -> bool:
+    """Plan, Auto (refused, held to Plan), or a mode this plugin does not
+    know: anything but Build is held to Plan."""
+    return mode != "build"
+
+
+def _refusal(answer: dict) -> dict:
+    message = answer.get("message")
+    if not isinstance(message, str) or not message:
+        message = "Plan mode reads only: this call does not run."
+    return {"action": "block", "message": message}
+
+
+def _mode_gate(name: str, body: dict, session: str) -> Optional[dict]:
+    """A tool no rule speaks about: the run's mode decides (lot C2.5). It
+    runs when no run follows the session, or on an explicit allow while the
+    run is in Build; everything else is refused: a deny, an ask, an unknown
+    answer, and the service's silence, except for a session it said has no
+    run (audit P2, M-1)."""
+    if _coordinates() is None:
+        return None
+    answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code mode did not answer (%s)")
+    if answer is None:
+        return _silence_block() if _follow_state(session) != "not_followed" else None
+    _note_mode(session, answer)
+    if answer.get("tracked") is False:
+        return None
+    # An explicit allow, from an answer that says the run's mode: in Plan,
+    # the service allows only its closed list of read-only tools.
+    if answer.get("action") == "allow" and answer.get("mode") in ("build", "plan", "auto"):
+        return None
+    return _refusal(answer)
+
+
 # The run's guards (`guards.py`), once `register` loaded them.
 _guards = None
 
 
 def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
-    """The plugin's one `pre_tool_call`, four gates in turn, each on its
+    """The plugin's one `pre_tool_call`, five gates in turn, each on its
     own, so one that raises never silences the next. The runtime keeps the
     first directive, so the gates that only refuse come before the one
     that asks: an approval must never hide a refusal.
@@ -2697,11 +2823,15 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
        refuses included, so a refused edit repeated is still a repetition.
        They fail open: an error lets the call through, and the runtime's
        own loop guardrails remain.
-    2. the edit veto (`write_file`, `patch`), which fails open;
-    3. the checks' gate (`run_checks`, and a `terminal` command that reruns
+    2. the memory gate (lot C3.5): a session that received a secret's
+       content writes no memory; it only refuses, and fails closed for a
+       memory write;
+    3. the edit veto (`write_file`, `patch`), which fails open;
+    4. the checks' gate (`run_checks`, and a `terminal` command that reruns
        a refused check), which never lets a run of a check through
        unresolved: a gate that raised blocks the call.
-    4. the code rules (lot C3.1): last, because their `ask` would hide the
+    5. the code rules (lot C3.1) and the run's mode (lot C2.5, asked of
+       the same service, Plan answering first): last, because their `ask` would hide the
        refusals above (a check the person refused, rerun by hand, must
        stay refused rather than be offered again), and nothing above asks
        about a command, so they lose nothing by waiting. They fail closed
@@ -2746,6 +2876,8 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     except Exception as error:  # noqa: BLE001 - said, and a command is asked
         _warn("the code rules failed (%s)", error)
         name = str(tool_name or "")
+        if _follow_state(str(kwargs.get("session_id") or "")) != "not_followed":
+            return _silence_block()
         if name in RULES_TOOLS:
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
             subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""

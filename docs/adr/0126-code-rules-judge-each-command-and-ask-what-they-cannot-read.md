@@ -4949,6 +4949,229 @@ real Hermes turns with a secret, the CLI's rules, the five repositories
 the latency (the worst BIP39 view 11.2 ms for 1 MiB, the target 30), iOS
 and its simulator, the catalogs, the size ratchet, and `make verify`.
 
+## Addendum 2026-11-14: `.git` is read-only under the jail (lot C2.5, F11 closed)
+
+The rules audit (F11) found that the jail granted the working folder with
+its `.git`: a program the rules let run without asking (`make`,
+`python3 x.py`, `./build.sh`) could write `.git/hooks` or `.git/config`,
+which the person's own git later runs outside the jail. The rules' floor
+"`.git` is protected" held only for the commands the engine reads.
+
+**Decision.** In Sandboxed mode, every `.git` under the working folder is
+read-only to the agent: the top one, nested repositories' and a worktree's
+`.git` file, whatever the case of its name. The Seatbelt profile
+(`hermes_bridge/sandbox_profile.rs`) denies every write to
+`^<folder>/(.+/)?.git(/.*)?$`, after every grant, so none of them spans it.
+Only the app's own git, outside the jail, writes there (the review, the
+timeline, and the git panel of lot C5). An agent in Sandboxed mode can no
+longer commit, stash or init a repository in the project; it is told so by
+the refusal, and the person commits.
+
+**Proof under the real jail.** `sandbox_profile_git_tests.rs` runs each way
+through with `sandbox-exec` and the app's profile, and compares every byte
+of the three git folders before and after: appending to `.git/config`, a
+new hook, `.GIT/hooks` by case, renaming or removing `.git`, renaming a
+file in it, a nested repository's hooks, rewriting a worktree's `.git`
+file, a symbolic link to `.git`, a hard link to `.git/config` written
+through, a parent folder renamed then written, a new `.git`. All are
+refused, and the rest of the project (`.gitignore`, `.github/`, `x.git`)
+stays writable. The tests start only shells of their own and signal
+nothing (`jail-safety.md` does not apply to them beyond its `cmp` of the
+reaper's barrier, which the mutation run checks).
+
+**Limits.** Unrestricted mode has no jail, so no such floor: the rules'
+protection of `.git` is all there is, as before. A bare repository kept
+elsewhere in the folder under another name (`project.git/`) is not a
+`.git` and stays writable; nothing runs its hooks unless the person points
+git at it.
+
+## Addendum 2026-11-14: the person's terminal opens on trust; Plan fails closed
+
+Two security reviews of lots C2.4 to C2.6 found five ways the surface
+failed open. Each is closed at its cause.
+
+**The person's terminal is a way out of the jail.** It runs their login
+shell in the folder the jailed agent writes, and a profile runs what the
+folder holds on entering it: direnv's `.envrc`, a prompt calling
+`git status`, which reads `.git/config` and may start `core.fsmonitor` or
+`core.hooksPath`, `.git/hooks/*`. What the agent planted would run as the
+person, outside the jail.
+- The terminal opens only for a project the person trusts, its print
+  unchanged since (project trust, lot C3.2), through one gate,
+  `may_open_terminal`. Until C3.2 is merged it refuses, and the window
+  says "The terminal opens once you trust this project."
+- In the terminal, `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` force
+  `core.fsmonitor=false`, after the person's own; their hooks are not
+  touched beyond.
+- **What project trust must list** (carried to C3.2): next to the
+  project's commands, agents, hooks and MCP servers, `.envrc` (and other
+  files a shell runs on entering a folder) and the git keys that start a
+  program: `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`,
+  `core.editor`, `core.pager`, `diff.*.textconv`, `filter.*.clean` and
+  `smudge`, `credential.helper`, and `.git/hooks/*`.
+- Its output goes to the window that opened it, on a channel of its own,
+  never to every window; only the main window opens one, and only the
+  window that opened a terminal may type into it, resize it or close it.
+
+**Plan fails closed.** A mode the code service does not know, or cannot
+read, is Plan, never Build; the service learns each run's mode from its
+row when the run is created or followed again, so a run in Plan stays in
+Plan across a restart. Plan's tools are a closed list: the reads,
+`write_file` on the plan, and `patch` replacing text in the plan alone (a
+V4A body, a patch the plugin did not describe, or a write whose path
+cannot be read, is refused). The service answers Plan before anything else,
+before it asks whether the runtime may act on the run, and refuses a
+question for the mode alone from a runtime that may not. The plugin now
+asks about every tool, file writes with no path read included, a tool no
+rule speaks about for the mode alone, and keeps the last mode it heard,
+with its coordinates, across a reload of the plugin. It lets a call go on
+only on an answer that says the run's mode and, in Plan or Auto, an
+explicit allow; an ask, an unknown action, an answer without a mode, and
+the service's silence are refused, unless the session was last heard in
+Build (then silence is handled as before: a command asked, a file tool on). The plan is the plan by its real
+path only: neither `.subrosa` nor `plan.md` may be a link. The agent's own
+`write_file` opens the file (no managed patch adds `O_NOFOLLOW` to it): a
+link made between the gate and the write would need a tool Plan refuses,
+or a background process left from Build; in Sandboxed mode the jail
+bounds that write to the project, `.git` excluded.
+
+**The viewer saves no file through a link.** A path is refused when any
+step of it is a link, and the `.git` and secret checks run on the path as
+given and as resolved; the file is read with `O_NOFOLLOW`, written to a
+new file of its own, looked at once more, then renamed in place.
+
+## Addendum 2026-11-14: a bare repository anywhere, and the mode for the runs the app follows (audit P2)
+
+An audit of P2 found that the previous addendum closed `.git` and left git
+itself open, that its silence rule blocked every conversation, and that Plan
+could neither be started nor approved safely.
+
+**A repository needs no `.git`.** Git takes any folder holding `HEAD`,
+`objects/` and `refs/` for a bare repository, and runs what its `config`
+names (`core.fsmonitor` first, on a mere `git status`). Keeping `.git`
+read-only under the jail did not stop the agent from writing `meta/HEAD`,
+`meta/objects/`, `meta/refs/` and a `meta/config` naming a program: the
+person's prompt, entering `meta/` in their terminal, ran it as them. What
+changes:
+- The person's terminal starts from a closed list of variables (`HOME`,
+  `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TERM`, the system
+  `PATH`), nothing else of the app's environment, and git's command-line
+  scope forces `safe.bareRepository=explicit` and `core.fsmonitor=false`
+  there (`GIT_CONFIG_*`): a bare repository is used only when named.
+- Every git the app runs carries the same two keys; the jailed git also
+  stops looking for a repository above the project
+  (`GIT_CEILING_DIRECTORIES`), and the review's and the timeline's gits
+  always name their `GIT_DIR`.
+- The jail refuses a file named `HEAD`, in any case, written or renamed
+  to, in the project and its folders, where the person runs git. Seatbelt
+  matches one path at a time and cannot say "a `HEAD` next to an
+  `objects/`", so the rule is the name alone. This refusal and the `.git`
+  one are written after the last write grant of the profile: in SBPL the
+  later rule wins, and the state folders are reopened after the write jail,
+  so a refusal written before them did not hold there (a review of this
+  pass found it; the `.git` refusal of lot C2.5 had the same flaw in the
+  default workspace, the working folder of a chat that picks none). A test
+  checks the order.
+
+**The compromise, and why.** A first version refused `HEAD` everywhere the
+jail writes. It broke `git clone` and the git dependencies cargo, npm and
+pip fetch into the cache, a real cost for a coding agent, and it still did
+not close the case it aimed at: Seatbelt sees a rename of a folder as the
+folder's two paths, never its contents, so a repository made outside the
+project and moved in whole passes any rule on names. The refusal now covers
+the project only; the cache, the state folders and the jail's temp folder
+write `HEAD` again (tested: a clone into the cache under the real jail).
+What is left open, a bare repository made in the cache and moved into the
+project, is held by the forced keys, `safe.bareRepository=explicit` and
+`core.fsmonitor=false`, in every git of the app and in the person's
+terminal: their git refuses that folder rather than run its configuration
+(tested in both).
+
+**A whole repository moved in (counter-verification).** The keys hold a
+bare repository, not an ordinary one: a folder `nest/` made in the cache
+with a `nest/.git/{HEAD,objects,refs,config}` naming a `core.pager` or a
+`core.fsmonitor`, then moved into the project in one rename, is a plain
+repository to git. The jail judges a rename by its two paths, never by what
+the folder holds, so it cannot refuse it, and no rule on names can. The app
+therefore stops trying to prevent the creation and recognizes the result by
+its content, whatever path it took (`code::surface::repos`): an entry named
+`.git` in any case (folder, `gitdir:` file or link), and a folder holding a
+`HEAD` of any type beside one of `objects`, `refs`, `commondir` or `gitdir`
+of any type, under any name (broader than git's own test, on purpose). A
+repository is known by its identity, never by its path alone: the device
+and inode of its git folder and a print of everything in it (names, types,
+modes, link targets, bytes, recursively), except a closed and exact list of
+data git reads and never runs: `objects/` but not `objects/info/`, `index`,
+`logs/`, `refs/`, `packed-refs`, `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`,
+`CHERRY_PICK_HEAD`, `REVERT_HEAD`, `COMMIT_EDITMSG` and `description`, at
+the top of each git folder (the project's, a submodule's under `modules/`,
+a worktree's under `worktrees/`). A first version printed four named files;
+a second counter-verification took a repository of the person's out to the
+cache, gave it a hook there and put it back, same inode, same `config`:
+unseen. The list is now of what is left out, so a file nobody thought of
+is printed. `HEAD` is a reference git never runs: its entry is printed
+(a repository is still found by it, and a `HEAD` gone or made a link
+shows), its bytes are data. A commit or a checkout of the person's
+changes only data and leaves the print as it was.
+Past the print's bounds (entries, bytes, time) the repository is
+unchecked. The repositories in the folder when a run starts
+are its baseline, kept in the app's data across a restart; one found later
+at a new path, or at a known path with another identity (replaced in place,
+its configuration rewritten), appeared, and a review keeps the identity it
+showed, nothing else. A walk that could not read everything (cut, a folder
+it could not open, a name past git's limits or not UTF-8) is "unchecked":
+the terminal stays closed and the review says so. The
+review shows it first, at the highest risk, saying git runs what its
+settings name there; keeping it takes a second click and the command
+refuses an unconfirmed keep. The person's terminal stays closed while one
+is not reviewed: the check sits in `may_open_terminal`, the one gate the
+project trust of lot C3.2 plugs into. A baseline that could not be read
+takes only the folder's own `.git` for granted. Outside the app nothing can stop the
+person's own git from running such a repository's configuration: only
+they can protect themselves. `git config --global safe.bareRepository
+explicit` closes the bare form; for the ordinary form, review the changes
+of a run (in the app, before anything else) before running any git command
+in a folder a run changed.
+
+**What this does not cover, said plainly.** A `HEAD` already in the project
+before the run (a vendored bare repository, a test fixture) is not removed,
+and the agent may still write the `objects/`, `refs/` and `config` beside
+it. The forced keys hold in the app's gits and in the terminal it opens;
+the person's other terminals and editors run git with the person's own
+configuration, and an agent with the jail off (Full access) writes what it
+likes. One line closes the bare repository case for every git the person
+runs, on git 2.38 or later:
+`git config --global safe.bareRepository explicit`. The app does not set it
+for them: it is their configuration.
+
+**The mode is for the runs the app follows.** The previous rule (silence
+blocks unless the session was last heard in Build) stopped every
+conversation, Code mode or not, whenever the service was slow to answer. Now
+the plugin keeps, for each session, what the service said of it explicitly:
+followed as a code run (`tracked: true`, for it or a session it came from),
+or not (`tracked: false`), and its mode, with the coordinates, so a reload
+of the plugin keeps it. While the service is silent, only a session it said
+has no run goes on (the mode gate lets it be, the code rules keep their old
+answer: a command asked). A followed session, a session it has not
+answered for yet, and a session whose lineage cannot be read are blocked,
+every tool, with "Sub Rosa's code service is not answering", not a word
+about Plan: the plugin cannot tell Plan from Build, or a run from a
+conversation, without the service, so it does not guess. The cost: the
+first call of a new session waits for the service to answer once.
+
+**Plan is usable, and what is approved is what was read.** Plan's tools
+stay a closed list, which now names, beside the reads and the plan's own
+file, the tools that change nothing: `clarify`, `todo`, `web_search` and the
+three code-structure reads of the code MCP, each by its exact name. A new
+chat can start in Plan: its run row is written in Plan and the service told
+before the run is followed, so its first call is already held to reading. The
+plan is approved by its print: the window reads the plan and its sha-256
+(`code_plan_read`), and `code_plan_approve` switches to Build only if the
+file still has that print, else refuses (`code_plan_changed`) and the window
+shows the new plan. The assistant is then sent the approved text itself, not
+the file's name, so a plan rewritten after the click changes nothing of
+what it is told to do.
+
 ## Addendum 2026-11-15: the eleventh audit's three follow-ups
 
 The first shell starts from `/` with no `OLDPWD` (D11a), the second takes back no translation catalog (`TEXTDOMAIN`, `TEXTDOMAINDIR`, `LANGUAGE` listed, a locale with `/` or `..` dropped, D11b) and no name under the closed reserved prefixes `SUBROSA_` and `TERMINAL_` (D11c), each tested and its mutants (8 of 8, the auditor's P1 among them, `_pilot/trust/mutations14.log`) failing on `077f2781d`.
