@@ -5867,3 +5867,104 @@ vont dans `egress_ledger`, migration 021).
 - **Tests de non-régression** : `egress_proxy/audit_tests.rs` reprend les
   essais de l'audit (`_pilot/audit-c41/essais/audit_c41.rs`).
 
+
+## Le panneau git et GitHub (lots C5.1 et C5.2, 2026-11-15, addendum d'ADR-0126)
+
+- **Panneau** : `src-tauri/src/code/git_panel/` (statut, indexation par
+  fichier, commit, branches, remise) et un onglet « Git » du panneau du mode
+  Code (`src/components/code/git/`, `src/lib/code/git.ts`,
+  `src/styles/code-git.css`). L'app commite hors prison, au clic seulement ;
+  c'est la seule voie de commit d'un run en mode Sandboxed (C2.5).
+- **Une seule fabrique** : `repo_git::on_repository` (GIT_DIR et
+  GIT_WORK_TREE trouvés par `locate`, `GIT_CEILING_DIRECTORIES`, `NEUTRAL`
+  dont `safe.bareRepository=explicit` et `core.fsmonitor=false`,
+  `core.hooksPath=/dev/null`, filtres coupés, aucun attribut lu, profil
+  Seatbelt de git). Aucun hook, jamais : l'option « lancer mes hooks »
+  a été retirée par décision du pilote (un hook est du code du projet que
+  l'agent a pu écrire) ; le panneau copie le message seul (« Copier le
+  message ») et affiche des commandes fixes, sans donnée, pour commiter
+  avec ses hooks depuis son terminal.
+- **La revue sert d'indexation** : `code_review_hunk` prend `stage`
+  (« Indexer ce que je garde ») ; `hunks::act_with` indexe le hunk dans
+  l'index réel avant de le garder (refus s'il ne s'applique pas à l'index).
+- **Garde du commit** : `git_panel::gate` refuse tant que la revue montre
+  un dépôt apparu, un fichier « Runs on your side » non revu, ou ne peut pas
+  le dire (pas de revue, dossier non vérifié, liste coupée).
+- **Message proposé** : `git_panel/message.rs` par le sidecar
+  (`COMMIT_MESSAGE_PROMPT_VERSION`), fichiers secrets nommés sans contenu.
+- **GitHub (C5.2)** : `git_panel/github.rs` par le connecteur GitHub et ses
+  règles (Ask par défaut pour l'écriture, empreinte de l'appel confirmé
+  revérifiée), table fermée des outils du serveur MCP. Pas de push par
+  l'app. Modèle de workflow `/sr` : `docs/templates/subrosa-code-on-comment.yml`
+  (auteurs `OWNER`/`MEMBER`/`COLLABORATOR` + droit d'écriture, forks refusés
+  avant tout secret), tenu par `src/test/subrosa-code-workflow.test.ts`.
+  Les hôtes GitHub étaient déjà déclarés (`egress.rs`).
+- **La clé `cdm_` n'atteint jamais l'agent, et ne sort jamais (revue de
+  sécurité du modèle, 2026-11-15)** : couche 1, `child_env::scrub` retire
+  aussi toute variable dont la VALEUR contient `cdm_` suivi d'au moins huit
+  lettres ou chiffres (`holds_provider_key`), quel que soit son nom ; le
+  modèle passe la clé par un fichier 0600 lu puis effacé avant le run, et
+  seulement dans l'environnement du CLI, qui l'efface à son démarrage.
+  Couche 2, l'étape « Check what goes out » cherche la valeur de la clé et
+  `cdm_[A-Za-z0-9]{8,}` dans la réponse, les patchs et les messages des
+  commits à pousser ; au moindre doute, rien n'est poussé, une phrase fixe
+  est postée et le job échoue (verdict absent = retenu).
+- **Trois jobs (quatrième revue, 2026-11-15)** : `gate` sans secret,
+  `agent` en `contents: read` sans jeton d'écriture qui ne produit qu'un
+  artefact de données (diff binaire calculé après un `.git/config` propre,
+  réponse), `publish` sur un runner neuf, checkout propre de la base,
+  barrière de sortie sur l'artefact (clé, motif `cdm_`, liste fermée de
+  chemins : `.git/`, `.github/`, `.gitmodules`, `.gitattributes`, `.husky/`,
+  `.githooks/`, `.envrc`, sous-modules), `git apply` sans configuration.
+  Runners hébergés par GitHub seulement (liste fermée), sinon éphémères.
+  13 mutants du modèle, 13 tués.
+
+- **Campagne de mutation (2026-11-15)** : 18 mutants Rust (`hooksPath`
+  rétabli, git sans prison, dépôt apparu et « Runs on your side » ignorés,
+  hooks sans confiance, clé par valeur, Ask sans confirmation, plafond
+  absent, nom non listé, indexation du hunk sautée, liste noire remise,
+  hooks sans revue complète, `left_out` et dépôt imbriqué ignorés, run actif
+  ignoré, empreinte ignorée, revérification sautée), 18 tués ; 14 mutants du
+  modèle de workflow (auteurs, fork, secret au mauvais pas, jeton gardé,
+  `pull_request_target`, commentaire dans un script, droit en lecture, motif
+  et valeur de la clé non cherchés, push ou réponse sans verdict, fichier de
+  clé laissé, clé dans l'étape du run), 14 tués. Journaux dans
+  `.worktrees/_pilot/p5/`.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/lib.rs` | `code::git_panel::*` (sept commandes) dans la liste desktop | Réappliquer |
+| `src-tauri/tests/shared_commands.rs` | Les sept commandes déclarées une par une (`NAMES`) | Réappliquer |
+| `src-tauri/src/code/repo_git.rs` | `on_repository`, `filtered_paths`, `person_identity` | Réappliquer |
+| `src-tauri/src/code/repo_git_global.rs` | `user.name`, `user.email`, `commit.gpgSign` lus | Réappliquer |
+| `src-tauri/src/code/repo_git_jail.rs` | `git_program_unjailed` | Réappliquer |
+| `src-tauri/src/child_env.rs` | `closed` (liste blanche fermée du git sans prison) ; `holds_provider_key` : une valeur qui contient une clé `cdm_` est retirée de l'environnement des enfants, quel que soit le nom | Réappliquer |
+| `src-tauri/src/code_review/{mod,hunks}.rs` | `stage` dans la requête de hunk, `act_with`, `stage_tests.rs` | Réappliquer |
+| `src/components/agent/CodeModeControls.tsx` | Bouton et onglet « Git » | Réappliquer |
+| `src/components/code/review/HunkReview.tsx`, `src/lib/code/hunk-review.ts` | « Stage what I keep » | Réappliquer |
+| `src/lib/code/dock.ts` | Onglet `git` | Réappliquer |
+
+## Le panneau git, passe 2 (audit de P5, 2026-11-15)
+
+- **D1 et D7, sans objet** : l'option « lancer mes hooks pour ce commit »
+  est retirée (décision du pilote après trois revues de la référence) ; le
+  panneau commite toujours avec `core.hooksPath=/dev/null` sous le profil
+  de git, et dit « Sub Rosa commite sans les hooks du dépôt. Pour les
+  lancer, commitez depuis votre terminal. », avec « Copier le message »
+  et des commandes fixes (`git commit`, `git commit -F -`).
+- **D2** : profil Seatbelt de git, `process-exec` limité au binaire et à
+  `libexec/git-core` (`repo_git_jail::exec_list`) ; `NEUTRAL` complété en
+  profondeur ; « Not sandboxed » et double clic hors macOS.
+- **D3** : commentaire de PR en bloc JSON à délimiteur aléatoire, auteur et
+  association, brouillon pour un auteur sans droit d'écriture.
+- **D4 à D8** : écritures de la table toujours demandées ; runbook
+  `docs/runbooks/code-p5-gate.md` ; une seule liste blanche
+  (`child_env::closed`, aussi pour le terminal et tout git de l'app hors
+  Windows) ; tests des branches fermées M3, M4, M6.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/code/repo_git.rs` | `NEUTRAL` complété, liste blanche dans `base`, `filtered_answer` | Réappliquer |
+| `src-tauri/src/code/repo_git_jail.rs` | `exec_list` (liste fermée de programmes) | Réappliquer |
+| `src-tauri/src/code/surface/terminal.rs` | Environnement par `child_env::closed`, `SYSTEM_PATH` réexporté | Réappliquer |
+| `src-tauri/src/child_env.rs` | `passes_shell`, `closed_name` | Réappliquer |

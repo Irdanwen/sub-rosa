@@ -42,6 +42,8 @@ use crate::domain::types::AppError;
 mod hunks;
 mod review;
 #[cfg(test)]
+mod stage_tests;
+#[cfg(test)]
 mod tests;
 mod timeline_review;
 #[cfg(test)]
@@ -550,6 +552,10 @@ pub struct CodeReviewHunkRequest {
     pub path: String,
     pub hunk: hunks::HunkRef,
     pub action: hunks::HunkAction,
+    /// Also stage the kept hunk in the folder's repository (lot C5.1: the
+    /// review serves as staging). Only with `keep`.
+    #[serde(default)]
+    pub stage: bool,
 }
 
 #[tauri::command]
@@ -577,13 +583,14 @@ pub async fn code_review_hunk(
     };
     let timeline = timeline_store(&app, &review.folder).await?;
     blocking(move || {
-        hunks::act(
+        hunks::act_with(
             &store,
             &timeline,
             &mut review,
             &request.path,
             &request.hunk,
             request.action,
+            request.stage,
         )
     })
     .await

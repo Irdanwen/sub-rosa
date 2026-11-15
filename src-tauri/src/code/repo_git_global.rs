@@ -27,6 +27,13 @@ pub struct PersonGlobal {
     pub attributes: Option<Vec<u8>>,
     /// What could not be read, in words.
     pub problems: Vec<String>,
+    /// `user.name` and `user.email`, for a commit the git panel makes for
+    /// the person (lot C5.1): their identity, never a program.
+    pub user_name: Option<String>,
+    pub user_email: Option<String>,
+    /// `commit.gpgSign`, as git reads a boolean: the panel refuses to make
+    /// an unsigned commit where the person signs theirs.
+    pub gpg_sign: Option<bool>,
 }
 
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -63,6 +70,9 @@ const MAX_INCLUDE_DEPTH: usize = 5;
 struct Found {
     excludes_file: Option<PathBuf>,
     attributes_file: Option<PathBuf>,
+    user_name: Option<String>,
+    user_email: Option<String>,
+    gpg_sign: Option<bool>,
 }
 
 /// The person's global configuration, as the app resolves it.
@@ -161,6 +171,9 @@ pub(super) fn resolve(files: &[PathBuf], xdg: &Path, home: &Path, bound: &Path) 
         excludes,
         attributes,
         problems,
+        user_name: found.user_name,
+        user_email: found.user_email,
+        gpg_sign: found.gpg_sign,
     }
 }
 
@@ -220,6 +233,17 @@ fn unquoted(raw: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+/// A boolean as the panel reads git's: `false`, `no`, `off` and `0` are
+/// false, anything else true. A key with no `=` is true to git and one with
+/// an empty value false, but both read as empty here: true, so the panel
+/// refuses rather than make an unsigned commit (it errs on refusing).
+fn git_bool(value: &str) -> bool {
+    !matches!(
+        value.to_ascii_lowercase().as_str(),
+        "false" | "no" | "off" | "0"
+    )
 }
 
 fn read_config(
@@ -302,6 +326,10 @@ fn read_config(
             ("core", "attributesfile") if !value.is_empty() => {
                 found.attributes_file = Some(path_value(&value, home, home));
             }
+            ("user", "name") => found.user_name = Some(value).filter(|v| !v.is_empty()),
+            ("user", "email") => found.user_email = Some(value).filter(|v| !v.is_empty()),
+            // A key with no value is `true` to git.
+            ("commit", "gpgsign") => found.gpg_sign = Some(git_bool(&value)),
             ("include", "path") if !value.is_empty() => {
                 let included = path_value(&value, home, &here);
                 read_config(&included, home, bound, depth + 1, found, problems);

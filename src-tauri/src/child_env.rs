@@ -66,9 +66,9 @@ pub fn holds_provider_key(value: &str) -> bool {
     false
 }
 
-/// The variables a child that runs the person's own code outside every jail
-/// starts with (their git hooks, lot C5.1), a closed and exact list: who
-/// they are, their temporary folder and terminal. Everything else of the
+/// The app's one closed list of variables (audit of P5, D6), for every git
+/// the app runs (off Windows) and the person's terminal: who they are,
+/// their temporary folder and terminal. Everything else of the
 /// app's environment stays out, whatever its name: an allowlist fails
 /// closed where [`scrub`]'s denylist only knows the names it lists.
 pub const CLOSED_NAMES: &[&str] = &["HOME", "USER", "LOGNAME", "TMPDIR", "TERM"];
@@ -95,6 +95,24 @@ pub fn passes_closed(name: &str, value: &std::ffi::OsStr) -> bool {
             !rest.is_empty() && rest.chars().all(|c| c.is_ascii_uppercase() || c == '_')
         });
     locale && !value.contains('/')
+}
+
+/// Whether `SHELL` of the app's environment may pass to the person's
+/// terminal: an absolute path, plain characters only (no control
+/// character, no key). The one variable the terminal adds to the list.
+#[must_use]
+pub fn passes_shell(value: &std::ffi::OsStr) -> bool {
+    value.to_str().is_some_and(|value| {
+        value.starts_with('/') && !value.chars().any(char::is_control) && !holds_provider_key(value)
+    })
+}
+
+/// Whether a variable's name is one the closed list can let through (its
+/// value is checked by [`passes_closed`]): for a caller that only knows
+/// names.
+#[must_use]
+pub fn closed_name(name: &str) -> bool {
+    passes_closed(name, std::ffi::OsStr::new("x"))
 }
 
 /// `vars` as such a child gets them: [`passes_closed`] ones, and `PATH` the

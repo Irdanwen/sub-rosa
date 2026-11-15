@@ -198,6 +198,7 @@ feature specs). Full index: [spec/index.md](../spec/index.md).
 - [hermes-tui-debug.md](hermes-tui-debug.md) — dev-only raw-TUI debug fallback
 - [code-eval.md](code-eval.md) — the code bench: tasks, running it, the two engines, reading the report, what a pass costs (ADR-0122)
 - [code-cli.md](code-cli.md) — `subrosa-code run`: a code run without a window, its events as JSON lines (ADR-0123)
+- [templates/subrosa-code-on-comment.yml](templates/subrosa-code-on-comment.yml) — the GitHub workflow template that runs `subrosa-code run` on a `/sr` comment of a pull request (lot C5.2; docs/code-cli.md, "On a pull request")
 
 ## Release & ops runbooks
 
@@ -206,6 +207,7 @@ feature specs). Full index: [spec/index.md](../spec/index.md).
 - [release-1.63.0.md](release-1.63.0.md) — signed desktop release, Intel packaging correction and Apple TestFlight status.
 - [testflight-encryption-1.63.0.md](testflight-encryption-1.63.0.md) — technical encryption description for the outstanding Apple declaration.
 - [release-macos.md](release-macos.md) / [release-windows.md](release-windows.md) — the release runbooks
+- [runbooks/code-p5-gate.md](runbooks/code-p5-gate.md) — the P5 gate of the Code plan: one pull request end to end on a disposable repository, in nine steps
 - [desktop-release-runner.md](desktop-release-runner.md) — Mac Studio self-hosted runner setup for signed desktop releases
 - [reproducible-builds.md](reproducible-builds.md) — June API source → TEE trust chain (Phase A shipped). **Does not apply to this fork**: June API runs as an embedded sidecar, not a deployed image; the `build-june-api`, `june-api-watchdog` and `promote-june-api` workflows were removed on 2026-09-02
 - [browser-device-deployment.md](browser-device-deployment.md) — what the Carpe Diem operator (external gate), the account service and the site must deploy, in order, before a browser device obtains a key

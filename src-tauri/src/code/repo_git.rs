@@ -42,6 +42,16 @@ const NEUTRAL: &[(&str, &str)] = &[
     // Never needed (every command names its git folder, `GIT_DIR`), and
     // kept in depth: no folder is ever a bare repository by itself.
     ("safe.bareRepository", "explicit"),
+    // A signature check names a program by the signature's own format
+    // (audit of P5, D2): never shown, and every verifier off. In depth
+    // only: on macOS the profile's closed list of programs (`repo_git_jail`)
+    // is what keeps any program a configuration names from starting.
+    ("log.showSignature", "false"),
+    ("gpg.ssh.program", "false"),
+    ("gpg.x509.program", "false"),
+    ("gpg.ssh.defaultKeyCommand", "false"),
+    ("core.askPass", ""),
+    ("sequence.editor", "false"),
 ];
 
 fn null_device() -> &'static str {
@@ -92,6 +102,13 @@ const SCRUBBED_ENV: &[&str] = &[
 /// no global ignore file either.
 fn base(global_config: Option<&Path>, overrides: &[(String, String)], jail: &Jail) -> Command {
     let mut command = jail::git_program(jail);
+    // The app's one closed list of variables (`child_env::closed`), never
+    // its environment minus a denylist (audit of P5, D6). Windows needs its
+    // system variables to start a process at all: there, the denylists.
+    #[cfg(unix)]
+    crate::child_env::closed(&mut command);
+    #[cfg(not(unix))]
+    crate::child_env::scrub(&mut command);
     for name in SCRUBBED_ENV {
         command.env_remove(name);
     }
@@ -887,6 +904,143 @@ pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Comman
         .env("GIT_DIR", git_dir)
         .env("GIT_ATTR_SOURCE", EMPTY_TREE_SHA1);
     command
+}
+
+/// Git on the person's repository itself, for what the app writes there at
+/// the person's request (the git panel, lot C5.1): their index, their
+/// objects, their refs, and with `writes_tree` their working tree (a stash,
+/// a switch). Never a view: a commit is theirs. What it still never does:
+///
+/// - run a program the repository's configuration names: every key of
+///   [`NEUTRAL`] in the command's scope (`core.fsmonitor` off,
+///   `safe.bareRepository=explicit` among them), `core.hooksPath` on the
+///   null device, always (ADR-0126, addendum 2026-11-15: a hook is code of
+///   the project the agent may have written; the app never runs one, the
+///   person does, from their terminal), and every filter driver the
+///   repository or `identity` defines switched off by name;
+/// - read the working tree's attributes: `GIT_ATTR_SOURCE` on the empty
+///   tree and `core.attributesFile` on the null device. Git still reads
+///   `$GIT_DIR/info/attributes` (no setting stops it), so an attribute
+///   there may name a driver: what keeps it from starting is the profile's
+///   closed list of programs (`repo_git_jail::exec_list`), not this. A file
+///   a filter routes is refused by the caller before it is staged, from
+///   the real attributes, [`filtered_paths`];
+/// - look for a repository: `GIT_DIR` is the git folder [`locate`] found,
+///   `GIT_WORK_TREE` its working tree, and `GIT_CEILING_DIRECTORIES` the
+///   folder above it, so even a git that dropped `GIT_DIR` would stop there;
+/// - read the person's global configuration: `identity`, when given, is a
+///   configuration the APP wrote (their name and address, their ignore
+///   file), read as the global one, so the repository's own `user.*` wins
+///   over it as with their git.
+#[must_use]
+pub fn on_repository(
+    location: &Location,
+    identity: Option<&Path>,
+    overrides: &[(&str, &str)],
+    writes_tree: bool,
+) -> Command {
+    let mut jail = Jail::none()
+        .reading(&location.toplevel)
+        .writing(&location.git_dir)
+        .writing(&location.common_dir);
+    if writes_tree {
+        jail = jail.writing(&location.toplevel);
+    }
+    if let Some(identity) = identity.and_then(Path::parent) {
+        jail = jail.reading(identity);
+    }
+    let mut listing = base(identity, &[], &jail);
+    listing
+        .env("GIT_DIR", &location.git_dir)
+        .env("GIT_WORK_TREE", &location.toplevel)
+        .current_dir(&location.toplevel);
+    let mut all = vec![("core.attributesFile".to_string(), null_device().to_string())];
+    all.extend(
+        overrides
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string())),
+    );
+    all.extend(switched_off(drivers_listed(listing)));
+    let mut command = base(identity, &all, &jail);
+    let empty_tree = if is_sha256(location, resolve_head(location).as_deref()) {
+        EMPTY_TREE_SHA256
+    } else {
+        EMPTY_TREE_SHA1
+    };
+    command
+        .env("GIT_DIR", &location.git_dir)
+        .env("GIT_WORK_TREE", &location.toplevel)
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            location.toplevel.parent().unwrap_or(&location.toplevel),
+        )
+        .env("GIT_ATTR_SOURCE", empty_tree)
+        .current_dir(&location.toplevel);
+    command
+}
+
+/// The names among `paths` (relative to the working tree) that the
+/// repository's attributes, as the person's own git would read them (the
+/// working tree's `.gitattributes`, the index's, `info/attributes`), route
+/// to a filter driver. Reading attributes runs nothing; the panel refuses
+/// to stage such a file, since its git would store the bytes unfiltered.
+/// Fails closed: an answer git does not give is every path.
+#[must_use]
+pub fn filtered_paths(location: &Location, paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let mut command = on_repository(location, None, &[], false);
+    command.env_remove("GIT_ATTR_SOURCE");
+    command
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["check-attr", "-z", "filter", "--"])
+        .args(paths);
+    let Ok(output) = output(&mut command) else {
+        return paths.to_vec();
+    };
+    if !output.status.success() {
+        return paths.to_vec();
+    }
+    filtered_answer(&output.stdout, paths)
+}
+
+/// `check-attr -z filter` output read for `paths`: the filtered ones, or
+/// every path when git did not answer for each of them (fails closed).
+pub(crate) fn filtered_answer(stdout: &[u8], paths: &[String]) -> Vec<String> {
+    let fields: Vec<&[u8]> = stdout.split(|byte| *byte == 0).collect();
+    let mut out = Vec::new();
+    let mut answered = 0;
+    for triple in fields.chunks(3) {
+        let [path, _, value] = triple else { continue };
+        answered += 1;
+        if !matches!(*value, b"unspecified" | b"unset") {
+            out.push(String::from_utf8_lossy(path).into_owned());
+        }
+    }
+    if answered < paths.len() {
+        return paths.to_vec();
+    }
+    out
+}
+
+/// The profile a git of the app runs under, for a test that reads its
+/// closed list of programs.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn jail_profile_for_tests() -> String {
+    jail::profile(&Jail::none())
+}
+
+/// The person's identity and signing, as the app reads their global
+/// configuration (`repo_git_global`): `(name, email, signs)`.
+#[must_use]
+pub fn person_identity() -> (Option<String>, Option<String>, bool) {
+    let global = global::person_global();
+    (
+        global.user_name,
+        global.user_email,
+        global.gpg_sign.unwrap_or(false),
+    )
 }
 
 /// The empty tree, in each object format.

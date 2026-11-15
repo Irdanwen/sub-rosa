@@ -35,6 +35,9 @@
 //! - `checks` (desktop): the tests, lints and formatters a working folder
 //!   declares, detected for the `subrosa_checks` MCP server and the
 //!   formatter the plugin runs after an edit (lots C1.3 and C1.5).
+//! - `git_panel` (desktop): the git panel (lots C5.1 and C5.2): status,
+//!   staging, a commit the person clicks for, branches, the stash, and
+//!   pull requests through the GitHub connector.
 //! - `anthropic_passthrough` (desktop): the loopback `/v1/messages` route
 //!   an external engine's model requests go through, relayed to Carpe Diem
 //!   with the person's key, counted against the run budget (lot C4.2,
@@ -64,6 +67,8 @@ pub mod ext;
 pub mod git_env;
 #[cfg(desktop)]
 pub mod git_names;
+#[cfg(desktop)]
+pub mod git_panel;
 #[cfg(desktop)]
 pub mod guard;
 #[cfg(desktop)]

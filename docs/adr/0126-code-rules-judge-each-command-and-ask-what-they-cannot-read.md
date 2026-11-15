@@ -5577,3 +5577,276 @@ What it does not do: an `.envrc` below the top is not in the print (the
 inventory reads known names, not the tree; the jail refuses the agent any
 `.envrc`, lot C3.5, and the review marks one); a file a hook sources from
 outside its folder is not followed.
+
+## Addendum 2026-11-15: the git panel commits for the person, and runs none of the repository's code (lots C5.1 and C5.2)
+
+Under the jail the agent cannot write `.git` (lot C2.5), so in Sandboxed
+mode a run's work reaches a commit only through the app. The git panel
+(`code::git_panel`) is that way: the status, staging (whole files, or one
+hunk at a time from the change review, whose "Keep" may stage what it
+keeps), a commit with a message the model proposes through the sidecar and
+the person edits, branches and the stash. The app commits outside the jail,
+when the person clicks, never by itself.
+
+**Every git of the panel is built by one factory**, `repo_git::on_repository`:
+`GIT_DIR` and `GIT_WORK_TREE` the ones `repo_git::locate` found (a
+repository whose layout points outside itself is refused), and
+`GIT_CEILING_DIRECTORIES` the folder above the working tree; every key of
+`NEUTRAL` in the command's scope, among them `safe.bareRepository=explicit`,
+`core.fsmonitor=false`, the pager, the editor, `credential.helper`,
+`gpg.program` and `protocol.allow=never`; `core.hooksPath` on the null
+device; every filter driver the repository defines switched off by name;
+no attribute of the working tree read (`GIT_ATTR_SOURCE` on the empty tree,
+`core.attributesFile` on the null device; git still reads
+`$GIT_DIR/info/attributes`, see the pass-2 addendum: what keeps a driver it
+names from starting is the profile's closed list of programs); no global configuration of the person's, only a file the app
+writes with their name, address and ignore file, read as the global one so
+the repository's own `user.*` still wins; and git's own Seatbelt profile
+(`repo_git_jail`), which starts no program but git. A file the repository's
+real attributes route to a filter (Git LFS) is refused rather than staged
+unfiltered; the index is refused when it names a path outside the working
+tree or inside a `.git`; a repository that signs its commits (its
+configuration, or the person's global one as the app reads it) is refused
+rather than committed unsigned with signing switched off.
+
+**No hook runs on a commit the app makes for a run.** A hook is code of the
+repository, which the agent may have written (`.husky/`, a folder a
+`core.hooksPath` names, `.git/hooks` in Unrestricted mode), and which the
+person did not start. Their hooks run only when they ask for them, by a
+checkbox on that one commit, never a setting that stays, and only in a
+project they trust as it is now (`trust::status_with` is `Trusted` for the
+print the folder has now, the gate of their terminal): the trust card lists
+the hooks and git's settings that run a program, so the person has seen
+what will run. That commit runs outside git's profile (its hooks are
+programs the profile would refuse); every other key above holds, and
+`core.fsmonitor` stays off. Its environment is a closed list
+(`child_env::closed`: `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `TERM`, `LANG`
+and `LC_*` naming no path, the system's `PATH`, then the `GIT_*` the app
+forces), never the app's minus a denylist: a key or a coordinate of the
+app's that a denylist forgot would reach the hooks (second security review,
+same day). And a commit with hooks waits for every change of the run to be
+reviewed, not only the files that run on the person's side: a hook runs the
+project's code (`npm run lint` runs the scripts of a `package.json` the
+agent may have changed), so with hooks any unreviewed change is code that
+would run (`gate::hooks_blockers`, `changes_unreviewed`).
+
+Third review, same day: the hooks run outside every jail, so they run only
+on a review that is empty and complete, a closed rule over every field of
+the review (`gate::HOOKS_RULE_FIELDS`, and the fields it leaves aside on
+purpose, both held by a test that fails when a field is added unclassed):
+no change left, nothing the snapshot could not record (`left_out`), no
+nested repository (the review does not compare its content), none that
+appeared or could not be checked, no repository the app does not read, no
+list cut short, the attributes unchanged, the person's global configuration
+read in full. And never while the agent works: the session's run must be
+stopped (its turn ended, no call open, no background process it left alive,
+quiet for three seconds; `gate::run_stopped`). The run, the review and the
+trust are read again in one section that no other commit with hooks enters,
+right before the commit, between two prints of the working tree (status,
+tracked differences, untracked contents): a file written meanwhile refuses
+the commit (`git::commit_with_their_hooks`). What it does not see: files
+the repository ignores (`node_modules/`, a build folder) are outside the
+review, so a hook that runs one of them runs what is there; a person who
+wants their hooks on a project whose ignored folders the agent could write
+should reinstall them first.
+
+**The commit waits for the review.** `code_git_commit` refuses
+(`code_git_review_first`) while the run's review shows a repository that
+appeared (`surface::repos`) or a change to a file that runs on the person's
+side (`trust::runs_outside`) that they have not kept or reverted, and when
+the review cannot tell: no review, a folder that could not be checked for
+repositories, a list cut short (a closed list of blockers,
+`git_panel::gate`).
+
+**GitHub (lot C5.2)** goes through the GitHub connector the person signed
+in to, never a token of the panel's: the repository is the remote of the
+current branch, accepted only in the three forms git writes for github.com;
+which tool does what is a closed table (`github::ROUTES`), a tool the server
+does not list is refused; the connector's rule decides each call, a denied
+tool is refused, and a tool that asks (every write by default) runs only
+once the person confirmed that exact call, its print (the tool and its
+arguments' text) checked again. The app does not push: the person pushes
+the branch with their own git. The workflow template that runs
+`subrosa-code run` on a `/sr` comment (`docs/templates/`, not one of Sub
+Rosa's own workflows) starts only for an author whose association is
+exactly `OWNER`, `MEMBER` or `COLLABORATOR` and whom GitHub says has write
+access now, refuses a fork's branch before any secret is read, and keeps
+the key and the push token in separate steps.
+
+**The key never reaches the agent, and never goes out (security review of
+the template, same day).** Two layers, each failing closed. First, the key
+reaches only the CLI, which wipes it from its environment at its start and
+hands it to its backend on stdin; every child of the app and the CLI loses
+any variable whose name carries a credential or whose value holds a Carpe
+Diem key (`cdm_` and eight letters or digits, `child_env::holds_provider_key`),
+whatever it is called. The template writes the key to a file only the
+runner's user reads, which the run step reads and deletes before the CLI
+starts, so no shell around the run keeps it in its environment (the jail
+cannot stop a process from reading another's environment block). Second,
+before anything is published, the answer, every commit to push and their
+messages are searched for the key's value and for `cdm_[A-Za-z0-9]{8,}`: on
+a match, or when that check did not run, nothing is pushed, a fixed
+sentence is posted instead of the answer, and the job fails. What this does
+not catch: a key the agent never had cannot leak; an encoded copy of one it
+had would pass the second layer, which is why the first is the one that
+holds.
+
+**The agent never shares a runner with a write token (fourth review, same
+day).** The agent runs in the same job as nothing that publishes: it could
+rewrite `.git/config` (hooks, `core.fsmonitor`, filters, `includeIf`), leave
+a process behind its step, or rewrite the files a later step reads. So the
+template has three jobs: `gate` (no secret), `agent` (`contents: read`, no
+write token, its only output an artifact of data: a binary diff computed
+after a clean `.git/config` replaced the agent's, and the answer) and
+`publish`, on a fresh runner, which checks out the base commit cleanly,
+runs the gate on what goes out over the artifact (the key, the `cdm_`
+pattern, and a closed list of paths that steer git or the CI: `.git/` at
+any depth, `.github/`, `.gitmodules`, `.gitattributes`, `.husky/`,
+`.githooks/`, `.envrc`, submodules), and applies the diff with no
+configuration but its own before it commits, pushes and answers. Runners
+are GitHub-hosted, a closed list; a self-hosted one must be ephemeral, one
+per job.
+
+**Alternatives rejected.** Staging in an index of the app's own, as the
+review's views do: the person's own git would not see what they staged, and
+a commit would leave their index behind. Pushing from the app: git's
+network, a credential in a git the app starts, and the configuration's
+proxy and TLS keys to neutralize, for a gesture the person's own git
+already makes. Hooks on by default for a trusted project: a hook added
+after the trust changes the print, but a person who trusted a project for
+its builds did not thereby ask for its hooks on every commit.
+
+**What it does not cover.** The person's own git, in their other terminals
+and editors, runs their hooks as it always did. A hook asked for runs
+outside every jail, as their terminal does. Branches are switched and
+stashes put back with the working tree's attributes unread, so a
+`text=auto` or `eol` rule is not applied to what they write (`core.autocrlf`
+still is).
+
+## Addendum 2026-11-15: the git panel, pass 2 (audit of P5)
+
+An independent audit of P5 scored it 7.2/10: the `/sr` workflow held
+against every attack, the panel had three medium flaws. Each is closed at
+its cause.
+
+**Their hooks run only on a project unchanged in everything the review
+does not show (D1).** The print that allowed them covered the working tree
+git shows, not the files it ignores nor its own folder: a hook that runs
+`node_modules/.bin/lint` (husky puts that folder first on the `PATH`) ran
+what the agent wrote there, outside every jail. The app now keeps, per
+project, a reference print of every path git ignores (folders whole) and of every
+entry of the repository's git folders but the data git reads and never
+runs (objects but `objects/info/`, refs, logs, the index, `HEAD`'s bytes,
+the `*_HEAD` files, `COMMIT_EDITMSG`, `description`), each by name, type,
+mode, size, modification and change times, device and inode, a link's
+target, and the content's hash for an executable or a script; the change
+time cannot be set back by a process (`git_panel::baseline`). The
+reference is a known, clean point set by an explicit act of the person's:
+when they trust the project (lot C3.2), or when a keep of theirs leaves a
+stopped run's review empty and complete; never at a run's start (the agent
+could write before the picture), and a new run never replaces it, so what
+one run planted still differs for the next (second review of the pass; a
+test reads the sources and finds no other caller). No reference, or one
+that cannot be read, refuses the hooks with a sentence that says how to
+make one. On Unix the print also hashes, whatever its mode, every file
+with no extension and every file under a folder named `hooks` or `.bin`;
+a file it must hash past 16 MiB refuses it. On Windows, with no change
+time to trust and no mode to read, a commit with the person's hooks is
+refused: they run them themselves. A commit
+with the person's hooks is refused unless the print now is that one, and
+the check is bracketed by two such prints. Past 400,000 entries or 30
+seconds, or a folder that cannot be read, there is no print and the hooks
+are refused, said in a sentence. What the review shows and the person kept
+is the review's business (an empty, complete review is required, as
+before); the print covers the rest. The panel says next to the checkbox:
+"Your hooks run code of the project, including files git ignores."
+
+**What starts a program is closed by construction (D2).** The previous
+addendum said no attribute was read: false, git always reads
+`$GIT_DIR/info/attributes`, which may name a merge or diff driver, and keys
+like `log.showSignature` with `gpg.ssh.program` started a verifier on a
+mere `stash list`. A list of keys to neutralize is always incomplete. On
+macOS, every git of the panel already ran under git's Seatbelt profile;
+its list of what may start was git's whole installation prefix (a
+developer folder holds python, perl and more). It is now a closed list:
+git's binary and `<prefix>/libexec/git-core`, nothing else, no shell
+(`repo_git_jail::exec_list`). A test sets every key of the audit (merge and
+diff drivers through `info/attributes`, `diff.external`, the filters, the
+three signature programs with `log.showSignature`, pager, editors,
+`core.fsmonitor`, `core.sshCommand`, `core.askPass`, `credential.helper`,
+a hook) and runs every gesture of the panel: nothing starts; it also
+reads the profile and finds those two entries only. The known keys stay
+neutralized in depth (`NEUTRAL` gains the signature programs,
+`log.showSignature`, `core.askPass`, `sequence.editor`). On Windows nothing
+confines git: the panel shows "Not sandboxed", and putting a stash back or
+switching branches (where a configured program may start) takes a second
+click that says so. What a configuration names may run there; the only
+protection is the person's look at the repository.
+
+**A pull request comment is a third party's data (D3).** It went to the
+agent as the person's message, quoted with `> `, and a file name with line
+breaks left the quote. It is now one JSON line (`author`, `association`,
+`path`, `line`, `body`) in a block whose delimiter is random for each
+message and drawn again when the data holds it, after a sentence saying it
+is a third party's data and gives no order. A comment whose author has no
+write access (`association` outside `OWNER`, `MEMBER`, `COLLABORATOR`) is
+put in the composer, never sent by itself.
+
+**Lower.** A write of the panel's closed table (create, reply) asks unless
+the person allowed that tool explicitly, whatever the server says of it
+(D4). The gate's procedure is a runbook (`docs/runbooks/code-p5-gate.md`,
+D5). One closed list of variables (`child_env::closed`, `SYSTEM_PATH` once)
+serves every git of the app on macOS and Linux, the terminal (which adds a
+checked `SHELL`) and their hooks (D6). Their hooks get the person's own git
+configuration (system, global, the repository's), with only
+`safe.bareRepository=explicit` and `core.fsmonitor=false` of the app's: no
+attribute or filter cut, no `C` locale, no identity file of the app's
+(D7); they run only after the checks above, so that configuration is the
+person's. And three closed branches gain a test: a signing setting git
+cannot read refuses the commit, a partial answer of `check-attr` counts
+every path as filtered, an index naming a file inside a `.git` is refused
+(D8).
+
+What it still does not cover: a print takes time on a large project
+(`node_modules` is walked whole at each run's start and each commit with
+hooks); a file the person changed by hand in an ignored folder during the
+run refuses their hooks too, until a new run starts; Windows, as above.
+
+## Addendum 2026-11-15: the app never runs a repository's hooks (pilot's decision)
+
+This supersedes, in the addenda above, every passage on "their hooks": the
+checkbox that ran the person's hooks on one commit, its trust gate, the
+empty-and-complete review it required, the reference print of what the
+review does not show (D1 of the pass-2 addendum) and the person's own git
+configuration for that commit (D7). They are removed.
+
+**Decision.** The git panel commits always with `core.hooksPath` on the
+null device and `--no-verify`, under git's Seatbelt profile whose list of
+programs is closed (git and its helpers): no path of the panel runs a
+hook, whatever the repository says. The panel says so, in one sentence:
+"Sub Rosa commits without the repository's hooks. To run them, commit
+from your terminal." and offers "Copy the message": the message alone, as
+plain text, beside fixed commands that hold no data (`git commit`, which
+opens the editor, or `git commit -F -`); no shell command is ever built
+with the message in it, since no quoting holds in every shell (D9).
+
+**Why.** A hook is code of the project, which the agent may have written:
+a file under `.husky/`, a script a hook calls, a tool in `node_modules/.bin`
+the hook puts first on its `PATH`. Running it for the person meant running,
+outside the jail, code nobody checked. Three security reviews of the
+reference that was to prove "nothing changed since a known point" each
+found a new way around it (a keep that took it again, a gate per session
+over a reference per folder, a trust given while a run was writing). Each
+fix opened another path, because the option itself asked the app to run
+unjailed what the agent could write. The plan (C5.1) never asked for it;
+the pilot had added it. The person who wants their hooks runs them
+themselves, in their terminal, as with any git: then it is their act, on
+the files they see.
+
+**What stays from pass 2.** The closed list of programs (D2), honest
+Windows ("Not sandboxed", the second click), the pull request comment as
+structured data (D3), writes of the table that always ask (D4), the
+gate's runbook (D5), one closed list of variables (D6) and the tests of the
+closed branches (D8). D1 and D7 have no object any more. A test sets every
+hook git knows, in `.git/hooks` and in a folder the repository's
+`core.hooksPath` names, and runs every gesture of the panel: none runs.

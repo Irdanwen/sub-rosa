@@ -1920,6 +1920,17 @@ calls only its tools.
 **Reference** — another repository a trusted folder names in
 `references`, cited `@alias/file`, read-only, out of the project.
 
+**Git panel** — Code mode's tab where the person stages, commits, makes a
+branch, sets changes aside (the stash) and opens the branch's pull request
+(lots C5.1 and C5.2). The app commits, outside the sandbox, only when the
+person clicks: in Sandboxed mode the agent cannot write `.git`, so this is
+how a run's work is committed. The change review serves as staging ("Stage
+what I keep"). A commit waits while the review shows a repository that
+appeared or a file that **runs on your side**, not reviewed yet. The app
+never runs the repository's hooks: the person runs them by committing
+from their terminal (the panel copies the message, never a command).
+_Avoid:_ "source control", "the agent commits".
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote
