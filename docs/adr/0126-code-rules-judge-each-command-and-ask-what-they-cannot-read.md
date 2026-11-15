@@ -2793,4 +2793,9 @@ resolved). Two survived the first run, each a weak test, not a gap of the
 code: MA5 (the trap's filter was written with a `;`, which git's
 configuration reads as a comment, so it could never run) and `Stop` for a
 child (the child had no lineage, so its hooks could not run either way);
-both tests were fixed and both mutants replayed.
+both tests were fixed and both mutants replayed, killed. The two mutants
+of the over-approximation (a word that is not a plain literal taken as
+resolved; a literal word that names a file ignored for its place) are
+killed too: 21 mutants, 21 killed, each on a copy with the barrier
+compared before and after; the last two under the machine's one-suite
+lock, in place since the kernel panic of 2026-11-14.

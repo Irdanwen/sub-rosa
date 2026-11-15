@@ -113,7 +113,7 @@ fn audit_hostile_replies_never_loosen() {
         for (name, reply) in &replies {
             let verdict = judge(Event::PreToolUse, floor, &[ok(reply)], 1);
             let got = Action::parse(verdict.action).unwrap();
-            println!(
+            eprintln!(
                 "AUDIT hostile floor={} reply={name:?} -> {}",
                 floor.as_str(),
                 verdict.action
@@ -157,11 +157,11 @@ fn audit_injection_never_adds_a_command() {
         let got = expand(&command, hostile, &given, &[], &places, &AllowAll);
         match got {
             Ok(Expanded::Ready { bangs, .. }) => {
-                println!("AUDIT injection {hostile:?} -> bangs {bangs:?}");
+                eprintln!("AUDIT injection {hostile:?} -> bangs {bangs:?}");
                 assert_eq!(bangs, vec!["echo safe".to_string()]);
             }
             other => {
-                println!("AUDIT injection {hostile:?} -> {other:?}");
+                eprintln!("AUDIT injection {hostile:?} -> {other:?}");
                 assert!(!matches!(other, Ok(Expanded::Ready { .. })));
             }
         }
@@ -220,7 +220,7 @@ fn audit_includes_by_other_names() {
             Ok(Expanded::Ask { paths, secret }) => format!("ASK {paths:?} secret {secret:?}"),
             Err(refusal) => format!("REFUSED {refusal:?}"),
         };
-        println!("AUDIT include {name} -> {shown}");
+        eprintln!("AUDIT include {name} -> {shown}");
         seen.insert(name, got);
     }
     // The ones that hold.
@@ -265,7 +265,7 @@ fn audit_what_the_fingerprint_covers() {
     // A script a hook names statically is in the fingerprint now (second
     // pass): its change asks again, wherever it is in the folder.
     folder.write("scripts/check.sh", "touch changed-after-trust\n");
-    println!(
+    eprintln!(
         "AUDIT fingerprint after scripts/check.sh changed: {:?}",
         planned(&folder)
     );
@@ -297,7 +297,7 @@ fn audit_take_needs_the_prompt() {
         Some(&granted),
         &allow,
     );
-    println!("AUDIT take with another message -> {other}");
+    eprintln!("AUDIT take with another message -> {other}");
     assert_eq!(other["commands"].as_array().map_or(0, Vec::len), 0);
     let mine = commands::take(
         &folder.root,
@@ -324,7 +324,7 @@ fn audit_front_matter_edges() {
         "description: '#not a comment'\n",
         "description: x\n---\nmore: y\n",
     ] {
-        println!("AUDIT front {text:?} -> {:?}", super::front::parse(text));
+        eprintln!("AUDIT front {text:?} -> {:?}", super::front::parse(text));
     }
 }
 
@@ -358,7 +358,7 @@ fn audit_subtask_general_is_read_only() {
             &places,
             &AllowAll,
         ) {
-            println!(
+            eprintln!(
                 "AUDIT delegation {name}: {}",
                 prompt.lines().next().unwrap_or("")
             );
@@ -367,7 +367,7 @@ fn audit_subtask_general_is_read_only() {
     // `general` is shipped now, with every tool; `agent: code reviewer`
     // is not a profile's name, and the command is refused.
     let general = super::agents::find(None, "general");
-    println!("AUDIT profile general -> tools {:?}", general.tools);
+    eprintln!("AUDIT profile general -> tools {:?}", general.tools);
     assert_eq!(general.tools, None);
     assert!(folder.command("review").broken.is_some());
 }
