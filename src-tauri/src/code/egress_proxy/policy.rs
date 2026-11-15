@@ -57,11 +57,18 @@ impl RunList {
     /// `DECLARED_EGRESS` as written there; `None` when one is not (the run
     /// does not open).
     pub(crate) fn from_declared(entries: &[&str]) -> Option<Self> {
+        Self::from_declared_in(entries, crate::egress::DECLARED_EGRESS)
+    }
+
+    /// The same against `table`: the tests hand it a declared wildcard,
+    /// which the real list does not hold, to show it refused.
+    pub(crate) fn from_declared_in(
+        entries: &[&str],
+        table: &[crate::egress::EgressHost],
+    ) -> Option<Self> {
         let mut declared = Vec::new();
         for entry in entries {
-            let listed = crate::egress::DECLARED_EGRESS
-                .iter()
-                .any(|row| row.host == *entry);
+            let listed = table.iter().any(|row| row.host == *entry);
             if !listed {
                 return None;
             }

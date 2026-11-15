@@ -368,8 +368,22 @@ fn the_declared_list_holds_no_wildcard_but_the_permitted_ones() {
             row.host
         );
     }
-    // And a run cannot be opened on one that is not permitted.
+    // And a run cannot be opened on one that is not permitted, even when
+    // the table declares it.
     assert!(policy::RunList::from_declared(&["*.sharepoint.com"]).is_none());
+    let table = [crate::egress::EgressHost {
+        host: "*.cdn.example.org",
+        reach: crate::egress::Reach::WhenAsked,
+        reason: "A shared front, declared here only to be refused.",
+    }];
+    assert!(policy::RunList::from_declared_in(&["*.cdn.example.org"], &table).is_none());
+    // The same table with an exact name opens.
+    let exact = [crate::egress::EgressHost {
+        host: "cdn.example.org",
+        reach: crate::egress::Reach::WhenAsked,
+        reason: "An exact name, which a run may hold.",
+    }];
+    assert!(policy::RunList::from_declared_in(&["cdn.example.org"], &exact).is_some());
 }
 
 #[test]
