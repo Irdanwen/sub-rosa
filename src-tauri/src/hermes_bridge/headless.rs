@@ -152,6 +152,10 @@ pub(crate) struct HeadlessOptions<'a> {
     /// it is now (project trust): the answer is kept before the runtime
     /// starts, so it starts as for a trusted folder.
     pub trust_folder: bool,
+    /// The run's egress proxy (lot C4.1, ADR-0127): a jailed runtime
+    /// reaches the network through it alone. Required under the jail
+    /// outside tests: a jailed run without one does not start.
+    pub egress: Option<&'a crate::code::egress_proxy::RunProxy>,
 }
 
 /// Takes the checks server's working folder away from a runtime that is not
@@ -393,6 +397,13 @@ pub(crate) async fn start_runtime(
         None
     };
     let sandboxed = sandbox_profile.is_some();
+    // A jailed run's network is its proxy's (lot C4.1): none, no start.
+    if sandboxed && options.egress.is_none() && !cfg!(test) {
+        return Err(AppError::new(
+            "code_egress_missing",
+            "The run's network filter is not open, so the run did not start.",
+        ));
+    }
     // A run without the folder grant (plan mode) is read-only only because of
     // the jail: if the profile could not be written, refuse to start rather
     // than spawn an agent that can write the folder after all.
@@ -446,6 +457,14 @@ pub(crate) async fn start_runtime(
     super::apply_isolated_hermes_env(&mut cmd, &hermes_home, &token, hint.as_deref());
     // The app's toolchain environment (ADR-0125): same PATH, caches, target.
     crate::code::toolchain::apply_runtime_env(&mut cmd, &hermes_home, Some(options.working_dir));
+    // The run's proxy for every protocol, and each masked credential's
+    // stand-in in place of its value (lot C4.1): after the isolation above,
+    // which removed the person's own proxy variables.
+    if let Some(egress) = options.egress {
+        for (name, value) in egress.env() {
+            cmd.env(name, value);
+        }
+    }
     offer_checks(&mut cmd, options.offer_checks);
     // The app's venv is read-only to a code run (see `cli_sandbox_profile`):
     // no `.pyc` written beside its sources. And no desktop-only tool (the
@@ -521,7 +540,12 @@ fn write_sandbox_profile_for_cli(
             .ok()?;
     let mut loopback = vec![options.proxy_port, port];
     loopback.extend(super::sandbox_profile::code_service_ports());
-    let profile = cli_sandbox_profile(
+    loopback.extend(
+        options
+            .egress
+            .map(crate::code::egress_proxy::RunProxy::port),
+    );
+    let mut profile = cli_sandbox_profile(
         &CliJail {
             home: &home,
             data_dir: options.data_dir,
@@ -533,6 +557,13 @@ fn write_sandbox_profile_for_cli(
         &loopback,
         &[port],
     );
+    // Last (lot C4.1): nothing outside the machine but through the run's
+    // proxy, the run's loopback ports alone allowed again.
+    if options.egress.is_some() {
+        profile.push_str(&crate::code::egress_proxy::profile::network_section(
+            &loopback,
+        ));
+    }
     write_profile_file(
         &options
             .data_dir
@@ -540,6 +571,33 @@ fn write_sandbox_profile_for_cli(
             .join("hermes-sandbox.sb"),
         &profile,
     )
+}
+
+/// The CLI's profile for a build run of `data_dir` on `working_dir` with
+/// the run's egress proxy (provider proxy port 1, runtime port 4242), as
+/// written to disk, and the loopback ports it should name (lot C4.1's
+/// order test).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn cli_profile_with_egress_for_tests(
+    data_dir: &Path,
+    working_dir: &Path,
+    egress: &crate::code::egress_proxy::RunProxy,
+) -> Option<(String, Vec<u16>)> {
+    let options = HeadlessOptions {
+        data_dir,
+        working_dir,
+        write_grant: true,
+        model: "m",
+        proxy_port: 1,
+        proxy_token: "t",
+        offer_checks: true,
+        trust_folder: false,
+        egress: Some(egress),
+    };
+    let path = write_sandbox_profile_for_cli(&options, &code_hermes_home(data_dir), 4242)?;
+    let mut ports = vec![1, 4242, egress.port()];
+    ports.extend(super::sandbox_profile::code_service_ports());
+    Some((std::fs::read_to_string(path).ok()?, ports))
 }
 
 /// The CLI's jail for a runtime of `data_dir` on `working_dir` (write
@@ -1123,6 +1181,7 @@ mod tests {
                 proxy_token: "t",
                 offer_checks: true,
                 trust_folder: false,
+                egress: None,
             };
             let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
             assert!(

@@ -400,6 +400,10 @@ fn reap_orphans(data_dir: &Path) {
 struct Session {
     backend: Option<Child>,
     proxy: Option<headless::HeadlessProxy>,
+    /// The run's egress proxy (lot C4.1), closed after the runtime.
+    egress: Option<crate::code::egress_proxy::RunProxy>,
+    /// Writes the proxy's ledger rows to the app's database as they come.
+    ledger: Option<(sqlx_sqlite::SqlitePool, tokio::task::JoinHandle<()>)>,
     runtime: Option<headless::HeadlessRuntime>,
     gateway: Option<Gateway>,
     records: PathBuf,
@@ -410,6 +414,8 @@ impl Session {
         Self {
             backend: None,
             proxy: None,
+            egress: None,
+            ledger: None,
             runtime: None,
             gateway: None,
             records: data_dir.join(headless::CODE_CLI_DIR),
@@ -429,7 +435,38 @@ impl Session {
             let _ = std::fs::remove_file(self.records.join(RUNTIME_MARK_RECORD));
         }
         self.proxy = None;
+        // The runtime is gone: its proxy closes, and its last rows are
+        // written.
+        self.egress = None;
+        if let Some((pool, flusher)) = self.ledger.take() {
+            flusher.abort();
+            if let Err(lost) = crate::code::egress_proxy::flush_ledger(&pool).await {
+                eprintln!("{lost} rows of the run's egress ledger could not be written.");
+            }
+        }
         self.stop_backend();
+    }
+
+    /// Starts writing the egress ledger to the app's database every few
+    /// seconds. A database that cannot be opened is said, and the rows stay
+    /// in the run's log lines only.
+    async fn start_ledger(&mut self, data_dir: &Path) {
+        match crate::code::runs::open_pool(data_dir).await {
+            Ok(pool) => {
+                let writing = pool.clone();
+                let flusher = tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        let _ = crate::code::egress_proxy::flush_ledger(&writing).await;
+                    }
+                });
+                self.ledger = Some((pool, flusher));
+            }
+            Err(error) => eprintln!(
+                "The egress ledger cannot be written for this run: {}",
+                error.message
+            ),
+        }
     }
 
     fn stop_backend(&mut self) {
@@ -517,6 +554,32 @@ async fn drive<W: Write>(
         Ok(proxy) => proxy,
         Err(error) => return Finish::failed(error.message),
     };
+    // The run's egress proxy (lot C4.1, ADR-0127), opened before the
+    // runtime under the jail: its one way out. Not opened, no run.
+    if jail {
+        match crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
+            run_id: ctx.state.run_id.clone(),
+            declared: Vec::new(),
+            added: ctx.args.allow_hosts.clone(),
+            masked: ctx
+                .args
+                .mask_env
+                .iter()
+                .map(|name| (name.clone(), Vec::new()))
+                .collect(),
+        }) {
+            Ok(egress) => {
+                ctx.session.egress = Some(egress);
+                ctx.session.start_ledger(data_dir).await;
+            }
+            Err(refused) => {
+                return Finish::failed(format!(
+                    "The run's network filter could not open: {}.",
+                    refused.0
+                ))
+            }
+        }
+    }
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
@@ -526,6 +589,7 @@ async fn drive<W: Write>(
         proxy_token: &proxy.token,
         offer_checks: ctx.args.approvals.offers_checks(),
         trust_folder: ctx.args.trust_folder,
+        egress: ctx.session.egress.as_ref(),
     })
     .await
     {
@@ -1686,6 +1750,7 @@ mod tests {
                 proxy_token: &proxy.token,
                 offer_checks: false,
                 trust_folder: false,
+                egress: None,
             })
             .await
             .unwrap();

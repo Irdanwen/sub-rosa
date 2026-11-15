@@ -153,3 +153,31 @@
   color: var(--muted-foreground);
   font-size: var(--fs-xs);
 }
+
+/* The run's network card (lot C4.1). */
+.code-network-heading {
+  margin-top: var(--sp-2);
+  font-weight: var(--fw-medium);
+}
+
+.code-network-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.code-network-host {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.code-network-refusal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.code-network-input {
+  width: 14em;
+}

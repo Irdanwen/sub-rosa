@@ -1717,6 +1717,21 @@ app's own requests.
 _Avoid_: "proxy" (the egress proxy of lot C4.1 is another thing), "relay"
 in copy.
 
+**Egress proxy** (of a run) — the loopback proxy a run whose jail is its own
+(the code CLI's runtime, an external engine) reaches the network through,
+and through nothing else: its profile allows only the run's loopback ports.
+It opens the run's list (declared hosts that serve it, and the names the
+person allowed for this run), refuses the machine, its network and the
+cloud metadata whatever the list says, judges the addresses it resolved
+itself, and writes one ledger row per connection (lot C4.1, ADR-0127).
+_Avoid_: "firewall", "allowlist" in copy ("hosts this run may open").
+
+**Stand-in** (of a credential) — what a run's commands see in place of a
+credential variable the app masks (`NPM_TOKEN`, `GH_TOKEN`...): a value made
+for the run that authenticates nothing. The proxy refuses it wherever it can
+read it; it never puts the real value back (ADR-0127).
+_Avoid_: "placeholder token", "fake token" in copy ("masked credential").
+
 **Run guards** — what refuses a call of a run, apart from the person's
 rules: the third identical call in a row (same tool, same arguments) in a
 turn, and every call once the run budget is reached (lot C1.6, ADR-0124

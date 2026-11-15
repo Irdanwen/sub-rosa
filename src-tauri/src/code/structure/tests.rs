@@ -1271,6 +1271,7 @@ fn a_real_runtime_offers_the_structural_tools() {
             // Beside the checks server (lot C1.5), as the CLI starts it.
             offer_checks: true,
             trust_folder: true,
+            egress: None,
         })
         .await
         .unwrap();

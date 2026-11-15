@@ -70,6 +70,14 @@ Options:
                         it they ask, and git runs none of the repository's
                         hooks or filters. Refused for a folder that brings
                         more than Sub Rosa can check.
+  --allow-host <name>   Under the sandbox the run reaches the network only
+                        through a proxy of its own, which opens only the
+                        hosts it is allowed: this one too, for this
+                        invocation (repeat for more). Exact names only;
+                        loopback and private addresses stay refused.
+  --mask-env <NAME>     The run's commands see this variable only as a
+                        stand-in, as for NPM_TOKEN, NODE_AUTH_TOKEN,
+                        GH_TOKEN and GITHUB_TOKEN (repeat for more).
   -h, --help            Show this help.
   -V, --version         Show the version.
 ";
@@ -218,6 +226,12 @@ pub struct RunArgs {
     pub approvals: ApprovalPolicy,
     /// `--trust-folder`: the person trusts the folder as it is now.
     pub trust_folder: bool,
+    /// `--allow-host <name>` (repeated): exact host names this invocation
+    /// of the run may reach through its proxy (lot C4.1).
+    pub allow_hosts: Vec<String>,
+    /// `--mask-env <NAME>` (repeated): credential variables the run's
+    /// commands see only as a stand-in, beside npm's and GitHub's.
+    pub mask_env: Vec<String>,
 }
 
 /// What a run without anyone to answer does with what the runtime asks.
@@ -315,6 +329,8 @@ where
     let mut data_dir = None;
     let mut approvals = ApprovalPolicy::Deny;
     let mut trust_folder = false;
+    let mut allow_hosts = Vec::new();
+    let mut mask_env = Vec::new();
 
     while let Some(flag) = args.next() {
         if matches!(flag.as_str(), "-h" | "--help") {
@@ -376,6 +392,23 @@ where
                 set_once(&mut prompt, source, "--prompt or --prompt-file")?;
             }
             "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            "--allow-host" => {
+                let host = value()?.trim().to_string();
+                if host.is_empty() || host.contains('*') || host.chars().any(char::is_whitespace) {
+                    return Err(
+                        "`--allow-host` takes one exact host name, for example registry.npmjs.org."
+                            .into(),
+                    );
+                }
+                allow_hosts.push(host);
+            }
+            "--mask-env" => {
+                let name = value()?.trim().to_string();
+                if !crate::code::egress_proxy::masking::maskable(&name) {
+                    return Err("`--mask-env` takes a variable name, for example NPM_TOKEN.".into());
+                }
+                mask_env.push(name);
+            }
             "--approvals" => {
                 approvals = match value()?.as_str() {
                     "deny" => ApprovalPolicy::Deny,
@@ -421,6 +454,8 @@ where
         data_dir,
         approvals,
         trust_folder,
+        allow_hosts,
+        mask_env,
     }))
 }
 

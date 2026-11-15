@@ -20,6 +20,7 @@ import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
 import { ProjectTrust } from "../code/ProjectTrust";
 import { RunGuards } from "../code/RunGuards";
+import { RunNetwork } from "../code/RunNetwork";
 import { CodeDock } from "../code/dock/CodeDock";
 import { FilesPanel } from "../code/files/FilesPanel";
 import { ModeSwitch } from "../code/modes/ModeSwitch";
@@ -131,9 +132,10 @@ export function CodeModeControls({
           {t("Files")}
         </button>
       ) : null}
-      {/* The run bar (lot C2.5): its mode, then its budget. */}
+      {/* The run bar (lot C2.5): its mode, its budget, then its network (C4.1). */}
       {on ? <ModeSwitch sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
+      {on ? <RunNetwork sessionId={sessionId} /> : null}
       {on ? (
         <CodeDock
           sessionId={sessionId}

@@ -5798,3 +5798,55 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   `src/lib/code/profile-mark.json` (grammaire unique de la marque de profil,
   installée à côté du plugin), `code/trust/inventory.rs` (scripts nommés par
   un hook dans l'empreinte, références sur la carte, `v3`).
+
+## Le proxy d'egress par run (lot C4.1, 2026-11-15, ADR-0127)
+
+Un run dont la prison est la sienne (le runtime du CLI de code, les
+commandes de son dossier, un moteur externe à venir) n'atteint le réseau
+que par un proxy à lui, sur le loopback, avec un port et un jeton propres.
+Le profil Seatbelt du run finit sur le refus de toute connexion IP sortante
+et du résolveur du système, puis rouvre les seuls ports loopback du run.
+Rien dans `june-api/`, aucun patch Hermes géré, aucune migration (les lignes
+vont dans `egress_ledger`, migration 021).
+
+- **Fichiers ajoutés** : `src-tauri/src/code/egress_proxy/` (`mod.rs` : le
+  run, son environnement, son registre ; `host.rs` : normalisation et
+  jokers ; `address.rs` : adresses refusées ; `policy.rs` : la liste du run
+  et le jugement ; `tls.rs` : le nom du ClientHello ; `masking.rs` : les
+  remplaçants ; `server.rs` : le proxy ; `profile.rs` : la section réseau du
+  profil ; `commands.rs` : la carte ; trois fichiers de tests, dont
+  `jail_tests.rs` sous la vraie prison), `src-tauri/tests/code_egress_cli.rs`,
+  `src/components/code/RunNetwork.tsx`, `src/lib/code/network.ts`,
+  `src/test/code-network.test.tsx`, ADR-0127.
+- **Repris d'ailleurs** : le design du masquage d'identifiants de
+  `anthropics/sandbox-runtime` (Apache-2.0), lu et réimplémenté ; aucune
+  ligne de code reprise, donc rien à ajouter à `LICENSE`. La substitution du
+  vrai secret n'est pas reprise : elle exige d'intercepter le TLS (ADR-0127,
+  point 6).
+- **Mesuré** : le runtime épinglé contacte seul `openrouter.ai` (métadonnées
+  des modèles) et `pypi.org` (vérification de mise à jour) ; refusés et
+  journalisés, ils laissent la porte P4 ouverte pour Hermes.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/lib.rs` | `code_run_network` et `code_run_allow_host` dans la liste desktop de `generate_handler!` | Réappliquer les deux lignes |
+| `src/locales/{en,fr,de,it,es,pt-BR}.json`, `backend-messages.json` | 29 phrases de la carte et des erreurs (`pnpm i18n:extract`, traduites) | Réappliquer (relancer l'extraction) |
+
+`src-tauri/src/hermes_bridge/headless.rs`, `src-tauri/src/code/cli/`,
+`src/components/agent/CodeModeControls.tsx`, `src/styles/code-guards.css`,
+`src-tauri/tests/shared_commands.rs`, `tests/fixtures/code_guard_backend.py`,
+`CONTEXT.md`, `docs/` sont des fichiers du fork.
+
+### Pièges
+
+- **Le refus après les autorisations, puis le loopback** : SBPL garde la
+  dernière règle qui correspond, et un `require-not` qui voudrait épargner
+  le loopback le refuse aussi (mesuré). `ends_on_the_runs_network` teste
+  l'ordre.
+- **`NO_PROXY` contient le loopback** : un client qui va droit sur
+  `127.0.0.1` passe à côté du proxy et tombe sur le noyau (seuls les ports
+  du run). Pour tester un refus du proxy vers le loopback, `curl --noproxy ""`.
+- **Le résolveur fermé** : dans la prison d'un run, seul `localhost` se
+  résout ; le proxy résout hors de la prison.

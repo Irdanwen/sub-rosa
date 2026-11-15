@@ -747,6 +747,8 @@ pub fn run() {
             code::commands::code_timeline_store_size,
             code::guard::commands::code_run_guard,
             code::guard::commands::code_run_set_budget,
+            code::egress_proxy::commands::code_run_network,
+            code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,
             code::commands::code_timeline_turn_ended,
             code::prompts::code_prompt_block,
