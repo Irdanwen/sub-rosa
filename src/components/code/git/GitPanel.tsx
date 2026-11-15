@@ -6,7 +6,6 @@ import { IconSparkle } from "central-icons/IconSparkle";
 import { useCallback, useEffect, useState } from "react";
 import {
   blockerText,
-  commitCommand,
   type GitEntry,
   gitBranch,
   gitCommit,
@@ -21,6 +20,7 @@ import {
 } from "../../../lib/code/git";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
+import { CommitHelp } from "./CommitHelp";
 import { GithubSection } from "./GithubSection";
 
 /**
@@ -266,26 +266,12 @@ export function GitPanel({ sessionId }: { sessionId: string }) {
             {t("Commit")}
           </button>
         </div>
-        <div className="code-git-actions">
-          <p className="code-git-muted">
-            {t(
-              "Sub Rosa commits without the repository's hooks. To run them, commit from your terminal.",
-            )}
-          </p>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={message.trim() === ""}
-            onClick={() =>
-              void navigator.clipboard
-                .writeText(commitCommand(message))
-                .then(() => setNote(t("The command is copied. Run it in your terminal.")))
-                .catch((cause) => setError(messageFromError(cause)))
-            }
-          >
-            {t("Copy the command")}
-          </button>
-        </div>
+        <CommitHelp
+          message={message}
+          clipboard={navigator.clipboard}
+          onCopied={() => setNote(t("The message is copied. Paste it in your terminal's commit."))}
+          onError={(cause) => setError(messageFromError(cause))}
+        />
         {blockers.length > 0 ? (
           <ul className="code-git-blockers" role="status">
             {blockers.map((blocker) => (

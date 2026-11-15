@@ -5825,8 +5825,10 @@ null device and `--no-verify`, under git's Seatbelt profile whose list of
 programs is closed (git and its helpers): no path of the panel runs a
 hook, whatever the repository says. The panel says so, in one sentence:
 "Sub Rosa commits without the repository's hooks. To run them, commit
-from your terminal." and offers "Copy the command" (`git commit -m …`,
-the message quoted for a shell), which it never runs.
+from your terminal." and offers "Copy the message": the message alone, as
+plain text, beside fixed commands that hold no data (`git commit`, which
+opens the editor, or `git commit -F -`); no shell command is ever built
+with the message in it, since no quoting holds in every shell (D9).
 
 **Why.** A hook is code of the project, which the agent may have written:
 a file under `.husky/`, a script a hook calls, a tool in `node_modules/.bin`

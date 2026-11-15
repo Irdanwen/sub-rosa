@@ -1912,7 +1912,7 @@ how a run's work is committed. The change review serves as staging ("Stage
 what I keep"). A commit waits while the review shows a repository that
 appeared or a file that **runs on your side**, not reviewed yet. The app
 never runs the repository's hooks: the person runs them by committing
-from their terminal (the panel copies the command).
+from their terminal (the panel copies the message, never a command).
 _Avoid:_ "source control", "the agent commits".
 
 ### Connectors and skill packs (fork)

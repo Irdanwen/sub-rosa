@@ -84,15 +84,6 @@ export function gitCommit(sessionId: string, message: string): Promise<{ commit:
   return invoke<{ commit: string }>("code_git_commit", { request: { sessionId, message } });
 }
 
-/** The command that makes the same commit with the repository's hooks, for
- * the person to run in their terminal: copied, never run by the app. The
- * message is quoted for a POSIX shell (single quotes, each `'` closed and
- * escaped). */
-export function commitCommand(message: string): string {
-  const quoted = `'${message.trim().split("'").join("'\\''")}'`;
-  return `git commit -m ${quoted}`;
-}
-
 /** Makes a branch and switches to it (`create`), or switches to one. */
 export function gitBranch(sessionId: string, name: string, create: boolean, confirmed = false) {
   return invoke<void>("code_git_branch", { request: { sessionId, name, create, confirmed } });

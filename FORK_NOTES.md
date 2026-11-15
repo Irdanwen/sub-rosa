@@ -5812,8 +5812,9 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   `core.hooksPath=/dev/null`, filtres coupés, aucun attribut lu, profil
   Seatbelt de git). Aucun hook, jamais : l'option « lancer mes hooks »
   a été retirée par décision du pilote (un hook est du code du projet que
-  l'agent a pu écrire) ; le panneau propose « Copier la commande » pour
-  commiter avec ses hooks depuis son terminal.
+  l'agent a pu écrire) ; le panneau copie le message seul (« Copier le
+  message ») et affiche des commandes fixes, sans donnée, pour commiter
+  avec ses hooks depuis son terminal.
 - **La revue sert d'indexation** : `code_review_hunk` prend `stage`
   (« Indexer ce que je garde ») ; `hunks::act_with` indexe le hunk dans
   l'index réel avant de le garder (refus s'il ne s'applique pas à l'index).
@@ -5880,7 +5881,8 @@ affirmé corrigé), à côté de `pass2_tests.rs`. Ce qui change :
   est retirée (décision du pilote après trois revues de la référence) ; le
   panneau commite toujours avec `core.hooksPath=/dev/null` sous le profil
   de git, et dit « Sub Rosa commite sans les hooks du dépôt. Pour les
-  lancer, commitez depuis votre terminal. », avec « Copier la commande ».
+  lancer, commitez depuis votre terminal. », avec « Copier le message »
+  et des commandes fixes (`git commit`, `git commit -F -`).
 - **D2** : profil Seatbelt de git, `process-exec` limité au binaire et à
   `libexec/git-core` (`repo_git_jail::exec_list`) ; `NEUTRAL` complété en
   profondeur ; « Not sandboxed » et double clic hors macOS.

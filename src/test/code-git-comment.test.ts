@@ -7,7 +7,6 @@
 import { describe, expect, it } from "vitest";
 import {
   commentRequest,
-  commitCommand,
   type PrComment,
   readComments,
   TRUSTED_ASSOCIATIONS,
@@ -90,12 +89,5 @@ describe("a pull request comment handed to the assistant", () => {
     expect(TRUSTED_ASSOCIATIONS).toEqual(["OWNER", "MEMBER", "COLLABORATOR"]);
     const [unknown] = readComments([{ id: 1, body: "b" }]);
     expect(unknown?.association).toBe("NONE");
-  });
-});
-
-describe("the commit command the panel copies", () => {
-  it("quotes the message for a shell, whatever it holds", () => {
-    expect(commitCommand("Add a flag")).toBe("git commit -m 'Add a flag'");
-    expect(commitCommand("it's $(rm -rf ~) `x`")).toBe("git commit -m 'it'\\''s $(rm -rf ~) `x`'");
   });
 });
