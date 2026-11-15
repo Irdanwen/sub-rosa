@@ -1374,6 +1374,24 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 ),
             }
         }
+        // A refused turn's commands, thrown away unrun (audit of C3.4, N2).
+        ("POST", "/commands/discard") => {
+            let Ok(ask) =
+                serde_json::from_slice::<crate::code::ext::commands::TakeAsk>(&request.body)
+            else {
+                return (400, json!({"error": "a turn's commands name its session"}));
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let Some(run) = lookup(&lineage) else {
+                return (200, json!({"discarded": 0}));
+            };
+            if !may_act(request, own_token, &run, true).await {
+                return (200, json!({"discarded": 0}));
+            }
+            let root = run.folder().to_path_buf();
+            let gone = crate::code::ext::commands::discard(&root, &ask.user_message);
+            (200, json!({"discarded": gone}))
+        }
         ("POST", "/commands/take") => {
             let Ok(ask) =
                 serde_json::from_slice::<crate::code::ext::commands::TakeAsk>(&request.body)

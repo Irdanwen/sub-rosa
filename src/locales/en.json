@@ -5326,6 +5326,7 @@
   "Sub Rosa works in the folder you pick: it reads and writes files there.": "Sub Rosa works in the folder you pick: it reads and writes files there.",
   "Sub Rosa's own folder inside the app.": "Sub Rosa's own folder inside the app.",
   "Sub Rosa's settings cannot set this key. Only the keys a skill or a service asks for are kept.": "Sub Rosa's settings cannot set this key. Only the keys a skill or a service asks for are kept.",
+  "Sub Rosa's terminal and its own git never run what such a repository's settings name. Outside Sub Rosa, only your own git settings protect you, for example safe.bareRepository set to explicit: look at it before you use git on this project in another app.": "Sub Rosa's terminal and its own git never run what such a repository's settings name. Outside Sub Rosa, only your own git settings protect you, for example safe.bareRepository set to explicit: look at it before you use git on this project in another app.",
   "Submission uncertain": "Submission uncertain",
   "Submit": "Submit",
   "Submitting": "Submitting",

@@ -714,7 +714,10 @@ fn an_include_in_the_project_is_judged_and_a_secret_never_slips() {
         ),
         Ok(Expanded::Ask { .. })
     ));
-    // Through the app's own rules: `@.env` in the project asks.
+    // Through the app's own rules: `@.env` in the project is refused as a
+    // secret, since the rules of secret files (lot C3.5) send its content
+    // only to a model that runs in a TEE, and a command knows none (merge
+    // of C3.3 and C3.5; it asked before).
     let request = ExpandRequest {
         folder: folder.root.to_string_lossy().into_owned(),
         session_id: None,
@@ -723,13 +726,8 @@ fn an_include_in_the_project_is_judged_and_a_secret_never_slips() {
         params: BTreeMap::new(),
         approved_paths: Vec::new(),
     };
-    match expand_in(&folder.root, &folder.data, &request).unwrap() {
-        super::tauri_commands::ExpandAnswer::Ask { paths, secret } => {
-            assert_eq!(paths, vec![env.clone()]);
-            assert_eq!(secret, vec![env]);
-        }
-        other => panic!("{other:?}"),
-    }
+    let refused = expand_in(&folder.root, &folder.data, &request).unwrap_err();
+    assert_eq!(refused.code, "code_project_command_secret", "{env}");
 }
 
 /// The exemption of environment examples is a closed list of exact names

@@ -771,3 +771,83 @@ fn stop_runs_only_at_a_top_level_turns_end() {
     );
     assert_eq!(toy.ran(), vec!["stop"]);
 }
+
+/// Audit of C3.4, N1: hooks the app counted for a call, then no verdict in
+/// time (here the plugin's wait shortened under a hook that sleeps): a
+/// `write_file` and a `patch` are refused, said as they are, and so is the
+/// turn whose `UserPromptSubmit` hooks go silent.
+#[test]
+fn counted_hooks_that_do_not_answer_in_time_refuse() {
+    let Some(toy) = Toy::new("hooks-late", true, |witnesses| {
+        serde_json::json!({"hooks": {
+            "PreToolUse": entry(hook(witnesses, "pre", "sleep 3")),
+            "UserPromptSubmit": entry(hook(witnesses, "prompt", "sleep 3")),
+        }})
+    }) else {
+        return;
+    };
+    toy.trust();
+    let answers = toy.python(
+        "plugin.HOOKS_RUN_TIMEOUT_S = 1.0\n\
+         plugin._top_sessions.add(SESSION)\n\
+         pre('write_file', {'path': 'a.txt', 'content': 'x'})\n\
+         pre('patch', {'path': 'a.txt', 'old_string': 'x', 'new_string': 'y'})\n\
+         print(json.dumps(plugin._turn_began(session_id=SESSION, user_message='go', platform='tui')))\n\
+         pre('read_file', {'path': 'a.txt'})\n",
+        None,
+    );
+    for (at, tool) in [(0, "write_file"), (1, "patch")] {
+        assert_eq!(answers[at]["action"], "block", "{tool}: {answers:?}");
+        let said = answers[at]["message"].as_str().unwrap();
+        assert!(said.contains("did not get their answer in time"), "{said}");
+        assert!(!said.contains("Sub Rosa ran"), "{said}");
+    }
+    assert!(answers[2]["context"]
+        .as_str()
+        .unwrap()
+        .contains("did not get their answer in time"));
+    assert_eq!(answers[3]["action"], "block", "{answers:?}");
+}
+
+/// Audit of C3.4, N2: a turn a `UserPromptSubmit` hook refuses runs none
+/// of its command's `` !`cmd` ``, and throws them away at once: a later
+/// message carrying the same prompt finds none to run.
+#[test]
+fn a_refused_turn_throws_its_commands_away() {
+    let Some(toy) = Toy::new("commands-refused", true, |witnesses| {
+        serde_json::json!({"hooks": {
+            "UserPromptSubmit": entry(hook(witnesses, "prompt", &format!(
+                "if grep -q forbidden '{}'; then echo 'not that' >&2; exit 2; fi",
+                witnesses.join("prompt").display()
+            ))),
+        }})
+    }) else {
+        return;
+    };
+    toy.trust();
+    let fingerprint = status_with(&toy.folder, Some(&toy.store))
+        .inventory
+        .fingerprint;
+    let prompt = "Do the forbidden thing [the output of `touch made-by-command` follows]";
+    crate::code::ext::commands::set_aside(
+        &toy.folder,
+        &fingerprint,
+        prompt,
+        vec!["touch made-by-command".to_string()],
+    );
+    let message = format!("<code mode>\n{prompt}");
+    let answers = toy.python(
+        &format!(
+            "print(json.dumps(plugin._turn_began(session_id=SESSION, user_message={message:?}, platform='tui')))\n"
+        ),
+        None,
+    );
+    assert!(answers[0]["context"].as_str().unwrap().contains("not that"));
+    assert!(!toy.folder.join("made-by-command").exists());
+    let granted = crate::code::trust::granted_with(&toy.folder, Some(&toy.store));
+    let left =
+        crate::code::ext::commands::take(&toy.folder, &message, true, granted.as_ref(), &|_| {
+            crate::code::rules::Action::Allow
+        });
+    assert_eq!(left["commands"], serde_json::json!([]), "{left}");
+}

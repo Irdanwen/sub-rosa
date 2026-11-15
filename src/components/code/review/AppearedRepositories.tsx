@@ -58,6 +58,13 @@ export function AppearedRepositories({
               "A git repository appeared in your project during the run. Git runs what its settings name when you use git in it: look at it before you run any git command there, or delete it.",
             )}
       </p>
+      {unchecked ? null : (
+        <p className="code-review-note">
+          {t(
+            "Sub Rosa's terminal and its own git never run what such a repository's settings name. Outside Sub Rosa, only your own git settings protect you, for example safe.bareRepository set to explicit: look at it before you use git on this project in another app.",
+          )}
+        </p>
+      )}
       {error ? (
         <p className="code-review-error" role="alert">
           {error}

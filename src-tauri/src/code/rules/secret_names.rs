@@ -449,6 +449,9 @@ mod tests {
         (".env.*", ".env.production", true),
         (".env-*", ".env-prod", true),
         ("*.env", "prod.env", true),
+        // direnv's file, a shell script that sets the environment (C3.3,
+        // second pass; already a secret's name for the agent).
+        (".envrc", ".envrc", true),
         ("*.pem", "server.pem", true),
         ("*.key", "server.key", true),
         ("*.p12", "x.p12", true),

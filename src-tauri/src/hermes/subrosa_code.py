@@ -2871,13 +2871,22 @@ _hooks_lock = threading.Lock()
 
 DENIED = {"action": "deny", "reason": "Sub Rosa could not check this folder's hooks."}
 UNANSWERED = {"action": "unanswered"}
+# The app counted hooks to run for this event, then did not give their
+# verdict in time (or at all): what they would have said is unknown, and
+# the call or the turn they guard is refused (audit of C3.4, N1).
+LATE = {"action": "late"}
+HOOKS_LATE = (
+    "This folder's hooks were to check this, but Sub Rosa did not get their answer in time, "
+    "so it does not go ahead. Tell the user the hooks may be slow or stuck."
+)
 
 
 def run_hooks(event: str, session: str, extra: Optional[dict] = None, tool_name: str = "", floor: Optional[str] = None) -> Optional[dict]:
     """The hooks of `event` for `session`, run by the app, and their
     verdict. None when nothing was to run (no run follows the session, the
     folder is not trusted, it has no hook for this). `UNANSWERED` when the
-    app did not answer; an answer it cannot read refuses (`DENIED`)."""
+    app did not count them; `LATE` when it counted some and gave no verdict
+    in time; an answer it cannot read refuses (`DENIED`)."""
     if not session or _coordinates() is None:
         return None
     body = {"session_id": session, "lineage": lineage(session), "event": event, "payload": extra or {}}
@@ -2896,7 +2905,9 @@ def run_hooks(event: str, session: str, extra: Optional[dict] = None, tool_name:
         return None
     judged = _ask("/hooks/run", body, HOOKS_RUN_TIMEOUT_S, "the project's hooks did not answer (%s)")
     if judged is None:
-        return UNANSWERED
+        # Hooks exist and the app is alive: their silence is not "nothing
+        # to say" (N1).
+        return LATE
     if judged.get("tracked") is False:
         return None
     if judged.get("action") not in ("allow", "ask", "deny"):
@@ -2942,7 +2953,8 @@ def _turn_refusal(session: str) -> Optional[dict]:
         with _hooks_lock:
             reason = _blocked_turns.get(id_)
         if reason is not None:
-            return {"action": "block", "message": HOOK_PREFIX + reason + " Do not do this turn's work; tell the user why."}
+            said = reason if reason == HOOKS_LATE else HOOK_PREFIX + reason
+            return {"action": "block", "message": said + " Do not do this turn's work; tell the user why."}
     return None
 
 
@@ -2964,6 +2976,8 @@ def _hooks_gate(tool_name: str, floor: str, args: Any = None, session_id: str = 
     )
     if judged is None:
         return None
+    if judged is LATE:
+        return {"action": "block", "message": HOOKS_LATE}
     if judged is UNANSWERED:
         # The app did not answer: what runs something is asked about.
         return unverified(name, _subject(name, args)) if name in RUNS_TOOLS or CHECKS_TOOL.fullmatch(name) else None
@@ -3014,7 +3028,7 @@ def after_tool_hooks(name: str, args: Any, session: str, result: Any) -> Any:
         {"tool_input": args if isinstance(args, dict) else {}, "tool_response": result[:MAX_HOOK_OUTPUT]},
         tool_name=name,
     )
-    if judged is None or judged is UNANSWERED:
+    if judged is None or judged is UNANSWERED or judged is LATE:
         return result
     parts = []
     if judged.get("action") != "allow":
@@ -3066,6 +3080,14 @@ def _turn_began(session_id: str = "", user_message: Any = "", platform: Any = ""
     refused = False
     for event, extra in events:
         judged = run_hooks(event, session, extra)
+        if judged is LATE:
+            # Counted, then silent: the turn is refused, said as it is (N1).
+            with _hooks_lock:
+                _blocked_turns[session] = HOOKS_LATE
+            parts.append(HOOKS_LATE + " Do not do this turn's work: every call of this turn is refused.")
+            refused = True
+            _discard_commands(session, str(user_message or ""))
+            break
         if judged is None or judged is UNANSWERED:
             continue
         context = judged.get("context")
@@ -3077,6 +3099,9 @@ def _turn_began(session_id: str = "", user_message: Any = "", platform: Any = ""
                 _blocked_turns[session] = reason
             parts.append(HOOK_PREFIX + reason + " Do not do this turn's work: every call of this turn is refused. Tell the user why.")
             refused = True
+            # Its command's programs are thrown away, never kept for a
+            # later message carrying the same prompt (N2).
+            _discard_commands(session, str(user_message or ""))
             break
     if not refused:
         try:
@@ -3108,7 +3133,7 @@ def _stop_verify(session_id: str = "", attempt: Any = 0, final_response: Any = "
     if str(platform or "") == "subagent" or _is_child(session):
         return None
     judged = _stop_hooks(session, final_response, bool(attempt))
-    if judged is None or judged is UNANSWERED or judged.get("action") == "allow":
+    if judged is None or judged is UNANSWERED or judged is LATE or judged.get("action") == "allow":
         return None
     return {"action": "continue", "message": HOOK_PREFIX + _hook_reason(judged) + " Address this before you finish."}
 
@@ -3127,7 +3152,7 @@ def _stop_at_end(session: str) -> None:
     judged = _stop_hooks(session, "", False)
     with _hooks_lock:
         _stopped.discard(session)
-        if judged is not None and judged is not UNANSWERED and judged.get("action") != "allow":
+        if judged is not None and judged is not UNANSWERED and judged is not LATE and judged.get("action") != "allow":
             _carried[session] = HOOK_PREFIX + "at the end of the last turn, " + _hook_reason(judged)
 
 
@@ -3139,6 +3164,19 @@ def _stop_at_end(session: str) -> None:
 # they printed.
 MAX_COMMAND_OUTPUT = 16 * 1024
 COMMANDS_RUN_TIMEOUT_S = 8 * 30.0 + 30.0
+
+
+def _discard_commands(session: str, message: str) -> None:
+    """The commands set aside for `message`, thrown away unrun: its turn
+    was refused. Best effort: what the app keeps expires anyway."""
+    if not message:
+        return
+    _ask(
+        "/commands/discard",
+        {"session_id": session, "lineage": lineage(session), "user_message": message},
+        HOOKS_TIMEOUT_S,
+        "the command's programs were not thrown away (%s)",
+    )
 
 
 def _command_outputs(session: str, message: str) -> list:

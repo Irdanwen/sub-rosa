@@ -697,6 +697,13 @@ pub fn expand(
         // under one of them: asked, whatever the rules allow.
         let linked = hard_linked(&path);
         let action = match judge.read(&path) {
+            // An environment file the rules refuse: the rules of secret
+            // files (lot C3.5) send its content only to a model that runs
+            // in a TEE, which no command knows of; refused as a secret
+            // (merge of C3.3 and C3.5).
+            crate::code::rules::Action::Deny if secret == Secret::Environment => {
+                return Err(Refusal::Secret)
+            }
             crate::code::rules::Action::Deny => return Err(Refusal::PathRefused),
             // An environment file asks whatever the rules allow.
             _ if secret == Secret::Environment || linked => crate::code::rules::Action::Ask,
@@ -779,6 +786,22 @@ pub fn set_aside(root: &Path, fingerprint: &str, prompt: &str, bangs: Vec<String
         let extra = kept.len() - MAX_PENDING;
         kept.drain(..extra);
     }
+}
+
+/// Throws away, unrun, the commands set aside for the message beginning a
+/// turn in `root`: that turn was refused (a project's `UserPromptSubmit`
+/// hook), and a later message carrying the same prompt must not run them
+/// (audit of C3.4, N2). Returns how many entries went.
+pub fn discard(root: &Path, message: &str) -> usize {
+    let Ok(root) = root.canonicalize() else {
+        return 0;
+    };
+    let mut kept = pending();
+    let before = kept.len();
+    kept.retain(|entry| {
+        entry.at.elapsed() < PENDING_FOR && !(entry.root == root && message.contains(&entry.prompt))
+    });
+    before - kept.len()
 }
 
 /// The question of `/commands/take`.

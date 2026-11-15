@@ -5326,6 +5326,7 @@
   "Sub Rosa works in the folder you pick: it reads and writes files there.": "Sub Rosa travaille dans le dossier que vous choisissez : il y lit et y écrit des fichiers.",
   "Sub Rosa's own folder inside the app.": "Le dossier propre de Sub Rosa, dans l'app.",
   "Sub Rosa's settings cannot set this key. Only the keys a skill or a service asks for are kept.": "Les réglages de Sub Rosa ne peuvent pas définir cette clé. Seules les clés demandées par une compétence ou un service sont conservées.",
+  "Sub Rosa's terminal and its own git never run what such a repository's settings name. Outside Sub Rosa, only your own git settings protect you, for example safe.bareRepository set to explicit: look at it before you use git on this project in another app.": "Le terminal de Sub Rosa et son propre git n'exécutent jamais ce que nomment les réglages d'un tel dépôt. Hors de Sub Rosa, seuls vos propres réglages git vous protègent, par exemple safe.bareRepository réglé sur explicit : examinez-le avant d'utiliser git sur ce projet dans une autre app.",
   "Submission uncertain": "Envoi incertain",
   "Submit": "Envoyer",
   "Submitting": "Envoi en cours",
