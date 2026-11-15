@@ -149,7 +149,9 @@ CLI, its real pinned runtime under its real jail and proxy, a played model,
 two tasks) found what the runtime sends by itself, which nothing recorded
 before: **`openrouter.ai`** (its model metadata, `agent/model_metadata.py`)
 and **`pypi.org`** (its update check, `hermes_cli/banner.py`), each at every
-start. Both are now refused and recorded; neither is declared. The P4 gate
+start. Both are now refused and recorded; neither is declared. Over the two
+played tasks the ledger held 6 rows, all refused: `openrouter.ai` 3,
+`pypi.org` 2, `github.com` 1 (the scanner download below). The P4 gate
 ("no undeclared host in the ledger") is therefore **not met for Hermes yet**:
 0 undeclared host opened, 2 undeclared hosts tried. Turning them off needs a
 setting of the runtime or a managed patch, which this lot does not add; the
