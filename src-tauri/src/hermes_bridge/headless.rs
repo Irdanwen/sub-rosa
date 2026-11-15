@@ -152,6 +152,14 @@ pub(crate) struct HeadlessOptions<'a> {
     /// it is now (project trust): the answer is kept before the runtime
     /// starts, so it starts as for a trusted folder.
     pub trust_folder: bool,
+    /// The run's egress proxy (lot C4.1, ADR-0127): a jailed runtime
+    /// reaches the network through it alone. Required under the jail
+    /// outside tests: a jailed run without one does not start.
+    pub egress: Option<&'a crate::code::egress_proxy::RunProxy>,
+    /// The model's context window when the operator's catalog says it
+    /// (lot C4.1, addendum): written to the runtime's config so it never
+    /// asks a third party for it.
+    pub context_length: Option<i64>,
 }
 
 /// Takes the checks server's working folder away from a runtime that is not
@@ -313,6 +321,89 @@ pub(crate) fn code_hermes_home(data_dir: &Path) -> PathBuf {
     data_dir.join(CODE_CLI_DIR).join("hermes")
 }
 
+/// The runtime's smallest context window (`MINIMUM_CONTEXT_LENGTH` of the
+/// pinned runtime's `agent/model_metadata.py`).
+const MIN_CONTEXT_LENGTH: i64 = 64_000;
+
+/// The mark a runtime's command carries when its environment is the closed
+/// list: the folder's commands it runs are given that list too
+/// (`jailed_run::Launch`). Read on the app's own command, never in the jail.
+pub(crate) const ENV_CLOSED_MARK: &str = "SUBROSA_ENV_CLOSED";
+
+/// What of the person's environment the runtime itself needs beyond the
+/// closed list, named one by one: the shell its terminal opens.
+const RUNTIME_NEEDS: &[&str] = &["SHELL"];
+
+/// Makes `cmd`'s environment a closed list (ADR-0127 addendum, D8): the
+/// person's environment is cleared, `child_env::closed` gives who they are,
+/// their locale, terminal and temp folder, `RUNTIME_NEEDS` add what the
+/// runtime needs, and everything the app itself set on `cmd` (its home, the
+/// toolchain's `PATH`, the run's proxy and the person's declared variables)
+/// is put back. Nothing else enters, whatever its name.
+fn close_the_environment(cmd: &mut Command) {
+    close_the_environment_from(cmd, std::env::vars_os());
+}
+
+/// The same, `person` being the environment the run would inherit.
+pub(crate) fn close_the_environment_from(
+    cmd: &mut Command,
+    person: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) {
+    let set: Vec<(std::ffi::OsString, std::ffi::OsString)> = cmd
+        .get_envs()
+        .filter_map(|(name, value)| value.map(|value| (name.to_os_string(), value.to_os_string())))
+        .collect();
+    let person: Vec<(std::ffi::OsString, std::ffi::OsString)> = person.collect();
+    cmd.env_clear();
+    for (name, value) in crate::child_env::closed_from(person.iter().cloned()) {
+        cmd.env(name, value);
+    }
+    for need in RUNTIME_NEEDS {
+        let found = person
+            .iter()
+            .find(|(name, _)| name == std::ffi::OsStr::new(need))
+            .and_then(|(_, value)| value.to_str())
+            .filter(|value| !crate::child_env::holds_provider_key(value));
+        if let Some(value) = found {
+            cmd.env(need, value);
+        }
+    }
+    for (name, value) in set {
+        cmd.env(name, value);
+    }
+    cmd.env(ENV_CLOSED_MARK, "1");
+}
+
+/// The pinned runtime's version, read from its source (`__version__` in
+/// `hermes_cli/__init__.py`).
+fn runtime_version(data_dir: &Path) -> Option<String> {
+    let source = std::fs::read_to_string(
+        data_dir.join("hermes-runtime/hermes-agent/hermes_cli/__init__.py"),
+    )
+    .ok()?;
+    let line = source
+        .lines()
+        .find(|line| line.trim_start().starts_with("__version__"))?;
+    let version = line.split('"').nth(1)?;
+    (!version.is_empty() && version.len() < 32).then(|| version.to_string())
+}
+
+/// Writes `$HERMES_HOME/.update_check` as the runtime writes it after a
+/// check that found it up to date, dated now: the runtime reads it instead
+/// of asking PyPI. Without the version, nothing is written (the runtime then
+/// asks, the proxy refuses, and the ledger shows it).
+fn write_update_check(data_dir: &Path, hermes_home: &Path) {
+    let Some(version) = runtime_version(data_dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64())
+        .unwrap_or_default();
+    let body = serde_json::json!({ "ts": now, "behind": 0, "rev": null, "ver": version });
+    let _ = super::home_prep::write_owned(&hermes_home.join(".update_check"), &body.to_string());
+}
+
 /// Writes the home's config, guard and soul, then spawns the dashboard (whose
 /// `/api/ws` is the gateway) in the working folder and waits for it.
 pub(crate) async fn start_runtime(
@@ -369,6 +460,7 @@ pub(crate) async fn start_runtime(
             &super::provider_proxy::with_home_header(
                 &render_code_config(
                     options.model,
+                    options.context_length,
                     options.proxy_port,
                     options.proxy_token,
                     &code_mcp,
@@ -384,6 +476,10 @@ pub(crate) async fn start_runtime(
     super::guard::install_headless(&hermes_home)?;
     // The home's folders, its `.env` and no sticky profile, as the app's.
     super::home_prep::prepare(&hermes_home)?;
+    // A fresh update check, so the runtime never asks PyPI (ADR-0127
+    // addendum): it reads this file instead for six hours, and a run's
+    // runtime lives less.
+    write_update_check(options.data_dir, &hermes_home);
 
     // Picked before the profile: the jail may listen on it and nothing else.
     let port = super::pick_port()?;
@@ -393,6 +489,13 @@ pub(crate) async fn start_runtime(
         None
     };
     let sandboxed = sandbox_profile.is_some();
+    // A jailed run's network is its proxy's (lot C4.1): none, no start.
+    if sandboxed && options.egress.is_none() && !cfg!(test) {
+        return Err(AppError::new(
+            "code_egress_missing",
+            "The run's network filter is not open, so the run did not start.",
+        ));
+    }
     // A run without the folder grant (plan mode) is read-only only because of
     // the jail: if the profile could not be written, refuse to start rather
     // than spawn an agent that can write the folder after all.
@@ -446,6 +549,14 @@ pub(crate) async fn start_runtime(
     super::apply_isolated_hermes_env(&mut cmd, &hermes_home, &token, hint.as_deref());
     // The app's toolchain environment (ADR-0125): same PATH, caches, target.
     crate::code::toolchain::apply_runtime_env(&mut cmd, &hermes_home, Some(options.working_dir));
+    // The run's proxy for every protocol, and each masked credential's
+    // stand-in in place of its value (lot C4.1): after the isolation above,
+    // which removed the person's own proxy variables.
+    if let Some(egress) = options.egress {
+        for (name, value) in egress.env() {
+            cmd.env(name, value);
+        }
+    }
     offer_checks(&mut cmd, options.offer_checks);
     // The app's venv is read-only to a code run (see `cli_sandbox_profile`):
     // no `.pyc` written beside its sources. And no desktop-only tool (the
@@ -474,6 +585,13 @@ pub(crate) async fn start_runtime(
             )
             .as_deref(),
         );
+    }
+    // No scanner download at every session (`tirith`, from GitHub): the
+    // code rules already judge each command (ADR-0127 addendum).
+    cmd.env("TIRITH_ENABLED", "0");
+    // A jailed run's environment is a closed list (ADR-0127 addendum, D8).
+    if options.egress.is_some() {
+        close_the_environment(&mut cmd);
     }
     // The code service learns this runtime's process (ADR-0125 addendum);
     // its run is entered before the spawn (ADR-0140, twelfth pass).
@@ -521,7 +639,12 @@ fn write_sandbox_profile_for_cli(
             .ok()?;
     let mut loopback = vec![options.proxy_port, port];
     loopback.extend(super::sandbox_profile::code_service_ports());
-    let profile = cli_sandbox_profile(
+    loopback.extend(
+        options
+            .egress
+            .map(crate::code::egress_proxy::RunProxy::port),
+    );
+    let mut profile = cli_sandbox_profile(
         &CliJail {
             home: &home,
             data_dir: options.data_dir,
@@ -533,6 +656,13 @@ fn write_sandbox_profile_for_cli(
         &loopback,
         &[port],
     );
+    // Last (lot C4.1): nothing outside the machine but through the run's
+    // proxy, the run's loopback ports alone allowed again.
+    if options.egress.is_some() {
+        profile.push_str(&crate::code::egress_proxy::profile::network_section(
+            &loopback,
+        ));
+    }
     write_profile_file(
         &options
             .data_dir
@@ -540,6 +670,34 @@ fn write_sandbox_profile_for_cli(
             .join("hermes-sandbox.sb"),
         &profile,
     )
+}
+
+/// The CLI's profile for a build run of `data_dir` on `working_dir` with
+/// the run's egress proxy (provider proxy port 1, runtime port 4242), as
+/// written to disk, and the loopback ports it should name (lot C4.1's
+/// order test).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn cli_profile_with_egress_for_tests(
+    data_dir: &Path,
+    working_dir: &Path,
+    egress: &crate::code::egress_proxy::RunProxy,
+) -> Option<(String, Vec<u16>)> {
+    let options = HeadlessOptions {
+        data_dir,
+        working_dir,
+        write_grant: true,
+        model: "m",
+        proxy_port: 1,
+        proxy_token: "t",
+        offer_checks: true,
+        trust_folder: false,
+        egress: Some(egress),
+        context_length: None,
+    };
+    let path = write_sandbox_profile_for_cli(&options, &code_hermes_home(data_dir), 4242)?;
+    let mut ports = vec![1, 4242, egress.port()];
+    ports.extend(super::sandbox_profile::code_service_ports());
+    Some((std::fs::read_to_string(path).ok()?, ports))
 }
 
 /// The CLI's jail for a runtime of `data_dir` on `working_dir` (write
@@ -788,6 +946,7 @@ fn write_sandbox_profile_for_cli(
 /// checks' `checks_entry`. Pure so the rendered YAML can be asserted.
 fn render_code_config(
     model: &str,
+    context_length: Option<i64>,
     proxy_port: u16,
     proxy_token: &str,
     code_mcp: &str,
@@ -809,7 +968,20 @@ fn render_code_config(
         None,
     )
     .replacen(super::RUNTIME_DISABLED_TOOLSETS, CODE_DISABLED_TOOLSETS, 1)
-    .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1);
+    .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1)
+    // The window, so the runtime never looks it up at a third party
+    // (`openrouter.ai`, ADR-0127 addendum): the catalog's, else the
+    // runtime's own minimum (64,000), which only makes it compress sooner.
+    .replacen(
+        "model:\n  default:",
+        &format!(
+            "model:\n  context_length: {}\n  default:",
+            context_length
+                .filter(|tokens| *tokens >= MIN_CONTEXT_LENGTH)
+                .unwrap_or(MIN_CONTEXT_LENGTH)
+        ),
+        1,
+    );
     let config =
         crate::code::structure::mcp::with_server(&config, &format!("{code_mcp}{checks_entry}"));
     config + &super::guard::config_block(crate::protected_mode::restrictions().memory_off)
@@ -865,7 +1037,18 @@ pub(crate) struct HeadlessProxy {
 
 /// Starts a loopback proxy that advertises `model` and forwards chat
 /// completions to the sidecar, through the same code as the app's proxy.
+#[cfg(test)]
 pub(crate) async fn start_provider_proxy(model: String) -> Result<HeadlessProxy, AppError> {
+    start_provider_proxy_with_window(model, None).await
+}
+
+/// The same, announcing the model's context window in its `/v1/models`
+/// when it is known (ADR-0127 addendum: the runtime then never asks a
+/// third party for it).
+pub(crate) async fn start_provider_proxy_with_window(
+    model: String,
+    context_length: Option<i64>,
+) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|error| AppError::new("june_provider_proxy_failed", error.to_string()))?;
@@ -875,7 +1058,7 @@ pub(crate) async fn start_provider_proxy(model: String) -> Result<HeadlessProxy,
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let shared = Arc::new((token.clone(), model));
+    let shared = Arc::new((token.clone(), model, context_length));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -884,7 +1067,7 @@ pub(crate) async fn start_provider_proxy(model: String) -> Result<HeadlessProxy,
                     Ok((stream, _)) => {
                         let shared = shared.clone();
                         tokio::spawn(async move {
-                            let _ = handle_connection(stream, &shared.0, &shared.1).await;
+                            let _ = handle_connection(stream, &shared.0, &shared.1, shared.2).await;
                         });
                     }
                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
@@ -903,6 +1086,7 @@ async fn handle_connection(
     mut stream: tokio::net::TcpStream,
     token: &str,
     model: &str,
+    context_length: Option<i64>,
 ) -> io::Result<()> {
     let request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
@@ -928,7 +1112,7 @@ async fn handle_connection(
             super::write_json_response(
                 &mut stream,
                 200,
-                super::provider_models_body(model.to_string(), None),
+                super::provider_models_body(model.to_string(), context_length),
             )
             .await
         }
@@ -981,7 +1165,7 @@ mod tests {
             "/venv/bin/python3",
             Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
         );
-        let config = render_code_config("kimi-k2-7-code", 4321, "tok", &entry, &checks);
+        let config = render_code_config("kimi-k2-7-code", None, 4321, "tok", &entry, &checks);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
         assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -1123,6 +1307,8 @@ mod tests {
                 proxy_token: "t",
                 offer_checks: true,
                 trust_folder: false,
+                egress: None,
+                context_length: None,
             };
             let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
             assert!(

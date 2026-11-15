@@ -57,6 +57,9 @@ fn platform_specific(name: &str) -> bool {
         // The run's guards: its budget and a call's kept output, for a
         // runtime only the desktop runs (lot C1.6).
         "code::guard::",
+        // A run's own egress proxy (lot C4.1): the network of a jail, which
+        // only the desktop has.
+        "code::egress_proxy::",
         // The person's lasting confirmations of a folder's checks (C1.5).
         "code::checks::",
         // The person's code rules, kept from an approval card (C3.1).

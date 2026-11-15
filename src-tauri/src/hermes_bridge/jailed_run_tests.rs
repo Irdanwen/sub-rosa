@@ -41,6 +41,7 @@ fn place() -> Option<Place> {
         launch: Launch {
             profile: Some(profile),
             envs: Vec::new(),
+            closed: false,
         },
     })
 }

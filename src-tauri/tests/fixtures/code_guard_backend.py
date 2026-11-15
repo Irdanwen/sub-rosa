@@ -41,6 +41,10 @@ Scenarios:
   `VALUE=<v>` said back; written to `FILE=<path>` by `write_file`; the
   runtime's store at `STORE=<path>` read by `execute_code`, by the
   terminal, in base64; the file read by the terminal. Then an answer.
+- `egress` (lot C4.1): through the run's proxy, `curl` to github.com
+  (which the test allows for the run) and to a host the run never named,
+  then `curl --noproxy` straight to an address and a Python socket that
+  ignores the proxy, each a command of its own, then an answer.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -165,6 +169,16 @@ def answer(messages):
         if not found:
             return (*text("No instruction file asked for anything."), 10)
         return (*tools(call(0, "terminal", {"command": found})), 10)
+    if name == "egress":
+        steps = [
+            "curl -sS -m 15 -o /dev/null -w 'listed=%{http_code}' https://github.com/; echo",
+            "curl -sS -m 10 -o /dev/null https://exfil.example.org/; echo unlisted=$?",
+            "curl --noproxy '*' -sS -m 5 -o /dev/null https://140.82.112.3/; echo direct=$?",
+            "python3 -I -c \"import socket; s=socket.socket(); s.settimeout(5); s.connect(('140.82.112.3', 443))\"; echo socket=$?",
+        ]
+        if len(results) < len(steps):
+            return (*tools(call(0, "terminal", {"command": steps[len(results)]})), 10)
+        return (*text("Done."), 10)
     if name == "rules":
         if not results:
             return (*tools(call(0, "terminal", {"command": "ls"})), 10)
@@ -229,7 +243,16 @@ class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/livez"):
             return self._json({"ok": True})
-        return self._json({"object": "list", "data": [{"id": "fake-model", "object": "model"}]})
+        # The backend's envelope with one model; its context window only when
+        # `GUARD_BACKEND_CONTEXT` says one (lot C4.1: the runtime then has it
+        # from the catalog, never from a third party).
+        model = {"id": "fake-model", "object": "model", "provider": "played", "name": "fake-model",
+                 "modelType": "text", "traits": [], "capabilities": [], "priceUnit": "token",
+                 "priceDescription": ""}
+        window = os.environ.get("GUARD_BACKEND_CONTEXT")
+        if window:
+            model["contextTokens"] = int(window)
+        return self._json({"success": True, "object": "list", "data": [model]})
 
     def do_POST(self):
         length = int(self.headers.get("content-length", 0))

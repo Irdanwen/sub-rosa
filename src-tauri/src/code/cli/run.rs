@@ -314,6 +314,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     }
     session.stop().await;
     local_session::clear();
+    let egress_lost = session.egress_lost;
     let stats = cache_stats::snapshot();
     state.spent_usd = budget.spent_usd(stats);
     if let Some(usage) = budget.report(stats) {
@@ -334,6 +335,15 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
             )),
         ),
         finish => finish,
+    };
+    // A row of the egress ledger that could not be written fails the run:
+    // the ledger is the measure of what left (ADR-0127 addendum).
+    let finish = if egress_lost > 0 {
+        Finish::failed(format!(
+            "{egress_lost} rows of the run's egress ledger could not be written; the ledger says so."
+        ))
+    } else {
+        finish
     };
     let cost_incomplete = budget.cost_incomplete(stats);
     if cost_incomplete {
@@ -377,6 +387,22 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     }
 }
 
+/// The context window of `model` in the operator's catalog, read through
+/// the run's backend; `None` when the catalog does not say, or cannot be
+/// read in time (the runtime then gets its own minimum, never a third
+/// party's answer).
+async fn model_context_length(model: &str) -> Option<i64> {
+    // The generation models' type (`ModelMode::Generation`).
+    let models = tokio::time::timeout(Duration::from_secs(5), crate::june_api::list_models("text"))
+        .await
+        .ok()?
+        .ok()?;
+    models
+        .into_iter()
+        .find(|entry| entry.id == model)
+        .and_then(|entry| entry.context_tokens)
+}
+
 /// Stops the backend and the runtime a crashed run left behind, if they still
 /// run the executable recorded for them and nothing else owns them
 /// (`carpe_diem::orphan`). Both lead their own process group.
@@ -400,6 +426,13 @@ fn reap_orphans(data_dir: &Path) {
 struct Session {
     backend: Option<Child>,
     proxy: Option<headless::HeadlessProxy>,
+    /// The run's egress proxy (lot C4.1), closed after the runtime.
+    egress: Option<crate::code::egress_proxy::RunProxy>,
+    /// The app's database, where the proxy writes each row before its
+    /// connection opens.
+    ledger: Option<sqlx_sqlite::SqlitePool>,
+    /// Rows of the run's egress ledger that could not be written.
+    egress_lost: u64,
     runtime: Option<headless::HeadlessRuntime>,
     gateway: Option<Gateway>,
     records: PathBuf,
@@ -410,6 +443,9 @@ impl Session {
         Self {
             backend: None,
             proxy: None,
+            egress: None,
+            ledger: None,
+            egress_lost: 0,
             runtime: None,
             gateway: None,
             records: data_dir.join(headless::CODE_CLI_DIR),
@@ -429,6 +465,24 @@ impl Session {
             let _ = std::fs::remove_file(self.records.join(RUNTIME_MARK_RECORD));
         }
         self.proxy = None;
+        // The runtime is gone: its proxy closes every connection still open
+        // and writes their last rows. A row that could not be written is
+        // said in the ledger itself, and fails the run (ADR-0127 addendum).
+        if let Some(egress) = self.egress.take() {
+            let run_id = egress.run_id().to_string();
+            let lost = tokio::task::block_in_place(|| egress.close());
+            if lost > 0 {
+                self.egress_lost = lost;
+                if let Some(pool) = &self.ledger {
+                    let row = [crate::code::egress_proxy::lost_row(&run_id, lost)];
+                    let _ = crate::code::egress_proxy::LedgerSink::write(
+                        &crate::code::egress_proxy::PoolLedger(pool.clone()),
+                        &row,
+                    )
+                    .await;
+                }
+            }
+        }
         self.stop_backend();
     }
 
@@ -513,10 +567,50 @@ async fn drive<W: Write>(
         Err(message) => return Finish::failed(message),
     }
     drop(key);
-    let proxy = match headless::start_provider_proxy(ctx.state.model.clone()).await {
-        Ok(proxy) => proxy,
-        Err(error) => return Finish::failed(error.message),
-    };
+    // The model's context window, from the operator's catalog through the
+    // backend, so the runtime never asks a third party (ADR-0127 addendum).
+    let context_length = model_context_length(&ctx.state.model).await;
+    let proxy =
+        match headless::start_provider_proxy_with_window(ctx.state.model.clone(), context_length)
+            .await
+        {
+            Ok(proxy) => proxy,
+            Err(error) => return Finish::failed(error.message),
+        };
+    // The run's egress proxy (lot C4.1, ADR-0127), opened before the
+    // runtime under the jail: its one way out. Its ledger is the app's
+    // database, written before each connection opens; a database that
+    // cannot be opened, or a proxy that cannot, and the run does not start.
+    if jail {
+        let pool = match crate::code::runs::open_pool(data_dir).await {
+            Ok(pool) => pool,
+            Err(error) => {
+                return Finish::failed(format!(
+                    "The run's egress ledger cannot be written, so the run did not start: {}",
+                    error.message
+                ))
+            }
+        };
+        ctx.session.ledger = Some(pool.clone());
+        let ledger: std::sync::Arc<dyn crate::code::egress_proxy::LedgerSink> =
+            std::sync::Arc::new(crate::code::egress_proxy::PoolLedger(pool));
+        match crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
+            run_id: ctx.state.run_id.clone(),
+            declared: Vec::new(),
+            added: ctx.args.allow_hosts.clone(),
+            pass_env: ctx.args.pass_env.clone(),
+            secret_env: ctx.args.mask_env.clone(),
+            ledger: Some(ledger),
+        }) {
+            Ok(egress) => ctx.session.egress = Some(egress),
+            Err(refused) => {
+                return Finish::failed(format!(
+                    "The run's network filter could not open: {}.",
+                    refused.0
+                ))
+            }
+        }
+    }
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
@@ -526,6 +620,8 @@ async fn drive<W: Write>(
         proxy_token: &proxy.token,
         offer_checks: ctx.args.approvals.offers_checks(),
         trust_folder: ctx.args.trust_folder,
+        egress: ctx.session.egress.as_ref(),
+        context_length,
     })
     .await
     {
@@ -1686,6 +1782,8 @@ mod tests {
                 proxy_token: &proxy.token,
                 offer_checks: false,
                 trust_folder: false,
+                egress: None,
+                context_length: None,
             })
             .await
             .unwrap();

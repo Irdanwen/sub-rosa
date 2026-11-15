@@ -39,6 +39,9 @@
 //!   an external engine's model requests go through, relayed to Carpe Diem
 //!   with the person's key, counted against the run budget (lot C4.2,
 //!   ADR-0128).
+//! - `egress_proxy` (desktop): a run's own proxy on the loopback, the one
+//!   way out of its jail, opening only the run's list of hosts (lot C4.1,
+//!   ADR-0127).
 
 pub mod event;
 pub mod hermes_adapter;
@@ -53,6 +56,8 @@ pub mod cli;
 pub mod commands;
 #[cfg(desktop)]
 pub mod confined;
+#[cfg(desktop)]
+pub mod egress_proxy;
 #[cfg(desktop)]
 pub mod ext;
 #[cfg(desktop)]
