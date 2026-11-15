@@ -4879,6 +4879,96 @@ modèle joué par `tests/fixtures/code_guard_backend.py`).
 | `src-tauri/src/code/toolchain.rs` | `compose_path` ne garde que des entrées absolues (correctif de sûreté, tous modes) | Réappliquer |
 | `src/locales/*.json`, `src/locales/backend-messages.json` | Textes de la carte de confiance dans les six langues | `pnpm i18n:extract` puis traduire |
 
+## Fichiers secrets (lot C3.5, 2026-11-07, addendum d'ADR-0126)
+
+- **Module** : `src-tauri/src/code/rules/secrets.rs` (nouveau) et ses essais
+  `secrets_tests.rs`. Lire un fichier de `SECRET_FILE_PATTERNS` (sans casse,
+  modèles `.env.example`/`.sample`/`.template` à part) demande : rôle « lu »
+  de la lecture unique, opérande d'usage inconnu, redirection d'entrée,
+  glob, lecteur récursif (dossier parcouru, 20 000 entrées au plus), code
+  écrit dans l'appel (chaînes entre guillemets), `read_file`, `patch`,
+  recherche de contenu. Seule une règle de l'outil `secret_file` y répond ;
+  jamais un « allow » du projet, même approuvé.
+- **Modèle en TEE** : le contenu ne part que vers un modèle listé avec
+  `supportsTeeAttestation` (ou `e2ee`) sur le rail V1 ; sinon refus, avec les
+  modèles qui conviennent. Le modèle est celui de la dernière complétion de la
+  session (`post_api_request` dans `subrosa_code.py`), le catalogue lu par le
+  backend du processus (`june_api::list_models`, gardé 5 min, 1,2 s au plus),
+  le rail noté dans `carpe_diem::sidecar::configure_backend`.
+- **Passe 2 (audit 4/10, 2026-11-07)** : la condition TEE suit ce qui peut
+  sortir. Une lecture non résolue (plancher, code de l'appel, `process` vers
+  un interpréteur, lecteurs implicites) vaut lecture de chaque secret du
+  projet, tiré d'un index (`secret_index.rs`, reconstruit hors décision,
+  sans plafond d'entrées, `rg` et git distingués). `$(<f)`, `<>`, source de
+  `mv`/`cp`/`ln`, `if=`/`@`, `REV:chemin` et lecteurs git sont nommés. Liste
+  propre à l'agent (`secret_names.rs`, jamais un fichier source), écrite à
+  côté du greffon (`secret_names.json`) pour son échec fermé. Une session
+  qui a reçu un secret le retient pour tout autre modèle (middleware
+  `llm_request`). `path_confinement.rs` et `model-privacy.ts` ne sont plus
+  modifiés.
+- **Passe 3 (re-audit 6/10, 2026-11-09)** : sous la prison, le NOYAU tient la
+  frontière : le profil Seatbelt (`push_agent_secrets`) refuse lecture,
+  lien, clone, renommage et suppression des secrets de l'agent dans le home
+  et le dossier de travail (dossiers du runtime exceptés, règle exacte de la
+  personne rouverte). Le moteur refuse une commande qui en nomme un
+  (`secret_kernel`) ; `read_file` approuvé (TEE) est servi par l'app
+  (`/rules/serve`, lecteur confiné). Hors prison, le moteur seul (R1 à R4,
+  R9) et la carte le dit. Rétention durable (`secret_sessions.rs`,
+  `code-secret-sessions.json`) : le proxy fournisseur refuse une session
+  marquée ou un contenu marqué hors TEE ; l'extraction de mémoire est sautée
+  hors TEE ; l'index est invalidé par FSEvents (60 s au plus).
+- **Passe 4 (audit 3 à 7/10, 2026-11-10)** : le noyau refuse aussi le
+  renommage, le lien, le clone et la suppression d'un dossier dont le nom
+  fait des secrets (`.ssh`, `.kube`, `.config/gh`…), l'écriture sur un
+  secret (`file-write-data`), et les autres noms d'un secret faits avant le
+  run (liens durs, `secret_index::aliases`) ; sa portée couvre tout ce que
+  la prison peut écrire (dossier temporaire, dossiers d'état du runtime).
+  Les exceptions sont dans le refus (`require-not`), plus jamais un `allow`
+  après lui (il ouvrait la suppression de tout `.txt` du home). Le moteur
+  lit un dossier déplacé qui contient des secrets ; un index signalé
+  changé vaut inconnu tant qu'il n'est pas reconstruit. Rétention : le
+  greffon nomme la session sur CHAQUE requête (plus de `/rules/marked`,
+  plus de cache), ce qu'elle a reçu (`post_tool_call` : `session_search`,
+  enfants délégués) ; la config nomme le home (`model.default_headers`) ;
+  le proxy lit lui-même `code-secret-sessions.json` et ferme si illisible.
+  La mémoire d'Hermes n'est pas écrite depuis une session marquée ;
+  `search_past_chats` saute les conversations marquées. S4 (lancer une
+  commande avec son `.env`) reporté en lot suivant.
+- **Passe 5 (audit 4 à 7,5/10, 2026-11-10)** : le proxy refuse hors TEE
+  toute requête qui porte une valeur que l'app a servie
+  (`secret_values.rs` : empreintes HMAC sous une clé du trousseau, formes
+  encodées, fenêtre glissante, échec fermé) ; le moteur demande avant une
+  lecture du magasin des conversations du runtime (`session_store`) ;
+  l'index contrôle ses fichiers d'exclusion à chaque décision ; les marques
+  sont bornées (oubliées à la suppression, action « Oublier » dans
+  Confidentialité, `SecretConversationsCard.tsx`, commandes
+  `code_secret_marks*`) ; une note dit à la personne pourquoi un programme
+  échoue en `EPERM` sur un secret. S4 reste un lot suivant.
+- **Passe 6 (audit 5 à 8/10, 2026-11-10)** : un extracteur par format,
+  piloté par la table (`secret_names::format_of`, `secret_formats.rs`) :
+  dotenv, INI, `.npmrc`, `.netrc`, `.pgpass`, adresses, JSON, YAML, PEM ;
+  seulement les champs secrets (jamais région, hôte, bucket, identifiant
+  public) ; repli par entropie pour un format inconnu. Vues normalisées au
+  proxy (sans blancs, minuscules, hex de `xxd`). Clé des empreintes dans un
+  fichier `0600` refusé à la prison (`code-secret-values-key`), plus de
+  trousseau. « Les oublier » oublie aussi les empreintes. Script de l'essai
+  dans l'app : `docs/qa/c35-secret-files-app-run.md` (non lancé).
+- **Piège** : Hermes refuse lui-même `read_file` de `.env`, `.env.local`,
+  `.envrc`… même après l'accord (`agent/file_safety.py`) ; la lecture
+  approuvée passe alors par le terminal.
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src/locales/*.json` | Les phrases de la carte des secrets dans les six langues | `node scripts/i18n/extract.mjs` puis traduire |
+| `src-tauri/src/carpe_diem/sidecar.rs` | `configure_backend` note le rail du backend (`secrets::use_backend_base`) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs`, `hermes_bridge/headless.rs`, `hermes_bridge/provider_proxy.rs` | `forward_chat_completions` reçoit la requête entière et refuse (403 `subrosa_secret_session`) une session marquée ou un contenu marqué vers un modèle hors TEE, pour l'app et la CLI ; `hermes_bridge.rs` ne grandit pas (cliquet de taille) | Réappliquer |
+| `src-tauri/src/hermes_bridge/sandbox_profile.rs` | `push_agent_secrets` : section du profil qui refuse les secrets de l'agent | Réappliquer |
+| `src-tauri/src/memory/extract.rs` | Extraction sautée pour une session marquée hors TEE | Réappliquer |
+| `src-tauri/src/memory/past_chats.rs`, `src-tauri/src/hermes/june_context_mcp.py` | La recherche des conversations passées saute les conversations marquées (rien si les marques sont illisibles) | Réappliquer |
+| `src-tauri/src/lib.rs` | Le dossier des marques est connu dès le démarrage (`secret_sessions::use_dir`) ; commandes `code_secret_marks` et `code_secret_marks_forget` | Réappliquer |
+| `src/components/settings/PrivacySettingsSection.tsx` | La carte des conversations qui ont reçu un secret (`SecretConversationsCard`) | Réappliquer |
+| `src-tauri/src/hermes_bridge.rs` | `sync_hermes_config` nomme le home (`provider_proxy::with_home_header`) ; `http_status_reason` déplacée dans `provider_proxy.rs` (403 Forbidden) ; la suppression d'une conversation oublie sa marque | Réappliquer |
+
 ## Le jail n'écrit plus ce qui est relu hors de lui (2026-10-25, ADR-0140)
 
 Correctif de sécurité de 1.97.0, sorti seul. Le profil Seatbelt ferme le home

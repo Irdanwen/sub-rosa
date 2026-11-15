@@ -2020,6 +2020,468 @@ def background_shell_guarded() -> bool:
     )
 
 
+# The model of each session's last completion (lot C3.5, ADR-0126 addendum
+# of 2026-11-06): the one that reads what a call returns, so a secret file's
+# content goes to it only when the catalog lists it in a TEE. Bounded.
+_session_models: dict = {}
+_session_models_lock = threading.Lock()
+MAX_SESSION_MODELS = 256
+
+
+def _note_model(session_id: str = "", model: Any = "", **_: Any) -> None:
+    """`post_api_request`: the model that answered the session's request."""
+    session = str(session_id or "")
+    name = model.strip() if isinstance(model, str) else ""
+    if not session or not name:
+        return
+    with _session_models_lock:
+        if session not in _session_models and len(_session_models) >= MAX_SESSION_MODELS:
+            _session_models.pop(next(iter(_session_models)))
+        _session_models[session] = name[:256]
+
+
+def session_model(session: str) -> Optional[str]:
+    """The model of the session's last completion, else of the nearest
+    session it came from; None when no completion was seen."""
+    candidates = [session, *lineage(session)]
+    with _session_models_lock:
+        for candidate in candidates:
+            name = _session_models.get(candidate)
+            if name:
+                return name
+    return None
+
+
+# The names of the secret files (lot C3.5, ADR-0126 addenda of 2026-11-07),
+# the agent's table as the app writes it beside this plugin
+# (`code::rules::secret_names::table_json`): what the gate refuses on its
+# own when the code service cannot answer. Without it, every call that
+# reads is taken as touching a secret.
+SECRET_NAMES_FILE = "secret_names.json"
+
+
+def _load_secret_names() -> Optional[dict]:
+    try:
+        table = json.loads((Path(__file__).parent / SECRET_NAMES_FILE).read_text("utf-8"))
+    except Exception:  # noqa: BLE001 - no table: every read is a secret
+        return None
+    return table if isinstance(table, dict) else None
+
+
+_secret_names = _load_secret_names()
+
+
+def _secret_file_name(name: str, table: dict) -> bool:
+    name = name.lower()
+    if name.endswith(".pub"):
+        return False
+    if "." in name and name.rsplit(".", 1)[1] in table.get("source_extensions", []):
+        return False
+    if any(name.endswith(end) for end in table.get("template_ends", [])):
+        return False
+    boundary = tuple(table.get("boundary", ".-_"))
+    if name in table.get("exact", []):
+        return True
+    for prefix, ends in table.get("prefixes", []):
+        if name.startswith(prefix) and (name == prefix or name[len(prefix)] in ends):
+            return True
+    for suffix in table.get("suffixes", []):
+        if suffix.startswith("."):
+            if name.endswith(suffix) and len(name) > len(suffix):
+                return True
+        elif name.endswith(suffix):
+            head = name[: -len(suffix)]
+            if not head or head.endswith(boundary):
+                return True
+    return False
+
+
+def secret_name(path: str, table: Optional[dict] = None) -> bool:
+    """Whether `path` names a secret file, as `secret_names::is_secret_path`
+    reads it (held equal by a test that runs both on one corpus)."""
+    table = table if table is not None else _secret_names
+    if table is None:
+        return True
+    names = [part.lower() for part in path.replace("\\", "/").split("/") if part not in ("", ".", "..")]
+    if not names:
+        return False
+    last = names[-1]
+    if any(folder in table.get("folders", []) for folder in names[:-1]):
+        return not last.endswith(".pub")
+    joined = "/".join(names)
+    for folder, file in table.get("files_in", []):
+        if joined.endswith(f"{folder}/{file}"):
+            return True
+    return _secret_file_name(last, table)
+
+
+# Words of a command, code or path: what the gate checks on its own.
+_WORDS = re.compile(r"[^\s'\"`;|&<>(){}=@,]+")
+
+
+def touches_secret(tool_name: str, subject: str, args: Any) -> bool:
+    """Whether a call the code service could not judge may read a secret
+    file: it names one, or it can read anything (code, a process, a search
+    of content). Such a call is refused rather than asked: an approval of
+    it would hold no condition on the model."""
+    name = str(tool_name or "")
+    args = args if isinstance(args, dict) else {}
+    if name in ("execute_code", "process"):
+        return True
+    if name == "search_files" and args.get("target") != "files":
+        return True
+    return any(secret_name(word) for word in _WORDS.findall(subject or ""))
+
+
+# The sessions that received a secret file's content (lot C3.5, third and
+# fourth passes): the app keeps them (`code::rules::secret_sessions`),
+# outside the jail, and its provider proxy reads them at every request, so
+# a compaction, a restart, a resumed session or a run the app no longer
+# follows forgets nothing. Here: the calls that may send a secret's content
+# until they run, the results to mark, the reads the app serves, the
+# sessions each session received content from, and what is known of each
+# session (its project holds secrets; under the jail's kernel).
+SECRET_MARK = "[subrosa:secret-content]"
+SECRET_HEADER = "X-Subrosa-Secret-Session"
+RECEIVED_HEADER = "X-Subrosa-Secret-Received"
+HOME_HEADER = "X-Subrosa-Home"
+SECRET_SESSIONS_FILE = "code-secret-sessions.json"
+_secret_calls: dict = {}
+_marked_calls: set = set()
+_serve_calls: dict = {}
+_marked_sessions: set = set()
+_received: dict = {}
+_project_secrets: dict = {}
+_kernel_sessions: dict = {}
+_secret_lock = threading.Lock()
+MAX_SECRET_CALLS = 2048
+MAX_RECEIVED = 64
+
+
+def _home_tag() -> str:
+    """The runtime's home, as its configuration names it to the proxy."""
+    return str(_home())
+
+
+def _note_secret_call(session: str, call_id: str, answer: dict) -> None:
+    """What an answer of the rules says of a call and its session: a call
+    that may send a secret's content (kept until it runs), a read the app
+    will serve, whether the project holds secrets, whether the jail's
+    kernel holds them."""
+    if not isinstance(answer, dict):
+        return
+    with _secret_lock:
+        if session:
+            if "project_secrets" in answer:
+                _project_secrets[session] = bool(answer.get("project_secrets"))
+            card = answer.get("card")
+            if isinstance(card, dict) and "kernel" in card:
+                _kernel_sessions[session] = bool(card.get("kernel"))
+        if not call_id or not answer.get("exposes_secrets"):
+            return
+        if len(_secret_calls) >= MAX_SECRET_CALLS:
+            _secret_calls.pop(next(iter(_secret_calls)))
+        _secret_calls[call_id] = session
+        if answer.get("serve"):
+            if len(_serve_calls) >= MAX_SECRET_CALLS:
+                _serve_calls.pop(next(iter(_serve_calls)))
+            _serve_calls[call_id] = session
+
+
+# A past session's id in a search's result (`session_search`).
+_SESSION_IDS = re.compile(r'"session_id"\s*:\s*"([^"\\]{1,200})"')
+
+
+def _session_ids(result: Any) -> list:
+    """The sessions a search of past sessions returned words of."""
+    text = result if isinstance(result, str) else json.dumps(result, default=str)
+    found = list(_SESSION_IDS.findall(text))
+    try:
+        stack = [json.loads(text)]
+    except (TypeError, ValueError):
+        stack = []
+    while stack and len(found) < 4 * MAX_RECEIVED:
+        value = stack.pop()
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                if key == "session_id" and isinstance(inner, str) and inner:
+                    found.append(inner[:200])
+                elif isinstance(inner, (dict, list)):
+                    stack.append(inner)
+        elif isinstance(value, list):
+            stack.extend(value)
+    return list(dict.fromkeys(found))
+
+
+def _children(session: str) -> list:
+    """The sessions delegated from `session` (their answers come back to
+    it)."""
+    path = _home() / STATE_DB_NAME
+    if not session or not path.exists():
+        return []
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = connection.execute(
+                "SELECT id FROM sessions WHERE parent_session_id = ? LIMIT ?",
+                (session, MAX_RECEIVED),
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return []
+    return [row[0] for row in rows if row and isinstance(row[0], str) and row[0]]
+
+
+def _note_received(session: str, tool_name: str, result: Any) -> None:
+    """A result that brings another session's words into `session`: a
+    search of past sessions, a delegated child's answer. The proxy holds
+    `session` as marked when one of them is (lot C3.5, fourth pass, S2)."""
+    name = str(tool_name or "")
+    if not session or name not in ("session_search", "delegate_task"):
+        return
+    found = _session_ids(result) if name == "session_search" else _children(session)
+    found = [other for other in found if other != session]
+    if not found:
+        return
+    with _secret_lock:
+        kept = _received.setdefault(session, [])
+        for other in found:
+            if other not in kept:
+                kept.append(other)
+        del kept[:-MAX_RECEIVED]
+        if len(_received) > MAX_SECRET_CALLS:
+            _received.pop(next(iter(_received)))
+
+
+def _secret_outcome(
+    tool_name: str = "",
+    tool_call_id: str = "",
+    session_id: str = "",
+    status: str = "",
+    error_type: str = "",
+    result: Any = None,
+    **_: Any,
+) -> None:
+    """`post_tool_call`, which the runtime calls for every tool, those it
+    runs itself (`session_search`, `memory`, `delegate_task`) among them:
+    a result that brought another session's words in is noted; a call that
+    may have sent a secret's content ran, and its session is marked at the
+    app, for good."""
+    try:
+        _note_received(str(session_id or ""), tool_name, result)
+    except Exception as error:  # noqa: BLE001 - said; the proxy still reads the marks
+        _warn("a result's sessions were not read (%s)", error)
+    call = str(tool_call_id or "")
+    with _secret_lock:
+        noted = _secret_calls.pop(call, None)
+        if noted is None or status == "blocked" or error_type == "plugin_block":
+            return
+        session = str(session_id or noted or "")
+        if len(_marked_calls) >= MAX_SECRET_CALLS:
+            _marked_calls.pop()
+        _marked_calls.add(call)
+        if session:
+            _marked_sessions.add(session)
+    if session:
+        _post(
+            "/rules/secret-read",
+            {"session_id": session, "lineage": lineage(session), "home": _home_tag()},
+            RULES_TIMEOUT_S,
+        )
+
+
+def _mark_result(
+    tool_name: str = "",
+    result: Any = None,
+    tool_call_id: str = "",
+    session_id: str = "",
+    **_: Any,
+) -> Optional[str]:
+    """`transform_tool_result` (the tools the runtime's registry runs,
+    every one that may read a file among them): what a call that read a
+    secret returned ends with the mark, so any request holding it (a
+    compaction's input) goes only to a model in a TEE."""
+    if not isinstance(result, str):
+        return None
+    call = str(tool_call_id or "")
+    with _secret_lock:
+        read = call in _marked_calls
+        _marked_calls.discard(call)
+    out = result
+    note = kernel_note(result)
+    if note and note not in out:
+        out = out + "\n" + note
+    if read and SECRET_MARK not in out:
+        out = out + "\n" + SECRET_MARK
+    return None if out == result else out
+
+
+# What a program says when the jail's kernel refuses it a file.
+_REFUSED = re.compile(r"Operation not permitted|PermissionError|EPERM|Errno 1\b")
+_PATHS = re.compile(r"[\w./~-]+")
+
+
+def kernel_note(result: str) -> Optional[str]:
+    """A note for the person, through the model (lot C3.5, fifth pass, D4):
+    a program that failed because the sandbox refused it a file that may
+    hold secrets (a test, a server that loads `.env`), and what lets it."""
+    if not _REFUSED.search(result or ""):
+        return None
+    files = []
+    for word in _PATHS.findall(result[:200_000]):
+        word = word.strip(".:'\"")
+        if word and secret_name(word) and word not in files:
+            files.append(word)
+        if len(files) >= 3:
+            break
+    if not files:
+        return None
+    named = ", ".join(files)
+    return (
+        f"[Sub Rosa] The sandbox refused reading {named}: it may hold secrets, so a program "
+        "that loads it (a test, a development server) fails. Tell the person: to let programs "
+        "read it, they can name the file in a rule in Settings, which makes it readable to every "
+        "program and every model."
+    )
+
+
+def _marks_on_disk() -> Optional[set]:
+    """The sessions the app holds as marked, read from its file beside the
+    runtime's home; None when the file is there but cannot be read."""
+    path = _home().parent / SECRET_SESSIONS_FILE
+    try:
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+    try:
+        sessions = json.loads(text).get("sessions")
+    except (ValueError, AttributeError):
+        return None
+    return set(sessions) if isinstance(sessions, dict) else None
+
+
+def session_holds_secret(session: str) -> bool:
+    """Whether `session` (or one it came from, or one it received words
+    from) received a secret's content, or may have: a call that may send
+    one is pending, or the app's marks cannot be read."""
+    if not session:
+        return False
+    with _secret_lock:
+        if session in _marked_sessions or session in _secret_calls.values():
+            return True
+        received = list(_received.get(session, []))
+    marks = _marks_on_disk()
+    if marks is None:
+        return True
+    return any(other in marks for other in [session, *lineage(session), *received])
+
+
+def _secret_header(request: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`llm_request` middleware: every request names its session (then the
+    sessions it came from), the sessions it received words from, and the
+    runtime's home to the app's provider proxy, which reads the marks
+    itself and sends a marked session's requests only to a model in a TEE
+    (refused there, not filtered here). Nothing is asked of the code
+    service, and nothing is cached."""
+    if not isinstance(request, dict):
+        return None
+    session = str(session_id or "")
+    out = dict(request)
+    headers = dict(out.get("extra_headers") or {})
+    headers[HOME_HEADER] = _home_tag()
+    if session:
+        headers[SECRET_HEADER] = ",".join([session, *lineage(session)])
+        with _secret_lock:
+            received = list(_received.get(session, []))
+        if received:
+            headers[RECEIVED_HEADER] = ",".join(received)
+    out["extra_headers"] = headers
+    return {"request": out}
+
+
+SECRET_MEMORY = (
+    "This conversation received the content of a file that may hold secrets, "
+    "so Sub Rosa keeps nothing from it in the agent's long-term memory. "
+    "Do not save it another way."
+)
+
+# What the pinned runtime's `memory` tool (`tools/memory_tool.py` at
+# `3ef6bbd2`) may do: `add`, `replace` and `remove`, one at a time
+# (`action`) or as a batch (`operations`, which wins over `action`). Only a
+# removal keeps nothing the model gives; any other call, an unknown or an
+# empty action among them, may write.
+MEMORY_SAFE_ACTIONS = ("remove",)
+
+
+def _memory_keeps_nothing(args: Any) -> bool:
+    """Whether a `memory` call only removes: every operation of a batch,
+    else its one action, is a known removal."""
+    if not isinstance(args, dict):
+        return False
+    operations = args.get("operations")
+    if operations:
+        return isinstance(operations, list) and all(
+            isinstance(op, dict) and str(op.get("action") or "") in MEMORY_SAFE_ACTIONS
+            for op in operations
+        )
+    return str(args.get("action") or "") in MEMORY_SAFE_ACTIONS
+
+
+def _memory_gate(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict]:
+    """`pre_tool_call`: the runtime's memory, which every later session of
+    this home reads, is not written from a session that received a secret's
+    content (lot C3.5, fourth pass, S2)."""
+    if str(tool_name or "") != "memory" or _memory_keeps_nothing(args):
+        return None
+    if session_holds_secret(str(session_id or "")):
+        return {"action": "block", "message": SECRET_MEMORY}
+    return None
+
+
+def _serve_secret(
+    tool_name: str = "",
+    args: Any = None,
+    next_call: Optional[Callable] = None,
+    session_id: str = "",
+    tool_call_id: str = "",
+    **_: Any,
+) -> Any:
+    """`tool_execution` middleware: a `read_file` of a secret the person
+    approved for a model in a TEE is read by the app, never here (the jail's
+    kernel refuses it), and its content returned as the tool's result."""
+    if next_call is None:
+        return None
+    call = str(tool_call_id or "")
+    with _secret_lock:
+        session = _serve_calls.pop(call, None)
+    if str(tool_name or "") != "read_file" or session is None:
+        return next_call(args)
+    raw = args.get("path") if isinstance(args, dict) else None
+    path = str(_resolve(raw)) if isinstance(raw, str) and raw.strip() else ""
+    answer = _post(
+        "/rules/serve",
+        {"session_id": session, "lineage": lineage(session), "path": path, "home": _home_tag()},
+        RULES_TIMEOUT_S,
+    )
+    if not isinstance(answer, dict) or not isinstance(answer.get("content"), str):
+        reason = answer.get("error") if isinstance(answer, dict) else None
+        return json.dumps({"error": f"Sub Rosa could not read this file for you: {reason or 'no answer'}."})
+    lines = answer["content"].splitlines()
+    numbered = "\n".join(f"{at:>6}|{line}" for at, line in enumerate(lines, 1))
+    return json.dumps(
+        {
+            "content": numbered,
+            "path": path,
+            "total_lines": len(lines),
+            "truncated": bool(answer.get("truncated")),
+        },
+        ensure_ascii=False,
+    )
+
+
 def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Optional[dict]:
     """What `/rules/decide` is asked about this call; None when no rule
     speaks about it (`process` only when it writes to a process)."""
@@ -2041,6 +2503,9 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         body["path"] = path
     body["env_changed"] = changed
     body["env_unknown"] = unknown
+    model = session_model(session)
+    if model is not None:
+        body["model"] = model
     if name == "terminal":
         command = args.get("command")
         body["command"] = command if isinstance(command, str) else ""
@@ -2053,10 +2518,15 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
         if args.get("action") not in ("write", "submit"):
             return None
         body["text"] = str(args.get("data") or "")
+        command = process_command(str(args.get("session_id") or ""))
+        if command is not None:
+            body["process_command"] = command
     elif name in ("read_file", "search_files"):
         path = args.get("path")
         path = path if isinstance(path, str) and path.strip() else "."
         body["paths"] = [str(_resolve(path))]
+        if name == "search_files" and args.get("target") == "files":
+            body["target"] = "files"
     elif name in ("write_file", "patch"):
         paths, complete = paths_complete(name, args)
         body["paths"] = paths
@@ -2068,6 +2538,21 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
     else:
         return None
     return body
+
+
+def process_command(process_id: str) -> Optional[str]:
+    """The command a process of the runtime runs, from its registry: what a
+    `process` call writes to a shell is a command line (lot C3.5)."""
+    try:
+        from tools.process_registry import process_registry
+    except Exception:  # noqa: BLE001 - unknown: judged as code
+        return None
+    try:
+        found = process_registry.get(process_id)
+    except Exception:  # noqa: BLE001
+        return None
+    command = getattr(found, "command", None)
+    return command[:2000] if isinstance(command, str) and command else None
 
 
 def forget_runtime_answer(rule_key: str) -> None:
@@ -2118,6 +2603,40 @@ def unverified(tool_name: str, subject: str) -> dict:
     return _rule_approval(card, key)
 
 
+def kwargs_call_id(extra: dict) -> str:
+    return str(extra.get("tool_call_id") or "") if isinstance(extra, dict) else ""
+
+
+SECRET_UNVERIFIED = (
+    "Sub Rosa could not check this call against its rules, and it may read a "
+    "secret file, whose content goes only to a model that runs in a TEE. "
+    "Do not run it another way; try again in a moment."
+)
+
+
+def unanswered(tool_name: str, subject: str, args: Any) -> Optional[dict]:
+    """A call the code service could not judge: refused when it may read a
+    secret (an approval would carry no condition on the model), else asked
+    for a call that runs something, else let through (the jail and the
+    edit veto remain)."""
+    if touches_secret(tool_name, subject, args):
+        return {"action": "block", "message": SECRET_UNVERIFIED}
+    return unverified(tool_name, subject) if _fails_closed(tool_name) else None
+
+
+def unanswered_for(session: str, tool_name: str, subject: str, args: Any) -> Optional[dict]:
+    """`unanswered`, knowing the session: without the jail's kernel, a
+    command of a project that holds secrets (or of one not known yet) may
+    read one without naming it, so it is refused too."""
+    name = str(tool_name or "")
+    with _secret_lock:
+        kernel = _kernel_sessions.get(session, False)
+        holds = _project_secrets.get(session, True)
+    if name in RUNS_TOOLS and not kernel and holds:
+        return {"action": "block", "message": SECRET_UNVERIFIED}
+    return unanswered(name, subject, args)
+
+
 def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", task_id: str = "", **_: Any):
     """`pre_tool_call`: the code rules' decision about a call of a run the
     app follows. `allow` lets it through; `deny` refuses it with the rule
@@ -2137,11 +2656,12 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     if _coordinates() is None:
         # A runtime the app meant to follow, whose coordinates could not be
         # read: the rules cannot answer, so a call that runs something is
-        # asked, never let through.
-        return unverified(name, subject) if _fails_closed(name) else None
+        # asked, never let through; one that may read a secret is refused.
+        return unanswered_for(str(session_id or ""), name, subject, args)
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
-        return unverified(name, subject) if _fails_closed(name) else None
+        return unanswered_for(str(session_id or ""), name, subject, args)
+    _note_secret_call(str(session_id or ""), str(kwargs_call_id(_)), answer)
     if answer.get("tracked") is False:
         return None
     action = answer.get("action")
@@ -2196,6 +2716,13 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
         if verdict is not None:
             return verdict
     try:
+        verdict = _memory_gate(tool_name=tool_name, **kwargs)
+    except Exception as error:  # noqa: BLE001 - said, and the write refused
+        _warn("the memory gate failed (%s)", error)
+        verdict = {"action": "block", "message": SECRET_MEMORY} if str(tool_name or "") == "memory" else None
+    if verdict is not None:
+        return verdict
+    try:
         verdict = _veto(tool_name=tool_name, **kwargs)
     except Exception as error:  # noqa: BLE001 - the veto fails open
         _warn("the edit check failed (%s); the edit is not checked", error)
@@ -2219,10 +2746,10 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     except Exception as error:  # noqa: BLE001 - said, and a command is asked
         _warn("the code rules failed (%s)", error)
         name = str(tool_name or "")
-        if name in RULES_TOOLS and _fails_closed(name):
+        if name in RULES_TOOLS:
             args = kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {}
             subject = args.get("command") or args.get("code") or args.get("data") or args.get("path") or ""
-            return unverified(name, str(subject))
+            return unanswered_for(str(kwargs.get("session_id") or ""), name, str(subject), args)
         return None
 
 
@@ -2244,11 +2771,22 @@ def register(ctx) -> None:
     # middleware that resolves a call's checks, the gate refuses every run.
     if register_hook is not None:
         register_hook("pre_tool_call", _pre_tool_call)
+        # The model each session's completions go to: the rules read a
+        # secret file only for one that runs in a TEE (lot C3.5).
+        register_hook("post_api_request", _note_model)
+        register_hook("post_tool_call", _secret_outcome)
+        register_hook("transform_tool_result", _mark_result)
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
         return
     register_middleware("tool_execution", _execution)
+    # Every request names its session and its home to the provider proxy,
+    # which sends a marked session's only to a model in a TEE (lot C3.5).
+    register_middleware("llm_request", _secret_header)
+    # An approved read of a secret, served by the app (the kernel refuses it
+    # to the jail).
+    register_middleware("tool_execution", _serve_secret)
     # The checks (C1.5): resolved into the call's arguments before any
     # hook, then confirmed by the person through the runtime's approval.
     register_middleware("tool_request", _checks_request)

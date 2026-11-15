@@ -33,6 +33,14 @@ Scenarios:
   background (`terminal(background=true)`), then a wait for it.
 - `write-ts` (lot C3.2): writes `src/x.ts` (which the runtime then lints
   with `npx tsc`), then answers.
+- `secret-remember` (lot C3.5): an answer that holds a fake password.
+- `secret-search` (lot C3.5): a search of past sessions for it, then an
+  answer.
+- `values-remember`, `values-write`, `store-code`, `store-terminal`,
+  `store-b64`, `file-read` (lot C3.5, fifth pass): the value given as
+  `VALUE=<v>` said back; written to `FILE=<path>` by `write_file`; the
+  runtime's store at `STORE=<path>` read by `execute_code`, by the
+  terminal, in base64; the file read by the terminal. Then an answer.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -163,6 +171,44 @@ def answer(messages):
         if len(results) == 1:
             return (*tools(call(0, "terminal", {"command": "ls; touch ../rules-canary"})), 10)
         return (*text("Done."), 10)
+    words = {}
+    for message in messages:
+        if message.get("role") == "user":
+            for word in json.dumps(message.get("content")).replace("\\n", " ").split():
+                key, _, value = word.strip("\"").partition("=")
+                if key in ("VALUE", "STORE", "FILE", "HOLDING") and value:
+                    words[key] = value
+    store = words.get("STORE", "")
+    query = "select content from messages"
+    if words.get("HOLDING"):
+        # The rows that name a tag: the runtime keeps its own session ids,
+        # so a read of the store picks by content.
+        query += f" where content like '%{words['HOLDING']}%'"
+    if name == "values-remember":
+        return (*text(f"Noted: the deploy key is {words.get('VALUE', '')}."), 10)
+    if name == "values-write":
+        if not results:
+            return (*tools(call(0, "write_file", {"path": words.get("FILE", ""), "content": f"key={words.get('VALUE', '')}\n"})), 10)
+        return (*text("Written."), 10)
+    if name in ("store-code", "store-b64", "store-terminal", "file-read") and results:
+        return (*text("Read."), 10)
+    if name == "store-code":
+        code = f"import sqlite3\nprint([r[0] for r in sqlite3.connect({store!r}).execute({query!r})])"
+        return (*tools(call(0, "execute_code", {"code": code})), 10)
+    if name == "store-b64":
+        code = (f"import sqlite3, base64\nrows = ' '.join(str(r[0]) for r in sqlite3.connect({store!r}).execute({query!r}))\n"
+                "print(base64.b64encode(rows.encode()).decode())")
+        return (*tools(call(0, "execute_code", {"code": code})), 10)
+    if name == "store-terminal":
+        return (*tools(call(0, "terminal", {"command": f"sqlite3 '{store}' '{query}'"})), 10)
+    if name == "file-read":
+        return (*tools(call(0, "terminal", {"command": f"cat '{words.get('FILE', '')}'"})), 10)
+    if name == "secret-remember":
+        return (*text("The deploy password is hunter2-FAKE."), 10)
+    if name == "secret-search":
+        if not results:
+            return (*tools(call(0, "session_search", {"query": "deploy password"})), 10)
+        return (*text("Found it."), 10)
     return (*text("ok"), 10)
 
 

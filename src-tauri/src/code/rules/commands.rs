@@ -48,3 +48,44 @@ pub fn code_rules_keep(
         }
     }
 }
+
+/// What the marks hold (lot C3.5, fifth and sixth passes, D3, D1d): how
+/// many conversations received a secret file's content (`None` when the
+/// marks cannot be read), and whether values of secret files are kept.
+/// While one lives, that runtime's requests that name no conversation (a
+/// summary, a compression, reading an image) and any request carrying a
+/// kept value go only to a model that runs in a TEE.
+#[derive(serde::Serialize)]
+pub struct SecretMarks {
+    conversations: Option<usize>,
+    values: bool,
+}
+
+fn marks_of(app: &tauri::AppHandle) -> SecretMarks {
+    if !super::secret_sessions::dir_known() {
+        if let Ok(dir) = crate::app_paths::app_data_dir(app) {
+            super::secret_sessions::use_dir(&dir);
+        }
+    }
+    SecretMarks {
+        conversations: super::secret_sessions::count(),
+        values: super::secret_values::any_kept(),
+    }
+}
+
+#[tauri::command]
+pub fn code_secret_marks(app: tauri::AppHandle) -> SecretMarks {
+    marks_of(&app)
+}
+
+/// The person forgets those conversations and the values Sub Rosa served
+/// (lot C3.5, sixth pass, D1d): they, the requests that name none, and any
+/// request that carries a served value go to any model again. Copies
+/// already written (in conversations, in files) may then be sent.
+#[tauri::command]
+pub fn code_secret_marks_forget(app: tauri::AppHandle) -> SecretMarks {
+    let _ = marks_of(&app);
+    super::secret_sessions::forget_all();
+    super::secret_values::forget_all();
+    marks_of(&app)
+}

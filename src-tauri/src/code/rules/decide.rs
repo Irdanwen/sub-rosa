@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::paths::{place, Place};
 use super::shell::{self, Sub, Word};
-use super::{arity, schema, Action, RuleSet, Source};
+use super::{arity, schema, secret_index, secret_names, secrets, Action, RuleSet, Source};
 
 /// Where the call runs.
 #[derive(Clone, Debug)]
@@ -107,6 +107,13 @@ pub enum Call<'a> {
         paths: &'a [String],
         unread: bool,
     },
+    /// `search_files`: what it searches, and whether it reads the files'
+    /// content (a search of names reads none).
+    Search { paths: &'a [String], contents: bool },
+    /// Code the agent wrote, run where it can read anything the person can
+    /// (`execute_code`, what `process` writes to an interpreter): a read the
+    /// engine cannot resolve.
+    Code { tool: &'a str, text: &'a str },
 }
 
 /// Why one command is not simply allowed.
@@ -174,6 +181,15 @@ pub struct Decision {
     /// command runs (`$x`, `$(…)`, a glob) can name something else next
     /// time under the same text.
     pub exact_reusable: bool,
+    /// The secret files whose content the call may send to the model (lot
+    /// C3.5): those it names, then those a read it cannot resolve may
+    /// reach. They go only to a model that runs in a TEE.
+    pub secrets: Vec<String>,
+    /// Those of `secrets` the call does not name: it may read them.
+    pub possible_secrets: Vec<String>,
+    /// The project's secret files could not all be listed in time: the
+    /// call may read some no one named.
+    pub secrets_unknown: bool,
 }
 
 impl Decision {
@@ -203,6 +219,18 @@ struct Verdict {
     proposals: Vec<Proposal>,
     keepable: bool,
     denied_by: Option<String>,
+    secrets: Vec<String>,
+    possible: Vec<String>,
+    /// Read but named exactly by the person's allow: no condition on the
+    /// model for them.
+    cleared: Vec<String>,
+    /// A read the engine cannot resolve, of any file / of tracked files.
+    unresolved: bool,
+    unresolved_tracked: bool,
+    secrets_unknown: bool,
+    /// Secret files the jail's kernel refuses to the command: they cannot
+    /// go out, and the command is refused with how to read them.
+    kernel: Vec<String>,
 }
 
 impl Verdict {
@@ -213,6 +241,68 @@ impl Verdict {
             proposals: Vec::new(),
             keepable: true,
             denied_by: None,
+            secrets: Vec::new(),
+            possible: Vec::new(),
+            cleared: Vec::new(),
+            unresolved: false,
+            unresolved_tracked: false,
+            secrets_unknown: false,
+            kernel: Vec::new(),
+        }
+    }
+
+    /// The content of the secret file `subject` is read (lot C3.5): asked
+    /// unless a rule naming `secret_file` answers it (a project's allow
+    /// never does), and never kept for good.
+    fn secret(&mut self, set: &RuleSet, sandboxed: bool, subject: String) {
+        if self.secrets.contains(&subject) || self.cleared.contains(&subject) {
+            return;
+        }
+        let rule = secrets::rule(set, &subject, sandboxed);
+        if rule.is_some_and(|rule| secrets::names_exactly(rule, &subject)) {
+            self.cleared.push(subject);
+            return;
+        }
+        // In the working tree or the home, under the jail: the kernel
+        // refuses the read (ADR-0126 and ADR-0140, addenda of 2026-11-09).
+        // Nothing goes out; the command is refused, and told to use
+        // `read_file`, which the app serves once the person approved it for
+        // a model in a TEE.
+        let in_scope = !subject.starts_with('/');
+        if in_scope && KERNEL.with(std::cell::Cell::get) && !OBJECT.with(std::cell::Cell::get) {
+            if !self.kernel.contains(&subject) {
+                self.kernel.push(subject.clone());
+            }
+            self.keepable = false;
+            self.raise(Action::Deny, Reason::plain("secret_kernel", subject));
+            return;
+        }
+        self.secrets.push(subject.clone());
+        match rule {
+            Some(rule) if rule.action == Action::Allow => {}
+            Some(rule) => {
+                if rule.action == Action::Deny {
+                    self.denied_by = Some(format!(
+                        "{} (from {})",
+                        rule.shown(),
+                        source_name(rule.source)
+                    ));
+                }
+                self.keepable = false;
+                self.raise(
+                    rule.action,
+                    Reason {
+                        code: "secret_read",
+                        detail: subject,
+                        rule: Some(rule.shown()),
+                        source: Some(rule.source),
+                    },
+                );
+            }
+            None => {
+                self.keepable = false;
+                self.raise(Action::Ask, Reason::plain("secret_read", subject));
+            }
         }
     }
 
@@ -603,6 +693,7 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
             };
             judge_word_path(&mut verdict, set, ctx, &word, sub.cwd.as_deref(), use_);
         }
+        secret_reads(&mut verdict, set, ctx, sub, &reading);
         // A symbolic link created with a relative target (ADR-0126, fourth
         // addendum): understood only when the target resolves, from the
         // folder the link sits in, to something that exists inside the
@@ -715,6 +806,10 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
             sub.cwd.as_deref(),
             Use::of(path.write),
         );
+        // An input redirection reads its file (`< .env`).
+        if !path.write {
+            secret_word(&mut verdict, set, ctx, &path.word, sub.cwd.as_deref());
+        }
     }
     // A redirection alone (`> .env`): judged on its target, by the file
     // rules too, a deny included; never allowed by default.
@@ -749,6 +844,7 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
             verdict.floor("nothing_judged", "");
         }
     }
+    possible_reads(&mut verdict, set, ctx);
     verdict
 }
 
@@ -937,6 +1033,378 @@ fn judge_word_path(
     }
 }
 
+/// The path `raw` a call reads from `cwd`, when it is a secret file.
+fn secret_path(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, raw: &str, cwd: Option<&Path>) {
+    let from = cwd.or((raw.starts_with('/') || raw.starts_with('~')).then_some(ctx.home.as_path()));
+    let real = match from {
+        Some(from) => {
+            let real = super::paths::resolve(raw, from, &ctx.home);
+            if real.as_os_str().to_string_lossy().starts_with('\0') {
+                super::paths::absolute(raw, from, &ctx.home)
+            } else {
+                real
+            }
+        }
+        None => PathBuf::from(raw),
+    };
+    if secrets::is_secret(Some(Path::new(raw)), &real, ctx.root.as_deref()) {
+        let subject = secrets::subject(&real, ctx.root.as_deref(), &ctx.home);
+        verdict.secret(set, ctx.sandboxed, subject);
+        return;
+    }
+    // Another name of a secret on disk (a hard link), whatever its name.
+    if let Some(id) = secret_index::shared_id(&real) {
+        if let Some(entry) = project_index(ctx).and_then(|index| index.by_id(id).cloned()) {
+            verdict.secret(set, ctx.sandboxed, entry.relative);
+        } else if secret_index::names_a_home_secret(&real, &ctx.home) {
+            // Another name of a file of the home's credential folders.
+            let subject = secrets::subject(&real, ctx.root.as_deref(), &ctx.home);
+            verdict.secret(set, ctx.sandboxed, subject);
+        }
+    }
+}
+
+/// A word a call reads, when it names a secret file: a literal, each
+/// file a glob names now, or the resolved part of a computed path.
+fn secret_word(
+    verdict: &mut Verdict,
+    set: &RuleSet,
+    ctx: &Context,
+    word: &Word,
+    cwd: Option<&Path>,
+) {
+    match word {
+        Word::Lit(raw) => secret_path(verdict, set, ctx, raw, cwd),
+        Word::Glob(text) => {
+            let Some(from) = cwd else { return };
+            match super::paths::expand_as(text, from, &ctx.home, ctx.glob_skips_dots) {
+                super::paths::Expansion::Matches(found) => {
+                    for name in &found {
+                        secret_path(verdict, set, ctx, name, cwd);
+                    }
+                }
+                super::paths::Expansion::Literal => secret_path(verdict, set, ctx, text, cwd),
+                super::paths::Expansion::TooMany | super::paths::Expansion::Unsupported => {}
+            }
+        }
+        Word::Dyn(dynamic) => {
+            if let Some(anchor) = &dynamic.anchor {
+                secret_path(verdict, set, ctx, anchor, cwd);
+            }
+        }
+    }
+}
+
+/// Every secret file under the folder `dir` a call reads through.
+fn secret_tree(
+    verdict: &mut Verdict,
+    set: &RuleSet,
+    ctx: &Context,
+    dir: &Path,
+    reach: secrets::Reach,
+) {
+    let inside = ctx.root.as_deref().and_then(|root| {
+        dir.strip_prefix(root)
+            .ok()
+            .map(|rel| rel.to_string_lossy().into_owned())
+    });
+    // Under the jail the kernel refuses every secret of the working tree
+    // and the home to a reader of files: nothing to name.
+    if KERNEL.with(std::cell::Cell::get) && (inside.is_some() || dir.starts_with(&ctx.home)) {
+        return;
+    }
+    if let (Some(folder), Some(index)) = (inside, project_index(ctx)) {
+        if !index.complete {
+            verdict.secrets_unknown = true;
+            verdict.floor("secret_unknown", String::new());
+            return;
+        }
+        let found: Vec<String> = index
+            .under(&folder)
+            .filter(|entry| match reach {
+                _ if LINE_CHANGES.with(std::cell::Cell::get) => true,
+                secrets::Reach::All => true,
+                secrets::Reach::Searched => entry.searched,
+                secrets::Reach::Tracked => index.is_tracked(entry),
+            })
+            .map(|entry| entry.relative.clone())
+            .collect();
+        for subject in found {
+            verdict.secret(set, ctx.sandboxed, subject);
+        }
+        return;
+    }
+    match secrets::scan(dir, ctx.root.as_deref(), &ctx.home) {
+        secrets::Tree::Clean => {}
+        secrets::Tree::Holds(found) => {
+            for subject in found {
+                verdict.secret(set, ctx.sandboxed, subject);
+            }
+        }
+        secrets::Tree::TooLarge => verdict.floor(
+            "secret_tree_unknown",
+            secrets::subject(dir, ctx.root.as_deref(), &ctx.home),
+        ),
+    }
+}
+
+/// Whether `text` names the runtime's store of conversations (its home,
+/// `$HERMES_HOME`, `state.db`), while a conversation is marked or a secret
+/// file's values are kept.
+fn names_the_session_store(text: &str, home: &Path) -> bool {
+    let named = text.contains("HERMES_HOME")
+        || text.contains("state.db")
+        || super::runtime_home().is_some_and(|runtime| {
+            let full = runtime.to_string_lossy().into_owned();
+            let shown = super::paths::shown(&runtime, home)
+                .to_string_lossy()
+                .into_owned();
+            text.contains(&full) || (shown.starts_with('~') && text.contains(&shown))
+        });
+    named && (super::secret_sessions::any_marked() || super::secret_values::any_kept())
+}
+
+/// A folder a command moves, copies or links elsewhere (lot C3.5, fourth
+/// pass, S1). Under the jail the kernel refuses renaming a folder whose
+/// name makes its files secrets (`.ssh`) and a folder on the way to a
+/// secret's other name (a hard link under a plain name, which a move would
+/// carry to another plain path), and keeps refusing the others' secrets
+/// under their new path (their names go with them): only the first two
+/// are refused here. Without the jail, every secret it holds is read, its
+/// other names among them.
+fn moved_tree(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, dir: &Path) {
+    if KERNEL.with(std::cell::Cell::get) {
+        let folder = ctx.root.as_deref().and_then(|root| {
+            dir.strip_prefix(root)
+                .ok()
+                .map(|rel| rel.to_string_lossy().into_owned())
+        });
+        let holds_another_name = folder.is_some_and(|folder| {
+            project_index(ctx).is_some_and(|index| index.under(&folder).any(|entry| entry.alias))
+        });
+        if secret_names::is_secret_container(dir) || holds_another_name {
+            let subject = secrets::subject(dir, ctx.root.as_deref(), &ctx.home);
+            verdict.secret(set, ctx.sandboxed, subject);
+        }
+        return;
+    }
+    secret_tree(verdict, set, ctx, dir, secrets::Reach::All);
+}
+
+/// The secret files one command reads (lot C3.5): the paths it reads, the
+/// files under the folders a recursive reader goes through, and the files
+/// code written in the line names.
+fn secret_reads(
+    verdict: &mut Verdict,
+    set: &RuleSet,
+    ctx: &Context,
+    sub: &Sub,
+    reading: &schema::Reading,
+) {
+    let cwd = sub.cwd.as_deref();
+    let mut folders = Vec::new();
+    let last = reading.operands.last().copied();
+    for arg in &reading.args {
+        let reads = secrets::may_read(&sub.words, reading, arg.role, Some(arg.index) == last);
+        // The folders a recursive reader goes through: those it reads,
+        // and any whose use no line describes (`tar c`, `zip -r`).
+        let through = reads || arg.role == schema::Role::Read;
+        if !through {
+            continue;
+        }
+        let word = match &arg.text {
+            Some(text) => Word::Lit(text.clone()),
+            None => match sub.words.get(arg.index) {
+                Some(word) => word.clone(),
+                None => continue,
+            },
+        };
+        // A word that carries a path after a key or a prefix (`if=.env`) is
+        // judged by that path, below.
+        let carries = (!reading.described
+            && word.lit().and_then(secrets::carried_path).is_some())
+            // `REV:path` of git's readers: judged as the path it names.
+            || (secrets::git_read(&sub.words).shows && word.lit().is_some_and(|w| w.contains(':')));
+        if reads && !carries {
+            secret_word(verdict, set, ctx, &word, cwd);
+        }
+        if let (Word::Lit(raw), Some(from)) = (&word, cwd) {
+            let real = super::paths::resolve(raw, from, &ctx.home);
+            if real.is_dir() {
+                // A folder moved, copied or linked elsewhere: what it holds
+                // is read under another name (lot C3.5, fourth pass, S1).
+                if reads && secrets::moves(&sub.words) {
+                    moved_tree(verdict, set, ctx, &real);
+                }
+                folders.push(real);
+            }
+        }
+    }
+    // A path a command no line describes carries after a key or a reading
+    // prefix: `dd if=.env`, `curl -d @.env`, `wget --post-file=.env`.
+    if !reading.described {
+        for word in sub.words.iter().skip(1).filter_map(Word::lit) {
+            if let Some(path) = secrets::carried_path(word) {
+                secret_path(verdict, set, ctx, path, cwd);
+            }
+        }
+    }
+    if let Some((implicit, reach)) = secrets::recursive(&sub.words, reading) {
+        if implicit {
+            folders.extend(cwd.map(Path::to_path_buf));
+        }
+        for folder in &folders {
+            secret_tree(verdict, set, ctx, folder, reach);
+        }
+    }
+    // Git's readers of content: a named path is read; none, and every
+    // tracked secret may be.
+    let git = secrets::git_read(&sub.words);
+    if git.shows {
+        let mut named = false;
+        // `REV:path` is read from git's objects, which the kernel does not
+        // guard: held by the engine whatever the jail.
+        OBJECT.with(|object| object.set(true));
+        for (path, from_top) in &git.paths {
+            let base = if *from_top {
+                ctx.root.as_deref().or(cwd)
+            } else {
+                cwd
+            };
+            secret_path(verdict, set, ctx, path, base);
+            named = true;
+        }
+        OBJECT.with(|object| object.set(false));
+        for word in &git.words {
+            if let Some(from) = cwd {
+                if super::paths::resolve(word, from, &ctx.home).exists() {
+                    secret_path(verdict, set, ctx, word, cwd);
+                    named = true;
+                }
+            }
+        }
+        if !named {
+            verdict.unresolved_tracked = true;
+        }
+    }
+    if secrets::reads_implicitly(&sub.words) {
+        verdict.unresolved = true;
+    }
+    for code in secrets::code_words(&sub.words, reading) {
+        for name in secrets::quoted(&code) {
+            secret_path(verdict, set, ctx, &name, cwd);
+        }
+    }
+}
+
+thread_local! {
+    /// The jail's kernel refuses the working tree's secrets to this call
+    /// (a command under the jail; never `read_file`, which the app serves).
+    static KERNEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The path being judged is read from git's objects.
+    static OBJECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The line changes what git tracks or what `rg` skips before it reads:
+    /// its readers are judged against every secret, not the state now.
+    static LINE_CHANGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// The project's index for the decision in progress on this thread.
+    static INDEX: std::cell::RefCell<Option<(PathBuf, std::sync::Arc<secret_index::Index>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The index of the project's secret files, read once per decision.
+fn project_index(ctx: &Context) -> Option<std::sync::Arc<secret_index::Index>> {
+    let root = ctx.root.as_deref()?;
+    INDEX.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some((at, index)) = slot.as_ref() {
+            if at == root {
+                return Some(index.clone());
+            }
+        }
+        let index = secret_index::for_root(root);
+        *slot = Some((root.to_path_buf(), index.clone()));
+        Some(index)
+    })
+}
+
+/// A read the engine cannot resolve (lot C3.5, second pass): every secret
+/// the project holds may go out (only the tracked ones for git's readers),
+/// so each is treated as read; when the project's files could not all be
+/// listed, the call is asked about and holds the model's condition.
+fn possible_reads(verdict: &mut Verdict, set: &RuleSet, ctx: &Context) {
+    verdict.unresolved |= verdict
+        .reasons
+        .iter()
+        .any(|reason| secrets::is_unresolved(reason.code));
+    if !verdict.unresolved && !verdict.unresolved_tracked {
+        return;
+    }
+    let Some(index) = project_index(ctx) else {
+        return;
+    };
+    if !index.complete {
+        verdict.secrets_unknown = true;
+        verdict.floor("secret_unknown", String::new());
+        return;
+    }
+    // Under the jail, the working tree's secrets are the kernel's: what a
+    // read no one can resolve may still reach is git's objects. A line that
+    // changes git's or `rg`'s state is judged against every secret.
+    let tracked_only = (!verdict.unresolved || KERNEL.with(std::cell::Cell::get))
+        && !LINE_CHANGES.with(std::cell::Cell::get);
+    let reachable: Vec<String> = index
+        .entries
+        .iter()
+        .filter(|entry| !tracked_only || index.is_tracked(entry))
+        .map(|entry| entry.relative.clone())
+        .filter(|subject| !verdict.secrets.contains(subject) && !verdict.cleared.contains(subject))
+        .collect();
+    let mut asked = Vec::new();
+    for subject in reachable {
+        let rule = secrets::rule(set, &subject, ctx.sandboxed);
+        if rule.is_some_and(|rule| secrets::names_exactly(rule, &subject)) {
+            verdict.cleared.push(subject);
+            continue;
+        }
+        verdict.possible.push(subject.clone());
+        verdict.secrets.push(subject.clone());
+        match rule {
+            Some(rule) if rule.action == Action::Allow => {}
+            Some(rule) if rule.action == Action::Deny => {
+                verdict.denied_by = Some(format!(
+                    "{} (from {})",
+                    rule.shown(),
+                    source_name(rule.source)
+                ));
+                verdict.raise(
+                    Action::Deny,
+                    Reason {
+                        code: "secret_possible",
+                        detail: subject,
+                        rule: Some(rule.shown()),
+                        source: Some(rule.source),
+                    },
+                );
+            }
+            _ => asked.push(subject),
+        }
+    }
+    if !asked.is_empty() {
+        let mut shown: Vec<String> = asked.iter().take(3).cloned().collect();
+        if asked.len() > 3 {
+            shown.push(format!("+{}", asked.len() - 3));
+        }
+        verdict.keepable = false;
+        verdict.raise(
+            Action::Ask,
+            Reason::plain("secret_possible", shown.join(", ")),
+        );
+    }
+}
+
 /// What "always" proposes for a command no schema describes: its name and
 /// the options it starts with, then ` *` (`curl -s *`), so the kept rule
 /// spells every option it lets through; the exact command when an option
@@ -985,7 +1453,58 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
     // below, never allowed for want of a reason.
     let mut action = Action::Allow;
     let mut computed = false;
+    let mut secrets: Vec<String> = Vec::new();
+    let mut possible_secrets: Vec<String> = Vec::new();
+    // Named by one command of the line: never only possible.
+    let mut named_secrets: Vec<String> = Vec::new();
+    let mut secrets_unknown = false;
+    INDEX.with(|slot| *slot.borrow_mut() = None);
+    KERNEL.with(|kernel| {
+        kernel.set(
+            ctx.sandboxed
+                && !matches!(
+                    call,
+                    Call::Paths {
+                        tool: "read_file",
+                        ..
+                    }
+                ),
+        );
+    });
+    OBJECT.with(|object| object.set(false));
+    LINE_CHANGES.with(|changes| {
+        changes.set(match call {
+            Call::Terminal { command } => secrets::line_changes(command),
+            _ => false,
+        });
+    });
+    let mut kernel_refused: Vec<String> = Vec::new();
     let mut record = |text: String, verdict: Verdict| {
+        secrets_unknown |= verdict.secrets_unknown;
+        for secret in &verdict.kernel {
+            if !kernel_refused.contains(secret) {
+                kernel_refused.push(secret.clone());
+            }
+        }
+        for secret in &verdict.secrets {
+            if !secrets.contains(secret) {
+                secrets.push(secret.clone());
+            }
+        }
+        for secret in &verdict.possible {
+            if !possible_secrets.contains(secret) {
+                possible_secrets.push(secret.clone());
+            }
+        }
+        for secret in verdict
+            .secrets
+            .iter()
+            .filter(|s| !verdict.possible.contains(s))
+        {
+            if !named_secrets.contains(secret) {
+                named_secrets.push(secret.clone());
+            }
+        }
         if rank(verdict.action) > rank(action) {
             action = verdict.action;
         }
@@ -1006,6 +1525,20 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             reasons: verdict.reasons,
         });
     };
+    // The runtime's own store of conversations (lot C3.5, fifth pass, D1):
+    // the jail must read it, the runtime runs there, and a conversation
+    // that received a secret's content is kept in it. A command or code
+    // that names it may read those conversations: asked, said on the card.
+    let named_text: Option<String> = match call {
+        Call::Terminal { command } => Some((*command).to_string()),
+        Call::Code { text, .. } | Call::Text { text, .. } => Some((*text).to_string()),
+        Call::Paths { paths, .. } | Call::Search { paths, .. } => Some(paths.join("\n")),
+    };
+    if let Some(text) = named_text.filter(|text| names_the_session_store(text, &ctx.home)) {
+        let mut verdict = Verdict::new();
+        verdict.floor("session_store", String::new());
+        record(text.chars().take(200).collect(), verdict);
+    }
     let (tool, whole) = match call {
         Call::Terminal { command } => {
             let analysis = shell::analyze(command, ctx.cwd.clone(), &ctx.home);
@@ -1026,6 +1559,7 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                 } else {
                     verdict.floor("env_changed", name.clone());
                 }
+                possible_reads(&mut verdict, set, ctx);
                 record(String::new(), verdict);
             }
             for floor in analysis
@@ -1035,6 +1569,7 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
             {
                 let mut verdict = Verdict::new();
                 verdict.floor(floor.code, floor.detail.clone());
+                possible_reads(&mut verdict, set, ctx);
                 record(String::new(), verdict);
             }
             for sub in &analysis.subs {
@@ -1047,6 +1582,7 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                     Err((code, detail)) => {
                         let mut verdict = Verdict::new();
                         verdict.floor(code, detail);
+                        possible_reads(&mut verdict, set, ctx);
                         record(sub.subject(), verdict);
                     }
                 }
@@ -1056,6 +1592,9 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         Call::Text { tool, text } => {
             let mut verdict = Verdict::new();
             verdict.rule(set, ctx.sandboxed, tool, text, || "*".to_string());
+            for name in secrets::quoted(text) {
+                secret_path(&mut verdict, set, ctx, &name, ctx.cwd.as_deref());
+            }
             let shown: String = text.chars().take(200).collect();
             record(shown, verdict);
             (*tool, (*text).to_string())
@@ -1075,7 +1614,7 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                 record((*tool).to_string(), verdict);
             }
             for raw in *paths {
-                let mut verdict = Verdict::new();
+                let mut verdict = file_call(set, ctx, tool, raw);
                 if writes && !ctx.trusted {
                     let path_in_folder = ctx
                         .env_changed
@@ -1085,50 +1624,45 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
                         verdict.floor("folder_linter", linter);
                     }
                 }
-                let relative = ctx
-                    .root
-                    .as_deref()
-                    .and_then(|root| {
-                        super::paths::real(Path::new(raw))
-                            .strip_prefix(root)
-                            .ok()
-                            .map(Path::to_path_buf)
-                    })
-                    .map_or_else(|| raw.clone(), |rel| rel.to_string_lossy().into_owned());
-                match set.last_match(tool, &relative, ctx.sandboxed) {
-                    Some(rule) if rule.action != Action::Allow => {
-                        if rule.action == Action::Deny {
-                            verdict.denied_by = Some(format!(
-                                "{} (from {})",
-                                rule.shown(),
-                                source_name(rule.source)
-                            ));
-                        }
-                        verdict.keepable = false;
-                        verdict.raise(
-                            rule.action,
-                            Reason {
-                                code: "rule",
-                                detail: relative.clone(),
-                                rule: Some(rule.shown()),
-                                source: Some(rule.source),
-                            },
-                        );
-                    }
-                    Some(_) => {}
-                    None => verdict.floor("no_rule", relative.clone()),
+                // What returns the file's content: a read, and a patch's diff.
+                // Under the jail, a write over a secret the person has (the
+                // kernel refuses it, lot C3.5, fourth pass).
+                let overwrites = *tool == "write_file"
+                    && KERNEL.with(std::cell::Cell::get)
+                    && super::paths::real(Path::new(raw)).exists();
+                if matches!(*tool, "read_file" | "patch") || overwrites {
+                    secret_path(&mut verdict, set, ctx, raw, ctx.cwd.as_deref());
                 }
-                judge_path(
-                    &mut verdict,
-                    set,
-                    ctx,
-                    raw,
-                    ctx.cwd.as_deref(),
-                    Use::of(writes),
-                );
                 record(raw.clone(), verdict);
             }
             (*tool, paths.join("\n"))
+        }
+        Call::Code { tool, text } => {
+            let mut verdict = Verdict::new();
+            verdict.rule(set, ctx.sandboxed, tool, text, || "*".to_string());
+            for name in secrets::quoted(text) {
+                secret_path(&mut verdict, set, ctx, &name, ctx.cwd.as_deref());
+            }
+            // It can read anything the person can.
+            verdict.unresolved = true;
+            possible_reads(&mut verdict, set, ctx);
+            let shown: String = text.chars().take(200).collect();
+            record(shown, verdict);
+            (*tool, (*text).to_string())
+        }
+        Call::Search { paths, contents } => {
+            for raw in *paths {
+                let mut verdict = file_call(set, ctx, "search_files", raw);
+                if *contents {
+                    secret_path(&mut verdict, set, ctx, raw, ctx.cwd.as_deref());
+                    let real = super::paths::real(Path::new(raw));
+                    if real.is_dir() {
+                        secret_tree(&mut verdict, set, ctx, &real, secrets::Reach::All);
+                    }
+                }
+                record(raw.clone(), verdict);
+            }
+            ("search_files", paths.join("\n"))
         }
     };
     if judged.is_empty() {
@@ -1169,6 +1703,24 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         Some((text, rule)) => format!(
             "Sub Rosa's rules refuse `{text}`: the rule {rule} matches it. Do not run it another way; tell the person what you wanted to do."
         ),
+        None if !kernel_refused.is_empty() && matches!(call, Call::Paths { tool: "write_file" | "patch", .. }) => format!(
+            "Sub Rosa's sandbox does not let this run change {}: it may hold secrets, and only the person changes it. Do not change it another way; tell the person what to change.",
+            kernel_refused
+                .iter()
+                .take(3)
+                .map(|file| format!("`{file}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None if !kernel_refused.is_empty() => format!(
+            "Sub Rosa's sandbox does not let this run read {}: it may hold secrets. Do not read it another way. To read one, call read_file on it: Sub Rosa asks the person, and only a model that runs in a TEE gets its content. A program that loads it (a test, a development server) fails the same way: tell the person they can name the file in a rule in Settings, which makes it readable to every program and every model.",
+            kernel_refused
+                .iter()
+                .take(3)
+                .map(|file| format!("`{file}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         None => "Sub Rosa's rules refuse this call. Do not run it another way; tell the person what you wanted to do.".to_string(),
     });
     Decision {
@@ -1179,5 +1731,59 @@ pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
         rule_key,
         message,
         exact_reusable: !keepable && !computed,
+        secrets,
+        possible_secrets: possible_secrets
+            .into_iter()
+            .filter(|secret| !named_secrets.contains(secret))
+            .collect(),
+        secrets_unknown,
     }
+}
+
+/// A file tool's call on one path: the file rules, then the path.
+fn file_call(set: &RuleSet, ctx: &Context, tool: &str, raw: &str) -> Verdict {
+    let writes = matches!(tool, "write_file" | "patch");
+    let mut verdict = Verdict::new();
+    let relative = ctx
+        .root
+        .as_deref()
+        .and_then(|root| {
+            super::paths::real(Path::new(raw))
+                .strip_prefix(root)
+                .ok()
+                .map(Path::to_path_buf)
+        })
+        .map_or_else(|| raw.to_string(), |rel| rel.to_string_lossy().into_owned());
+    match set.last_match(tool, &relative, ctx.sandboxed) {
+        Some(rule) if rule.action != Action::Allow => {
+            if rule.action == Action::Deny {
+                verdict.denied_by = Some(format!(
+                    "{} (from {})",
+                    rule.shown(),
+                    source_name(rule.source)
+                ));
+            }
+            verdict.keepable = false;
+            verdict.raise(
+                rule.action,
+                Reason {
+                    code: "rule",
+                    detail: relative.clone(),
+                    rule: Some(rule.shown()),
+                    source: Some(rule.source),
+                },
+            );
+        }
+        Some(_) => {}
+        None => verdict.floor("no_rule", relative.clone()),
+    }
+    judge_path(
+        &mut verdict,
+        set,
+        ctx,
+        raw,
+        ctx.cwd.as_deref(),
+        Use::of(writes),
+    );
+    verdict
 }

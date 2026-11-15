@@ -201,8 +201,10 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
     let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    // The jail's kernel known to hold this session's secrets (an earlier
+    // answer said so): a command is asked, as before lot C3.5's third pass.
     let answers = toy.decide(
-        "",
+        "plugin._kernel_sessions[SESSION] = True",
         &[
             terminal("ls"),
             ("execute_code", serde_json::json!({"code": "print(1)"})),
@@ -215,12 +217,14 @@ fn the_rules_fail_closed_for_a_call_that_runs_something() {
         .as_str()
         .unwrap()
         .contains("\"unverified\""));
-    assert_eq!(answers[1]["action"], "approve");
+    // Code can read any secret: refused, never asked without the model's
+    // condition (lot C3.5).
+    assert_eq!(answers[1]["action"], "block");
     // A file tool goes on: the jail and the veto remain.
     assert_eq!(answers[2], Value::Null);
     // The gate itself raising asks too.
     let answers = toy.decide(
-        "def broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
+        "plugin._kernel_sessions[SESSION] = True\ndef broken(*a, **k):\n    raise RuntimeError('boom')\nplugin.rules_question = broken",
         &[terminal("ls")],
         None,
     );
@@ -269,7 +273,7 @@ fn without_coordinates_a_call_that_runs_something_is_asked() {
     };
     let path = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
     let answers = toy.decide(
-        "plugin._service.clear()",
+        "plugin._service.clear()\nplugin._kernel_sessions[SESSION] = True",
         &[
             terminal("ls"),
             ("execute_code", serde_json::json!({"code": "print(1)"})),
@@ -281,12 +285,15 @@ fn without_coordinates_a_call_that_runs_something_is_asked() {
         ],
         None,
     );
-    for answer in &answers[..3] {
-        assert_eq!(answer["action"], "approve", "{answers:?}");
-        assert!(answer["message"]
-            .as_str()
-            .unwrap()
-            .contains("\"unverified\""));
+    assert_eq!(answers[0]["action"], "approve", "{answers:?}");
+    assert!(answers[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("\"unverified\""));
+    // Code and what is typed into a process can read any secret: refused
+    // (lot C3.5).
+    for answer in &answers[1..3] {
+        assert_eq!(answer["action"], "block", "{answers:?}");
     }
     assert_eq!(answers[3], Value::Null);
 }
@@ -552,4 +559,266 @@ fn a_background_command_runs_the_guard_or_asks_and_no_shell_is_probed() {
     );
     assert_eq!(trusted[0], Value::Null, "{trusted:?}");
     assert!(!mark.exists(), "the plugin ran a shell to read its PATH");
+}
+
+/// Lot C3.5: the plugin tells the rules the model of the session's last
+/// completion; a secret file read for a model no catalog confirms in a TEE
+/// is refused, with the model named, and a template is let through.
+#[test]
+fn a_secret_read_is_refused_for_a_model_not_confirmed_in_a_tee() {
+    let Some(toy) = Toy::new("rules-plugin-secret") else {
+        return;
+    };
+    std::fs::write(toy.folder.join(".env"), "API_KEY=x\n").unwrap();
+    std::fs::write(toy.folder.join(".env.example"), "API_KEY=\n").unwrap();
+    let answers = toy.decide(
+        "plugin._note_model(session_id=SESSION, model='claude-opus-5-5@reasoning-effort=high')\n\
+         assert plugin.session_model(SESSION) == 'claude-opus-5-5@reasoning-effort=high'\n\
+         assert plugin.rules_question('terminal', {'command': 'ls'}, SESSION, 't')['model'].startswith('claude')\n\
+         assert plugin.rules_question('search_files', {'path': '.', 'target': 'files'}, SESSION, 't')['target'] == 'files'",
+        &[
+            terminal("cat .env"),
+            terminal("cat .env.example"),
+            ("read_file", serde_json::json!({ "path": ".env" })),
+        ],
+        None,
+    );
+    assert_eq!(answers[0]["action"], "block", "{answers:?}");
+    let message = answers[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`.env`") && message.contains("claude-opus-5-5"),
+        "{message}"
+    );
+    assert!(!message.contains("@reasoning"), "{message}");
+    assert_eq!(answers[1], Value::Null, "{answers:?}");
+    assert_eq!(answers[2]["action"], "block", "{answers:?}");
+}
+
+impl Toy {
+    /// Runs `body` with the plugin loaded as `plugin` (no service asked),
+    /// and reads the JSON lines it prints.
+    fn script(&self, body: &str) -> Vec<Value> {
+        self.decide(body, &[], None)
+    }
+}
+
+/// The plugin applies the app's table of secret names exactly as the app
+/// does (`secret_names::is_secret_path`), on one corpus.
+#[test]
+fn the_plugin_reads_secret_names_as_the_app_does() {
+    let Some(toy) = Toy::new("rules-plugin-names") else {
+        return;
+    };
+    let corpus = [
+        ".env",
+        ".ENV.local",
+        ".env.example",
+        ".env.local.example",
+        "config/.env.production",
+        "prod.env",
+        "src/secrets.rs",
+        "secrets.yaml",
+        "secret-request-response.json",
+        "credentials",
+        "credentials.json",
+        "gcp-credentials.json",
+        "CredentialStore.kt",
+        "id_ed25519",
+        "id_ed25519.pub",
+        "home/.ssh/config",
+        "home/.ssh/id_work.pub",
+        "home/.config/gh/hosts.yml",
+        ".npmrc",
+        ".envrc",
+        ".dev.vars",
+        "terraform.tfstate.backup",
+        "server.key",
+        "monkey.json",
+        "README.md",
+        "a/b/c",
+    ];
+    let paths = serde_json::to_string(&corpus).unwrap();
+    let out = toy.script(&format!(
+        "assert plugin._secret_names is not None\nprint(json.dumps([plugin.secret_name(p) for p in json.loads({paths:?})]))"
+    ));
+    let python: Vec<bool> = serde_json::from_value(out[0].clone()).unwrap();
+    for (path, said) in corpus.iter().zip(python) {
+        assert_eq!(
+            said,
+            super::secret_names::is_secret_path(std::path::Path::new(path)),
+            "{path}"
+        );
+    }
+}
+
+/// Lot C3.5, third and fourth passes: every model request names its
+/// session and its home to the provider proxy, read or not; a call that may
+/// have sent a secret's content marks its session at the app; what it
+/// returned carries the mark.
+#[test]
+fn a_session_that_read_a_secret_is_named_to_the_proxy() {
+    let Some(toy) = Toy::new("rules-plugin-mark") else {
+        return;
+    };
+    let out = toy.script(
+        "request = {'model': 'claude-opus-5-5', 'messages': [{'role': 'user', 'content': 'hi'}]}\n\
+         print(json.dumps(plugin._secret_header(request=request, session_id=SESSION)))\n\
+         plugin._note_secret_call(SESSION, 'c1', {'exposes_secrets': True, 'project_secrets': True, 'card': {'kernel': True}})\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='x', tool_call_id='c1', session_id=SESSION)))\n\
+         plugin._secret_outcome(tool_name='terminal', tool_call_id='c1', session_id=SESSION, status='ok')\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='API_KEY=x', tool_call_id='c1', session_id=SESSION)))\n\
+         plugin._note_secret_call(SESSION, 'c2', {'exposes_secrets': True})\n\
+         plugin._secret_outcome(tool_name='terminal', tool_call_id='c2', session_id='other', status='blocked', error_type='plugin_block')\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='y', tool_call_id='c2', session_id='other')))\n\
+         print(json.dumps(plugin.SECRET_MARK))",
+    );
+    // Before any read, the session and the home are named all the same:
+    // the proxy, not the plugin, knows what is marked.
+    let headers = &out[0]["request"]["extra_headers"];
+    assert_eq!(
+        headers["X-Subrosa-Secret-Session"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .next(),
+        Some(toy.session.as_str())
+    );
+    assert_eq!(
+        headers["X-Subrosa-Home"].as_str(),
+        Some(toy.home.to_string_lossy().as_ref())
+    );
+    assert!(headers.get("X-Subrosa-Secret-Received").is_none());
+    // A call's result before it ran is not marked; after, it ends with the
+    // mark.
+    assert_eq!(out[1], Value::Null);
+    assert!(out[2]
+        .as_str()
+        .unwrap()
+        .ends_with(super::secret_sessions::MARK));
+    // A call the person refused marks nothing.
+    assert_eq!(out[3], Value::Null);
+    assert_eq!(out[4], super::secret_sessions::MARK);
+    assert!(super::secret_sessions::marked(&[toy.session.as_str()]));
+}
+
+/// Lot C3.5, fourth pass (S2): a search of past sessions, which the runtime
+/// runs itself (no `transform_tool_result`), names the sessions it brought
+/// words from to the proxy through `post_tool_call`; the runtime's memory
+/// is not written from a session that received a secret, nor when the
+/// app's marks cannot be read.
+#[test]
+fn what_a_session_received_is_named_and_memory_is_closed() {
+    let Some(toy) = Toy::new("rules-plugin-received") else {
+        return;
+    };
+    let out = toy.script(
+        "import os\n\
+         found = json.dumps({'success': True, 'results': [{'session_id': 'past-1', 'snippet': 'x'}, {'session_id': 'past-2'}]})\n\
+         plugin._secret_outcome(tool_name='session_search', tool_call_id='s1', session_id=SESSION, status='ok', result=found)\n\
+         print(json.dumps(plugin._secret_header(request={'messages': []}, session_id=SESSION)['request']['extra_headers']))\n\
+         add = {'action': 'add', 'target': 'memory', 'content': 'x'}\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id='fresh')))\n\
+         marks = pathlib.Path(os.environ['HERMES_HOME']).parent / 'code-secret-sessions.json'\n\
+         marks.write_text(json.dumps({'sessions': {'past-1': 'now'}}))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id=SESSION)))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args={'action': 'remove', 'old_text': 'x'}, session_id=SESSION)))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id='fresh')))\n\
+         others = [{}, {'action': ''}, {'action': 'append'}, {'action': 'Remove', 'old_text': 'x'}, {'action': 'remove', 'operations': [{'action': 'add', 'content': 'x'}]}, {'operations': [{'action': 'remove', 'old_text': 'x'}, {'action': 'replace', 'old_text': 'x', 'content': 'y'}]}, {'operations': 'add'}, None]\n\
+         print(json.dumps([plugin._memory_gate(tool_name='memory', args=a, session_id=SESSION) for a in others]))\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args={'operations': [{'action': 'remove', 'old_text': 'x'}]}, session_id=SESSION)))\n\
+         marks.write_text('{broken')\n\
+         print(json.dumps(plugin._pre_tool_call(tool_name='memory', args=add, session_id='fresh', task_id='t', tool_call_id='m')))\n\
+         marks.unlink()\n\
+         print(json.dumps(plugin._memory_gate(tool_name='memory', args=add, session_id='fresh')))",
+    );
+    assert_eq!(
+        out[0]["X-Subrosa-Secret-Received"].as_str(),
+        Some("past-1,past-2")
+    );
+    assert_eq!(out[1], Value::Null, "an unmarked session writes its memory");
+    assert_eq!(
+        out[2]["action"], "block",
+        "received a marked session's words"
+    );
+    assert_eq!(out[3], Value::Null, "a removal adds nothing");
+    assert_eq!(out[4], Value::Null, "another session is not held");
+    // Only a known removal goes, alone or as a batch: an empty, unknown or
+    // differently written action, or a batch that adds, is refused (the
+    // pinned tool's actions: add, replace, remove; a batch wins over
+    // `action`).
+    for (at, answer) in out[5].as_array().unwrap().iter().enumerate() {
+        assert_eq!(answer["action"], "block", "call {at}: {answer}");
+    }
+    assert_eq!(out[6], Value::Null, "a batch of removals");
+    assert_eq!(out[7]["action"], "block", "marks that cannot be read");
+    assert_eq!(out[8], Value::Null);
+}
+
+/// Lot C3.5, fifth pass (D4): a program the sandbox refused a file that
+/// may hold secrets (a test that loads `.env`) gets a note the model is
+/// told to pass on, naming what lets it; any other failure gets none.
+#[test]
+fn a_kernel_refusal_of_a_secret_is_said_to_the_person() {
+    let Some(toy) = Toy::new("rules-plugin-kernel-note") else {
+        return;
+    };
+    let out = toy.script(
+        "failed = \"Error: EPERM: operation not permitted, open '/p/.env'\\n  at Object.openSync (node:fs:573:18)\\nError: Operation not permitted\"\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=failed, tool_call_id='k1', session_id=SESSION)))\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='cat: notes.txt: Operation not permitted', tool_call_id='k2', session_id=SESSION)))\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result='ok: .env loaded', tool_call_id='k3', session_id=SESSION)))",
+    );
+    let noted = out[0].as_str().unwrap();
+    assert!(
+        noted.contains("[Sub Rosa] The sandbox refused reading /p/.env"),
+        "{noted}"
+    );
+    assert!(noted.contains("name the file in a rule"), "{noted}");
+    assert_eq!(out[1], Value::Null, "not a secret's name");
+    assert_eq!(out[2], Value::Null, "no refusal");
+}
+
+/// Lot C3.5, D8: a call the service could not judge is refused when it
+/// may read a secret, whatever the tool; asked or let through otherwise.
+#[test]
+fn an_unanswered_call_that_may_read_a_secret_is_refused() {
+    let Some(toy) = Toy::new("rules-plugin-unanswered") else {
+        return;
+    };
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
+    drop(dead);
+    let key = toy.folder.join("server.key").to_string_lossy().into_owned();
+    let plain = toy.folder.join("src/x.rs").to_string_lossy().into_owned();
+    let answers = toy.decide(
+        "",
+        &[
+            ("read_file", serde_json::json!({ "path": key })),
+            ("read_file", serde_json::json!({ "path": plain })),
+            (
+                "search_files",
+                serde_json::json!({ "path": ".", "pattern": "KEY" }),
+            ),
+            (
+                "search_files",
+                serde_json::json!({ "path": ".", "pattern": "*.rs", "target": "files" }),
+            ),
+            terminal("cat .env"),
+            terminal("dd if=.npmrc"),
+            terminal("ls src"),
+            (
+                "patch",
+                serde_json::json!({ "path": key, "old_string": "a", "new_string": "b" }),
+            ),
+        ],
+        Some(&url),
+    );
+    for at in [0, 2, 4, 5, 7] {
+        assert_eq!(answers[at]["action"], "block", "{at}: {answers:?}");
+    }
+    assert_eq!(answers[1], Value::Null);
+    assert_eq!(answers[3], Value::Null);
+    // A command of a project not known to hold no secret, with no kernel
+    // known to hold them: refused too (lot C3.5, third pass).
+    assert_eq!(answers[6]["action"], "block");
 }

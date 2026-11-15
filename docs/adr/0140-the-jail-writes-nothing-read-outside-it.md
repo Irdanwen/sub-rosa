@@ -1414,6 +1414,102 @@ a mutant of its reading could register, then signal, a process of the
 person's. Past the deadline, a loop never stopped survives, and the sweep
 says so. A survivor keeps the jail and none of the app's grants.
 
+## Addendum 2026-11-09: the jail reads no secret file of the agent's
+
+Lot C3.5's third pass (ADR-0126, addendum of the same date) moves the
+boundary of secret files from the code rules' prediction into this
+profile. After the person's credential stores, a new section refuses
+`file-read-data`, `file-link`, `file-clone` and `file-write-unlink` on the
+agent's secret files (`.env` and its kin, keys, credentials, by the
+agent's table of names, case-blind regexes) under the person's home and
+the working folder, with three exceptions in the same section: a public
+key, source code and a template (outside a credential folder), and a file
+the person's code rules name exactly (`allow secret_file "<path>"`, read
+from the rules file beside the runtime's home at each spawn). The
+runtime's own home, its installation and the shared home are outside the
+section: the runtime's `.env` stays its own. The credential stores'
+section comes after it and still wins.
+
+`file-read-metadata` stays open: a secret's name is not its content, and
+`ls`, `git status` and every program that stats a folder keep working.
+Measured under `sandbox-exec` (`sandbox_profile_tests`): the corpus refused
+and allowed as the table says, links followed to their target, a clone, a
+hard link, a rename and a removal refused, `rg` and `grep -r` going on
+past each refused file, `git add -A` failing (said by git) only when a
+secret is neither ignored nor tracked.
+
+## Addendum 2026-11-10: a secret's folder, its other names, and writes (fourth pass)
+
+The third audit of lot C3.5 (7/10) found the section above protecting
+names of files, not folders: a credential folder of the project (`.ssh`,
+`.kube`) could be renamed, and its files read under a plain path. The
+section's reach also left out places the jail may write. The addendum of
+2026-11-09 above said "never read, linked, cloned, renamed or removed";
+that was false for a credential folder, and is corrected here.
+
+- **A folder whose name makes its files secrets** (a credential folder,
+  `.config` and `.config/gh`, `.config/gcloud` on the way to a known file;
+  `secret_names::is_secret_container`) is never renamed, linked, cloned or
+  removed (`file-write-unlink`, `file-link`, `file-clone`, the folder
+  itself, case-blind). Swapping it with `renamex_np` is refused the same
+  way. Any other folder that holds secrets may move: its secrets' names go
+  with it, and they stay refused wherever they land.
+- **Wherever the jail may write is in the section's reach**: the home, the
+  working folder, the jail's temp folder (outside the home in production,
+  under the app's `TMPDIR`), the reader's answer folder, and the parts of
+  the runtime's home it may write (its state folders, and anything beneath
+  the name of one of its state files). Before, a folder holding `.env`
+  moved to the temp folder or into `sessions/` was out of reach, and read.
+- **A secret is never written over.** `file-write-data` joins the refused
+  operations: `: > .env`, `>>`, an editor's save. The person's exact name
+  (`allow secret_file`) reopens reading and writing alike.
+- **No `allow` after the refusal.** The exceptions (a public key, source
+  code, a template, the person's exact names) are now left out of the
+  refusal itself (`require-not`). The third pass wrote them as an `allow`
+  after it, which granted `file-write-unlink` and `file-link` on every
+  public key, source file or `.txt` of the home, beyond every write grant:
+  a removal of `~/Documents/notes.txt` the jail's write rules never gave.
+  Found while writing this pass, held by a test under the real kernel.
+- **A secret's other names made before the run** (hard links) are refused
+  by name: at each spawn the working folder is walked (again only when a
+  secret has more than one name) and, when a secret of the folder or a file
+  of the home's credential folders has a name not found there, the home is
+  walked (its `Library` aside), within four seconds in all
+  (`secret_index::aliases`). A name not found in time is said in the log.
+  Every folder on the way to such a name, inside the reach, is never
+  renamed, swapped or cloned (`file-write-unlink`, `file-link`,
+  `file-clone` by literal): moved, the name would be another plain path.
+
+Measured under `sandbox-exec` (`the_kernel_holds_secrets_whose_folder_moves`):
+see ADR-0126's addendum of 2026-11-10 for the figures.
+
+## Addendum 2026-11-10: what the search for a secret's other names leaves out (D5)
+
+The other names of a secret (hard links made before the run) are looked
+for in the working folder, then, when one is missing, in the home within
+four seconds. Left out, and so not refused by name:
+
+- the home's `Library` (skipped: it is large, and holds the app's data);
+- another volume, and any folder outside the home (`/tmp`, `/Users/Shared`);
+- a name found after the four seconds;
+- an other name of a secret of another project of the home: only the
+  working folder's secrets and the files of the home's credential folders
+  are the ones whose names are looked for.
+
+A secret's name itself is refused wherever the jail may read or write.
+Making a new hard link is refused during the run (`file-link`).
+
+## Addendum 2026-11-10: the key of the served values (C3.5, sixth pass)
+
+The profile refuses the jail every operation on the key of the served
+values' prints (`code-secret-values-key`, in the folder above the runtime's
+home, beside the marks): `(deny file-read* file-write* (literal …))`. Its
+name is outside the agent's table of secret names on purpose, so this rule
+alone holds it (`the_kernel_keeps_the_key_of_the_served_values`). The same
+test records that another home's store of conversations stays readable to
+the jail: the prints are therefore not bound to a home (ADR-0126, addendum
+of the same date).
+
 ## Addendum 2026-11-12: two runs of one installation (tenth pass)
 
 **What failed.** A full suite on a loaded machine (`gate-load9`) failed

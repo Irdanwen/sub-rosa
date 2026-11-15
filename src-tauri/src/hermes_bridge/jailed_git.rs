@@ -90,7 +90,12 @@ pub(crate) fn run_capped(
     args: &[&str],
     cap: usize,
 ) -> Result<(Output, bool), AppError> {
-    output_capped(prepared(folder, args, GIT_TIMEOUT)?, GIT_TIMEOUT, Some(cap))
+    output_capped(
+        prepared(folder, args, GIT_TIMEOUT)?,
+        None,
+        GIT_TIMEOUT,
+        Some(cap),
+    )
 }
 
 /// The same, within `timeout`.
@@ -99,7 +104,32 @@ pub(crate) fn run_within(
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Result<Output, AppError> {
-    output_within(prepared(folder, args, timeout)?, timeout)
+    run_within_input(folder, args, None, timeout)
+}
+
+/// The same, with `input` on git's standard input (patterns read by
+/// `-f -`: what is searched for never shows in the process list).
+pub(crate) fn run_within_input(
+    folder: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+) -> Result<Output, AppError> {
+    run_within_capped(folder, args, input, timeout, None)
+}
+
+/// The same, reading at most `cap` bytes of each of git's outputs: past
+/// it, git's group is stopped (its status then is not a success; the
+/// output holds the first `cap` bytes). Lot C3.5, on the capped reader of
+/// C3.2 (seventh pass).
+pub(crate) fn run_within_capped(
+    folder: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+    cap: Option<usize>,
+) -> Result<Output, AppError> {
+    output_capped(prepared(folder, args, timeout)?, input, timeout, cap).map(|(output, _)| output)
 }
 
 /// The command for git `args` on `folder`, every layer applied, once the
@@ -173,27 +203,40 @@ pub(crate) fn confined_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
 /// open after it ended). Past it, git's whole process group is killed (git
 /// starts its helpers in it) and the pipes are not waited on any longer.
 fn output_within(cmd: Command, timeout: std::time::Duration) -> Result<Output, AppError> {
-    output_capped(cmd, timeout, None).map(|(output, _)| output)
+    output_capped(cmd, None, timeout, None).map(|(output, _)| output)
 }
 
 /// [`output_within`], each output read up to `cap` bytes when given: the
 /// pipe is read in chunks and left at the cap, and git's group is stopped
-/// by its exact id (the child's own group) as soon as one output is full.
+/// by its exact id (the child's own group) as soon as one output is full;
+/// `input`, when given, goes to git's standard input (lot C3.5).
 fn output_capped(
     mut cmd: Command,
+    input: Option<&[u8]>,
     timeout: std::time::Duration,
     cap: Option<usize>,
 ) -> Result<(Output, bool), AppError> {
     use std::io::Read as _;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    cmd.stdin(if input.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    })
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
     let deadline = std::time::Instant::now() + timeout;
     let mut child = cmd
         .spawn()
         .map_err(|error| AppError::new("git_unavailable", error.to_string()))?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = pipe.write_all(&input);
+        });
+    }
     let (sender, received) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
     let full = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>, is_out: bool| {
@@ -1478,7 +1521,7 @@ mod tests {
         ]);
         let started = std::time::Instant::now();
         let (output, cut) =
-            output_capped(cmd, std::time::Duration::from_secs(20), Some(1000)).unwrap();
+            output_capped(cmd, None, std::time::Duration::from_secs(20), Some(1000)).unwrap();
         let took = started.elapsed();
         assert!(cut);
         assert_eq!(output.stdout.len(), 1000);

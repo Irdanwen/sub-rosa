@@ -51,6 +51,14 @@ pub mod schema;
 pub mod schema_roles;
 pub mod schema_table;
 pub mod schema_table_run;
+pub mod secret_formats;
+pub mod secret_index;
+pub mod secret_names;
+pub mod secret_public;
+pub mod secret_sessions;
+pub mod secret_sqlite;
+pub mod secret_values;
+pub mod secrets;
 pub mod session;
 pub mod shell;
 pub mod shell_readers;
@@ -82,6 +90,17 @@ mod pass8_tests;
 mod plugin_tests;
 #[cfg(test)]
 mod property_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod secret_turn_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod secrets_audit_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod secrets_moves_tests;
+#[cfg(test)]
+mod secrets_tests;
 #[cfg(test)]
 mod semantics_tests;
 #[cfg(test)]
@@ -121,6 +140,9 @@ pub const TOOLS: &[&str] = &[
     "patch",
     "read_file",
     "search_files",
+    // A secret file's content read (lot C3.5): only a rule that names
+    // this tool answers it, never `*`, and never a project's allow.
+    secrets::TOOL,
     "*",
 ];
 
@@ -400,6 +422,18 @@ impl RuleSet {
 
 static PERSON_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// The runtime's home of this process (its store of conversations).
+static RUNTIME_HOME: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The runtime's home, when a runtime was spawned.
+#[must_use]
+pub fn runtime_home() -> Option<PathBuf> {
+    RUNTIME_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 fn person_file() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
     PERSON_FILE
         .lock()
@@ -410,8 +444,12 @@ fn person_file() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
 /// (as `checks::trust::use_home`): the app's data folder for the app, the
 /// CLI's own folder for the code CLI.
 pub fn use_home(hermes_home: &Path) {
+    *RUNTIME_HOME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hermes_home.to_path_buf());
     if let Some(dir) = hermes_home.parent() {
         *person_file() = Some(dir.join(FILE_NAME));
+        secret_sessions::use_dir(dir);
     }
 }
 
@@ -522,6 +560,17 @@ pub struct Ask {
     /// it had changed.
     #[serde(default)]
     pub env_unknown: bool,
+    /// The model of the session's last completion, as the runtime names
+    /// it: the one that would read what the call returns (lot C3.5).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `search_files`: `files` when it lists names only.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// `process`: the command the process runs, from the runtime's
+    /// registry; what is written to a shell is a command line.
+    #[serde(default)]
+    pub process_command: Option<String>,
 }
 
 /// What `env_changed` holds when the terminal's environment is unknown.
@@ -563,14 +612,28 @@ fn home_dir() -> Option<PathBuf> {
 const MAX_SHOWN: usize = 2000;
 
 /// The service's answer to `ask`, for a run in `root`, from a runtime that
-/// is (or is not) under the jail.
+/// is (or is not) under the jail, knowing nothing of the model: a secret
+/// file is then never read.
 #[must_use]
 pub fn answer(ask: &Ask, root: Option<&Path>, sandboxed: bool) -> serde_json::Value {
-    answer_trusting(
+    answer_with(ask, root, sandboxed, &secrets::ModelFacts::unknown)
+}
+
+/// [`answer`], with what `facts` tells of the model that would read a
+/// secret file's content (asked only when the call reads one).
+#[must_use]
+pub fn answer_with(
+    ask: &Ask,
+    root: Option<&Path>,
+    sandboxed: bool,
+    facts: &dyn Fn(&str) -> secrets::ModelFacts,
+) -> serde_json::Value {
+    answer_trusting_with(
         ask,
         root,
         sandboxed,
         crate::code::trust::store_path().as_deref(),
+        facts,
     )
 }
 
@@ -581,6 +644,19 @@ pub fn answer_trusting(
     root: Option<&Path>,
     sandboxed: bool,
     trust: Option<&Path>,
+) -> serde_json::Value {
+    answer_trusting_with(ask, root, sandboxed, trust, &secrets::ModelFacts::unknown)
+}
+
+/// [`answer_trusting`] and [`answer_with`] together: the project trust
+/// answers in `trust` (lot C3.2) and the model's facts (lot C3.5).
+#[must_use]
+pub fn answer_trusting_with(
+    ask: &Ask,
+    root: Option<&Path>,
+    sandboxed: bool,
+    trust: Option<&Path>,
+    facts: &dyn Fn(&str) -> secrets::ModelFacts,
 ) -> serde_json::Value {
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
@@ -651,10 +727,40 @@ pub fn answer_trusting(
             let command = ask.command.as_deref().unwrap_or_default();
             (Call::Terminal { command }, command.to_string())
         }
-        "execute_code" | "process" => {
+        "search_files" => (
+            Call::Search {
+                paths: &ask.paths,
+                contents: ask.target.as_deref() != Some("files"),
+            },
+            ask.paths.join(" "),
+        ),
+        "process" => {
+            let text = ask.text.as_deref().unwrap_or_default();
+            let call = match secrets::receiver(ask.process_command.as_deref()) {
+                // Typed into a shell under the jail: a command line, judged
+                // as one (the kernel holds the working tree's secrets
+                // whatever the fragments). Without the jail, a write may be
+                // half a line: code that may read anything.
+                secrets::Receiver::Shell if sandboxed => Call::Terminal { command: text },
+                secrets::Receiver::Shell => Call::Code {
+                    tool: &ask.tool_name,
+                    text,
+                },
+                secrets::Receiver::Unknown => Call::Code {
+                    tool: &ask.tool_name,
+                    text,
+                },
+                secrets::Receiver::Other => Call::Text {
+                    tool: &ask.tool_name,
+                    text,
+                },
+            };
+            (call, text.to_string())
+        }
+        "execute_code" => {
             let text = ask.text.as_deref().unwrap_or_default();
             (
-                Call::Text {
+                Call::Code {
                     tool: &ask.tool_name,
                     text,
                 },
@@ -671,6 +777,60 @@ pub fn answer_trusting(
         ),
     };
     let mut decision = decide(&set, &context, &call);
+    // A secret file's content goes only to a model that runs in a TEE
+    // (lot C3.5), whatever the rules said: otherwise the call is refused.
+    // It follows what may go out: the secrets the call names, those a
+    // read it cannot resolve may reach, and a project not yet listed.
+    let exposes = !decision.secrets.is_empty() || decision.secrets_unknown;
+    let model = if exposes {
+        let facts = facts(ask.model.as_deref().unwrap_or_default());
+        if facts.tee != secrets::Tee::Confirmed && decision.action != Action::Deny {
+            decision.action = Action::Deny;
+            decision.message = Some(secrets::refusal(
+                &facts,
+                &decision.secrets,
+                decision.secrets.len() == decision.possible_secrets.len(),
+            ));
+        }
+        Some(facts)
+    } else {
+        None
+    };
+    // A `read_file` of a secret the person may approve for a model in a
+    // TEE is served by the app, never read by the jail, whose kernel
+    // refuses it (lot C3.5, third pass).
+    let serve = ask.tool_name == "read_file"
+        && exposes
+        && decision.action != Action::Deny
+        && model
+            .as_ref()
+            .is_some_and(|facts| facts.tee == secrets::Tee::Confirmed);
+    if serve {
+        for path in &ask.paths {
+            secret_sessions::expect_serve(&ask.session_id, &paths::real(Path::new(path)));
+        }
+    }
+    // The files a call that may send a secret's content may read: their
+    // values are kept once it ran (lot C3.5, fifth pass, D1).
+    if exposes && decision.action != Action::Deny {
+        let files: Vec<PathBuf> = decision
+            .secrets
+            .iter()
+            .map(|subject| {
+                if let Some(rest) = subject.strip_prefix("~/") {
+                    home.join(rest)
+                } else if subject.starts_with('/') {
+                    PathBuf::from(subject)
+                } else {
+                    root.as_deref().unwrap_or(&home).join(subject)
+                }
+            })
+            .collect();
+        secret_values::expect(&ask.session_id, files);
+    }
+    let project_secrets = root
+        .as_deref()
+        .is_some_and(|root| !secret_index::for_root(root).entries.is_empty());
     // The reasons the card shows: what "this session" may lift for an
     // exact request, and nothing else.
     let reasons: Vec<session::Shown> = decision
@@ -709,7 +869,32 @@ pub fn answer_trusting(
         "session": session_offered,
         "card_id": card_id,
         "sandboxed": sandboxed,
+        // Under the jail the kernel holds the working tree's secret files;
+        // without it, the engine's reading of the command is all there is.
+        "kernel": sandboxed,
     });
+    if let Some(facts) = &model {
+        let named: Vec<&String> = decision
+            .secrets
+            .iter()
+            .filter(|secret| !decision.possible_secrets.contains(secret))
+            .take(secrets::MAX_NAMED)
+            .collect();
+        card["secrets"] = serde_json::json!(named);
+        card["possible_secrets"] = serde_json::json!(decision
+            .possible_secrets
+            .iter()
+            .take(secrets::MAX_NAMED)
+            .collect::<Vec<_>>());
+        card["possible_count"] = serde_json::json!(decision.possible_secrets.len());
+        card["secrets_unknown"] = serde_json::json!(decision.secrets_unknown);
+        card["model"] = serde_json::json!({
+            "id": facts.model,
+            "name": facts.name,
+            "tee": facts.tee == secrets::Tee::Confirmed,
+            "attested": facts.attested,
+        });
+    }
     if set.project_file_ignored {
         card["project_rules"] = serde_json::json!(PROJECT_FILE);
     }
@@ -736,6 +921,16 @@ pub fn answer_trusting(
         "action": decision.action.as_str(),
         "rule_key": decision.rule_key,
         "message": decision.message,
+        // What the plugin keeps of a call that may send a secret's content
+        // (lot C3.5): the session holds it from then on, and only the model
+        // confirmed here may read the conversation (`llm_request`).
+        "exposes_secrets": exposes,
+        "serve": serve,
+        "project_secrets": project_secrets,
+        "tee_model": model
+            .as_ref()
+            .filter(|facts| facts.tee == secrets::Tee::Confirmed)
+            .map(|facts| facts.model.clone()),
         "card": card,
         "elapsed_us": u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
     })

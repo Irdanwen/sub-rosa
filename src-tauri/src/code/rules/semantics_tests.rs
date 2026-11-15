@@ -349,6 +349,9 @@ fn ask(session_id: &str, command: &str, cwd: &Path) -> Ask {
         path: None,
         env_changed: Vec::new(),
         env_unknown: false,
+        model: None,
+        target: None,
+        process_command: None,
     }
 }
 

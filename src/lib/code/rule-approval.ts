@@ -15,6 +15,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 
+/// Where the closed list of default passwords that are never kept is
+/// written (ADR-0126, addendum of 2026-11-12).
+const DEFAULT_PASSWORDS_ADR =
+  "https://github.com/Irdanwen/sub-rosa/blob/main/docs/adr/0126-code-rules-judge-each-command-and-ask-what-they-cannot-read.md";
+
 /** The prefix the plugin's rule approvals start with
  * (`RULE_APPROVAL_CODE` in `src-tauri/src/hermes/subrosa_code.py`). */
 export const RULE_APPROVAL_CODE = "subrosa-rule-approval ";
@@ -40,6 +45,12 @@ type RuleCard = {
   untrusted?: unknown;
   offer_trust?: unknown;
   set_aside?: unknown;
+  secrets?: unknown;
+  possible_secrets?: unknown;
+  possible_count?: unknown;
+  secrets_unknown?: unknown;
+  kernel?: unknown;
+  model?: unknown;
 };
 
 function text(value: unknown): string {
@@ -84,6 +95,38 @@ export function ruleReasonText(reason: Reason, command: string): string {
         : t("Sub Rosa asks first for {command}.", { command: command || detail });
     case "external_directory":
       return t("{path} is outside this project.", { path: detail });
+    case "secret_read":
+      return reason.source === "person"
+        ? t("Your rule {rule} asks first before reading {path}, which may hold secrets.", {
+            rule: text(reason.rule),
+            path: detail,
+          })
+        : t("{path} may hold secrets, such as passwords, keys or tokens.", { path: detail });
+    case "secret_possible":
+      return t(
+        "It may read files Sub Rosa cannot name, and this project holds files that may hold secrets: {files}.",
+        { files: detail },
+      );
+    case "secret_kernel":
+      return t(
+        "{path} may hold secrets, and the sandbox does not let commands read it. A test or a server that loads it fails for the same reason. To let them, name the file in a rule in Settings, which makes it readable to every program and every model.",
+        { path: detail },
+      );
+    case "session_store":
+      return t(
+        "It may read the agent's own record of conversations, where a conversation that received a file that may hold secrets is kept.",
+      );
+    case "secret_unknown":
+      return t(
+        "Sub Rosa has not finished listing this project's files that may hold secrets, so it may read one.",
+      );
+    case "secret_tree_unknown":
+      return t(
+        "{path} holds more files than Sub Rosa reads, so it cannot tell whether one holds secrets.",
+        {
+          path: detail,
+        },
+      );
     case "unresolved_path":
       return t("Sub Rosa cannot tell where {word} points before the command runs.", {
         word: detail,
@@ -304,7 +347,63 @@ export function ruleApprovalDescription(description: unknown): string | null {
       sentences.push(ruleReasonText(reason, text(sub.text)));
     }
   }
-  if (card.session === false) {
+  const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((file): file is string => typeof file === "string") : [];
+  const secrets = [...strings(card.secrets), ...strings(card.possible_secrets)];
+  const exposes = secrets.length > 0 || card.secrets_unknown === true;
+  if (exposes) {
+    const model = (card.model ?? {}) as {
+      id?: unknown;
+      name?: unknown;
+      tee?: unknown;
+      attested?: unknown;
+    };
+    const name = text(model.name) || text(model.id);
+    const files =
+      secrets.length > 0 ? secrets.slice(0, 3).join(", ") : t("the project's secret files");
+    sentences.push(
+      model.tee === true && name
+        ? model.attested === true
+          ? t(
+              "If you allow it, the content of {files} goes to {model}, which Carpe Diem lists as running in a TEE with attestation.",
+              { files, model: name },
+            )
+          : t(
+              "If you allow it, the content of {files} goes to {model}, which Carpe Diem lists as end-to-end encrypted.",
+              { files, model: name },
+            )
+        : t("If you allow it, the content of {files} goes to the model of this run.", { files }),
+    );
+  }
+  if (exposes && card.kernel === false) {
+    sentences.push(
+      t(
+        "Without the sandbox, Sub Rosa can only tell what a command reads from its words: a program may still reach a secret file it does not name.",
+      ),
+    );
+  }
+  if (exposes) {
+    sentences.push(
+      t("Sub Rosa asks again each time the agent reads a file that may hold secrets."),
+    );
+    // What the reading leaves unprotected, said where the reading is asked
+    // (D8-4): the closed list of default passwords (ADR-0126).
+    sentences.push(
+      t(
+        "A few passwords, such as password, changeme or admin, are not protected here because they appear everywhere: they are default or very common passwords, which an attacker tries first ({link}).",
+        { link: DEFAULT_PASSWORDS_ADR },
+      ),
+    );
+    // The cost of an approval, said only where one is possible: a model the
+    // catalog lists in a TEE (any other is refused, and never claimed one).
+    if ((card.model as { tee?: unknown } | undefined)?.tee === true) {
+      sentences.push(
+        t(
+          "Afterwards, this conversation goes only to a model that runs in a TEE for as long as it holds what it read, even after you forget it in Settings, Privacy. The agent's summaries, compressions and image reading go there too, until you forget it. The model can still send what it reads to the internet from the sandbox.",
+        ),
+      );
+    }
+  } else if (card.session === false) {
     sentences.push(
       t("Part of this request is known only when it runs, so this session will ask again."),
     );

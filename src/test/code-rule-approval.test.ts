@@ -171,6 +171,90 @@ describe("a code rule's approval", () => {
     expect(text).toContain("* names files that are only known when the command runs.");
   });
 
+  it("names a secret file, the model it would go to, and asks again each time", () => {
+    const card = {
+      tool: "terminal",
+      command: "cat .env",
+      subcommands: [
+        { text: "cat .env", action: "ask", reasons: [{ code: "secret_read", detail: ".env" }] },
+      ],
+      proposals: [],
+      keepable: false,
+      session: false,
+      secrets: [".env"],
+      model: { id: "e2ee-glm-5-2-p", name: "GLM 5.2", tee: true, attested: true },
+    };
+    const text = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(card)) ?? "";
+    expect(text).toContain(".env may hold secrets, such as passwords, keys or tokens.");
+    expect(text).toContain(
+      "If you allow it, the content of .env goes to GLM 5.2, which Carpe Diem lists as running in a TEE with attestation.",
+    );
+    expect(text).toContain(
+      "Sub Rosa asks again each time the agent reads a file that may hold secrets.",
+    );
+    expect(text).not.toContain("known only when it runs");
+    expect(ruleApprovalAllowsAlways(RULE_APPROVAL_CODE + JSON.stringify(card))).toBe(false);
+    // A read it cannot resolve names the secret files it may reach.
+    const possible = {
+      ...card,
+      subcommands: [
+        {
+          text: "cat $(echo x)",
+          action: "ask",
+          reasons: [{ code: "secret_possible", detail: ".env, config/.env.local" }],
+        },
+      ],
+      secrets: [],
+      possible_secrets: [".env", "config/.env.local"],
+    };
+    const maybe = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(possible)) ?? "";
+    expect(maybe).toContain(
+      "It may read files Sub Rosa cannot name, and this project holds files that may hold secrets: .env, config/.env.local.",
+    );
+    expect(maybe).toContain("the content of .env, config/.env.local goes to GLM 5.2");
+    // What allowing it costs afterwards: forgetting does not reopen the
+    // conversation that read (ADR-0126 addendum of 2026-11-11, D6-2).
+    expect(maybe).toContain(
+      "for as long as it holds what it read, even after you forget it in Settings, Privacy",
+    );
+    expect(maybe).toContain("image reading go there too, until you forget it");
+    // What the reading leaves unprotected (D8-4).
+    // Said exactly (D9-5): never "they protect nothing".
+    expect(maybe).toContain(
+      "are not protected here because they appear everywhere: they are default or very common passwords, which an attacker tries first",
+    );
+    expect(maybe).not.toContain("protect nothing");
+    expect(maybe).toContain("docs/adr/0126-");
+    // End-to-end encrypted, without the attestation: never said attested.
+    const e2ee = { ...card, model: { id: "x", name: "X", tee: true, attested: false } };
+    const said = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(e2ee)) ?? "";
+    expect(said).toContain("which Carpe Diem lists as end-to-end encrypted.");
+    expect(said).not.toContain("attestation");
+    // Without the sandbox, the card says the guarantee is weaker.
+    const open = { ...card, kernel: false };
+    expect(ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(open)) ?? "").toContain(
+      "Without the sandbox, Sub Rosa can only tell what a command reads from its words",
+    );
+    const held = { ...card, kernel: true };
+    expect(ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(held)) ?? "").not.toContain(
+      "Without the sandbox",
+    );
+    // Never a TEE claim the card does not carry.
+    const unknown = {
+      ...card,
+      model: { id: "claude-opus-5-5", name: "Claude Opus 5.5", tee: false },
+    };
+    const plain = ruleApprovalDescription(RULE_APPROVAL_CODE + JSON.stringify(unknown)) ?? "";
+    expect(plain).toContain("goes to the model of this run.");
+    expect(plain).not.toContain("TEE");
+  });
+
+  it("asks the rules with the model of the session's last completion", () => {
+    expect(plugin).toContain('register_hook("post_api_request", _note_model)');
+    expect(plugin).toContain('body["model"] = model');
+    expect(plugin).toContain('register_middleware("llm_request", _secret_header)');
+  });
+
   it("says what always means on a rule's card", () => {
     expect(approvalAlwaysNote("<terminal> (plugin approval rule)")).toContain(
       "rules shown above in your settings",

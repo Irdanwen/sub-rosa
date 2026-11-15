@@ -1743,6 +1743,25 @@ _Avoid:_ "CI", "pipeline", "hook" for it.
 a file (biome, prettier, rustfmt, ruff, gofmt, shfmt), run in the jail right
 after `write_file` or `patch`, inside the call's step.
 
+**Secret file** (of a code run) — a file the agent's own list of names
+calls a secret (`.env`, `.env.*`, keys, credentials, a credential folder;
+never a file of source code, never a template like `.env.example`), or a
+hard link to one. Reading one asks whatever the code rules say, and so
+does a read the engine cannot resolve when the project holds one; only the
+person's rule naming `secret_file` answers it, never a project's; its
+content goes only to a model the catalog lists as running in a TEE, on
+Carpe Diem's V1 endpoint (lot C3.5, ADR-0126 addenda of 2026-11-07). Under
+the jail, the kernel refuses every read of one; an approved read is served
+by the app (addendum of 2026-11-09). A conversation that received one, or
+received the words of one (a search of past sessions, a delegated child),
+is a **marked session**: the provider proxy sends its requests only to a
+model in a TEE, from the marks it reads itself. A **served value** is a
+value of a secret file the app let a model read, kept as keyed prints: no
+request that carries it goes to a model outside a TEE. _Avoid:_
+"sensitive file" for it (the Files panel's wider check), "the one list"
+(the council's broader `SECRET_FILE_PATTERNS`), "private model" (the
+catalog's `private` is a retention policy, not a TEE).
+
 **Code rule** — what a call of a code run may do without asking: allow, ask
 first or deny, for a tool and a pattern (`terminal "git checkout *"`, a
 folder out of the project, a file tool's path), the same three answers as a

@@ -51,6 +51,12 @@ impl Toy {
     pub fn run(&self, command: &str) -> Decision {
         self.run_with(&RuleSet::assemble(None, Some(&self.root)), command, true)
     }
+
+    /// A command without the jail: what the engine alone decides (the jail's
+    /// kernel holds the working tree's secret files, lot C3.5).
+    pub fn open(&self, command: &str) -> Decision {
+        self.run_with(&RuleSet::assemble(None, Some(&self.root)), command, false)
+    }
 }
 
 fn codes(decision: &Decision) -> Vec<&'static str> {
@@ -245,7 +251,8 @@ fn wrappers_are_taken_off_and_the_command_they_run_is_judged() {
 fn a_path_out_of_the_project_is_named() {
     let toy = Toy::new();
     for (command, shown) in [
-        ("cat ~/.ssh/id_rsa", "~/.ssh/id_rsa"),
+        // (Not a key: the jail's kernel refuses a secret file, lot C3.5.)
+        ("cat ~/notes/todo.txt", "~/notes/todo.txt"),
         ("cat ../../etc/x", ""),
         ("echo hi > ~/.bashrc", "~/.bashrc"),
         ("cd .. && ls", ""),

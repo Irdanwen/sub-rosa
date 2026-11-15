@@ -1,0 +1,1505 @@
+//! Lot C3.5, sixth pass (D1a, D1c, D1d): each format of the table keeps its
+//! secret fields and nothing public. The fifth audit's cases (`essais5/`)
+//! are here. Fake values only.
+
+use std::path::Path;
+
+use base64::Engine as _;
+
+use super::*;
+
+fn kept(path: &str, text: &str) -> Vec<String> {
+    extract(Path::new(path), text).values
+}
+
+/// Every format: the secret field kept, alone; what is public, left out.
+#[test]
+fn each_format_keeps_its_secret_fields_and_nothing_public() {
+    let cases: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            ".npmrc",
+            "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=npm_FAKEa1b2c3d4e5f6g7h8i9\nalways-auth=true\n",
+            &["npm_FAKEa1b2c3d4e5f6g7h8i9"],
+            // `always-auth` is named, but `true` is a trivial form.
+            &["true", "https", "registry.npmjs.org", "https://registry.npmjs.org/"],
+        ),
+        (
+            ".npmrc",
+            "//npm.example.test/:_auth=dXNlcjpGYWtlLVBhc3N3b3JkLTc3\n",
+            &["dXNlcjpGYWtlLVBhc3N3b3JkLTc3", "user:Fake-Password-77", "Fake-Password-77"],
+            &[],
+        ),
+        (
+            ".netrc",
+            "machine api.example.test login fakeuser password ghp_FAKE0123456789abcdef\n",
+            &["ghp_FAKE0123456789abcdef"],
+            &["api.example.test", "fakeuser"],
+        ),
+        (
+            ".pgpass",
+            "db.internal:5432:app:appuser:Fake-Pg-Pass-77\n# comment:x:y:z:w\nh:1:d:u:with\\:colon-99\n",
+            &["Fake-Pg-Pass-77", "with:colon-99"],
+            &["db.internal", "5432", "appuser"],
+        ),
+        (
+            "credentials.json",
+            "{\"installed\":{\"client_id\":\"123-x.apps.googleusercontent.com\",\"client_secret\":\"GOCSPX-FAKE-abcdef123\",\"project_id\":\"acme-prod-2024\",\"auth_uri\":\"https://accounts.example.test/o/oauth2/auth\"}}",
+            &["GOCSPX-FAKE-abcdef123"],
+            &["123-x.apps.googleusercontent.com", "oauth2"],
+        ),
+        (
+            "service-account.json",
+            "{\n  \"type\": \"service_account\",\n  \"private_key_id\": \"abc\",\n  \"private_key\": \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKEFAKE\\nAbCdEfGhIjKlMnOpQrStUvWxYz0123456789FAKEFAKE\\n-----END PRIVATE KEY-----\\n\",\n  \"client_email\": \"x@acme-prod.iam.example.test\"\n}\n",
+            &[
+                "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKEFAKE",
+                "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789FAKEFAKE",
+                "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwFAKEFAKEFAKEFAKEAbCdEfGhIjKlMnOpQrStUvWxYz0123456789FAKEFAKE",
+            ],
+            &["-----BEGIN PRIVATE KEY-----", "service_account", "abc"],
+        ),
+        (
+            "home/.docker/config.json",
+            "{\"auths\":{\"https://index.docker.io/v1/\":{\"auth\":\"dXNlcjpGYWtlLURvY2tlci05OQ==\"}}}",
+            &["dXNlcjpGYWtlLURvY2tlci05OQ==", "user:Fake-Docker-99", "Fake-Docker-99"],
+            &["https://index.docker.io/v1/"],
+        ),
+        (
+            "terraform.tfstate",
+            "{\"outputs\":{\"db_password\":{\"value\":\"Tf-Out-Secret-55\",\"sensitive\":true},\"bucket\":{\"value\":\"acme-prod-2024\",\"sensitive\":false}},\"resources\":[{\"instances\":[{\"attributes\":{\"password\":\"Tf-Attr-Pass-66\",\"region\":\"eu-west-1\"}}]}]}",
+            &["Tf-Out-Secret-55", "Tf-Attr-Pass-66"],
+            &["eu-west-1"],
+        ),
+        (
+            // A sensitive output is kept from four characters.
+            "prod.tfstate",
+            "{\"outputs\":{\"pin\":{\"value\":\"Pq7x\",\"sensitive\":true},\"count\":{\"value\":\"Pq7y\",\"sensitive\":false}}}",
+            &["Pq7x"],
+            &["Pq7y"],
+        ),
+        (
+            "home/.kube/config",
+            "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNGQUtFCg==\n    server: https://k8s.example.test:6443\n  name: prod\nusers:\n- name: x\n  user:\n    token: eyJhbGciOiJSUzI1NiJ9.FAKE0123.FAKE4567\n    client-key-data: LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpGQUtFCg==\n",
+            &[
+                "eyJhbGciOiJSUzI1NiJ9.FAKE0123.FAKE4567",
+                "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpGQUtFCg==",
+            ],
+            // The authority's certificate is public, but its name says no
+            // secret: it goes through the test of entropy, which keeps it
+            // (a token's shape), as any field whose name is not secret.
+            &["prod", "x", "https", "k8s.example.test", "https://k8s.example.test:6443"],
+        ),
+        (
+            "home/.config/gh/hosts.yml",
+            "github.com:\n    user: fakeuser\n    oauth_token: gho_FAKE0123456789abcdefABCDEF\n    git_protocol: https\n",
+            &["gho_FAKE0123456789abcdefABCDEF"],
+            &["fakeuser", "https"],
+        ),
+        (
+            "home/.aws/credentials",
+            "[default]\naws_access_key_id = AKIAFAKE0123456789XY\naws_secret_access_key = FAKEwJalrXUtnFEMI/K7MDENG/bPxRfiCY\nregion = eu-west-1\n",
+            &["FAKEwJalrXUtnFEMI/K7MDENG/bPxRfiCY"],
+            &["[default]", "eu-west-1"],
+        ),
+        (
+            ".git-credentials",
+            "https://fakeuser:ghp_FAKEgitcred0123456789@github.com\n",
+            &["ghp_FAKEgitcred0123456789"],
+            &["github.com", "fakeuser"],
+        ),
+        (
+            "server.key",
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEline1\nAbCdEfGhIjKlMnOpQrStUvWxYz0123456789line2\n-----END PRIVATE KEY-----\n",
+            &[
+                "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEline1",
+                "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789line2",
+            ],
+            &["-----BEGIN PRIVATE KEY-----"],
+        ),
+        (
+            ".env",
+            "export API_KEY=\"sk-live-4f9c2e7a1b3d5f60FAKE\"\nDATABASE_URL=postgres://app:Pa55-w0rd-q@db.internal:5432/app\nAWS_REGION=eu-west-1\nS3_BUCKET=acme-prod-2024\nGOOGLE_CLIENT_ID=123456-abc.apps.googleusercontent.com\nDATABASE_HOST=db.internal.example.com\nAPP_NAME=AcmeDashboard\nPRIVATE_KEY=\"-----BEGIN KEY-----\nQWxhZGRpbjpvcGVuIHNlc2FtZQFAKEline\n-----END KEY-----\"\nRANDOM_LOOKING=Zx8Qp2Lm9Vt4Rk7Wn3Hy\n",
+            &[
+                "sk-live-4f9c2e7a1b3d5f60FAKE",
+                "Pa55-w0rd-q",
+                "QWxhZGRpbjpvcGVuIHNlc2FtZQFAKEline",
+                "Zx8Qp2Lm9Vt4Rk7Wn3Hy",
+            ],
+            &[
+                "eu-west-1",
+                "123456-abc.apps.googleusercontent.com",
+                "db.internal.example.com",
+                "postgres",
+                "5432",
+            ],
+        ),
+    ];
+    for (path, text, secret, public) in cases {
+        let found = kept(path, text);
+        for value in *secret {
+            assert!(
+                found.contains(&value.to_string()),
+                "{path}: {value} not kept: {found:?}"
+            );
+        }
+        for value in *public {
+            assert!(
+                !found.contains(&value.to_string()),
+                "{path}: {value} kept: {found:?}"
+            );
+        }
+        assert!(extract(Path::new(path), text).recognized, "{path}");
+    }
+}
+
+/// The app reads YAML line by line (it ships no YAML parser): on the shapes
+/// secret files write, it keeps what a full parser's tree would.
+#[test]
+fn yaml_read_by_lines_keeps_what_a_parser_would() {
+    let docs = [
+        // A kubeconfig: lists, maps, a token, key data in base64.
+        "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: TFMwdExTMUNSVWRKVGlCRFJWSlU=\n    server: https://k8s.example.test:6443\n  name: prod\ncontexts:\n- context:\n    cluster: prod\n    user: admin\n  name: prod\ncurrent-context: prod\nkind: Config\nusers:\n- name: admin\n  user:\n    client-key-data: LS0tLS1CRUdJTkZha2VLZXlEYXRhOTg3NjU0MzIx\n    token: \"Kb7f3a9c2e1d4b6a8f0e2c4a6b8d0f1e3a5c7\" # the admin's\n",
+        // gh's hosts.yml.
+        "github.com:\n    user: fakeuser\n    oauth_token: Gh0123456789abcdefABCDEF0123\n    git_protocol: https\n",
+        // A block scalar, single quotes, a comment, a document marker.
+        "---\n# made by the test\napi:\n  key: 'Sq-it''s-9f8e7d6c5b4a3210'\n  private_key: |\n    -----BEGIN PRIVATE KEY-----\n    MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFake0123\n    AbCdEfGhIjKlMnOpQrStUvWxYz9876543210\n    -----END PRIVATE KEY-----\n  region: eu-west-1\n",
+        // A document written as JSON.
+        "{\"password\": \"Js-0a1b2c3d4e5f6g7h\", \"host\": \"db.example.test\"}",
+    ];
+    for doc in docs {
+        let by_lines = kept("secrets.yaml", doc);
+        let tree: serde_json::Value = serde_yaml::from_str(doc).unwrap();
+        let mut by_parser = Kept::new(MIN_VALUE_CHARS);
+        super::tree(&tree, None, &mut by_parser);
+        let (mut a, mut b) = (by_lines.clone(), by_parser.values);
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "{doc}");
+        assert!(!by_lines.is_empty(), "{doc}");
+        assert!(extract(Path::new("secrets.yaml"), doc).recognized);
+    }
+    assert!(kept("secrets.yaml", docs[0])
+        .contains(&"Kb7f3a9c2e1d4b6a8f0e2c4a6b8d0f1e3a5c7".to_string()));
+    assert!(kept("secrets.yaml", docs[2]).contains(&"Sq-it's-9f8e7d6c5b4a3210".to_string()));
+    assert!(!extract(Path::new("secrets.yaml"), "just words, no field\n").recognized);
+}
+
+/// D1c: what is not kept by design, said in the addendum: under a field
+/// named as a secret, a value shorter than four characters or trivial (a
+/// PIN, a numeric password); under one not named, a value shorter than
+/// eight or of a public form (a number, words in lower case). A
+/// dictionary password under a named field is kept.
+#[test]
+fn short_and_dictionary_passwords_are_not_kept() {
+    for text in [
+        "PIN=48213\n",
+        "ACCOUNT=12345678901\n",
+        "SHORT=abc1234\n",
+        "DB_PASSWORD=abc\n",
+        "DB_PASSWORD=12345678\n",
+        "API_KEY=1234\n",
+        "ADMIN=correcthorsebattery\n",
+        // A default credential, even named (D7-2).
+        "DB_PASSWORD=changeme\n",
+    ] {
+        assert!(kept(".env", text).is_empty(), "{text}");
+    }
+    for (text, value) in [
+        ("PASS=Hk7!x2\n", "Hk7!x2"),
+        ("DB_PASSWORD=${OTHER_PASSWORD}\n", "${OTHER_PASSWORD}"),
+        ("DB_PASSWORD=correcthorsebattery\n", "correcthorsebattery"),
+        ("ADMIN_PASSWORD=sunshine-dragon\n", "sunshine-dragon"),
+        ("DB_PASSWORD=$ecretPa55\n", "$ecretPa55"),
+        ("API_KEY=ab12\n", "ab12"),
+    ] {
+        assert_eq!(kept(".env", text), vec![value.to_string()], "{text}");
+    }
+}
+
+/// Fail closed: in a secret file every field's value is kept, whatever its
+/// field's name; no name leaves a value out (the fifth review's holes:
+/// `SUPPORT_TOKEN` read as `port`, `Authorization`, `PASSWORD1`, `SECRET2`
+/// and `AUTH_HEADER` lost). A value with blanks is kept in pieces too.
+#[test]
+fn every_field_of_a_secret_file_is_kept_whatever_its_name() {
+    for key in [
+        "Authorization",
+        "PASSWORD1",
+        "SECRET2",
+        "AUTH_HEADER",
+        "SUPPORT_TOKEN",
+        "PASSPORT_SECRET",
+        "GHOST_TOKEN",
+        "AUTH_URL_SECRET",
+        "PORT_LABEL",
+        "SUPPORT_EMAIL",
+        "HOST_ALIAS",
+        "APP_NAME",
+        "TOKEN_TYPE_NOTE",
+    ] {
+        let text = format!("{key}=Kq7xP2mZ9vL4nR8tW3yBfH6d\n");
+        assert_eq!(
+            kept(".env", &text),
+            vec!["Kq7xP2mZ9vL4nR8tW3yBfH6d".to_string()],
+            "{text}"
+        );
+        let json = format!("{{\"{key}\": \"Kq7xP2mZ9vL4nR8tW3yBfH6d\"}}");
+        assert_eq!(
+            kept("credentials.json", &json),
+            vec!["Kq7xP2mZ9vL4nR8tW3yBfH6d".to_string()],
+            "{json}"
+        );
+    }
+    let header = kept(".env", "AUTH_HEADER=Bearer Zq81-plain-token-x\n");
+    assert!(
+        header.contains(&"Zq81-plain-token-x".to_string()),
+        "{header:?}"
+    );
+    assert!(
+        header.contains(&"Bearer Zq81-plain-token-x".to_string()),
+        "{header:?}"
+    );
+    // A name by a root or with trailing digits is named: a password of
+    // lower-case words, which a field not named leaves out, is kept.
+    for key in [
+        "Authorization",
+        "PASSWORD1",
+        "SECRET2",
+        "clientSecret",
+        "x_authtoken",
+    ] {
+        let text = format!("{key}=correcthorsebattery\n");
+        assert_eq!(
+            kept(".env", &text),
+            vec!["correcthorsebattery".to_string()],
+            "{text}"
+        );
+    }
+    assert!(kept(".env", "ADMIN=correcthorsebattery\n").is_empty());
+    // Its pieces cut on blanks are kept from eight: not `Bearer`.
+    assert!(!header.contains(&"Bearer".to_string()), "{header:?}");
+    // A named setting of a trivial form, a setting in lower case: not kept.
+    assert!(kept(".npmrc", "always-auth=true\n").is_empty());
+    assert!(kept(".env", "NODE_ENV=production\n").is_empty());
+    let yaml = kept(
+        "secrets.yaml",
+        "headers:\n  Authorization: Basic dXNlcjpwYXNzd29yZA==\n",
+    );
+    assert!(
+        yaml.contains(&"dXNlcjpwYXNzd29yZA==".to_string()),
+        "{yaml:?}"
+    );
+    // A value that is not an address, though it holds `://`: kept whole.
+    let odd = kept(
+        ".env",
+        "DB_PASSWORD=a b://c-d-e-f\nTOKEN=x_y://zq-81-plain\n",
+    );
+    for value in ["a b://c-d-e-f", "x_y://zq-81-plain"] {
+        assert!(odd.contains(&value.to_string()), "{value}: {odd:?}");
+    }
+    // A token in an address's path, with a secret's shape: kept (since the
+    // eleventh pass, twenty characters at the entropy, D10-4).
+    assert!(kept(
+        ".env",
+        "HOOK=https://hooks.example.test/services/Zq81-long-hook-word-Kq8z\n"
+    )
+    .contains(&"Zq81-long-hook-word-Kq8z".to_string()));
+    // An address gives its password whatever its field, and never itself
+    // whole (D10-4).
+    let url = kept(
+        ".env",
+        "DATABASE_URL=postgres://app:Pa55-w0rd-q@db.internal:5432/app\n",
+    );
+    assert_eq!(url, ["Pa55-w0rd-q"]);
+    for value in ["postgres", "5432", "app", "db.internal"] {
+        assert!(!url.contains(&value.to_string()), "{value}: {url:?}");
+    }
+}
+
+/// An address is kept whole and in pieces, cut on `/ ? # & = : @ ;`, as
+/// written and decoded: a token in the fragment, a piece of the query
+/// without `=`, a password in percent escapes, a token in the path. Whole,
+/// it is left out only when none of its pieces is kept and it holds no
+/// password.
+#[test]
+fn an_address_is_kept_whole_and_in_pieces() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "CALLBACK=https://h.example.test/cb#access_token=Zq81plainfragtoken\n",
+            &["Zq81plainfragtoken"],
+        ),
+        (
+            "HOOK=https://h.example.test/x?Zq81plainquerytokenXY\n",
+            &["Zq81plainquerytokenXY"],
+        ),
+        (
+            "DATABASE_URL=postgres://app:eu%2Dwest%2D1@db.internal:5432/app\n",
+            &["eu-west-1", "eu%2Dwest%2D1"],
+        ),
+        (
+            "DATABASE_URL=postgres://app:p%40ss%2Fw0rd-x@db.internal:5432/app\n",
+            &["p@ss/w0rd-x", "p%40ss%2Fw0rd-x"],
+        ),
+        (
+            "SLACK=https://hooks.slack.com/services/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\n",
+            &["Zq81xK7pQ2mZ9vL4nR8tW3yB"],
+        ),
+        (
+            "HOOK=https://h.example.test/a/Zq81%2Dplain%2Dpath%2Dtoken\n",
+            &["Zq81-plain-path-token", "Zq81%2Dplain%2Dpath%2Dtoken"],
+        ),
+        (
+            "AUTH_HEADER=Bearer https://h.example.test/t;sid=Zq81xK7pQ2mZ9vL4nR8tW3yB\n",
+            &["Zq81xK7pQ2mZ9vL4nR8tW3yB"],
+        ),
+        // Under a field not named, an address alone with one `k=v` and no
+        // `;` or `&`: only the query's reading keeps the value (the pairs'
+        // reading does not apply).
+        (
+            "HOOK=https://h.example.test/x?ref=Zq81xK7pQ2mZ9vL4nR8tW3yB\n",
+            &["Zq81xK7pQ2mZ9vL4nR8tW3yB"],
+        ),
+    ];
+    for (text, values) in cases {
+        let found = kept(".env", text);
+        for value in *values {
+            assert!(
+                found.contains(&value.to_string()),
+                "{text}: {value} not kept: {found:?}"
+            );
+        }
+        // An address is never kept whole (D10-4), nor its host alone (a
+        // named phrase that holds one, `Bearer https://...`, is kept as
+        // the phrase it is).
+        assert!(
+            !found
+                .iter()
+                .any(|value| (value.contains("://") && !value.contains(' '))
+                    || ["h.example.test", "hooks.slack.com", "db.internal"]
+                        .contains(&value.as_str())),
+            "{text}: {found:?}"
+        );
+    }
+    // Under a field not named, an address with no element kept is public:
+    // nothing of it is kept.
+    let server = kept(".env", "SERVER=https://k8s.example.test:6443\n");
+    assert!(server.is_empty(), "{server:?}");
+    for value in ["https", "6443", "k8s.example.test"] {
+        assert!(!server.contains(&value.to_string()), "{value}: {server:?}");
+    }
+    // A `k=v` value is kept whole, whatever it holds: a secret cut by
+    // `/ : @` into short pieces does not escape.
+    let query = kept(".env", "URL=https://h.example.test/x?token=ab/cd:ef@gh\n");
+    assert!(query.contains(&"ab/cd:ef@gh".to_string()), "{query:?}");
+    // A `k=v` value is judged by its key: named, from four; not named,
+    // from eight and outside the public forms.
+    let named = kept(
+        ".env",
+        "URL=https://h.example.test/x?token=ab12&q=cd34&mode=production\n",
+    );
+    assert!(named.contains(&"ab12".to_string()), "{named:?}");
+    for value in ["cd34", "production"] {
+        assert!(!named.contains(&value.to_string()), "{value}: {named:?}");
+    }
+    // A piece that is not a `k=v` is kept only when it has a secret's
+    // shape (D10-4: twenty characters at the entropy, or a known prefix).
+    let pieces = kept(
+        ".env",
+        "URL=https://h.example.test/services/callback/v2/Ab12cd34/Ab12cd34Ef56gh78Ij90kL\n",
+    );
+    assert_eq!(pieces, ["Ab12cd34Ef56gh78Ij90kL"], "{pieces:?}");
+    for value in ["services", "callback"] {
+        assert!(!pieces.contains(&value.to_string()), "{value}: {pieces:?}");
+    }
+}
+
+/// The rule after the second measure (ADR-0126 addendum): `session` and
+/// `signature` no longer name a field; an address is never kept whole
+/// (since the eleventh pass, D10-4), only its secret elements; words separated by
+/// blanks are not kept under a field not named (since the seventh pass, by
+/// D6-1b: a value with a blank is never a secret's shape there).
+#[test]
+fn the_rule_after_the_second_measure() {
+    assert!(kept(".env", "SESSION_DRIVER=database\n").is_empty());
+    assert!(kept(".env", "SESSION=database\n").is_empty());
+    assert_eq!(
+        kept(".env", "SESSION=Ab12cd34efGh56ij78klMn\n"),
+        vec!["Ab12cd34efGh56ij78klMn".to_string()]
+    );
+    for key in [
+        "SESSION_SECRET",
+        "SESSION_TOKEN",
+        "SESSION_KEY",
+        "SIGNATURE_KEY",
+    ] {
+        let text = format!("{key}=database\n");
+        assert_eq!(kept(".env", &text), vec!["database".to_string()], "{text}");
+    }
+    assert!(kept(".env", "EVENT_SIGNATURE=localhost\n").is_empty());
+    for key in ["COOKIE", "LOG_SALT"] {
+        let text = format!("{key}=database\n");
+        assert_eq!(kept(".env", &text), vec!["database".to_string()], "{text}");
+    }
+    // A public address, under a field not named: nothing kept.
+    assert!(kept(".env", "API=https://api.example.test/v1/items\n").is_empty());
+    // The same address with a token in its query: the token only, never
+    // the address whole (D10-4).
+    let token = "Zq81plainquerytokenX";
+    let with = kept(
+        ".env",
+        &format!("API=https://api.example.test/v1/items?token={token}\n"),
+    );
+    assert_eq!(with, vec![token.to_string()]);
+    // Under a field named as a secret too, an address is judged by its
+    // elements (D10-4), never kept whole nor its host; since the twelfth
+    // pass, its path whole is one of them (D11-1).
+    assert_eq!(kept(".env", "SECRET_URL=https://h/x\n"), ["/x"]);
+    // Words with blanks: left out under a field not named only.
+    assert!(kept(".env", "SCOPE=openid email\n").is_empty());
+    assert_eq!(
+        kept(".env", "DB_PASSWORD=openid email\n"),
+        vec!["openid email".to_string()]
+    );
+}
+
+/// D8-1: under a field not named, only a secret's shape is kept: a known
+/// token's prefix, or twenty characters or more at the measured entropy
+/// and not made of words or versions. A region, a number, a section line,
+/// a host, a model, a version, an address, a phrase: never.
+#[test]
+fn only_a_secret_s_shape_is_kept_under_a_field_not_named() {
+    for value in [
+        "eu-west-1",
+        "us-gov-west-1",
+        "12345678",
+        "3.14159265",
+        "[default]",
+        "123456-abc.apps.googleusercontent.com",
+        "postgresql",
+        "TRUE",
+        "two  blanks",
+        "a lowercase phrase of thirty",
+        "api.github.com",
+        "callback-services",
+        "production",
+        "openid email",
+        "eu-west-1x",
+        "[abc][def]",
+        "v1.2.3-beta",
+        "callback2",
+        "Callback-services",
+        "a-lowercase-phrase-of-thirty-chars",
+        "user@example.com",
+        "gpt-4o-mini",
+        "kimi-k2-7-code",
+        "postgres:16-alpine",
+        "web@1.4.2",
+        "claude-sonnet-4-5-20250929",
+        "acme-media-prod-2024-eu",
+        // Too short without a token's prefix; too even (entropy).
+        "Kq7xP2mZ9vL4nR",
+        "AAAAAAAAAAAAAAAAAAAA1",
+    ] {
+        let text = format!("SETTING={value}\n");
+        assert!(
+            kept(".env", &text).is_empty(),
+            "{text}: {:?}",
+            kept(".env", &text)
+        );
+    }
+    for value in [
+        "Kq7xP2mZ9vL4nR8tW3yBfH6d",
+        "sk_live_FAKE0123456789abcd",
+        // Cut in segments, but random ones: no word, no version (D8-1).
+        "ab12x9-cd34q7-ef56z1-gh78w3",
+        "db.internal.example2",
+        // Short, but a known token's prefix.
+        "sk_live_ABCdef12",
+        "a1b2c3d4e5f6g7h8i9j0.example.com",
+        "FAKEwJalrXUtnFEMI/K7MDENG/bPxRfiCY",
+    ] {
+        let text = format!("SETTING={value}\n");
+        assert_eq!(kept(".env", &text), vec![value.to_string()], "{text}");
+    }
+    // A field named as a secret: neither the words in lower case nor the
+    // host name apply; a trivial form still does (a numeric password).
+    assert!(kept(".env", "DB_PASSWORD=12345678\n").is_empty());
+    for value in ["api.github.com", "localhost-dev"] {
+        let text = format!("DB_PASSWORD={value}\n");
+        assert_eq!(kept(".env", &text), vec![value.to_string()], "{text}");
+    }
+    assert_eq!(
+        kept(".env", "DB_PASSWORD=correcthorsebattery\n"),
+        vec!["correcthorsebattery".to_string()]
+    );
+}
+
+/// In a secret field, any shape is the secret: a password that reads as an
+/// email, a path, a host or a region.
+#[test]
+fn a_secret_field_keeps_its_value_whatever_its_shape() {
+    for value in [
+        "p@ss.word",
+        "/abc/def/ghi",
+        "db.internal.example",
+        "eu-west-1",
+        "user@example.com",
+        "arn:aws:iam::1",
+        "correcthorsebattery",
+        "localhost-dev",
+    ] {
+        let dotenv = format!("DB_PASSWORD={value}\n");
+        assert_eq!(kept(".env", &dotenv), vec![value.to_string()], "{dotenv}");
+        let json = format!("{{\"password\": \"{value}\"}}");
+        assert_eq!(
+            kept("credentials.json", &json),
+            vec![value.to_string()],
+            "{json}"
+        );
+        let netrc = format!("machine h login u password {value}\n");
+        assert_eq!(kept(".netrc", &netrc), vec![value.to_string()], "{netrc}");
+    }
+}
+
+/// A format not known, or a file that does not read as its format: tokens
+/// of high entropy only.
+#[test]
+fn an_unknown_format_keeps_its_tokens_of_high_entropy() {
+    let text = "token for the deploy: Zx8Qp2Lm9Vt4Rk7Wn3Hy, region eu-west-1, host db.internal.example.com\n";
+    let found = extract(Path::new("secrets"), text);
+    assert!(!found.recognized);
+    assert_eq!(found.values, vec!["Zx8Qp2Lm9Vt4Rk7Wn3Hy".to_string()]);
+    let broken = extract(
+        Path::new("credentials.json"),
+        "{\"client_secret\": \"GOCSPX-FAKE-abcdef1234\",",
+    );
+    assert!(!broken.recognized);
+    assert_eq!(broken.values, vec!["GOCSPX-FAKE-abcdef1234".to_string()]);
+    assert!(extract(Path::new("a.p12"), "\u{0}\u{1}binary")
+        .values
+        .is_empty());
+}
+
+fn fake_token(prefix: &str) -> String {
+    format!("{prefix}{}", uuid::Uuid::new_v4().simple())
+}
+
+/// Fake secret files as projects write them, each format of the table:
+/// secrets with public settings beside them.
+fn fake_files() -> Vec<(&'static str, String)> {
+    let t = fake_token;
+    vec![
+        (".env", format!(
+            "API_KEY={}\nSTRIPE_SECRET_KEY=sk_live_{}\nDATABASE_URL=postgres://app:{}@db.internal:5432/app\nAWS_REGION=eu-west-1\nS3_BUCKET=acme-prod-2024\nGOOGLE_CLIENT_ID=123456-abc.apps.googleusercontent.com\nNEXT_PUBLIC_API_URL=https://api.example.com\nSENTRY_DSN=https://{}@o123.ingest.sentry.io/456\nLOG_LEVEL=warn\nPORT=3000\nNODE_ENV=production\nAPP_NAME=AcmeDashboard\nSESSION_SECRET={}\nJWT_SECRET={}\nOAUTH_CALLBACK=https://app.example.com/oauth/callback?response_type=code&client_id=123456-abc.apps.googleusercontent.com&scope=openid%20email#state=xyz\nSLACK_WEBHOOK=https://hooks.slack.com/services/T{}/B{}/{}\nAUTH_HEADER=Bearer {}\nSESSION_DRIVER=database\n",
+            t("sk-"), t(""), t("Pw-"), t(""), t(""), t(""), &t("").to_uppercase()[..10], &t("").to_uppercase()[..10], t(""), t("")
+        )),
+        (".npmrc", format!("registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=npm_{}\nalways-auth=true\n", t(""))),
+        (".netrc", format!("machine api.github.com login fakeuser password ghp_{}\n", t(""))),
+        (".pgpass", format!("db.internal:5432:app:appuser:{}\n", t("Pg-"))),
+        ("credentials.json", format!(
+            "{{\"installed\":{{\"client_id\":\"123-x.apps.googleusercontent.com\",\"client_secret\":\"GOCSPX-{}\",\"project_id\":\"acme-prod-2024\",\"redirect_uris\":[\"http://localhost\"]}}}}",
+            t("")
+        )),
+        ("home/.docker/config.json", format!("{{\"auths\":{{\"https://index.docker.io/v1/\":{{\"auth\":\"{}\"}}}}}}", {
+            base64::engine::general_purpose::STANDARD.encode(format!("fakeuser:{}", t("Dk-")))
+        })),
+        ("home/.kube/config", format!(
+            "apiVersion: v1\nclusters:\n- cluster:\n    server: https://k8s.example.com:6443\n  name: prod\ncontexts:\n- context:\n    cluster: prod\n    user: admin\n  name: prod\ncurrent-context: prod\nusers:\n- name: admin\n  user:\n    token: eyJ{}\n",
+            t("")
+        )),
+        ("home/.aws/credentials", format!(
+            "[default]\naws_access_key_id = AKIA{}\naws_secret_access_key = {}\nregion = eu-west-1\n",
+            &t("").to_uppercase()[..16], t("")
+        )),
+        ("home/.config/gh/hosts.yml", format!("github.com:\n    user: fakeuser\n    oauth_token: gho_{}\n    git_protocol: https\n", t(""))),
+        ("terraform.tfstate", format!(
+            "{{\"version\":4,\"outputs\":{{\"db_password\":{{\"value\":\"{}\",\"sensitive\":true}},\"bucket\":{{\"value\":\"acme-prod-2024\",\"sensitive\":false}}}}}}",
+            t("")
+        )),
+        ("server.key", format!(
+            "-----BEGIN PRIVATE KEY-----\nMIIE{}\n{}\n-----END PRIVATE KEY-----\n",
+            t(""), t("")
+        )),
+        (".git-credentials", format!("https://fakeuser:ghp_{}@github.com\n", t(""))),
+        ("service-account.json", format!(
+            "{{\"type\":\"service_account\",\"project_id\":\"acme-prod-2024\",\"private_key_id\":\"{}\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\n{}\\n-----END PRIVATE KEY-----\\n\",\"client_email\":\"deploy@acme-prod-2024.iam.gserviceaccount.com\",\"client_id\":\"104857600123456789012\",\"auth_uri\":\"https://accounts.google.com/o/oauth2/auth\",\"token_uri\":\"https://oauth2.googleapis.com/token\",\"universe_domain\":\"googleapis.com\"}}",
+            t(""), t("")
+        )),
+    ]
+}
+
+/// D1d: the values kept from realistic fake secret files are found in the
+/// source files of real repositories (their code only, never a secret file
+/// of theirs) as rarely as measured. `SUBROSA_FP_REPOS` names the folders
+/// (separated by `:`); ignored without it.
+#[test]
+#[ignore = "reads the source code of repositories on this disk"]
+fn the_false_positives_are_measured_on_real_repositories() {
+    let Some(repos) = std::env::var_os("SUBROSA_FP_REPOS") else {
+        return;
+    };
+    const SOURCE: &[&str] = &[
+        "rs", "ts", "tsx", "js", "jsx", "mjs", "py", "go", "swift", "kt", "java", "rb", "md",
+        "json", "yaml", "yml", "toml", "html", "css", "sql", "sh",
+    ];
+    const SKIP: &[&str] = &[
+        "node_modules",
+        "target",
+        ".git",
+        "dist",
+        "build",
+        ".venv",
+        "venv",
+    ];
+    let mut files: Vec<(String, String)> = Vec::new();
+    for repo in std::env::split_paths(&repos) {
+        let mut stack = vec![repo.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(listing) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in listing.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if !SKIP.contains(&name.as_str()) {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                let relative = path.strip_prefix(&repo).unwrap_or(&path);
+                // Never a secret file of theirs, never a template of one.
+                if super::super::secret_names::is_secret_path(relative)
+                    || name.to_lowercase().contains(".env")
+                    || name.to_lowercase().contains("credential")
+                {
+                    continue;
+                }
+                let source = path
+                    .extension()
+                    .is_some_and(|e| SOURCE.contains(&e.to_string_lossy().as_ref()));
+                if source && entry.metadata().is_ok_and(|m| m.len() < 2_000_000) {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        files.push((path.to_string_lossy().into_owned(), text));
+                    }
+                }
+            }
+        }
+    }
+    let lowered: Vec<String> = files.iter().map(|(_, text)| text.to_lowercase()).collect();
+    let mut kept_values = Vec::new();
+    for (path, text) in fake_files() {
+        let found = extract(Path::new(path), &text);
+        assert!(found.recognized, "{path}");
+        kept_values.extend(found.values);
+    }
+    let mut hits = Vec::new();
+    for (at, (path, text)) in files.iter().enumerate() {
+        for value in &kept_values {
+            let found = text.contains(value.as_str())
+                || (value.chars().count() >= super::super::secret_values::CASE_BLIND_CHARS
+                    && lowered[at].contains(&value.to_lowercase()));
+            if found {
+                hits.push((path.clone(), value.clone()));
+            }
+        }
+    }
+    eprintln!(
+        "false positives: {} source files of {} repositories, {} values kept from {} fake secret files; files holding a kept value: {} ({} hits)",
+        files.len(),
+        std::env::split_paths(&repos).count(),
+        kept_values.len(),
+        fake_files().len(),
+        hits.iter().map(|(path, _)| path).collect::<std::collections::HashSet<_>>().len(),
+        hits.len()
+    );
+    for (path, value) in &hits {
+        eprintln!("  {path}: {value}");
+    }
+    // What reading lines and `KEY=` alone (the fifth pass) kept besides,
+    // and the files that would have been refused for it.
+    let settings = [
+        "eu-west-1",
+        "acme-prod-2024",
+        "123456-abc.apps.googleusercontent.com",
+        "https://api.example.com",
+        "AcmeDashboard",
+        "production",
+        "[default]",
+        "https://registry.npmjs.org/",
+        "https://k8s.example.com:6443",
+        "db.internal",
+    ];
+    let would = files
+        .iter()
+        .filter(|(_, text)| settings.iter().any(|s| text.contains(s)))
+        .count();
+    eprintln!("files that hold a public setting of the same fake files (refused had it been kept): {would}");
+    // The value form "an address, whole": the addresses of the fake files,
+    // and the files that would be refused if they were kept whole.
+    let addresses = [
+        "https://registry.npmjs.org/",
+        "https://api.example.com",
+        "http://localhost",
+        "https://index.docker.io/v1/",
+        "https://accounts.google.com/o/oauth2/auth",
+        "https://oauth2.googleapis.com/token",
+        "https://k8s.example.com:6443",
+    ];
+    let by_address = files
+        .iter()
+        .filter(|(_, text)| addresses.iter().any(|a| text.contains(a)))
+        .count();
+    eprintln!("files that hold an address of the fake files (refused had addresses been kept whole): {by_address}");
+    assert!(files.len() > 100, "too few source files read");
+    // The target set after the measures (ADR-0126 addendum): fewer than one
+    // source file in a hundred holds a value kept; every hit is printed
+    // above. Measured with the rule decided: 1 of 21,730 (the token
+    // endpoint of a service account, under `token_uri`, a field named as a
+    // secret whose address is kept whole).
+    let refused: std::collections::HashSet<&String> = hits.iter().map(|(path, _)| path).collect();
+    assert!(
+        refused.len() * 100 < files.len(),
+        "{} of {} source files hold a kept value",
+        refused.len(),
+        files.len()
+    );
+}
+
+/// The values kept from the same fake files hold no public setting.
+#[test]
+fn the_fake_files_keep_no_public_form() {
+    for (path, text) in fake_files() {
+        let found = extract(Path::new(path), &text);
+        assert!(found.recognized, "{path}");
+        assert!(!found.values.is_empty(), "{path}");
+        // Public by their form, pieces of an address that read as no token,
+        // and addresses that hold no element kept.
+        for public in [
+            "eu-west-1",
+            "123456-abc.apps.googleusercontent.com",
+            "123-x.apps.googleusercontent.com",
+            "https",
+            "[default]",
+            "3000",
+            "true",
+            "production",
+            "api.github.com",
+            "registry.npmjs.org",
+            "github.com",
+            "services",
+            "callback",
+            "code",
+            "Bearer",
+            "database",
+            "openid email",
+            "https://registry.npmjs.org/",
+            "http://localhost",
+            "https://api.example.com",
+        ] {
+            assert!(
+                !found.values.iter().any(|v| v == public),
+                "{path}: {public}"
+            );
+        }
+    }
+}
+
+/// The sixth audit's cases (`essais6/audit6_extract_tests.rs`), each with
+/// what the seventh pass keeps (D6-1b, D6-3). Fake values only.
+#[test]
+fn the_sixth_audits_cases() {
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZSJ9.Qm9vVGhpc0lzQUZha2VTaWduYXR1cmUx";
+    let kept_cases: Vec<(&str, String, &str)> = vec![
+        (".env", "ADMIN_PW=correcthorsebattery\n".into(), "correcthorsebattery"),
+        (".env", "ADMIN_PW=purple monkey dish\n".into(), "purple monkey dish"),
+        (".env", "DB_PASSCODE=sunsetboulevard\n".into(), "sunsetboulevard"),
+        (".env", "WIFI_PSK=hunter\n".into(), "hunter"),
+        (".env", "DOOR_PIN=ab12\n".into(), "ab12"),
+        (".env", format!("SUPABASE_SERVICE_ROLE={jwt}\n"), jwt),
+        (".env", "MAPBOX_DOWNLOADS=sk.a1b2c3d4e5.f6g7h8i9\n".into(), "sk.a1b2c3d4e5.f6g7h8i9"),
+        (".env", "CONN_STRING=Server=db;User Id=sa;Password=Hunter2024!;\n".into(), "Hunter2024!"),
+        (
+            "credentials.json",
+            "{\"ConnectionStrings\":{\"Default\":\"Server=db;Database=app;User Id=sa;Password=Hunter2024!;\"}}".into(),
+            "Hunter2024!",
+        ),
+        (".env", "JDBC_URL=jdbc:postgresql://db:5432/app?user=app&password=Secret12345\n".into(), "Secret12345"),
+        (".env", "JDBC_MS=jdbc:sqlserver://db:1433;databaseName=app;password=Secret67890\n".into(), "Secret67890"),
+        // A JDBC address with its password in `user:pass@`: no `k=v` pair
+        // gives it, only the address read with its `jdbc:` scheme.
+        (".env", "JDBC_URL=jdbc:mysql://app:Secret-Pass-9@db:3306/app\n".into(), "Secret-Pass-9"),
+        // (`p@ssw0rd` itself is a default credential since D7-2.)
+        (".env", "MONGO_URI=mongodb+srv://user:p%40ssw0rd-x9@cluster0.x.mongodb.net/?retryWrites=true\n".into(), "p@ssw0rd-x9"),
+        (".env", "REDIS_URL=redis://:mypass1@cache:6379/0\n".into(), "mypass1"),
+        ("terraform.tfvars", "db = { password = \"hunterhunter2\" }\n".into(), "hunterhunter2"),
+        (".credentials", "password=hunterhunter2\nuser=bob\n".into(), "hunterhunter2"),
+        ("secrets", "db_password: hunterhunter2\n".into(), "hunterhunter2"),
+        (
+            ".config/gcloud/credentials.db",
+            "SQLite format 3\u{0}\u{0}refresh_token1//0gFAKErefreshTOKEN123456\n".into(),
+            "refresh_token1//0gFAKErefreshTOKEN123456",
+        ),
+        (".npmrc", "//registry.npmjs.org/:_authToken=npm_FAKEa1b2c3d4e5f6g7h8i9\n".into(), "npm_FAKEa1b2c3d4e5f6g7h8i9"),
+        (".netrc", "machine api.example.test login fakeuser password ghp_FAKE0123456789abcdef\n".into(), "ghp_FAKE0123456789abcdef"),
+        (".pgpass", "db.internal:5432:app:appuser:Fake-Pg-Pass-77\n".into(), "Fake-Pg-Pass-77"),
+        // A host whose label reads as a token is no host name (D6-3).
+        (
+            ".env",
+            "SERVICE=a1b2c3d4e5f6g7h8i9j0.example.com\n".into(),
+            "a1b2c3d4e5f6g7h8i9j0.example.com",
+        ),
+    ];
+    for (path, text, value) in &kept_cases {
+        let found = kept(path, text);
+        assert!(
+            found.contains(&value.to_string()),
+            "{path}: {value} not kept: {found:?}"
+        );
+    }
+    // Not kept: a phrase or a name under a field not named (D6-1b), and
+    // what D1c says (a PIN, a number).
+    for (path, text) in [
+        (".env", "APP_NAME=\"Sub Rosa\"\n"),
+        (".env", "VITE_APP_TITLE=\"Carpe Diem\"\n"),
+        (".env", "SENTRY_ORG=carpe-diem\n"),
+        (".env", "BUNDLE_ID=xyz.carpediem.subrosa\n"),
+        (
+            ".env",
+            "OPERATOR_BASE=https://carpe-diem.xyz/api/operator/v1\n",
+        ),
+        (".env", "PIN=4821\n"),
+        (".env", "RECOVERY_CODES=84629375028461\n"),
+        // A bucket's name: no secret's shape since D8-1.
+        (".env", "S3_BUCKET=subrosa-media-prod2\n"),
+    ] {
+        assert!(kept(path, text).is_empty(), "{path}: {text}");
+    }
+}
+
+/// The seventh audit's cases (`essais7/audit7_tests.rs`, `audit7_extract`),
+/// each with what the eighth pass keeps (D7-2, D7-3, D1b).
+#[test]
+fn the_seventh_audits_cases() {
+    let phrase =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    let kept_cases: &[(&str, &str, &str)] = &[
+        (".env", "SEED=0123456789abcdef", "0123456789abcdef"),
+        // Lower-case letters: kept only because the name says a secret.
+        (".env", "WALLET_SEED=correcthorse", "correcthorse"),
+        (".env", "MNEMONIC=staplebattery", "staplebattery"),
+        (".env", "DBPASS=sunset", "sunset"),
+        (".env", "USERPASS=sunsetboulevard", "sunsetboulevard"),
+        (".env", "ACCESSKEY=abcdefgh", "abcdefgh"),
+        (
+            ".env",
+            "OTP_URI=otpauth://totp/x?secret=JBSWY3DPEHPK3PXP",
+            "JBSWY3DPEHPK3PXP",
+        ),
+        (
+            ".env",
+            "AZURE_SAS=sv=2020&sig=FAKEsAsSignature0123456789abcdefABCD%3D",
+            "FAKEsAsSignature0123456789abcdefABCD=",
+        ),
+        (".env", "ADMIN_PW=sunshine", "sunshine"),
+        (
+            ".env",
+            "JDBC=jdbc:mysql://h/db?user=u&password=ab12",
+            "ab12",
+        ),
+        (
+            ".env",
+            "CONN=Server=h;Database=d;Uid=u;Pwd=Winter2024;",
+            "Winter2024",
+        ),
+        (
+            ".env",
+            "CONN=Data Source=h;Initial Catalog=d;User ID=u;Password=hunterhunter;",
+            "hunterhunter",
+        ),
+        (
+            "config.json",
+            "{\"db\":{\"user\":\"admin\",\"pass\":\"hunter2x\"}}",
+            "hunter2x",
+        ),
+        (
+            ".env",
+            "HTTP_PROXY=http://user:p4ss@proxy.corp:3128",
+            "p4ss",
+        ),
+        (
+            ".env",
+            "NOTIFY=https://hooks.slack.com/services/T0123ABCD/B0123ABCD/abcdefghij0123456789abcd",
+            "abcdefghij0123456789abcd",
+        ),
+    ];
+    for (path, text, value) in kept_cases {
+        let found = kept(path, text);
+        assert!(
+            found.contains(&value.to_string()),
+            "{text}: {value} not kept: {found:?}"
+        );
+    }
+    // A recovery phrase, under any field, named or not (D7-3).
+    for key in ["MNEMONIC", "WALLET_SEED", "BACKUP", "NOTE"] {
+        let text = format!("{key}={phrase}");
+        assert!(kept(".env", &text).contains(&phrase.to_string()), "{text}");
+    }
+    assert!(
+        kept(".env", &format!("NOTE={} zoo", phrase)).is_empty(),
+        "13 words: no phrase"
+    );
+    // Not kept: a default credential, even named (D7-2); a single word in
+    // lower case under a field not named, whatever its length (D1b); a
+    // value shorter than the threshold (D1c).
+    for text in [
+        "PASSWORD=demo",
+        "PASSWORD=abc",
+        "PASSWORD=12345678",
+        "DB_PASSWORD=Postgres",
+        "JWT_SECRET=changeme",
+        "DB=Passw0rd",
+        "DATABASE_URL=postgres://postgres:postgres@localhost:5432/app",
+        "DATABASE_URL=mysql://root:root@localhost/app",
+        "DATABASE_URL=postgres://localhost:5432/app",
+        "ADMIN=hunterhunter",
+        "ADMIN=correcthorsebatte",
+        "ADMIN=correcthorsebatterystaplecorrecthorse",
+        "ADMIN=Hunterfoxy",
+        "DB=Hk7!x2q",
+    ] {
+        assert!(
+            kept(".env", text).is_empty(),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+}
+
+/// The list of default credentials stays closed (40 at most), and every
+/// entry is in lower case (compared without case).
+#[test]
+fn the_default_credentials_are_a_closed_list() {
+    assert!(
+        DEFAULT_CREDENTIALS.len() <= 40,
+        "{}",
+        DEFAULT_CREDENTIALS.len()
+    );
+    for entry in DEFAULT_CREDENTIALS {
+        assert_eq!(*entry, entry.to_ascii_lowercase());
+    }
+}
+
+/// The BIP39 list is the published one.
+#[test]
+fn the_bip39_list_is_the_published_one() {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(BIP39_ENGLISH.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        hex,
+        "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+    );
+    assert_eq!(BIP39_ENGLISH.lines().count(), 2048);
+}
+
+/// A database made by the test with the shape of gcloud's
+/// `credentials.db`, through the SQLite the app links.
+fn database(statements: &str) -> Vec<u8> {
+    use libsqlite3_sys as ffi;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("credentials.db");
+    let name = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let sql = std::ffi::CString::new(statements).unwrap();
+    // SAFETY: a handle opened, used and closed here.
+    unsafe {
+        let mut db = std::ptr::null_mut();
+        let flags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE;
+        assert_eq!(
+            ffi::sqlite3_open_v2(name.as_ptr(), &mut db, flags, std::ptr::null()),
+            ffi::SQLITE_OK
+        );
+        let code = ffi::sqlite3_exec(
+            db,
+            sql.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(code, ffi::SQLITE_OK);
+        ffi::sqlite3_close(db);
+    }
+    std::fs::read(path).unwrap()
+}
+
+/// D7-5: `credentials.db` is read as its cells: the access token alone,
+/// though its neighbours touch it in the file; the JSON of a credential.
+#[test]
+fn a_credentials_database_is_read_as_its_cells() {
+    let bytes = database(
+        "CREATE TABLE access_tokens (account_id TEXT PRIMARY KEY, access_token TEXT, token_expiry TIMESTAMP, rapt_token TEXT, id_token TEXT);\
+         INSERT INTO access_tokens VALUES ('a@b.test', 'ya29.a0FAKEaccessToken0123456789', '2026-11-11 10:00:00', NULL, NULL);\
+         CREATE TABLE credentials (account_id TEXT PRIMARY KEY, value BLOB);\
+         INSERT INTO credentials VALUES ('a@b.test', '{\"client_id\":\"764-x.apps.googleusercontent.com\",\"client_secret\":\"d-FAKEclientSecret7\",\"refresh_token\":\"1//0gFAKErefreshToken0123456789\",\"type\":\"authorized_user\"}');",
+    );
+    let path = Path::new(".config/gcloud/credentials.db");
+    let found = extract_bytes(path, &bytes);
+    assert!(found.recognized);
+    for value in [
+        "ya29.a0FAKEaccessToken0123456789",
+        "d-FAKEclientSecret7",
+        "1//0gFAKErefreshToken0123456789",
+    ] {
+        assert!(
+            found.values.contains(&value.to_string()),
+            "{value}: {:?}",
+            found.values
+        );
+    }
+    assert!(!found.values.iter().any(|v| v.contains("googleusercontent")));
+    // Not a database: its printable strings.
+    let broken = extract_bytes(
+        path,
+        b"SQLite format 3\0broken ya29.a0FAKEaccessToken0123456789\0",
+    );
+    assert!(broken
+        .values
+        .contains(&"ya29.a0FAKEaccessToken0123456789".to_string()));
+}
+
+/// D7-3, measured: of the key names the projects on this disk use (their
+/// code and templates, `KEY=` and `KEY:`), how many the glued roots name
+/// as a secret beyond the earlier words, listed for judgment.
+/// `SUBROSA_FP_REPOS` names the projects.
+#[test]
+#[ignore = "reads the source code of repositories on this disk"]
+fn the_glued_roots_measured_on_real_key_names() {
+    let Some(repos) = std::env::var_os("SUBROSA_FP_REPOS") else {
+        return;
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for repo in std::env::split_paths(&repos) {
+        let mut stack = vec![repo.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if matches!(
+                    name.as_str(),
+                    "node_modules"
+                        | "target"
+                        | ".git"
+                        | "dist"
+                        | "build"
+                        | ".venv"
+                        | "venv"
+                        | "__pycache__"
+                ) {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let relative = path.strip_prefix(&repo).unwrap_or(&path);
+                if super::super::secret_names::is_secret_path(relative) {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                for line in text.lines() {
+                    let line = line.trim_start().trim_start_matches("export ");
+                    let key: String = line
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    let rest = line[key.len()..].trim_start();
+                    if key.len() >= 3
+                        && key.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && key
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                        && (rest.starts_with('=') || rest.starts_with(':'))
+                    {
+                        names.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    let named: Vec<&String> = names.iter().filter(|name| sensitive_key(name)).collect();
+    let glued: Vec<&&String> = named
+        .iter()
+        .filter(|name| {
+            key_words(name).iter().all(|word| {
+                !SECRET_WORDS.contains(&word.as_str())
+                    && !SECRET_ROOTS.iter().any(|root| word.contains(root))
+            })
+        })
+        .collect();
+    eprintln!(
+        "key names: {} distinct, {} named as a secret, {} of them only by a glued root: {glued:?}",
+        names.len(),
+        named.len(),
+        glued.len()
+    );
+}
+
+/// D8-1, the threshold measured on two corpora: tokens of known shapes,
+/// generated (hex, base62, base64, of the lengths real services use), and
+/// the values under fields not named of the public `.env.example` files of
+/// the projects on this disk and of the packages they install.
+/// `SUBROSA_FP_REPOS` names the projects.
+#[test]
+#[ignore = "reads the templates of repositories on this disk"]
+fn the_unnamed_threshold_is_measured() {
+    use rand::Rng as _;
+    let Some(repos) = std::env::var_os("SUBROSA_FP_REPOS") else {
+        return;
+    };
+    let mut rng = rand::rng();
+    let alphabets = [
+        ("hex", "0123456789abcdef"),
+        (
+            "base62",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+        ),
+        (
+            "base64",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+        ),
+    ];
+    let mut tokens: Vec<f64> = Vec::new();
+    for (_, alphabet) in alphabets {
+        let symbols: Vec<char> = alphabet.chars().collect();
+        for length in [20, 24, 32, 40, 64] {
+            for _ in 0..200 {
+                let token: String = (0..length)
+                    .map(|_| symbols[rng.random_range(0..symbols.len())])
+                    .collect();
+                tokens.push(bits(&token));
+            }
+        }
+    }
+    tokens.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let at = |share: f64| tokens[((tokens.len() as f64 - 1.0) * share) as usize];
+    eprintln!(
+        "generated tokens: {}; bits per character: min {:.2}, 1 % {:.2}, 5 % {:.2}, median {:.2}; at or above {UNNAMED_MIN_BITS}: {:.1} %",
+        tokens.len(),
+        tokens[0],
+        at(0.01),
+        at(0.05),
+        at(0.5),
+        100.0 * tokens.iter().filter(|b| **b >= UNNAMED_MIN_BITS).count() as f64 / tokens.len() as f64
+    );
+    let passing = tokens.iter().filter(|b| **b >= UNNAMED_MIN_BITS).count();
+    assert!(
+        passing * 100 >= tokens.len() * 99,
+        "{passing} of {}",
+        tokens.len()
+    );
+    // The public templates: `.env.example` and its kin, anywhere under the
+    // projects (their installed packages too).
+    let mut templates = Vec::new();
+    for repo in std::env::split_paths(&repos) {
+        let mut stack = vec![repo];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if matches!(name.as_str(), ".git" | "target") {
+                    continue;
+                }
+                // Never through a link (pnpm's `node_modules` loops).
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    stack.push(path);
+                } else if kind.is_file()
+                    && super::super::secret_names::TEMPLATE_ENDS
+                        .iter()
+                        .any(|end| name.ends_with(end))
+                    && name.contains("env")
+                {
+                    templates.push(path);
+                }
+            }
+        }
+    }
+    let (mut long, mut above, mut kept) = (0usize, 0usize, Vec::new());
+    for path in &templates {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Some((key, value)) = line.trim().trim_start_matches("export ").split_once('=')
+            else {
+                continue;
+            };
+            let value = unquoted(value.trim());
+            if sensitive_key(key)
+                || value.chars().count() < UNNAMED_MIN_CHARS
+                || value.contains(char::is_whitespace)
+            {
+                continue;
+            }
+            long += 1;
+            if bits(value) >= UNNAMED_MIN_BITS {
+                above += 1;
+                if !segmented_identifier(value) {
+                    kept.push(format!("{key}={value}"));
+                }
+            }
+        }
+    }
+    eprintln!(
+        "public templates: {} files; {long} values of {UNNAMED_MIN_CHARS} characters or more under fields not named; {above} at or above {UNNAMED_MIN_BITS} bits; {} with a secret's shape: {kept:?}",
+        templates.len(),
+        kept.len()
+    );
+    // What the whole rule keeps of them since the tenth pass: a published
+    // name (D9-1) and a public form (D9-2) left out.
+    let still: Vec<&String> = kept
+        .iter()
+        .filter(|line| !extract(Path::new(".env"), line).values.is_empty())
+        .collect();
+    eprintln!(
+        "of those, kept by the whole rule (published names and public forms left out): {}: {still:?}",
+        still.len()
+    );
+    assert!(still.is_empty(), "{still:?}");
+}
+
+/// The eighth audit's cases (`essais8/audit8_tests.rs`), each with what the
+/// ninth pass keeps (D8-1, D8-3).
+#[test]
+fn the_eighth_audits_cases() {
+    // Public identifiers under fields not named: never kept.
+    for text in [
+        "OPENAI_MODEL=gpt-4o-mini",
+        "DEFAULT_MODEL=kimi-k2-7-code",
+        "DB_IMAGE=postgres:16-alpine",
+        "SENTRY_RELEASE=web@1.4.2",
+        "SUPPORT=support@carpe-diem.example",
+        "APP_TAGLINE=\"open your mind and travel far with friends\"",
+        "PASSPORT_COUNTRY=FR",
+        "BUCKET=acme-media-prod-2024-eu",
+    ] {
+        assert!(
+            kept(".env", text).is_empty(),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+    // Under fields not named, a known token's prefix or a long token.
+    for (text, value) in [
+        (
+            "STRIPE=sk_live_FAKE0123456789abcd",
+            "sk_live_FAKE0123456789abcd",
+        ),
+        (
+            "HF=hf_FAKEaBcDeFgHiJkLmNoPqRsTuV",
+            "hf_FAKEaBcDeFgHiJkLmNoPqRsTuV",
+        ),
+        (
+            "SOMETHING=xK7pQ2mZ9vL4nR8tW3yBfH6d",
+            "xK7pQ2mZ9vL4nR8tW3yBfH6d",
+        ),
+        (
+            "LARAVEL_APP=base64:FAKEbXk9ZHVtbXlrZXlmb3JhdWRpdDEyMzQ1Njc4OTA=",
+            "base64:FAKEbXk9ZHVtbXlrZXlmb3JhdWRpdDEyMzQ1Njc4OTA=",
+        ),
+    ] {
+        assert!(
+            kept(".env", text).contains(&value.to_string()),
+            "{text}: {:?}",
+            kept(".env", text)
+        );
+    }
+    // Under fields named as a secret nothing changes.
+    for (text, value) in [
+        (
+            "APP_KEY=base64:FAKEbXk9ZHVtbXlrZXlmb3JhdWRpdDEyMzQ1Njc4OTA=",
+            "base64:FAKEbXk9ZHVtbXlrZXlmb3JhdWRpdDEyMzQ1Njc4OTA=",
+        ),
+        ("DB_PASSWORD=gpt-4o-mini", "gpt-4o-mini"),
+    ] {
+        assert!(kept(".env", text).contains(&value.to_string()), "{text}");
+    }
+    // D8-3: a phrase numbered or written with commas is kept as written and
+    // in its canonical form (lower case, single spaces).
+    let canonical =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    for text in [
+        "MNEMONIC=\"1. abandon 2. ability 3. able 4. about 5. above 6. absent 7. absorb 8. abstract 9. absurd 10. abuse 11. access 12. accident\"",
+        "MNEMONIC=abandon,ability,able,about,above,absent,absorb,abstract,absurd,abuse,access,accident",
+        "WALLET=Abandon-Ability-Able-About-Above-Absent-Absorb-Abstract-Absurd-Abuse-Access-Accident",
+    ] {
+        let found = kept(".env", text);
+        assert!(found.contains(&canonical.to_string()), "{text}: {found:?}");
+    }
+}
+
+#[test]
+fn the_token_prefixes_are_a_closed_list() {
+    assert!(TOKEN_PREFIXES.len() <= 80);
+    for prefix in TOKEN_PREFIXES {
+        assert!(prefix.len() >= 2, "{prefix}");
+        assert!(
+            !prefix.starts_with("pk_"),
+            "publishable keys are public: {prefix}"
+        );
+    }
+    let mut sorted = TOKEN_PREFIXES.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), TOKEN_PREFIXES.len(), "no prefix twice");
+}
+
+/// A database the test may fail to make (a module this SQLite lacks).
+pub(super) fn maybe_database(statements: &str) -> Option<Vec<u8>> {
+    use libsqlite3_sys as ffi;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.db");
+    let name = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    let sql = std::ffi::CString::new(statements).unwrap();
+    // SAFETY: a handle opened, used and closed here.
+    let code = unsafe {
+        let mut db = std::ptr::null_mut();
+        let flags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE;
+        ffi::sqlite3_open_v2(name.as_ptr(), &mut db, flags, std::ptr::null());
+        let code = ffi::sqlite3_exec(
+            db,
+            sql.as_ptr(),
+            None,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        ffi::sqlite3_close(db);
+        code
+    };
+    (code == ffi::SQLITE_OK).then(|| std::fs::read(path).unwrap())
+}
+
+/// D8-2: the eighth audit's hostile databases (`make_hostile_db.py`), made
+/// here: a generated column or a virtual table refuses the reading (the
+/// printable strings, bounded, are read instead); no cell exceeds 64 KiB;
+/// a view is never read; the rows read are bounded.
+#[test]
+fn a_hostile_database_is_refused_or_bounded() {
+    use super::super::secret_sqlite::cells;
+    for schema in [
+        "CREATE TABLE t(a TEXT, b TEXT GENERATED ALWAYS AS (printf('%.*c', 100000000, 'x')) VIRTUAL); INSERT INTO t(a) VALUES ('row1');",
+        "CREATE TABLE t(a TEXT, b BLOB GENERATED ALWAYS AS (zeroblob(100000000)) VIRTUAL); INSERT INTO t(a) VALUES ('row1');",
+        "CREATE TABLE t(a TEXT, b TEXT AS (printf('%.*c', 100000000, 'x'))); INSERT INTO t(a) VALUES ('row1');",
+    ] {
+        let bytes = maybe_database(schema).unwrap();
+        assert!(cells(&bytes).is_none(), "{schema}");
+        let found = extract_bytes(Path::new(".config/gcloud/credentials.db"), &bytes);
+        assert!(found.values.iter().all(|value| value.len() <= 64 * 1024));
+    }
+    if let Some(bytes) = maybe_database("CREATE VIRTUAL TABLE f USING fts5(x); INSERT INTO f VALUES ('ya29.FAKE-token-0123456789abcdef');") {
+        assert!(cells(&bytes).is_none(), "a virtual table");
+    }
+    // A stored value over the limit is not read whole.
+    let big = maybe_database("CREATE TABLE t(a TEXT); INSERT INTO t VALUES (printf('%.*c', 200000, 'z')); INSERT INTO t VALUES ('Zq81-small-token-0123456789');").unwrap();
+    let read = cells(&big).unwrap_or_default();
+    assert!(
+        read.iter().all(|(_, value)| value.len() <= 64 * 1024),
+        "a cell over 64 KiB"
+    );
+    // A view (whose SQL would make 100 MB) is never read; its table is.
+    let view = maybe_database("CREATE TABLE t(a TEXT); INSERT INTO t VALUES ('refresh_token_FAKE_abcdef123456'); CREATE VIEW v AS SELECT printf('%.*c', 100000000, 'y') AS big; CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END;").unwrap();
+    let read = cells(&view).unwrap();
+    assert_eq!(
+        read,
+        [(
+            "a".to_string(),
+            "refresh_token_FAKE_abcdef123456".to_string()
+        )]
+    );
+    // Many rows: at most 50,000 cells.
+    let rows = maybe_database("CREATE TABLE t(a TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000) INSERT INTO t SELECT 'tok' || i FROM n;").unwrap();
+    assert!(cells(&rows).unwrap().len() <= 50_000);
+}
+
+/// D8-2, measured: the eighth audit's own databases
+/// (`essais8/make_hostile_db.py`, written to `SUBROSA_HOSTILE_DB_DIR`):
+/// each one's largest cell and the process's peak resident memory after.
+#[test]
+#[ignore = "reads databases made by the audit's script"]
+fn the_hostile_databases_measured() {
+    let Some(dir) = std::env::var_os("SUBROSA_HOSTILE_DB_DIR") else {
+        return;
+    };
+    let peak = || {
+        // SAFETY: getrusage fills the struct it is given.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        usage.ru_maxrss as u64
+    };
+    let before = peak();
+    // The eighth audit's databases, the ninth's (`essais9`) and the
+    // tenth's (`essais10`).
+    for name in [
+        "gen100m.db",
+        "zeroblob.db",
+        "rows.db",
+        "view.db",
+        "fts.db",
+        "gen_comment.db",
+        "stored_big.db",
+        "without_rowid.db",
+        "trigger_index.db",
+        "corrupt.db",
+        "stored_gen.db",
+        "autoinc.db",
+        "view_on_vtab.db",
+        "unknown_module.db",
+    ] {
+        let Ok(bytes) = std::fs::read(Path::new(&dir).join(name)) else {
+            continue;
+        };
+        let started = std::time::Instant::now();
+        let read = super::super::secret_sqlite::cells(&bytes);
+        if matches!(
+            name,
+            "gen100m.db"
+                | "zeroblob.db"
+                | "fts.db"
+                | "gen_comment.db"
+                | "stored_gen.db"
+                | "view_on_vtab.db"
+                | "unknown_module.db"
+        ) {
+            // A generated column (with a comment too, D9-6) or a virtual
+            // table: refused.
+            assert!(read.is_none(), "{name}");
+        }
+        let found = extract_bytes(Path::new(".config/gcloud/credentials.db"), &bytes);
+        let largest = found.values.iter().map(String::len).max().unwrap_or(0);
+        eprintln!(
+            "{name}: {} bytes; cells {:?}; largest value kept {largest} bytes; {:?}; kept {:?}",
+            bytes.len(),
+            read.as_ref().map(Vec::len),
+            started.elapsed(),
+            found
+                .values
+                .iter()
+                .map(|v| v.chars().take(40).collect::<String>())
+                .collect::<Vec<_>>()
+        );
+        assert!(largest <= 64 * 1024, "{name}");
+    }
+    let after = peak();
+    eprintln!(
+        "peak resident memory: {} MiB before, {} MiB after",
+        before / (1024 * 1024),
+        after / (1024 * 1024)
+    );
+    assert!(
+        after < before + 64 * 1024 * 1024,
+        "the peak grew by more than 64 MiB"
+    );
+}

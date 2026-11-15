@@ -1,0 +1,206 @@
+# Lot C3.5, eighth pass: the commands this repository documents (package.json
+# scripts, Makefile recipes, shell blocks of CLAUDE.md, FORK_NOTES.md, HANDOFF.md,
+# docs/ and specs/), one per line, gathered once on 2026-11-12. The engine
+# judges each on the real worktree (secrets_audit_tests).
+pnpm --filter @subrosa/website dev
+pnpm --filter @subrosa/website build && pnpm --filter @subrosa/office-addins build
+cargo test --manifest-path subrosa-cloud/Cargo.toml --workspace --locked
+node website/scripts/update-releases.mjs
+node website/scripts/update-models.mjs
+vite
+tauri
+node scripts/tauri-dev.mjs
+node scripts/tauri-build.mjs
+tauri android dev
+tauri android build --target aarch64 --apk --aab
+./scripts/build-signed-dmg.sh
+tsc && vite build
+vitest run
+vitest run --coverage
+node scripts/coverage-floor.mjs check frontend coverage/frontend/coverage-summary.json
+node scripts/coverage-floor.mjs raise frontend coverage/frontend/coverage-summary.json
+node scripts/generate-release-changelog.mjs
+node scripts/biome-ratchet.mjs check
+node scripts/biome-ratchet.mjs update
+node scripts/file-size-ratchet.mjs
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo llvm-cov --manifest-path src-tauri/Cargo.toml --all-targets --html --output-dir src-tauri/target/llvm-cov/html
+cd june-api && cargo test --all-targets --all-features --locked -- --test-threads=1
+cd june-api && cargo llvm-cov --workspace --all-features --html --output-dir target/llvm-cov/html
+node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/hermes-smoke.ts
+node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/hermes-upgrade-check.ts
+node scripts/bump-version.mjs
+biome check .
+biome check --write .
+biome format --write .
+tsc --noEmit
+node scripts/i18n/extract.mjs
+node scripts/i18n/extract.mjs --check
+node scripts/sync-ios-version.mjs
+check format typecheck test-web \
+tauri-fmt tauri-fmt-check tauri-lint tauri-test \
+june-api-fmt june-api-fmt-check june-api-lint june-api-test \
+fmt fmt-check lint test verify \
+audit audit-cargo audit-deps \
+skills-update skills-restore skills-sync
+| sort \
+| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+pnpm install --frozen-lockfile
+pnpm check
+pnpm check:write
+pnpm typecheck
+pnpm test
+cargo fmt --manifest-path src-tauri/Cargo.toml --all
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cd june-api && cargo fmt --all
+cd june-api && cargo fmt --all -- --check
+cd june-api && cargo clippy --all-targets --all-features --locked -- -D warnings
+cd june-api && cargo test --all-targets --all-features --locked
+cd src-tauri && cargo audit
+cd june-api && cargo audit
+cargo deny --manifest-path src-tauri/Cargo.toml --all-features check
+cargo deny --manifest-path june-api/Cargo.toml --all-features check
+npx -y skills update --project --yes
+npx -y skills experimental_install
+npx -y skills experimental_sync --yes
+node scripts/build-sidecar.mjs
+node scripts/build-sidecar.mjs --check || true
+-exportPath /tmp/asc-upload/out -allowProvisioningUpdates
+gh secret set SUBROSA_GOOGLE_CLIENT_ID --repo Irdanwen/sub-rosa   # ID client iOS Google
+gh secret set SUBROSA_MS_CLIENT_ID     --repo Irdanwen/sub-rosa   # GUID Entra
+gh secret set SUBROSA_GITHUB_CLIENT_ID --repo Irdanwen/sub-rosa   # Client ID OAuth App
+| grep -i '^access-control-allow-origin: https://subrosa.furetier.com'
+cd src-tauri
+cargo build --features code-cli --bin subrosa-code            # debug
+cargo build --release --features code-cli --bin subrosa-code  # release
+--prompt "Add a --verbose flag to the CLI and a test for it"
+subrosa-code steps <run_id>               # one JSON line per step, step 0 first
+subrosa-code rewind <run_id> --step 0     # the folder as the run found it
+subrosa-code rewind <run_id> --step 0 --include-uncertain
+export CARGO_TARGET_DIR=~/Library/Caches/subrosa-target CARGO_INCREMENTAL=0
+(cd src-tauri && cargo build --features code-cli --bin subrosa-code)
+uv run scripts/code-eval/prepare.py --suite all --jobs 3      # free; the first time takes hours
+--passes 2 --engine subrosa --budget-per-task 0.50 --max-total-usd 20
+--passes 2 --engine mini-swe-agent --budget-per-task 0.50 --max-total-usd 20
+uv run scripts/code-eval/report.py scripts/code-eval/results/*.jsonl
+./svc.sh install
+./svc.sh start
+xcode-select --install
+brew install uv
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+xcode-select -p
+xcrun notarytool --version
+rustc --version
+cargo --version
+uv --version
+corepack enable && pnpm install
+cp .env.example .env
+cp june-api/.env.example june-api/.env
+pnpm tauri:dev
+curl https://carpe-diem.xyz/api/operator/v1/models -H "Authorization: Bearer cdm_…"
+pnpm tauri:build
+pnpm lint && pnpm test && pnpm test:rust && pnpm test:june-api
+git remote add upstream https://github.com/open-software-network/os-june.git
+git fetch upstream
+pnpm tauri signer generate
+| grep -i '^access-control-allow-origin: https://office.subrosa.furetier.com'
+> /etc/nginx/sites-available/subrosa-office
+ln -s /etc/nginx/sites-available/subrosa-office /etc/nginx/sites-enabled/
+mkdir -p /var/www/certbot && nginx -t && systemctl reload nginx
+pnpm --filter @subrosa/website build
+pnpm --filter @subrosa/office-addins build
+grep -l 'https://office.subrosa.furetier.com' website/dist/assets/office-origins-*.js
+grep -l '"https://subrosa.furetier.com"' office-addins/dist/office/assets/*.js
+id=$(date -u +%Y%m%dT%H%M%SZ)
+ssh root@VPS mkdir -p /srv/subrosa-office/www/releases
+rsync -a --delete office-addins/dist/ root@VPS:/srv/subrosa-office/www/releases/$id/
+ssh root@VPS "cd /srv/subrosa-office/www && ln -sfn releases/$id current.new && mv -Tf current.new current"
+nginx -t && systemctl reload nginx
+subrosa-cloud/scripts/takedown.sh --directory <private dir> reports
+subrosa-cloud/scripts/takedown.sh --directory <private dir> page <slug> "<reason>"
+subrosa-cloud/scripts/takedown.sh --directory <private dir> site <site id> "<reason>"
+subrosa-cloud/scripts/takedown.sh --directory <private dir> profile <handle> "<reason>"
+subrosa-cloud/scripts/takedown.sh --directory <private dir> assistant <listing id> "<reason>"
+subrosa-cloud/scripts/takedown.sh --directory <private dir> dismiss <kind> <target id>
+.agents/skills/agent-e2e-qa/scripts/run_background_agent_prompt.mjs --prompt "hi"
+--upload --confirm-public --comment-pr <pr-number>
+-storetype JKS -alias subrosa -keyalg RSA -keysize 4096 -validity 10000
+gh secret set ANDROID_KEYSTORE_BASE64 --repo Irdanwen/sub-rosa
+gh secret set ANDROID_KEYSTORE_PASSWORD --repo Irdanwen/sub-rosa
+gh secret set ANDROID_KEY_ALIAS --repo Irdanwen/sub-rosa
+gh secret set ANDROID_KEY_PASSWORD --repo Irdanwen/sub-rosa
+-f ref=main -f publish=false
+gh run list --repo Irdanwen/sub-rosa --workflow android-release.yml --limit 5
+gh run download RUN_ID --repo Irdanwen/sub-rosa --dir ./android-release
+adb install -r subrosa-VERSION-BUILD-arm64.apk
+pnpm tauri signer generate --write-keys keys/os-june-updater.key
+pnpm tauri:build:signed-dmg
+APP="/Applications/June.app"
+DMG="$HOME/Downloads/June_universal.dmg"
+codesign --verify --deep --strict --verbose=2 "$APP"
+spctl --assess --type execute --verbose "$APP"
+spctl --assess --type install --verbose "$DMG"
+xcrun stapler validate "$APP"
+xcrun stapler validate "$DMG"
+plutil -extract CFBundleURLTypes xml1 -o - "$APP/Contents/Info.plist"
+lipo -archs "$APP/Contents/MacOS/os-june"
+lipo -archs "$APP/Contents/Resources/native/bin/June Dictation Helper.app/Contents/MacOS/june-dictation-helper"
+lipo -archs "$APP/Contents/Resources/native/bin/June.app/Contents/MacOS/june-system-audio-recorder"
+-d '{"model":"llama-3.3-70b",
+"messages":[{"role":"user","content":"Say OK."}],
+"max_tokens":16,
+"stream":true,
+"stream_options":{"include_usage":true}}'
+repo="${img#ghcr.io/}"; repo="${repo%%:*}"   # cuts at the FIRST ':'
+tag="${img##*:}"
+curl ".../v2/${repo}/manifests/${tag}"
+curl -s https://carpe-diem.xyz/api/operator/partner/capabilities
+curl -s -o /dev/null -w "%{http_code}\n" https://carpe-diem.xyz/pay   # attendu : 200
+\"UPDATE partner_revocations SET next_attempt_at = now() WHERE done_at IS NULL\""
+\"SELECT count(*) FROM partner_revocations WHERE done_at IS NULL\""
+--identity-base https://subrosa.furetier.com/id
+python3 subrosa-cloud/deploy/vps/bootstrap.py render --directory /chemin/prive/subrosa-accounts
+python3 subrosa-cloud/deploy/vps/stack.py validate --directory /chemin/prive/subrosa-accounts
+python3 subrosa-cloud/deploy/vps/stack.py identity --directory /chemin/prive/subrosa-accounts
+python3 subrosa-cloud/deploy/vps/stack.py migrate --directory /chemin/prive/subrosa-accounts
+python3 subrosa-cloud/deploy/vps/stack.py start --directory /chemin/prive/subrosa-accounts
+/chemin/recipients-age-publics.txt /chemin/prive/sauvegardes-chiffrees
+cd /opt/subrosa-accounts/deploy
+python3 stack.py admin-rotate --dry-run --directory /opt/subrosa-accounts/prod   # le plan, rien n'est lu ni envoyé
+python3 stack.py admin-rotate --directory /opt/subrosa-accounts/prod
+"SELECT u.username FROM user_entity u JOIN realm r ON r.id=u.realm_id WHERE r.name='master'"
+ls /opt/subrosa-accounts/prod/private/keycloak-admin*   # attendu : keycloak-admin.password seul
+cd /opt/subrosa-accounts/prod/private
+archive=/opt/subrosa-accounts/backups/restes-private-$(date -u +%Y%m%dT%H%M%SZ).tar.age
+| age -R /opt/subrosa-accounts/backup-recipients.txt > "$archive"
+chmod 0600 "$archive"
+python3 - "$archive" <<'EOF'
+import base64, datetime, hashlib, pathlib, sys
+sys.path.insert(0, "/opt/subrosa-accounts/deploy")
+from s3put_lib import request
+src = pathlib.Path(sys.argv[1]); body = src.read_bytes()
+env = dict(l.split("=", 1) for l in pathlib.Path("/opt/subrosa-accounts/backups-s3.env").read_text().splitlines() if "=" in l and not l.startswith("#"))
+B = dict(endpoint=env["ENDPOINT"], region=env["REGION"], access_key=env["ACCESS_KEY"], secret_key=env["SECRET_KEY"], bucket=env["BUCKET"])
+until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=365)).strftime("%Y-%m-%dT%H:%M:%SZ")
+key = "restes-private/" + src.name
+if s != 200: sys.exit("upload failed: %s" % s)
+s, back = request("GET", key=key, **B)
+if s != 200 or hashlib.sha256(back).digest() != hashlib.sha256(body).digest(): sys.exit("read-back differs: %s" % s)
+print("offsite:", key, len(body), "bytes, verified, locked until", until)
+EOF
+curl -s http://127.0.0.1:18088/readyz
+docker inspect --format '{{.State.Health.Status}}' subrosa-accounts-api-1
+docker logs --since 48h subrosa-accounts-api-1 2>&1 | grep '"level":"ERROR"' | grep revocations
+python3 -m unittest discover -s subrosa-cloud/deploy/vps -p 'test_*.py' -v
+VITE_SITE_BASE=/subrosa/ VITE_ACCOUNTS_UNAVAILABLE=1 pnpm build:website
+bash scripts/deploy-website-vps.sh
+pnpm install
+pnpm tauri dev
+pnpm test:rust
+pnpm test:ui
+cargo test --test recording_validation
+cargo test --test processing
+pnpm test -- src/test/recorder.test.tsx
+pnpm run lint

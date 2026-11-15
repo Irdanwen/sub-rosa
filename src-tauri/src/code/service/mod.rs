@@ -1167,13 +1167,94 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
+            // What the catalog says of the model that would read a secret
+            // file (lot C3.5): asked only when the call reads one, from
+            // this blocking task, on the runtime the route runs on.
+            let handle = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(move || {
-                crate::code::rules::answer(&ask, root.as_deref(), jailed)
+                let facts =
+                    |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
+                crate::code::rules::answer_with(&ask, root.as_deref(), jailed, &facts)
             })
             .await
             {
                 Ok(answer) => (200, answer),
                 Err(_) => (500, json!({"error": "the rules were not read"})),
+            }
+        }
+        // The sessions that received a secret's content (lot C3.5, third
+        // and fourth passes, `code::rules::secret_sessions`): marked when a
+        // call that may send one ran, and an approved `read_file` of a
+        // secret served by the app. Whether a session is marked is read by
+        // the provider proxy itself, never asked here. Behind the same
+        // tokens as a rule's question.
+        ("POST", path @ ("/rules/secret-read" | "/rules/serve")) => {
+            #[derive(serde::Deserialize)]
+            struct Secret {
+                session_id: String,
+                #[serde(default)]
+                lineage: Vec<String>,
+                #[serde(default)]
+                path: Option<String>,
+                /// The runtime's home, which the proxy holds marked.
+                #[serde(default)]
+                home: Option<String>,
+            }
+            let Ok(asked) = serde_json::from_slice::<Secret>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "a secret's question names its session"}),
+                );
+            };
+            let lineage = lineage_of(&asked.session_id, &asked.lineage);
+            let allowed = match lookup(&lineage) {
+                Some(run) => may_act(request, own_token, &run, false).await,
+                None => match crate::code::guard::run_following(&lineage) {
+                    Some(run_id) => may_act_on(request, own_token, &run_id, None, false).await,
+                    None => false,
+                },
+            };
+            if !allowed {
+                return (200, json!({"tracked": false}));
+            }
+            match path {
+                "/rules/secret-read" => {
+                    crate::code::rules::secret_sessions::mark_in(
+                        &asked.session_id,
+                        asked.home.as_deref(),
+                    );
+                    let session = asked.session_id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::code::rules::secret_values::remember_expected(&session);
+                    })
+                    .await;
+                    (200, json!({"tracked": true, "marked": true}))
+                }
+                _ => {
+                    let Some(file) = asked.path.filter(|p| std::path::Path::new(p).is_absolute())
+                    else {
+                        return (400, json!({"error": "a served read names its file"}));
+                    };
+                    let real = crate::code::rules::paths::real(std::path::Path::new(&file));
+                    let home = asked.home;
+                    match tokio::task::spawn_blocking(move || {
+                        let sessions: Vec<&str> = lineage.iter().map(String::as_str).collect();
+                        crate::code::rules::secret_sessions::serve(
+                            &sessions,
+                            &real,
+                            home.as_deref(),
+                        )
+                    })
+                    .await
+                    {
+                        Ok(Ok((content, truncated))) => (
+                            200,
+                            json!({"tracked": true, "content": content, "truncated": truncated}),
+                        ),
+                        Ok(Err(error)) => (200, json!({"tracked": true, "error": error})),
+                        Err(_) => (500, json!({"error": "the file was not read"})),
+                    }
+                }
             }
         }
         _ => (404, json!({"error": "no such route"})),

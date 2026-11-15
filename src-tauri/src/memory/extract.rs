@@ -124,6 +124,28 @@ pub async fn memory_extract(
             return Ok(ExtractMemoriesResult { added: 0 });
         }
     }
+    // A conversation that received a secret file's content (lot C3.5) is
+    // read for memories only by a model that runs in a TEE; otherwise the
+    // pass is skipped, said in the log and never as an error.
+    // The code rules exist on the desktop only, where code runs mark
+    // sessions; a phone never holds a marked one.
+    #[cfg(desktop)]
+    let session = request.session_id.as_deref().unwrap_or_default();
+    #[cfg(desktop)]
+    let model =
+        extraction_model_for(&super::settings()).unwrap_or_else(crate::providers::generation_model);
+    #[cfg(desktop)]
+    if withheld_for_secrets(session, &request.messages, &model, |model| async move {
+        crate::code::rules::secrets::model_facts(&model).await
+    })
+    .await
+    {
+        tracing::info!(
+            %model,
+            "memory: a conversation that read a secret file is not sent to a model outside a TEE; extraction skipped"
+        );
+        return Ok(ExtractMemoriesResult { added: 0 });
+    }
     if let Some(session_id) = request.session_id.as_deref() {
         repos = crate::projects::context::memory_repos_for_session(&repos, session_id).await;
     }
@@ -540,6 +562,28 @@ mod tests {
 
 /// The model the extraction runs on, if the user chose one; blank means the
 /// chat's own, which is the default the request already carries.
+/// Whether a conversation that received a secret file's content (its
+/// session marked, or a message carrying the mark) would go to `model`
+/// outside a TEE: then its memories are not extracted (lot C3.5).
+#[cfg(desktop)]
+pub(crate) async fn withheld_for_secrets<F, Fut>(
+    session: &str,
+    messages: &[ConversationMessage],
+    model: &str,
+    facts: F,
+) -> bool
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = crate::code::rules::secrets::ModelFacts>,
+{
+    let mark = crate::code::rules::secret_sessions::MARK;
+    let marked = crate::code::rules::secret_sessions::marked(&[session])
+        || messages
+            .iter()
+            .any(|message| message.content.contains(mark));
+    marked && facts(model.to_string()).await.tee != crate::code::rules::secrets::Tee::Confirmed
+}
+
 pub fn extraction_model_for(settings: &super::MemorySettings) -> Option<String> {
     settings
         .extraction_model
@@ -547,6 +591,72 @@ pub fn extraction_model_for(settings: &super::MemorySettings) -> Option<String> 
         .map(str::trim)
         .filter(|model| !model.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+#[cfg(desktop)]
+mod secret_tests {
+    use super::*;
+    use crate::code::rules::secrets::{ModelFacts, Tee};
+
+    fn facts(tee: Tee) -> impl FnOnce(String) -> std::future::Ready<ModelFacts> {
+        move |model| {
+            std::future::ready(ModelFacts {
+                model,
+                name: None,
+                tee,
+                attested: true,
+                tee_models: Vec::new(),
+            })
+        }
+    }
+
+    fn block<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// Lot C3.5, R6: a marked conversation's memories are extracted only by
+    /// a model in a TEE.
+    #[test]
+    fn a_marked_conversation_is_read_for_memories_only_in_a_tee() {
+        let plain = vec![ConversationMessage {
+            role: "assistant".into(),
+            content: "Done.".into(),
+        }];
+        let session = format!("memory-{}", uuid::Uuid::new_v4().simple());
+        assert!(!block(withheld_for_secrets(
+            &session,
+            &plain,
+            "m",
+            facts(Tee::NotListed)
+        )));
+        crate::code::rules::secret_sessions::mark(&session);
+        assert!(block(withheld_for_secrets(
+            &session,
+            &plain,
+            "m",
+            facts(Tee::NotListed)
+        )));
+        assert!(!block(withheld_for_secrets(
+            &session,
+            &plain,
+            "m",
+            facts(Tee::Confirmed)
+        )));
+        let carried = vec![ConversationMessage {
+            role: "assistant".into(),
+            content: format!("API_KEY=x {}", crate::code::rules::secret_sessions::MARK),
+        }];
+        assert!(block(withheld_for_secrets(
+            "other",
+            &carried,
+            "m",
+            facts(Tee::Router)
+        )));
+    }
 }
 
 #[cfg(test)]

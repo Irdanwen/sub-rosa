@@ -2574,6 +2574,7 @@ pub async fn delete_hermes_bridge_session(
     )
     .await?;
     crate::reply_ratings::forget_deleted_session(&app, &request.session_id).await;
+    crate::code::rules::secret_sessions::forget(&[request.session_id.as_str()]);
     Ok(deleted)
 }
 
@@ -6922,7 +6923,10 @@ async fn sync_hermes_config(
     );
     let guard = guard::config_block(crate::protected_mode::restrictions().memory_off);
     // ADR-0125: the language servers, named explicitly (headless does the same).
-    let base = folder_trust::shape_config(hermes_home, &config) + &guard;
+    let base = folder_trust::shape_config(
+        hermes_home,
+        &provider_proxy::with_home_header(&config, hermes_home),
+    ) + &guard;
     // Kept so a settings change can write this home's file again (ADR-0140).
     std::fs::write(admin_settings::base_path(hermes_home), &base)
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;
@@ -7321,8 +7325,7 @@ async fn handle_june_provider_connection(
             write_json_response(&mut stream, 200, body).await?;
         }
         ("POST", "/v1/chat/completions") => {
-            provider_proxy::forward_chat_completions(&mut stream, &request.body, Some(&app))
-                .await?;
+            provider_proxy::forward_chat_completions(&mut stream, &request, Some(&app)).await?;
         }
         ("POST", "/v1/web/search") => {
             forward_web_tool(&mut stream, "/v1/web/search", &request.body).await?;
@@ -7945,7 +7948,7 @@ async fn write_raw_response(
     let headers = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len(),
-        reason = http_status_reason(status),
+        reason = provider_proxy::http_status_reason(status),
     );
     stream.write_all(headers.as_bytes()).await?;
     stream.write_all(body).await?;
@@ -7964,27 +7967,13 @@ async fn write_streaming_response(
     let headers = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
         status = response.status,
-        reason = http_status_reason(response.status),
+        reason = provider_proxy::http_status_reason(response.status),
         content_type = response.content_type,
     );
     stream.write_all(headers.as_bytes()).await?;
     let sse = response.content_type.contains("event-stream");
     crate::stream_relay::relay_body(stream, &mut response, sse).await?;
     stream.shutdown().await
-}
-
-fn http_status_reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        402 => "Payment Required",
-        404 => "Not Found",
-        429 => "Too Many Requests",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        _ => "OK",
-    }
 }
 
 fn pick_port() -> Result<u16, AppError> {
@@ -9775,6 +9764,10 @@ mod tests {
         .expect("sync config");
 
         let config = std::fs::read_to_string(home.path().join("config.yaml")).expect("read config");
+        // Every request names its home, side requests too (lot C3.5).
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&config).expect("yaml");
+        let named = parsed["model"]["default_headers"]["X-Subrosa-Home"].as_str();
+        assert_eq!(named, Some(home.path().to_string_lossy().as_ref()));
         assert!(config.contains("platform_toolsets:"));
         assert!(config.contains(&builtin_mcp::cron_entry(CRON_SANDBOXED_TOOLSETS)));
         for toolset in [

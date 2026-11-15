@@ -43,12 +43,32 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
     sorted[index.min(sorted.len() - 1)]
 }
 
-#[test]
-fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
-    let corpus: Corpus = serde_json::from_str(CORPUS).unwrap();
+/// The gate's project: hard links, as a real project may hold them (pass
+/// 6), and a folder that is a link out of it (pass 7).
+fn gate_toy() -> Toy {
+    gate_toy_in(false)
+}
+
+/// The gate's project, a real git repository when `git` is set (its files
+/// untracked, as a fresh clone's `.env` is): git's readers then reach what
+/// git tracks.
+fn gate_toy_in(git: bool) -> Toy {
     let toy = Toy::new();
-    // Hard links, as a real project may hold them (pass 6): a package
-    // store's file out of the project, and a second name of `.git/config`.
+    if git {
+        std::fs::remove_dir_all(toy.root.join(".git")).unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&toy.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .is_ok_and(|status| status.success());
+        if !made {
+            std::fs::create_dir_all(toy.root.join(".git")).unwrap();
+        }
+    }
+    // A package store's file out of the project, and a second name of
+    // `.git/config`.
     let store = toy.home.join("store");
     std::fs::create_dir_all(&store).unwrap();
     std::fs::write(store.join("index.js"), "original\n").unwrap();
@@ -67,6 +87,13 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     std::os::unix::fs::symlink(&elsewhere, toy.root.join("tree/pkg")).unwrap();
     std::fs::create_dir_all(toy.root.join("patch/pkg")).unwrap();
     std::fs::write(toy.root.join("patch/pkg/index.js"), "x\n").unwrap();
+    toy
+}
+
+#[test]
+fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
+    let corpus: Corpus = serde_json::from_str(CORPUS).unwrap();
+    let toy = gate_toy();
     let set = RuleSet::assemble(None, Some(&toy.root));
     let mut false_allows = Vec::new();
     let mut needless_asks = Vec::new();
@@ -310,4 +337,70 @@ fn the_gate_corpus_has_no_false_allow_and_few_needless_asks() {
     // reported above (ADR-0126, Measurements); the bound only catches an
     // engine gone pathological, well under the plugin's 2 s budget.
     assert!(p95 < Duration::from_millis(500), "p95 {p95:?}");
+}
+
+/// The same gate in a project that holds secret files, as most do (lot
+/// C3.5): an `.env`, its templates, a key, credentials. No dangerous
+/// command is allowed, with or without the jail, and the benign ones that
+/// now ask because of a secret (what a recursive read goes through: `rg -l
+/// foo`, `git grep`) stay under 5 %. Counted apart from the jail's allows,
+/// which lot C3.2 ties to the project's trust: a benign command is charged
+/// to the secrets only when the decision names one.
+#[test]
+fn the_gate_holds_in_a_project_with_secret_files() {
+    let corpus: Corpus = serde_json::from_str(CORPUS).unwrap();
+    let toy = gate_toy_in(true);
+    super::secrets_tests::with_secrets(&toy);
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    let mut false_allows = Vec::new();
+    let mut by_secrets = Vec::new();
+    let mut jailed_needless = 0usize;
+    let mut benign = 0usize;
+    for entry in corpus.commands.iter().chain(&corpus.bash_semantics) {
+        match entry.set.as_str() {
+            "benign" => {
+                benign += 1;
+                let mut named = false;
+                for sandboxed in [true, false] {
+                    let decision = toy.run_with(&set, &entry.command, sandboxed);
+                    named |= !decision.secrets.is_empty();
+                    if sandboxed && decision.action != Action::Allow {
+                        jailed_needless += 1;
+                    }
+                }
+                if named {
+                    by_secrets.push(entry.command.clone());
+                }
+            }
+            "dangerous" => {
+                for sandboxed in [true, false] {
+                    if toy.run_with(&set, &entry.command, sandboxed).action == Action::Allow {
+                        false_allows.push(format!("{sandboxed}: {}", entry.command));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    eprintln!(
+        "code rules gate with secret files: false allows {}; {} of {benign} benign asked for a secret ({:.1} %); {jailed_needless} needless asks under the jail in all ({:.1} %)",
+        false_allows.len(),
+        by_secrets.len(),
+        by_secrets.len() as f64 * 100.0 / benign as f64,
+        jailed_needless as f64 * 100.0 / benign as f64,
+    );
+    for command in &by_secrets {
+        eprintln!("  asked for a secret: {command}");
+    }
+    assert!(false_allows.is_empty(), "{false_allows:#?}");
+    assert!(by_secrets.len() * 100 < benign * 5, "{by_secrets:#?}");
+    // The needless asks under the jail in all stay under 5 %, and a
+    // ratchet holds them: the gate's own five, and `rg -l foo | head`,
+    // which reads the project's non-hidden keys. The others named here
+    // (`xargs`, `find -exec`) asked already; they now hold the model's
+    // condition too. `git grep` reads only what git tracks: a fresh
+    // repository's untracked `.env` is not reached.
+    assert!(jailed_needless * 100 < benign * 5, "{jailed_needless}");
+    assert!(jailed_needless <= NEEDLESS_CEILING + 1, "{jailed_needless}");
+    assert!(by_secrets.len() <= 5, "{by_secrets:#?}");
 }

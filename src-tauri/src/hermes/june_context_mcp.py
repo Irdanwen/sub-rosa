@@ -1054,8 +1054,19 @@ def search_past_chats(db_path: Path, arguments: dict[str, Any]) -> dict[str, Any
     except sqlite3.OperationalError:
         scope = None
     match = " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
+    # Lot C3.5, fourth pass (S2): a conversation that received a secret
+    # file's content is never quoted into another, whose model may not run
+    # in a TEE. The app keeps those conversations beside this database.
+    marked = marked_sessions(db_path)
+    if marked is None:
+        return {
+            "query": query,
+            "items": [],
+            "message": "Past conversations cannot be searched now: Sub Rosa cannot tell which received a file that may hold secrets.",
+        }
     sql = """
         SELECT f.task_id AS task_id, t.title AS title, m.role AS role,
+               t.hermes_session_id AS hermes_session_id,
                m.created_at AS created_at,
                snippet(agent_messages_fts, 2, '', '', '…', 48) AS excerpt
         FROM agent_messages_fts f
@@ -1093,8 +1104,30 @@ def search_past_chats(db_path: Path, arguments: dict[str, Any]) -> dict[str, Any
             "excerpt": " ".join((row["excerpt"] or "").split()),
         }
         for row in rows
+        if row["task_id"] not in marked and (row["hermes_session_id"] or "") not in marked
     ]
     return {"query": query, "terms": terms, "count": len(items), "items": items}
+
+
+SECRET_SESSIONS_FILE = "code-secret-sessions.json"
+
+
+def marked_sessions(db_path: Path) -> set[str] | None:
+    """The conversations the app holds as having received a secret file's
+    content (`code::rules::secret_sessions`, beside the database); None
+    when the file is there but cannot be read."""
+    path = db_path.parent / SECRET_SESSIONS_FILE
+    try:
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None
+    try:
+        sessions = json.loads(text).get("sessions")
+    except (ValueError, AttributeError):
+        return None
+    return set(sessions) if isinstance(sessions, dict) else None
 
 
 def memory_scope(db_path: Path, project_id: str) -> str | None:

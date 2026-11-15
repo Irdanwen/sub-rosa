@@ -75,11 +75,7 @@ pub(super) fn install_plugin(hermes_home: &Path) -> std::io::Result<usize> {
         ],
     )?;
     let code = plugins.join(crate::code::plugin::PLUGIN_NAME);
-    foreign += own_plugin_dir_with(
-        &code,
-        &crate::code::plugin::files(),
-        CODE_PLUGIN_SUBFOLDERS,
-    )?;
+    foreign += own_plugin_dir_with(&code, &crate::code::plugin::files(), CODE_PLUGIN_SUBFOLDERS)?;
     // Its shims, in a folder of their own: made exactly these too.
     let shims = code.join(crate::code::trust::runtime::SHIMS_DIR);
     let written = crate::code::plugin::shims();
@@ -342,6 +338,7 @@ mod tests {
                 "__init__.py",
                 "guards.py",
                 "plugin.yaml",
+                "secret_names.json",
                 "shims",
                 "terminal",
                 "untrusted_path.sh",

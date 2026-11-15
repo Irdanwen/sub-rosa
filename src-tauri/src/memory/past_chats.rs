@@ -67,6 +67,7 @@ pub async fn search(
 ) -> Result<Vec<PastChatSnippet>, sqlx::error::Error> {
     let rows = query(
         "SELECT f.task_id AS task_id, t.title AS title, m.role AS role, m.created_at AS created_at,
+                t.hermes_session_id AS hermes_session_id,
                 snippet(agent_messages_fts, 2, '', '', '…', 40) AS excerpt
          FROM agent_messages_fts f
          JOIN agent_tasks t ON t.id = f.task_id
@@ -98,6 +99,13 @@ pub async fn search(
     .await?;
     Ok(rows
         .into_iter()
+        // A conversation that received a secret file's content is never
+        // quoted into another (lot C3.5, fourth pass).
+        .filter(|row| {
+            let task: String = row.get("task_id");
+            let session: Option<String> = row.get("hermes_session_id");
+            !received_a_secret(&task, session.as_deref())
+        })
         .map(|row| PastChatSnippet {
             task_id: row.get("task_id"),
             title: row.get("title"),
@@ -106,6 +114,22 @@ pub async fn search(
             created_at: row.get("created_at"),
         })
         .collect())
+}
+
+/// Whether the conversation `task` (its runtime session `session`)
+/// received a secret file's content: the code rules' marks, which hold
+/// every conversation when they cannot be read.
+#[cfg(desktop)]
+fn received_a_secret(task: &str, session: Option<&str>) -> bool {
+    let mut ids = vec![task];
+    ids.extend(session);
+    crate::code::rules::secret_sessions::dir_known()
+        && crate::code::rules::secret_sessions::marked(&ids)
+}
+
+#[cfg(not(desktop))]
+fn received_a_secret(_: &str, _: Option<&str>) -> bool {
+    false
 }
 
 /// The FTS expression for a message: any of its content words.

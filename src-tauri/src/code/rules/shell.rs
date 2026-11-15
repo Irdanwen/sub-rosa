@@ -447,6 +447,13 @@ impl<'s> Walk<'s> {
                     self.statement(child);
                 }
             }
+            // `$(<file)`, `` `<file` ``: bash reads the file and gives its
+            // content (lot C3.5): a redirection with no command is a read.
+            "file_redirect" | "herestring_redirect" => {
+                let mut redirects = Vec::new();
+                self.redirect(node, &mut redirects);
+                self.redirects_alone(redirects);
+            }
             _ => self.harvest(node),
         }
     }
@@ -540,12 +547,19 @@ impl<'s> Walk<'s> {
         match node.kind() {
             "file_redirect" => {
                 let mut operator = "";
+                let mut at = 0;
                 let mut cursor = node.walk();
                 for child in node.children(&mut cursor) {
                     if !child.is_named() {
                         operator = child.kind();
+                        at = child.start_byte();
                     }
                 }
+                // `<>` (read and write): tree-sitter-bash has no such
+                // operator; it keeps the `>` as this redirection and the `<`
+                // as a parse error beside it. The file is read too (lot C3.5).
+                let read_write =
+                    operator == ">" && at > 0 && self.src.as_bytes().get(at - 1) == Some(&b'<');
                 let destinations = Self::field(node, "destination");
                 let mut extra = Vec::new();
                 for destination in destinations.iter().skip(1) {
@@ -560,6 +574,13 @@ impl<'s> Walk<'s> {
                         && word.lit().is_some_and(|text| {
                             text == "-" || text.chars().all(|c| c.is_ascii_digit())
                         });
+                    if read_write {
+                        out.push(Redirect {
+                            word: word.clone(),
+                            write: false,
+                            extra: Vec::new(),
+                        });
+                    }
                     out.push(Redirect {
                         word: if duplicate {
                             Word::Lit("/dev/null".to_string())

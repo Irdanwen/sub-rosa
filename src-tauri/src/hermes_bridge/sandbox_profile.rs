@@ -384,6 +384,8 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     out.push_str(";; every program that later starts: none from here.\n");
     out.push_str("(deny user-preference-write)\n\n");
 
+    push_agent_secrets(&mut out, grants);
+
     out.push_str(";; Secret-read denylist: reads are otherwise open so the assistant can\n");
     out.push_str(";; work on the user's files, but credential stores stay off-limits.\n");
     out.push_str("(deny file-read*\n");
@@ -1030,6 +1032,164 @@ pub(super) fn push_secret_stores(out: &mut String, home: &Path) {
 /// refuses them (`jail_reaper::kept`).
 #[cfg(target_os = "macos")]
 pub(super) const KEPT_MARKS_STEM: &str = "jail-marks-to-sweep-again";
+
+/// The agent's secret files (lot C3.5, ADR-0126 and ADR-0140 addenda of
+/// 2026-11-09 and 2026-11-10): wherever the jail may read and write (the
+/// person's home, the working folder, its temp folder, the parts of the
+/// runtime's home it may write), no process of the jail reads one, writes
+/// one, links one, clones one, renames or removes one. Nor renames, links,
+/// clones or removes a folder whose name makes its files secrets (`.ssh`,
+/// `.config/gh`): renamed, they would be plain names. The names are the
+/// agent's table (`secret_names::kernel_filters`), held equal to the
+/// engine's by a test; the other names of a secret (hard links made before
+/// the run) are refused by name; a file the person's rules name exactly
+/// (`allow secret_file "<path>"`) stays readable and writable. An approved
+/// read of a secret is served by the app, not read here. Placed before the
+/// credential stores' rules, which come later and win.
+#[cfg(target_os = "macos")]
+fn push_agent_secrets(out: &mut String, grants: &SandboxGrants<'_>) {
+    let filters = crate::code::rules::secret_names::kernel_filters();
+    let regexes = |patterns: &[String]| -> String {
+        patterns
+            .iter()
+            .map(|pattern| format!("(regex #\"{}\")", pattern.replace('"', "\\\"")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let subpath = |path: &Path| format!(" (subpath {})", sbpl_quote(&path.to_string_lossy()));
+    // Everywhere the jail may write is in scope: a folder moved there
+    // keeps its secrets refused (S1, a parent folder moved to the temp
+    // folder).
+    let mut scope = format!("(require-any{}", subpath(grants.home));
+    for dir in grants
+        .working_dir
+        .into_iter()
+        .chain(grants.temp_roots.iter().map(PathBuf::as_path))
+        .chain(grants.result_dir)
+    {
+        scope.push_str(&subpath(dir));
+    }
+    scope.push(')');
+    // The runtime's own home keeps its own files (its `.env`, the lock of
+    // its credentials), but not the parts the jail may write, nor anything
+    // beneath one of its state files' names (a folder moved there).
+    let mut writable = String::new();
+    for dir in RUNTIME_STATE_DIRS {
+        writable.push_str(&subpath(&grants.hermes_home.join(dir)));
+    }
+    for file in RUNTIME_STATE_FILES {
+        writable.push_str(&format!(
+            " (regex #\"^{}/\")",
+            sbpl_regex_escape(&grants.hermes_home.join(file).to_string_lossy())
+        ));
+    }
+    let mut outside = format!(
+        " (require-not (require-all{} (require-not (require-any{writable}))))",
+        subpath(grants.hermes_home)
+    );
+    let mut closed = vec![grants.runtime_dir];
+    closed.extend(grants.closed_homes.iter().map(PathBuf::as_path));
+    for dir in closed {
+        outside.push_str(&format!(" (require-not{})", subpath(dir)));
+    }
+    let operations = "file-read-data file-write-data file-link file-write-unlink file-clone";
+    // What the table sets apart (a public key, source code and templates
+    // outside a credential folder) and what the person names exactly are
+    // left out of the refusal itself: never an `allow` after it, which
+    // would grant a write the jail's write rules never gave (a `.txt`
+    // removed anywhere in the home).
+    let named = crate::code::rules::secrets::named_by_the_person(
+        grants.hermes_home,
+        grants.working_dir,
+        grants.home,
+    );
+    let named: String = named
+        .iter()
+        .map(|path| format!(" (literal {})", sbpl_quote(&path.to_string_lossy())))
+        .collect();
+    let exempt = format!(
+        "(require-not (require-any {} (require-all (require-any {}) (require-not (require-any {}))){named}))",
+        regexes(&filters.public),
+        regexes(&filters.plain),
+        regexes(&filters.folders)
+    );
+    out.push_str(
+        ";; The agent's secret files: never read, written, linked, cloned, renamed or removed.\n",
+    );
+    out.push_str(&format!(
+        "(deny {operations}\n  (require-all {scope}{outside}\n    (require-any {})\n    {exempt}))\n",
+        regexes(&filters.secret)
+    ));
+    // A folder whose name makes secrets is never renamed.
+    let moves = "file-link file-write-unlink file-clone";
+    out.push_str(";; The folders whose name makes their files secrets: never renamed.\n");
+    out.push_str(&format!(
+        "(deny {moves}\n  (require-all {scope}{outside}\n    (require-any {})))\n",
+        regexes(&filters.containers)
+    ));
+    // The key of the served values' prints, beside the marks (the folder
+    // above the runtime's home): never read, written or replaced by the
+    // jail (lot C3.5, sixth pass).
+    if let Some(folder) = grants.hermes_home.parent() {
+        out.push_str(";; The key of the secret values' prints: the app's alone.\n");
+        out.push_str(&format!(
+            "(deny file-read* file-write* (literal {}))\n",
+            sbpl_quote(
+                &folder
+                    .join(crate::code::rules::secret_values::KEY_FILE_NAME)
+                    .to_string_lossy()
+            )
+        ));
+    }
+    // The other names of a secret, made before the run (S1, hard links),
+    // refused by name; and every folder on the way to one, inside the
+    // reach, never renamed, swapped or cloned: moved, the name would be
+    // another, and a plain one.
+    let aliases = crate::code::rules::secret_index::aliases(grants.working_dir, grants.home);
+    if !aliases.is_empty() {
+        out.push_str(&format!("(deny {operations}\n"));
+        for path in &aliases {
+            out.push_str(&format!(
+                "  (literal {})\n",
+                sbpl_quote(&path.to_string_lossy())
+            ));
+        }
+        out.push_str(")\n");
+        let roots: Vec<&Path> = grants
+            .working_dir
+            .into_iter()
+            .chain(std::iter::once(grants.home))
+            .chain(grants.temp_roots.iter().map(PathBuf::as_path))
+            .collect();
+        let mut folders: Vec<&Path> = Vec::new();
+        for path in &aliases {
+            let mut at = path.parent();
+            while let Some(folder) = at {
+                let inside = roots
+                    .iter()
+                    .any(|root| folder.starts_with(root) && folder != *root);
+                if !inside {
+                    break;
+                }
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+                at = folder.parent();
+            }
+        }
+        if !folders.is_empty() {
+            out.push_str(&format!("(deny {moves}\n"));
+            for folder in folders {
+                out.push_str(&format!(
+                    "  (literal {})\n",
+                    sbpl_quote(&folder.to_string_lossy())
+                ));
+            }
+            out.push_str(")\n");
+        }
+    }
+    out.push('\n');
+}
 
 /// Quotes a string as an SBPL literal: wrap in double quotes, backslash-escape
 /// embedded quotes and backslashes. Spaces (e.g. "Application Support") are

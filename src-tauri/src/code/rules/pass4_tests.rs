@@ -128,8 +128,9 @@ fn some_reasons_are_never_lifted_by_an_exact_request() {
     let toy = world();
     let id = format!("pass4-never-{}", uuid::Uuid::new_v4().simple());
     // A floor and a path out of the project, shown together: the card
-    // offers no "this session", and none can be kept.
-    let first = ask_in(&id, "eval ls; cat ~/.ssh/id_rsa", &toy.root, &[]);
+    // offers no "this session", and none can be kept. (Not a key: a
+    // secret file is refused for a model no catalog confirms, lot C3.5.)
+    let first = ask_in(&id, "eval ls; cat ~/notes.txt", &toy.root, &[]);
     assert_eq!(first["action"], "ask");
     assert_eq!(first["card"]["session"], false, "{first}");
     assert!(session::keep(&card_id(&first), &[]).is_err());

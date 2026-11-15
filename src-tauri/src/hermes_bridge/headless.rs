@@ -366,12 +366,15 @@ pub(crate) async fn start_runtime(
     super::home_prep::write_owned(
         &hermes_home.join("config.yaml"),
         &crate::code::trust::runtime::shaped(
-            &render_code_config(
-                options.model,
-                options.proxy_port,
-                options.proxy_token,
-                &code_mcp,
-                &checks_entry,
+            &super::provider_proxy::with_home_header(
+                &render_code_config(
+                    options.model,
+                    options.proxy_port,
+                    options.proxy_token,
+                    &code_mcp,
+                    &checks_entry,
+                ),
+                &hermes_home,
             ),
             &hermes_home,
             folder_trusted,
@@ -930,7 +933,7 @@ async fn handle_connection(
             .await
         }
         ("POST", "/v1/chat/completions") => {
-            super::provider_proxy::forward_chat_completions(&mut stream, &request.body, None).await
+            super::provider_proxy::forward_chat_completions(&mut stream, &request, None).await
         }
         _ => {
             super::write_json_response(

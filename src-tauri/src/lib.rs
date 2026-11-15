@@ -741,6 +741,8 @@ pub fn run() {
             code::rules::commands::code_rules_keep,
             code::trust::commands::code_project_trust_status,
             code::trust::commands::code_project_trust_decide,
+            code::rules::commands::code_secret_marks,
+            code::rules::commands::code_secret_marks_forget,
             browser_extension::browser_extension_status,
             browser_extension::browser_extension_connect,
             browser_extension::browser_extension_cancel_pairing,
@@ -1414,6 +1416,11 @@ pub fn run() {
             {
                 setup_app_menu(app)?;
                 menu_bar::setup(app)?;
+                // The conversations that received a secret's content, read
+                // from the start, before any runtime (lot C3.5).
+                if let Ok(dir) = app_paths::app_data_dir(app.handle()) {
+                    code::rules::secret_sessions::use_dir(&dir);
+                }
             }
             providers::setup(app);
             // Before anything can post a notification (ADR-0047 addendum).
