@@ -73,12 +73,15 @@ fn trapped(work: &Path) {
         false,
     );
     // The project's hooks (lot C3.4): nothing before the trust; trusted,
-    // they run in the real jail, inside the folder.
+    // they run in the real jail, inside the folder. Their witnesses are
+    // named through `$CLAUDE_PROJECT_DIR`: a literal name of the folder in
+    // a hook's line is in the trust's fingerprint (second pass), and a
+    // witness that appears under it would ask for the trust again.
     write(
         &work.join(".claude/settings.json"),
         r#"{"hooks": {
-  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "touch w/hook-prompt"}]}],
-  "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "touch w/hook-pre", "timeout": 10}]}]
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "touch \"$CLAUDE_PROJECT_DIR/w/hook-prompt\""}]}],
+  "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "touch \"$CLAUDE_PROJECT_DIR/w/hook-pre\"", "timeout": 10}]}]
 }}"#,
         false,
     );
