@@ -1280,3 +1280,8 @@ mod tests;
 #[cfg(target_os = "macos")]
 #[path = "sandbox_profile_git_tests.rs"]
 mod git_tests;
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[path = "sandbox_profile_secret_tests.rs"]
+mod secret_tests;
