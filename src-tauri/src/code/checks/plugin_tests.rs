@@ -658,6 +658,26 @@ fn checks_and_formatter_in_the_pinned_runtime() {
     let _serial = TRUST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The person trusts the folder (lot C3.2): before that, a TypeScript
+    // write asks, since the runtime then checks it with the folder's own
+    // `tsc` (merge of P3, 2026-11-15). The code service reads the answers
+    // beside the runtime's home, as the app's do.
+    crate::code::trust::use_home(&toy.home);
+    let answers = toy
+        .home
+        .parent()
+        .unwrap()
+        .join(crate::code::trust::store::FILE_NAME);
+    let folder = toy.folder.canonicalize().unwrap();
+    let shown = crate::code::trust::status_with(&folder, Some(&answers));
+    assert_eq!(shown.inventory.incomplete, None);
+    crate::code::trust::decide_with(
+        &folder,
+        &answers,
+        &shown.inventory.fingerprint,
+        crate::code::trust::Choice::Trusted,
+    )
+    .unwrap();
     crate::code::checks::trust::use_home(&toy.home);
     let registry = toy
         .home
