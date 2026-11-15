@@ -143,10 +143,9 @@ kernel going around it. The runtime also tries, in every session, to
 download its command scanner (`tirith`, `tools/tirith_security.py`) from
 GitHub's releases: `github.com` (declared, refused when the run does not
 list it) and, once github.com is allowed, its redirect to
-`release-assets.githubusercontent.com` (undeclared, refused). The app's own
-runtime does the same outside any run; that download is not checked against
-a fingerprint the app holds, which is one more reason for the list to stay
-the run's.
+`release-assets.githubusercontent.com` (undeclared, refused). Its checksum
+comes from the same release it downloads, not from a fingerprint the app
+holds.
 
 ## Alternatives rejected
 
