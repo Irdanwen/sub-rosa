@@ -73,11 +73,17 @@ async function prompt(id, sessionId) {
           tools: [{ name: script.offer_tool, description: "d", input_schema: { type: "object" } }] }),
       });
       seen.offer_status = answer.status;
+      // At once, a request within the list: the run's token is closed.
+      const after = await fetch(process.env.ANTHROPIC_BASE_URL + "/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + process.env.ANTHROPIC_AUTH_TOKEN, "anthropic-version": "2023-06-01" },
+        body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL, max_tokens: 16, messages: [{ role: "user", content: "x" }] }),
+      });
+      seen.after_status = after.status;
     } catch (error) {
       seen.offer_status = "failed " + error.message;
     }
     save();
-    await new Promise((resolve) => setTimeout(resolve, 3000));
   }
   if (script.before_ask_mode) {
     send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: script.before_ask_mode } } });
@@ -132,7 +138,10 @@ lines.on("line", async (line) => {
     }
     save();
     const mode = script.open_mode || "default";
-    send({ id: m.id, result: { sessionId: "fake-session", modes: { currentModeId: mode, availableModes: [{ id: "default" }, { id: "acceptEdits" }, { id: "plan" }] } } });
+    const result = { sessionId: "fake-session", modes: { currentModeId: mode, availableModes: [{ id: "default" }, { id: "acceptEdits" }, { id: "plan" }] } };
+    // "none": a session that says no mode at all.
+    if (mode === "none") delete result.modes;
+    send({ id: m.id, result });
   } else if (m.method === "session/set_mode") {
     seen.set_mode = m.params;
     save();

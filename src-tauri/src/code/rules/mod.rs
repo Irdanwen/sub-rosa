@@ -64,6 +64,8 @@ pub mod shell;
 pub mod shell_readers;
 
 #[cfg(test)]
+mod agent_config_tests;
+#[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
 mod glob_tests;

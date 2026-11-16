@@ -388,6 +388,15 @@ impl Finish {
                 self.lost
             ));
         }
+        // A request that offered a tool off the closed list fails the run,
+        // however its turn ended (the audit's P2-B1).
+        if stats.tools_refused > 0 {
+            self.status = RunStatus::Failed;
+            self.reason.get_or_insert_with(|| {
+                "The engine offered the model a tool this run does not allow, so the run stopped."
+                    .into()
+            });
+        }
         if self.status == RunStatus::Completed && stats.cut_for_budget > 0 {
             self.status = RunStatus::BudgetExceeded;
         }
@@ -812,6 +821,7 @@ async fn drive(
     let _ = stops.borrow_and_update();
     let mut tick = tokio::time::interval(TICK);
     let mut cancelled_at: Option<Instant> = None;
+    let halt = passthrough::halted(&run.state.run_id);
     let (status, reason) = loop {
         tokio::select! {
             message = connection.next() => {
@@ -852,6 +862,12 @@ async fn drive(
                         }
                     }
                 }
+            }
+            () = halt.notified() => {
+                // The passthrough closed the run: a request offered the
+                // model a tool off the closed list (the audit's P2-B1).
+                connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
+                break (RunStatus::Failed, Some("The engine offered the model a tool this run does not allow, so the run stopped.".into()));
             }
             _ = tick.tick() => {
                 held.flush_ledger().await;

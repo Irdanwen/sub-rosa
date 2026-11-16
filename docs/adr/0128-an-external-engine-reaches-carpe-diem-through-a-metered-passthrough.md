@@ -640,3 +640,18 @@ billed: **-0.0042 %**, the largest difference on one call $0.000004 (the
 day's multiplier as read). Score 2 of 5 (`fix-makefile`,
 `circular-import`), every failure a command the policy asked about and
 `--approvals checks` refused.
+
+## Addendum 2026-11-16: a refused tool stops the run at once
+
+The counter-check of the second pass (9.5/10) found the stop on a refused
+tool lazy (P2-B1): the CLI read `tools_refused` at its 500 ms tick, so the
+next request could pass and the run end `completed`. Now the passthrough,
+at the first request offering a tool off the run's list, closes the run's
+token (every later request is refused 401, nothing sent) and halts the
+run's driver at once (`halted(run_id)`, a notification the CLI waits on
+beside the engine's messages); `tools_refused > 0` fails the run however
+its turn ended. Tested in the passthrough (the next request refused and
+never sent, the halt within a second) and end to end. The two surviving
+mutants of the counter-check (P2-B3) are killed: a session that names no
+mode does not start a turn (end to end), and tool names compare exactly,
+case included (`bash` is not `Bash`, in the passthrough).

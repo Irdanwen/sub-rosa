@@ -61,7 +61,9 @@ pub use meter::{Outcome, Rates, Unmetered, Usage};
 use room::{Room, Seat};
 
 use app::LOG_TO_STDERR;
-pub use app::{cache_stats, close_run, log_to_stderr, open_run, port, set_budget, start_with_key};
+pub use app::{
+    cache_stats, close_run, halted, log_to_stderr, open_run, port, set_budget, start_with_key,
+};
 
 use crate::redacted::Redacted;
 
@@ -1590,6 +1592,11 @@ async fn relay(
             .collect();
         if !outside.is_empty() {
             run.lock().stats.tools_refused += 1;
+            // The engine is not the one the run opened: its token is
+            // refused from now on, whatever it sends next, and the run's
+            // driver is told at once (the audit's P2-B1).
+            run.closed.store(true, Ordering::SeqCst);
+            app::halt(&run.run_id);
             service.log(
                 true,
                 format!(

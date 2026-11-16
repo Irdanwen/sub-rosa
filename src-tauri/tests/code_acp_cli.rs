@@ -36,6 +36,10 @@ use serde_json::{json, Value};
 
 const MODEL: &str = "claude-haiku-5-5";
 
+/// Model requests the fake operator received (none should: the fake agent
+/// sends only requests the passthrough refuses).
+static MESSAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A fake operator: the catalog, the prices and a balance, nothing else.
 fn fake_operator() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -55,6 +59,9 @@ fn fake_operator() -> u16 {
                     }
                 }
                 let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                if path.contains("/v1/messages") {
+                    MESSAGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 let (status, body) = if path.ends_with("/v1/models") {
                     (
                         200,
@@ -156,7 +163,15 @@ fn command(case: &Case, port: u16, extra: &[&str]) -> Command {
     )
     .unwrap();
     let node = node();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_subrosa-code"));
+    // A copy of the binary may be named (the shared target is rebuilt by
+    // other lots between a build and a run).
+    let binary = std::env::var_os("SUBROSA_CODE_BIN")
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_BIN_EXE_subrosa-code")),
+            PathBuf::from,
+        );
+    let mut command = Command::new(binary);
     command
         .args(["run", "--engine", "claude-code", "--dir"])
         .arg(&case.work)
@@ -268,6 +283,13 @@ fn a_session_opened_in_another_mode_is_set_back_or_refused() {
     assert_eq!(seen["set_mode"]["modeId"], "default");
     assert_eq!(granted(&seen, "ls").as_deref(), Some("once"));
 
+    // P2-B3 (B1): a session that says no mode does not start a turn.
+    let case_none = case("mode-none", &json!({"open_mode": "none", "ask": "ls"}));
+    let (code, _, seen, err) = run(&case_none, &["--approvals", "once"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("did not say which mode"), "{err}");
+    assert!(seen.get("env").is_none(), "no prompt was sent: {seen}");
+
     let case_no = case(
         "mode-refused",
         &json!({"open_mode": "plan", "set_mode": "refuse", "ask": "ls"}),
@@ -355,6 +377,18 @@ fn a_tool_off_the_list_stops_the_run() {
     );
     let (code, _, seen, err) = run(&case, &["--approvals", "once"]);
     assert_eq!(seen["offer_status"], 400, "{seen}");
+    // P2-B1: the token is closed at the first refusal; the next request,
+    // sent at once, is refused (401) or finds the run already stopped,
+    // and never reaches the operator; the run ends failed.
+    assert!(
+        seen["after_status"].is_null() || seen["after_status"] == 401,
+        "{seen}"
+    );
+    assert_eq!(
+        MESSAGES.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no model request reached the operator"
+    );
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("tool this run does not allow"), "{err}");
     assert_eq!(granted(&seen, "ls").as_deref(), None, "{seen}");

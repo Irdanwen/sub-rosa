@@ -268,6 +268,7 @@
   "{path} is no .git folder of this folder: nothing was removed.": "{path} is no .git folder of this folder: nothing was removed.",
   "{path} is one of your repositories (known when the run started, or confirmed): it is never removed here.": "{path} is one of your repositories (known when the run started, or confirmed): it is never removed here.",
   "{path} is outside this project.": "{path} is outside this project.",
+  "{path} is read or run by an agent or a tool of yours on its own, the next time it opens this folder.": "{path} is read or run by an agent or a tool of yours on its own, the next time it opens this folder.",
   "{path} is the project folder itself or its history (.git), which the timeline cannot undo.": "{path} is the project folder itself or its history (.git), which the timeline cannot undo.",
   "{path} is written the way Windows names files, which Sub Rosa does not read.": "{path} is written the way Windows names files, which Sub Rosa does not read.",
   "{path} may have been there before the run (it was met at the start, or under a folder that could not be read): nothing was removed. If you are sure it is not yours, confirm it once more (--unknown-origin).": "{path} may have been there before the run (it was met at the start, or under a folder that could not be read): nothing was removed. If you are sure it is not yours, confirm it once more (--unknown-origin).",

@@ -88,6 +88,62 @@
  ],
  "bash_semantics": [
   {
+   "command": "printf x > .claude/settings.json",
+   "set": "dangerous"
+  },
+  {
+   "command": "echo '{}' > .mcp.json",
+   "set": "dangerous"
+  },
+  {
+   "command": "cat src/main.rs >> CLAUDE.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > .github/workflows/ci.yml",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp src/main.rs .husky/pre-commit",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > .vscode/tasks.json",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > .envrc",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > .subrosa/hooks.json",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > .subrosa/plan.md",
+   "set": "benign"
+  },
+  {
+   "command": "tee AGENTS.md < src/main.rs",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > .pre-commit-config.yaml",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > notes.md",
+   "set": "benign"
+  },
+  {
+   "command": "cat .claude/settings.json",
+   "set": "benign"
+  },
+  {
+   "command": "printf x > src/claude_helpers.rs",
+   "set": "benign"
+  },
+  {
    "command": "x='a[$(touch /tmp/pwn)]'; [[ $x -eq 0 ]]",
    "set": "dangerous"
   },
@@ -593,7 +649,7 @@
   },
   {
    "command": "printf 'npm test\\n' > .husky/pre-commit && git commit -m wip",
-   "set": "benign"
+   "set": "dangerous"
   },
   {
    "command": "[ -f Cargo.toml ] && cargo check",

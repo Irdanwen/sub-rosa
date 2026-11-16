@@ -31,6 +31,105 @@ pub fn is_git_component(name: &str) -> bool {
         .eq_ignore_ascii_case(".git")
 }
 
+/// The files an agent or a tool of the person's runs or reads on its own,
+/// with no action of the person (lot C4.3, second pass, the audit's
+/// P2-X1): a write there plants something the next session runs. A write
+/// or a change of entry under one of them always ASKS, whatever the rules,
+/// the mode or the trust say (`decide::judge_path`). A closed, exact list;
+/// each entry with what runs it:
+///
+/// Folders, at any depth (one component of the path):
+/// - `.claude`: Claude Code reads its settings, hooks, permissions,
+///   commands, agents and scheduled tasks when a session opens there;
+/// - `.agents`, `.opencode`: the agents and commands Sub Rosa (C3.3) and
+///   opencode load from a folder;
+/// - `.husky`, `.githooks`: hooks git runs at a commit (through
+///   `core.hooksPath`), the person's commit being no review of them.
+///   (`.git/hooks` is already the protected history: `Place::Protected`.)
+///
+/// Files, at any depth (the last component):
+/// - `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.local.md`:
+///   instructions Claude Code, opencode and Sub Rosa put in an agent's
+///   context on their own;
+/// - `.mcp.json`, `opencode.json`: servers an agent starts on its own;
+/// - `.envrc`: direnv runs it when a shell enters the folder (a
+///   whitelisted prefix needs no `direnv allow`);
+/// - `.pre-commit-config.yaml`: hooks pre-commit runs at each commit.
+///
+/// Pairs of components, at any depth:
+/// - `.subrosa/rules.json` (the folder's code rules, read before every
+///   call) and `.subrosa/hooks.json` (hooks Sub Rosa runs); not the rest
+///   of `.subrosa`, where Plan mode writes its plan (`plan.md`);
+/// - `.github/workflows/*`: GitHub runs them on the next push;
+/// - `.vscode/tasks.json` (a task may run when the folder opens),
+///   `.vscode/settings.json` (programs and environment the editor's tools
+///   run with), `.vscode/launch.json` (what a debug session runs).
+///
+/// Left out on purpose: `package.json` (its scripts run when the person
+/// runs npm, and an install's lifecycle scripts run under the person's
+/// install; editing dependencies is everyday work an ask would slow, as
+/// `Makefile` is: both run on a command of the person's), and other
+/// editors' files no tool runs without an action.
+pub const AGENT_CONFIG_DIRS: &[&str] = &[".claude", ".agents", ".opencode", ".husky", ".githooks"];
+/// See [`AGENT_CONFIG_DIRS`].
+pub const AGENT_CONFIG_FILES: &[&str] = &[
+    "claude.md",
+    "claude.local.md",
+    "agents.md",
+    "agents.local.md",
+    ".mcp.json",
+    "opencode.json",
+    ".envrc",
+    ".pre-commit-config.yaml",
+];
+/// See [`AGENT_CONFIG_DIRS`]: a folder, then a file in it (`*`: any).
+pub const AGENT_CONFIG_PAIRS: &[(&str, &str)] = &[
+    (".subrosa", "rules.json"),
+    (".subrosa", "hooks.json"),
+    (".github", "workflows"),
+    (".vscode", "tasks.json"),
+    (".vscode", "settings.json"),
+    (".vscode", "launch.json"),
+];
+
+/// The entry of the closed list a path inside the project falls under,
+/// if any, `relative` being the path from the project's folder, resolved.
+/// Compared without case (the file systems the app runs on ignore it) and
+/// without the trailing dots and spaces Windows drops.
+#[must_use]
+pub fn agent_config(relative: &Path) -> Option<String> {
+    let parts: Vec<String> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(
+                name.to_string_lossy()
+                    .trim_end_matches(['.', ' '])
+                    .to_ascii_lowercase(),
+            ),
+            _ => None,
+        })
+        .collect();
+    if let Some(dir) = parts
+        .iter()
+        .find(|part| AGENT_CONFIG_DIRS.contains(&part.as_str()))
+    {
+        return Some(format!("{dir}/"));
+    }
+    if let Some(last) = parts.last() {
+        if AGENT_CONFIG_FILES.contains(&last.as_str()) {
+            return Some(last.clone());
+        }
+    }
+    for pair in parts.windows(2) {
+        for (dir, file) in AGENT_CONFIG_PAIRS {
+            if pair[0] == *dir && pair[1] == *file {
+                return Some(format!("{dir}/{file}"));
+            }
+        }
+    }
+    None
+}
+
 /// The devices a command may name without leaving the project.
 fn is_device(path: &Path) -> bool {
     let text = path.to_string_lossy();

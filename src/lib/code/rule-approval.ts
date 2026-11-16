@@ -131,6 +131,11 @@ export function ruleReasonText(reason: Reason, command: string): string {
       return t("Sub Rosa cannot tell where {word} points before the command runs.", {
         word: detail,
       });
+    case "agent_config":
+      return t(
+        "{path} is read or run by an agent or a tool of yours on its own, the next time it opens this folder.",
+        { path: detail },
+      );
     case "protected_path":
       return t(
         "{path} is the project folder itself or its history (.git), which the timeline cannot undo.",

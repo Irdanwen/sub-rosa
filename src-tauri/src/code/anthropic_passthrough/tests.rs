@@ -1495,27 +1495,21 @@ mod pass2;
 #[path = "review_tests.rs"]
 mod review;
 
-/// Lot C4.3, second pass (the audit's E1): a run opened with a closed list
-/// of tools refuses a request that offers the model any other, before
-/// anything is sent, and counts it; one within the list is relayed.
+/// Lot C4.3, second pass (the audit's E1 and P2-B1): a run opened with a
+/// closed list of tools refuses a request that offers the model any
+/// other, before anything is sent, counts it, closes the run's token and
+/// halts the run's driver; the next request is refused whatever it holds.
 #[tokio::test]
-async fn a_tool_off_the_runs_list_refuses_the_request() {
+async fn a_tool_off_the_runs_list_refuses_the_request_and_closes_the_run() {
     let bench = bench().await;
-    let grant = bench
-        .service
-        .open_run(
-            bench.port,
-            OpenRun {
-                run_id: "run-tools".into(),
-                model: "claude-haiku-5-5".into(),
-                small_fast_model: Some("kimi-k2-7-code".into()),
-                budget_usd: Some(2.0),
-                low_balance_usd: None,
-                tools: Some(vec!["Bash".into(), "Read".into()]),
-            },
-        )
-        .await
-        .unwrap();
+    let open = |run_id: &str| OpenRun {
+        run_id: run_id.into(),
+        model: "claude-haiku-5-5".into(),
+        small_fast_model: Some("kimi-k2-7-code".into()),
+        budget_usd: Some(2.0),
+        low_balance_usd: None,
+        tools: Some(vec!["Bash".into(), "Read".into()]),
+    };
     let with_tools = |names: &[&str]| {
         serde_json::json!({
             "model": "claude-haiku-5-5",
@@ -1528,37 +1522,13 @@ async fn a_tool_off_the_runs_list_refuses_the_request() {
         })
         .to_string()
     };
-    let refused = send(
-        bench.port,
-        Some(("authorization", &bearer(&grant))),
-        "",
-        &with_tools(&["Bash", "CronCreate"]),
-    )
-    .await;
-    assert_eq!(refused.status, 400);
-    assert_eq!(error_type(&refused), "invalid_request_error");
-    assert!(bench.fake.messages().is_empty(), "nothing was sent");
-    let stats = bench.stats("run-tools");
-    assert_eq!(stats.tools_refused, 1);
-    assert_eq!(stats.refused, 1);
 
-    // A tool without a readable name never matches the list.
-    let unnamed = serde_json::json!({
-        "model": "claude-haiku-5-5", "max_tokens": 64, "stream": true,
-        "messages": [{"role": "user", "content": "x"}],
-        "tools": [{"description": "d", "input_schema": {"type": "object"}}],
-    })
-    .to_string();
-    let refused = send(
-        bench.port,
-        Some(("authorization", &bearer(&grant))),
-        "",
-        &unnamed,
-    )
-    .await;
-    assert_eq!(refused.status, 400);
-    assert_eq!(bench.stats("run-tools").tools_refused, 2);
-
+    // Within the list: relayed.
+    let grant = bench
+        .service
+        .open_run(bench.port, open("run-tools"))
+        .await
+        .unwrap();
     bench.script(ok_stream(recorded_stream()));
     let relayed = send(
         bench.port,
@@ -1569,5 +1539,69 @@ async fn a_tool_off_the_runs_list_refuses_the_request() {
     .await;
     assert_eq!(relayed.status, 200);
     assert_eq!(bench.fake.messages().len(), 1);
-    assert_eq!(bench.stats("run-tools").tools_refused, 2);
+
+    // Off the list: refused, nothing sent, the run halted and closed.
+    let halt = super::halted("run-tools");
+    let refused = send(
+        bench.port,
+        Some(("authorization", &bearer(&grant))),
+        "",
+        &with_tools(&["Bash", "CronCreate"]),
+    )
+    .await;
+    assert_eq!(refused.status, 400);
+    assert_eq!(error_type(&refused), "invalid_request_error");
+    assert_eq!(bench.fake.messages().len(), 1, "nothing more was sent");
+    let stats = bench.stats("run-tools");
+    assert_eq!(stats.tools_refused, 1);
+    assert_eq!(stats.refused, 1);
+    tokio::time::timeout(Duration::from_secs(1), halt.notified())
+        .await
+        .expect("the run's driver is halted at once");
+    // The next request, within the list, is refused: the token is closed.
+    let after = send(
+        bench.port,
+        Some(("authorization", &bearer(&grant))),
+        "",
+        &with_tools(&["Bash"]),
+    )
+    .await;
+    assert_eq!(after.status, 401);
+    assert_eq!(
+        bench.fake.messages().len(),
+        1,
+        "the next request is never sent"
+    );
+
+    // A name is compared exactly, case included (the audit's B2), and a
+    // tool without a readable name never matches.
+    for (run_id, body) in [
+        ("run-case", with_tools(&["bash"])),
+        ("run-case-2", with_tools(&["Bash", "READ"])),
+        (
+            "run-unnamed",
+            serde_json::json!({
+                "model": "claude-haiku-5-5", "max_tokens": 64, "stream": true,
+                "messages": [{"role": "user", "content": "x"}],
+                "tools": [{"description": "d", "input_schema": {"type": "object"}}],
+            })
+            .to_string(),
+        ),
+    ] {
+        let grant = bench
+            .service
+            .open_run(bench.port, open(run_id))
+            .await
+            .unwrap();
+        let answer = send(
+            bench.port,
+            Some(("authorization", &bearer(&grant))),
+            "",
+            &body,
+        )
+        .await;
+        assert_eq!(answer.status, 400, "{run_id}");
+        assert_eq!(bench.stats(run_id).tools_refused, 1, "{run_id}");
+    }
+    assert_eq!(bench.fake.messages().len(), 1);
 }

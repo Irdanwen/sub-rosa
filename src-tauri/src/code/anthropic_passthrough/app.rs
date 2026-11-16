@@ -141,3 +141,25 @@ pub fn cache_stats(run_id: &str) -> Option<PassStats> {
                 .copied()
         })
 }
+
+/// Each run's halt: notified when the passthrough closes the run on its
+/// own (an engine that offered the model a tool off the run's list), so
+/// the run's driver stops at once, not at its next tick.
+static HALTS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The halt of `run_id`, made when first asked (a permit is kept when it
+/// fires before anyone waits).
+#[must_use]
+pub fn halted(run_id: &str) -> Arc<tokio::sync::Notify> {
+    HALTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(run_id.to_string())
+        .or_default()
+        .clone()
+}
+
+pub(super) fn halt(run_id: &str) {
+    halted(run_id).notify_one();
+}

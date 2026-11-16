@@ -6068,3 +6068,15 @@ d'ADR-0128.
   sous-agent ; `tracing` n'est pas initialisé dans le CLI (d'où
   `passthrough::log_to_stderr`) ; `CARGO_BIN_EXE_subrosa-code` pointe dans la cible
   partagée, à reconstruire avant `tests/code_acp_cli.rs`.
+
+### Passe courte avant la fusion (2026-11-16, contre-vérification 9,5/10)
+
+- **P2-X1, règles C3.1** : écrire (ou déplacer, supprimer) un fichier que lit ou exécute
+  seul un agent ou un outil demande toujours (`agent_config`, liste fermée
+  `rules::paths::AGENT_CONFIG_*`, addendum d'ADR-0126) ; `package.json` et `Makefile`
+  exclus exprès ; dans `.subrosa`, seuls `rules.json` et `hooks.json` (le plan du mode Plan reste écrit sans demande). Phrase de la carte dans `src/lib/code/rule-approval.ts` (six langues).
+- **P2-B1** : le passe-plat ferme le jeton du run au premier outil hors liste et
+  réveille le pilote (`halted`) ; échec du run.
+- **P2-B3** : session sans mode (bout en bout) et casse des noms d'outils (passe-plat).
+- `tests/code_acp_cli.rs` accepte `SUBROSA_CODE_BIN` (une copie du binaire : la cible
+  partagée est reconstruite par d'autres lots entre une compilation et un test).
