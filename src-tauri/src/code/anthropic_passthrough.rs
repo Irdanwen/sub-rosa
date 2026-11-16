@@ -364,6 +364,9 @@ pub struct Grant {
     pub token: Redacted<String>,
     pub model: String,
     pub small_fast_model: String,
+    /// The main model's `max_completion_tokens` (lot C4.3: Claude Code's
+    /// `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, ADR-0128 third addendum).
+    pub max_output: u64,
 }
 
 impl Grant {
@@ -769,8 +772,8 @@ struct CachedCatalog {
 pub(crate) enum Source {
     /// The app's settings and keychain, read when a run opens.
     Settings,
-    /// A fixed operator root and key (tests).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A fixed operator root and key: the code CLI's (lot C4.3, which has
+    /// no app settings to read), and the tests'.
     Fixed { root: String, key: Redacted<String> },
 }
 
@@ -1099,12 +1102,16 @@ impl Service {
             return Err(Refusal::invalid(crate::tr!("This run is already open.")));
         }
         runs.insert(open.run_id.clone(), run);
+        let max_output = catalog
+            .get(open.model.as_str())
+            .map_or(0, |model| model.max_output);
         Ok(Grant {
             run_id: open.run_id,
             base_url: format!("http://127.0.0.1:{port}"),
             token: Redacted::new(token),
             model: open.model,
             small_fast_model: small_fast,
+            max_output,
         })
     }
 
@@ -1865,23 +1872,56 @@ static CLOSED: LazyLock<Mutex<HashMap<String, PassStats>>> =
 
 fn started() -> Option<&'static (Arc<Service>, u16)> {
     SERVICE
-        .get_or_init(|| match start() {
-            Ok(started) => Some(started),
-            Err(error) => {
-                tracing::warn!(%error, "code passthrough did not start");
-                None
-            }
-        })
+        .get_or_init(|| started_from(Source::Settings))
         .as_ref()
+}
+
+fn started_from(source: Source) -> Option<(Arc<Service>, u16)> {
+    match start(source) {
+        Ok(started) => Some(started),
+        Err(error) => {
+            tracing::warn!(%error, "code passthrough did not start");
+            None
+        }
+    }
+}
+
+/// The code CLI's passthrough (lot C4.3): the operator root and the key
+/// the CLI resolved (its environment or the keychain), held here and never
+/// handed to the engine. Refused once the process's passthrough is
+/// started, whatever its source: one process, one passthrough.
+pub fn start_with_key(root: &str, key: Redacted<String>) -> Result<u16, String> {
+    let mut made = false;
+    let started = SERVICE.get_or_init(|| {
+        made = true;
+        started_from(Source::Fixed {
+            root: root.trim_end_matches('/').to_string(),
+            key,
+        })
+    });
+    match (made, started) {
+        (true, Some((_, port))) => Ok(*port),
+        (true, None) => Err("the passthrough could not bind a local port".into()),
+        (false, _) => Err("this process's passthrough was already started".into()),
+    }
+}
+
+/// The port of this process's passthrough, if it runs.
+#[must_use]
+pub fn port() -> Option<u16> {
+    SERVICE
+        .get()
+        .and_then(Option::as_ref)
+        .map(|(_, port)| *port)
 }
 
 /// Binds loopback only, then serves on a thread of its own with its own
 /// small runtime, as the code service does.
-fn start() -> std::io::Result<(Arc<Service>, u16)> {
+fn start(source: Source) -> std::io::Result<(Arc<Service>, u16)> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
-    let service = Service::new(Source::Settings);
+    let service = Service::new(source);
     let serving = service.clone();
     std::thread::Builder::new()
         .name("subrosa-code-passthrough".into())

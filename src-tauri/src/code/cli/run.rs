@@ -147,7 +147,7 @@ fn scrub_env_var(name: &str) {
 
 /// Ctrl-C, SIGTERM and SIGHUP, counted. The first one stops the turn and lets it
 /// close; the second stops the run at once.
-fn listen_for_stops() -> watch::Receiver<u32> {
+pub(super) fn listen_for_stops() -> watch::Receiver<u32> {
     let (sender, receiver) = watch::channel(0u32);
     tokio::spawn(async move {
         #[cfg(unix)]
@@ -216,6 +216,10 @@ struct Ctx<'a, W: Write> {
 }
 
 pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32 {
+    // An external engine is driven through ACP (lot C4.3).
+    if args.engine != Engine::Hermes {
+        return super::engine_run::run(args, env_key).await;
+    }
     let Some(data_dir) = args.data_dir.clone().or_else(default_data_dir) else {
         eprintln!("The app's data folder cannot be found here; pass --data-dir.");
         return EXIT_USAGE;
@@ -1120,7 +1124,7 @@ async fn interrupt(gateway: &mut Gateway, session_id: &str) {
 }
 
 /// A new run's state, or a resumed one's with the overrides it allows.
-fn prepare_state(args: &RunArgs, data_dir: &Path) -> Result<(RunState, bool), String> {
+pub(super) fn prepare_state(args: &RunArgs, data_dir: &Path) -> Result<(RunState, bool), String> {
     if let Some(run_id) = &args.resume {
         let mut state = state::load(data_dir, run_id)?;
         if let Some(dir) = &args.dir {
@@ -1177,7 +1181,7 @@ fn canonical_dir(dir: &Path, data_dir: &Path) -> Result<PathBuf, String> {
         .map_err(|error| error.message)
 }
 
-fn read_prompt(source: &PromptSource) -> Result<String, String> {
+pub(super) fn read_prompt(source: &PromptSource) -> Result<String, String> {
     let text = match source {
         PromptSource::Text(text) => text.clone(),
         PromptSource::File(path) => std::fs::read_to_string(path)
@@ -1198,7 +1202,7 @@ fn read_prompt(source: &PromptSource) -> Result<String, String> {
 /// The key from the environment first (taken out of it by `main`, see
 /// [`take_env_key`]; the keychain is not touched, it could prompt with no one
 /// to answer), else the app's own.
-fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, Redacted<String>)> {
+pub(super) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, Redacted<String>)> {
     match env_key {
         Some(key) => Some((settings::file_base_url(), key)),
         None => settings::credentials(),
@@ -1334,7 +1338,7 @@ pub fn default_data_dir() -> Option<PathBuf> {
 
 /// The app's config folder (`carpe-diem.json`), which the app does not split
 /// by build.
-fn default_config_dir() -> Option<PathBuf> {
+pub(super) fn default_config_dir() -> Option<PathBuf> {
     let base = if cfg!(any(target_os = "macos", windows)) {
         platform_data_base()?
     } else {

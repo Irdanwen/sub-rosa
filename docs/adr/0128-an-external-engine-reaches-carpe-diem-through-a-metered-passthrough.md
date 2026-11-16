@@ -432,3 +432,87 @@ Mutants, one small campaign: the ceiling refusal saying the budget is
 reached, `ceiling_refused` not counted, a nested key kept, a block of an
 unknown type let through, the catalog never read again at the call, the
 PDF refusal removed; six killed.
+
+## Addendum 2026-11-16: Claude Code through ACP, its budget, and the gate measured
+
+Lot C4.3 is the passthrough's first user. What it decided, and what the
+P4 gate measured.
+
+1. **The engine.** `subrosa-code run --engine claude-code` drives Claude
+   Code through its ACP adapter (`@agentclientprotocol/claude-agent-acp`,
+   Apache-2.0, checked at launch: its name, version 0.107.0 or later, its
+   entry; measured with 0.107.0, which bundles Claude Code 2.1.323). The
+   person installs it (npm) and names its folder in
+   `SUBROSA_CLAUDE_AGENT_ACP`; the app ships no copy. The client
+   (`src-tauri/src/code/acp/`) speaks ACP 1 over stdio, offers no file
+   system and no terminal of its own (the engine works on the folder
+   itself, in its jail), and refuses any other method the engine asks.
+2. **The run's token, never the key, by construction.** The CLI resolves
+   the key (its environment or the keychain) and hands it to a
+   passthrough of its own (`start_with_key`, the `Fixed` source), never to
+   the engine. The engine's environment is the closed list of ADR-0127's
+   addendum plus the grant's variables (`ANTHROPIC_BASE_URL`,
+   `ANTHROPIC_AUTH_TOKEN` the run's token, every model alias), and its
+   command is checked before the spawn: a variable named
+   `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `SUBROSA_DEV_API_KEY` or
+   `CARPE_DIEM_API_KEY`, or any value that holds a `cdm_` key, and it does
+   not start.
+3. **Its settings, injected, its own never read.** The session is opened
+   with `settingSources: []` (no setting of the person's or the folder's:
+   a project's `.claude/settings.json` could allow `Bash(*)` or run its
+   hooks before any rule saw them) and the app's settings (Claude Code's
+   `--settings`): every tool on an `ask` list, so each call reaches the
+   client; `WebFetch` and `WebSearch` denied; the automatic mode off;
+   `bypassPermissions` refused three times (the adapter is told
+   `allowDangerouslySkipPermissions: false`, the settings
+   `disableBypassPermissionsMode: "disable"`, and a session or a mode
+   update that offers it stops the run). A trusted folder's `CLAUDE.md`
+   (else `AGENTS.md`), 64 KiB at most, is appended to the system prompt.
+4. **`CLAUDE_CODE_MAX_OUTPUT_TOKENS`** is the model's
+   `max_completion_tokens` from the operator's catalog (`Grant.max_output`).
+5. **The default budget of an engine run is $5.00**, against $2.00 for a
+   Hermes run: the audit's ceiling of a Claude Code request at a
+   Sonnet-class full price is about $2.40, and Claude Code sends requests
+   in parallel (the fast model, subagents), so two ceilings in flight must
+   fit, plus what was spent. The CLI always takes `--budget`; the $5.00 is
+   the figure the run bar's default (C2.5, C4.5) is to take for an engine
+   run. At the day's prices, `claude-sonnet-5-5` with 128 000 output
+   tokens has a ceiling of about $1.28 for a 500 KB request.
+6. **Diagnostics after an edit.** The settings carry a `PostToolUse` hook
+   on `Edit|MultiEdit|Write|NotebookEdit` that runs an app-written script
+   (`acp::diagnostics`) in the engine's jail: it reads the formatter plan
+   the APP wrote for that call (`checks::formatter_for`, a project
+   formatter only in a trusted folder) and runs the formatter in check
+   mode, the file on its input, never written; what it reports (a syntax
+   error, a file not formatted as the project formats) reaches the model
+   as the hook's `additionalContext`. The plans and the script sit in the
+   engine's home, outside its writable state folders: a jailed process
+   cannot forge one (tested under `sandbox-exec`).
+7. **Closed by construction:** only a new run, in build mode, in a folder
+   the person trusts (`--trust-folder`), under the macOS jail. Resume,
+   plan mode, a folder not trusted and another OS are refused with a
+   sentence. A later lot opens them.
+
+**The gate, measured on 2026-11-16** (the bench's three terminal tasks of
+`gate20` with `claude-haiku-5-5`, one pass, $0.40 a task; the balance
+($2.13) did not allow `claude-sonnet-5-5` with a margin):
+- 17 calls on the passthrough (`code run <id>`, status 200), 17 events in
+  `/buyer/usage` over the same window, all of `claude-haiku-5-5`;
+- what the passthrough counted, $0.008818 for 451 834 input tokens (cache
+  reads and writes included) and 7 225 output tokens, against
+  $0.0088182 and exactly the same tokens in the operator's ledger:
+  **-0.0025 %** (the run's figure is rounded to the millionth), no answer
+  counted at its ceiling;
+- the app was running during the measure with the same key; the window
+  and the model told its calls apart (none of `claude-haiku-5-5` in it);
+- score: 2 of 3 resolved. `term-git-recover` failed on the CLI's own
+  policy: its first command was compound, the rules asked, and
+  `--approvals checks` denied it, as it denies Hermes' (an equal
+  comparison with Claude Code's own provider was not run: no Anthropic
+  key, and three tasks do not measure the noise).
+
+Over the 26 calls of the smoke runs and the bench, no request was
+refused (`PassStats.refused` 0): no block type Claude Code sends is
+off the closed list. Which fields were removed is not known yet: the
+passthrough logs them through `tracing`, which the code CLI does not
+print. Routing that log to the CLI's stderr is a follow-up.

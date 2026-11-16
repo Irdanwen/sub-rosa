@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::code::event::{ApprovalDecision, RunMode};
+use crate::code::event::{ApprovalDecision, Engine, RunMode};
 
 /// The most a run budget may be, in dollars: a typo (`--budget 200` for 2.00)
 /// should fail loudly rather than spend.
@@ -59,6 +59,15 @@ Options:
   --prompt <text>       What to do.
   --prompt-file <path>  Read what to do from a file, or from stdin with -.
   --data-dir <folder>   The app's data folder (default: this build's).
+  --engine hermes|claude-code
+                        Who does the work (default: hermes, Sub Rosa's
+                        agent). claude-code runs Claude Code through its ACP
+                        adapter (install @agentclientprotocol/claude-agent-acp
+                        with npm and name its folder in
+                        SUBROSA_CLAUDE_AGENT_ACP), under the sandbox, its
+                        model requests counted against the run budget by
+                        Sub Rosa; never given your key. A new run in a
+                        trusted folder (--trust-folder), build mode only.
   --approvals deny|once|checks
                         What a command the runtime flags gets when no one
                         is there to answer (default: deny). checks allows
@@ -239,6 +248,8 @@ pub struct RunArgs {
     /// `--mask-env <NAME>` (repeated): variables the run sees only as a
     /// stand-in, never their value.
     pub mask_env: Vec<String>,
+    /// `--engine hermes|claude-code` (lot C4.3): who does the work.
+    pub engine: Engine,
 }
 
 /// What a run without anyone to answer does with what the runtime asks.
@@ -339,6 +350,7 @@ where
     let mut allow_hosts = Vec::new();
     let mut mask_env = Vec::new();
     let mut pass_env = Vec::new();
+    let mut engine = None;
 
     while let Some(flag) = args.next() {
         if matches!(flag.as_str(), "-h" | "--help") {
@@ -432,6 +444,18 @@ where
                 }
                 mask_env.push(name);
             }
+            "--engine" => {
+                let parsed = match value()?.as_str() {
+                    "hermes" => Engine::Hermes,
+                    "claude-code" => Engine::ClaudeCode,
+                    other => {
+                        return Err(format!(
+                            "`--engine` is hermes or claude-code, not `{other}`."
+                        ))
+                    }
+                };
+                set_once(&mut engine, parsed, &name)?;
+            }
             "--approvals" => {
                 approvals = match value()?.as_str() {
                     "deny" => ApprovalPolicy::Deny,
@@ -480,6 +504,7 @@ where
         allow_hosts,
         pass_env,
         mask_env,
+        engine: engine.unwrap_or(Engine::Hermes),
     }))
 }
 
