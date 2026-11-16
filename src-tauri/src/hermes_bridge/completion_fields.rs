@@ -17,7 +17,8 @@
 //!   REFUSED: removing it would change what was asked.
 //!
 //! Fourth pass (counter-audit B1): the messages are a closed list too. A
-//! message keeps [`MESSAGE_KEYS`] alone (any other key is REMOVED); its
+//! message's role is `system`, `developer`, `user`, `assistant` or `tool`
+//! (those the runtime writes; any other REFUSES the request); it keeps [`MESSAGE_KEYS`] alone (any other key is REMOVED); its
 //! content is a string, nothing, or parts of type `text`, `image_url` or
 //! `input_audio` alone (the match in `close_content`), each
 //! with its own keys (`image_url` in `data:` only, `input_audio` as data);
@@ -101,6 +102,11 @@ pub(crate) fn filter_value(value: Value) -> Result<Value, String> {
     Ok(Value::Object(kept))
 }
 
+/// A message's roles: those the runtime writes, `developer` among them
+/// (its system message, for a model whose name says GPT-5 or Codex:
+/// `agent/transports/chat_completions.py`). Any other is refused.
+pub(crate) const MESSAGE_ROLES: &[&str] = &["system", "developer", "user", "assistant", "tool"];
+
 /// A message's keys.
 pub(crate) const MESSAGE_KEYS: &[&str] = &[
     "role",
@@ -132,6 +138,15 @@ fn close_messages(value: Value, removed: &mut Vec<String>) -> Result<Value, Stri
         let Value::Object(message) = message else {
             return Err("A message of the request is not an object.".into());
         };
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !MESSAGE_ROLES.contains(&role) {
+            return Err(format!(
+                "A Code mode run's messages are system, developer, user, assistant or tool, not {role:?}."
+            ));
+        }
         let mut kept = Map::new();
         for (key, value) in message {
             if !MESSAGE_KEYS.contains(&key.as_str()) {
@@ -432,6 +447,18 @@ mod tests {
                 "tool_choice": choice.clone(),
             });
             assert!(filter_value(body).is_err(), "{choice}");
+        }
+        for role in ["web", "function", "", "browser"] {
+            let body =
+                serde_json::json!({"model": "m", "messages": [{"role": role, "content": "x"}]});
+            assert!(filter_value(body).is_err(), "{role}");
+        }
+        let body = serde_json::json!({"model": "m", "messages": [{"content": "no role"}]});
+        assert!(filter_value(body).is_err());
+        for role in MESSAGE_ROLES {
+            let body =
+                serde_json::json!({"model": "m", "messages": [{"role": role, "content": "x"}]});
+            assert!(filter_value(body).is_ok(), "{role}");
         }
         for word in ["auto", "none", "required"] {
             let body = serde_json::json!({"model": "m", "messages": [], "tool_choice": word});

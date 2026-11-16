@@ -486,6 +486,17 @@ pub(crate) fn home_of_run(run_id: &str) -> Option<String> {
         .values()
         .find(|runtime| runtime.run_id == run_id)
         .map(|runtime| runtime.home.to_string_lossy().into_owned())
+        .or_else(|| lock(&RUN_HOMES).get(run_id).cloned())
+}
+
+/// The homes of runs whose runtime is not one of [`RUNTIMES`] (the code
+/// CLI's), filed by the process that starts them.
+static RUN_HOMES: std::sync::LazyLock<Mutex<HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Files the home of a run the code CLI starts, before its runtime runs.
+pub(crate) fn file_run_home(run_id: &str, home: &Path) {
+    lock(&RUN_HOMES).insert(run_id.to_string(), home.to_string_lossy().into_owned());
 }
 
 /// Whether the chat's record still names this run and folder, read now.

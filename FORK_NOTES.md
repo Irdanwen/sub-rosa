@@ -6014,3 +6014,7 @@ dans `june-api/`, aucun patch Hermes géré, aucune migration.
 - **`RLIMIT_NOFILE` = 1024**, doux et dur, dans `own_session` (toutes les
   prisons et le serveur des notes).
 - Tests de la suite pour les mutants Q4 et P3 de l'auditeur.
+- Suite (contre-vérif 9,0) : le proxy du CLI reçoit le `RunScope` de son run
+  (`code::cli::run::cli_completion_proxy`, `code_runtime::file_run_home`) ;
+  rôles de message en liste fermée (`system`, `developer`, `user`,
+  `assistant`, `tool`).

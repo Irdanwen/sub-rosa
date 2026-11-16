@@ -594,3 +594,19 @@ outside a TEE. It also found the content parts, a message's keys and
    request declares, anything else refused. The model suffix of the audit
    (`m:enable_web_search=on`) is left as it was: refuted by the audit, the
    sidecar admits only priced model ids.
+
+**Follow-up of the same day (counter-audit of the fourth pass, 9.0/10).**
+The code CLI started its proxy without its run's scope, so it kept reading
+the session from a request: a made-up session was not held (502, the
+request went on to the sidecar). It now starts it as the app does
+(`code::cli::run::cli_completion_proxy`): the CLI's home and its
+conversation, the CLI's to say, and the run's secret marks filed in that
+home by the code service (`code_runtime::file_run_home`), whatever home its
+plugin names. Tested by the CLI's proxy with the audit's six header
+variants (none, a made-up session, with another home, an empty one, in
+capitals, twice), for a conversation marked in its home and for one whose
+session is marked elsewhere: all refused (403). A message's role is now a
+closed list too: `system`, `developer`, `user`, `assistant`, `tool`; any
+other refuses the request. `developer` is needed: the runtime writes it for
+the system message of a model whose name says GPT-5 or Codex
+(`agent/transports/chat_completions.py`).

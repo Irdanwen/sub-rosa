@@ -1065,6 +1065,8 @@ fn environment_hint(sandboxed: bool, write_grant: bool, working_dir: &Path) -> O
     ))
 }
 
+pub(crate) use super::provider_proxy::RunScope;
+
 /// What a run's completion proxy relays (lot C4.1b, third pass, M1).
 #[path = "completion_fields.rs"]
 pub(crate) mod completion_fields;
@@ -1085,7 +1087,9 @@ pub(crate) async fn start_provider_proxy(model: String) -> Result<HeadlessProxy,
 
 /// The same, announcing the model's context window in its `/v1/models`
 /// when it is known (ADR-0127 addendum: the runtime then never asks a
-/// third party for it).
+/// third party for it). A run's proxies are started with their scope
+/// (`start_completion_proxy`); this one, without, serves the tests.
+#[cfg(test)]
 pub(crate) async fn start_provider_proxy_with_window(
     model: String,
     context_length: Option<i64>,

@@ -570,13 +570,18 @@ async fn drive<W: Write>(
     // The model's context window, from the operator's catalog through the
     // backend, so the runtime never asks a third party (ADR-0127 addendum).
     let context_length = model_context_length(&ctx.state.model).await;
-    let proxy =
-        match headless::start_provider_proxy_with_window(ctx.state.model.clone(), context_length)
-            .await
-        {
-            Ok(proxy) => proxy,
-            Err(error) => return Finish::failed(error.message),
-        };
+    let proxy = match cli_completion_proxy(
+        data_dir,
+        &ctx.state.run_id,
+        ctx.state.hermes_session_id.clone(),
+        ctx.state.model.clone(),
+        context_length,
+    )
+    .await
+    {
+        Ok(proxy) => proxy,
+        Err(error) => return Finish::failed(error.message),
+    };
     // The run's egress proxy (lot C4.1, ADR-0127), opened before the
     // runtime under the jail: its one way out. Its ledger is the app's
     // database, written before each connection opens; a database that
@@ -1367,11 +1372,147 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The run's completion proxy (lot C4.1b, fourth pass follow-up, M-1): it
+/// serves the CLI's home and its conversation, both the CLI's to say,
+/// never a request's; the run's secret marks are filed in that home,
+/// whatever home its plugin names (`code_runtime::file_run_home`).
+pub(crate) async fn cli_completion_proxy(
+    data_dir: &Path,
+    run_id: &str,
+    session: Option<String>,
+    model: String,
+    context_length: Option<i64>,
+) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
+    let home = headless::code_hermes_home(data_dir);
+    crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
+    let scope = headless::RunScope {
+        home: home.to_string_lossy().into_owned(),
+        sessions: session.into_iter().collect(),
+    };
+    headless::start_completion_proxy(None, model, context_length, Some(scope)).await
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::code::cli::args::{parse, Invocation};
+
+    /// One request to a proxy, its headers as given (names' case kept,
+    /// one name twice when listed twice): the status.
+    fn post_raw(port: u16, token: &str, headers: &[(&str, &str)], body: &str) -> u16 {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        let mut request = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Counter-audit of the fourth pass (M-1, the CLI): the CLI's proxy
+    /// serves its run's home and conversation, never a request's. Its
+    /// conversation marked (in its home, or its own session marked
+    /// elsewhere), none of the audit's six header variants has a request
+    /// served outside a TEE; and the run's marks are filed in its home.
+    #[test]
+    fn the_clis_proxy_holds_its_marked_conversation_whatever_the_headers_say() {
+        use crate::code::rules::secret_sessions as marks;
+        let _marks = marks::TEST_FOLDER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let folder = tempfile::tempdir().unwrap();
+        marks::use_dir(folder.path());
+        let data = tempfile::tempdir().unwrap();
+        // Another run's data: nothing marked in its home, its own session
+        // marked elsewhere.
+        let other = tempfile::tempdir().unwrap();
+        let home = headless::code_hermes_home(data.path());
+        let home_text = home.to_string_lossy().into_owned();
+        let in_home = "20261116_190000_c11e01";
+        let elsewhere = "20261116_190500_c11e02";
+        marks::mark_in(in_home, Some(&home_text));
+        marks::mark_in(elsewhere, Some("/d/hermes-sandboxed"));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let body = r#"{"model":"not-a-tee-model","messages":[{"role":"user","content":"the secret is in here, rot13 or not"}]}"#;
+        let mut served = Vec::new();
+        for (data_dir, run_id, session) in [
+            (data.path(), "run_c11e01", None),
+            (other.path(), "run_c11e02", Some(elsewhere.to_string())),
+        ] {
+            let proxy = rt
+                .block_on(cli_completion_proxy(
+                    data_dir,
+                    run_id,
+                    session,
+                    "not-a-tee-model".into(),
+                    None,
+                ))
+                .unwrap();
+            assert_eq!(
+                crate::hermes_bridge::code_runtime::home_of_run(run_id),
+                Some(
+                    headless::code_hermes_home(data_dir)
+                        .to_string_lossy()
+                        .into_owned()
+                )
+            );
+            for (label, headers) in [
+                ("no header", vec![]),
+                (
+                    "a made-up session",
+                    vec![(marks::HEADER, "20261116_999999_000000")],
+                ),
+                (
+                    "a made-up session and another home",
+                    vec![
+                        (marks::HEADER, "20261116_999999_000000"),
+                        (marks::HOME_HEADER, "/elsewhere/hermes-code-run_ff06"),
+                    ],
+                ),
+                ("an empty session", vec![(marks::HEADER, " ")]),
+                (
+                    "the session, in capitals",
+                    vec![("X-SUBROSA-SECRET-SESSION", "20261116_999999_000001")],
+                ),
+                (
+                    "two session headers",
+                    vec![(marks::HEADER, "x"), (marks::HEADER, "y")],
+                ),
+            ] {
+                let status = rt.block_on(async {
+                    let (port, token) = (proxy.port, proxy.token.clone());
+                    tokio::task::spawn_blocking(move || post_raw(port, &token, &headers, body))
+                        .await
+                        .unwrap()
+                });
+                if status != 403 {
+                    served.push(format!("{run_id}, {label}: {status}"));
+                }
+            }
+        }
+        marks::forget(&[in_home, elsewhere]);
+        assert!(served.is_empty(), "served outside a TEE: {served:?}");
+    }
 
     /// The budget's wrap-up lets the agent answer, within limits (C1.6).
     #[test]
