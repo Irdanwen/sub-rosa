@@ -245,9 +245,22 @@ mod tests {
         let mut cmd = Command::new("/usr/bin/true");
         cmd.env("ANTHROPIC_AUTH_TOKEN", "subrosa-run-token");
         assert!(refuse_a_credential(&cmd).is_ok());
-        let mut named = Command::new("/usr/bin/true");
-        named.env("ANTHROPIC_API_KEY", "anything");
-        assert!(refuse_a_credential(&named).is_err());
+        // Each name of the closed list of credentials (the audit's A3:
+        // `CLAUDE_CODE_OAUTH_TOKEN` among them).
+        for never in crate::code::acp::settings::NEVER_PASSED {
+            let mut named = Command::new("/usr/bin/true");
+            named.env(never, "anything");
+            assert!(refuse_a_credential(&named).is_err(), "{never}");
+        }
+        assert_eq!(
+            crate::code::acp::settings::NEVER_PASSED,
+            &[
+                "ANTHROPIC_API_KEY",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "SUBROSA_DEV_API_KEY",
+                "CARPE_DIEM_API_KEY"
+            ]
+        );
         let mut held = Command::new("/usr/bin/true");
         held.env("SOMETHING", "cdm_0123456789abcdef0123456789abcdef");
         assert!(refuse_a_credential(&held).is_err());

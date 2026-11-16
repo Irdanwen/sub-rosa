@@ -75,6 +75,9 @@ pub struct Filtered {
     pub long_cache: bool,
     /// The fields and tools removed, by name (never their values).
     pub removed: Vec<String>,
+    /// The names of the tools the request offers the model (lot C4.3: a
+    /// run with a closed list of tools refuses any other).
+    pub tool_names: Vec<String>,
 }
 
 /// Why a request is refused as written.
@@ -146,6 +149,20 @@ pub fn filter(raw: &[u8]) -> Result<Filtered, Rejection> {
         }
     }
     let long_cache = kept.values().any(asks_long_cache);
+    // A tool's name, or `?` for one without a readable name: a closed list
+    // of tools never matches it.
+    let tool_names = match kept.get("tools") {
+        Some(serde_json::Value::Array(tools)) => tools
+            .iter()
+            .map(|tool| {
+                tool.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?")
+                    .to_string()
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let body =
         serde_json::to_vec(&serde_json::Value::Object(kept)).map_err(|_| Rejection::NotJson)?;
     let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
@@ -159,6 +176,7 @@ pub fn filter(raw: &[u8]) -> Result<Filtered, Rejection> {
         input_bound,
         long_cache,
         removed,
+        tool_names,
     })
 }
 

@@ -6044,3 +6044,27 @@ d'ADR-0128.
 - Le Python de python.org n'a pas de certificats : les lectures de `/v1/credits`
   et `/buyer/usage` du lot passent par `curl -K -` (la clé sur l'entrée standard).
 - `/buyer/usage` écrit `created_at` en `AAAA-MM-JJ HH:MM:SS` (UTC), sans `T` ni `Z`.
+
+### Passe 2 (2026-11-16, après l'audit indépendant, 6,5/10)
+
+- **Liste fermée d'outils** : `options.tools` = Bash, Read, Edit, Write, NotebookEdit,
+  Agent ; le passe-plat refuse une requête qui en offre un autre (`OpenRun::tools`,
+  `PassStats::tools_refused`) et le run s'arrête ; dix interrupteurs d'outils de
+  Claude Code en ceinture. Les outils de Claude Code 2.1.323 **exclus** : CronCreate,
+  CronDelete, CronList, EnterPlanMode, EnterWorktree, ExitPlanMode, ExitWorktree,
+  ListAgents, Monitor, ReportFindings, ScheduleWakeup, SendMessage, Skill, TaskStop,
+  Workflow (et WebFetch, WebSearch).
+- **Mode imposé** : `session/set_mode default` si la session s'ouvre autrement,
+  arrêt sur toute bascule.
+- **Garde de vie** : `subrosa-code __engine-watch <marque> <dossier>` (interne),
+  hors prison, balaie le run du moteur quand le CLI meurt.
+- **Règles** : `git reflog -*` autorisé par défaut (lecture ; `expire`, `delete`,
+  `exists` demandés).
+- **Fichiers ajoutés** : `cli/engine_run_tests.rs`, `tests/code_acp_cli.rs`,
+  `tests/fixtures/acp_fake_agent.mjs`. Fichiers upstream modifiés :
+  `src/locales/*.json` et `backend-messages.json` (deux phrases, extracteur puis
+  traduction). Réappliquer en relançant l'extraction.
+- **Pièges** : le `toolName` n'est dans la demande de permission que pour un
+  sous-agent ; `tracing` n'est pas initialisé dans le CLI (d'où
+  `passthrough::log_to_stderr`) ; `CARGO_BIN_EXE_subrosa-code` pointe dans la cible
+  partagée, à reconstruire avant `tests/code_acp_cli.rs`.

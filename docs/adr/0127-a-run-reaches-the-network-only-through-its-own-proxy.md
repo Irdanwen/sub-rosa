@@ -351,3 +351,13 @@ Claude Code on this measure. With a fake agent of the campaign, a `fetch`
 through the proxy to an unlisted host was refused (`example.org`, 403, its
 row written) and a direct connection to `1.1.1.1:443` was refused by the
 kernel (`EPERM`).
+
+## Addendum 2026-11-16: the engine's own traffic, and its end (C4.3, second pass)
+
+The engine's environment adds the switches that keep the tools off its
+closed list off (`CLAUDE_CODE_DISABLE_CRON` and nine others, ADR-0128's
+fourth addendum). An engine that outlives its CLI is swept by a watch the
+CLI leaves outside the jail, by the run's mark, the moment the CLI ends.
+Over the second pass's real runs (five Sonnet bench tasks, the contract
+run): 0 `code egress` row; the only host was the operator's, through the
+passthrough.

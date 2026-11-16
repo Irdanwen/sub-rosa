@@ -9,20 +9,22 @@
 //! (lot C3.4) are then combined into ONE action, where refusing wins over
 //! asking, which wins over allowing ([`combine`]).
 //!
-//! A tool not on the closed lists below is refused: a new tool of a new
-//! version is denied until it is named here (fails closed). Asking
-//! nothing of the rules is reserved to [`INTERNAL_TOOLS`], an exact list of
-//! tools that only touch the engine's own state.
+//! Only the tools of the session's closed list (`settings::ENGINE_TOOLS`)
+//! are judged; a call of any other name is refused and logged, whatever it
+//! is (second pass: the session offers no other, so one that arrives is
+//! an engine not doing what it was opened with). Asking nothing of the
+//! rules is reserved to [`INTERNAL_TOOLS`], an exact list.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
 use crate::code::rules::Action;
 
 /// Tools that change nothing outside the engine's own state: allowed
-/// without a rule, by exact name.
-pub const INTERNAL_TOOLS: &[&str] = &["TodoWrite", "Task", "Agent", "BashOutput"];
+/// without a rule, by exact name. A subagent's own calls come back here
+/// one by one, judged as any other.
+pub const INTERNAL_TOOLS: &[&str] = &["Agent"];
 
 /// What the client makes of one request.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,7 +88,6 @@ pub const SCHEMAS: &[(&str, &[&str])] = &[
         "Edit",
         &["file_path", "old_string", "new_string", "replace_all"],
     ),
-    ("MultiEdit", &["file_path", "edits"]),
     (
         "NotebookEdit",
         &[
@@ -97,45 +98,9 @@ pub const SCHEMAS: &[(&str, &[&str])] = &[
             "edit_mode",
         ],
     ),
-    ("Glob", &["pattern", "path"]),
-    (
-        "Grep",
-        &[
-            "pattern",
-            "path",
-            "glob",
-            "output_mode",
-            "-B",
-            "-A",
-            "-C",
-            "context",
-            "-n",
-            "-i",
-            "-o",
-            "type",
-            "head_limit",
-            "offset",
-            "multiline",
-        ],
-    ),
-    ("LS", &["path", "ignore"]),
-    ("TodoWrite", &["todos"]),
-    ("BashOutput", &["bash_id", "filter"]),
-    // A subagent's own calls come back here one by one. `mode`,
-    // `isolation` and `team_name` are left out: a subagent never runs in
-    // another permission mode, a worktree or a team the app did not open.
-    (
-        "Task",
-        &[
-            "description",
-            "prompt",
-            "subagent_type",
-            "model",
-            "effort",
-            "run_in_background",
-            "name",
-        ],
-    ),
+    // `mode`, `isolation` and `team_name` are left out: a subagent never
+    // runs in another permission mode, a worktree or a team the app did
+    // not open.
     (
         "Agent",
         &[
@@ -189,42 +154,6 @@ fn resolved(raw: &str, cwd: &Path, home: &Path) -> String {
         .into_owned()
 }
 
-/// A glob pattern that may reach outside its base (absolute, or with `..`
-/// or `~`): the fixed part before its first wildcard, as a path; `Err`
-/// when it has none, which asks.
-fn pattern_reach(pattern: &str, base: &Path, home: &Path) -> Result<Option<String>, String> {
-    let reaches = pattern.starts_with('/')
-        || pattern.contains('~')
-        || pattern.split('/').any(|part| part == "..");
-    if !reaches {
-        return Ok(None);
-    }
-    let wild = |part: &str| part.contains(['*', '?', '[', ']', '{', '}']);
-    let fixed: Vec<&str> = pattern.split('/').take_while(|part| !wild(part)).collect();
-    let fixed = fixed.join("/");
-    // The fixed part must hold every `..` and `~` of the pattern: one past
-    // a wildcard (`*/../x`) cannot be followed from here.
-    let after = &pattern[fixed.len()..];
-    let escapes_later = after
-        .split('/')
-        .any(|part| part == ".." || part.starts_with('~'));
-    if fixed.is_empty() && !pattern.starts_with('/') || escapes_later {
-        return Err(format!(
-            "The pattern `{}` may reach outside the folder in a way Sub Rosa cannot follow.",
-            pattern.chars().take(200).collect::<String>()
-        ));
-    }
-    let fixed = if fixed.is_empty() {
-        "/"
-    } else {
-        fixed.as_str()
-    };
-    if let Some(why) = uncertain(fixed) {
-        return Err(why);
-    }
-    Ok(Some(resolved(fixed, base, home)))
-}
-
 fn text(input: &Value, key: &str) -> Option<String> {
     input
         .get(key)
@@ -239,6 +168,12 @@ pub fn classify(tool: Option<&str>, input: &Value, cwd: &Path, home: &Path) -> C
     let Some(tool) = tool else {
         return Classified::Refused("Sub Rosa could not tell which tool this is.".into());
     };
+    if !crate::code::acp::settings::ENGINE_TOOLS.contains(&tool) {
+        return Classified::Refused(format!(
+            "The tool `{}` is not offered in this run, so it is refused.",
+            tool.chars().take(80).collect::<String>()
+        ));
+    }
     match unknown_keys(tool, input) {
         Ok(unknown) if unknown.is_empty() => {}
         Ok(unknown) => {
@@ -285,50 +220,23 @@ pub fn classify(tool: Option<&str>, input: &Value, cwd: &Path, home: &Path) -> C
             Some(command) => ruled("terminal", Some(command), Vec::new(), None, None, None),
             None => Classified::Refused("A shell call without a command.".into()),
         },
-        "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
-            let key = if tool == "NotebookEdit" { "notebook_path" } else { "file_path" };
+        "Read" | "Edit" | "Write" | "NotebookEdit" => {
+            let key = if tool == "NotebookEdit" {
+                "notebook_path"
+            } else {
+                "file_path"
+            };
             let Some(path) = path_of(key, &mut doubt) else {
                 return Classified::Refused("A file tool without a file.".into());
             };
             let (rules_tool, patch_mode) = match tool {
                 "Read" => ("read_file", None),
-                "Edit" | "MultiEdit" => ("patch", Some("replace".to_string())),
+                "Edit" => ("patch", Some("replace".to_string())),
                 _ => ("write_file", None),
             };
             ruled(rules_tool, None, vec![path], None, patch_mode, doubt)
         }
-        "Glob" | "LS" | "Grep" => {
-            let base = path_of("path", &mut doubt);
-            let base_path = base.clone().map_or_else(|| cwd.to_path_buf(), PathBuf::from);
-            let mut paths = vec![base.unwrap_or_else(|| cwd.to_string_lossy().into_owned())];
-            // Glob's `pattern` and Grep's `glob` name paths; Grep's
-            // `pattern` is a regular expression over contents.
-            let pattern_key = match tool {
-                "Glob" => Some("pattern"),
-                "Grep" => Some("glob"),
-                _ => None,
-            };
-            if let Some(pattern) = pattern_key.and_then(|key| text(input, key)) {
-                match pattern_reach(&pattern, &base_path, home) {
-                    Ok(Some(reach)) => paths.push(reach),
-                    Ok(None) => {}
-                    Err(why) => {
-                        doubt.get_or_insert(why);
-                    }
-                }
-            }
-            let target = (tool != "Grep").then(|| "files".to_string());
-            ruled("search_files", None, paths, target, None, doubt)
-        }
-        "KillShell" | "KillBash" => Classified::Refused(
-            "Stopping a background shell is not offered in this run; let it end.".into(),
-        ),
-        "WebFetch" | "WebSearch" => Classified::Refused(
-            "This run reaches the network only through its own filter; fetching for the model is not offered.".into(),
-        ),
-        "ExitPlanMode" => Classified::Refused(
-            "This run is in build mode; there is no plan mode to leave.".into(),
-        ),
+        // Unreachable: every name of the closed list is matched above.
         other => Classified::Refused(format!(
             "Sub Rosa does not know the tool `{}`, so it is refused.",
             other.chars().take(80).collect::<String>()

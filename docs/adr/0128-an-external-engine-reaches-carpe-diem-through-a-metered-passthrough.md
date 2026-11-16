@@ -555,3 +555,88 @@ test and a mutant.
    call's paths; one with no fixed part, or with a `..` or `~` past a
    wildcard, asks. `Grep`'s `pattern` is a regular expression over
    contents, not a path.
+
+## Addendum 2026-11-16: the second pass of C4.3, after an independent audit (6.5/10)
+
+The audit ran the real adapter (0.107.0) and Claude Code (2.1.323)
+against a fake operator and a fake model. Two claims of the first
+addendum were wrong, and are corrected here: **not every call reached
+the client** (point 3 said "every tool on an `ask` list, so each call
+reaches the client"), and **`permissionMode: "default"` had no effect**
+(the adapter sets the mode from its own reading of the folder's
+settings, after the client's options).
+
+1. **A closed list of tools, enforced three times (E1).** Claude Code
+   2.1.323 offers 21 tools; 13 of them never asked (`CronCreate` wrote a
+   durable task with a planted prompt in the person's folder; `EnterWorktree`
+   created a branch outside the jail). Now:
+   - the session is opened with `options.tools` = `Bash`, `Read`, `Edit`,
+     `Write`, `NotebookEdit`, `Agent` (`settings::ENGINE_TOOLS`), each on
+     the `ask` list: every other tool is absent for the model;
+   - belts: `CLAUDE_CODE_DISABLE_CRON`, `_WORKFLOWS`, `_WEB_FETCH`,
+     `_MCP_TASKS`, `_BUNDLED_SKILLS`, `_CLAUDE_API_SKILL`,
+     `_CLAUDE_CODE_SKILL`, `_ADVISOR_TOOL`, `_ARTIFACT`, `_AUTO_MEMORY` (each
+     name read in the binary);
+   - the passthrough is opened with the same list (`OpenRun::tools`): a
+     request that offers the model any other tool is refused before
+     anything is sent, counted (`PassStats::tools_refused`) and logged, and
+     the CLI stops the run on it;
+   - the client refuses a call of any other name, logged.
+   Measured with the real engine against a fake model asking for
+   `CronCreate`, `EnterWorktree` then `ls`: the four requests offered the
+   six tools exactly, nothing was written under `.claude/`. `Glob`,
+   `Grep`, `LS`, `MultiEdit`, `TodoWrite`, `Task` and `BashOutput` are not
+   tools of 2.1.323: their classification is gone (dead code), and so is
+   the pattern reading of the security review's third point, which only
+   they used; a call of one of them is refused by name.
+2. **The mode is Sub Rosa's, and checked (M1).** A folder's
+   `.claude/settings.local.json` opened the session in `acceptEdits`, its
+   `settings.json` in `plan`. The client now reads the mode `session/new`
+   reports: `default`, it goes on; another, it sends `session/set_mode
+   default` and goes on only if the engine accepts; none said, the run
+   does not start. Any `current_mode_update` to anything but `default`
+   (`bypassPermissions` first) cancels the turn and stops the run, before
+   any later permission is answered.
+3. **The engine dies with the CLI (M3).** An engine that ignores the end of
+   its input, and the children it left (a child, a detached one, a double
+   fork reparented to launchd, a `nohup`), lived on after a SIGKILL of the
+   CLI until the next run. The CLI now starts a watch: itself again, outside
+   the jail, in a process group of its own, ignoring hang-ups and
+   interrupts, its input a pipe the CLI holds. When that input closes,
+   whatever ended the CLI, the watch sweeps the engine's run by its mark
+   with the reaper the next run uses (`reap_an_earlier_run`, its belt
+   included) and ends. Tested end to end: 0 survivor of the six processes.
+4. **Tests of the run itself (M2).** `cli/engine_run_tests.rs` (the
+   environment, the mode updates, the watch's arguments) and
+   `tests/code_acp_cli.rs`, the CLI end to end with its real jail, proxy
+   and passthrough against a fake operator and a fake ACP agent: a mode
+   switch mid-turn, a session opened in another mode, the environment, a
+   project's hook that refuses, a permission during the handshake, a
+   refused tool, the death of the CLI. The audit's six surviving mutants
+   are killed (one campaign, `mutants2.json` of the lot).
+5. **What the passthrough removes from Claude Code's requests**, read in
+   its log, now printed on the CLI's stderr: the field `output_config`
+   (the effort setting) and the beta flag `effort-2025-11-24`, on every
+   request of the bench; no other field or tool, no request refused over
+   21 real Sonnet and Haiku calls.
+
+**The bench's policy is the same for both engines.** Hermes and Claude
+Code run with the same rules and `--approvals checks`. The rules do not
+penalize a composition: each command of a line is judged and the line is
+the strictest of them. The bench's asks came from one part each:
+`git reset --hard` and `git merge` (they rewrite the repository: asked by
+design), `rm -rf "$t"`, `sqlite3 shop.db`, `python3 -c`, words with
+wildcards (`head *.c`, a `for` over `*.py`), and `git reflog -n 30`, the
+one gap: `git reflog` with options first is the listing (git reads a
+subcommand only in first place), now a default rule (`git reflog -*`;
+`expire`, `delete`, `exists` stay asked).
+
+**The P4 gate's measure, on the final binary** (2026-11-16, 11:09:52 to
+11:12:45 UTC, five terminal tasks of `gate20`, `claude-sonnet-5-5` with
+`claude-haiku-5-5` as the fast model): 21 calls on the passthrough, 21
+events in `/buyer/usage`, paired one by one on model, input and output
+tokens (171 669 and 5 284 in all); $0.091067 counted against $0.0910708
+billed: **-0.0042 %**, the largest difference on one call $0.000004 (the
+day's multiplier as read). Score 2 of 5 (`fix-makefile`,
+`circular-import`), every failure a command the policy asked about and
+`--approvals checks` refused.

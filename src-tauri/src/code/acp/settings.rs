@@ -17,29 +17,20 @@
 
 use serde_json::{json, Value};
 
-/// The tools Claude Code is made to ask about, each by name: an `ask` rule
-/// reaches the client even for a tool Claude Code would run without asking
-/// (a read, a search).
-pub const ASKED_TOOLS: &[&str] = &[
-    "Bash",
-    "BashOutput",
-    "KillShell",
-    "KillBash",
-    "Read",
-    "Write",
-    "Edit",
-    "MultiEdit",
-    "NotebookEdit",
-    "Glob",
-    "Grep",
-    "LS",
-    "Task",
-    "Agent",
-    "TodoWrite",
-    "ExitPlanMode",
-    "SlashCommand",
-    "Skill",
-];
+/// The ONLY tools the session offers the model (lot C4.3, second pass,
+/// the audit's E1): the adapter hands the list to Claude Code
+/// (`options.tools`), so any other tool (scheduling, worktrees, messages
+/// between agents, a plan mode, skills, ...) is absent for the model.
+/// Each is asked about (`ASKED_TOOLS`) and judged by Sub Rosa; the
+/// passthrough refuses a request that offers anything else
+/// (`OpenRun::tools`), and the client refuses a call of any other name.
+/// Measured on Claude Code 2.1.323, whose 21 tools hold no Glob or Grep.
+pub const ENGINE_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "NotebookEdit", "Agent"];
+
+/// The tools an `ask` rule names: every tool of [`ENGINE_TOOLS`], so each
+/// call reaches the client's card, even one Claude Code runs without
+/// asking (a read).
+pub const ASKED_TOOLS: &[&str] = ENGINE_TOOLS;
 
 /// Refused by the settings, whatever the rules say: the run's network is
 /// its proxy's (ADR-0127), and these tools fetch for the model.
@@ -64,6 +55,47 @@ pub const TRAFFIC_OFF: &[(&str, &str)] = &[
     // The adapter's prompt suggestion is one more paid call per turn.
     ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
 ];
+
+/// Belts under the closed list of tools: Claude Code's own switches for
+/// tools that are off the list, each name read in its binary (2.1.323).
+/// The list holds without them; they keep a tool off if an adapter ever
+/// ignored the list.
+pub const TOOLS_OFF: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_DISABLE_CRON", "1"),
+    ("CLAUDE_CODE_DISABLE_WORKFLOWS", "1"),
+    ("CLAUDE_CODE_DISABLE_WEB_FETCH", "1"),
+    ("CLAUDE_CODE_DISABLE_MCP_TASKS", "1"),
+    ("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1"),
+    ("CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL", "1"),
+    ("CLAUDE_CODE_DISABLE_CLAUDE_CODE_SKILL", "1"),
+    ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "1"),
+    ("CLAUDE_CODE_DISABLE_ARTIFACT", "1"),
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+];
+
+/// The tools of a list that are off [`ENGINE_TOOLS`].
+#[must_use]
+pub fn tools_outside<'a>(tools: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    tools
+        .into_iter()
+        .filter(|tool| !ENGINE_TOOLS.contains(tool))
+        .map(|tool| tool.chars().take(80).collect())
+        .collect()
+}
+
+/// The only permission mode a session of the engine may be in.
+pub const SESSION_MODE: &str = "default";
+
+/// The mode an answer of the engine says the session is in:
+/// `session/new`'s `modes.currentModeId`, or a `current_mode_update`'s
+/// `currentModeId`. None when it says none.
+#[must_use]
+pub fn current_mode(value: &Value) -> Option<&str> {
+    value
+        .pointer("/modes/currentModeId")
+        .or_else(|| value.get("currentModeId"))
+        .and_then(Value::as_str)
+}
 
 /// The variables the engine must never receive from anywhere: the
 /// person's provider credentials. The engine's environment is a closed
@@ -117,6 +149,7 @@ pub fn session_meta(settings: &Value, system_append: Option<&str>) -> Value {
         "claudeCode": {
             "options": {
                 "settingSources": [],
+                "tools": ENGINE_TOOLS,
                 "settings": settings,
                 "allowDangerouslySkipPermissions": false,
                 "permissionMode": "default",
@@ -161,15 +194,16 @@ mod tests {
         assert_eq!(settings["permissions"]["defaultMode"], "default");
         assert_eq!(settings["disableAutoMode"], "disable");
         assert_eq!(settings["permissions"]["allow"], json!([]));
-        for tool in ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "Task"] {
-            assert!(
-                settings["permissions"]["ask"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(tool)),
-                "{tool} is asked"
-            );
-        }
+        // Every tool the session offers is asked about, exactly those
+        // (the audit's A2: NotebookEdit out of the list passed unasked).
+        assert_eq!(
+            settings["permissions"]["ask"],
+            json!(["Bash", "Read", "Edit", "Write", "NotebookEdit", "Agent"])
+        );
+        assert_eq!(
+            settings["permissions"]["deny"],
+            json!(["WebFetch", "WebSearch"])
+        );
         assert!(settings.get("hooks").is_none());
         let with = injected(Some("/bin/diag"));
         assert_eq!(
@@ -183,12 +217,74 @@ mod tests {
         let meta = session_meta(&injected(None), Some("Folder rules."));
         let options = &meta["claudeCode"]["options"];
         assert_eq!(options["settingSources"], json!([]));
+        // The closed list of tools, exactly (the audit's E1), and the two
+        // fetching tools refused besides (its A9).
+        assert_eq!(
+            options["tools"],
+            json!(["Bash", "Read", "Edit", "Write", "NotebookEdit", "Agent"])
+        );
+        assert_eq!(options["disallowedTools"], json!(["WebFetch", "WebSearch"]));
         assert_eq!(options["allowDangerouslySkipPermissions"], false);
         assert_eq!(options["permissionMode"], "default");
         assert_eq!(meta["systemPrompt"]["append"], "Folder rules.");
         assert!(session_meta(&injected(None), Some("  "))
             .get("systemPrompt")
             .is_none());
+    }
+
+    /// The 21 tools Claude Code 2.1.323 offers by default (the audit's
+    /// e04, read in its first request): all but the closed list's six are
+    /// off it.
+    #[test]
+    fn the_closed_list_leaves_out_every_other_tool_of_the_engine() {
+        let offered = [
+            "Agent",
+            "Bash",
+            "CronCreate",
+            "CronDelete",
+            "CronList",
+            "Edit",
+            "EnterPlanMode",
+            "EnterWorktree",
+            "ExitPlanMode",
+            "ExitWorktree",
+            "ListAgents",
+            "Monitor",
+            "NotebookEdit",
+            "Read",
+            "ReportFindings",
+            "ScheduleWakeup",
+            "SendMessage",
+            "Skill",
+            "TaskStop",
+            "Workflow",
+            "Write",
+        ];
+        let outside = tools_outside(offered);
+        assert_eq!(outside.len(), 15);
+        assert!(outside.contains(&"CronCreate".to_string()));
+        assert!(outside.contains(&"EnterWorktree".to_string()));
+        assert!(tools_outside(["Bash", "Read", "Agent"]).is_empty());
+        assert_eq!(tools_outside(["bash", "Bash "]).len(), 2);
+        for (name, value) in TOOLS_OFF {
+            assert_eq!(*value, "1", "{name}");
+        }
+        assert!(TOOLS_OFF
+            .iter()
+            .any(|(name, _)| *name == "CLAUDE_CODE_DISABLE_CRON"));
+    }
+
+    #[test]
+    fn the_mode_is_read_where_the_engine_says_it() {
+        assert_eq!(
+            current_mode(&json!({"modes": {"currentModeId": "acceptEdits"}})),
+            Some("acceptEdits")
+        );
+        assert_eq!(
+            current_mode(&json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})),
+            Some("plan")
+        );
+        assert_eq!(current_mode(&json!({"sessionId": "s"})), None);
     }
 
     #[test]

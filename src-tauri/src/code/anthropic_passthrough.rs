@@ -40,6 +40,7 @@
 //! Each call is one row of the egress ledger (host, run, bytes, status,
 //! model); its tokens are in the run's [`PassStats`] and in the log line.
 
+mod app;
 mod body;
 mod meter;
 mod room;
@@ -58,6 +59,9 @@ use tokio::net::TcpStream;
 use meter::Meter;
 pub use meter::{Outcome, Rates, Unmetered, Usage};
 use room::{Room, Seat};
+
+use app::LOG_TO_STDERR;
+pub use app::{cache_stats, close_run, log_to_stderr, open_run, port, set_budget, start_with_key};
 
 use crate::redacted::Redacted;
 
@@ -354,6 +358,10 @@ pub struct OpenRun {
     pub budget_usd: Option<f64>,
     /// The balance kept in reserve; [`DEFAULT_LOW_BALANCE_USD`] when none.
     pub low_balance_usd: Option<f64>,
+    /// The closed list of tools the engine may offer the model (lot C4.3):
+    /// a request offering any other is refused and counted
+    /// (`PassStats::tools_refused`). None: no list (a test of the meter).
+    pub tools: Option<Vec<String>>,
 }
 
 /// What an engine is handed to reach the passthrough.
@@ -409,6 +417,9 @@ pub struct PassStats {
     /// Of the refused, those whose most they could cost did not fit what
     /// the budget had left, nothing spent on them.
     pub ceiling_refused: u64,
+    /// Of the refused, those that offered the model a tool off the run's
+    /// closed list (lot C4.3): the engine is not the one the run opened.
+    pub tools_refused: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -449,6 +460,8 @@ pub struct PassRun {
     token: Redacted<String>,
     credential: Credential,
     low_balance_usd: f64,
+    /// The run's closed list of tools, if it has one.
+    tools: Option<Vec<String>>,
     closed: AtomicBool,
     /// The dearest price seen for each model since the run opened.
     prices: Mutex<HashMap<String, Rates>>,
@@ -867,6 +880,11 @@ impl Service {
     /// One line of the log: what a call counted, never a header or a body.
     /// Built here as a whole so a test reads exactly what is logged.
     fn log(&self, warn: bool, line: String) {
+        // The code CLI has no log of its own: its engine runs print the
+        // passthrough's lines on stderr (lot C4.3, the pilot's decision).
+        if LOG_TO_STDERR.load(Ordering::Relaxed) {
+            eprintln!("{line}");
+        }
         if warn {
             tracing::warn!("{line}");
         } else {
@@ -1090,6 +1108,7 @@ impl Service {
             token: Redacted::new(token.clone()),
             credential,
             low_balance_usd: low_balance,
+            tools: open.tools.clone(),
             closed: AtomicBool::new(false),
             prices: Mutex::new(prices),
             state: Mutex::new(RunState {
@@ -1563,6 +1582,26 @@ async fn relay(
             max = model.max_output
         ))));
     }
+    if let Some(allowed) = &run.tools {
+        let outside: Vec<&String> = filtered
+            .tool_names
+            .iter()
+            .filter(|name| !allowed.contains(name))
+            .collect();
+        if !outside.is_empty() {
+            run.lock().stats.tools_refused += 1;
+            service.log(
+                true,
+                format!(
+                    "code passthrough: run {}, refused: tools off the run's list {:?}",
+                    run.run_id, outside
+                ),
+            );
+            return Err(refused(Refusal::invalid(crate::tr!(
+                "This request offers the model a tool this run does not allow, so nothing was sent."
+            ))));
+        }
+    }
     let rates = run.price(&filtered.model, model.rates);
     let (beta, dropped_betas) = body::betas(head.header("anthropic-beta"));
     if !filtered.removed.is_empty() || !dropped_betas.is_empty() {
@@ -1858,133 +1897,4 @@ fn settle(
 
 fn visible_ascii(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|byte| (0x20..0x7f).contains(&byte))
-}
-
-// ---------------------------------------------------------------------------
-// The app's passthrough
-// ---------------------------------------------------------------------------
-
-static SERVICE: OnceLock<Option<(Arc<Service>, u16)>> = OnceLock::new();
-
-/// Runs opened by the app, for the stats a closed run leaves.
-static CLOSED: LazyLock<Mutex<HashMap<String, PassStats>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn started() -> Option<&'static (Arc<Service>, u16)> {
-    SERVICE
-        .get_or_init(|| started_from(Source::Settings))
-        .as_ref()
-}
-
-fn started_from(source: Source) -> Option<(Arc<Service>, u16)> {
-    match start(source) {
-        Ok(started) => Some(started),
-        Err(error) => {
-            tracing::warn!(%error, "code passthrough did not start");
-            None
-        }
-    }
-}
-
-/// The code CLI's passthrough (lot C4.3): the operator root and the key
-/// the CLI resolved (its environment or the keychain), held here and never
-/// handed to the engine. Refused once the process's passthrough is
-/// started, whatever its source: one process, one passthrough.
-pub fn start_with_key(root: &str, key: Redacted<String>) -> Result<u16, String> {
-    let mut made = false;
-    let started = SERVICE.get_or_init(|| {
-        made = true;
-        started_from(Source::Fixed {
-            root: root.trim_end_matches('/').to_string(),
-            key,
-        })
-    });
-    match (made, started) {
-        (true, Some((_, port))) => Ok(*port),
-        (true, None) => Err("the passthrough could not bind a local port".into()),
-        (false, _) => Err("this process's passthrough was already started".into()),
-    }
-}
-
-/// The port of this process's passthrough, if it runs.
-#[must_use]
-pub fn port() -> Option<u16> {
-    SERVICE
-        .get()
-        .and_then(Option::as_ref)
-        .map(|(_, port)| *port)
-}
-
-/// Binds loopback only, then serves on a thread of its own with its own
-/// small runtime, as the code service does.
-fn start(source: Source) -> std::io::Result<(Arc<Service>, u16)> {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
-    let service = Service::new(source);
-    let serving = service.clone();
-    std::thread::Builder::new()
-        .name("subrosa-code-passthrough".into())
-        .spawn(move || {
-            match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime.block_on(serve(listener, serving)),
-                Err(error) => tracing::warn!(%error, "code passthrough runtime did not start"),
-            }
-        })?;
-    Ok((service, port))
-}
-
-/// Opens a run on the passthrough: its models checked against the closed
-/// list (read again now), its budget against the run's bounds. The grant
-/// carries the token and the engine's variables.
-pub async fn open_run(open: OpenRun) -> Result<Grant, Refusal> {
-    let Some((service, port)) = started() else {
-        return Err(Refusal::new(
-            500,
-            "api_error",
-            crate::tr!(
-                "Sub Rosa could not open the address the engine sends its requests to. Restart the app, then try again."
-            ),
-        ));
-    };
-    service.open_run(*port, open).await
-}
-
-/// Closes a run, where the run ends (C4.3: when the engine's session ends,
-/// whatever ends it): its token is refused from now on, its answers under
-/// way are cut and counted, and its stats stay readable.
-pub async fn close_run(run_id: &str) -> Option<PassStats> {
-    let stats = started()?.0.close_run(run_id).await?;
-    CLOSED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(run_id.to_string(), stats);
-    Some(stats)
-}
-
-/// A new budget for a run (the run bar's setting, lot C2.5).
-pub fn set_budget(run_id: &str, budget_usd: f64) -> Result<(), Refusal> {
-    match started() {
-        Some((service, _)) => service.set_budget(run_id, budget_usd),
-        None => Err(Refusal::unauthorized()),
-    }
-}
-
-/// What the passthrough counted for a run, open or closed: its spending
-/// and its cache measure.
-#[must_use]
-pub fn cache_stats(run_id: &str) -> Option<PassStats> {
-    started()
-        .and_then(|(service, _)| service.run(run_id))
-        .map(|run| run.stats())
-        .or_else(|| {
-            CLOSED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(run_id)
-                .copied()
-        })
 }

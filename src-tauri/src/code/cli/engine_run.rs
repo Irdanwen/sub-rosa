@@ -93,6 +93,122 @@ fn instructions(dir: &Path) -> Option<String> {
     })
 }
 
+/// The engine's environment beyond the closed list: the passthrough's grant
+/// (the run's token, never the key), the switches that turn its own
+/// traffic and the tools off its list off, its output limit, and its
+/// configuration folder (with its shell's temp folder inside). Never a
+/// name of `NEVER_PASSED` (the spawn checks it again).
+pub(super) fn engine_env(
+    grant: &[(&'static str, String)],
+    max_output: u64,
+    config_dir: &Path,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = grant
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), value.clone()))
+        .collect();
+    for (name, value) in acp::settings::TRAFFIC_OFF
+        .iter()
+        .chain(acp::settings::TOOLS_OFF)
+    {
+        env.push(((*name).to_string(), (*value).to_string()));
+    }
+    if max_output > 0 {
+        env.push((
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS".into(),
+            max_output.to_string(),
+        ));
+    }
+    env.push((
+        "CLAUDE_CONFIG_DIR".into(),
+        config_dir.to_string_lossy().into_owned(),
+    ));
+    env.push((
+        "CLAUDE_CODE_TMPDIR".into(),
+        config_dir.join("tmp").to_string_lossy().into_owned(),
+    ));
+    env.retain(|(name, _)| !acp::settings::NEVER_PASSED.contains(&name.as_str()));
+    env
+}
+
+/// Why a session update stops the run, if it does: a mode other than
+/// the one Sub Rosa set (`bypassPermissions` above all), wherever the
+/// update names it.
+pub(super) fn mode_refused(update: &Value) -> Option<String> {
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("current_mode_update") {
+        return None;
+    }
+    if acp::settings::offers_bypass(update) {
+        return Some(
+            "The engine switched to bypassPermissions, which Sub Rosa refuses, so the run stopped."
+                .into(),
+        );
+    }
+    match acp::settings::current_mode(update) {
+        Some(acp::settings::SESSION_MODE) => None,
+        other => Some(format!(
+            "The engine switched its session to {} mode, which Sub Rosa did not open, so the run stopped.",
+            other.unwrap_or("another").chars().take(40).collect::<String>()
+        )),
+    }
+}
+
+/// The hidden subcommand of the engine's watch.
+pub(super) const WATCH_COMMAND: &str = "__engine-watch";
+
+/// Starts the watch: this binary again, outside the jail, in a process
+/// group of its own (a Ctrl-C to this one never reaches it), its input a
+/// pipe this process holds. It ends when that input closes, whatever ended
+/// this process, after sweeping the run `mark` (`watch_main`).
+fn start_watch(data_dir: &Path, mark: &str) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .arg(WATCH_COMMAND)
+        .arg(mark)
+        .arg(data_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    crate::child_env::closed(&mut command);
+    command.spawn()
+}
+
+/// The watch's body: waits for its input to close (its parent ended, or
+/// stopped its engine), then sweeps the run by its mark, as the next run
+/// would (`headless::reap_an_earlier_run`, the reaper with its belt), and
+/// returns its exit code. Hang-ups and interrupts are ignored: only the
+/// end of its input ends it.
+pub(super) fn watch_main(args: &[String]) -> i32 {
+    let (Some(mark), Some(data_dir)) = (args.first(), args.get(1)) else {
+        return super::run::EXIT_USAGE;
+    };
+    if !mark.starts_with("jail-")
+        || !mark
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return super::run::EXIT_USAGE;
+    }
+    // SAFETY: setting a signal's disposition to "ignore" has no other
+    // effect; done before any other thread starts.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+    }
+    let mut sink = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink);
+    headless::keep_failed_marks_in(&record_dir(Path::new(data_dir)));
+    headless::reap_an_earlier_run(mark);
+    let marks = record_dir(Path::new(data_dir)).join(ENGINE_MARK_RECORD);
+    if std::fs::read_to_string(&marks).is_ok_and(|kept| kept.trim() == mark) {
+        let _ = std::fs::remove_file(&marks);
+    }
+    super::run::EXIT_COMPLETED
+}
+
 /// The engine run's state while it lives.
 struct EngineRun<'a> {
     out: &'a mut Out,
@@ -176,6 +292,8 @@ struct Held {
     run_id: Option<String>,
     /// The engine's home and the run whose configuration folder it made.
     config: Option<(PathBuf, String)>,
+    /// The watch that sweeps the engine's run when this process ends.
+    watch: Option<std::process::Child>,
     lost: u64,
 }
 
@@ -215,6 +333,15 @@ impl Held {
         if let Some((home, run_id)) = self.config.take() {
             if let Err(error) = acp::config::finish(&home, &run_id) {
                 eprintln!("The engine's configuration folder could not be removed: {error}");
+            }
+        }
+        // The engine is stopped: its watch's input closes and it sweeps
+        // what the run left, then ends; it is reaped here.
+        if let Some(mut watch) = self.watch.take() {
+            drop(watch.stdin.take());
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while matches!(watch.try_wait(), Ok(None)) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
         if let Some(run_id) = &self.run_id {
@@ -376,6 +503,9 @@ async fn drive(
     // The key, read by the CLI, held by the passthrough alone.
     let config_dir = default_config_dir().unwrap_or_else(|| data_dir.to_path_buf());
     settings::load_from_config_dir(&config_dir);
+    // The passthrough's lines (what it removed from a request, what it
+    // refused) on stderr: the CLI has no other log.
+    passthrough::log_to_stderr();
     let Some((base_url, key)) = resolve_key(env_key) else {
         return Finish::failed(
             &run_id,
@@ -395,6 +525,14 @@ async fn drive(
         small_fast_model: None,
         budget_usd: Some(state.budget_usd),
         low_balance_usd: None,
+        // The closed list of tools (the audit's E1): a request that offers
+        // the model any other is refused, and the run stops on it.
+        tools: Some(
+            acp::settings::ENGINE_TOOLS
+                .iter()
+                .map(|tool| (*tool).to_string())
+                .collect(),
+        ),
     })
     .await
     {
@@ -483,22 +621,6 @@ async fn drive(
     }
 
     // The engine.
-    let mut env: Vec<(String, String)> = grant
-        .engine_env()
-        .into_iter()
-        .map(|(name, value)| (name.to_string(), value))
-        .collect();
-    env.extend(
-        acp::settings::TRAFFIC_OFF
-            .iter()
-            .map(|(name, value)| ((*name).to_string(), (*value).to_string())),
-    );
-    if grant.max_output > 0 {
-        env.push((
-            "CLAUDE_CODE_MAX_OUTPUT_TOKENS".into(),
-            grant.max_output.to_string(),
-        ));
-    }
     // A configuration folder of its own, new, made from the app's template
     // and removed at the end: nothing a run writes there reaches the next.
     let settings_value =
@@ -513,14 +635,7 @@ async fn drive(
         }
     };
     held.config = Some((engine_home.clone(), run_id.clone()));
-    env.push((
-        "CLAUDE_CONFIG_DIR".into(),
-        config_dir.to_string_lossy().into_owned(),
-    ));
-    env.push((
-        "CLAUDE_CODE_TMPDIR".into(),
-        config_dir.join("tmp").to_string_lossy().into_owned(),
-    ));
+    let env = engine_env(&grant.engine_env(), grant.max_output, &config_dir);
     let stderr = std::fs::File::create(record_dir(data_dir).join("claude-code.log"))
         .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
     let Some(egress) = held.egress.as_ref() else {
@@ -547,6 +662,19 @@ async fn drive(
     }
     if let Some(mark) = engine.jail_mark() {
         let _ = std::fs::write(record_dir(data_dir).join(ENGINE_MARK_RECORD), mark);
+        // While this process lives, its watch waits; when it dies, however
+        // it dies, the watch sweeps the engine's run by its mark (the
+        // audit's M3: an engine that ignores the end of its input).
+        match start_watch(data_dir, mark) {
+            Ok(watch) => held.watch = Some(watch),
+            Err(error) => {
+                held.engine = Some(engine);
+                return Finish::failed(
+                    &run_id,
+                    format!("The engine's watch could not start, so the run did not: {error}."),
+                );
+            }
+        }
     }
     let Some((stdin, stdout)) = engine.take_pipes() else {
         held.engine = Some(engine);
@@ -609,6 +737,33 @@ async fn drive(
     else {
         return Finish::failed(&run_id, "The engine opened no session.");
     };
+    // The mode is Sub Rosa's (the audit's M1): a folder's own settings may
+    // open the session in another one, which is set back and checked, or
+    // the run does not go on.
+    match acp::settings::current_mode(&opened) {
+        Some(acp::settings::SESSION_MODE) => {}
+        Some(other) => {
+            eprintln!(
+                "The engine opened its session in {other} mode; Sub Rosa sets it back to default."
+            );
+            let set = connection.request(
+                "session/set_mode",
+                &json!({"sessionId": session_id, "modeId": acp::settings::SESSION_MODE}),
+            );
+            if let Err(message) = await_response(&mut connection, set).await {
+                return Finish::failed(
+                    &run_id,
+                    format!("The engine's session could not be set to the default mode ({message}), so the run did not start."),
+                );
+            }
+        }
+        None => {
+            return Finish::failed(
+                &run_id,
+                "The engine did not say which mode its session is in, so the run did not start.",
+            )
+        }
+    }
 
     // The timeline (C1.2): it fails open, as the Hermes runs'.
     let timeline =
@@ -681,11 +836,9 @@ async fn drive(
                     Some(Ok(wire::Incoming::Notification { method, params })) => {
                         if method == "session/update" {
                             let update = params.get("update").cloned().unwrap_or(Value::Null);
-                            if update.get("sessionUpdate").and_then(Value::as_str) == Some("current_mode_update")
-                                && acp::settings::offers_bypass(&update)
-                            {
+                            if let Some(why) = mode_refused(&update) {
                                 connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
-                                break (RunStatus::Failed, Some("The engine switched to bypassPermissions, which Sub Rosa refuses, so the run stopped.".into()));
+                                break (RunStatus::Failed, Some(why));
                             }
                             run.on_update(&update).await;
                         }
@@ -702,6 +855,12 @@ async fn drive(
             }
             _ = tick.tick() => {
                 held.flush_ledger().await;
+                // A request that offered the model a tool off the closed
+                // list: the engine is not the one this run opened.
+                if passthrough::cache_stats(&run.state.run_id).is_some_and(|stats| stats.tools_refused > 0) {
+                    connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
+                    break (RunStatus::Failed, Some("The engine offered the model a tool this run does not allow, so the run stopped.".into()));
+                }
                 if held.lost > 0 {
                     break (RunStatus::Failed, Some("The run's egress ledger lost rows, so the run stopped.".into()));
                 }
@@ -968,3 +1127,8 @@ impl EngineRun<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[path = "engine_run_tests.rs"]
+mod tests;

@@ -85,27 +85,14 @@ fn each_tool_becomes_the_question_the_rules_answer() {
         other => panic!("{other:?}"),
     }
     match classify(
-        Some("Glob"),
-        &json!({"pattern": "*.rs"}),
+        Some("NotebookEdit"),
+        &json!({"notebook_path": "n.ipynb", "new_source": "x"}),
         cwd,
         Path::new(HOME_TEXT),
     ) {
         Classified::Ruled(call) => {
-            assert_eq!(call.rules_tool, "search_files");
-            assert_eq!(call.target.as_deref(), Some("files"));
-            assert_eq!(call.paths, vec!["/work".to_string()]);
-        }
-        other => panic!("{other:?}"),
-    }
-    match classify(
-        Some("Grep"),
-        &json!({"pattern": "x", "path": "src"}),
-        cwd,
-        Path::new(HOME_TEXT),
-    ) {
-        Classified::Ruled(call) => {
-            assert_eq!(call.target, None);
-            assert_eq!(call.paths, vec!["/work/src".to_string()]);
+            assert_eq!(call.rules_tool, "write_file");
+            assert_eq!(call.paths, vec!["/work/n.ipynb".to_string()]);
         }
         other => panic!("{other:?}"),
     }
@@ -114,13 +101,35 @@ fn each_tool_becomes_the_question_the_rules_answer() {
 #[test]
 fn a_tool_off_the_lists_is_refused() {
     let cwd = Path::new("/work");
+    // Every tool Claude Code 2.1.323 offers by default off the closed
+    // list (the audit's E1), and names a new version might bring.
     for tool in [
         "WebFetch",
         "WebSearch",
         "ExitPlanMode",
+        "EnterPlanMode",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "EnterWorktree",
+        "ExitWorktree",
+        "ScheduleWakeup",
+        "TaskStop",
+        "SendMessage",
+        "ListAgents",
+        "ReportFindings",
+        "Monitor",
+        "Workflow",
+        "Skill",
+        "Glob",
+        "Grep",
+        "LS",
+        "MultiEdit",
+        "TodoWrite",
+        "Task",
+        "BashOutput",
         "KillShell",
         "mcp__x__y",
-        "Skill",
         "SomethingNew",
     ] {
         assert!(
@@ -148,20 +157,29 @@ fn a_tool_off_the_lists_is_refused() {
 
 /// The exemption is an exact, closed list: a mutant that widens it, or a
 /// tool that resembles one, is caught.
+/// The exemption is an exact, closed list: a mutant that widens it, or a
+/// tool that resembles one, is caught.
 #[test]
-fn the_internal_tools_are_exactly_four() {
-    assert_eq!(
-        INTERNAL_TOOLS,
-        &["TodoWrite", "Task", "Agent", "BashOutput"]
-    );
+fn the_internal_tools_are_exactly_one() {
+    assert_eq!(INTERNAL_TOOLS, &["Agent"]);
     let cwd = Path::new("/w");
-    for tool in INTERNAL_TOOLS {
-        assert_eq!(
-            classify(Some(tool), &json!({}), cwd, Path::new(HOME_TEXT)),
-            Classified::Internal
-        );
-    }
-    for near in ["todowrite", "TodoWrite ", "Tasks", "BashOutputs", "bash"] {
+    assert_eq!(
+        classify(
+            Some("Agent"),
+            &json!({"description": "d", "prompt": "p"}),
+            cwd,
+            Path::new(HOME_TEXT)
+        ),
+        Classified::Internal
+    );
+    for near in [
+        "agent",
+        "Agent ",
+        "Agents",
+        "Task",
+        "TodoWrite",
+        "BashOutput",
+    ] {
         assert_ne!(
             classify(Some(near), &json!({}), cwd, Path::new(HOME_TEXT)),
             Classified::Internal,
@@ -221,53 +239,36 @@ fn a_path_is_resolved_as_the_engine_resolves_it_or_asked() {
     assert!(doubt.is_none());
 }
 
-/// Defect 3: a search's patterns are judged as paths when they may reach
-/// out; a pattern that reaches out without a fixed part asks.
-#[test]
-fn a_search_pattern_that_reaches_out_is_judged_as_a_path() {
-    let (paths, doubt) = paths_of("Glob", json!({"pattern": "/etc/**"}));
-    assert_eq!(paths, vec!["/work/repo".to_string(), "/etc".to_string()]);
-    assert!(doubt.is_none());
-    let (paths, _) = paths_of("Grep", json!({"pattern": "secret", "glob": "../**"}));
-    assert_eq!(paths, vec!["/work/repo".to_string(), "/work".to_string()]);
-    let (paths, _) = paths_of("Glob", json!({"pattern": "~/**", "path": "src"}));
-    assert_eq!(
-        paths,
-        vec!["/work/repo/src".to_string(), "/Users/me".to_string()]
-    );
-    let (paths, doubt) = paths_of("Glob", json!({"pattern": "src/**/*.rs"}));
-    assert_eq!(paths, vec!["/work/repo".to_string()]);
-    assert!(doubt.is_none());
-    // Grep's own `pattern` is a regular expression, not a path.
-    let (paths, _) = paths_of("Grep", json!({"pattern": "/etc/passwd"}));
-    assert_eq!(paths, vec!["/work/repo".to_string()]);
-    for pattern in ["*/../x", "**/../../etc", "~root/**", "src/*/~/x"] {
-        let (_, doubt) = paths_of("Glob", json!({"pattern": pattern}));
-        assert!(doubt.is_some(), "{pattern} asks");
-    }
-}
-
 /// Defect 3: each tool's schema is closed; a key off it refuses.
 #[test]
 fn a_key_off_the_schema_refuses_the_call() {
     let cwd = Path::new("/work");
     for (tool, input) in [
-        ("Glob", json!({"pattern": "*", "follow": true})),
-        ("Grep", json!({"pattern": "x", "paths": ["/etc"]})),
         (
             "Bash",
             json!({"command": "ls", "dangerouslyDisableSandbox": true}),
         ),
         ("Read", json!({"file_path": "a", "allow_large": true})),
         (
-            "Task",
+            "Write",
+            json!({"file_path": "a", "content": "", "mode": "0777"}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "a", "old_string": "x", "new_string": "y", "x": 1}),
+        ),
+        (
+            "Agent",
             json!({"description": "d", "prompt": "p", "mode": "bypassPermissions"}),
         ),
         (
             "Agent",
             json!({"description": "d", "prompt": "p", "isolation": "worktree"}),
         ),
-        ("TodoWrite", json!({"todos": [], "extra": 1})),
+        (
+            "Agent",
+            json!({"description": "d", "prompt": "p", "team_name": "t"}),
+        ),
     ] {
         assert!(
             matches!(
@@ -283,8 +284,8 @@ fn a_key_off_the_schema_refuses_the_call() {
     ));
     assert!(matches!(
         classify(
-            Some("Grep"),
-            &json!({"pattern": "x", "-i": true, "output_mode": "content"}),
+            Some("Bash"),
+            &json!({"command": "ls", "timeout": 5, "description": "d", "run_in_background": false}),
             cwd,
             Path::new(HOME_TEXT)
         ),
