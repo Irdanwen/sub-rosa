@@ -5976,3 +5976,11 @@ vont dans `egress_ledger`, migration 021).
   du `PATH`. `repo_git_jail::Jail::https_out` ouvre au profil de git le
   seul TCP 443 et le résolveur système, pour un clone `https` seulement.
 
+## `lib.rs` sous le cliquet de taille (fusion de P5, 2026-11-16)
+
+- `src-tauri/src/lib.rs` : son module `tests` (instance unique, menu de
+  fermeture d'onglet) déplacé tel quel dans `src-tauri/src/lib_tests.rs`
+  (`#[path]`), pour que les commandes de P5 et de C4.1 tiennent sous les
+  2 000 lignes. Re-fusion : garder le `#[path]`, reporter dans
+  `lib_tests.rs` un test qu'upstream ajouterait au module.
+
