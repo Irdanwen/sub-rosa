@@ -271,7 +271,7 @@ pub async fn install(pool: &SqlitePool) -> Result<(), sqlx::error::Error> {
 }
 /// Tables added to the registry after accounts existed, inventoried again
 /// at every enable so a library bound before them sends what it held.
-const JOINED_LATE: [&str; 2] = ["saved_items", "studio_workflows"];
+const JOINED_LATE: [&str; 3] = ["saved_items", "studio_workflows", "code_run_mirrors"];
 pub async fn set_enabled(pool: &SqlitePool, enabled: bool) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     if enabled {
@@ -291,7 +291,8 @@ pub async fn set_enabled(pool: &SqlitePool, enabled: bool) -> Result<(), AppErro
         }
         // Tables that joined the registry after most accounts took their
         // first inventory: what was there before leaves now. Saved items
-        // (ADR-0088) and the Studio's workflows (ADR-0118).
+        // (ADR-0088), the Studio's workflows (ADR-0118) and the run mirrors
+        // (ADR-0130).
         for name in JOINED_LATE {
             let t = table(name)?;
             query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM {name} WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND id NOT IN (SELECT object_id FROM account_sync_heads){}",t.kind,snapshot_body(t,&format!("{name}.")),stays_local(t,&format!("{name}.")))).execute(&mut *tx).await?;
@@ -1117,6 +1118,11 @@ pub(super) async fn apply(
     // A workflow is a definition, checked as this device's own save would be.
     if t.name == "studio_workflows" {
         super::studio_workflows::admit_row(&mut row)?;
+    }
+    // A run mirror is refused unless this device's own writer could have
+    // made it: no path, no token, inside its bounds (ADR-0130).
+    if t.name == "code_run_mirrors" {
+        crate::code::mirror::admit_row(&c.object_id, &row)?;
     }
     // The object a connector arrived under is the one it leaves under again.
     if t.name == "connectors" {

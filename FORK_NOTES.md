@@ -6080,3 +6080,38 @@ d'ADR-0128.
 - **P2-B3** : session sans mode (bout en bout) et casse des noms d'outils (passe-plat).
 - `tests/code_acp_cli.rs` accepte `SUBROSA_CODE_BIN` (une copie du binaire : la cible
   partagée est reconstruite par d'autres lots entre une compilation et un test).
+
+## Les runs suivis depuis le téléphone (lot C6.1, 2026-11-16, ADR-0130)
+
+Un run de code se suit depuis le téléphone par son **miroir de run**, une ligne
+`code_run_mirrors` (migration 088) synchronisée scellée dans la classe existante
+`artifact`, jamais par un relais ni par un socket.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/mirror.rs` (partagé : écriture côté
+  bureau, lecture et contrôle d'arrivée partout) et `mirror_tests.rs`,
+  `src-tauri/migrations/088_code_run_mirrors.sql` (table + déclencheur qui efface
+  le miroir d'un run effacé), `src-tauri/src/account/sync_code_runs_tests.rs`
+  (banc deux appareils : latence par l'attente, pierre tombale, miroir refusé),
+  `src/test/code-run-mirrors-no-polling.test.ts`, l'ADR-0130.
+- **Fichiers fork modifiés** : `code/runs.rs` (chaque écriture rafraîchit le
+  miroir, au mieux), `code/event.rs` (`LineWriter::run_id`), `code/cli/run.rs`,
+  `code/cli/engine_run.rs` (l'émetteur passe chaque événement à
+  `mirror::observe`), `code/cli/timeline.rs` (`follow_phases`),
+  `account/sync_tables.rs` (la table), `account/sync.rs` (`admit_row` à
+  l'arrivée, `JOINED_LATE`), `db/migrations.rs` (088 rejouée par
+  `split_sql_statements`, à cause du déclencheur), `lib.rs`
+  (`code::mirror::code_run_mirrors_list` dans les DEUX listes).
+- **Ce que le miroir ne dit jamais** : un chemin absolu, un mot en forme de jeton,
+  un diff, une transcription, un contenu. Le rédacteur vérifie sa propre ligne avec
+  le contrôle du receveur ; le receveur refuse (`sync_format_invalid`, révision
+  parquée) ce que le rédacteur n'aurait pas pu écrire. Échoue fermé.
+- **Bornes** : 20 dernières étapes, 3 noms relatifs par étape, résumé ≤ 8 Kio,
+  ligne ≤ 16 Kio, coût au centime, rien d'écrit quand rien ne change.
+- **Téléphone** : pas encore d'écran (C6.3). L'API est la commande partagée
+  `code_run_mirrors_list` ; l'écran relira sur `subrosa://sync-updated`, que
+  l'attente longue déclenche (ADR-0109). Le test anti-sondage échoue si un lecteur
+  du miroir utilise `setInterval`/`setTimeout` ou n'écoute pas la synchro.
+- **Phase** : `working`, `waiting`, `idle`, `ended`, tirée des CodeEvent par le CLI
+  (une `watch` qui ne garde que la dernière). Les runs du chat de l'app restent
+  `working` jusqu'à leur fin ; C6.2 posera `waiting` avec la ligne d'approbation.
+- **Migration** : 088 prise hors de la plage du plan (085 réservée à C6.2).

@@ -536,6 +536,12 @@ impl LineWriter {
         }
     }
 
+    /// The run the lines belong to.
+    #[must_use]
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
     #[must_use]
     pub fn last_seq(&self) -> u64 {
         self.seq

@@ -102,6 +102,9 @@ struct Emitter<W: Write> {
 
 impl<W: Write> Emitter<W> {
     fn emit(&mut self, event: CodeEvent) {
+        // The run's mirror follows its phase (lot C6.1): only the events
+        // that change it, coalesced by the writer.
+        crate::code::mirror::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
         // A closed stdout must not stop the run: the state file still
         // records how it ended.

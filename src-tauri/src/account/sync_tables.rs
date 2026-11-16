@@ -538,6 +538,34 @@ pub(super) const TABLES: &[Table] = &[
             "updated_at",
         ],
     },
+    // What the other devices see of a code run (lot C6.1, ADR-0130): its
+    // state and the digest of its last steps, written by the device that
+    // runs it (`code::mirror`). History wherever it lands, like an
+    // assignment's run: no device runs, resumes or approves anything
+    // because a mirror arrived.
+    Table {
+        name: "code_run_mirrors",
+        kind: "artifact",
+        columns: &[
+            "id",
+            "run_id",
+            "device_id",
+            "title",
+            "project",
+            "engine",
+            "mode",
+            "model",
+            "budget_usd",
+            "spent_usd",
+            "status",
+            "phase",
+            "step_count",
+            "steps",
+            "created_at",
+            "updated_at",
+            "ended_at",
+        ],
+    },
     Table {
         name: "agent_messages",
         kind: "conversation",
