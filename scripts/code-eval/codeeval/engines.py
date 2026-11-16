@@ -81,7 +81,9 @@ def _stop(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
-def run_command(binary: Path, work: Path, model: str, budget_usd: float, data_dir: Path) -> list:
+def run_command(
+    binary: Path, work: Path, model: str, budget_usd: float, data_dir: Path, engine: str = "hermes"
+) -> list:
     """The `subrosa-code run` of one task. A task's folder is trusted by
     construction (the bench made it): it is trusted (`--trust-folder`, project
     trust, ADR-0126 addendum), its detected checks and formatters run without
@@ -90,6 +92,8 @@ def run_command(binary: Path, work: Path, model: str, budget_usd: float, data_di
     return [
         str(binary),
         "run",
+        "--engine",
+        engine,
         "--dir",
         str(work),
         "--model",
@@ -110,6 +114,8 @@ def run_command(binary: Path, work: Path, model: str, budget_usd: float, data_di
 
 class SubrosaEngine:
     name = "subrosa"
+    # The `--engine` of `subrosa-code run`.
+    cli_engine = "hermes"
 
     def __init__(self, model: str, budget_usd: float, timeout_s: int, key: str):
         self.model = model
@@ -131,7 +137,9 @@ class SubrosaEngine:
         june = target_dir() / "debug" / "june"
         if june.exists() and "SUBROSA_JUNE_API_BIN" not in env:
             env["SUBROSA_JUNE_API_BIN"] = str(june)
-        cmd = run_command(self.binary, work, self.model, self.budget_usd, job_data_dir(slot))
+        cmd = run_command(
+            self.binary, work, self.model, self.budget_usd, job_data_dir(slot), self.cli_engine
+        )
         started = time.time()
         with events_path.open("w") as out, (logs / "stderr.log").open("w") as err:
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, env=env, text=True)
@@ -228,7 +236,28 @@ class MiniSweAgentEngine:
         return summary
 
 
-ENGINES = {"subrosa": SubrosaEngine, "mini-swe-agent": MiniSweAgentEngine}
+class ClaudeCodeEngine(SubrosaEngine):
+    """Claude Code through its ACP adapter, driven by `subrosa-code run
+    --engine claude-code` (lot C4.3): the same jail, egress proxy and run
+    budget, its model requests through the app's passthrough, never the key.
+    The adapter is the person's install, named in SUBROSA_CLAUDE_AGENT_ACP."""
+
+    name = "claude-code"
+    cli_engine = "claude-code"
+
+    def __init__(self, model: str, budget_usd: float, timeout_s: int, key: str):
+        super().__init__(model, budget_usd, timeout_s, key)
+        if not os.environ.get("SUBROSA_CLAUDE_AGENT_ACP"):
+            raise SystemExit(
+                "Set SUBROSA_CLAUDE_AGENT_ACP to the folder of @agentclientprotocol/claude-agent-acp."
+            )
+
+
+ENGINES = {
+    "subrosa": SubrosaEngine,
+    "claude-code": ClaudeCodeEngine,
+    "mini-swe-agent": MiniSweAgentEngine,
+}
 
 
 def make(name: str, model: str, budget_usd: float, timeout_s: int, key: str):

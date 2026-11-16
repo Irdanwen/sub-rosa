@@ -35,6 +35,9 @@ use crate::domain::types::AppError;
 /// Where the CLI keeps what is its own, under the data folder.
 pub(crate) const CODE_CLI_DIR: &str = "code-cli";
 
+/// An external engine's process, started as a run (lot C4.3).
+pub(crate) mod engine;
+
 /// Toolsets a code run has no use for. Hermes' `coding_context: focus` already
 /// narrows the schema in a code workspace; this list covers a folder that is
 /// not one yet, and the toolsets that need a person (clarify) or the app

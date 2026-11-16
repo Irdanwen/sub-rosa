@@ -42,6 +42,9 @@
 //!   an external engine's model requests go through, relayed to Carpe Diem
 //!   with the person's key, counted against the run budget (lot C4.2,
 //!   ADR-0128).
+//! - `acp` (desktop): the ACP client that drives an external engine,
+//!   Claude Code first, under the jail and through the passthrough (lot
+//!   C4.3, ADR-0128 addendum).
 //! - `egress_proxy` (desktop): a run's own proxy on the loopback, the one
 //!   way out of its jail, opening only the run's list of hosts (lot C4.1,
 //!   ADR-0127).
@@ -49,6 +52,8 @@
 pub mod event;
 pub mod hermes_adapter;
 
+#[cfg(desktop)]
+pub mod acp;
 #[cfg(desktop)]
 pub mod anthropic_passthrough;
 #[cfg(desktop)]

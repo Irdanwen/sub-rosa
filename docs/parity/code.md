@@ -101,7 +101,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Desktop application | yes | yes | yes | done | ADR-0090 |
 | Following the work from the phone | yes | partial | partial | todo | C6.1 to C6.3 |
 | Headless mode (CI, scripts) | yes | yes | yes | todo | C0.2 |
-| Agent Client Protocol | partial | yes | partial | hidden | C4.3, C8.7 (the passthrough Claude Code will point `ANTHROPIC_BASE_URL` at is in place, ADR-0128) |
+| Agent Client Protocol | partial | yes | partial | hidden | C4.4, C4.5, C8.7 (C4.3 shipped the ACP client in the code CLI: `--engine claude-code` drives Claude Code under the jail and through the passthrough, ADR-0128 addendum of 2026-11-16; the app's engine choice is C4.5, opencode C4.4) |
 | GitHub (PR, review, action) | yes | yes | yes | partial | C5.2 |
 | Parallel work in worktrees | yes | partial | partial | todo | C5.3 |
 

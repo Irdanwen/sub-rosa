@@ -324,3 +324,40 @@ by the secret files' own list of words (lot C3.5,
 `--mask-env`, which gives the run a stand-in swapped for the value only
 toward the hosts it may reach.
 
+
+## Addendum 2026-11-16: an external engine is a run too (lot C4.3)
+
+Claude Code (through its ACP adapter) is started as the CLI's runtime is:
+under the CLI's profile with a home of its own
+(`<data>/code-cli/claude-code`, closed but for its state folders), the
+working folder granted, entered in its run with a mark of its own before
+the spawn, in a session of its own; its network the run's proxy, the
+profile's last rules allowing two loopback ports only, the proxy's and the
+passthrough's; its environment the closed list. Its own traffic is turned
+off by the variables its binary reads (names checked in Claude Code
+2.1.323): `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`,
+`DISABLE_AUTOUPDATER`, `DISABLE_UPDATES`, `DISABLE_GROWTHBOOK`,
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`,
+`CLAUDE_CODE_ENABLE_TELEMETRY=0`. Its shell's temp folder
+(`CLAUDE_CODE_TMPDIR`) is the jail's own: by default it is
+`/private/tmp/claude-<uid>`, which the jail refuses.
+
+Measured on 2026-11-16, three bench tasks and four smoke runs with the real
+engine and model: **0 row `code egress`**: the engine opened nothing and
+tried nothing through the proxy; its only host was the operator's, through
+the passthrough. The P4 gate (no undeclared host in the ledger) is met for
+Claude Code on this measure. With a fake agent of the campaign, a `fetch`
+through the proxy to an unlisted host was refused (`example.org`, 403, its
+row written) and a direct connection to `1.1.1.1:443` was refused by the
+kernel (`EPERM`).
+
+## Addendum 2026-11-16: the engine's own traffic, and its end (C4.3, second pass)
+
+The engine's environment adds the switches that keep the tools off its
+closed list off (`CLAUDE_CODE_DISABLE_CRON` and nine others, ADR-0128's
+fourth addendum). An engine that outlives its CLI is swept by a watch the
+CLI leaves outside the jail, by the run's mark, the moment the CLI ends.
+Over the second pass's real runs (five Sonnet bench tasks, the contract
+run): 0 `code egress` row; the only host was the operator's, through the
+passthrough.

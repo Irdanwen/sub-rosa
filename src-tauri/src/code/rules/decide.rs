@@ -486,7 +486,23 @@ fn judge_path(
         }
     }
     match place(raw, cwd, &ctx.home, ctx.root.as_deref()) {
-        Place::Inside | Place::Device => {}
+        Place::Inside => {
+            // A file an agent or a tool runs or reads on its own: a write
+            // there asks, whatever the rules, the mode or the trust say
+            // (lot C4.3, second pass, the audit's P2-X1).
+            if matches!(use_, Use::Write | Use::Entry) {
+                let resolved = super::paths::resolve(raw, cwd, &ctx.home);
+                let entry = ctx
+                    .root
+                    .as_deref()
+                    .and_then(|root| resolved.strip_prefix(root).ok())
+                    .and_then(super::paths::agent_config);
+                if let Some(entry) = entry {
+                    verdict.floor("agent_config", entry);
+                }
+            }
+        }
+        Place::Device => {}
         Place::Unresolved => verdict.floor("unresolved_path", raw),
         Place::Protected => {
             // Any `.git` is protected from a write; the project folder

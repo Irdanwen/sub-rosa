@@ -495,6 +495,7 @@ async fn a_run_id_cannot_be_opened_twice() {
                 small_fast_model: None,
                 budget_usd: Some(50.0),
                 low_balance_usd: None,
+                tools: None,
             },
         )
         .await
@@ -568,6 +569,7 @@ fn a_run_keeps_its_token_out_of_debug() {
             key: Redacted::new(KEY.to_string()),
         },
         low_balance_usd: 0.5,
+        tools: None,
         closed: AtomicBool::new(false),
         prices: Mutex::new(HashMap::new()),
         state: Mutex::new(RunState::default()),
@@ -599,6 +601,7 @@ async fn budget_and_reserve_hold_at_their_exact_limits() {
                 small_fast_model: None,
                 budget_usd: Some(2.0),
                 low_balance_usd: Some(1.0 - ceiling),
+                tools: None,
             },
         )
         .await
@@ -615,6 +618,7 @@ async fn budget_and_reserve_hold_at_their_exact_limits() {
                 small_fast_model: None,
                 budget_usd: Some(2.0),
                 low_balance_usd: Some(1.0 - ceiling - 0.01),
+                tools: None,
             },
         )
         .await

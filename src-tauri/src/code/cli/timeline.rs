@@ -93,6 +93,18 @@ pub(super) async fn attach(
     dir: &Path,
     spent_usd: f64,
 ) -> Result<CliTimeline, AppError> {
+    attach_engine(data_dir, state, dir, spent_usd, "hermes").await
+}
+
+/// [`attach`] for a run of `engine` (`claude_code`, lot C4.3): its row
+/// names the engine.
+pub(super) async fn attach_engine(
+    data_dir: &Path,
+    state: &RunState,
+    dir: &Path,
+    spent_usd: f64,
+    engine: &str,
+) -> Result<CliTimeline, AppError> {
     maintain(data_dir).await;
     let root = timeline::store_root(data_dir);
     let folder = dir.to_path_buf();
@@ -110,7 +122,7 @@ pub(super) async fn attach(
             id: &state.run_id,
             folder: &dir.to_string_lossy(),
             session_id: state.hermes_session_id.as_deref(),
-            engine: "hermes",
+            engine,
             mode,
             model: Some(&state.model),
             budget_usd: Some(state.budget_usd),
@@ -161,6 +173,43 @@ pub(super) async fn attach(
 }
 
 impl CliTimeline {
+    /// A call of an external engine begins (lot C4.3): the client opens
+    /// its window right before it lets the call run, as the Hermes plugin
+    /// does through the code service. Whether the timeline follows it.
+    pub(super) async fn begin_call(
+        &self,
+        call_id: &str,
+        tool_name: &str,
+        session_id: &str,
+        pid: Option<u32>,
+        paths: Vec<String>,
+    ) -> bool {
+        let run = self.run.clone();
+        let call = timeline::CallBegin {
+            call_id: call_id.to_string(),
+            tool_name: tool_name.to_string(),
+            session_id: session_id.to_string(),
+            runtime_pid: pid,
+            args_digest: None,
+            paths: paths.into_iter().take(64).collect(),
+            strategy: None,
+        };
+        blocking(move || run.begin(call)).await.unwrap_or(false)
+    }
+
+    /// The call's end: what it wrote is its step.
+    pub(super) async fn end_call(&self, call_id: &str, tool_name: &str) {
+        let run = self.run.clone();
+        let call = timeline::CallEnd {
+            call_id: call_id.to_string(),
+            tool_name: Some(tool_name.to_string()),
+            background: None,
+        };
+        if let Err(error) = blocking(move || run.end(call)).await {
+            eprintln!("A step of the timeline was not recorded: {}", error.message);
+        }
+    }
+
     /// Adds what the timeline knows to an event: the strategy the plugin
     /// recomputed for a replacement.
     pub(super) fn decorate(&self, event: CodeEvent) -> CodeEvent {

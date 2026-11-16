@@ -152,12 +152,15 @@ fn a_git_driver_cannot_be_defined_without_a_question() {
 fn git_commands_that_run_hooks_are_the_repositorys_code() {
     let toy = world();
     std::fs::create_dir_all(toy.root.join(".husky")).unwrap();
-    // The agent may write a hook of `core.hooksPath=.husky`: it is a file
-    // of the project...
-    assert_eq!(
-        decision(&toy, "printf 'id\\n' > .husky/pre-commit", false),
-        Action::Allow
-    );
+    // Writing a hook of `core.hooksPath=.husky` asks, with the jail or
+    // without: git runs it at the person's next commit (ADR-0126 addendum
+    // of 2026-11-16, what an agent or a tool runs on its own)...
+    for sandboxed in [true, false] {
+        assert_eq!(
+            decision(&toy, "printf 'id\\n' > .husky/pre-commit", sandboxed),
+            Action::Ask
+        );
+    }
     // ...and what runs it asks without the jail.
     for command in ["git commit -m x", "git checkout main", "git switch main"] {
         assert_eq!(decision(&toy, command, true), Action::Allow, "{command}");

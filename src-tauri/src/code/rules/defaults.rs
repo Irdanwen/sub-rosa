@@ -178,6 +178,19 @@ pub const DEFAULTS: &[Default] = &[
     read("git grep *", &["git grep foo"], &[]),
     read("git reflog", &["git reflog"], &["git reflog expire"]),
     read("git reflog show *", &["git reflog show"], &[]),
+    // Options first is `show` for git (`cmd_reflog` reads a subcommand only
+    // in first place): `git reflog -n 30` lists, `expire` and `delete`
+    // never come first here (lot C4.3, second pass: the bench's engines
+    // ask `git reflog -n 30` to find a lost commit).
+    read(
+        "git reflog -*",
+        &["git reflog -n 30", "git reflog --date=iso"],
+        &[
+            "git reflog expire --all",
+            "git reflog delete HEAD@{1}",
+            "git reflog exists x",
+        ],
+    ),
     read("git cat-file *", &["git cat-file -p HEAD"], &[]),
     read("git merge-base *", &["git merge-base a b"], &[]),
     read("git for-each-ref *", &["git for-each-ref"], &[]),

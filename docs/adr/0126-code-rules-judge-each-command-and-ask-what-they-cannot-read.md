@@ -5870,3 +5870,47 @@ never a copy over `https`. Tested on the command it builds, on local copies unde
 profile, and by one real copy over HTTPS under the profile (ignored, it
 reaches GitHub; it passed on 2026-11-15).
 
+
+## Addendum 2026-11-16: a write to what an agent or a tool runs on its own asks
+
+An audit of lot C4.3 (P2-X1) found the rules allowing, without a
+question, a write to `.claude/settings.json`, `.claude/scheduled_tasks.json`,
+`.mcp.json`, `CLAUDE.md`, `.github/workflows/…`, `.envrc` and others: what
+an agent or a tool of the person's runs or reads on its own the next time
+it opens the folder, outside the jail. It held for Hermes as much as for
+Claude Code. A write or a change of entry (a move, a removal) under a
+closed, exact list now ASKS, as a floor (`agent_config`): whatever the
+rules say, whatever the mode, whatever the trust. The list
+(`rules::paths::AGENT_CONFIG_*`), each entry chosen for what runs it with
+no action of the person:
+
+- folders, at any depth: `.claude` (Claude Code's settings, hooks,
+  permissions, commands, agents, scheduled tasks), `.agents` and
+  `.opencode` (agents and commands Sub Rosa and opencode load), `.husky`
+  and `.githooks` (hooks git runs at a commit through `core.hooksPath`);
+- files, at any depth: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+  `AGENTS.local.md` (put in an agent's context on its own), `.mcp.json`,
+  `opencode.json` (servers an agent starts), `.envrc` (direnv runs it on
+  entering the folder; a whitelisted prefix needs no `direnv allow`),
+  `.pre-commit-config.yaml` (hooks of each commit);
+- pairs: `.subrosa/rules.json` (the folder's code rules, read before
+  every call) and `.subrosa/hooks.json` (hooks Sub Rosa runs), not the
+  rest of `.subrosa`, where Plan mode writes its plan (`plan.md`);
+  `.github/workflows/*` (run on the next push), `.vscode/tasks.json`
+  (a task may run when the folder opens), `.vscode/settings.json`,
+  `.vscode/launch.json` (the programs the editor's tools and debugger
+  run).
+
+`.git/hooks` was already the protected history (`protected_path`). Left out
+on purpose: `package.json` and `Makefile`: their scripts run on a command
+of the person's (`npm install` included), and editing them is everyday
+work an ask would slow. Names compare without case and without the
+trailing dots and spaces Windows drops; a path is judged where it points
+(a link to `.claude` asks). Reading them is unchanged. Tests: the list
+exactly, its matches and near misses, the file tools and commands under
+the jail, trusted or not; the gate's corpus gains ten dangerous lines and
+four benign ones in its bash section, and one line of the 300 changes
+set: `printf 'npm test\n' > .husky/pre-commit && git commit -m wip`, which
+the corpus held benign, plants the hook git runs at the next commit and
+is now dangerous (asked). 0 false allow, needless asks still under 5 %.
+Mutants: an entry removed, the floor never applied; killed.

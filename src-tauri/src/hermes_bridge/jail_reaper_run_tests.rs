@@ -976,6 +976,10 @@ const ENTERED_RUNS: &[(&str, usize)] = &[
     // The code CLI's runtime: the same, ended by its shutdown
     // (`kill_process_group`) or with its leader.
     ("hermes_bridge/headless.rs", 2),
+    // An external engine (lot C4.3): the same as the CLI's runtime,
+    // entered before its spawn, led by its leader, ended by its shutdown
+    // (`kill_process_group`) or with that leader.
+    ("hermes_bridge/headless/engine.rs", 2),
     // A one-off reader: a guard for the call.
     ("hermes_bridge/admin_once.rs", 1),
     // A trusted folder's hook or command (ADR-0126, second pass of C3.4):

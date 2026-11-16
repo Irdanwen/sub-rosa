@@ -5984,3 +5984,99 @@ vont dans `egress_ledger`, migration 021).
   2 000 lignes. Re-fusion : garder le `#[path]`, reporter dans
   `lib_tests.rs` un test qu'upstream ajouterait au module.
 
+
+## Le client ACP et Claude Code (lot C4.3, 2026-11-16, addenda d'ADR-0127 et d'ADR-0128)
+
+`subrosa-code run --engine claude-code` fait travailler Claude Code par son
+adaptateur ACP, comme un run : sous la prison du CLI (`spawn_in_run`, marque,
+session à part), derrière le proxy d'egress du run, avec l'environnement en
+liste fermée, le jeton de run du passe-plat (jamais la clé `cdm_`) et sa
+télémétrie coupée. Ses demandes de permission passent par les règles (C3.1),
+la confiance (C3.2) et les hooks du projet (C3.4), une seule action où refuser
+l'emporte ; ses écritures sont des pas de la timeline (C1.2). Rien dans
+`june-api/`, aucun patch Hermes, aucune migration, aucune phrase `tr!` nouvelle
+(les messages du CLI sont en anglais comme les autres).
+
+- **Adaptateur (dépendance de la personne, pas du dépôt)** :
+  `@agentclientprotocol/claude-agent-acp` **0.107.0**, licence **Apache-2.0**
+  (fichier `LICENSE` du paquet, vérifié le 2026-11-16), qui embarque
+  `@anthropic-ai/claude-agent-sdk` 0.3.323 et le binaire Claude Code
+  **2.1.323** (licence propriétaire d'Anthropic, « SEE LICENSE IN README.md » :
+  rien n'en est copié ni distribué). Installé par npm hors du dépôt, désigné par
+  `SUBROSA_CLAUDE_AGENT_ACP` ; version minimale vérifiée au lancement
+  (`acp::MIN_ADAPTER_VERSION`). Aucun code de l'adaptateur n'est repris.
+- **Fichiers ajoutés** : `src-tauri/src/code/acp/` (`mod.rs` adaptateur et
+  `node`, `wire.rs` JSON-RPC, `client.rs` connexion, `updates.rs` vers
+  `CodeEvent`, `permission.rs` + `permission_tests.rs` règles/hooks/une action,
+  `settings.rs` réglages injectés et variables, `diagnostics.rs` hook
+  `PostToolUse`), `src-tauri/src/code/cli/engine_run.rs` (le pilote),
+  `src-tauri/src/hermes_bridge/headless/engine.rs` (le processus sous la
+  prison) et `engine_jail_tests.rs` (sous `sandbox-exec`, ignoré par défaut).
+- **Fichiers du fork modifiés** : `code/mod.rs`, `code/cli/{args,mod,run,timeline}.rs`
+  (`--engine`, visibilité, `attach_engine`, `begin_call`/`end_call`),
+  `code/anthropic_passthrough.rs` (`start_with_key`, `port`, `Grant.max_output`),
+  `hermes_bridge/headless.rs` (`mod engine;`), `scripts/code-eval/codeeval/engines.py`
+  (moteur `claude-code` du banc), ADR-0127 et 0128 (addenda), `docs/code-cli.md`,
+  `docs/parity/code.md`.
+
+### Fichiers upstream modifiés
+
+Aucun.
+
+### Revue de sécurité (2026-11-16, trois défauts moyens corrigés)
+
+Dossier de configuration neuf par run (`acp/config.rs`, transcriptions
+copiées hors de la prison depuis une liste fermée), un seul résolveur de
+chemins (celui des règles ; `~user` demande), schéma fermé par outil et
+motifs de `Glob`/`Grep` jugés comme des chemins. Troisième addendum
+d'ADR-0128.
+
+### Pièges
+
+- La demande de permission de l'adaptateur ne nomme l'outil que pour un
+  sous-agent ou un outil MCP : le nom vient de l'annonce `tool_call` qui la
+  précède (`Translator::call_name`). Sans nom, refus.
+- Claude Code range les fichiers de son shell dans `/private/tmp/claude-<uid>`,
+  que la prison refuse (`EPERM` sur chaque `Bash`) : `CLAUDE_CODE_TMPDIR` pointe
+  sur le dossier temporaire de la prison.
+- `settingSources: []` coupe aussi le `CLAUDE.md` du projet : l'app l'ajoute au
+  prompt système pour un dossier de confiance (64 Kio au plus).
+- Le Python de python.org n'a pas de certificats : les lectures de `/v1/credits`
+  et `/buyer/usage` du lot passent par `curl -K -` (la clé sur l'entrée standard).
+- `/buyer/usage` écrit `created_at` en `AAAA-MM-JJ HH:MM:SS` (UTC), sans `T` ni `Z`.
+
+### Passe 2 (2026-11-16, après l'audit indépendant, 6,5/10)
+
+- **Liste fermée d'outils** : `options.tools` = Bash, Read, Edit, Write, NotebookEdit,
+  Agent ; le passe-plat refuse une requête qui en offre un autre (`OpenRun::tools`,
+  `PassStats::tools_refused`) et le run s'arrête ; dix interrupteurs d'outils de
+  Claude Code en ceinture. Les outils de Claude Code 2.1.323 **exclus** : CronCreate,
+  CronDelete, CronList, EnterPlanMode, EnterWorktree, ExitPlanMode, ExitWorktree,
+  ListAgents, Monitor, ReportFindings, ScheduleWakeup, SendMessage, Skill, TaskStop,
+  Workflow (et WebFetch, WebSearch).
+- **Mode imposé** : `session/set_mode default` si la session s'ouvre autrement,
+  arrêt sur toute bascule.
+- **Garde de vie** : `subrosa-code __engine-watch <marque> <dossier>` (interne),
+  hors prison, balaie le run du moteur quand le CLI meurt.
+- **Règles** : `git reflog -*` autorisé par défaut (lecture ; `expire`, `delete`,
+  `exists` demandés).
+- **Fichiers ajoutés** : `cli/engine_run_tests.rs`, `tests/code_acp_cli.rs`,
+  `tests/fixtures/acp_fake_agent.mjs`. Fichiers upstream modifiés :
+  `src/locales/*.json` et `backend-messages.json` (deux phrases, extracteur puis
+  traduction). Réappliquer en relançant l'extraction.
+- **Pièges** : le `toolName` n'est dans la demande de permission que pour un
+  sous-agent ; `tracing` n'est pas initialisé dans le CLI (d'où
+  `passthrough::log_to_stderr`) ; `CARGO_BIN_EXE_subrosa-code` pointe dans la cible
+  partagée, à reconstruire avant `tests/code_acp_cli.rs`.
+
+### Passe courte avant la fusion (2026-11-16, contre-vérification 9,5/10)
+
+- **P2-X1, règles C3.1** : écrire (ou déplacer, supprimer) un fichier que lit ou exécute
+  seul un agent ou un outil demande toujours (`agent_config`, liste fermée
+  `rules::paths::AGENT_CONFIG_*`, addendum d'ADR-0126) ; `package.json` et `Makefile`
+  exclus exprès ; dans `.subrosa`, seuls `rules.json` et `hooks.json` (le plan du mode Plan reste écrit sans demande). Phrase de la carte dans `src/lib/code/rule-approval.ts` (six langues).
+- **P2-B1** : le passe-plat ferme le jeton du run au premier outil hors liste et
+  réveille le pilote (`halted`) ; échec du run.
+- **P2-B3** : session sans mode (bout en bout) et casse des noms d'outils (passe-plat).
+- `tests/code_acp_cli.rs` accepte `SUBROSA_CODE_BIN` (une copie du binaire : la cible
+  partagée est reconstruite par d'autres lots entre une compilation et un test).
