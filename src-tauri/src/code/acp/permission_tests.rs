@@ -132,13 +132,19 @@ fn a_tool_off_the_lists_is_refused() {
         "mcp__x__y",
         "SomethingNew",
     ] {
-        assert!(
-            matches!(
-                classify(Some(tool), &json!({}), cwd, Path::new(HOME_TEXT)),
-                Classified::Refused(_)
-            ),
-            "{tool}"
-        );
+        // Refused by the closed list itself, whatever its input (the
+        // schema check and the names below it are never reached).
+        match classify(
+            Some(tool),
+            &json!({"anything": 1}),
+            cwd,
+            Path::new(HOME_TEXT),
+        ) {
+            Classified::Refused(why) => {
+                assert!(why.contains("is not offered in this run"), "{tool}: {why}")
+            }
+            other => panic!("{tool}: {other:?}"),
+        }
     }
     assert!(matches!(
         classify(None, &json!({}), cwd, Path::new(HOME_TEXT)),
