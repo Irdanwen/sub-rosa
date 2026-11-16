@@ -526,3 +526,37 @@ coordinates, without which no write tool runs; the scope ignored as a
 whole is killed. Two tests of the first try were wrong and are corrected
 (a probe run from a working folder the server's profile refuses, an
 `ls` that read it): each now checks that its probe works first.
+
+## Addendum 2026-11-16: a closed list of fields, a relay per runtime (lot C4.1b, third pass)
+
+The counter-audit found the run's completion proxy relaying the request
+body as it came (M1): `venice_parameters` (`enable_web_search`,
+`enable_web_scraping`) passed, so a command with the run's token could have
+the provider read any address, outside the run's list and its ledger, its
+data in the address, and pay for the search.
+
+**Decision.**
+
+1. **A closed list of fields** (`completion_fields.rs`), as the Anthropic
+   passthrough keeps its own: a top-level field off the list is removed by
+   name (logged); a tool that is not a `function` is removed and a
+   function keeps its own keys; `stream_options` and `reasoning` keep
+   theirs; a content part read from an address (an `image_url` that is not
+   a `data:` URL, a file by address or id, audio by address) is refused
+   with a 400, since removing it would change what was asked. It applies to
+   every completion proxy of a run (the app's Code mode runtimes and the
+   CLI's). Tested offline against a played backend: what reaches it holds
+   the listed fields alone.
+2. **The proxy of one home reads its marks for that home** (M3): a Code
+   mode runtime's completion proxy knows the home it serves and never reads
+   the home a request names; the conversation's secret mark is carried into
+   the run's home at take in, before any request (a compression on resuming
+   a long conversation is held as its turns are), and back at give back.
+3. **A relay per runtime** (M2): each Code mode runtime's notes' relay has
+   its own listener and waiting room, closed with the runtime; its jail's
+   network names that port and no other. Measured: a jail churning silent
+   connections on its own relay refuses none of 53 greetings of another
+   runtime, each taking 60 ms to greet; with one waiting room for both (the
+   campaign's mutant), all 53 are refused. (The audit's 31 of 53 also
+   counted connections that could not open at all: its flood, unbounded,
+   took the machine's ephemeral ports; ADR-0140 addendum of the same day.)

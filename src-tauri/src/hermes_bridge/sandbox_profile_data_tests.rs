@@ -449,3 +449,131 @@ fn a_code_runtimes_closed_list_is_its_home() {
     assert_eq!(read_and_metadata(&profile).0, expected);
     assert!(profile.contains(&every_builds_data(Path::new(HOME))));
 }
+
+/// Audit B3: a runtime's installation is opened to a jail only when it is
+/// one: named `hermes-runtime`, outside every build's data folder or a
+/// build's own; anything else (a link to a data folder, the person's
+/// home) is refused.
+#[test]
+fn a_runtime_folder_is_opened_only_when_it_is_one() {
+    let home = Path::new(HOME);
+    for (path, admitted) in [
+        (format!("{DATA}/hermes-runtime"), true),
+        (
+            format!("{HOME}/Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime"),
+            true,
+        ),
+        (
+            format!("{HOME}/Library/Caches/sr-test/data/hermes-runtime"),
+            true,
+        ),
+        ("/private/tmp/sr-1/data/hermes-runtime".to_string(), true),
+        (DATA.to_string(), false),
+        (format!("{DATA}/hermes-sandboxed"), false),
+        (format!("{DATA}/hermes-sandboxed/hermes-runtime"), false),
+        (format!("{DATA}/hermes-code-run_ab/hermes-runtime"), false),
+        (HOME.to_string(), false),
+        ("/".to_string(), false),
+        (
+            format!("{HOME}/Library/Application Support/xyz.carpediem.subrosa.qa/x/hermes-runtime"),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            runtime_dir_admissible(home, Path::new(&path)),
+            admitted,
+            "{path}"
+        );
+    }
+}
+
+/// Audit B4: a process of the jail cannot signal a process outside it,
+/// even one of its own process group (where `(deny signal (target
+/// others))` alone let every signal through, measured by the audit); its
+/// own child it stops.
+#[test]
+fn a_jailed_process_signals_nothing_outside_its_jail_even_in_its_group() {
+    use std::os::unix::process::CommandExt as _;
+    if !Path::new(SANDBOX_EXEC_PATH).exists() {
+        return;
+    }
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("sr-{}-", std::process::id()))
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let data = root.join("data");
+    std::fs::create_dir_all(data.join("hermes-code-run_ab")).unwrap();
+    let jail_tmp = root.join("jt");
+    std::fs::create_dir_all(&jail_tmp).unwrap();
+    let mut profiles = Vec::new();
+    for kind in [JailKind::CodeRuntime, JailKind::SharedRuntime] {
+        let text = app_jail_profile(&AppJail {
+            person: &root,
+            app_data: &data,
+            hermes_home: &data.join("hermes-code-run_ab"),
+            runtime_dir: &data.join("hermes-runtime"),
+            agent_cli_access: false,
+            working_dir: None,
+            result_dir: None,
+            jail_tmp: Some(&jail_tmp),
+            loopback_ports: &[],
+            listen_ports: &[],
+            kind,
+        });
+        let path = root.join(format!("{kind:?}.sb"));
+        std::fs::write(&path, text).unwrap();
+        profiles.push(path);
+    }
+    for profile in &profiles {
+        for signal in ["TERM", "KILL", "STOP", "CONT"] {
+            // The target: a sleeper of the test's own, leading its group.
+            let mut target = Command::new("/bin/sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let pid = target.id();
+            // The sender, jailed, in the target's very group.
+            let sent = Command::new(SANDBOX_EXEC_PATH)
+                .arg("-f")
+                .arg(profile)
+                .arg("/bin/kill")
+                .arg(format!("-{signal}"))
+                .arg(pid.to_string())
+                .process_group(pid as i32)
+                .current_dir("/")
+                .output()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let state = Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
+            // Ours to end, by its exact pid.
+            let _ = target.kill();
+            let _ = target.wait();
+            assert!(!sent.status.success(), "{profile:?}: SIG{signal} was sent");
+            assert!(
+                !state.is_empty() && !state.starts_with('T') && !state.starts_with('Z'),
+                "{profile:?}: SIG{signal} reached the process outside the jail ({state})"
+            );
+        }
+        // Its own child, in its jail, it stops.
+        let own = Command::new(SANDBOX_EXEC_PATH)
+            .arg("-f")
+            .arg(profile)
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg("/bin/sleep 30 & C=$!; /bin/kill -TERM $C; wait $C; echo $?")
+            .current_dir("/")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&own.stdout).trim(),
+            "143",
+            "{profile:?}"
+        );
+    }
+}

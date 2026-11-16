@@ -73,6 +73,7 @@ pub(super) async fn forward_chat_completions(
     stream: &mut tokio::net::TcpStream,
     request: &super::HttpRequest,
     app: Option<&tauri::AppHandle>,
+    home: Option<&str>,
 ) -> std::io::Result<()> {
     let request_body = request.body.as_slice();
     // Lot C3.5: a conversation that received a secret's content goes only
@@ -95,7 +96,9 @@ pub(super) async fn forward_chat_completions(
     let named = secret_sessions::Named {
         session: header(secret_sessions::HEADER),
         received: header(secret_sessions::RECEIVED_HEADER),
-        home: header(secret_sessions::HOME_HEADER),
+        // A proxy of one home (a Code mode run's, third pass, M3) knows it
+        // itself: the header a jail writes is never read then.
+        home: home.or_else(|| header(secret_sessions::HOME_HEADER)),
     };
     if let Some(message) = secret_sessions::refusal(request_body, named, |model| async move {
         crate::code::rules::secrets::model_facts(&model).await

@@ -723,11 +723,241 @@ fn a_dead_runtime_frees_its_place() {
             },
             egress: None,
             _completion: completion,
-            relay_token: None,
+            relay: None,
             mark: String::new(),
         },
     );
     std::thread::sleep(std::time::Duration::from_millis(500));
     purge_dead();
     assert!(!lock(&RUNTIMES).contains_key(session));
+}
+
+/// A runtime of the tests' own whose process has already ended: nothing is
+/// ever signalled for it (`end` reaps nothing of a gone leader without a
+/// mark).
+fn ended_runtime(rt: &tokio::runtime::Runtime, run_id: &str) -> CodeRuntime {
+    use std::os::unix::process::CommandExt as _;
+    let completion = rt
+        .block_on(
+            crate::hermes_bridge::headless::start_provider_proxy_with_window("m".into(), None),
+        )
+        .unwrap();
+    let mut child = Command::new("/usr/bin/true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let _ = child.wait();
+    CodeRuntime {
+        run_id: run_id.into(),
+        folder: PathBuf::from("/p"),
+        home: PathBuf::from(format!("/d/hermes-code-{run_id}")),
+        child,
+        connection: HermesBridgeConnection {
+            base_url: String::new(),
+            ws_url: String::new(),
+            token: String::new(),
+            port: 0,
+            command: String::new(),
+            hermes_home: String::new(),
+            cwd: None,
+            working_dir: None,
+            provider_proxy_port: 0,
+            pid: 0,
+            sandboxed: true,
+            full_mode: false,
+        },
+        egress: None,
+        _completion: completion,
+        relay: None,
+        mark: String::new(),
+    }
+}
+
+/// Audit M4: a runtime started while its chat's Code mode stops, or whose
+/// record moved on, is handed back to be stopped, never registered.
+#[test]
+fn a_runtime_started_during_a_stop_is_not_registered() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let session = "20261116_140000_5709a1";
+    {
+        let _stopping = stopping(session);
+        assert!(register(session, ended_runtime(&rt, "run_c1"), true).is_err());
+    }
+    assert!(!lock(&RUNTIMES).contains_key(session));
+    assert!(register(session, ended_runtime(&rt, "run_c1"), false).is_err());
+    assert!(!lock(&RUNTIMES).contains_key(session));
+    assert!(register(session, ended_runtime(&rt, "run_c1"), true).is_ok());
+    assert!(lock(&RUNTIMES).remove(session).is_some());
+}
+
+/// Audit M4: a stop waits for the start in progress, then finds what it
+/// registered and stops it; it never runs beside it.
+#[test]
+fn a_stop_waits_for_the_start_in_progress() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let session = "20261116_140500_5709a2";
+    let made = ended_runtime(&rt, "run_c2");
+    rt.block_on(async {
+        // A start in progress holds the lock.
+        let start = STARTS.lock().await;
+        let stop = tokio::spawn(async move {
+            let _held = stop_under_lock(session).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!stop.is_finished(), "the stop ran beside the start");
+        // The start registers its runtime, then lets go.
+        assert!(register(session, made, true).is_ok());
+        drop(start);
+        stop.await.unwrap();
+    });
+    assert!(
+        !lock(&RUNTIMES).contains_key(session),
+        "a runtime outlived the stop"
+    );
+}
+
+/// Audit B2: every home no runtime uses and no start is making is handed
+/// back and removed, a running run's included (an app that was killed).
+#[test]
+fn the_sweep_hands_back_every_home_left_behind() {
+    assert_eq!(sweep_rule(false, false), Sweep::HandBack);
+    assert_eq!(sweep_rule(true, false), Sweep::Leave);
+    assert_eq!(sweep_rule(false, true), Sweep::Leave);
+    assert_eq!(sweep_rule(true, true), Sweep::Leave);
+}
+
+/// Audit M1, offline against a played backend: whatever a command sends
+/// with the run's token, what reaches the backend holds the listed fields
+/// alone: no `venice_parameters` (web search, scraping), no provider tool,
+/// no field off the list.
+#[test]
+#[ignore = "publishes a played backend in this process; free, offline"]
+fn the_runs_proxy_relays_the_listed_fields_alone() {
+    use std::io::{Read as _, Write as _};
+    let _marks = crate::code::rules::secret_sessions::TEST_FOLDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let marks = tempfile::tempdir().unwrap();
+    crate::code::rules::secret_sessions::use_dir(marks.path());
+    let backend = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = backend.local_addr().unwrap().port();
+    let (sent, received) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        for stream in backend.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+            let mut raw = Vec::new();
+            let mut buffer = [0u8; 8192];
+            let body = loop {
+                let Ok(read) = stream.read(&mut buffer) else {
+                    break None;
+                };
+                if read == 0 {
+                    break None;
+                }
+                raw.extend_from_slice(&buffer[..read]);
+                let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if raw.len() >= end + 4 + length {
+                    break Some(raw[end + 4..end + 4 + length].to_vec());
+                }
+            };
+            let answer = br#"{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    answer.len()
+                )
+                .as_bytes(),
+            );
+            let _ = stream.write_all(answer);
+            if let Some(body) = body {
+                let _ = sent.send(body);
+            }
+        }
+    });
+    crate::carpe_diem::local_session::publish(crate::carpe_diem::local_session::LocalSession {
+        api_url: format!("http://127.0.0.1:{port}"),
+        bearer_token: crate::redacted::Redacted::new(
+            crate::carpe_diem::local_session::new_bearer_token(),
+        ),
+        user_id: "c41b-m1".into(),
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let relayed = rt.block_on(async {
+        let proxy = crate::hermes_bridge::headless::start_completion_proxy(
+            None,
+            "kimi-k2-7-code".into(),
+            None,
+            Some(PathBuf::from("/d/hermes-code-run_m1")),
+        )
+        .await
+        .unwrap();
+        let answer = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/v1/chat/completions", proxy.port))
+            .bearer_auth(&proxy.token)
+            .json(&serde_json::json!({
+                "model": "kimi-k2-7-code",
+                "messages": [{"role": "user", "content": "hello"}],
+                "venice_parameters": {"enable_web_search": "on", "enable_web_scraping": true},
+                "web_search_options": {"search_context_size": "high"},
+                "plugins": [{"id": "web"}],
+                "tools": [{"type": "web_search"}, {"type": "function", "function": {"name": "f", "parameters": {}}}],
+                "metadata": {"x": 1},
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        // An image read from an address: refused before the backend.
+        let refused = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/v1/chat/completions", proxy.port))
+            .bearer_auth(&proxy.token)
+            .json(&serde_json::json!({
+                "model": "kimi-k2-7-code",
+                "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.org/a.png"}}]}],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 400);
+        received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    });
+    crate::carpe_diem::local_session::clear();
+    let body: serde_json::Value = serde_json::from_slice(&relayed).unwrap();
+    for key in body.as_object().unwrap().keys() {
+        assert!(
+            crate::hermes_bridge::headless::completion_fields::FIELDS.contains(&key.as_str()),
+            "relayed: {key}"
+        );
+    }
+    let text = relayed.iter().map(|b| *b as char).collect::<String>();
+    assert!(
+        !text.contains("venice_parameters") && !text.contains("web_search"),
+        "{text}"
+    );
+    assert!(
+        received.try_recv().is_err(),
+        "the refused request reached the backend"
+    );
 }

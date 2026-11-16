@@ -5881,6 +5881,7 @@
   "The run's network filter is not open, so the run did not start.": "El filtro de red de la ejecución no está abierto, así que la ejecución no empezó.",
   "The runtime has run no turn in this session since it loaded it, so it has no counters to report yet.": "No se ha generado ninguna respuesta nueva desde que se retomó esta conversación, así que todavía no hay mediciones.",
   "The runtime has run no turn in this session since it loaded it, so its counters restarted at zero. Showing the last reading, taken at {value}.": "No se ha generado ninguna respuesta nueva desde que se retomó esta conversación, así que los contadores volvieron a cero. Se muestra la última medición, tomada a las {value}.",
+  "The runtime's folder is not a runtime's, so the run did not start.": "La carpeta del entorno de ejecución no es la de un entorno de ejecución, así que la ejecución no se inició.",
   "The same as now": "Igual que ahora",
   "The same image reframed for each screen.": "La misma imagen reencuadrada para cada pantalla.",
   "The same scene at four moments.": "La misma escena en cuatro momentos.",

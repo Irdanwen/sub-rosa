@@ -5881,6 +5881,7 @@
   "The run's network filter is not open, so the run did not start.": "The run's network filter is not open, so the run did not start.",
   "The runtime has run no turn in this session since it loaded it, so it has no counters to report yet.": "The runtime has run no turn in this session since it loaded it, so it has no counters to report yet.",
   "The runtime has run no turn in this session since it loaded it, so its counters restarted at zero. Showing the last reading, taken at {value}.": "The runtime has run no turn in this session since it loaded it, so its counters restarted at zero. Showing the last reading, taken at {value}.",
+  "The runtime's folder is not a runtime's, so the run did not start.": "The runtime's folder is not a runtime's, so the run did not start.",
   "The same as now": "The same as now",
   "The same image reframed for each screen.": "The same image reframed for each screen.",
   "The same scene at four moments.": "The same scene at four moments.",

@@ -483,6 +483,23 @@ pub(crate) async fn start_runtime(
 
     // Picked before the profile: the jail may listen on it and nothing else.
     let port = super::pick_port()?;
+    // Third pass (B3): a runtime folder that is not a runtime's (a link to
+    // a data folder) is never opened to the jail: no start.
+    #[cfg(target_os = "macos")]
+    if sandbox_available() {
+        let runtime = options.data_dir.join("hermes-runtime");
+        let runtime = std::fs::canonicalize(&runtime).unwrap_or(runtime);
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let home = std::fs::canonicalize(&home).unwrap_or(home);
+        if !super::sandbox_profile::runtime_dir_admissible(&home, &runtime) {
+            return Err(AppError::new(
+                "code_runtime_folder_refused",
+                "The runtime's folder is not a runtime's, so the run did not start.",
+            ));
+        }
+    }
     let sandbox_profile = if sandbox_available() {
         write_sandbox_profile_for_cli(&options, &hermes_home, port)
     } else {
@@ -1048,6 +1065,10 @@ fn environment_hint(sandboxed: bool, write_grant: bool, working_dir: &Path) -> O
     ))
 }
 
+/// What a run's completion proxy relays (lot C4.1b, third pass, M1).
+#[path = "completion_fields.rs"]
+pub(crate) mod completion_fields;
+
 /// The provider proxy of a headless run. Dropping it stops the listener.
 pub(crate) struct HeadlessProxy {
     pub port: u16,
@@ -1069,7 +1090,7 @@ pub(crate) async fn start_provider_proxy_with_window(
     model: String,
     context_length: Option<i64>,
 ) -> Result<HeadlessProxy, AppError> {
-    start_completion_proxy(None, model, context_length).await
+    start_completion_proxy(None, model, context_length, None).await
 }
 
 /// A Code mode runtime's own proxy in the app (lot C4.1b, second pass,
@@ -1081,14 +1102,18 @@ pub(crate) async fn start_provider_proxy_for_app(
     app: tauri::AppHandle,
     model: String,
     context_length: Option<i64>,
+    home: PathBuf,
 ) -> Result<HeadlessProxy, AppError> {
-    start_completion_proxy(Some(app), model, context_length).await
+    start_completion_proxy(Some(app), model, context_length, Some(home)).await
 }
 
-async fn start_completion_proxy(
+/// A completion proxy; `home` the one home it serves, when it serves one
+/// (its secret marks are then read for that home, whatever a request says).
+pub(crate) async fn start_completion_proxy(
     app: Option<tauri::AppHandle>,
     model: String,
     context_length: Option<i64>,
+    home: Option<PathBuf>,
 ) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -1099,7 +1124,8 @@ async fn start_completion_proxy(
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let shared = Arc::new((token.clone(), model, context_length, app));
+    let home = home.map(|home| home.to_string_lossy().into_owned());
+    let shared = Arc::new((token.clone(), model, context_length, app, home));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1114,6 +1140,7 @@ async fn start_completion_proxy(
                                 &shared.1,
                                 shared.2,
                                 shared.3.as_ref(),
+                                shared.4.as_deref(),
                             )
                             .await;
                         });
@@ -1136,8 +1163,9 @@ async fn handle_connection(
     model: &str,
     context_length: Option<i64>,
     app: Option<&tauri::AppHandle>,
+    home: Option<&str>,
 ) -> io::Result<()> {
-    let request = match super::read_http_request(&mut stream).await {
+    let mut request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
         Err(error) => {
             return super::write_json_response(
@@ -1166,7 +1194,20 @@ async fn handle_connection(
             .await
         }
         ("POST", "/v1/chat/completions") => {
-            super::provider_proxy::forward_chat_completions(&mut stream, &request, app).await
+            // A closed list of fields (third pass, M1): nothing that has the
+            // provider search, read a page or run a tool of its own.
+            match completion_fields::filter(&request.body) {
+                Ok(body) => request.body = body,
+                Err(message) => {
+                    return super::write_json_response(
+                        &mut stream,
+                        400,
+                        serde_json::json!({ "error": { "message": message, "code": "subrosa_field_refused" } }),
+                    )
+                    .await;
+                }
+            }
+            super::provider_proxy::forward_chat_completions(&mut stream, &request, app, home).await
         }
         _ => {
             super::write_json_response(

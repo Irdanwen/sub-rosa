@@ -1733,7 +1733,10 @@ back by the app), its own jail over that home and the run's folder, its
 run's egress proxy, its own completion proxy and relay token, a closed
 environment, stopped by the reaper when Code mode stops. The chats without
 Code mode keep the shared runtime; a chat in Code mode never falls back to
-it.
+it. What comes back from its home is admitted against the **handoff
+record** (`code-handoff/<run id>.json`, kept by the app outside every jail:
+the ids given, their parents, the conversation's revision), never trusted
+as written.
 _Avoid_: "sandbox" for it alone (every jailed runtime is sandboxed), "agent
 process" in copy.
 

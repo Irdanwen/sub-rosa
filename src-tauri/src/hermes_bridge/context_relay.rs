@@ -38,6 +38,17 @@
 //! - the server's own profile is narrower than the jail that drives it
 //!   (`server_profile`).
 //!
+//! Third pass (audit M2, B1, B4):
+//! - a Code mode runtime's relay is its own (`read_only_for` → [`OwnRelay`]):
+//!   its own listener and waiting room, closed with it; its jail's network
+//!   names that port alone, so a flood from another jail never evicts its
+//!   greeting;
+//! - a token's first connection (its runtime's, made at its launch) keeps
+//!   its place while it lives; anything else with the token holds
+//!   [`MAX_SHARED_PER_TOKEN`] places at most;
+//! - the server signals nothing but its own sandbox (`(deny signal)` then
+//!   `(allow signal (target same-sandbox))`).
+//!
 //! What it does NOT do: tell a runtime from its commands. They share one
 //! sandbox; the token sits in the runtime's `config.yaml`, which the
 //! runtime must read and so its commands can. A command may therefore ask
@@ -72,8 +83,14 @@ pub(super) const PROFILE_FILE: &str = "hermes-context-mcp.sb";
 pub(super) const MAX_PENDING: usize = 8;
 /// The most connections one token serves at once: a runtime opens one per
 /// start; what its commands hold with the same token never takes another
-/// runtime's place (each runtime has its own token).
+/// runtime's place (each runtime has its own token, and a Code mode
+/// runtime its own listener: third pass, M2).
 pub(super) const MAX_PER_TOKEN: usize = 3;
+/// Of those, what anything but the token's first connection may hold
+/// (third pass, B1): the first is the runtime's own, made when it starts
+/// (its MCP discovery runs at launch, before any turn, so before any
+/// command), and it keeps its place for as long as it lives.
+pub(super) const MAX_SHARED_PER_TOKEN: usize = MAX_PER_TOKEN - 1;
 /// The greeting's longest line, and how long it is waited for.
 const HELLO_MAX: usize = 256;
 pub(super) const HELLO_WAIT: Duration = Duration::from_millis(500);
@@ -102,7 +119,46 @@ struct Held {
     /// Still in their greeting, oldest first, each with a way to close it.
     pending: std::collections::VecDeque<(u64, TcpStream)>,
     /// Served, by token.
-    served: HashMap<String, usize>,
+    served: HashMap<String, Share>,
+}
+
+/// What one token holds: its reserved place (the connection holding it)
+/// and the others.
+#[derive(Default)]
+struct Share {
+    reserved: Option<u64>,
+    shared: usize,
+}
+
+impl Share {
+    /// Admits connection `id`: the reserved place when it is free, else a
+    /// shared one under [`MAX_SHARED_PER_TOKEN`].
+    fn admit(&mut self, id: u64) -> bool {
+        if self.reserved.is_none() {
+            self.reserved = Some(id);
+            return true;
+        }
+        if self.shared < MAX_SHARED_PER_TOKEN {
+            self.shared += 1;
+            return true;
+        }
+        false
+    }
+
+    /// Connection `id` ended; whether nothing is held any more.
+    fn release(&mut self, id: u64) -> bool {
+        if self.reserved == Some(id) {
+            self.reserved = None;
+        } else {
+            self.shared = self.shared.saturating_sub(1);
+        }
+        self.reserved.is_none() && self.shared == 0
+    }
+
+    #[cfg(test)]
+    fn total(&self) -> usize {
+        usize::from(self.reserved.is_some()) + self.shared
+    }
 }
 
 /// A relay on the loopback: its port, the tokens it knows and what each
@@ -112,6 +168,22 @@ pub(crate) struct Relay {
     tokens: Arc<Mutex<HashMap<String, Launch>>>,
     #[cfg_attr(not(test), allow(dead_code))]
     held: Arc<Mutex<Held>>,
+    /// Set when the relay is dropped: its listener stops.
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Relay {
+    /// The listener stops and every token is forgotten; connections served
+    /// end with their jail's side.
+    fn drop(&mut self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        lock(&self.tokens).clear();
+        // Wakes the listener, which sees it is closed.
+        let _ = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], self.port)),
+            Duration::from_millis(200),
+        );
+    }
 }
 
 impl Relay {
@@ -121,11 +193,15 @@ impl Relay {
         let port = listener.local_addr()?.port();
         let tokens: Arc<Mutex<HashMap<String, Launch>>> = Arc::new(Mutex::new(HashMap::new()));
         let held: Arc<Mutex<Held>> = Arc::new(Mutex::new(Held::default()));
-        let (served_tokens, served_held) = (tokens.clone(), held.clone());
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (served_tokens, served_held, stop) = (tokens.clone(), held.clone(), closed.clone());
         std::thread::Builder::new()
             .name("context-relay".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
+                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
                     let Ok(closer) = stream.try_clone() else {
                         continue;
                     };
@@ -151,7 +227,12 @@ impl Relay {
                     }
                 }
             })?;
-        Ok(Relay { port, tokens, held })
+        Ok(Relay {
+            port,
+            tokens,
+            held,
+            closed,
+        })
     }
 
     pub(crate) fn port(&self) -> u16 {
@@ -174,7 +255,10 @@ impl Relay {
     #[cfg(test)]
     pub(crate) fn counts(&self) -> (usize, usize) {
         let held = lock(&self.held);
-        (held.served.values().sum(), held.pending.len())
+        (
+            held.served.values().map(Share::total).sum(),
+            held.pending.len(),
+        )
     }
 }
 
@@ -272,15 +356,12 @@ fn serve(
         let mut held = lock(held);
         held.pending.retain(|(kept, _)| *kept != id);
         match greeted {
-            Some((token, launch)) => {
-                let count = held.served.entry(token.clone()).or_default();
-                if *count < MAX_PER_TOKEN {
-                    *count += 1;
-                    Some((token, launch))
-                } else {
-                    None
-                }
-            }
+            Some((token, launch)) => held
+                .served
+                .entry(token.clone())
+                .or_default()
+                .admit(id)
+                .then_some((token, launch)),
             None => None,
         }
     };
@@ -290,11 +371,12 @@ fn serve(
     };
     relay_bytes(stream, &launch);
     let mut held = lock(held);
-    if let Some(count) = held.served.get_mut(&token) {
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            held.served.remove(&token);
-        }
+    if held
+        .served
+        .get_mut(&token)
+        .is_some_and(|share| share.release(id))
+    {
+        held.served.remove(&token);
     }
 }
 
@@ -457,7 +539,7 @@ pub(crate) fn server_profile(jail: &ServerJail<'_>) -> String {
         quote(jail.python),
         quote(&python)
     ));
-    out.push_str("(deny signal (target others))\n");
+    out.push_str("(deny signal)\n(allow signal (target same-sandbox))\n");
     out.push_str("(deny mach-lookup)\n(allow mach-lookup\n");
     for name in super::sandbox_profile::ALLOWED_MACH_SERVICES {
         out.push_str(&format!("  (global-name {})\n", sbpl_quote(name)));
@@ -568,11 +650,20 @@ fn prepare(
 /// The read-only server's profile file (no proxy port).
 pub(super) const READ_ONLY_PROFILE_FILE: &str = "hermes-context-mcp-read-only.sb";
 
-/// The notes' server for a Code mode runtime of its own (second pass, D3):
-/// a token of its own, the relay's script in `script_dir` (inside its
-/// home), and a server with the closed list of read tools only
-/// (`--scope=read-only`, no proxy coordinates: no write, no calendar, no
-/// other conversation). Revoked with [`revoke`] at the runtime's end.
+/// A Code mode runtime's own relay: its listener, closed when dropped, and
+/// the coordinates its config names.
+pub(crate) struct OwnRelay {
+    /// Held for its listener, which closes when this is dropped.
+    pub(crate) _relay: Relay,
+    pub(crate) entry: Entry,
+}
+
+/// The notes' server for a Code mode runtime of its own (second pass, D3;
+/// third pass, M2): a listener and a token of its own, the relay's script
+/// in `script_dir` (inside its home), and a server with the closed list of
+/// read tools only (`--scope=read-only`, no proxy coordinates: no write,
+/// no calendar, no other conversation). What another jail sends to its own
+/// listener never reaches this one; dropped at the runtime's end.
 #[cfg(target_os = "macos")]
 pub(super) fn read_only_for(
     app_data: &Path,
@@ -580,8 +671,8 @@ pub(super) fn read_only_for(
     script_dir: &Path,
     python: &Path,
     memory_enabled: bool,
-) -> std::io::Result<Entry> {
-    let relay = app_relay().ok_or_else(|| std::io::Error::other("no relay"))?;
+) -> std::io::Result<OwnRelay> {
+    let relay = Relay::start()?;
     let mcp_dir = app_data.join(super::JUNE_CONTEXT_MCP_DIR_NAME);
     std::fs::create_dir_all(&mcp_dir)?;
     let server_script = mcp_dir.join(super::JUNE_CONTEXT_MCP_SCRIPT_NAME);
@@ -610,18 +701,15 @@ pub(super) fn read_only_for(
         python: python.to_path_buf(),
         args,
     });
-    Ok(Entry {
+    let entry = Entry {
         port: relay.port(),
         token,
         script,
+    };
+    Ok(OwnRelay {
+        _relay: relay,
+        entry,
     })
-}
-
-/// A Code mode runtime's token opens nothing any more.
-pub(super) fn revoke(token: &str) {
-    if let Some(relay) = app_relay() {
-        relay.revoke(token);
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -638,12 +726,18 @@ fn write_server_profile(
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| std::io::Error::other("no HOME"))?;
+    let runtime_dir = canonical(&app_data.join("hermes-runtime"));
+    if !super::sandbox_profile::runtime_dir_admissible(&canonical(&home), &runtime_dir) {
+        return Err(std::io::Error::other(
+            "the runtime's folder is not a runtime's",
+        ));
+    }
     let profile = server_profile(&ServerJail {
         home: &home,
         app_data: &canonical(app_data),
         database: &canonical(database),
         mcp_dir: &canonical(mcp_dir),
-        runtime_dir: &canonical(&app_data.join("hermes-runtime")),
+        runtime_dir: &runtime_dir,
         python,
         proxy_port,
     });

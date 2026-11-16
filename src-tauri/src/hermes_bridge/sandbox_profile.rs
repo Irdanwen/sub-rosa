@@ -398,7 +398,11 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     // start it again on the jail's terms). The runtime still stops its own
     // children, which inherit the profile, in their own process groups too.
     out.push_str(";; Signals: only to processes of this same sandbox.\n");
-    out.push_str("(deny signal (target others))\n");
+    // Third pass (B4): every signal refused, then the jail's own: measured,
+    // `(deny signal (target others))` lets a process of the same process
+    // group through, whatever its sandbox; this form does not depend on
+    // each launch having a session of its own.
+    out.push_str("(deny signal)\n");
     out.push_str("(allow signal (target same-sandbox))\n\n");
 
     // ADR-0140: the jail reaches only the system services it was measured
@@ -572,6 +576,34 @@ fn push_app_data(out: &mut String, grants: &SandboxGrants<'_>) {
         out.push_str(")\n");
     }
     out.push('\n');
+}
+
+/// Whether a runtime's installation may be opened to a jail (third pass,
+/// B3): its canonical path is named `hermes-runtime`, and lies either
+/// outside every build's data folder, or is exactly a build's own
+/// `hermes-runtime`. Anything else (a link that leads to a data folder, a
+/// person's folder) is refused: the jail is not started.
+#[cfg(target_os = "macos")]
+pub(crate) fn runtime_dir_admissible(home: &Path, runtime_dir: &Path) -> bool {
+    if runtime_dir.file_name() != Some(std::ffi::OsStr::new("hermes-runtime")) {
+        return false;
+    }
+    let builds = home.join("Library/Application Support");
+    let Ok(rest) = runtime_dir.strip_prefix(&builds) else {
+        return true;
+    };
+    let parts: Vec<_> = rest.components().collect();
+    match parts.first() {
+        Some(first)
+            if first
+                .as_os_str()
+                .to_string_lossy()
+                .starts_with("xyz.carpediem.subrosa") =>
+        {
+            parts.len() == 2
+        }
+        _ => true,
+    }
 }
 
 /// The pattern of every build's data folder under the person's
@@ -1044,6 +1076,11 @@ fn write_profile(
     // Canonical, so the rules match the realpaths the kernel checks.
     let canonical = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
     let runtime_dir = canonical(super::managed_hermes_runtime_dir(app).ok()?);
+    // Third pass (B3): an installation that is not one is never opened.
+    if !runtime_dir_admissible(&home, &runtime_dir) {
+        tracing::warn!("the runtime's folder is not a runtime's; no jail is written");
+        return None;
+    }
     let hermes_home = canonical(hermes_home.to_path_buf());
     // ADR-0140 (H1): the only temp folder the jail writes is its own; the
     // shared ones (`/private/tmp`, `/private/var/tmp`, the app's `TMPDIR`)

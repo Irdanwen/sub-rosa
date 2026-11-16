@@ -5967,3 +5967,35 @@ dans `june-api/`, aucun patch Hermes géré, aucune migration.
 | Fichier upstream | Changement | Re-merge |
 |---|---|---|
 | `src/locales/*.json`, `backend-messages.json` | 8 phrases de plus (refus de l'aiguillage, carte) | Relancer l'extraction |
+
+### Passe 3 (2026-11-16, après la contre-vérification, 6,8/10)
+
+- **Le retour de la conversation ne fait plus confiance à la prison**
+  (`hermes_bridge/code_handoff.rs`) : au take_in, l'app écrit hors de
+  toute prison (`<data>/code-handoff/<run id>.json`) les ids donnés, le
+  parent de chacun et la révision de la conversation ; au retour, seuls
+  ces ids (même parent) et les ids nouveaux rattachés à eux passent, les
+  messages doivent appartenir à leur session, liste blanche des champs ;
+  sinon refus entier, journal, export du run archivé
+  (`code-handoff/archive/`). `subrosa_admin.py` remplace les ids que l'app
+  nomme (`given`) et remet l'ancien en place si l'import échoue.
+- **Révision** : une conversation qui a avancé hors du mode Code (ou
+  supprimée) n'est jamais écrasée ; la version de l'app reste.
+- **Arrêt et démarrage sérialisés** (`stop_under_lock`, relecture dans
+  `connect`, `register` refuse un runtime lancé pendant un arrêt).
+- **Balayage** au lancement (`background::sweep` →
+  `code_runtime::sweep_left_homes`) : toute maison sans runtime est rendue
+  puis supprimée, celle d'un run `running` comprise.
+- **Proxy de complétion** : liste fermée de champs
+  (`hermes_bridge/completion_fields.rs`, pour l'app et la CLI) ; la maison
+  servie est fixée au lancement (marques secrètes lues pour elle, jamais
+  l'en-tête) ; la marque secrète suit la conversation au take_in et au
+  retour (`code_handoff::carry_marks`).
+- **Relais** : un écouteur par runtime du mode Code (`context_relay::OwnRelay`),
+  première connexion d'un jeton réservée, 2 places pour le reste.
+- **Dossier du runtime** accepté seulement s'il en est un
+  (`sandbox_profile::runtime_dir_admissible`) ; **signaux** :
+  `(deny signal)` + `(allow signal (target same-sandbox))` dans toutes les
+  prisons et le serveur des notes.
+- Aucune phrase nouvelle pour la webview (les refus du retour vont au
+  journal) ; la CLI a un refus de plus (`code_runtime_folder_refused`).

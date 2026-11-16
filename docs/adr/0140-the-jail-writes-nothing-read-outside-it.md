@@ -2005,3 +2005,121 @@ server's profile: `(deny signal (target others))` refuses a `SIGTERM`, but
 a `SIGCONT` sent from under it was not refused; the test holds the
 `SIGTERM`. Whether the kernel mediates `SIGCONT` at all is not settled
 here, and the same rule guards the jail.
+
+## Addendum 2026-11-16: a conversation comes back only as it was given, signals and runtimes closed (lot C4.1b, third pass)
+
+The counter-audit of the second pass (6.8/10) found the give back trusting
+the jail (H1): the run's `state.db` is the jail's to write, so its export
+is a request, and the import kept a `parent_session_id` the run had made
+up. Measured: a run made its conversation a child of the person's chat A
+and added a message; given back, resuming chat A loaded the injected
+message. It also found the waiting room of the notes' relay shared between
+runtimes (M2), a runtime that its own commands could keep out of the relay
+(B1), homes of runs left `running` never swept (B2), a runtime folder
+opened wherever it led (B3), and the second pass's note on signals wrong
+(B4).
+
+**Decision.**
+
+1. **The app records what it gives, outside every jail** (H1,
+   `code_handoff.rs`): at take in, `code-handoff/<run id>.json` in the
+   app's data folder (no profile opens it) holds the exact ids given, the
+   parent each had, and the conversation's revision in the sandboxed home.
+   At give back the export is admitted only when every id is a given one
+   (with the parent it was given) or a NEW id whose parent chain, through
+   new ids of the same export, ends on a given one (a compression made in
+   the run); a message must belong to the session that carries it; only
+   the fields the runtime's import reads pass (`SESSION_FIELDS`,
+   `MESSAGE_FIELDS`). Anything else refuses the whole import, with a
+   sentence in the log: the conversation stays in the sandboxed home as it
+   was at take in, and the run's export is archived in
+   `code-handoff/archive/`. The admin script replaces the ids the app names
+   (`given`), never a lineage read in a database a jail writes, puts them
+   back if the import fails, and still refuses an export naming another
+   conversation of the home.
+2. **A conversation that moved outside Code mode is never written over**
+   (M4): the sandboxed home's copy is read again at give back; when its
+   revision (its sessions' messages, hashed) differs from the one recorded
+   at take in, or it is gone, the app's version stays and the run's is
+   archived.
+3. **A stop and a start never run beside each other** (M4): the stop takes
+   the start lock for its whole length (`stop_under_lock`), `connect` reads
+   the stopping mark and the record again once it holds it, and a runtime
+   whose chat started stopping, or whose record moved on, while it
+   started is stopped at once rather than registered (`register`). Every
+   move of a conversation (take in, give back, sweep) happens under that
+   lock.
+4. **Every home left behind is handed back** (B2): the sweep, at each start
+   and now at launch and resume (`background::sweep`), gives back the
+   conversation of any home no runtime uses (a running run's included: the
+   app was killed, or its runtime died; its next start takes it in again)
+   and removes the home; a home whose give back could not run is kept.
+5. **A runtime folder is opened only when it is one** (B3,
+   `runtime_dir_admissible`): its canonical path is named `hermes-runtime`
+   and lies outside every `xyz.carpediem.subrosa*` data folder, or is
+   exactly a build's own `hermes-runtime`. Otherwise no profile is written
+   and nothing starts (the app's jails, the notes' server, the CLI).
+6. **Signals** (B4): every jail and the notes' server now say
+   `(deny signal)` then `(allow signal (target same-sandbox))`.
+   **Correction of the second pass's note:** the audit measured that
+   `(deny signal (target others))` lets every signal through, `SIGTERM` and
+   `SIGKILL` included, to a process of the sender's own process group,
+   whatever its sandbox; the `SIGCONT` seen "not refused" came from that,
+   not from the kernel. The rule held only because each jailed launch has a
+   session of its own. The new form does not depend on it, and its test
+   sends `TERM`, `KILL`, `STOP` and `CONT` from inside each jail to a
+   process of the same group outside it: all refused; its own child it
+   still stops.
+
+**The relay** (the notes' server, ADR-0127 addendum of the same day, M2 and
+B1): each Code mode runtime has a listener of its own, closed with it, and
+its jail reaches that port alone; a token's first connection (the
+runtime's own, made by its MCP discovery at launch, before any turn and so
+before any command) keeps its place for as long as it lives, and anything
+else with the same token holds two places at most.
+
+**What it does not do.** A command still holds its runtime's relay token
+(the runtime reads it from its config, so its commands can): with it, it
+reaches the read tools and two places, never the runtime's. If the
+runtime's own connection ends (`/reload-mcp`), a command connected at that
+moment may take its place until it lets go; that harms only its own run. A jail is not bounded in the files it opens: a flood of connections that
+it keeps open can take every ephemeral port of the machine (measured while
+testing: then no loopback connection of anything opens); Seatbelt has no
+rule for it, and the app does not lower the jail's file limit. That is a
+denial of service of the machine, not a read or a write.
+
+**Measured (2026-11-16, offline, free).** The audit's own essay, through the
+app's take in and give back, under the run's real jail: the agent makes its
+conversation a child of chat A and adds an injected message; the give back
+refuses the whole import, chat A resumes as itself with its two messages,
+and the conversation stays as given; a run that only adds a turn is taken
+back. The counter-audit's essays of both passes, replayed on a copy as
+tests of non-regression: every `defect_*` of the first pass and the
+second's `defect_sigcont_leaves_the_code_jail` now fail (their defects are
+gone), every `holds_*` passes, and the first pass's `lab_server_profile_reach`
+still fails as in the second (the notes' server runs no `/bin/sh`);
+`lab_cross_eviction_in_the_waiting_room`,
+given each runtime its own relay as the app now does, serves 100 greetings
+of 100; its shell essays: the import guard holds, and `lineage_hijack.sh`
+stops at its first import, which no longer runs without the app's `given`
+(chat A unchanged). Two of its essays describe what this pass leaves: a
+command that connects before its runtime takes the runtime's place
+(`defect_a_command_can_exhaust_the_relay`, the order a runtime's launch
+prevents), and `lab_secret_mark_and_the_runs_home`, which calls the marks
+without the take in that now carries them. The pinned runtime under its
+Code mode profile, unchanged: ready in 1.2 s, 131 MiB at start, 231 MiB
+after the turn, its ledger holding the refused `example.org` alone.
+
+**The third campaign** (on a copy, the reaper's barrier checked by `cmp`
+before and after each mutant): 12 mutants, 12 killed, one per point and
+the audit's two survivors: the give back's parent check removed (H1), the
+admin script's guard off (the audit's P3), the closed list of fields not
+applied (M1), one waiting room for every relay (M2), the secret mark not
+carried (M3), the stop looking for its runtime before it takes the lock,
+a runtime registered whatever the stop, the revision ignored (M4), no cap
+on what shares a token (B1, the audit's P4), homes left behind kept (B2),
+any runtime folder opened (B3), the second pass's signal rule (B4). M2
+survived twice first: the test's flood held its connections and stopped at
+its file limit, then its greetings came too fast to wait; it now churns
+(each connection reset when dropped) and a greeting takes 60 ms, as a
+runtime's relay script starting under load may.

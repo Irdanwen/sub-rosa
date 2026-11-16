@@ -592,3 +592,181 @@ fn the_proxy_port_is_read_from_the_coordinates() {
     .unwrap();
     assert_eq!(proxy_port_of(&path), None);
 }
+
+/// Audit B1 and the auditor's mutant P4: the token's first connection (the
+/// runtime's own, made at its launch) keeps its place; its commands, with
+/// the same token, hold [`MAX_SHARED_PER_TOKEN`] places at most, never the
+/// runtime's; once the runtime's ends, its next one comes in.
+#[test]
+fn the_runtimes_own_place_is_never_its_commands() {
+    let Some(layout) = layout() else {
+        return;
+    };
+    let relay = Relay::start().unwrap();
+    let marker = layout.root.join("own");
+    let token = relay.register(marker_server(
+        &layout,
+        &marker,
+        "import sys; print('SERVED', flush=True); sys.stdin.read()",
+    ));
+    // One held connection with the token: its first line, or nothing.
+    let open = |relay: &Relay| -> (TcpStream, bool) {
+        let mut stream = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
+        stream
+            .write_all(format!("{token} {SERVER}\n").as_bytes())
+            .unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut line = [0u8; 7];
+        let served = stream.read_exact(&mut line).is_ok() && &line == b"SERVED\n";
+        (stream, served)
+    };
+    let (runtime, served) = open(&relay);
+    assert!(served, "the runtime's first connection was not served");
+    let mut commands = Vec::new();
+    for _ in 0..MAX_SHARED_PER_TOKEN {
+        let (stream, served) = open(&relay);
+        assert!(served, "a command's share was refused");
+        commands.push(stream);
+    }
+    // Past its share, a command is refused: the runtime's place stays its.
+    for _ in 0..3 {
+        let (_stream, served) = open(&relay);
+        assert!(!served, "a command took the runtime's place");
+    }
+    assert_eq!(relay.counts().0, MAX_PER_TOKEN);
+    // The runtime's own connection ends (its server restarted): its place
+    // is free for it again, whatever the commands hold.
+    drop(runtime);
+    let until = Instant::now() + Duration::from_secs(10);
+    while relay.counts().0 >= MAX_PER_TOKEN && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (_again, served) = open(&relay);
+    assert!(served, "the runtime could not come back");
+    drop(commands);
+}
+
+/// Audit M2: a jail that floods its own runtime's relay with silent
+/// connections never has a greeting of another runtime refused: each Code
+/// mode runtime has a listener of its own (`read_only_for`), and its jail
+/// reaches its own port alone.
+#[test]
+fn a_flood_in_one_relay_refuses_nothing_in_another() {
+    let Some(layout) = layout() else {
+        return;
+    };
+    let scripts = |name: &str| {
+        layout
+            .data
+            .join(format!("hermes-code-run_{name}/subrosa-mcp"))
+    };
+    let attacker = read_only_for(
+        &layout.data,
+        &layout.database,
+        &scripts("aa"),
+        &layout.python,
+        true,
+    )
+    .unwrap();
+    let victim = read_only_for(
+        &layout.data,
+        &layout.database,
+        &scripts("bb"),
+        &layout.python,
+        true,
+    )
+    .unwrap();
+    assert_ne!(attacker.entry.port, victim.entry.port);
+    let jail_tmp = layout.root.join("jt-flood");
+    std::fs::create_dir_all(&jail_tmp).unwrap();
+    let home = layout.data.join("hermes-code-run_aa");
+    let profile = app_jail_profile(&AppJail {
+        person: &layout.root,
+        app_data: &layout.data,
+        hermes_home: &home,
+        runtime_dir: &layout.data.join("hermes-runtime"),
+        agent_cli_access: false,
+        working_dir: None,
+        result_dir: None,
+        jail_tmp: Some(&jail_tmp),
+        loopback_ports: &[attacker.entry.port],
+        listen_ports: &[],
+        kind: JailKind::CodeRuntime,
+    });
+    let profile_path = layout.root.join("flood.sb");
+    std::fs::write(&profile_path, profile).unwrap();
+    let flood = jail_tmp.join("flood.py");
+    std::fs::write(
+        &flood,
+        r#"
+import collections, os, resource, socket, struct, threading, time
+# Bounded to a few hundred files, and each connection reset when dropped
+# (no TIME_WAIT): unbounded, a flood ends by taking every ephemeral port of
+# the machine, a limit of the machine that no relay can answer and this test
+# does not measure (ADR-0140 addendum, third pass). Bounded so, it churns:
+# new silent connections without end.
+resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+ports = [int(p) for p in os.environ["PORTS"].split(",")]
+end = time.time() + float(os.environ["SECS"])
+def go():
+    keep = collections.deque()
+    while time.time() < end:
+        for port in ports:
+            try:
+                s = socket.create_connection(("127.0.0.1", port), timeout=1)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                keep.append(s)
+            except Exception:
+                pass
+        while len(keep) > 8:
+            keep.popleft().close()
+threads = [threading.Thread(target=go) for _ in range(16)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+"#,
+    )
+    .unwrap();
+    // It tries the other runtime's port too: its jail refuses it.
+    let mut flooder = Command::new(super::super::SANDBOX_EXEC_PATH)
+        .arg("-f")
+        .arg(&profile_path)
+        .arg(PYTHON)
+        .arg(&flood)
+        .env(
+            "PORTS",
+            format!("{},{}", attacker.entry.port, victim.entry.port),
+        )
+        .env("SECS", "8")
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let (mut served, mut refused) = (0, 0);
+    for _ in 0..53 {
+        let mut stream = TcpStream::connect(("127.0.0.1", victim.entry.port)).unwrap();
+        // A greeting that takes its time (a runtime's relay script starting
+        // under load): in a waiting room shared with the flood, it would be
+        // the oldest, and closed to make room.
+        std::thread::sleep(Duration::from_millis(60));
+        let _ = stream.write_all(format!("{} {SERVER}\n", victim.entry.token).as_bytes());
+        let _ = stream.write_all(REQUESTS.lines().next().unwrap().as_bytes());
+        let _ = stream.write_all(b"\n");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let mut answer = [0u8; 64];
+        if matches!(stream.read(&mut answer), Ok(n) if n > 0) {
+            served += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    let flooding = flooder.try_wait().unwrap().is_none();
+    let _ = flooder.kill();
+    let _ = flooder.wait();
+    assert!(flooding, "the flood ended before the greetings did");
+    assert_eq!((served, refused), (53, 0));
+}

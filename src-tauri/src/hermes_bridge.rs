@@ -7327,7 +7327,8 @@ async fn handle_june_provider_connection(
             write_json_response(&mut stream, 200, body).await?;
         }
         ("POST", "/v1/chat/completions") => {
-            provider_proxy::forward_chat_completions(&mut stream, &request, Some(&app)).await?;
+            provider_proxy::forward_chat_completions(&mut stream, &request, Some(&app), None)
+                .await?;
         }
         ("POST", "/v1/web/search") => {
             forward_web_tool(&mut stream, "/v1/web/search", &request.body).await?;
