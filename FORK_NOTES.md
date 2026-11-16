@@ -5999,3 +5999,18 @@ dans `june-api/`, aucun patch Hermes géré, aucune migration.
   prisons et le serveur des notes.
 - Aucune phrase nouvelle pour la webview (les refus du retour vont au
   journal) ; la CLI a un refus de plus (`code_runtime_folder_refused`).
+
+### Passe 4 (2026-11-16, après la contre-vérification, 8,5/10)
+
+- **Le proxy d'un run ne lit aucune identité dans la requête**
+  (`provider_proxy::RunScope`, `secret_sessions::run_refusal`) : sa maison
+  et sa session viennent de l'app ; conversation marquée → toute requête
+  retenue vers le TEE, quelle que soit la session nommée. Le service range
+  la marque d'un run dans la maison que l'app lui a faite
+  (`code_runtime::home_of_run`).
+- **Messages en liste fermée** (`completion_fields`) : clés de message,
+  parties `text` / `image_url` en `data:` / `input_audio` en données, tout
+  autre type refusé ; `tool_choice` limité aux fonctions déclarées.
+- **`RLIMIT_NOFILE` = 1024**, doux et dur, dans `own_session` (toutes les
+  prisons et le serveur des notes).
+- Tests de la suite pour les mutants Q4 et P3 de l'auditeur.

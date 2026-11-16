@@ -302,12 +302,7 @@ async fn connect(
             // Third pass (M4): what was read before the lock is read again
             // under it. A stop takes the same lock for all its length, so
             // a chat whose Code mode stopped meanwhile is told so here.
-            if is_stopping(session_id) {
-                return Err(refusal(REFUSED_STOPPING));
-            }
-            if !still_its_run(&data_dir, session_id, &run_id, &folder) {
-                return Err(refusal(REFUSED_STOPPING));
-            }
+            still_wanted(data_dir.clone(), session_id, run_id.clone(), folder.clone())?;
             if let Some(connection) = live(session_id, &run_id, &folder) {
                 return Ok(CodeRuntimeConnection {
                     connection: Some(connection),
@@ -463,6 +458,34 @@ async fn stop_under_lock(session_id: &str) -> tokio::sync::MutexGuard<'static, (
         let _ = tokio::task::spawn_blocking(move || end(runtime)).await;
     }
     start
+}
+
+/// Read again under the start lock (third pass, M4; its test, fourth
+/// pass): the chat's Code mode is not stopping, and its record still names
+/// this run and folder; otherwise the start is refused.
+fn still_wanted(
+    data_dir: PathBuf,
+    session_id: &str,
+    run_id: String,
+    folder: PathBuf,
+) -> Result<(), AppError> {
+    if is_stopping(session_id) {
+        return Err(refusal(REFUSED_STOPPING));
+    }
+    if !still_its_run(&data_dir, session_id, &run_id, &folder) {
+        return Err(refusal(REFUSED_STOPPING));
+    }
+    Ok(())
+}
+
+/// The home of the live Code mode runtime of `run_id`, as the app made it
+/// (fourth pass, M-1): a secret mark of its run is filed there, whatever
+/// home its plugin names.
+pub(crate) fn home_of_run(run_id: &str) -> Option<String> {
+    lock(&RUNTIMES)
+        .values()
+        .find(|runtime| runtime.run_id == run_id)
+        .map(|runtime| runtime.home.to_string_lossy().into_owned())
 }
 
 /// Whether the chat's record still names this run and folder, read now.
@@ -837,7 +860,10 @@ async fn start(
         app.clone(),
         generation.clone(),
         window,
-        home.clone(),
+        super::provider_proxy::RunScope {
+            home: home.to_string_lossy().into_owned(),
+            sessions: vec![session_id.to_string()],
+        },
     )
     .await?;
     let status = crate::code::trust::status_with(

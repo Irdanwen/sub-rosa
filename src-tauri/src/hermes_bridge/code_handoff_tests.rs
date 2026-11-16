@@ -619,3 +619,70 @@ fn a_run_cannot_hijack_another_chat_through_its_conversation() {
         json!(["My private question", "Answer A"])
     );
 }
+
+/// The counter-audit's mutant P3 (fourth pass, B5), by a test of the suite
+/// itself: the admin script refuses an export that names another
+/// conversation of the home, whatever the app was given, and that
+/// conversation stays as it was. Skipped where no runtime is installed.
+#[test]
+fn the_admin_script_never_replaces_another_conversation() {
+    let Ok(runtime) = std::fs::canonicalize(runtime_dir()) else {
+        eprintln!("no installed runtime: skipped");
+        return;
+    };
+    let agent = runtime.join("hermes-agent");
+    let python = agent.join("venv/bin/python3");
+    if !python.exists() {
+        eprintln!("no installed runtime: skipped");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let home = root
+        .join("data")
+        .join(crate::hermes_bridge::home_split::SANDBOXED_HOME);
+    std::fs::create_dir_all(&home).unwrap();
+    let made = python_on(
+        &python,
+        &agent,
+        &home,
+        &format!(
+            "d.create_session({A:?}, 'desktop'); d.append_message({A:?}, 'user', 'A'); \
+             d.create_session({S:?}, 'desktop'); d.append_message({S:?}, 'user', 'S')"
+        ),
+        None,
+    );
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let answer = crate::hermes_bridge::admin_once::run_blocking(
+        &python.to_string_lossy(),
+        &home,
+        &json!({
+            "op": "replace_session",
+            "session_id": S,
+            "given": [S],
+            "sessions": [
+                {"id": S, "source": "desktop", "messages": []},
+                {"id": A, "source": "desktop", "messages": [{"role": "user", "content": "OVERWRITTEN"}]}
+            ],
+        }),
+    )
+    .unwrap();
+    assert_eq!(answer.status(), 400);
+    let after = python_on(
+        &python,
+        &agent,
+        &home,
+        &format!(
+            "import json; print(json.dumps([[m['content'] for m in d.get_messages(s)] for s in ({A:?}, {S:?})]))"
+        ),
+        None,
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&after.stdout).unwrap(),
+        json!([["A"], ["S"]])
+    );
+}

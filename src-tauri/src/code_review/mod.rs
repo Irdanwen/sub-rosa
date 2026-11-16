@@ -292,6 +292,29 @@ fn store(app: &AppHandle, session_id: &str) -> Result<PathBuf, AppError> {
     Ok(store_in(&base, session_id))
 }
 
+/// A chat's Code mode record on a run, written as the app writes it
+/// (tests of other modules: lot C4.1b, fourth pass).
+#[cfg(test)]
+pub(crate) fn write_timeline_record_for_tests(
+    data_dir: &std::path::Path,
+    session_id: &str,
+    run_id: &str,
+    folder: &std::path::Path,
+) {
+    let review = timeline_review::Review {
+        version: timeline_review::VERSION,
+        folder: folder.to_path_buf(),
+        started_at: "2026-11-16T00:00:00Z".into(),
+        session_id: session_id.into(),
+        run_id: run_id.into(),
+        base_tree: String::new(),
+        in_repository: false,
+    };
+    if let Err(error) = timeline_review::save(&store_in(data_dir, session_id), &review) {
+        panic!("the record was not written: {error:?}");
+    }
+}
+
 fn store_in(base: &std::path::Path, session_id: &str) -> PathBuf {
     let hash = tree::sha(session_id.as_bytes());
     base.join("code-review").join(&hash[..32])

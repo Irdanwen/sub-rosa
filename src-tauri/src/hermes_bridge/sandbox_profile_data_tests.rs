@@ -577,3 +577,67 @@ fn a_jailed_process_signals_nothing_outside_its_jail_even_in_its_group() {
         );
     }
 }
+
+/// Counter-audit B4 (fourth pass): a process started in a session of its
+/// own has its open files bounded, soft and hard, to [`JAIL_OPEN_FILES`];
+/// from inside its jail, neither can be raised again.
+#[test]
+fn a_jail_cannot_raise_its_open_files() {
+    if !Path::new(SANDBOX_EXEC_PATH).exists() {
+        return;
+    }
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("sr-{}-", std::process::id()))
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let data = root.join("data");
+    std::fs::create_dir_all(data.join("hermes-code-run_ab")).unwrap();
+    let jail_tmp = root.join("jt");
+    std::fs::create_dir_all(&jail_tmp).unwrap();
+    let profile = root.join("code.sb");
+    std::fs::write(
+        &profile,
+        app_jail_profile(&AppJail {
+            person: &root,
+            app_data: &data,
+            hermes_home: &data.join("hermes-code-run_ab"),
+            runtime_dir: &data.join("hermes-runtime"),
+            agent_cli_access: false,
+            working_dir: None,
+            result_dir: None,
+            jail_tmp: Some(&jail_tmp),
+            loopback_ports: &[],
+            listen_ports: &[],
+            kind: JailKind::CodeRuntime,
+        }),
+    )
+    .unwrap();
+    let mut command = Command::new(SANDBOX_EXEC_PATH);
+    command
+        .arg("-f")
+        .arg(&profile)
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg(
+            "ulimit -n; ulimit -Hn; \
+             (ulimit -Hn 4096 2>/dev/null && echo hard-raised) || echo hard-refused; \
+             (ulimit -n 2048 2>/dev/null && echo soft-raised) || echo soft-refused",
+        )
+        .current_dir("/");
+    own_session(&mut command);
+    let out = command.output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = said.lines().collect();
+    let bound = JAIL_OPEN_FILES.to_string();
+    assert_eq!(
+        lines,
+        vec![
+            bound.as_str(),
+            bound.as_str(),
+            "hard-refused",
+            "soft-refused"
+        ],
+        "{said}"
+    );
+}

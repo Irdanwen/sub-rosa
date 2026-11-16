@@ -73,7 +73,7 @@ pub(super) async fn forward_chat_completions(
     stream: &mut tokio::net::TcpStream,
     request: &super::HttpRequest,
     app: Option<&tauri::AppHandle>,
-    home: Option<&str>,
+    run: Option<&RunScope>,
 ) -> std::io::Result<()> {
     let request_body = request.body.as_slice();
     // Lot C3.5: a conversation that received a secret's content goes only
@@ -93,18 +93,24 @@ pub(super) async fn forward_chat_completions(
             secret_sessions::use_dir(&dir);
         }
     }
-    let named = secret_sessions::Named {
-        session: header(secret_sessions::HEADER),
-        received: header(secret_sessions::RECEIVED_HEADER),
-        // A proxy of one home (a Code mode run's, third pass, M3) knows it
-        // itself: the header a jail writes is never read then.
-        home: home.or_else(|| header(secret_sessions::HOME_HEADER)),
+    let facts =
+        |model: String| async move { crate::code::rules::secrets::model_facts(&model).await };
+    let refused = match run {
+        // A Code mode run's proxy (fourth pass, M-1): its home and its
+        // conversation are the app's to say, never the request's.
+        Some(run) => {
+            secret_sessions::run_refusal(request_body, &run.home, &run.sessions, facts).await
+        }
+        None => {
+            let named = secret_sessions::Named {
+                session: header(secret_sessions::HEADER),
+                received: header(secret_sessions::RECEIVED_HEADER),
+                home: header(secret_sessions::HOME_HEADER),
+            };
+            secret_sessions::refusal(request_body, named, facts).await
+        }
     };
-    if let Some(message) = secret_sessions::refusal(request_body, named, |model| async move {
-        crate::code::rules::secrets::model_facts(&model).await
-    })
-    .await
-    {
+    if let Some(message) = refused {
         return super::write_json_response(
             stream,
             403,
@@ -148,6 +154,14 @@ pub(super) async fn forward_chat_completions(
             .await
         }
     }
+}
+
+/// What a Code mode run's completion proxy serves, as the app made it
+/// (lot C4.1b, fourth pass, M-1): its home and its conversation's sessions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunScope {
+    pub(crate) home: String,
+    pub(crate) sessions: Vec<String>,
 }
 
 /// The reason phrase of a status the proxies answer with.

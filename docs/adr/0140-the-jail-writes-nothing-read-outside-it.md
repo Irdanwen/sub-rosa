@@ -2123,3 +2123,38 @@ survived twice first: the test's flood held its connections and stopped at
 its file limit, then its greetings came too fast to wait; it now churns
 (each connection reset when dropped) and a greeting takes 60 ms, as a
 runtime's relay script starting under load may.
+
+## Addendum 2026-11-16: a jail's open files bounded (lot C4.1b, fourth pass)
+
+The third pass wrote as a limit that a jail could take every ephemeral port
+of the machine by keeping connections open; the counter-audit asked it
+closed (B4).
+
+**Decision.** Every process started in a session of its own
+(`sandbox_profile::own_session`: the runtimes, shared and of Code mode, the
+CLI's, the notes' server, the readers, a jailed run) has `RLIMIT_NOFILE`
+bounded, soft and hard, to `JAIL_OPEN_FILES` (1024) before it runs: four
+times the 256 macOS gives an app it starts, which the runtime already lives
+in; the real runtimes of the tests run under it. A process cannot raise a
+hard limit; tested from inside a Code mode jail (`ulimit -Hn 4096` and
+`ulimit -n 2048` refused). What remains: the bound is per process, so a
+jail that starts many processes holds more ports, each bounded; that is a
+denial of service of the machine, ended with its Code mode, and still not a
+read or a write.
+
+**The counter-audit's mutants** P3 (the admin script's guard off) and Q4
+(the run not read again under the start lock) are now killed by the suite
+itself (`the_admin_script_never_replaces_another_conversation`, skipped
+where no runtime is installed; `a_start_is_refused_when_its_run_changed_while_it_waited`).
+
+**The fourth campaign** (on a copy, the barrier checked by `cmp` before and
+after each mutant): 6 mutants, 6 killed: the run's proxy reading the
+session a request names (M-1), the counter-audit's Q3 in this pass's form
+(the home read in the request), Q4, P3, a content part of another type
+relayed (B1), the open files unbounded (B4). The counter-audit's third
+essays replayed: every `holds_*` holds; its M1 essay now has the video,
+the unknown part, audio by address and a provider's `tool_choice` refused;
+its M3 essay still prints a made-up session not held, because it asks the
+general rule directly, which a run's proxy no longer uses (the run's proxy
+itself, tested, refuses it); its B1 essay shows the `/reload-mcp` limit,
+left for later with the oversized export (`_pilot/suivis.md`).

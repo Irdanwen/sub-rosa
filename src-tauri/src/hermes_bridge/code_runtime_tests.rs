@@ -907,7 +907,10 @@ fn the_runs_proxy_relays_the_listed_fields_alone() {
             None,
             "kimi-k2-7-code".into(),
             None,
-            Some(PathBuf::from("/d/hermes-code-run_m1")),
+            Some(crate::hermes_bridge::provider_proxy::RunScope {
+                home: "/d/hermes-code-run_m1".into(),
+                sessions: vec!["20261116_150000_000m1".into()],
+            }),
         )
         .await
         .unwrap();
@@ -960,4 +963,107 @@ fn the_runs_proxy_relays_the_listed_fields_alone() {
         received.try_recv().is_err(),
         "the refused request reached the backend"
     );
+}
+
+/// Counter-audit M-1 and its mutant Q3 (fourth pass): a run's proxy reads
+/// no identity in the request. Its conversation marked, as the app knows
+/// it (a compression filed in its home, or its own session marked
+/// elsewhere), every request is held for a model in a TEE, whatever home
+/// and session the jail's headers name, a made-up session among them.
+#[test]
+fn a_runs_proxy_holds_its_marked_conversation_whatever_the_headers_say() {
+    use crate::code::rules::secret_sessions as marks;
+    let _marks = marks::TEST_FOLDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    marks::use_dir(dir.path());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    // Its compression, marked in its home; its own session not marked.
+    let compression = "20261116_160000_c0e5a1";
+    marks::mark_in(compression, Some("/d/hermes-code-run_m1a"));
+    // Another run's own session, marked in the sandboxed home only.
+    let own = "20261116_160500_c0e5a2";
+    marks::mark_in(own, Some("/d/hermes-sandboxed"));
+    for (home, session) in [
+        ("/d/hermes-code-run_m1a", "20261116_155900_c0e5a0"),
+        ("/d/hermes-code-run_m1b", own),
+    ] {
+        let status = rt.block_on(async {
+            let proxy = crate::hermes_bridge::headless::start_completion_proxy(
+                None,
+                "not-a-tee-model".into(),
+                None,
+                Some(crate::hermes_bridge::provider_proxy::RunScope {
+                    home: home.into(),
+                    sessions: vec![session.into()],
+                }),
+            )
+            .await
+            .unwrap();
+            reqwest::Client::new()
+                .post(format!(
+                    "http://127.0.0.1:{}/v1/chat/completions",
+                    proxy.port
+                ))
+                .bearer_auth(&proxy.token)
+                .header(marks::HOME_HEADER, "/d/hermes-code-run_elsewhere")
+                .header(marks::HEADER, "20261116_999999_000000")
+                .json(&serde_json::json!({
+                    "model": "not-a-tee-model",
+                    "messages": [{"role": "user", "content": "the conversation, rephrased"}],
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        });
+        assert_eq!(status, 403, "{home}: a request went out of the TEE");
+    }
+    marks::forget(&[compression, own]);
+}
+
+/// Counter-audit Q4 (fourth pass): under the start lock, a start is refused
+/// when the chat's record no longer names its run or folder, or its Code
+/// mode is stopping.
+#[test]
+fn a_start_is_refused_when_its_run_changed_while_it_waited() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let session = "20261116_161000_5709a3";
+    let folder = PathBuf::from("/p/project");
+    crate::code_review::write_timeline_record_for_tests(&data, session, "run_a1", &folder);
+    assert!(still_wanted(data.clone(), session, "run_a1".into(), folder.clone()).is_ok());
+    assert!(still_wanted(data.clone(), session, "run_b2".into(), folder.clone()).is_err());
+    assert!(still_wanted(
+        data.clone(),
+        session,
+        "run_a1".into(),
+        PathBuf::from("/p/other")
+    )
+    .is_err());
+    let _stopping = stopping(session);
+    assert!(still_wanted(data, session, "run_a1".into(), folder).is_err());
+}
+
+/// Counter-audit M-1 (fourth pass): a secret mark of a Code mode run is
+/// filed in the home the app made for it.
+#[test]
+fn a_runs_home_is_the_apps_to_say() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let session = "20261116_161500_5709a4";
+    assert!(register(session, ended_runtime(&rt, "run_c4"), true).is_ok());
+    assert_eq!(
+        home_of_run("run_c4").as_deref(),
+        Some("/d/hermes-code-run_c4")
+    );
+    assert_eq!(home_of_run("run_zz"), None);
+    assert!(lock(&RUNTIMES).remove(session).is_some());
 }

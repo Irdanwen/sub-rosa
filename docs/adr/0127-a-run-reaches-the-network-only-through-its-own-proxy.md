@@ -560,3 +560,37 @@ data in the address, and pay for the search.
    campaign's mutant), all 53 are refused. (The audit's 31 of 53 also
    counted connections that could not open at all: its flood, unbounded,
    took the machine's ephemeral ports; ADR-0140 addendum of the same day.)
+
+## Addendum 2026-11-16: a run's proxy reads no identity in a request, its messages a closed list (lot C4.1b, fourth pass)
+
+The counter-audit of the third pass (8.5/10) found the run's proxy still
+reading the conversation from the request (M-1): the home came from the
+app, but the session from `x-subrosa-secret-session`, which the jail
+writes; a request naming a made-up session was not held, so a command
+could send its own conversation's secret content, rephrased, to a model
+outside a TEE. It also found the content parts, a message's keys and
+`tool_choice` outside the closed list (B1).
+
+**Decision.**
+
+1. **A run's proxy holds by what the app knows** (`provider_proxy::RunScope`,
+   `secret_sessions::run_refusal`): its home and its conversation's
+   session, given at its start. When that session is marked (wherever), it
+   is marked in the run's home too, and every request of the home is then
+   held for a model in a TEE, as one naming no conversation is; the
+   session, received sessions and home a request names are never read. The
+   code service files a Code mode run's secret marks in the home the app
+   made for it (`code_runtime::home_of_run`), whatever home its plugin
+   names. Tested: a made-up session and another home in the headers, the
+   conversation marked through a compression in its home or through its own
+   session marked elsewhere: refused (403).
+2. **The messages are a closed list** (`completion_fields`): a message keeps
+   `role`, `content`, `name`, `tool_calls`, `tool_call_id` and a text
+   `reasoning_content`, any other key REMOVED; a content part is `text`,
+   `image_url` in `data:` or `input_audio` as data, each with its own keys,
+   and a part of any other type REFUSES the request (removing it would
+   change what was asked); a history's tool call that is not a function is
+   removed; `tool_choice` is `auto`, `none`, `required` or a function the
+   request declares, anything else refused. The model suffix of the audit
+   (`m:enable_web_search=on`) is left as it was: refuted by the audit, the
+   sidecar admits only priced model ids.

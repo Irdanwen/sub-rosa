@@ -1102,18 +1102,19 @@ pub(crate) async fn start_provider_proxy_for_app(
     app: tauri::AppHandle,
     model: String,
     context_length: Option<i64>,
-    home: PathBuf,
+    run: super::provider_proxy::RunScope,
 ) -> Result<HeadlessProxy, AppError> {
-    start_completion_proxy(Some(app), model, context_length, Some(home)).await
+    start_completion_proxy(Some(app), model, context_length, Some(run)).await
 }
 
-/// A completion proxy; `home` the one home it serves, when it serves one
-/// (its secret marks are then read for that home, whatever a request says).
+/// A completion proxy; `run` the one home and conversation it serves, when
+/// it serves one (its secret marks are then read for them alone, whatever a
+/// request says: fourth pass, M-1).
 pub(crate) async fn start_completion_proxy(
     app: Option<tauri::AppHandle>,
     model: String,
     context_length: Option<i64>,
-    home: Option<PathBuf>,
+    run: Option<super::provider_proxy::RunScope>,
 ) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -1124,8 +1125,7 @@ pub(crate) async fn start_completion_proxy(
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let home = home.map(|home| home.to_string_lossy().into_owned());
-    let shared = Arc::new((token.clone(), model, context_length, app, home));
+    let shared = Arc::new((token.clone(), model, context_length, app, run));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1140,7 +1140,7 @@ pub(crate) async fn start_completion_proxy(
                                 &shared.1,
                                 shared.2,
                                 shared.3.as_ref(),
-                                shared.4.as_deref(),
+                                shared.4.as_ref(),
                             )
                             .await;
                         });
@@ -1163,7 +1163,7 @@ async fn handle_connection(
     model: &str,
     context_length: Option<i64>,
     app: Option<&tauri::AppHandle>,
-    home: Option<&str>,
+    run: Option<&super::provider_proxy::RunScope>,
 ) -> io::Result<()> {
     let mut request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
@@ -1207,7 +1207,7 @@ async fn handle_connection(
                     .await;
                 }
             }
-            super::provider_proxy::forward_chat_completions(&mut stream, &request, app, home).await
+            super::provider_proxy::forward_chat_completions(&mut stream, &request, app, run).await
         }
         _ => {
             super::write_json_response(

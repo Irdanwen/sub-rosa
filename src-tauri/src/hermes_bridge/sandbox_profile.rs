@@ -16,20 +16,49 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use super::{AGENT_CLI_STATE_DIRS, AGENT_CLI_STATE_FILE_PREFIXES};
 
+/// The open files of a process started in a session of its own (a jail,
+/// the notes' server, a reader), soft and hard: four times the 256 macOS
+/// gives an app it starts, which the runtime lives in (its gateway, its
+/// database, its MCP servers' pipes and the commands' own); the real
+/// runtimes of the tests (the CLI's, under its profile) run under it. Per
+/// process: a jail of many processes holds more, each bounded.
+#[cfg(unix)]
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
+pub(super) const JAIL_OPEN_FILES: libc::rlim_t = 1024;
+
 /// Starts `cmd` in a session of its own, so its pid is its process group and
 /// teardown reaps the whole tree with one signal (JUN-338). A session, not
 /// only a group (ADR-0140): `setpgid` cannot cross sessions, so nothing the
 /// runtime starts can join the app's process group, where the jail's
 /// "no signal to others" rule would no longer cover the app.
+///
+/// Its open files are bounded too, soft and hard (lot C4.1b, fourth pass,
+/// counter-audit B4): [`JAIL_OPEN_FILES`], which nothing it starts can raise
+/// again. Unbounded, a jail that keeps connections open could take every
+/// ephemeral port of the machine.
 pub(super) fn own_session(cmd: &mut std::process::Command) {
     #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
     {
         use std::os::unix::process::CommandExt as _;
         // SAFETY: the hook runs in the forked child before exec and calls
-        // only `setsid`, which is async-signal-safe.
+        // only `setsid`, `getrlimit` and `setrlimit`, which are
+        // async-signal-safe.
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let bound = limit.rlim_max.min(JAIL_OPEN_FILES);
+                limit.rlim_cur = bound;
+                limit.rlim_max = bound;
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())

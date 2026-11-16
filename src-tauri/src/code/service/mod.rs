@@ -1266,16 +1266,32 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 );
             };
             let lineage = lineage_of(&asked.session_id, &asked.lineage);
-            let allowed = match lookup(&lineage) {
-                Some(run) => may_act(request, own_token, &run, false).await,
+            let (allowed, run_id) = match lookup(&lineage) {
+                Some(run) => (
+                    may_act(request, own_token, &run, false).await,
+                    Some(run.run_id.clone()),
+                ),
                 None => match crate::code::guard::run_following(&lineage) {
-                    Some(run_id) => may_act_on(request, own_token, &run_id, None, false).await,
-                    None => false,
+                    Some(run_id) => (
+                        may_act_on(request, own_token, &run_id, None, false).await,
+                        Some(run_id),
+                    ),
+                    None => (false, None),
                 },
             };
             if !allowed {
                 return (200, json!({"tracked": false}));
             }
+            // A Code mode run's home is the app's to say (lot C4.1b, fourth
+            // pass, M-1): its mark is filed where its proxy reads it,
+            // whatever home its plugin names.
+            let asked = Secret {
+                home: run_id
+                    .as_deref()
+                    .and_then(crate::hermes_bridge::code_runtime::home_of_run)
+                    .or(asked.home),
+                ..asked
+            };
             match path {
                 "/rules/secret-read" => {
                     crate::code::rules::secret_sessions::mark_in(
