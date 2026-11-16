@@ -126,6 +126,8 @@ fn profile_listening(
         jail_tmp: Some(&jail_tmp),
         loopback_ports: listen,
         listen_ports: listen,
+        app_data: None,
+        data_reads: &[],
     })
 }
 

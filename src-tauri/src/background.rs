@@ -103,6 +103,10 @@ pub async fn sweep(app: &AppHandle) {
     // runs twice and bills for both.
     #[cfg(desktop)]
     crate::council::verdict::resume_unfinished(app).await;
+    // The homes of Code mode runs an app that was killed left behind, their
+    // conversations given back first (lot C4.1b, third pass, B2).
+    #[cfg(desktop)]
+    crate::hermes_bridge::code_runtime::sweep_left_homes(app).await;
     // The moments the app speaks first: schedule the briefs for the meetings
     // ahead, deliver the ones that came due while we were away. A row, never
     // a timer — which is exactly why it belongs in this sweep.

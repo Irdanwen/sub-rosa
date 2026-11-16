@@ -1726,6 +1726,26 @@ cloud metadata whatever the list says, judges the addresses it resolved
 itself, and writes one ledger row per connection (lot C4.1, ADR-0127).
 _Avoid_: "firewall", "allowlist" in copy ("hosts this run may open").
 
+**Code mode runtime** — the runtime process of its own a chat in Code mode
+gets while its run is followed (lot C4.1b, ADR-0127 addenda): its own home
+(`hermes-code-<run id>`, holding its conversation alone, taken in and given
+back by the app), its own jail over that home and the run's folder, its
+run's egress proxy, its own completion proxy and relay token, a closed
+environment, stopped by the reaper when Code mode stops. The chats without
+Code mode keep the shared runtime; a chat in Code mode never falls back to
+it. What comes back from its home is admitted against the **handoff
+record** (`code-handoff/<run id>.json`, kept by the app outside every jail:
+the ids given, their parents, the conversation's revision), never trusted
+as written.
+_Avoid_: "sandbox" for it alone (every jailed runtime is sandboxed), "agent
+process" in copy.
+
+**Notes relay** — the app's loopback relay through which a jailed runtime
+reaches the notes' MCP server (`june_context`), which the app runs outside
+the jail under a profile of its own: the jail no longer reads the app's data
+folder (lot C4.1b, ADR-0140 addendum).
+_Avoid_: "proxy" (the egress proxy and the provider proxy are other things).
+
 **Stand-in** (of a credential) — what a run's commands see in place of a
 variable the person declares secret for the run (`--mask-env`): a value made
 for the run that authenticates nothing. Undeclared credentials are not

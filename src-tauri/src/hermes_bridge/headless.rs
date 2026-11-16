@@ -395,7 +395,7 @@ fn runtime_version(data_dir: &Path) -> Option<String> {
 /// check that found it up to date, dated now: the runtime reads it instead
 /// of asking PyPI. Without the version, nothing is written (the runtime then
 /// asks, the proxy refuses, and the ledger shows it).
-fn write_update_check(data_dir: &Path, hermes_home: &Path) {
+pub(super) fn write_update_check(data_dir: &Path, hermes_home: &Path) {
     let Some(version) = runtime_version(data_dir) else {
         return;
     };
@@ -486,6 +486,23 @@ pub(crate) async fn start_runtime(
 
     // Picked before the profile: the jail may listen on it and nothing else.
     let port = super::pick_port()?;
+    // Third pass (B3): a runtime folder that is not a runtime's (a link to
+    // a data folder) is never opened to the jail: no start.
+    #[cfg(target_os = "macos")]
+    if sandbox_available() {
+        let runtime = options.data_dir.join("hermes-runtime");
+        let runtime = std::fs::canonicalize(&runtime).unwrap_or(runtime);
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let home = std::fs::canonicalize(&home).unwrap_or(home);
+        if !super::sandbox_profile::runtime_dir_admissible(&home, &runtime) {
+            return Err(AppError::new(
+                "code_runtime_folder_refused",
+                "The runtime's folder is not a runtime's, so the run did not start.",
+            ));
+        }
+    }
     let sandbox_profile = if sandbox_available() {
         write_sandbox_profile_for_cli(&options, &hermes_home, port)
     } else {
@@ -776,11 +793,29 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
         |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let data = canonical(jail.data_dir);
     let hermes_home = canonical(jail.hermes_home);
-    let runtime = data.join("hermes-runtime");
+    // Canonical too: Seatbelt judges the real path, and a runtime reached
+    // by a link (the real-runtime tests link the installed one) would
+    // otherwise fall under the rule that closes every build's data. The
+    // link itself stays readable: the command is started by its path.
+    let runtime_link = data.join("hermes-runtime");
+    let runtime = canonical(&runtime_link);
     let working_dir = canonical(jail.working_dir);
     let jail_tmp = canonical(jail.jail_tmp);
     let temp_roots = super::sandbox_profile::jail_write_temp_roots(Some(&jail_tmp));
-    let closed = [data];
+    // Lot C4.1b: the data folder closed to reads too, but for the CLI's
+    // home, the runtime it runs and its MCP scripts.
+    let mut reads = super::sandbox_profile::data_reads(
+        &data,
+        &hermes_home,
+        &runtime,
+        Some(&data.join(CODE_CLI_DIR).join("mcp")),
+        None,
+        None,
+    );
+    if runtime_link != runtime {
+        reads.push(runtime_link);
+    }
+    let closed = [data.clone()];
     let mut profile =
         super::sandbox_profile::build_sandbox_profile(&super::sandbox_profile::SandboxGrants {
             home: jail.home,
@@ -794,6 +829,8 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
             jail_tmp: Some(&jail_tmp),
             loopback_ports,
             listen_ports,
+            app_data: Some(&data),
+            data_reads: &reads,
         });
     if !jail.write_grant {
         profile
@@ -1031,6 +1068,12 @@ fn environment_hint(sandboxed: bool, write_grant: bool, working_dir: &Path) -> O
     ))
 }
 
+pub(crate) use super::provider_proxy::RunScope;
+
+/// What a run's completion proxy relays (lot C4.1b, third pass, M1).
+#[path = "completion_fields.rs"]
+pub(crate) mod completion_fields;
+
 /// The provider proxy of a headless run. Dropping it stops the listener.
 pub(crate) struct HeadlessProxy {
     pub port: u16,
@@ -1047,10 +1090,38 @@ pub(crate) async fn start_provider_proxy(model: String) -> Result<HeadlessProxy,
 
 /// The same, announcing the model's context window in its `/v1/models`
 /// when it is known (ADR-0127 addendum: the runtime then never asks a
-/// third party for it).
+/// third party for it). A run's proxies are started with their scope
+/// (`start_completion_proxy`); this one, without, serves the tests.
+#[cfg(test)]
 pub(crate) async fn start_provider_proxy_with_window(
     model: String,
     context_length: Option<i64>,
+) -> Result<HeadlessProxy, AppError> {
+    start_completion_proxy(None, model, context_length, None).await
+}
+
+/// A Code mode runtime's own proxy in the app (lot C4.1b, second pass,
+/// audit D3): its own port and token, the model listing and chat
+/// completions alone (the app's conversation rules and project memory
+/// applied as on the app's proxy), every other route refused: no notes,
+/// calendar, health, finances, web or media.
+pub(crate) async fn start_provider_proxy_for_app(
+    app: tauri::AppHandle,
+    model: String,
+    context_length: Option<i64>,
+    run: super::provider_proxy::RunScope,
+) -> Result<HeadlessProxy, AppError> {
+    start_completion_proxy(Some(app), model, context_length, Some(run)).await
+}
+
+/// A completion proxy; `run` the one home and conversation it serves, when
+/// it serves one (its secret marks are then read for them alone, whatever a
+/// request says: fourth pass, M-1).
+pub(crate) async fn start_completion_proxy(
+    app: Option<tauri::AppHandle>,
+    model: String,
+    context_length: Option<i64>,
+    run: Option<super::provider_proxy::RunScope>,
 ) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -1061,7 +1132,7 @@ pub(crate) async fn start_provider_proxy_with_window(
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let shared = Arc::new((token.clone(), model, context_length));
+    let shared = Arc::new((token.clone(), model, context_length, app, run));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1070,7 +1141,15 @@ pub(crate) async fn start_provider_proxy_with_window(
                     Ok((stream, _)) => {
                         let shared = shared.clone();
                         tokio::spawn(async move {
-                            let _ = handle_connection(stream, &shared.0, &shared.1, shared.2).await;
+                            let _ = handle_connection(
+                                stream,
+                                &shared.0,
+                                &shared.1,
+                                shared.2,
+                                shared.3.as_ref(),
+                                shared.4.as_ref(),
+                            )
+                            .await;
                         });
                     }
                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
@@ -1090,8 +1169,10 @@ async fn handle_connection(
     token: &str,
     model: &str,
     context_length: Option<i64>,
+    app: Option<&tauri::AppHandle>,
+    run: Option<&super::provider_proxy::RunScope>,
 ) -> io::Result<()> {
-    let request = match super::read_http_request(&mut stream).await {
+    let mut request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
         Err(error) => {
             return super::write_json_response(
@@ -1120,7 +1201,20 @@ async fn handle_connection(
             .await
         }
         ("POST", "/v1/chat/completions") => {
-            super::provider_proxy::forward_chat_completions(&mut stream, &request, None).await
+            // A closed list of fields (third pass, M1): nothing that has the
+            // provider search, read a page or run a tool of its own.
+            match completion_fields::filter(&request.body) {
+                Ok(body) => request.body = body,
+                Err(message) => {
+                    return super::write_json_response(
+                        &mut stream,
+                        400,
+                        serde_json::json!({ "error": { "message": message, "code": "subrosa_field_refused" } }),
+                    )
+                    .await;
+                }
+            }
+            super::provider_proxy::forward_chat_completions(&mut stream, &request, app, run).await
         }
         _ => {
             super::write_json_response(

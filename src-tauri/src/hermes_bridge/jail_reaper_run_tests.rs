@@ -980,6 +980,10 @@ const ENTERED_RUNS: &[(&str, usize)] = &[
     // entered before its spawn, led by its leader, ended by its shutdown
     // (`kill_process_group`) or with that leader.
     ("hermes_bridge/headless/engine.rs", 2),
+    // A chat's Code mode runtime (lot C4.1b): the same, ended by its stop
+    // (`kill_process_group`, at Code mode's end, its run's change, the
+    // app's exit) or with its leader.
+    ("hermes_bridge/code_runtime.rs", 2),
     // A one-off reader: a guard for the call.
     ("hermes_bridge/admin_once.rs", 1),
     // A trusted folder's hook or command (ADR-0126, second pass of C3.4):

@@ -197,6 +197,26 @@ pub(super) async fn api_json(
             let id = urlencoding::decode(id)
                 .map(|id| id.into_owned())
                 .unwrap_or_else(|_| (*id).to_string());
+            // A chat in Code mode lives in its run's own home meanwhile
+            // (lot C4.1b, second pass): read and written there alone.
+            let data_dir = data_dir(Path::new(&first.hermes_home)).to_path_buf();
+            match super::code_runtime::route_for(&data_dir, &id) {
+                Some(super::code_runtime::CodeRoute::Live(connection)) => {
+                    return hermes_connection_json(&connection, method, path, body).await;
+                }
+                Some(super::code_runtime::CodeRoute::Home { home, reader }) => {
+                    return admin_once::read_on(
+                        &first.command,
+                        &home,
+                        Some(reader),
+                        method,
+                        path,
+                        body,
+                    )
+                    .await;
+                }
+                None => {}
+            }
             let owner = session_owner::owner_of(Path::new(&first.hermes_home), &id).await;
             on_home(connections, owner, method, path, body).await
         }

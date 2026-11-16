@@ -55,8 +55,16 @@ pub(crate) fn network_of(run_id: Option<String>, jailed: bool) -> RunNetwork {
     if let Some(state) = run_id.as_deref().and_then(super::live) {
         return state.network();
     }
+    // Lot C4.1b, second pass (audit D4): a chat in Code mode in the
+    // sandboxed home runs in its own runtime or not at all, so its run's
+    // network is filtered whenever anything runs, even before its proxy
+    // opens; the shared runtime, unfiltered, is never its way out.
     let state = if jailed && crate::hermes_bridge::headless::sandbox_available() {
-        "unfiltered"
+        if run_id.is_some() {
+            "filtered"
+        } else {
+            "unfiltered"
+        }
     } else {
         "noSandbox"
     };
@@ -98,6 +106,13 @@ pub async fn code_run_allow_host(
         ));
     }
     let Some(state) = current.as_deref().and_then(super::live) else {
+        let jailed = jailed_session(&app, &request.session_id).await;
+        if jailed && crate::hermes_bridge::headless::sandbox_available() {
+            return Err(AppError::new(
+                "code_egress_not_started",
+                "This run's network filter opens with its next message. Send a message in Code mode, then allow the host.",
+            ));
+        }
         return Err(AppError::new(
             "code_egress_unfiltered",
             "This run has no network filter of its own, so there is nothing to allow.",

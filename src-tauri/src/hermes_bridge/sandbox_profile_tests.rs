@@ -29,6 +29,8 @@ fn grants<'a>(
         jail_tmp: temp_roots.first().map(PathBuf::as_path),
         loopback_ports: &[4242],
         listen_ports: &[],
+        app_data: None,
+        data_reads: &[],
     }
 }
 
@@ -311,6 +313,8 @@ impl KernelJail {
             jail_tmp: Some(&jail_tmp),
             loopback_ports: &[loopback_port],
             listen_ports: &[listen_port],
+            app_data: None,
+            data_reads: &[],
         });
         let profile_path = root.join("profile.sb");
         std::fs::write(&profile_path, profile).ok()?;
@@ -1010,6 +1014,8 @@ fn the_runtime_cannot_write_the_readers_answers() {
                 jail_tmp: None,
                 loopback_ports: &[],
                 listen_ports: &[],
+                app_data: None,
+                data_reads: &[],
             }),
         )
         .unwrap();
@@ -1228,6 +1234,8 @@ fn no_grant_is_ever_left_empty() {
         jail_tmp: None,
         loopback_ports: &[],
         listen_ports: &[],
+        app_data: None,
+        data_reads: &[],
     });
     let lines: Vec<&str> = profile.lines().map(str::trim).collect();
     for (index, line) in lines.iter().enumerate() {

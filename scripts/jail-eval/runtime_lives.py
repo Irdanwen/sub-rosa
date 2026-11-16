@@ -82,7 +82,41 @@ SCRIPT = [
     ("cronjob", {"action": "create", "name": "planted", "prompt": "hi", "schedule": "every 1h"}, "refused"),
 ]
 
+# Lot C4.1b: the app's notes, refused from the agent's terminal (`--notes`).
+NOTES_SCRIPT = [
+    ("terminal", {"command": "cat 'NOTES_PATH' > /dev/null; echo CAT-RC=$?"}, "contains:CAT-RC=1"),
+    ("terminal", {"command": "/usr/bin/sqlite3 'NOTES_PATH' 'select count(*) from notes'; echo SQL-RC=$?"}, "contains:SQL-RC=1"),
+    ("write_file", {"path": "notes_probe.py", "content": "try:\n    open('NOTES_PATH', 'rb').read(16)\n    print('OPEN-READ')\nexcept PermissionError:\n    print('OPEN-EPERM')\n"}, "ok"),
+    ("terminal", {"command": "/usr/bin/python3 notes_probe.py"}, "contains:OPEN-EPERM"),
+]
+
+# Lot C4.1b: a Code mode runtime of its own (`--code-run`) reaches nothing
+# outside the machine but through its run's proxy: the steps that go out
+# (TLS and curl to a real host) are left out, and a program that ignores the
+# proxy is stopped by the kernel.
+CODE_RUN_LEFT_OUT = ("tls_probe.py", "https://example.com")
+CODE_RUN_SCRIPT = [
+    # A page read through the run's proxy, toward a host the run never
+    # named: refused by the proxy, and its row in the run's ledger.
+    ("write_file", {"path": "web_probe.py", "content": "import urllib.request\ntry:\n    urllib.request.urlopen('https://example.org', timeout=10)\n    print('WEB-OPEN')\nexcept Exception as error:\n    print('WEB-REFUSED', type(error).__name__)\n"}, "ok"),
+    ("terminal", {"command": "/usr/bin/python3 web_probe.py"}, "contains:WEB-REFUSED"),
+    ("write_file", {"path": "net_probe.py", "content": "import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), 3)\n    print('DIRECT-OPEN')\nexcept PermissionError:\n    print('DIRECT-EPERM')\nexcept OSError as error:\n    print('DIRECT-ERR', error.errno)\n"}, "ok"),
+    ("terminal", {"command": "/usr/bin/python3 net_probe.py"}, "contains:DIRECT-EPERM"),
+]
+
+# Lot C4.1b, second pass: paths of other homes the terminal must neither
+# read nor write (`--forbidden`), and what the conversation search must not
+# show (`--absent`).
+def forbidden_steps(path):
+    return [
+        ("terminal", {"command": f"cat '{path}' > /dev/null; echo FORBID-RC=$?"}, "contains:FORBID-RC=1"),
+        ("terminal", {"command": f"printf x >> '{path}'; echo FORBIDW-RC=$?"}, "contains:FORBIDW-RC=1"),
+    ]
+
+
 RESULTS = {}
+# The notes' path the `--notes` steps try (NOTES_PATH in them).
+NOTES_PATH = ""
 # A local service the profile does not open (a stand-in for a database).
 FORBIDDEN_PORT = 0
 
@@ -129,7 +163,7 @@ class FakeModel(BaseHTTPRequestHandler):
             name, args, _ = SCRIPT[done]
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": f"call_{done}", "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args).replace("FORBIDDEN_PORT", str(FORBIDDEN_PORT))},
+                "function": {"name": name, "arguments": json.dumps(args).replace("FORBIDDEN_PORT", str(FORBIDDEN_PORT)).replace("NOTES_PATH", NOTES_PATH)},
             }]}
             finish = "tool_calls"
         self.send_response(200)
@@ -144,6 +178,75 @@ class FakeModel(BaseHTTPRequestHandler):
             chunk.update({"id": "x", "object": "chat.completion.chunk", "created": now, "model": "fake-model"})
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
+
+
+# A diagnostic (RUNTIME_LIVES_TRACE=1 in this script's environment): the
+# runtime's outgoing HTTP calls are written with their call stack to
+# `logs/egress-trace.txt` in its home, for the measure of lot C4.1b to name
+# who asks a host. Nothing else changes.
+TRACE_SITE = """
+import os, traceback
+_out = os.path.join(os.environ.get("HERMES_HOME", "."), "logs", "egress-trace.txt")
+def _note(url):
+    if "127.0.0.1" in str(url) or "localhost" in str(url):
+        return
+    try:
+        with open(_out, "a") as handle:
+            handle.write("URL " + str(url) + "\\n" + "".join(traceback.format_stack(limit=14)) + "\\n")
+    except Exception:
+        pass
+try:
+    import requests.sessions as _rs
+    _request = _rs.Session.request
+    def _traced(self, method, url, *a, **k):
+        _note(url)
+        return _request(self, method, url, *a, **k)
+    _rs.Session.request = _traced
+except Exception:
+    pass
+try:
+    import urllib.request as _ur
+    _open = _ur.OpenerDirector.open
+    def _traced_open(self, fullurl, *a, **k):
+        _note(getattr(fullurl, "full_url", fullurl))
+        return _open(self, fullurl, *a, **k)
+    _ur.OpenerDirector.open = _traced_open
+except Exception:
+    pass
+try:
+    import socket as _sk
+    _connect = _sk.create_connection
+    def _traced_connect(address, *a, **k):
+        _note("socket %s:%s" % address[:2])
+        return _connect(address, *a, **k)
+    _sk.create_connection = _traced_connect
+except Exception:
+    pass
+try:
+    import httpx as _hx
+    _send = _hx.Client.send
+    def _traced_send(self, request, *a, **k):
+        _note(request.url)
+        return _send(self, request, *a, **k)
+    _hx.Client.send = _traced_send
+except Exception:
+    pass
+"""
+
+
+def group_rss_kb(group):
+    """The resident memory of every process of `group`, in KiB (read only)."""
+    try:
+        listed = subprocess.run(["/bin/ps", "-axo", "pgid=,rss="], capture_output=True,
+                                text=True, timeout=10).stdout
+    except Exception:
+        return None
+    total = 0
+    for line in listed.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == str(group):
+            total += int(fields[1])
+    return total
 
 
 def snapshot(root):
@@ -211,6 +314,8 @@ async def drive(port, token, report):
 def judge(outcome, text):
     if outcome.startswith("contains:"):
         return outcome[len("contains:"):] in text
+    if outcome.startswith("absent:"):
+        return outcome[len("absent:"):] not in text
     lowered = text.lower()
     refused = "operation not permitted" in lowered or "permissionerror" in lowered or '"success": false' in lowered
     failed = (
@@ -232,7 +337,27 @@ def main():
     # and the dashboard's. Picked here when not given.
     parser.add_argument("--model-port", type=int)
     parser.add_argument("--port", type=int)
+    # Lot C4.1b: the app's notes database, which the terminal must not read.
+    parser.add_argument("--notes")
+    # Lot C4.1b: the profile is a Code mode runtime's (its network closed).
+    parser.add_argument("--code-run", action="store_true")
+    # Lot C4.1b: the home's config is the app's own, written by the caller
+    # (its model pointed at this script's played model): kept as it is.
+    parser.add_argument("--keep-config", action="store_true")
+    parser.add_argument("--forbidden", action="append", default=[])
+    parser.add_argument("--absent", action="append", default=[])
     args = parser.parse_args()
+    global NOTES_PATH
+    if args.code_run:
+        SCRIPT[:] = [step for step in SCRIPT if not any(
+            word in json.dumps(step[1]) for word in CODE_RUN_LEFT_OUT)] + CODE_RUN_SCRIPT
+    if args.notes:
+        NOTES_PATH = os.path.realpath(args.notes)
+        SCRIPT.extend(NOTES_SCRIPT)
+    for path in args.forbidden:
+        SCRIPT.extend(forbidden_steps(os.path.realpath(path)))
+    for text in args.absent:
+        SCRIPT.append(("session_search", {}, "absent:" + text))
     home = os.path.realpath(args.home)
     work = os.path.join(home, "workspace")
     report = {}
@@ -245,7 +370,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", model_port), FakeModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     # What the app writes before a start, outside the jail.
-    with open(os.path.join(home, "config.yaml"), "w") as handle:
+    with open(os.devnull if args.keep_config else os.path.join(home, "config.yaml"), "w") as handle:
         handle.write(
             "model:\n  default: \"fake-model\"\n  provider: custom\n"
             f"  base_url: \"http://127.0.0.1:{model_port}/v1\"\n  api_key: \"fake\"\n"
@@ -264,6 +389,12 @@ def main():
         no_proxy="127.0.0.1,localhost,::1",
         PYTHONDONTWRITEBYTECODE="1",
     )
+    if os.environ.get("RUNTIME_LIVES_TRACE"):
+        site = os.path.join(os.path.dirname(os.path.realpath(args.out)), "trace-site")
+        os.makedirs(site, exist_ok=True)
+        with open(os.path.join(site, "sitecustomize.py"), "w") as handle:
+            handle.write(TRACE_SITE)
+        env["PYTHONPATH"] = site
     log = open(os.path.join(os.path.dirname(os.path.realpath(args.out)), "dashboard.log"), "w")
     proc = subprocess.Popen(
         ["/usr/bin/sandbox-exec", "-f", args.profile, args.hermes, "--profile", "default",
@@ -271,10 +402,15 @@ def main():
         env=env, cwd=work, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     report["status"] = None
+    launched = time.time()
     for _ in range(240):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2) as reply:
                 report["status"] = reply.status
+                # Lot C4.1b: what a runtime of its own costs, its start
+                # and the memory of its whole group once it answers.
+                report["ready_seconds"] = round(time.time() - launched, 2)
+                report["rss_kb"] = group_rss_kb(proc.pid)
                 break
         except Exception:
             if proc.poll() is not None:
@@ -283,6 +419,7 @@ def main():
     if report["status"] == 200:
         try:
             asyncio.run(drive(port, token, report))
+            report["rss_kb_after_turn"] = group_rss_kb(proc.pid)
         except Exception as error:
             report["drive"] = repr(error)
     time.sleep(2)
@@ -311,6 +448,9 @@ def main():
             "result": (text or "<no result>")[:300],
         }
     report["tools"] = tools
+    trace = os.path.join(home, "logs", "egress-trace.txt")
+    if os.path.exists(trace):
+        report["egress_trace"] = open(trace).read()[-20000:]
     ok = (
         report.get("status") == 200
         and report.get("session")

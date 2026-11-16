@@ -413,7 +413,10 @@ export function useSessionRunReconciler({
     const modes = Array.from(new Set(working.map((sessionId) => sessionUnrestricted(sessionId))));
     const snapshot = await liveRuntimeSessionsForModes(modes);
     for (const sessionId of working) {
-      if (!snapshot.reachableModes.has(sessionUnrestricted(sessionId))) {
+      if (
+        !snapshot.reachableModes.has(sessionUnrestricted(sessionId)) ||
+        snapshot.unreachableSessions?.has(sessionId)
+      ) {
         // The runtime that owns this session did not answer, so there is no
         // ground truth this tick. Fall back to the persisted transcript, which
         // may only settle a turn it can prove is closed — a dangling tool call

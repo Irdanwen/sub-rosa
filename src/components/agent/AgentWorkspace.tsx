@@ -1468,6 +1468,7 @@ export function AgentWorkspace({
     gatewayCloseHandlerRef,
     runtimeSessionIdsRef,
     ensureHermesGateway,
+    gatewayForSession,
     rememberRuntimeSessionId,
     resolveRuntimeSession,
     closeGateways,
@@ -1852,7 +1853,7 @@ export function AgentWorkspace({
         const runtimeSessionId = runtimeSessionIdsRef.current[sessionId];
         if (!runtimeSessionId) continue;
         try {
-          const gateway = await ensureHermesGateway(sessionUnrestricted(sessionId));
+          const gateway = await gatewayForSession(sessionId, sessionUnrestricted(sessionId));
           if (cancelled || !workingSessionIdsRef.current.has(sessionId)) {
             continue;
           }
@@ -4561,7 +4562,7 @@ export function AgentWorkspace({
       : workingDirDraftRef.current;
     const ensureGatewayForSend = async (mode: boolean) => {
       try {
-        return await ensureHermesGateway(mode, requiredWorkingDir);
+        return await gatewayForSession(targetSessionId, mode, requiredWorkingDir);
       } catch (err) {
         if (requiredWorkingDir === null || !isWorkingDirError(err)) throw err;
         setError(null);
@@ -4663,12 +4664,11 @@ export function AgentWorkspace({
       await withTimeout(ensureStoredHermesSession(), 2500).catch(() => undefined);
     }
     let runtimeSessionId: string | undefined;
-    // The gateway that actually owns the runtime — normally the one resolved
-    // above, but a mode correction inside resolveRuntimeSession can hand back
-    // the other one, and every later RPC of this send must follow it.
+    // The gateway that owns the runtime: a mode correction or a Code mode chat's
+    // own runtime (resolveRuntimeSession) is followed by every later RPC.
     let turnGateway = gateway;
     try {
-      if (created?.session_id) {
+      if (created?.session_id && !(await hermesGateways.hasOwnRuntime(storedSessionId))) {
         runtimeSessionId = rememberRuntimeSessionId(storedSessionId, created.session_id);
       } else {
         const resolved = await resolveRuntimeSession(storedSessionId, gateway, {
@@ -4864,7 +4864,7 @@ export function AgentWorkspace({
   // stays decoupled from the gateway, mirroring fetchSessionUsage.
   const compressSessionContext = useCallback(
     async (sessionId: string): Promise<CompressSessionResult> => {
-      const gateway = await ensureHermesGateway(sessionUnrestricted(sessionId));
+      const gateway = await gatewayForSession(sessionId, sessionUnrestricted(sessionId));
       const raw = await createHermesMethods(gateway).compressSession({
         sessionId,
       });

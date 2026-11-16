@@ -16,20 +16,49 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use super::{AGENT_CLI_STATE_DIRS, AGENT_CLI_STATE_FILE_PREFIXES};
 
+/// The open files of a process started in a session of its own (a jail,
+/// the notes' server, a reader), soft and hard: four times the 256 macOS
+/// gives an app it starts, which the runtime lives in (its gateway, its
+/// database, its MCP servers' pipes and the commands' own); the real
+/// runtimes of the tests (the CLI's, under its profile) run under it. Per
+/// process: a jail of many processes holds more, each bounded.
+#[cfg(unix)]
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
+pub(super) const JAIL_OPEN_FILES: libc::rlim_t = 1024;
+
 /// Starts `cmd` in a session of its own, so its pid is its process group and
 /// teardown reaps the whole tree with one signal (JUN-338). A session, not
 /// only a group (ADR-0140): `setpgid` cannot cross sessions, so nothing the
 /// runtime starts can join the app's process group, where the jail's
 /// "no signal to others" rule would no longer cover the app.
+///
+/// Its open files are bounded too, soft and hard (lot C4.1b, fourth pass,
+/// counter-audit B4): [`JAIL_OPEN_FILES`], which nothing it starts can raise
+/// again. Unbounded, a jail that keeps connections open could take every
+/// ephemeral port of the machine.
 pub(super) fn own_session(cmd: &mut std::process::Command) {
     #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
     {
         use std::os::unix::process::CommandExt as _;
         // SAFETY: the hook runs in the forked child before exec and calls
-        // only `setsid`, which is async-signal-safe.
+        // only `setsid`, `getrlimit` and `setrlimit`, which are
+        // async-signal-safe.
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let bound = limit.rlim_max.min(JAIL_OPEN_FILES);
+                limit.rlim_cur = bound;
+                limit.rlim_max = bound;
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
@@ -117,6 +146,57 @@ pub(super) struct SandboxGrants<'a> {
     /// dashboard, nothing else (a jail listening on a port the person's MCP
     /// server or the app's proxy would answer could pose as it).
     pub listen_ports: &'a [u16],
+    /// The app's data folder (lot C4.1b, ADR-0140 addendum 2026-11-15):
+    /// neither read nor written from the jail, the notes' database
+    /// (`notes.sqlite3`) among it, but for [`SandboxGrants::data_reads`].
+    pub app_data: Option<&'a Path>,
+    /// What of the app's data the jail may read, a closed list built by
+    /// [`data_reads`] alone: what the runtime itself runs from.
+    pub data_reads: &'a [PathBuf],
+}
+
+/// The closed list of what of the app's data folder a jail may read (lot
+/// C4.1b): the runtime's home (its settings, its state, its conversations),
+/// its installation (the code it runs), the built-in MCP servers' scripts
+/// and the provider proxy's coordinates (`mcp_dir`), the skills the person
+/// installed in the shared home (`shared_skills`, read only), a one-off
+/// reader's answer folder, and the read-only copies of the repositories a
+/// trusted project declares as references (`code-references`, lot C3.3:
+/// the agent reads what a command cites there). Only what lies inside `app_data` is
+/// kept: what is outside it is not closed by its rule. Nothing else, and
+/// never the notes' database, the app's settings, its logs, its
+/// recordings, its media, the code runs' stores or the shared home.
+#[cfg(target_os = "macos")]
+pub(super) fn data_reads(
+    app_data: &Path,
+    hermes_home: &Path,
+    runtime_dir: &Path,
+    mcp_dir: Option<&Path>,
+    shared_skills: Option<&Path>,
+    result_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut reads: Vec<PathBuf> = Vec::new();
+    let references = app_data.join(crate::code::ext::references::CACHE_DIR);
+    for path in [
+        Some(hermes_home),
+        Some(runtime_dir),
+        mcp_dir,
+        shared_skills,
+        result_dir,
+        Some(references.as_path()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        // The runtime's installation wherever it is (another build's, for
+        // a test or the CLI over the app's runtime); the rest inside the
+        // data folder only.
+        let kept = (path.starts_with(app_data) && path != app_data) || path == runtime_dir;
+        if kept && !reads.iter().any(|known| known == path) {
+            reads.push(path.to_path_buf());
+        }
+    }
+    reads
 }
 
 /// The temp folders the jail may write (ADR-0140, H1): its own and no other.
@@ -161,6 +241,8 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
         out.push_str(")\n");
     }
     out.push('\n');
+
+    push_app_data(&mut out, grants);
 
     if let Some(result_dir) = grants.result_dir {
         out.push_str(";; The one-off reader's answer, nothing else of the app's data.\n");
@@ -345,7 +427,11 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     // start it again on the jail's terms). The runtime still stops its own
     // children, which inherit the profile, in their own process groups too.
     out.push_str(";; Signals: only to processes of this same sandbox.\n");
-    out.push_str("(deny signal (target others))\n");
+    // Third pass (B4): every signal refused, then the jail's own: measured,
+    // `(deny signal (target others))` lets a process of the same process
+    // group through, whatever its sandbox; this form does not depend on
+    // each launch having a session of its own.
+    out.push_str("(deny signal)\n");
     out.push_str("(allow signal (target same-sandbox))\n\n");
 
     // ADR-0140: the jail reaches only the system services it was measured
@@ -436,6 +522,128 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
     }
     push_last_denies(&mut out, grants);
     out
+}
+
+/// The app's data folder, closed to reads and writes (lot C4.1b, ADR-0140
+/// addendum 2026-11-15). Written right after the write jail's base, before
+/// every write grant: the runtime's state folders and a reader's answer
+/// folder, inside it, are written again by the grants below it (the last
+/// matching rule wins). Then the closed list of reads, and the folder's own
+/// metadata (a `realpath` of a path under it stats it), never its listing.
+/// No later rule allows a read: the denies after it only take more away.
+#[cfg(target_os = "macos")]
+fn push_app_data(out: &mut String, grants: &SandboxGrants<'_>) {
+    let Some(app_data) = grants.app_data else {
+        return;
+    };
+    out.push_str(";; The app's data (lot C4.1b): neither read nor written, the notes'\n");
+    out.push_str(";; database among it, but for the closed list the runtime runs from.\n");
+    out.push_str(&format!(
+        "(deny file-read* file-write* (subpath {}))\n",
+        sbpl_quote(&app_data.to_string_lossy())
+    ));
+    // Every build's data folder too (second pass, D1): a development build
+    // beside the installed app, a QA build, the app's folder for a CLI run
+    // given another `--data-dir`. Only this build's closed list below.
+    out.push_str(&format!(
+        "(deny file-read* file-write* (regex #\"{}\"))\n",
+        every_builds_data(grants.home)
+    ));
+    let reads: Vec<&PathBuf> = grants
+        .data_reads
+        .iter()
+        .filter(|path| {
+            (path.starts_with(app_data) && path.as_path() != app_data)
+                || path.as_path() == grants.runtime_dir
+        })
+        .collect();
+    let builds = grants.home.join("Library/Application Support");
+    let in_a_build = |path: &Path| {
+        path.strip_prefix(&builds)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .is_some_and(|first| {
+                first
+                    .as_os_str()
+                    .to_string_lossy()
+                    .starts_with("xyz.carpediem.subrosa")
+            })
+    };
+    // The folders on the way to each read, their own metadata only (a
+    // `realpath`, SQLite's opening of a database, stat each one), never
+    // their listing: the data folder itself, and those between it and a
+    // read lying deeper (the CLI's `code-cli/hermes`).
+    let mut ways: Vec<&Path> = vec![app_data];
+    for path in &reads {
+        for ancestor in path.ancestors().skip(1) {
+            if ancestor == app_data || !(ancestor.starts_with(app_data) || in_a_build(ancestor)) {
+                break;
+            }
+            if !ways.contains(&ancestor) {
+                ways.push(ancestor);
+            }
+        }
+    }
+    out.push_str("(allow file-read-metadata\n");
+    for way in ways {
+        out.push_str(&format!(
+            "  (literal {})\n",
+            sbpl_quote(&way.to_string_lossy())
+        ));
+    }
+    out.push_str(")\n");
+    // Never an empty `(allow file-read*)`: with no filter it allows every
+    // read.
+    if !reads.is_empty() {
+        out.push_str("(allow file-read*\n");
+        for path in reads {
+            out.push_str(&format!(
+                "  (subpath {})\n",
+                sbpl_quote(&path.to_string_lossy())
+            ));
+        }
+        out.push_str(")\n");
+    }
+    out.push('\n');
+}
+
+/// Whether a runtime's installation may be opened to a jail (third pass,
+/// B3): its canonical path is named `hermes-runtime`, and lies either
+/// outside every build's data folder, or is exactly a build's own
+/// `hermes-runtime`. Anything else (a link that leads to a data folder, a
+/// person's folder) is refused: the jail is not started.
+#[cfg(target_os = "macos")]
+pub(crate) fn runtime_dir_admissible(home: &Path, runtime_dir: &Path) -> bool {
+    if runtime_dir.file_name() != Some(std::ffi::OsStr::new("hermes-runtime")) {
+        return false;
+    }
+    let builds = home.join("Library/Application Support");
+    let Ok(rest) = runtime_dir.strip_prefix(&builds) else {
+        return true;
+    };
+    let parts: Vec<_> = rest.components().collect();
+    match parts.first() {
+        Some(first)
+            if first
+                .as_os_str()
+                .to_string_lossy()
+                .starts_with("xyz.carpediem.subrosa") =>
+        {
+            parts.len() == 2
+        }
+        _ => true,
+    }
+}
+
+/// The pattern of every build's data folder under the person's
+/// `~/Library/Application Support` (`xyz.carpediem.subrosa`, `-dev`,
+/// `.qa-readiness`...), the folder and all it holds.
+#[cfg(target_os = "macos")]
+pub(super) fn every_builds_data(home: &Path) -> String {
+    format!(
+        "^{}/xyz\\.carpediem\\.subrosa[^/]*(/.*)?$",
+        sbpl_regex_escape(&home.join("Library/Application Support").to_string_lossy())
+    )
 }
 
 /// The refusals no grant may reopen, written after the last
@@ -536,6 +744,8 @@ pub(super) fn prepare(
     let mut ports = loopback_ports.to_vec();
     ports.extend(local_mcp_ports(hermes_home));
     ports.extend(code_service_ports());
+    // Lot C4.1b: the notes' server, outside the jail, through the app.
+    ports.extend(super::context_relay::port());
     write_profile(
         app,
         hermes_home,
@@ -544,6 +754,37 @@ pub(super) fn prepare(
         None,
         (&ports, listen_ports),
         RUNTIME_PROFILE_FILE,
+        (JAIL_TMP_NAME, "", JailKind::SharedRuntime),
+    )
+}
+
+/// The profile of a Code mode runtime of its own (lot C4.1b): the
+/// sandboxed runtime's jail over the same home, its run's working folder,
+/// the agent CLI state as the person chose, the jail's temp folder `jail_tmp_name` (its own,
+/// never the shared runtime's), and `network` last (the run's egress
+/// section, `egress_proxy::profile::network_section`). Written to
+/// `file_name` in the app's data folder, which the jail cannot write.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_code(
+    app: &tauri::AppHandle,
+    hermes_home: &std::path::Path,
+    agent_cli_access: bool,
+    working_dir: &std::path::Path,
+    loopback_ports: &[u16],
+    listen_ports: &[u16],
+    file_name: &str,
+    jail_tmp_name: &str,
+    network: &str,
+) -> Option<std::path::PathBuf> {
+    write_profile(
+        app,
+        hermes_home,
+        agent_cli_access,
+        Some(working_dir),
+        None,
+        (loopback_ports, listen_ports),
+        file_name,
+        (jail_tmp_name, network, JailKind::CodeRuntime),
     )
 }
 
@@ -569,6 +810,8 @@ pub(crate) fn write_roots_of_the_profile(hermes_home: &Path, jail_tmp: &Path) ->
         jail_tmp: Some(jail_tmp),
         loopback_ports: &[],
         listen_ports: &[],
+        app_data: None,
+        data_reads: &[],
     });
     let mut roots = Vec::new();
     let mut inside = false;
@@ -623,6 +866,30 @@ pub(super) fn local_mcp_ports(any_home: &std::path::Path) -> Vec<u16> {
     ports
 }
 
+/// The profile a one-off reader of a Code mode runtime's own home runs
+/// under (lot C4.1b, second pass): the jail of that home, no working folder,
+/// its answers in the readers' folder. What takes a conversation into the
+/// home, or out of it, runs there, never outside a jail.
+pub(super) fn prepare_code_reader(
+    app: &tauri::AppHandle,
+    code_home: &std::path::Path,
+    file_name: &str,
+) -> Option<std::path::PathBuf> {
+    let results = reader_result_dir(code_home);
+    create_private_dir(&results).ok()?;
+    let results = std::fs::canonicalize(&results).unwrap_or(results);
+    write_profile(
+        app,
+        code_home,
+        false,
+        None,
+        Some(&results),
+        (&[], &[]),
+        file_name,
+        (JAIL_TMP_NAME, "", JailKind::Reader),
+    )
+}
+
 /// Writes the profile a one-off reader of the sandboxed home runs under
 /// (ADR-0140): the jail of that home, fresh, with no working folder and no
 /// agent CLI state, whatever the last sandboxed session had. Written at each
@@ -648,6 +915,7 @@ pub(super) fn prepare_reader(app: &tauri::AppHandle, any_home: &std::path::Path)
         Some(&results),
         (&ports, &[]),
         READER_PROFILE_FILE,
+        (JAIL_TMP_NAME, "", JailKind::Reader),
     );
 }
 
@@ -724,7 +992,101 @@ pub(super) fn jail_engages() -> bool {
     }
 }
 
+/// A jail of the app over one of its runtime homes, every path canonical:
+/// what [`app_jail_profile`] renders. The app's runtimes (the shared
+/// sandboxed one, a Code mode runtime of its own, the one-off reader) and
+/// their tests render their profile through it, so they cannot drift.
 #[cfg(target_os = "macos")]
+pub(super) struct AppJail<'a> {
+    /// The person's home directory (`$HOME`).
+    pub person: &'a Path,
+    /// The app's data folder, closed but for [`data_reads`] (lot C4.1b).
+    pub app_data: &'a Path,
+    pub hermes_home: &'a Path,
+    pub runtime_dir: &'a Path,
+    pub agent_cli_access: bool,
+    pub working_dir: Option<&'a Path>,
+    pub result_dir: Option<&'a Path>,
+    pub jail_tmp: Option<&'a Path>,
+    pub loopback_ports: &'a [u16],
+    pub listen_ports: &'a [u16],
+    /// Whose jail it is: what of the app's data it reads beyond its home,
+    /// its installation and the projects' references (lot C4.1b).
+    pub kind: JailKind,
+}
+
+/// Whose jail an [`AppJail`] is (lot C4.1b, second pass).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum JailKind {
+    /// The shared sandboxed runtime: the built-in servers' scripts and the
+    /// provider proxy's coordinates (`hermes-mcp`), the skills the person
+    /// installed (`hermes/skills`), and the Studio gallery (`studio-media`:
+    /// the chat's media tools hand the agent the paths of what they made,
+    /// and take them back).
+    SharedRuntime,
+    /// A one-off reader or admin run of a home: the scripts and the shared
+    /// skills, never the gallery.
+    Reader,
+    /// A Code mode runtime of its own: nothing beyond its own home (its
+    /// scripts live there), never the shared proxy's coordinates.
+    CodeRuntime,
+}
+
+/// The profile of an [`AppJail`]: the shared home closed as a whole
+/// (ADR-0140), the app's data closed to reads and writes but for what the
+/// runtime runs from (lot C4.1b): its home, its installation, the built-in
+/// servers' scripts (`hermes-mcp`), the shared home's skills, a reader's
+/// answer folder.
+#[cfg(target_os = "macos")]
+pub(super) fn app_jail_profile(jail: &AppJail<'_>) -> String {
+    // ADR-0140: the shared home (the unrestricted runtime's, the gateway's)
+    // is closed to the jail as a whole.
+    let shared = std::fs::canonicalize(super::home_split::shared_home(jail.hermes_home))
+        .unwrap_or_else(|_| super::home_split::shared_home(jail.hermes_home));
+    let closed_homes: Vec<PathBuf> = if shared.as_path() != jail.hermes_home {
+        vec![shared.clone()]
+    } else {
+        Vec::new()
+    };
+    let temp_roots = jail_write_temp_roots(jail.jail_tmp);
+    let mcp_dir = jail.app_data.join(super::JUNE_CONTEXT_MCP_DIR_NAME);
+    let shared_skills = shared.join("skills");
+    let beyond_its_home = jail.kind != JailKind::CodeRuntime;
+    let mut reads = data_reads(
+        jail.app_data,
+        jail.hermes_home,
+        jail.runtime_dir,
+        beyond_its_home.then_some(mcp_dir.as_path()),
+        (beyond_its_home && shared.as_path() != jail.hermes_home)
+            .then_some(shared_skills.as_path()),
+        jail.result_dir,
+    );
+    if jail.kind == JailKind::SharedRuntime {
+        reads.push(jail.app_data.join(crate::carpe_diem::media::ARTIFACTS_DIR));
+    }
+    // `working_dir` only ever arrives here through
+    // `hermes_working_dir::validate_working_dir` (the spawn re-validates on
+    // every start): the "explicit, validated grant" that lets the jail span
+    // one user-picked folder without ever widening past it.
+    build_sandbox_profile(&SandboxGrants {
+        home: jail.person,
+        hermes_home: jail.hermes_home,
+        runtime_dir: jail.runtime_dir,
+        closed_homes: &closed_homes,
+        temp_roots: &temp_roots,
+        agent_cli_access: jail.agent_cli_access,
+        working_dir: jail.working_dir,
+        result_dir: jail.result_dir,
+        jail_tmp: jail.jail_tmp,
+        loopback_ports: jail.loopback_ports,
+        listen_ports: jail.listen_ports,
+        app_data: Some(jail.app_data),
+        data_reads: &reads,
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
 fn write_profile(
     app: &tauri::AppHandle,
     hermes_home: &Path,
@@ -733,6 +1095,7 @@ fn write_profile(
     result_dir: Option<&Path>,
     (loopback_ports, listen_ports): (&[u16], &[u16]),
     file_name: &str,
+    (jail_tmp_name, tail, kind): (&str, &str, JailKind),
 ) -> Option<PathBuf> {
     // The caller logs the sandboxed/unsandboxed outcome; this only short-circuits.
     if !jail_engages() {
@@ -742,41 +1105,37 @@ fn write_profile(
     // Canonical, so the rules match the realpaths the kernel checks.
     let canonical = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
     let runtime_dir = canonical(super::managed_hermes_runtime_dir(app).ok()?);
+    // Third pass (B3): an installation that is not one is never opened.
+    if !runtime_dir_admissible(&home, &runtime_dir) {
+        tracing::warn!("the runtime's folder is not a runtime's; no jail is written");
+        return None;
+    }
     let hermes_home = canonical(hermes_home.to_path_buf());
-    // ADR-0140: the shared home (the unrestricted runtime's, the gateway's)
-    // is closed to the jail as a whole.
-    let shared = canonical(super::home_split::shared_home(&hermes_home));
-    let closed_homes: Vec<PathBuf> = if shared != hermes_home {
-        vec![shared]
-    } else {
-        Vec::new()
-    };
-    // `working_dir` only ever arrives here through
-    // `hermes_working_dir::validate_working_dir` (the spawn re-validates on
-    // every start): the "explicit, validated grant" that lets the jail span
-    // one user-picked folder without ever widening past it.
     // ADR-0140 (H1): the only temp folder the jail writes is its own; the
     // shared ones (`/private/tmp`, `/private/var/tmp`, the app's `TMPDIR`)
     // hold other programs' sockets, which a rename would carry into it.
-    let jail_tmp = prepare_jail_tmp().ok();
-    let temp_roots = jail_write_temp_roots(jail_tmp.as_deref());
-    let profile = build_sandbox_profile(&SandboxGrants {
-        home: &home,
+    let jail_tmp = prepare_jail_tmp_named(jail_tmp_name).ok();
+    let app_data_dir = crate::app_paths::app_data_dir(app).ok()?;
+    if std::fs::create_dir_all(&app_data_dir).is_err() {
+        return None;
+    }
+    let app_data = canonical(app_data_dir.clone());
+    let mut profile = app_jail_profile(&AppJail {
+        person: &home,
+        app_data: &app_data,
         hermes_home: &hermes_home,
         runtime_dir: &runtime_dir,
-        closed_homes: &closed_homes,
-        temp_roots: &temp_roots,
         agent_cli_access,
         working_dir,
         result_dir,
         jail_tmp: jail_tmp.as_deref(),
         loopback_ports,
         listen_ports,
+        kind,
     });
-    let app_data_dir = crate::app_paths::app_data_dir(app).ok()?;
-    if std::fs::create_dir_all(&app_data_dir).is_err() {
-        return None;
-    }
+    // A Code mode runtime's network (lot C4.1b): last, as its order test
+    // asks.
+    profile.push_str(tail);
     let profile_path = app_data_dir.join(file_name);
     match std::fs::write(&profile_path, profile) {
         Ok(()) => Some(profile_path),
@@ -788,6 +1147,7 @@ fn write_profile(
 }
 
 #[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
 fn write_profile(
     _app: &tauri::AppHandle,
     _hermes_home: &std::path::Path,
@@ -796,6 +1156,7 @@ fn write_profile(
     _result_dir: Option<&std::path::Path>,
     _ports: (&[u16], &[u16]),
     _file_name: &str,
+    _jail: (&str, &str, JailKind),
 ) -> Option<std::path::PathBuf> {
     None
 }
@@ -959,6 +1320,7 @@ pub(super) fn jail_tmp_named_for_env(name: &str) -> Option<std::path::PathBuf> {
 /// The jail's own temp folder, inside the app's: given to the runtime as its
 /// `TMPDIR`. Made fresh by the app (a link or a file in its place is
 /// removed), private to the account.
+#[cfg(test)]
 pub(super) fn prepare_jail_tmp() -> std::io::Result<std::path::PathBuf> {
     prepare_jail_tmp_named(JAIL_TMP_NAME)
 }
@@ -1285,3 +1647,8 @@ mod git_tests;
 #[cfg(target_os = "macos")]
 #[path = "sandbox_profile_secret_tests.rs"]
 mod secret_tests;
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[path = "sandbox_profile_data_tests.rs"]
+mod data_tests;

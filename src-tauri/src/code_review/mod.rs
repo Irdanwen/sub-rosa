@@ -216,6 +216,53 @@ async fn timeline_store(
     blocking(move || crate::code::timeline::Store::open(&root, &folder)).await
 }
 
+/// What a chat's Code mode record says, read from the app's data folder
+/// alone (lot C4.1b, second pass): no Code mode, a run of the step
+/// timeline, a review of before the timeline, or a record that cannot be
+/// read (then nothing is routed on a guess).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CodeRecord {
+    Off,
+    Timeline { run_id: String, folder: PathBuf },
+    Legacy,
+    Unreadable,
+}
+
+/// The chat's Code mode record in `data_dir`.
+pub(crate) fn record_in(data_dir: &std::path::Path, session_id: &str) -> CodeRecord {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return CodeRecord::Unreadable;
+    }
+    match load_record(&store_in(data_dir, session_id)) {
+        Ok(None) => CodeRecord::Off,
+        Ok(Some(Record::Timeline(review))) => CodeRecord::Timeline {
+            run_id: review.run_id,
+            folder: review.folder,
+        },
+        Ok(Some(Record::Legacy(_))) => CodeRecord::Legacy,
+        Err(_) => CodeRecord::Unreadable,
+    }
+}
+
+/// The chat's Code mode run, followed (lot C4.1b): its id and its folder,
+/// when the chat is in Code mode on a run of the step timeline and the code
+/// service follows it now. What a Code mode runtime of its own serves.
+pub(crate) async fn followed_run(
+    app: &AppHandle,
+    session_id: &str,
+) -> Result<Option<(String, PathBuf)>, AppError> {
+    let store = store(app, session_id)?;
+    let record = blocking(move || load_record(&store)).await?;
+    let Some(Record::Timeline(review)) = record else {
+        return Ok(None);
+    };
+    follow(app, &review).await;
+    let followed = crate::code::service::run_for(session_id.trim())
+        .is_some_and(|run| run.run_id == review.run_id);
+    Ok(followed.then(|| (review.run_id.clone(), review.folder.clone())))
+}
+
 /// A timeline review's run, followed by the code service again: after a
 /// restart, or after the app let it go for being idle, the chat's next
 /// message in Code mode brings it back.
@@ -245,6 +292,29 @@ fn store(app: &AppHandle, session_id: &str) -> Result<PathBuf, AppError> {
     let base = crate::app_paths::app_data_dir(app)
         .map_err(|error| AppError::new("code_review_failed", error.to_string()))?;
     Ok(store_in(&base, session_id))
+}
+
+/// A chat's Code mode record on a run, written as the app writes it
+/// (tests of other modules: lot C4.1b, fourth pass).
+#[cfg(test)]
+pub(crate) fn write_timeline_record_for_tests(
+    data_dir: &std::path::Path,
+    session_id: &str,
+    run_id: &str,
+    folder: &std::path::Path,
+) {
+    let review = timeline_review::Review {
+        version: timeline_review::VERSION,
+        folder: folder.to_path_buf(),
+        started_at: "2026-11-16T00:00:00Z".into(),
+        session_id: session_id.into(),
+        run_id: run_id.into(),
+        base_tree: String::new(),
+        in_repository: false,
+    };
+    if let Err(error) = timeline_review::save(&store_in(data_dir, session_id), &review) {
+        panic!("the record was not written: {error:?}");
+    }
 }
 
 fn store_in(base: &std::path::Path, session_id: &str) -> PathBuf {
@@ -335,6 +405,10 @@ async fn stop_record(
     match record {
         Record::Legacy(_) => blocking(move || review::stop(&store)).await,
         Record::Timeline(review) => {
+            // Second pass, D8: while Code mode stops, the chat's own runtime
+            // is not started again, and its messages are refused, until the
+            // conversation is back in the shared home and the record gone.
+            let _stopping = crate::hermes_bridge::code_runtime::stopping(session_id);
             crate::code::commands::stop_app_run(app, session_id, Some(&review.run_id)).await;
             let timeline = timeline_store(app, &review.folder).await.ok();
             blocking(move || timeline_review::stop(&store, timeline.as_ref(), &review)).await

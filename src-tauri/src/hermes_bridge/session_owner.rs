@@ -265,6 +265,24 @@ pub(crate) async fn in_shared_home(any_home: &Path, ids: &[&str]) -> HashSet<Str
     found
 }
 
+/// Whether the shared home's database has `id`, or `None` when it exists
+/// and cannot be read (lot C4.1b, second pass: a Code mode chat whose home
+/// cannot be told is refused, never routed on a guess).
+pub(crate) async fn shared_has(any_home: &Path, id: &str) -> Option<bool> {
+    let path = shared_home(any_home).join("state.db");
+    if path.symlink_metadata().is_err() {
+        return Some(false);
+    }
+    let mut connection = open_hardened(&path).await.ok()?;
+    let present: Result<Option<(i64,)>, _> =
+        sqlx::query_as::query_as("SELECT 1 FROM sessions WHERE id = ? LIMIT 1")
+            .bind(id)
+            .fetch_optional(&mut connection)
+            .await;
+    let _ = sqlx::connection::Connection::close(connection).await;
+    present.ok().map(|found| found.is_some())
+}
+
 /// The conversations copied from the shared home at the split, beside both
 /// homes, written by the app alone.
 const SPLIT_SNAPSHOT_FILE: &str = "hermes-split-sessions.json";

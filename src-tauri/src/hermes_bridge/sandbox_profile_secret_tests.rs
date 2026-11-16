@@ -136,6 +136,8 @@ fn the_kernel_refuses_the_agents_secret_files() {
         jail_tmp: temp.first().map(PathBuf::as_path),
         loopback_ports: &[jail.loopback_port],
         listen_ports: &[jail.listen_port],
+        app_data: None,
+        data_reads: &[],
     });
     std::fs::write(&jail.profile_path, profile).unwrap();
     assert!(
@@ -201,6 +203,8 @@ fn profile_for(jail: &KernelJail, home: &Path, working: &Path, temp: &[PathBuf])
         jail_tmp: temp.first().map(PathBuf::as_path),
         loopback_ports: &[jail.loopback_port],
         listen_ports: &[jail.listen_port],
+        app_data: None,
+        data_reads: &[],
     });
     let path = jail
         .root

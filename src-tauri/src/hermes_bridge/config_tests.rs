@@ -18,6 +18,7 @@ fn render_hermes_config_roundtrips_windows_paths() {
                 database_path: PathBuf::from(format!(r"{root}\notes.sqlite3")),
                 coordinates_path: coordinates_path.clone(),
                 memory_enabled,
+                relay: None,
             };
             let web = JuneWebMcpConfig {
                 command: command.clone(),

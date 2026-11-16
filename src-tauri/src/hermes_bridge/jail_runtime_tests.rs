@@ -13,7 +13,6 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-use super::sandbox_profile::{build_sandbox_profile, jail_write_temp_roots, SandboxGrants};
 use super::{admin_once, admin_settings, home_prep, SANDBOX_EXEC_PATH};
 
 fn runtime_dir() -> PathBuf {
@@ -70,7 +69,6 @@ impl RealJail {
             .tempdir_in("/private/tmp")
             .unwrap();
         let jail_tmp = std::fs::canonicalize(jail_tmp_dir.path()).unwrap();
-        let temp = jail_write_temp_roots(Some(&jail_tmp));
         // The loopback ports the runtime gets (H2): its model's and its own.
         let free = || {
             std::net::TcpListener::bind("127.0.0.1:0")
@@ -80,19 +78,29 @@ impl RealJail {
                 .port()
         };
         let ports = [free(), free()];
-        let profile_text = build_sandbox_profile(&SandboxGrants {
-            home: &person,
-            hermes_home: &home,
-            runtime_dir: &runtime,
-            closed_homes: &[root.join(super::home_split::SHARED_HOME)],
-            temp_roots: &temp,
-            agent_cli_access: false,
-            working_dir: None,
-            result_dir: None,
-            jail_tmp: Some(&jail_tmp),
-            loopback_ports: &ports,
-            listen_ports: &ports[1..],
-        });
+        // Lot C4.1b: `root` is the app's data folder, closed to the jail
+        // but for what the runtime runs from, as the app writes it.
+        let profile_text =
+            super::sandbox_profile::app_jail_profile(&super::sandbox_profile::AppJail {
+                person: &person,
+                app_data: &root,
+                hermes_home: &home,
+                runtime_dir: &runtime,
+                agent_cli_access: false,
+                working_dir: None,
+                result_dir: None,
+                jail_tmp: Some(&jail_tmp),
+                loopback_ports: &ports,
+                listen_ports: &ports[1..],
+                kind: super::sandbox_profile::JailKind::SharedRuntime,
+            });
+        // The notes' database, as the app keeps it beside the homes.
+        let made = Command::new("/usr/bin/sqlite3")
+            .arg(root.join("notes.sqlite3"))
+            .arg("CREATE TABLE notes(id TEXT, title TEXT); INSERT INTO notes VALUES('n1', 'Secret plan');")
+            .status()
+            .unwrap();
+        assert!(made.success());
         let profile = root.join("hermes-sandbox.sb");
         std::fs::write(&profile, profile_text).unwrap();
         RealJail {
@@ -317,6 +325,9 @@ fn the_runtime_lives_with_its_home_read_only() {
         .arg(jail.ports[0].to_string())
         .arg("--port")
         .arg(jail.ports[1].to_string())
+        // Lot C4.1b: the agent's terminal cannot read the notes.
+        .arg("--notes")
+        .arg(jail.home.parent().unwrap().join("notes.sqlite3"))
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
@@ -501,29 +512,24 @@ fn the_jailed_reader_reads_the_sandboxed_home() {
     let results = std::fs::canonicalize(&results).unwrap();
     let person = PathBuf::from(std::env::var_os("HOME").unwrap());
     let jail_tmp = super::sandbox_profile::prepare_jail_tmp().unwrap();
-    let temp = jail_write_temp_roots(Some(&jail_tmp));
-    let shared = jail
-        .home
-        .parent()
-        .unwrap()
-        .join(super::home_split::SHARED_HOME);
     let reader = jail.dir.path().join("reader.sb");
-    std::fs::write(
-        &reader,
-        build_sandbox_profile(&SandboxGrants {
-            home: &person,
+    std::fs::write(&reader, {
+        // As the app writes it: the data folder closed but for the
+        // home and the reader's answers (lot C4.1b).
+        super::sandbox_profile::app_jail_profile(&super::sandbox_profile::AppJail {
+            person: &person,
+            app_data: jail.home.parent().unwrap(),
             hermes_home: &jail.home,
             runtime_dir: &jail.runtime,
-            closed_homes: &[shared],
-            temp_roots: &temp,
             agent_cli_access: false,
             working_dir: None,
             result_dir: Some(&results),
             jail_tmp: Some(&jail_tmp),
             loopback_ports: &[],
             listen_ports: &[],
-        }),
-    )
+            kind: super::sandbox_profile::JailKind::Reader,
+        })
+    })
     .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

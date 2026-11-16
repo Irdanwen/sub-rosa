@@ -1818,3 +1818,343 @@ configuration now also sets `maintenance.auto=false`, and
 store, traced (`GIT_TRACE2_EVENT`), starts no maintenance, while the same
 commit with maintenance switched back on (in the foreground) shows the
 trace sees one.
+
+## Addendum 2026-11-15: the jail reads nothing of the app's data but what its runtime runs from (lot C4.1b)
+
+The audit of lot C4.1 found that a jailed program could READ the app's
+database, `notes.sqlite3`: the notes, their transcripts, the memories. The
+profile denied writes almost everywhere and reads only of credential
+stores, so the whole data folder was readable: the database, the app's
+settings, its logs, the recordings, Studio's media, the code runs' stores,
+the shared home. The reason it stayed open is the `june_context` MCP
+server, which reads the database read only and ran inside the jail as a
+child of the runtime; every command of the agent (the terminal,
+`execute_code`, hooks, `!cmd`, checks) inherited the same right, since a
+process tree under `sandbox-exec` shares one profile.
+
+**Decision.**
+
+1. **The data folder is closed to reads and writes**
+   (`sandbox_profile::push_app_data`): `(deny file-read* file-write*
+   (subpath <app data>))`, written right after the write jail's base and
+   before every write grant that lies inside it (the runtime's state, a
+   reader's answers), so those grants still win (the last matching rule
+   wins); then `file-read-metadata` on the folder itself and on each folder
+   between it and a read lying deeper (`hermes/` for the shared skills, the
+   CLI's `code-cli/`), as literals: a `realpath`, and SQLite opening the
+   runtime's `state.db`, stat each of them (measured: without it the CLI's
+   runtime could not open its database), their listing stays refused; then
+   the closed list of reads. No rule after it allows a read.
+2. **The closed list** (`sandbox_profile::data_reads`, the only builder,
+   inside the data folder only): the runtime's own home, its installation
+   (`hermes-runtime/`), the built-in servers' scripts and the provider
+   proxy's coordinates (`hermes-mcp/`), the skills the person installed in
+   the shared home (`hermes/skills`, read only), a one-off reader's answer
+   folder, and, for the shared runtime only, the Studio gallery
+   (`studio-media`): the chat's media tools hand the agent the paths of what
+   they made and take them back (an image to animate). A Code mode runtime
+   and the reader do not read the gallery. Every jail reads the read-only
+   copies of the repositories a trusted project declares as references
+   (`code-references`, lot C3.3): a command cites them for the agent to
+   read (found by the full suite of this lot). The CLI's: its home, the
+   runtime, its `code-cli/mcp`, the references' copies.
+   **The list is not empty, honestly:** the commands of the agent can still
+   read what their runtime reads, because they share its profile: the
+   runtime's home (`config.yaml` with the provider proxy's and the notes
+   relay's tokens, `state.db` with every conversation of the sandboxed
+   home, Hermes's own `memories/`), its installation, the coordinates file.
+   They no longer read the notes' database, the app's settings and logs,
+   the recordings, the code runs' stores and reviews, the shared
+   home's state and config, the account's staging, or anything the app
+   adds there later.
+3. **The notes' server runs outside the jail, through the app's
+   loopback** (`hermes_bridge/context_relay.rs`). Two alternatives failed:
+   a profile of its own inside the jail is impossible (measured on macOS
+   26: `sandbox_apply` from a process already under a non-trivial profile
+   is refused, `sandbox-exec: sandbox_apply: Operation not permitted`), and
+   a nested profile could only narrow the jail's anyway; letting the jail
+   keep the database's file open for the server would leave it to every
+   command. So the jail runs `june_context_relay.py`, which connects to the
+   app's relay on the loopback and greets it with `<token> june_context`;
+   the app checks the token in constant time and the name against a closed
+   list of one, and runs what IT decided for that name (the interpreter,
+   the script, the database, the memory switches, the proxy's
+   coordinates) under a profile of its own (`hermes-context-mcp.sb`: the
+   data folder closed but for the database and its side files, the scripts
+   and the runtime; nothing written but devices; no connection but the
+   provider proxy's port and the system log; credential stores refused),
+   then carries bytes both ways; when either side ends, the server's own
+   group is killed by its pid. At most eight connections at once. The
+   unrestricted runtime and the gateway (no jail) keep the server as their
+   child. **What the relay does not do:** tell the runtime from its
+   commands. They share a sandbox, and the token is in the runtime's
+   `config.yaml`, which it must read: a command can ask the server what the
+   agent's own tools ask it (search the notes, read one, search the
+   memories), as it could already ask the provider proxy's note routes with
+   the token in the coordinates file. It cannot read the database's file.
+4. **One builder of the app's profiles**, `sandbox_profile::app_jail_profile`
+   (`AppJail`): the shared sandboxed runtime, a Code mode runtime of its own
+   (ADR-0127 addendum of the same date), the one-off reader, and the real
+   jail tests render through it.
+
+**Measured** (`sandbox_profile_data_tests.rs`, under the kernel, a data
+folder laid out as the app's with a real SQLite database):
+`cat notes.sqlite3` → `Operation not permitted`; `sqlite3 notes.sqlite3
+'SELECT ...'` fails and prints nothing; Python's `open()` →
+`PermissionError`; the app's settings, its logs, the shared home's
+`config.yaml` and the folder's listing refused; the runtime's config, its
+installation, `hermes-mcp/` and the shared skills read; the database not
+written. `context_relay_tests.rs`: the relay's script, run under the same
+jail, returns the note searched from a server the app started; a wrong
+token, a server off the list, a greeting without its space or too long run
+nothing and get nothing back; a ninth connection is closed at once; the
+server's own profile reads the database and refuses the settings and any
+write. Under the real pinned runtime (`jail_runtime_tests`,
+`the_runtime_lives_with_its_home_read_only`, the data folder closed as the
+app writes it), the runtime lives (dashboard, a session, a turn of every
+tool) and its terminal's `cat`, `sqlite3` and Python `open()` of the notes'
+database are refused. Mutants (ADR-0127 addendum of the same date, its
+campaign): the data folder's refusal removed from `push_app_data`, the
+closed list widened to the whole folder, the refusal written after the
+runtime's state, the relay without its token or serving any name, and the
+notes' server reading all of the app's data are each killed.
+
+## Addendum 2026-11-16: a home of its own for a Code mode runtime, every build's data closed (lot C4.1b, second pass)
+
+The independent audit of lot C4.1b (6.4/10) found the notes' file closed
+(about thirty attempts refused) but the Code mode runtime sharing the
+sandboxed home: its commands read and WROTE `state.db`, every conversation
+of the sandboxed side (the auditor injected a message into another chat),
+`sessions/`, `config.yaml` and `mcp-tokens/`; and the built-in
+`session_search` read all of `state.db` in the runtime's own process, so
+narrowing the commands alone could not have closed it.
+
+**Decision.**
+
+1. **A home per Code mode run**, `<data>/hermes-code-<run id>` (the id is
+   one the app makes, `run_` and hexadecimal digits, checked before it
+   names a path: `code_runtime::home_path`). Its `config.yaml` is rendered
+   for it alone (`code_runtime::render_config`: its own completion proxy
+   and token, the code tools, the checks and the notes' read tools; no
+   server of the app's chat), its `state.db` holds its conversation and
+   nothing else, its caches, skills and soul are its own.
+2. **Its jail opens that home alone** (`JailKind::CodeRuntime`): its home,
+   its installation, the projects' references; never the sandboxed home,
+   the shared home, another run's home, `hermes-mcp/` (the shared proxy's
+   coordinates and token) or the gallery. The data folder's refusal does
+   the rest.
+3. **The conversation moves through the app**, never through a shared
+   folder: when its runtime first starts, the app takes the conversation
+   out of the sandboxed home and into the run's home; when Code mode stops
+   (or its run changes), back. Each move is the runtime's own export and
+   import (`subrosa_admin.py`, ops `export_session`, with the compression
+   lineage, and `replace_session`), each run in a jail: under the
+   sandboxed home's reader for that home, under a reader of the run's home
+   (`sandbox_profile::prepare_code_reader`) for the other. The export the
+   jail wrote is data: an import may name only that conversation, its
+   lineage in the home it lands in, or sessions that home does not have;
+   never another conversation of that home, which it would replace. The
+   app's own durable rows do not hold a Hermes conversation unless an
+   account mirrors it, so they cannot be the source; the runtime's own
+   format is.
+4. **Read where it lives.** While Code mode runs, the webview's reads and
+   writes of that conversation go to its run's runtime, or, when that is
+   not running, to a one-off reader of its home (`home_split::api_json`,
+   `code_runtime::route_for`). The list of conversations still shows the
+   sandboxed home's row for it (its title and preview as Code mode found
+   them) until it is given back.
+5. **Kept or removed, by a written rule.** A run's home lives while its run
+   is Code mode's (an app restart takes it up again); when Code mode
+   stops, the conversation is given back and the home removed; a home that
+   could not give its conversation back is kept and said in the log, and
+   `sweep_homes` tries again at the next start of a Code mode runtime. A
+   home whose run is no longer running and was never given a conversation
+   is removed. Past six kept homes, the caches of the oldest no runtime
+   uses are emptied (they are rebuilt; the conversation stays).
+6. **Every build's data folder is closed**, not only this build's
+   (`sandbox_profile::every_builds_data`, audit D1):
+   `~/Library/Application Support/xyz.carpediem.subrosa*` and all they
+   hold, the CLI's `--data-dir` folder, then this build's closed list. The
+   runtime's installation is read wherever it lies (in the app it is this
+   build's own; a test or a CLI run may use another build's), with the
+   metadata of the folders on its way, nothing else of that build. Its
+   path is written canonical in every profile (the CLI's too): Seatbelt
+   judges the real path, and a runtime reached by a link into another
+   build's folder fell under the closing rule; the link itself stays
+   readable, since the command is started by its path (measured, the
+   gate's two real CLI runtimes did not start before it: `execvp` of the
+   linked `hermes` refused).
+7. **The notes' server is narrower than the jail that drives it** (audit
+   D7): the person's home refused but for the database and its side files,
+   the secret conversations' list beside it (`search_past_chats` works for
+   the shared runtime again, D5), the scripts, the runtime and the
+   interpreter's own installation; the interpreter the one program it may
+   run; the measured system services; no signal to another process; the
+   provider proxy's port (none for a read-only server) and the system log.
+8. **A kernel limit, written (audit D9):** inside a refused folder, `stat`
+   answers `EPERM` for a file that exists and `ENOENT` for one that does
+   not; the existence of a name can be told, never its size, its
+   attributes, its content or the folder's listing. Seatbelt has no rule
+   that hides it.
+
+**What it does not do.** The commands of a Code mode runtime still read its
+own home, its own conversation included, and its own tokens (its
+completion proxy's, its relay token): what they can reach with them is its
+model and the notes' read tools. Measured while testing the notes'
+server's profile: `(deny signal (target others))` refuses a `SIGTERM`, but
+a `SIGCONT` sent from under it was not refused; the test holds the
+`SIGTERM`. Whether the kernel mediates `SIGCONT` at all is not settled
+here, and the same rule guards the jail.
+
+## Addendum 2026-11-16: a conversation comes back only as it was given, signals and runtimes closed (lot C4.1b, third pass)
+
+The counter-audit of the second pass (6.8/10) found the give back trusting
+the jail (H1): the run's `state.db` is the jail's to write, so its export
+is a request, and the import kept a `parent_session_id` the run had made
+up. Measured: a run made its conversation a child of the person's chat A
+and added a message; given back, resuming chat A loaded the injected
+message. It also found the waiting room of the notes' relay shared between
+runtimes (M2), a runtime that its own commands could keep out of the relay
+(B1), homes of runs left `running` never swept (B2), a runtime folder
+opened wherever it led (B3), and the second pass's note on signals wrong
+(B4).
+
+**Decision.**
+
+1. **The app records what it gives, outside every jail** (H1,
+   `code_handoff.rs`): at take in, `code-handoff/<run id>.json` in the
+   app's data folder (no profile opens it) holds the exact ids given, the
+   parent each had, and the conversation's revision in the sandboxed home.
+   At give back the export is admitted only when every id is a given one
+   (with the parent it was given) or a NEW id whose parent chain, through
+   new ids of the same export, ends on a given one (a compression made in
+   the run); a message must belong to the session that carries it; only
+   the fields the runtime's import reads pass (`SESSION_FIELDS`,
+   `MESSAGE_FIELDS`). Anything else refuses the whole import, with a
+   sentence in the log: the conversation stays in the sandboxed home as it
+   was at take in, and the run's export is archived in
+   `code-handoff/archive/`. The admin script replaces the ids the app names
+   (`given`), never a lineage read in a database a jail writes, puts them
+   back if the import fails, and still refuses an export naming another
+   conversation of the home.
+2. **A conversation that moved outside Code mode is never written over**
+   (M4): the sandboxed home's copy is read again at give back; when its
+   revision (its sessions' messages, hashed) differs from the one recorded
+   at take in, or it is gone, the app's version stays and the run's is
+   archived.
+3. **A stop and a start never run beside each other** (M4): the stop takes
+   the start lock for its whole length (`stop_under_lock`), `connect` reads
+   the stopping mark and the record again once it holds it, and a runtime
+   whose chat started stopping, or whose record moved on, while it
+   started is stopped at once rather than registered (`register`). Every
+   move of a conversation (take in, give back, sweep) happens under that
+   lock.
+4. **Every home left behind is handed back** (B2): the sweep, at each start
+   and now at launch and resume (`background::sweep`), gives back the
+   conversation of any home no runtime uses (a running run's included: the
+   app was killed, or its runtime died; its next start takes it in again)
+   and removes the home; a home whose give back could not run is kept.
+5. **A runtime folder is opened only when it is one** (B3,
+   `runtime_dir_admissible`): its canonical path is named `hermes-runtime`
+   and lies outside every `xyz.carpediem.subrosa*` data folder, or is
+   exactly a build's own `hermes-runtime`. Otherwise no profile is written
+   and nothing starts (the app's jails, the notes' server, the CLI).
+6. **Signals** (B4): every jail and the notes' server now say
+   `(deny signal)` then `(allow signal (target same-sandbox))`.
+   **Correction of the second pass's note:** the audit measured that
+   `(deny signal (target others))` lets every signal through, `SIGTERM` and
+   `SIGKILL` included, to a process of the sender's own process group,
+   whatever its sandbox; the `SIGCONT` seen "not refused" came from that,
+   not from the kernel. The rule held only because each jailed launch has a
+   session of its own. The new form does not depend on it, and its test
+   sends `TERM`, `KILL`, `STOP` and `CONT` from inside each jail to a
+   process of the same group outside it: all refused; its own child it
+   still stops.
+
+**The relay** (the notes' server, ADR-0127 addendum of the same day, M2 and
+B1): each Code mode runtime has a listener of its own, closed with it, and
+its jail reaches that port alone; a token's first connection (the
+runtime's own, made by its MCP discovery at launch, before any turn and so
+before any command) keeps its place for as long as it lives, and anything
+else with the same token holds two places at most.
+
+**What it does not do.** A command still holds its runtime's relay token
+(the runtime reads it from its config, so its commands can): with it, it
+reaches the read tools and two places, never the runtime's. If the
+runtime's own connection ends (`/reload-mcp`), a command connected at that
+moment may take its place until it lets go; that harms only its own run. A jail is not bounded in the files it opens: a flood of connections that
+it keeps open can take every ephemeral port of the machine (measured while
+testing: then no loopback connection of anything opens); Seatbelt has no
+rule for it, and the app does not lower the jail's file limit. That is a
+denial of service of the machine, not a read or a write.
+
+**Measured (2026-11-16, offline, free).** The audit's own essay, through the
+app's take in and give back, under the run's real jail: the agent makes its
+conversation a child of chat A and adds an injected message; the give back
+refuses the whole import, chat A resumes as itself with its two messages,
+and the conversation stays as given; a run that only adds a turn is taken
+back. The counter-audit's essays of both passes, replayed on a copy as
+tests of non-regression: every `defect_*` of the first pass and the
+second's `defect_sigcont_leaves_the_code_jail` now fail (their defects are
+gone), every `holds_*` passes, and the first pass's `lab_server_profile_reach`
+still fails as in the second (the notes' server runs no `/bin/sh`);
+`lab_cross_eviction_in_the_waiting_room`,
+given each runtime its own relay as the app now does, serves 100 greetings
+of 100; its shell essays: the import guard holds, and `lineage_hijack.sh`
+stops at its first import, which no longer runs without the app's `given`
+(chat A unchanged). Two of its essays describe what this pass leaves: a
+command that connects before its runtime takes the runtime's place
+(`defect_a_command_can_exhaust_the_relay`, the order a runtime's launch
+prevents), and `lab_secret_mark_and_the_runs_home`, which calls the marks
+without the take in that now carries them. The pinned runtime under its
+Code mode profile, unchanged: ready in 1.2 s, 131 MiB at start, 231 MiB
+after the turn, its ledger holding the refused `example.org` alone.
+
+**The third campaign** (on a copy, the reaper's barrier checked by `cmp`
+before and after each mutant): 12 mutants, 12 killed, one per point and
+the audit's two survivors: the give back's parent check removed (H1), the
+admin script's guard off (the audit's P3), the closed list of fields not
+applied (M1), one waiting room for every relay (M2), the secret mark not
+carried (M3), the stop looking for its runtime before it takes the lock,
+a runtime registered whatever the stop, the revision ignored (M4), no cap
+on what shares a token (B1, the audit's P4), homes left behind kept (B2),
+any runtime folder opened (B3), the second pass's signal rule (B4). M2
+survived twice first: the test's flood held its connections and stopped at
+its file limit, then its greetings came too fast to wait; it now churns
+(each connection reset when dropped) and a greeting takes 60 ms, as a
+runtime's relay script starting under load may.
+
+## Addendum 2026-11-16: a jail's open files bounded (lot C4.1b, fourth pass)
+
+The third pass wrote as a limit that a jail could take every ephemeral port
+of the machine by keeping connections open; the counter-audit asked it
+closed (B4).
+
+**Decision.** Every process started in a session of its own
+(`sandbox_profile::own_session`: the runtimes, shared and of Code mode, the
+CLI's, the notes' server, the readers, a jailed run) has `RLIMIT_NOFILE`
+bounded, soft and hard, to `JAIL_OPEN_FILES` (1024) before it runs: four
+times the 256 macOS gives an app it starts, which the runtime already lives
+in; the real runtimes of the tests run under it. A process cannot raise a
+hard limit; tested from inside a Code mode jail (`ulimit -Hn 4096` and
+`ulimit -n 2048` refused). What remains: the bound is per process, so a
+jail that starts many processes holds more ports, each bounded; that is a
+denial of service of the machine, ended with its Code mode, and still not a
+read or a write.
+
+**The counter-audit's mutants** P3 (the admin script's guard off) and Q4
+(the run not read again under the start lock) are now killed by the suite
+itself (`the_admin_script_never_replaces_another_conversation`, skipped
+where no runtime is installed; `a_start_is_refused_when_its_run_changed_while_it_waited`).
+
+**The fourth campaign** (on a copy, the barrier checked by `cmp` before and
+after each mutant): 6 mutants, 6 killed: the run's proxy reading the
+session a request names (M-1), the counter-audit's Q3 in this pass's form
+(the home read in the request), Q4, P3, a content part of another type
+relayed (B1), the open files unbounded (B4). The counter-audit's third
+essays replayed: every `holds_*` holds; its M1 essay now has the video,
+the unknown part, audio by address and a provider's `tool_choice` refused;
+its M3 essay still prints a made-up session not held, because it asks the
+general rule directly, which a run's proxy no longer uses (the run's proxy
+itself, tested, refuses it); its B1 essay shows the `/reload-mcp` limit,
+left for later with the oversized export (`_pilot/suivis.md`).

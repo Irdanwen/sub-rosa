@@ -755,6 +755,7 @@ pub fn run() {
             code::guard::commands::code_run_guard,
             code::guard::commands::code_run_set_budget,
             code::egress_proxy::commands::code_run_network,
+            hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,
             code::commands::code_timeline_turn_ended,
@@ -1573,6 +1574,7 @@ pub fn run() {
                 {
                     dictation::stop_helper(app);
                     hermes_bridge::shutdown(app);
+                    hermes_bridge::code_runtime::stop_all();
                 }
                 carpe_diem::sidecar::shutdown(app);
             }

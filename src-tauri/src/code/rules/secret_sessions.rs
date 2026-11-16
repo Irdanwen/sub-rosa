@@ -363,6 +363,41 @@ where
     refusal_from(state(), &memory, values, body, named, facts).await
 }
 
+/// Why a Code mode run's own proxy refuses a request (lot C4.1b, fourth
+/// pass, M-1). No identity is read from the request: its jail writes the
+/// headers. The proxy serves one conversation, whose home and sessions the
+/// app gave it: when one of those sessions is marked, it is marked in that
+/// home too, and every request of the home is then held as one naming no
+/// conversation is (a session named, absent, unknown or made up changes
+/// nothing). A value the app served still holds any request that carries it.
+pub async fn run_refusal<F, Fut>(
+    body: &[u8],
+    home: &str,
+    sessions: &[String],
+    facts: F,
+) -> Option<String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = super::secrets::ModelFacts>,
+{
+    let own: Vec<&str> = sessions.iter().map(String::as_str).collect();
+    if marked(&own) {
+        for session in &own {
+            mark_in(session, Some(home));
+        }
+    }
+    refusal(
+        body,
+        Named {
+            session: None,
+            received: None,
+            home: Some(home),
+        },
+        facts,
+    )
+    .await
+}
+
 async fn refusal_from<F, Fut>(
     marks: Result<File, ()>,
     memory: &HashMap<String, String>,

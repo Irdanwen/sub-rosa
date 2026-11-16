@@ -6089,3 +6089,154 @@ non ASCII (joker d'une à trois lettres), hors projet (`~/.claude`, `~/.claude.j
 `~/.config/opencode`, `CLAUDE.md` d'un parent), liens (nom écrit et cible réelle).
 Prison de la vue git : `(deny signal)` + `(allow signal (target same-sandbox))`, comme
 C4.1b. Addendum d'ADR-0126. Aucun fichier upstream touché.
+
+## Le runtime propre au mode Code et le dossier de données fermé (lot C4.1b, 2026-11-15, addenda d'ADR-0127 et ADR-0140)
+
+Deux constats de l'audit de C4.1 : un programme emprisonné lisait la base de
+l'app (`notes.sqlite3` : notes et mémoires), et le mode Code d'un chat
+tournait dans le runtime partagé, sans le proxy d'egress de son run. Rien
+dans `june-api/`, aucun patch Hermes géré, aucune migration.
+
+- **Le dossier de données fermé** : `sandbox_profile.rs` refuse lecture et
+  écriture de tout `<app data>` (`push_app_data`), juste après la base de la
+  prison d'écriture, puis rouvre en lecture une liste fermée construite par
+  `data_reads` seule : la maison du runtime, son installation, `hermes-mcp/`
+  (scripts des serveurs intégrés et coordonnées du proxy), les skills de la
+  maison partagée, le dossier de réponses du lecteur ponctuel, les copies en
+  lecture seule des références d'un projet (`code-references`), et la galerie
+  du Studio (`studio-media`) pour le seul runtime partagé (les outils média
+  du chat rendent et reprennent ces chemins). Les profils de
+  l'app passent par `app_jail_profile` (un seul constructeur pour le runtime
+  partagé, le runtime du mode Code, le lecteur et leurs tests) ; le CLI
+  ferme son `--data-dir` de la même façon.
+- **Le relais des notes** (`hermes_bridge/context_relay.rs`,
+  `hermes/june_context_relay.py`) : le serveur `june_context` tourne hors de
+  la prison, lancé par l'app sous son propre profil
+  (`hermes-context-mcp.sb`), et la prison le joint par la boucle locale avec
+  un jeton ; un profil ne peut pas être resserré depuis la prison
+  (`sandbox_apply` refusé, mesuré).
+- **Le runtime propre** (`hermes_bridge/code_runtime.rs`, commande
+  `code_runtime_connect`) : un processus par chat en mode Code, lancé par
+  `spawn_in_run`, avec son profil (réseau du run en dernier), son proxy
+  d'egress (registre dans la base de l'app), un environnement fermé, les trois
+  hôtes du runtime coupés (`TIRITH_ENABLED=0`, `.update_check`, et ses deux
+  caches de modèles écrits par l'app : `context_length_cache.yaml` et
+  `cache/openrouter_model_metadata.json`, `model.context_length` étant
+  impossible dans une config partagée) ; arrêté par le reaper à l'arrêt du mode Code et à
+  la sortie de l'app. Deux au plus.
+- **Le front** : `src/lib/code/runtime.ts`, `useHermesGateways`
+  (`gatewayForSession`, `hasOwnRuntime`, `resolveRuntimeSession` qui reprend
+  le chat sur son runtime, `session.active_list` demandé aussi aux runtimes
+  propres), `useSessionActivity` (`unreachableSessions`).
+- **La config partagée** : les deux runtimes lisent le même `config.yaml`
+  (rechargé quand il change) ; `code::trust::runtime::home_trusted` ne le
+  façonne « de confiance » que si tous les runtimes de la maison le sont.
+
+### Fichiers upstream modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes_bridge.rs` | `pub(crate) mod code_runtime;`, `mod context_relay;`, `relay: None` dans `sync_june_context_mcp` et le constructeur de test, `context_relay::for_home` en tête de `sync_hermes_config` | Réappliquer les cinq lignes |
+| `src-tauri/src/lib.rs` | `code_runtime_connect` dans la liste desktop de `generate_handler!`, `code_runtime::stop_all()` dans `RunEvent::Exit` | Réappliquer les deux lignes |
+| `src/components/agent/AgentWorkspace.tsx` | `gatewayForSession` aux quatre appels par session (reprise des abonnements, envoi, compression), `hasOwnRuntime` sur le chemin d'une session créée, un commentaire resserré (cliquet de taille) | Réappliquer les appels ; garder le fichier sous son plafond |
+| `src/locales/{en,fr,de,it,es,pt-BR}.json`, `backend-messages.json` | 2 phrases d'erreur (`pnpm i18n:extract`, traduites) | Relancer l'extraction |
+
+### Pièges
+
+- **L'ordre** : le refus du dossier de données vient avant toute autorisation
+  d'écriture qui le traverse (l'état du runtime), sinon il l'emporterait sur
+  elles ; aucune règle après lui n'autorise une lecture. Testé
+  (`sandbox_profile_data_tests.rs`).
+- **Le jeton du relais** est dans `config.yaml`, que les commandes de l'agent
+  peuvent lire : elles peuvent interroger les outils du serveur des notes
+  (comme elles pouvaient déjà le proxy du fournisseur), jamais lire le
+  fichier.
+- **Ne jamais réécrire `config.yaml` de la maison bac à sable avec la
+  confiance d'un seul dossier** : passer par `shape_config` (donc
+  `home_trusted`).
+
+### Passe 2 (2026-11-16, après l'audit indépendant, 6,4/10, et la revue de sécurité)
+
+- **Une maison par run du mode Code** (`<data>/hermes-code-<run id>`) : config
+  rendue pour elle seule (`code_runtime::render_config`), son `state.db`
+  ne tient que sa conversation, ses caches, skills et soul. Sa prison
+  (`JailKind::CodeRuntime`) n'ouvre que cette maison, son installation et
+  les références : jamais `hermes-sandboxed`, `hermes/`, `hermes-mcp/`
+  (le jeton du proxy partagé), la galerie ni la maison d'un autre run.
+- **La conversation entre et sort par l'app**, par l'export et l'import du
+  runtime lui-même (`subrosa_admin.py`, ops `export_session` et
+  `replace_session`), chaque fois sous une prison de lecteur ; la webview
+  la lit dans la maison du run pendant le mode Code
+  (`home_split::api_json` → `code_runtime::route_for`). À l'arrêt du mode
+  Code : rendue à la maison bac à sable, puis la maison supprimée ; balayage
+  et borne (`sweep_homes`, `MAX_KEPT_HOMES`).
+- **Ses jetons** : un proxy de complétion à lui
+  (`headless::start_provider_proxy_for_app`, `/v1/models` et
+  `/v1/chat/completions` seulement), un jeton de relais à lui vers un
+  serveur des notes `--scope=read-only`.
+- **Le relais** : jetons par runtime (`register`, `revoke`), salle d'attente
+  (500 ms, 8 en attente, la plus ancienne évincée), 3 serveurs par jeton ;
+  profil du serveur plus étroit que la prison (maison de la personne
+  refusée, exec de l'interpréteur seul, mach en liste, aucun signal).
+- **Tous les dossiers `xyz.carpediem.subrosa*`** refusés
+  (`sandbox_profile::every_builds_data`).
+- **Aiguillage fermé** (`code_runtime::decide`), sortie sérialisée
+  (`code_runtime::stopping`), la récupération du socket d'un runtime Code ne
+  touche que son chat (`use-hermes-gateways.ts`).
+- Le registre de confiance partagée de la passe 1 est retiré : chaque
+  maison a sa config.
+
+| Fichier upstream | Changement | Re-merge |
+|---|---|---|
+| `src/locales/*.json`, `backend-messages.json` | 8 phrases de plus (refus de l'aiguillage, carte) | Relancer l'extraction |
+
+### Passe 3 (2026-11-16, après la contre-vérification, 6,8/10)
+
+- **Le retour de la conversation ne fait plus confiance à la prison**
+  (`hermes_bridge/code_handoff.rs`) : au take_in, l'app écrit hors de
+  toute prison (`<data>/code-handoff/<run id>.json`) les ids donnés, le
+  parent de chacun et la révision de la conversation ; au retour, seuls
+  ces ids (même parent) et les ids nouveaux rattachés à eux passent, les
+  messages doivent appartenir à leur session, liste blanche des champs ;
+  sinon refus entier, journal, export du run archivé
+  (`code-handoff/archive/`). `subrosa_admin.py` remplace les ids que l'app
+  nomme (`given`) et remet l'ancien en place si l'import échoue.
+- **Révision** : une conversation qui a avancé hors du mode Code (ou
+  supprimée) n'est jamais écrasée ; la version de l'app reste.
+- **Arrêt et démarrage sérialisés** (`stop_under_lock`, relecture dans
+  `connect`, `register` refuse un runtime lancé pendant un arrêt).
+- **Balayage** au lancement (`background::sweep` →
+  `code_runtime::sweep_left_homes`) : toute maison sans runtime est rendue
+  puis supprimée, celle d'un run `running` comprise.
+- **Proxy de complétion** : liste fermée de champs
+  (`hermes_bridge/completion_fields.rs`, pour l'app et la CLI) ; la maison
+  servie est fixée au lancement (marques secrètes lues pour elle, jamais
+  l'en-tête) ; la marque secrète suit la conversation au take_in et au
+  retour (`code_handoff::carry_marks`).
+- **Relais** : un écouteur par runtime du mode Code (`context_relay::OwnRelay`),
+  première connexion d'un jeton réservée, 2 places pour le reste.
+- **Dossier du runtime** accepté seulement s'il en est un
+  (`sandbox_profile::runtime_dir_admissible`) ; **signaux** :
+  `(deny signal)` + `(allow signal (target same-sandbox))` dans toutes les
+  prisons et le serveur des notes.
+- Aucune phrase nouvelle pour la webview (les refus du retour vont au
+  journal) ; la CLI a un refus de plus (`code_runtime_folder_refused`).
+
+### Passe 4 (2026-11-16, après la contre-vérification, 8,5/10)
+
+- **Le proxy d'un run ne lit aucune identité dans la requête**
+  (`provider_proxy::RunScope`, `secret_sessions::run_refusal`) : sa maison
+  et sa session viennent de l'app ; conversation marquée → toute requête
+  retenue vers le TEE, quelle que soit la session nommée. Le service range
+  la marque d'un run dans la maison que l'app lui a faite
+  (`code_runtime::home_of_run`).
+- **Messages en liste fermée** (`completion_fields`) : clés de message,
+  parties `text` / `image_url` en `data:` / `input_audio` en données, tout
+  autre type refusé ; `tool_choice` limité aux fonctions déclarées.
+- **`RLIMIT_NOFILE` = 1024**, doux et dur, dans `own_session` (toutes les
+  prisons et le serveur des notes).
+- Tests de la suite pour les mutants Q4 et P3 de l'auditeur.
+- Suite (contre-vérif 9,0) : le proxy du CLI reçoit le `RunScope` de son run
+  (`code::cli::run::cli_completion_proxy`, `code_runtime::file_run_home`) ;
+  rôles de message en liste fermée (`system`, `developer`, `user`,
+  `assistant`, `tool`).

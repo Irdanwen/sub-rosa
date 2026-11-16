@@ -546,6 +546,21 @@ def write_message(payload: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+# A Code mode runtime of its own reaches this server through the app's relay
+# (lot C4.1b, second pass): it is given these tools only, a closed list of
+# reads of the notes' database. Never a write (create_note, append_to_note),
+# never the proxy's tools (calendar, health, finances), never the other
+# conversations (search_past_chats), whatever the arguments say.
+READ_ONLY_SCOPE = "read-only"
+READ_ONLY_TOOLS = (
+    "search_meeting_notes",
+    "get_note",
+    "search_dictation_history",
+    "search_project_files",
+    "search_user_memories",
+)
+
+
 def handle_message(
     db_path: Path,
     message: dict[str, Any],
@@ -557,6 +572,19 @@ def handle_message(
     method = message.get("method")
     request_id = message.get("id")
     personal = scope == PERSONAL_DATA_SCOPE
+    if scope == READ_ONLY_SCOPE:
+        # No proxy, no other conversation: the closed list alone.
+        proxy_coords = ""
+        past_chats_enabled = False
+        if method == "tools/list":
+            tools = [tool for tool in TOOLS + [MEMORY_TOOL] if tool["name"] in READ_ONLY_TOOLS]
+            if not memory_enabled:
+                tools = [tool for tool in tools if tool["name"] != "search_user_memories"]
+            return response(request_id, {"tools": tools})
+        if method == "tools/call":
+            name = (message.get("params") or {}).get("name")
+            if name not in READ_ONLY_TOOLS:
+                return error_response(request_id, -32602, f"Unknown tool: {name}")
 
     if method == "initialize":
         return response(

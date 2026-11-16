@@ -10,7 +10,13 @@ atomic writes, installers), so a change made here is the change the
 dashboard would have made, only written from outside the jail.
 
 Input (stdin, JSON): {"method": "PUT", "path": "/api/skills/toggle", "body": {...}},
-or {"op": "sync_skills"} to copy the runtime's bundled skills into the home.
+or {"op": "sync_skills"} to copy the runtime's bundled skills into the home,
+or {"op": "export_session", "session_id": "..."} to read one conversation
+(with its compression lineage) as the runtime's own export, or
+{"op": "replace_session", "session_id": "...", "given": [...], "sessions": [...]}
+to put such an export in the home in place of the sessions the app names in
+`given` (lot C4.1b: a Code mode runtime of its own takes the conversation
+in, and gives it back; the app checks what comes back, `code_handoff.rs`).
 Environment: HERMES_HOME and HERMES_DASHBOARD_SESSION_TOKEN, set by the app.
 Output (the file after --out, JSON): the route's status and body, and the
 runtime's config.yaml as it stands after the change (the app keeps the
@@ -117,6 +123,9 @@ def main():
     args = parser.parse_args()
     request = json.loads(sys.stdin.read() or "{}")
     home = os.environ["HERMES_HOME"]
+    if request.get("op") in ("export_session", "replace_session"):
+        _write(args.out, _session_op(request))
+        return
     if request.get("op") == "sync_skills":
         # The runtime copies its bundled skills into the home when it starts;
         # the sandboxed one no longer can, so the app does it first.
@@ -165,6 +174,65 @@ def main():
         "env_secrets": secrets,
     }
     _write(args.out, result)
+
+
+def _session_op(request):
+    """One conversation out of the home, or into it, by the runtime's own
+    export and import (`hermes_state.SessionDB`). Nothing else is read or
+    written: the import replaces the sessions the app names, and every other
+    session it carries must be new to this home."""
+    from hermes_state import SessionDB
+
+    session_id = str(request.get("session_id") or "")
+    if not session_id or len(session_id) > 200:
+        return {"status": 400, "body": "a session id is required", "config": None}
+    db = SessionDB()
+    if request["op"] == "export_session":
+        lineage = db.get_compression_lineage(session_id) or [session_id]
+        sessions = [db.export_session(sid) for sid in lineage]
+        sessions = [s for s in sessions if s]
+        if not sessions:
+            return {"status": 404, "body": "no such session", "config": None}
+        return {"status": 200, "body": sessions, "config": None}
+    sessions = request.get("sessions")
+    if not isinstance(sessions, list) or not sessions:
+        return {"status": 400, "body": "sessions must be a list", "config": None}
+    ids = [str((s or {}).get("id") if isinstance(s, dict) else "") for s in sessions]
+    if session_id not in ids:
+        return {"status": 400, "body": "the export is not this conversation", "config": None}
+    # Third pass (audit H1): what this home may lose is what the app gave
+    # or took, by its own record (`given`), never a lineage read here, in a
+    # database a jail writes. Any other id of the import must be new to
+    # this home: never another conversation, which it would replace.
+    given = request.get("given")
+    if not isinstance(given, list) or not all(isinstance(g, str) for g in given):
+        return {"status": 400, "body": "the given sessions are required", "config": None}
+    replaced = set(given) | {session_id}
+    for sid in ids:
+        if sid not in replaced and (not sid or db.get_session(sid) is not None):
+            return {"status": 400, "body": "the export names another conversation", "config": None}
+    # What is replaced is kept until the import is in: an import that fails
+    # puts it back.
+    kept = [s for s in (db.export_session(sid) for sid in sorted(replaced)) if s]
+    for sid in sorted(replaced):
+        try:
+            db.delete_session(sid)
+        except Exception:
+            pass
+    try:
+        result = db.import_sessions(sessions)
+    except Exception as error:  # noqa: BLE001
+        result = {"ok": False, "errors": [str(error)]}
+    if not result.get("ok"):
+        for sid in sorted(replaced):
+            try:
+                db.delete_session(sid)
+            except Exception:
+                pass
+        if kept:
+            db.import_sessions(kept)
+        return {"status": 400, "body": result, "config": None}
+    return {"status": 200, "body": result, "config": None}
 
 
 def _write(out, result):
