@@ -516,3 +516,42 @@ refused (`PassStats.refused` 0): no block type Claude Code sends is
 off the closed list. Which fields were removed is not known yet: the
 passthrough logs them through `tracing`, which the code CLI does not
 print. Routing that log to the CLI's stderr is a follow-up.
+
+## Addendum 2026-11-16: what a security review of C4.3 found, closed by construction
+
+Three medium defects, each an opening that failed open; each is now a
+test and a mutant.
+
+1. **A configuration folder per run.** `CLAUDE_CONFIG_DIR` was one folder
+   shared by every run and writable from the jail: a run could leave
+   settings, hooks or commands for the next. Each run now gets a new
+   folder, `sessions/claude/<run id>` (`acp::config`), made by the app
+   outside the jail (every folder on the way checked to be a real folder,
+   a link or a file in its place removed, never followed), holding the
+   app's template alone (`settings.json`, the injected settings, never
+   `bypassPermissions`), and removed at the run's end. Before it goes, the
+   app copies out a closed list, the session transcripts
+   (`projects/<name>/<session>.jsonl`, plain files read without following
+   a link) into `claude-code-kept/<run id>`, outside the jail; never
+   settings, hooks, commands, agents or plugins, and nothing is copied
+   back into a run's folder. Claude Code's shell temp folder
+   (`CLAUDE_CODE_TMPDIR`) is inside that folder too.
+2. **One resolver for paths.** A file tool's path was made absolute by a
+   second, naive resolver: `~`, `~user` and `..` reached the rules
+   unfolded. The raw text now goes through the rules' own resolver
+   (`rules::paths::absolute`, which C3.1 uses for a command's folder),
+   which folds `..` without the disk as the engine's file tools do (Node's
+   `path.resolve`) and expands `~` and `~/` as the engine does. What it
+   cannot resolve as the engine would (`~user`, which the resolver takes
+   for another person's home and the engine for a relative name) asks,
+   whatever the rules say.
+3. **A closed schema per tool, and patterns judged as paths.** Each
+   tool's input has a closed list of keys (Claude Code 2.1.323's
+   `sdk-tools.d.ts`; `Task`/`Agent` without `mode`, `isolation` or
+   `team_name`, `Bash` without `dangerouslyDisableSandbox`, `Read`
+   without `allow_large`): a key off it refuses the call. `Glob`'s
+   `pattern` and `Grep`'s `glob` that are absolute or hold `..` or `~` are
+   judged as paths: their fixed part before the first wildcard joins the
+   call's paths; one with no fixed part, or with a `..` or `~` past a
+   wildcard, asks. `Grep`'s `pattern` is a regular expression over
+   contents, not a path.

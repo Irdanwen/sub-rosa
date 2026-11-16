@@ -174,6 +174,8 @@ struct Held {
     egress: Option<crate::code::egress_proxy::RunProxy>,
     pool: Option<sqlx_sqlite::SqlitePool>,
     run_id: Option<String>,
+    /// The engine's home and the run whose configuration folder it made.
+    config: Option<(PathBuf, String)>,
     lost: u64,
 }
 
@@ -207,6 +209,13 @@ impl Held {
                 orphan::forget(&record_dir(data_dir).join(ENGINE_RECORD), pid);
             }
             let _ = std::fs::remove_file(record_dir(data_dir).join(ENGINE_MARK_RECORD));
+        }
+        // The engine is gone: its configuration folder goes, its
+        // transcripts copied out first (`acp::config`).
+        if let Some((home, run_id)) = self.config.take() {
+            if let Err(error) = acp::config::finish(&home, &run_id) {
+                eprintln!("The engine's configuration folder could not be removed: {error}");
+            }
         }
         if let Some(run_id) = &self.run_id {
             passthrough::close_run(run_id).await;
@@ -490,13 +499,27 @@ async fn drive(
             grant.max_output.to_string(),
         ));
     }
+    // A configuration folder of its own, new, made from the app's template
+    // and removed at the end: nothing a run writes there reaches the next.
+    let settings_value =
+        acp::settings::injected(Some(&acp::diagnostics::command(&node, &engine_home)));
+    let config_dir = match acp::config::prepare(&engine_home, &run_id, &settings_value) {
+        Ok(dir) => dir,
+        Err(error) => {
+            return Finish::failed(
+                &run_id,
+                format!("The engine's configuration folder could not be made: {error}."),
+            )
+        }
+    };
+    held.config = Some((engine_home.clone(), run_id.clone()));
     env.push((
         "CLAUDE_CONFIG_DIR".into(),
-        engine_home
-            .join("sessions")
-            .join("claude")
-            .to_string_lossy()
-            .into_owned(),
+        config_dir.to_string_lossy().into_owned(),
+    ));
+    env.push((
+        "CLAUDE_CODE_TMPDIR".into(),
+        config_dir.join("tmp").to_string_lossy().into_owned(),
     ));
     let stderr = std::fs::File::create(record_dir(data_dir).join("claude-code.log"))
         .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
@@ -555,8 +578,6 @@ async fn drive(
     if answer.get("protocolVersion").and_then(Value::as_u64) != Some(acp::PROTOCOL_VERSION) {
         return Finish::failed(&run_id, "The engine speaks another version of ACP.");
     }
-    let settings_value =
-        acp::settings::injected(Some(&acp::diagnostics::command(&node, &engine_home)));
     let new = connection.request(
         "session/new",
         &json!({
@@ -802,7 +823,11 @@ impl EngineRun<'_> {
         // adapter announces every call first (`tool_call`), by its name.
         let tool = permission::tool_name(params)
             .or_else(|| self.translator.call_name(&call_id).map(str::to_string));
-        let classified = permission::classify(tool.as_deref(), &input, &self.dir);
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let classified = permission::classify(tool.as_deref(), &input, &self.dir, &home);
         let (action, ruled) = match classified {
             permission::Classified::Internal => (Action::Allow, None),
             permission::Classified::Refused(reason) => {
@@ -812,7 +837,15 @@ impl EngineRun<'_> {
             permission::Classified::Ruled(call) => {
                 let rules = self.judge(&call).await;
                 let hooks = self.hooks(&call, &input, rules).await;
-                (permission::combine(&[rules, hooks]), Some(call))
+                // A path the rules may have read otherwise than the engine
+                // will: asked, whatever they said.
+                let doubt = if let Some(why) = &call.uncertain {
+                    eprintln!("Asked: {why}");
+                    Action::Ask
+                } else {
+                    Action::Allow
+                };
+                (permission::combine(&[rules, hooks, doubt]), Some(call))
             }
         };
         let allow = match action {

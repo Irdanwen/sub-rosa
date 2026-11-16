@@ -127,7 +127,12 @@ pub(crate) fn start_engine(
     // Claude Code keeps its shell's files in a temp folder of its own
     // (`/private/tmp/claude-<uid>` by default, which the jail refuses):
     // the jail's own.
-    if let Some(tmp) = &jail_tmp {
+    // Unless the run gave it one of its own (its configuration folder's).
+    let has_own = options
+        .env
+        .iter()
+        .any(|(name, _)| name == "CLAUDE_CODE_TMPDIR");
+    if let (Some(tmp), false) = (&jail_tmp, has_own) {
         cmd.env("CLAUDE_CODE_TMPDIR", tmp);
     }
     super::super::sandbox_profile::own_session(&mut cmd);

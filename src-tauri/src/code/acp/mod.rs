@@ -14,6 +14,7 @@
 //! - [`settings`]: what Claude Code is started with: no settings of its
 //!   own read, every tool asked, `bypassPermissions` refused, its own
 //!   traffic off.
+//! - [`config`]: Claude Code's configuration folder, new for each run.
 //! - [`diagnostics`]: the `PostToolUse` hook that tells the model what the
 //!   project's formatter says of a file it edited.
 //!
@@ -22,6 +23,7 @@
 //! run token), and driven by the code CLI (`cli::engine_run`).
 
 pub mod client;
+pub mod config;
 pub mod diagnostics;
 pub mod permission;
 pub mod settings;

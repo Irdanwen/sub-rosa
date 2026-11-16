@@ -6023,6 +6023,14 @@ l'emporte ; ses écritures sont des pas de la timeline (C1.2). Rien dans
 
 Aucun.
 
+### Revue de sécurité (2026-11-16, trois défauts moyens corrigés)
+
+Dossier de configuration neuf par run (`acp/config.rs`, transcriptions
+copiées hors de la prison depuis une liste fermée), un seul résolveur de
+chemins (celui des règles ; `~user` demande), schéma fermé par outil et
+motifs de `Glob`/`Grep` jugés comme des chemins. Troisième addendum
+d'ADR-0128.
+
 ### Pièges
 
 - La demande de permission de l'adaptateur ne nomme l'outil que pour un
