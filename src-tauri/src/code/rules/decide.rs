@@ -485,24 +485,9 @@ fn judge_path(
             verdict.floor("hard_linked", raw);
         }
     }
+    agent_config_floor(verdict, ctx, raw, cwd, use_);
     match place(raw, cwd, &ctx.home, ctx.root.as_deref()) {
-        Place::Inside => {
-            // A file an agent or a tool runs or reads on its own: a write
-            // there asks, whatever the rules, the mode or the trust say
-            // (lot C4.3, second pass, the audit's P2-X1).
-            if matches!(use_, Use::Write | Use::Entry) {
-                let resolved = super::paths::resolve(raw, cwd, &ctx.home);
-                let entry = ctx
-                    .root
-                    .as_deref()
-                    .and_then(|root| resolved.strip_prefix(root).ok())
-                    .and_then(super::paths::agent_config);
-                if let Some(entry) = entry {
-                    verdict.floor("agent_config", entry);
-                }
-            }
-        }
-        Place::Device => {}
+        Place::Inside | Place::Device => {}
         Place::Unresolved => verdict.floor("unresolved_path", raw),
         Place::Protected => {
             // Any `.git` is protected from a write; the project folder
@@ -523,6 +508,42 @@ fn judge_path(
                 folder_pattern(&subject, &real)
             });
         }
+    }
+}
+
+/// A file an agent or a tool runs or reads on its own (lot C4.3, the
+/// audit's P2-X1, and the security review of it): a write or a change of
+/// entry there asks, whatever the rules, the mode or the trust say, an
+/// `external_directory` rule that allows it included. Judged on the name
+/// as written AND on where it really points (links resolved as far as
+/// they exist; a path that cannot be resolved is asked by `place`):
+/// inside the project from its folder, outside it on the whole path (the
+/// person's `~/.claude`, a parent's `CLAUDE.md`). The folder of a pair
+/// (`.github`, ...) asks too: what lands in it is not named.
+fn agent_config_floor(verdict: &mut Verdict, ctx: &Context, raw: &str, cwd: &Path, use_: Use) {
+    if !matches!(use_, Use::Write | Use::Entry) {
+        return;
+    }
+    let lexical = super::paths::absolute(raw, cwd, &ctx.home);
+    let real = super::paths::resolve(raw, cwd, &ctx.home);
+    let mut entries: Vec<String> = Vec::new();
+    for path in [lexical, real] {
+        if path.as_os_str().to_string_lossy().starts_with('\0') {
+            continue;
+        }
+        let judged = ctx
+            .root
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map_or_else(|| path.clone(), Path::to_path_buf);
+        let entry = super::paths::agent_config(&judged)
+            .or_else(|| super::paths::agent_config_prefix(&judged));
+        if let Some(entry) = entry.filter(|entry| !entries.contains(entry)) {
+            entries.push(entry);
+        }
+    }
+    for entry in entries {
+        verdict.floor("agent_config", entry);
     }
 }
 
@@ -728,18 +749,36 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
         // A copy into a folder (fifth addendum, re-audit K2) writes the
         // files it replaces there, which no word names: each is judged as
         // a write, a file with another name on disk included.
-        if matches!(sub.words.first().and_then(Word::lit), Some("cp")) && reading.link.is_none() {
-            match copy_replaces(sub, &reading, ctx) {
+        // The same for a move and a link into a folder (the security review
+        // of `agent_config`, defect 1): `dest/basename(src)`, and a moved
+        // folder's whole tree, are what lands there; one that cannot be
+        // listed asks.
+        // A copy writes through what it replaces; a move or a link replaces
+        // an entry and writes through nothing, so only what an agent or a
+        // tool runs is judged there.
+        let landing = match sub.words.first().and_then(Word::lit) {
+            Some("cp") if reading.link.is_none() => Some((None, true)),
+            Some("cp" | "ln") => Some((Some(false), false)),
+            Some("mv") => Some((Some(true), false)),
+            _ => None,
+        };
+        if let Some((recursive, writes_through)) = landing {
+            match copy_replaces(sub, &reading, ctx, recursive) {
                 Ok(replaced) => {
                     for path in replaced {
-                        judge_path(
-                            &mut verdict,
-                            set,
-                            ctx,
-                            &path.to_string_lossy(),
-                            sub.cwd.as_deref(),
-                            Use::Write,
-                        );
+                        let text = path.to_string_lossy();
+                        if writes_through {
+                            judge_path(
+                                &mut verdict,
+                                set,
+                                ctx,
+                                &text,
+                                sub.cwd.as_deref(),
+                                Use::Write,
+                            );
+                        } else if let Some(cwd) = sub.cwd.as_deref() {
+                            agent_config_floor(&mut verdict, ctx, &text, cwd, Use::Write);
+                        }
                     }
                 }
                 Err((code, detail)) => verdict.floor(code, detail),
@@ -951,6 +990,7 @@ fn copy_replaces(
     sub: &Sub,
     reading: &schema::Reading,
     ctx: &Context,
+    recursive: Option<bool>,
 ) -> Result<Vec<PathBuf>, (&'static str, String)> {
     if reading.options.iter().any(|o| {
         matches!(
@@ -979,10 +1019,13 @@ fn copy_replaces(
         // A file destination is named, and judged as such.
         return Ok(Vec::new());
     }
-    let recursive = reading
-        .options
-        .iter()
-        .any(|o| matches!(o.as_str(), "-R" | "-r" | "-a" | "--recursive" | "--archive"));
+    // `cp`: its options say; `mv` moves a whole folder; `ln` links a name.
+    let recursive = recursive.unwrap_or_else(|| {
+        reading
+            .options
+            .iter()
+            .any(|o| matches!(o.as_str(), "-R" | "-r" | "-a" | "--recursive" | "--archive"))
+    });
     let mut replaced = Vec::new();
     for source in sources {
         let Some(text) = source.lit() else {

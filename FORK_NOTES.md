@@ -6080,3 +6080,12 @@ d'ADR-0128.
 - **P2-B3** : session sans mode (bout en bout) et casse des noms d'outils (passe-plat).
 - `tests/code_acp_cli.rs` accepte `SUBROSA_CODE_BIN` (une copie du binaire : la cible
   partagée est reconstruite par d'autres lots entre une compilation et un test).
+
+### `agent_config` après sa revue de sécurité (2026-11-16)
+
+Destination d'une copie, d'un déplacement ou d'un lien (`dest/basename(src)`, l'arbre
+d'un dossier), dossier d'une paire (`.github`, `.vscode`, `.subrosa`, `.config`), noms
+non ASCII (joker d'une à trois lettres), hors projet (`~/.claude`, `~/.claude.json`,
+`~/.config/opencode`, `CLAUDE.md` d'un parent), liens (nom écrit et cible réelle).
+Prison de la vue git : `(deny signal)` + `(allow signal (target same-sandbox))`, comme
+C4.1b. Addendum d'ADR-0126. Aucun fichier upstream touché.

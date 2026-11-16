@@ -5914,3 +5914,45 @@ set: `printf 'npm test\n' > .husky/pre-commit && git commit -m wip`, which
 the corpus held benign, plants the hook git runs at the next commit and
 is now dangerous (asked). 0 false allow, needless asks still under 5 %.
 Mutants: an entry removed, the floor never applied; killed.
+
+## Addendum 2026-11-16: `agent_config` after its security review
+
+A security review of the addendum above found four ways round the floor,
+each closed by over-approximation (never a guess; in doubt, ask):
+
+1. **What lands in a folder.** `cp x .github/`, `mv workflows .github/`,
+   `cp -r tree .`, `ln -s … dir/`: the destination as named is not what is
+   written. Now a copy, a move or a link into a folder is judged on
+   `dest/basename(src)` for each source, and a recursive copy or a move of
+   a folder on every file of its tree (listed on the disk, bounded; a tree
+   that cannot be listed, or past the ceiling, asks). A copy is judged as
+   a write (it writes through what it replaces); a move and a link replace
+   an entry, and only the floor is applied there. Creating, replacing or
+   copying into the folder of a pair (`.github`, `.vscode`, `.subrosa`,
+   `.config`) asks too. An archive extracted (`tar -x`, `unzip`), `rsync`
+   or `ditto` already asks: no rule allows them.
+2. **Names that are not ASCII.** APFS folds case in Unicode (`ſ` is `s`,
+   `ß` is `ss`) and compares names normalized. A component is now matched
+   with every character that is not ASCII standing for one to three ASCII
+   letters, and combining marks dropped. Chosen over a table of foldings
+   because it cannot miss one: its cost is a question for a name that is
+   not ASCII and has the shape of an entry (`AGENTſ.md`), never for
+   `résumé.md`.
+3. **Outside the project.** The floor applies on the whole path outside
+   it: the person's `~/.claude/**`, `~/.claude.json` (added), `~/.mcp.json`,
+   `~/.config/opencode/**` (added, a pair), a parent folder's `CLAUDE.md`,
+   `.envrc` or `.mcp.json`, even where an `external_directory` rule allows
+   the write.
+4. **Links.** A path is judged on its name as written AND on where it
+   really points (its existing parents followed through their links); a
+   path that cannot be resolved asks (`unresolved_path`).
+
+The git view's jail (`repo_git_jail.rs`) takes the jail's rule on signals
+from lot C4.1b: `(deny signal)` then `(allow signal (target same-sandbox))`;
+`(target others)` let a signal through to the sender's own process group.
+Its test sends one from inside the target's group: refused.
+
+Tests for each point; the corpus's bash section gains five dangerous lines
+and two benign ones. Mutants, one per point (the move's landing, the
+pair's folder, the fold, outside, the real target, the signal rule):
+killed.
