@@ -54,7 +54,9 @@ pub fn is_git_component(name: &str) -> bool {
 /// - `.mcp.json`, `opencode.json`: servers an agent starts on its own;
 /// - `.envrc`: direnv runs it when a shell enters the folder (a
 ///   whitelisted prefix needs no `direnv allow`);
-/// - `.pre-commit-config.yaml`: hooks pre-commit runs at each commit.
+/// - `.pre-commit-config.yaml`: hooks pre-commit runs at each commit;
+/// - `.claude.json`: Claude Code's own settings file in a home folder
+///   (MCP servers, the projects it trusts).
 ///
 /// Pairs of components, at any depth:
 /// - `.subrosa/rules.json` (the folder's code rules, read before every
@@ -63,7 +65,17 @@ pub fn is_git_component(name: &str) -> bool {
 /// - `.github/workflows/*`: GitHub runs them on the next push;
 /// - `.vscode/tasks.json` (a task may run when the folder opens),
 ///   `.vscode/settings.json` (programs and environment the editor's tools
-///   run with), `.vscode/launch.json` (what a debug session runs).
+///   run with), `.vscode/launch.json` (what a debug session runs);
+/// - `.config/opencode/*`: opencode's own configuration in a home folder.
+///
+/// Where it applies (`decide::agent_config_floor`): inside the project,
+/// from its folder; outside it (the person's `~/.claude`, a parent's
+/// `CLAUDE.md`), on the whole path, at any depth. A path is judged on the
+/// name it is written to AND on where it really points (links resolved).
+/// A name with a character that is not ASCII is matched as if that
+/// character could fold to any one to three ASCII letters (APFS folds case in
+/// Unicode, `ſ` is `s`, `ß` is `ss`, and compares names normalized; a
+/// combining mark is dropped): over-approximated, never guessed.
 ///
 /// Left out on purpose: `package.json` (its scripts run when the person
 /// runs npm, and an install's lifecycle scripts run under the person's
@@ -81,6 +93,7 @@ pub const AGENT_CONFIG_FILES: &[&str] = &[
     "opencode.json",
     ".envrc",
     ".pre-commit-config.yaml",
+    ".claude.json",
 ];
 /// See [`AGENT_CONFIG_DIRS`]: a folder, then a file in it (`*`: any).
 pub const AGENT_CONFIG_PAIRS: &[(&str, &str)] = &[
@@ -90,44 +103,118 @@ pub const AGENT_CONFIG_PAIRS: &[(&str, &str)] = &[
     (".vscode", "tasks.json"),
     (".vscode", "settings.json"),
     (".vscode", "launch.json"),
+    (".config", "opencode"),
 ];
 
-/// The entry of the closed list a path inside the project falls under,
-/// if any, `relative` being the path from the project's folder, resolved.
-/// Compared without case (the file systems the app runs on ignore it) and
-/// without the trailing dots and spaces Windows drops.
+/// A combining mark, which normalization moves or drops (NFD/NFC).
+fn combining(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// Whether a path component (as written) may name `entry` (lowercase
+/// ASCII) on a file system that folds case in Unicode and compares names
+/// normalized: trailing dots and spaces dropped (Windows), combining marks
+/// dropped, ASCII compared without case, and any other character taken as
+/// standing for one to three letters of the entry (a fold may expand:
+/// `ß` is `ss`, `ﬃ` is `ffi`; it never gives a dot or a dash). Never a
+/// false "no" for a name APFS would open as the entry; a false "yes" only
+/// for a name that is not ASCII.
 #[must_use]
-pub fn agent_config(relative: &Path) -> Option<String> {
-    let parts: Vec<String> = relative
+pub fn component_may_be(component: &str, entry: &str) -> bool {
+    let name: Vec<char> = component
+        .trim_end_matches(['.', ' '])
+        .chars()
+        .filter(|c| !combining(*c))
+        .collect();
+    let target: Vec<char> = entry.chars().collect();
+    // reach[j]: the first i characters of the name can stand for the first
+    // j of the entry.
+    let mut reach = vec![false; target.len() + 1];
+    reach[0] = true;
+    for c in &name {
+        let mut next = vec![false; target.len() + 1];
+        for j in 0..=target.len() {
+            if !reach[j] {
+                continue;
+            }
+            if c.is_ascii() {
+                if j < target.len() && c.to_ascii_lowercase() == target[j] {
+                    next[j + 1] = true;
+                }
+            } else {
+                // A fold gives letters only: never a dot or a dash.
+                for width in 1..=3 {
+                    if j + width <= target.len()
+                        && target[j..j + width].iter().all(char::is_ascii_lowercase)
+                    {
+                        next[j + width] = true;
+                    }
+                }
+            }
+        }
+        reach = next;
+    }
+    reach[target.len()]
+}
+
+/// The entry of the closed list a path falls under, if any: `path` is the
+/// path from the project's folder for a path inside it, the whole path for
+/// one outside it. Compared as [`component_may_be`] says.
+#[must_use]
+pub fn agent_config(path: &Path) -> Option<String> {
+    let parts: Vec<String> = path
         .components()
         .filter_map(|component| match component {
-            Component::Normal(name) => Some(
-                name.to_string_lossy()
-                    .trim_end_matches(['.', ' '])
-                    .to_ascii_lowercase(),
-            ),
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
             _ => None,
         })
         .collect();
-    if let Some(dir) = parts
-        .iter()
-        .find(|part| AGENT_CONFIG_DIRS.contains(&part.as_str()))
-    {
-        return Some(format!("{dir}/"));
+    for part in &parts {
+        if let Some(dir) = AGENT_CONFIG_DIRS
+            .iter()
+            .find(|dir| component_may_be(part, dir))
+        {
+            return Some(format!("{dir}/"));
+        }
     }
     if let Some(last) = parts.last() {
-        if AGENT_CONFIG_FILES.contains(&last.as_str()) {
-            return Some(last.clone());
+        if let Some(file) = AGENT_CONFIG_FILES
+            .iter()
+            .find(|file| component_may_be(last, file))
+        {
+            return Some((*file).to_string());
         }
     }
     for pair in parts.windows(2) {
         for (dir, file) in AGENT_CONFIG_PAIRS {
-            if pair[0] == *dir && pair[1] == *file {
+            if component_may_be(&pair[0], dir) && component_may_be(&pair[1], file) {
                 return Some(format!("{dir}/{file}"));
             }
         }
     }
     None
+}
+
+/// Whether a path whose last component is the folder of a pair of the
+/// closed list (`.github`, `.vscode`, `.subrosa`, `.config`): creating,
+/// moving or replacing it, or copying into it, may make one of the pair's
+/// files appear, which no word names (the security review of
+/// `agent_config`, defect 1).
+#[must_use]
+pub fn agent_config_prefix(path: &Path) -> Option<String> {
+    let last = path
+        .components()
+        .rev()
+        .find_map(|component| match component {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })?;
+    AGENT_CONFIG_PAIRS
+        .iter()
+        .map(|(dir, _)| *dir)
+        .find(|dir| component_may_be(&last, dir))
+        .map(|dir| format!("{dir}/"))
 }
 
 /// The devices a command may name without leaving the project.

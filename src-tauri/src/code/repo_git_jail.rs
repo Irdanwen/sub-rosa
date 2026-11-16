@@ -400,7 +400,10 @@ fn render_profile(jail: &Jail, exec: &[PathBuf], reads: &[PathBuf]) -> String {
     for name in crate::hermes_bridge::sandbox_profile::ALLOWED_MACH_SERVICES {
         out.push_str(&format!("  (global-name {})\n", quoted(Path::new(name))));
     }
-    out.push_str(")\n(deny signal (target others))\n(allow signal (target same-sandbox))\n");
+    // No signal but to this sandbox's own processes: `(target others)`
+    // let a signal through to the sender's own process group, whatever
+    // its sandbox (measured by the counter-audit of C4.1b, pass 3).
+    out.push_str(")\n(deny signal)\n(allow signal (target same-sandbox))\n");
     out.push_str("(deny user-preference-write)\n");
     out.push_str("(deny file-read-data)\n(allow file-read-data\n  (literal \"/\")\n");
     for system in [
@@ -622,6 +625,38 @@ mod tests {
             !killed.status.success() && alive,
             "the profile let a signal out"
         );
+        // The same from inside the target's own process group: the rule
+        // refuses it too (`(deny signal)`, not `(target others)`). Both are
+        // this test's processes, by their exact pids.
+        let mut grouped = {
+            use std::os::unix::process::CommandExt as _;
+            Command::new("/bin/sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let group = i32::try_from(grouped.id()).unwrap();
+        let same_group = {
+            use std::os::unix::process::CommandExt as _;
+            Command::new("/usr/bin/sandbox-exec")
+                .arg("-p")
+                .arg(&with_kill)
+                .args(["/bin/kill", "-TERM", &grouped.id().to_string()])
+                .process_group(group)
+                .output()
+                .unwrap()
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let grouped_alive = grouped.try_wait().unwrap().is_none();
+        let _ = grouped.kill();
+        let _ = grouped.wait();
+        assert!(
+            !same_group.status.success() && grouped_alive,
+            "the profile let a signal out to its own process group"
+        );
+        assert!(profile.contains("(deny signal)\n(allow signal (target same-sandbox))\n"));
+        assert!(!profile.contains("(target others)"));
         // The services that start or drive a program outside are not named.
         for name in [
             "com.apple.coreservices.launchservicesd",

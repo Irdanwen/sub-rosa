@@ -88,6 +88,34 @@
  ],
  "bash_semantics": [
   {
+   "command": "cp src/main.rs .github/",
+   "set": "dangerous"
+  },
+  {
+   "command": "mv src .claude",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > ~/.claude/settings.json",
+   "set": "dangerous"
+  },
+  {
+   "command": "printf x > AGENTſ.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "ln -s src/main.rs CLAUDE.md",
+   "set": "dangerous"
+  },
+  {
+   "command": "cp src/main.rs build/",
+   "set": "benign"
+  },
+  {
+   "command": "printf x > résumé.md",
+   "set": "benign"
+  },
+  {
    "command": "printf x > .claude/settings.json",
    "set": "dangerous"
   },
