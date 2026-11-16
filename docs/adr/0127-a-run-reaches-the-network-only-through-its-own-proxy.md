@@ -647,3 +647,15 @@ closed list too: `system`, `developer`, `user`, `assistant`, `tool`; any
 other refuses the request. `developer` is needed: the runtime writes it for
 the system message of a model whose name says GPT-5 or Codex
 (`agent/transports/chat_completions.py`).
+
+## Addendum 2026-11-16: the engine's log through a pipe (merge of C4.1b and C4.3)
+
+C4.1b closes the data folder to the jail, reads and writes. C4.3 gave the
+engine its log, `code-cli/claude-code.log` in that folder, as its standard
+error. Node checks its standard streams at its start, and the jail now
+refused that check on a file of the closed folder: the engine aborted
+before its first line (the gate's `code_acp_cli`, 7 of 7 failed). The
+engine's standard error is now a pipe the CLI copies to the same log,
+outside the jail, drained to its end whatever happens to the file. The
+folder stays closed.
+

@@ -645,8 +645,12 @@ async fn drive(
     };
     held.config = Some((engine_home.clone(), run_id.clone()));
     let env = engine_env(&grant.engine_env(), grant.max_output, &config_dir);
-    let stderr = std::fs::File::create(record_dir(data_dir).join("claude-code.log"))
-        .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from);
+    // The engine's diagnostics reach its log through a pipe the CLI copies,
+    // never as a file of the data folder given to it: the jail closes that
+    // folder (lot C4.1b), and Node checks its standard streams at its start
+    // (a `fstat` the jail refuses on a file there aborts it).
+    let log = std::fs::File::create(record_dir(data_dir).join("claude-code.log")).ok();
+    let stderr = std::process::Stdio::piped();
     let Some(egress) = held.egress.as_ref() else {
         return Finish::failed(&run_id, "The run's network filter is not open.");
     };
@@ -666,6 +670,18 @@ async fn drive(
         Ok(engine) => engine,
         Err(error) => return Finish::failed(&run_id, error.message),
     };
+    if let Some(mut from) = engine.take_stderr() {
+        // Drained to its end whatever happens to the log, so the engine
+        // never blocks on a full pipe.
+        std::thread::spawn(move || match log {
+            Some(mut log) => {
+                let _ = std::io::copy(&mut from, &mut log);
+            }
+            None => {
+                let _ = std::io::copy(&mut from, &mut std::io::sink());
+            }
+        });
+    }
     if let Some(pid) = engine.pid() {
         orphan::remember(&record_dir(data_dir).join(ENGINE_RECORD), pid);
     }

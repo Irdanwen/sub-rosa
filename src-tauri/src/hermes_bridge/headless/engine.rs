@@ -64,6 +64,11 @@ impl EngineProcess {
         Some((child.stdin.take()?, child.stdout.take()?))
     }
 
+    /// The engine's stderr, taken once (when it was started with a pipe).
+    pub(crate) fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.as_mut()?.stderr.take()
+    }
+
     /// Stops it and every process it started.
     pub(crate) fn shutdown(&mut self) {
         if let Some(mut child) = self.child.take() {
